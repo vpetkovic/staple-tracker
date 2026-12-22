@@ -461,6 +461,9 @@ describe.skipIf(Boolean(reason))("the record page", () => {
       if (key === "plain") await page.locator("[data-plan-ready-fold]").click();
       const row = page.locator(`[${attribute}="${refs[key]}"]`);
       await row.click({ timeout: 5000 });
+      if (view.includes("graph")) {
+        await page.locator("[data-graph-peek]").getByRole("button", { name: /Open/ }).click({ timeout: 5000 });
+      }
       const drawer = page.locator("[data-detail-overlay]");
       await drawer.waitFor({ timeout: 5000 });
       expect(await drawer.getAttribute("data-mode")).toBe("drawer");

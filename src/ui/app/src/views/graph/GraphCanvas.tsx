@@ -30,27 +30,36 @@
  * updated by drag, and written to storage on drag end. The nodes React Flow renders are
  * a pure function of (graph, positions, lineage). One place a coordinate can come from.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as GraphPointerEvent } from "react";
 import {
   Background,
-  Controls,
+  BaseEdge,
+  ViewportPortal,
+  type Edge,
+  type EdgeProps,
+  getBezierPath,
+  Position,
+  useStoreApi,
+  type Viewport,
   MiniMap,
   ReactFlow,
-  useNodesInitialized,
   useReactFlow,
-  type Edge,
-  type Node,
+  type Node as FlowNode,
   type NodeChange,
   type NodeMouseHandler,
 } from "@xyflow/react";
-import { List as ListIcon } from "lucide-react";
+import type { GraphEdgeHoverInfo, GraphLod, EpicHeaderHandlers } from "./graph-contract";
+import { graphEmphasis, traceLookup, type GraphPointer } from "./graph-emphasis";
+import { GraphFullscreen, GraphDetail } from "./GraphFullscreen";
+import { GraphZoomControls } from "./GraphZoomControls";
+import { GraphPeek } from "./GraphPeek";
+import { isTyping } from "@/lib/keyboard";
 import { FilterEmptyState } from "@/components/filters/FilterEmptyState";
-import { viewIcon } from "@/components/nav/nav-model";
+import { openRelate } from "@/lib/shell-events";
 import { EmptyState, EmptyStateAction } from "@/components/plain/States";
-import { Button } from "@/components/ui/button";
 import { afterHistorySettles, replaceUrl } from "@/lib/back-to-close";
-import { buildLineageIndex, lineageFrom, type Lineage } from "@/lib/graph-lineage";
-import { useSession, type StapleSession } from "@/lib/session";
+import { buildLineageIndex } from "@/lib/graph-lineage";
+import { useSession, type StapleSession, type Selection } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { peekCheckedRows } from "@/lib/tasks-lens-memory";
 import type { Graph, GraphNode, IssueStatus, ScopedGraph } from "@/lib/types";
@@ -65,20 +74,21 @@ import {
   withDescendantEpics,
 } from "./graph-clusters";
 import {
-  canvasDimmed,
-  canvasFlowEdges,
-  canvasFlowNodes,
+  canvasRenderer,
+  committedBounds,
+  renderedState,
+  type CanvasLink,
+  graphHandles,
+  selectionInfo,
   reuseUnchangedNodes,
+  walkGraph,
   canvasShape,
-  canvasTicket,
 } from "./graph-canvas";
 import {
   bridgeResolved,
-  emphasisFor,
   frontier,
   unfinishedChain,
   type DoneMode,
-  type Emphasis,
   type PlanningMode,
 } from "./graph-planning";
 import {
@@ -93,6 +103,7 @@ import {
   fitContainers,
   mergePositions,
   relayout,
+  separateBoxes,
   type CompoundNode,
   type Size,
   type XY,
@@ -101,7 +112,7 @@ import {
   FOLD_FIT_MS,
   FOLD_FIT_PADDING,
   foldFitZoom,
-  foldOf,
+  foldFrame,
   selectionTarget,
 } from "./graph-folding";
 import { clearPositions, loadPositions, positionsKey, savePositions } from "./graph-positions";
@@ -120,98 +131,18 @@ import {
   withGraphView,
   type GraphViewState,
 } from "./graph-share";
-import { GraphToolbar } from "./GraphToolbar";
-import { EdgeLegend, legendFacts } from "./EdgeLegend";
+import { GraphBar, GraphSystemState } from "./GraphToolbar";
+import { GraphKey, EdgeHoverPill, EDGE_KIND_VERBS, legendFacts, keyHasExtra } from "./EdgeLegend";
 import { End, GraphEdgeList, listEnd } from "./GraphEdgeList";
 import type { CanvasNode } from "./graph-clusters";
 import { EpicPicker } from "./EpicPicker";
-import { initialFit } from "./phone-fit";
+import { frameViewport, workAnchor, zoomLevel, type FrameRect } from "./phone-fit";
 import { nodeTypes, type GraphFlowNode } from "./node-types";
 import { arrangeInLanes, checkpointFlowEdges, isLaneLayer, visibleCheckpointEdges, type CanvasLanes } from "./graph-lanes";
 import { graphState } from "./graph-state";
-import { useRowPlan } from "@/components/task-list/useRowPlan";
 import { clearMapReveal, useMapReveal } from "@/lib/map-reveal";
-import { DESK_QUERY } from "@/lib/use-media";
+import { DESK_QUERY, useMediaQuery } from "@/lib/use-media";
 import "@/styles/graph.css";
-
-/** Height is explicit because React Flow measures its container and the shell scrolls. */
-/*
- * V2 (STA-87): was `h-[calc(100vh-13rem)] min-h-[26rem]`. That 13rem was a hard-coded
- * guess at the height of the app header plus this view's own toolbar, and it was wrong
- * the moment the header changed — which is exactly what STA-87 did. The canvas now takes
- * the space that is left, because the shell hands this view a real box to fill instead of
- * a scrolling page to measure against the viewport.
- */
-const CANVAS_CLASS = "min-h-0 w-full flex-1 rounded-lg border bg-card";
-
-/**
- * The desktop legend: what the picture means in one sentence, and the two line styles in
- * plain words. From 720px up; the phone keeps the compact legend below.
- */
-function DeskLegend() {
-  return (
-    <div className="flex min-w-0 flex-col gap-1.5 px-1 py-2" data-graph-legend="desk">
-      <p className="text-body text-foreground">
-        How your tasks depend on each other. An arrow runs from a task to the work that waits for it,
-        so work on the left has to finish first.
-      </p>
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-label text-muted-foreground">
-        <span className="flex items-center gap-1.5">
-          <svg width="18" height="8" aria-hidden>
-            <line x1="0" y1="4" x2="18" y2="4" className="staple-graph-edge" />
-          </svg>
-          has to finish first
-        </span>
-        <span className="flex items-center gap-1.5">
-          <svg width="18" height="8" aria-hidden>
-            <line x1="0" y1="4" x2="18" y2="4" className="staple-graph-edge cross" />
-          </svg>
-          has to finish first, in another workspace
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span aria-hidden className="block h-1 w-5 overflow-hidden rounded-full bg-[var(--surface-hover)]">
-            <span className="block h-full w-3/5 rounded-full bg-[var(--status-task-done)]" />
-          </span>
-          how much of an epic is done
-        </span>
-        <span className="text-muted-foreground/80 pointer-coarse:hidden" data-graph-hint="pointer">
-          Point at a task, or select it, to light up everything it waits on.
-        </span>
-      </div>
-    </div>
-  );
-}
-
-/** The first line of the grammar's legend on Tasks › Graph: the same sentence as before the experiment. */
-const GRAPH_SENTENCE =
-  "How your tasks depend on each other. An arrow runs from a task to the work that waits for it, so work on the left has to finish first.";
-
-function Legend() {
-  return (
-    <div className="flex flex-wrap items-center gap-4 px-1 py-2 text-[11px] text-muted-foreground">
-      <span className="flex items-center gap-1.5">
-        <svg width="18" height="8" aria-hidden>
-          <line x1="0" y1="4" x2="18" y2="4" className="staple-graph-edge" />
-        </svg>
-        blocks (same workspace)
-      </span>
-      <span className="flex items-center gap-1.5">
-        <svg width="18" height="8" aria-hidden>
-          <line x1="0" y1="4" x2="18" y2="4" className="staple-graph-edge cross" />
-        </svg>
-        blocks (cross-workspace)
-      </span>
-      {/* Two sentences, one shown: a touch screen has no hover, and on a phone a tap opens the
-          task full screen rather than tracing its chain beside it. */}
-      <span className="text-muted-foreground/80 pointer-coarse:hidden" data-graph-hint="pointer">
-        Hover over a task or select it to trace what it waits on
-      </span>
-      <span className="hidden text-muted-foreground/80 pointer-coarse:inline" data-graph-hint="touch">
-        Tap a task to open it. Pinch to zoom, drag to move around.
-      </span>
-    </div>
-  );
-}
 
 /** Minimap dots read as status, which is the only thing legible at that size. */
 const MINIMAP_COLORS: Record<IssueStatus, string> = {
@@ -227,9 +158,9 @@ const MINIMAP_COLORS: Record<IssueStatus, string> = {
 };
 
 /** The minimap's colour for a box: one function for the page, so the minimap is not re-handed one per render. */
-function minimapColor(node: Node): string {
+function minimapColor(node: FlowNode): string {
   // A lane band or a checkpoint pill (a coordinated milestone's Map) is no ticket and no epic.
-  if (isLaneLayer(node)) return "transparent";
+  if (isLaneLayer(node) || node.type === "container") return "transparent";
   const box = node as GraphFlowNode;
   return MINIMAP_COLORS[box.type === "task" ? box.data.node.status : box.data.epic.status];
 }
@@ -298,11 +229,6 @@ export function homeWorkspace(graph: Graph, mode: string, ws: string): string | 
 }
 
 /**
- * The ticket a canvas traces from. Connections is about its ticket, whatever else is selected.
- * A record's Map is open on the record, which is the page's selection: tracing from it would dim
- * everything it holds, so a Map traces only a selection that is one of its own tickets.
- */
-/**
  * The one row checked in Tasks' List, as the identifier the canvas lights, while the unified
  * workflow is on and the canvas is Tasks › Graph; null with none, several, elsewhere, or the
  * experiment off. Read after mount: the list leaves its checked rows when it unmounts, in the same
@@ -323,6 +249,8 @@ function useCheckedRowRef(session: StapleSession, tasks: boolean): string | null
   }, [ids, rows]);
 }
 
+/** Resolve external selections. Connections uses its ticket as a focal
+ * mark only, and Map ignores the record owning its page. */
 export function canvasSelection(scope: GraphScope, picked: string | null, nodes: readonly GraphNode[]): string | null {
   if (scope.kind === "ticket") return scope.focus;
   if (scope.kind === "tasks" || picked === null) return picked;
@@ -389,51 +317,159 @@ function prefersReducedMotionNow(): boolean {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/**
- * Frame a canvas inside another page whenever its shape changes. Connections, a small canvas,
- * fits everything round its ticket. A record's Map frames like Tasks › Graph on a narrow screen,
- * by the width it has rather than the window's: below 1024px it opens at a readable zoom on the
- * leftmost nodes (phone-fit.ts), and wider it fits the whole map.
- */
-function FitOnShape({ signature, readable, nodes, box, whole = false }: { signature: string; readable: boolean; nodes: { current: readonly GraphFlowNode[] }; box: { current: HTMLElement | null }; whole?: boolean }) {
+/** Subscribe only the readout to continuous zoom. Coalesce the wheel stream to 10Hz. */
+function ZoomControls({ fit }: { fit: () => void }) {
   const flow = useReactFlow();
-  // After React Flow has measured the nodes, so the bounds are real.
-  const ready = useNodesInitialized();
+  const store = useStoreApi();
+  const [zoom, setZoom] = useState(flow.getZoom);
   useEffect(() => {
-    if (!ready) return;
-    const frame = requestAnimationFrame(() => {
-      const width = box.current?.clientWidth ?? window.innerWidth;
-      const height = box.current?.clientHeight ?? window.innerHeight;
-      // In lanes the label column and the Checkpoints column are part of the picture: the whole of it is framed.
-      const fit = readable && !whole ? initialFit(nodes.current, width, width) : null;
-      if (!fit || fit.nodes === undefined || fit.minZoom === undefined) {
-        void flow.fitView(fit ?? { padding: 0.16, maxZoom: 1 });
-        return;
-      }
-      // Narrow: the readable zoom, with the work's left edge at the canvas's left, so it reads from the start.
-      const zoom = fit.minZoom;
-      const bounds = flow.getNodesBounds(nodes.current.filter((node) => !node.parentId).map((node) => node.id));
-      const pad = 16;
-      const y = bounds.height * zoom + 2 * pad <= height ? (height - bounds.height * zoom) / 2 - bounds.y * zoom : pad - bounds.y * zoom;
-      void flow.setViewport({ x: pad - bounds.x * zoom, y, zoom });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = store.subscribe((next, previous) => {
+      if (next.transform[2] === previous.transform[2] || timer) return;
+      timer = setTimeout(() => { timer = undefined; setZoom(flow.getZoom()); }, 100);
     });
-    return () => cancelAnimationFrame(frame);
-  }, [flow, signature, readable, nodes, box, ready, whole]);
-  return null;
+    setZoom(flow.getZoom());
+    return () => { clearTimeout(timer); unsubscribe(); };
+  }, [flow, store]);
+  return <GraphZoomControls zoom={zoom} onZoomIn={() => void flow.zoomIn()} onZoomOut={() => void flow.zoomOut()} onFit={fit} />;
 }
 
+function useGraphPointer(signature: string) {
+  const [pointer, setPointer] = useState<GraphPointer | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const active = useRef(false);
+  const clear = useCallback(() => {
+    clearTimeout(timer.current);
+    active.current = false;
+    setPointer(null);
+  }, []);
+  useLayoutEffect(() => {
+    clear();
+    return () => clearTimeout(timer.current);
+  }, [signature, clear]);
+  const schedule = useCallback((next: GraphPointer | null, event: GraphPointerEvent) => {
+    if (event.pointerType !== "mouse" || event.buttons) return;
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      active.current = !!next;
+      setPointer(next);
+    }, next ? active.current ? 40 : 70 : 120);
+  }, []);
+  // Delegation gives us native pointerType even though React Flow exposes mouse-only callbacks.
+  const boundary = useCallback((event: GraphPointerEvent, entering: boolean) => {
+    const item = (event.target as Element).closest<HTMLElement>(".react-flow__node, .react-flow__edge");
+    if (!item || (event.relatedTarget instanceof Node && item.contains(event.relatedTarget))) return;
+    if (item.matches(".react-flow__node-container, .react-flow__node-lane, .react-flow__node-column")) return;
+    const edge = item.dataset.graphIndex;
+    schedule(!entering ? null : edge !== undefined ? { edge: Number(edge) } : { node: item.dataset.id! }, event);
+  }, [schedule]);
+  return { pointer, schedule, clear, boundary };
+}
+
+const duration = () => prefersReducedMotionNow() ? 0 : 220;
+
+function curvePath(link: CanvasLink, flat: Record<string, XY>, sizes: Record<string, Size>) {
+  const from = flat[link.from];
+  const to = flat[link.to];
+  if (!from || !to) return "";
+  return getBezierPath({
+    sourceX: from.x + (sizes[link.from]?.width ?? NODE_W), sourceY: from.y + (sizes[link.from]?.height ?? NODE_H) / 2,
+    targetX: to.x, targetY: to.y + (sizes[link.to]?.height ?? NODE_H) / 2,
+    sourcePosition: Position.Right, targetPosition: Position.Left,
+  })[0];
+}
+
+const proOptions = { hideAttribution: false };
+const noEdges: Edge[] = [];
+
+/** Bezier edge with an inline arrowhead path so color, dim opacity and far-LOD hiding follow CSS tokens directly. */
+const StapleEdge = memo(function StapleEdge(props: EdgeProps) {
+  const {
+    id, sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition,
+    style, interactionWidth, label, labelStyle, labelShowBg, labelBgStyle, labelBgPadding, labelBgBorderRadius,
+  } = props;
+  const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+  const head =
+    targetPosition === Position.Right
+      ? `M ${targetX + 7} ${targetY - 3.5} L ${targetX} ${targetY} L ${targetX + 7} ${targetY + 3.5} Z`
+      : targetPosition === Position.Top
+        ? `M ${targetX - 3.5} ${targetY - 7} L ${targetX} ${targetY} L ${targetX + 3.5} ${targetY - 7} Z`
+        : targetPosition === Position.Bottom
+          ? `M ${targetX - 3.5} ${targetY + 7} L ${targetX} ${targetY} L ${targetX + 3.5} ${targetY + 7} Z`
+          : `M ${targetX - 7} ${targetY - 3.5} L ${targetX} ${targetY} L ${targetX - 7} ${targetY + 3.5} Z`;
+  return (
+    <>
+      <BaseEdge
+        id={id}
+        path={path}
+        style={style}
+        interactionWidth={interactionWidth}
+        label={label}
+        labelX={labelX}
+        labelY={labelY}
+        labelStyle={labelStyle}
+        labelShowBg={labelShowBg}
+        labelBgStyle={labelBgStyle}
+        labelBgPadding={labelBgPadding}
+        labelBgBorderRadius={labelBgBorderRadius}
+      />
+      <path d={head} className="staple-edge-head" />
+    </>
+  );
+});
+const edgeTypes = { default: StapleEdge };
+
+/** The two background strokes are geometry, independent of the current trace. */
+export function overviewGeometry(links: readonly CanvasLink[], drawing: readonly FlowNode[]) {
+  const flat: Record<string, XY> = {};
+  const sizes: Record<string, Size> = {};
+  for (const node of drawing) {
+    const parent = node.parentId && flat[node.parentId];
+    flat[node.id] = parent ? { x: parent.x + node.position.x, y: parent.y + node.position.y } : node.position;
+    sizes[node.id] = { width: node.width ?? NODE_W, height: node.height ?? NODE_H };
+  }
+  const rest: string[] = [], behind: string[] = [];
+  const paths = links.map((link) => {
+    const path = curvePath(link, flat, sizes);
+    (link.behind ? behind : rest).push(path);
+    return path;
+  });
+  return { paths, rest: rest.join(" "), behind: behind.join(" ") };
+}
+
+export const OverviewEdges = memo(function OverviewEdges({ geometry, lit }: {
+  geometry: ReturnType<typeof overviewGeometry>; lit: ReadonlySet<number>;
+}) {
+  const highlight = Array.from(lit, (i) => geometry.paths[i]).join(" ");
+  return (
+    <svg className="staple-overview-edges" style={{ overflow: "visible", pointerEvents: "none" }} aria-hidden="true">
+      <path className="staple-overview-path staple-overview-rest" d={geometry.rest} />
+      {geometry.behind && <path className="staple-overview-path staple-overview-behind" d={geometry.behind} />}
+      {highlight && <path className="staple-overview-path staple-overview-lit" d={highlight} />}
+    </svg>
+  );
+});
+
 export function GraphCanvas({
-  graph,
+  graph: inputGraph,
+  fullscreenTitle, relateSlot, lanesSlot, systemState,
   hiddenByFilter,
   scope = TASKS_SCOPE,
   grammar = "legacy",
   classNameFor,
   lanes = null,
-  actions,
+  actions: extraActions,
+  onAsListChange,
 }: {
   graph: Graph;
-  /** Record Map actions also belong to its empty state. */
+  fullscreenTitle?: string;
+  relateSlot?: ReactNode;
+  lanesSlot?: ReactNode;
+  systemState?: ReactNode;
+  /** Record Map actions also belong to its bar and empty state. */
   actions?: ReactNode;
+  /** Notifies a host (e.g. MapTab) when the canvas toggles between canvas and List view. */
+  onAsListChange?: (asList: boolean) => void;
   /**
    * Ticket ids the global filter (V4/STA-89) excluded, EXCLUDING resolved work — that is
    * handled by `doneMode` below, which also bridges the edges it hides.
@@ -455,15 +491,32 @@ export function GraphCanvas({
    */
   lanes?: CanvasLanes | null;
 }) {
-  // The desktop legend from 720px up; the phone keeps the compact one it shipped with.
-  const desk = useRowPlan().layout === "line";
   const session = useSession();
   const tasks = scope.kind === "tasks";
   const ticket = scope.kind === "ticket";
   const unified = grammar === "unified";
-  /** The List alternative (unified grammar): the same arrows as rows. */
+  const compact = useMediaQuery("(max-width: 639px)", false);
   const [asList, setAsList] = useState(false);
-  const [hovered, setHovered] = useState<string | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [detail, setDetail] = useState<Selection | null>(null);
+  const [keyboard, setKeyboard] = useState<string | null>(null);
+  const [keyOverride, setKeyOverride] = useState<boolean | null>(null);
+  const [miniOverride, setMiniOverride] = useState<boolean | null>(null);
+  const [clipped, setClipped] = useState(false);
+  const [lod, setLod] = useState<GraphLod>("near");
+  const level = useRef<GraphLod | undefined>(undefined);
+  const frame = useRef<HTMLDivElement>(null);
+  const canvasBox = useRef<HTMLDivElement>(null);
+  const viewport = useRef<Viewport>({ x: 0, y: 0, zoom: 1 });
+  const previousSize = useRef<Size | null>(null);
+  const bulk = useRef(false);
+  const root = !tasks && !ticket ? scope.root : null;
+  // Remove the root before summarizing epics. Its children keep the real parent
+  // for planned-row navigation, but it cannot earn an enclosing box.
+  const graph = useMemo(() => root ? {
+    ...inputGraph, nodes: inputGraph.nodes.filter((node) => node.id !== root),
+    edges: inputGraph.edges.filter((link) => link.from !== root && link.to !== root),
+  } : inputGraph, [inputGraph, root]);
   const [positions, setPositions] = useState<Record<string, XY>>({});
   /**
    * Container boxes — O4c (STA-135). State beside `positions` rather than derived from
@@ -473,6 +526,7 @@ export function GraphCanvas({
    * effect below), and a drag moves things inside a box that does not move.
    */
   const [sizes, setSizes] = useState<Record<string, Size>>({});
+  const [committed, setCommitted] = useState<string | null>(null);
 
   /**
    * The shared link, read ONCE (G5).
@@ -505,7 +559,8 @@ export function GraphCanvas({
    * blocks nothing itself and so is not drawn — its title has to come from somewhere.
    * Empty in hub mode, where the payload carries no `parent` (see GraphNode.parent).
    */
-  const epics = useMemo(() => summarizeEpics(graph.nodes, drawn), [graph.nodes, drawn]);
+  const epics = useMemo(() => summarizeEpics(graph.nodes, drawn).filter((epic) => epic.id !== root)
+    .map((epic) => epic.parent === root && root ? { ...epic, parent: null } : epic), [graph.nodes, drawn, root]);
 
   /**
    * Which epics are collapsed. Seeded ONCE, on mount, and never re-derived.
@@ -717,86 +772,38 @@ export function GraphCanvas({
    * how "the first arrangement is the whole arrangement" stays true without a flag.
    */
   const seeded = useRef<readonly CompoundNode[] | null>(null);
-  /** The collapse set as of the last seed — the other half of `foldOf` below. */
+  /** The collapse set at the last viewport fit. */
   const folded = useRef<ReadonlySet<string>>(collapsed);
 
   const flow = useReactFlow();
+  const layoutSignature = lanes ? `${signature}|lanes:${lanes.lanes.map((lane) => lane.id)}:${lanes.checkpointEdges.length}` : signature;
+  const { pointer, schedule, clear, boundary } = useGraphPointer(layoutSignature);
 
-  useEffect(() => {
-    const { nodes: current, edges, collapsed: folds, positions: at, sizes: boxes } = latest.current;
-
-    /**
-     * PARTIAL, NOT WHOLE — this is STA-136. `relayout` re-runs only the levels whose
-     * children changed, so opening an epic lays out that epic's members and leaves every
-     * other coordinate byte-identical. See the write-up on `relayout`.
-     */
+  useLayoutEffect(() => {
+    const { nodes: current, edges, positions: at, sizes: boxes } = latest.current;
     const previous = seeded.current ? { nodes: seeded.current, positions: at, sizes: boxes } : null;
     const arranged = relayout(current, edges, previous);
-    const merged = mergePositions(arranged.positions, storageKey === null ? null : loadPositions(window.localStorage, storageKey));
-    // Grow-only, against the MERGED positions: a stored arrangement can sit outside the
-    // box today's membership measures, and a member drawn outside its container is the
-    // one failure this feature cannot survive. See fitContainers.
-    const fitted = fitContainers(current, merged, arranged.sizes);
+    // A stale saved cluster coordinate must never override the space just
+    // made for an expanded box. Live positions already include prior drags.
+    const stored = !previous && storageKey ? loadPositions(window.localStorage, storageKey) : null;
+    const merged = stored ? mergePositions(arranged.positions, stored) : arranged.positions;
+    const fitted = stored ? separateBoxes(current, { positions: merged, sizes: fitContainers(current, merged, arranged.sizes) }) : arranged;
     seeded.current = current;
-    setPositions(merged);
-    setSizes(fitted);
+    setPositions(fitted.positions);
+    setSizes(fitted.sizes);
+    setCommitted(signature);
+  }, [signature, storageKey]);
 
-    /**
-     * The viewport follows the fold — O4d (STA-136).
-     *
-     * `foldOf` reads the gesture out of the two collapse sets rather than being told by a
-     * call site, so all four affordances go through one rule and the two board-wide ones
-     * (Expand all, Collapse all) go through none of it. See graph-folding.ts.
-     */
-    const fold = foldOf(folded.current, folds);
-    folded.current = folds;
-    if (!fold) return;
-    const id = clusterId(fold.epic);
-    /*
-     * An epic with no work on this canvas folds without changing anything on screen, and
-     * so has nothing to fly to. Guarding on "is it drawn" is also what disposes of the one
-     * way a request could go stale: that fold produces no signature change, so this effect
-     * never runs for it, and when it eventually does run the id is still not on the canvas.
-     */
-    if (!current.some((node) => node.id === id)) return;
-
-    /*
-     * A FRAME LATER, AND IT HAS TO BE. The `setPositions`/`setSizes` above are what give
-     * React Flow the container's new box, and they have not rendered yet while this effect
-     * body is running — fitting here would frame the arrangement that is being replaced.
-     * `requestAnimationFrame` runs after React has committed that render, so the store
-     * holds the box we just measured. Cancelled on cleanup so a second fold in the same
-     * frame does not leave two animations fighting over the viewport.
-     */
-    const frame = requestAnimationFrame(() => {
-      void flow.fitView({
-        nodes: [{ id }],
-        padding: FOLD_FIT_PADDING,
-        maxZoom: foldFitZoom(fold.opened, flow.getZoom()),
-        duration: FOLD_FIT_MS,
-      });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [signature, storageKey, flow]);
-
-  /**
-   * Auto-arrange: back to canonical, and forget the manual arrangement for good.
-   *
-   * THE ONE GESTURE THAT MOVES EVERYTHING, and after O4d it is the only one — `relayout`
-   * above touches a level at a time, a drag touches a node, and a fold touches the epic it
-   * folded. This calls `compoundLayout`, not `relayout`, and the difference is the whole
-   * point of the button: it is asking for the canonical arrangement rather than for the
-   * smallest change that stays correct. `seeded` is updated too, so the next fold measures
-   * "untouched" against the board as it now stands rather than against the one it replaced.
-   */
   const autoArrange = useCallback(() => {
+    clear();
     const { nodes: current, edges } = latest.current;
     if (storageKey !== null) clearPositions(window.localStorage, storageKey);
     const canonical = compoundLayout(current, edges);
     seeded.current = current;
     setPositions(canonical.positions);
     setSizes(canonical.sizes);
-  }, [storageKey]);
+    requestAnimationFrame(() => void flow.fitView({ padding: 0.15, maxZoom: 1, duration: duration() }));
+  }, [storageKey, clear, flow]);
 
   /**
    * Collapse controls. Each returns a NEW Set rather than mutating: the collapse set is
@@ -846,132 +853,47 @@ export function GraphCanvas({
   }, []);
 
   const collapseAll = useCallback(
-    () => setCollapsed(new Set(epics.map((epic) => epic.id))),
+    () => { bulk.current = true; setCollapsed(new Set(epics.map((epic) => epic.id))); },
     [epics],
   );
-  const expandAll = useCallback(() => setCollapsed(new Set()), []);
+  const expandAll = useCallback(() => { bulk.current = true; setCollapsed(new Set()); }, []);
 
-  /**
-   * Reopen the ticket a shared link was aimed at (G5).
-   *
-   * An effect rather than an initializer because opening the detail panel is a call into
-   * the session, not local state, and doing it during render would be a side effect in
-   * the wrong phase. It runs once: `session.open` is not in the dependency list on
-   * purpose, because re-running this would reopen the panel every time the user closed
-   * it. The empty-ish dependency list is the point, not an oversight.
-   */
-  const restored = useRef(false);
-  useEffect(() => {
-    if (restored.current || !shared?.target) return;
-    restored.current = true;
-    const node = graph.nodes.find((candidate) => candidate.id === shared.target);
-    // A target that no longer exists is not an error — the link simply outlived it.
-    if (node) session.open(node.workspace, node.id);
-  }, [shared, graph.nodes]);
-
-  /**
-   * Built once per shape; walked once per hover. G1's seam, used as intended.
-   *
-   * Over the CANVAS edges rather than the raw ones, so that hovering a collapsed epic
-   * traces the chain at the level being displayed — cluster to cluster. Walking the raw
-   * edges here would return ticket ids that no longer name anything on screen, and the
-   * highlight would light nothing.
-   */
-  const index = useMemo(() => buildLineageIndex(pairs), [pairs]);
-
-  /**
-   * Selection is mapped through `absorption` because the detail panel deals in tickets
-   * and the canvas may currently be drawing that ticket as part of a super-node. Without
-   * the mapping, opening a ticket inside a collapsed epic would trace nothing — the
-   * dimming would be total, which reads as a bug rather than as "it is in there".
-   */
+  const index = useMemo(() => buildLineageIndex(latest.current.edges), [signature]);
   const absorbed = useMemo(() => absorption(epics, collapsed), [epics, collapsed]);
-  /**
-   * On Tasks › Graph with the unified workflow on, a row checked in the list is the selected node
-   * when no ticket is open (lib/tasks-lens-memory.ts).
-   */
-  const checkedRef = useCheckedRowRef(session, scope.kind === "tasks");
-  const selected = canvasSelection(scope, session.selection?.ref ?? checkedRef, graph.nodes);
-  /**
-   * O4c added the second half of the same question; O4d moved both into `selectionTarget`
-   * so that the answer has a signature.
-   *
-   * THE EXTRACTION IS THE ACCEPTANCE CRITERION, not tidiness. "Selecting a task outside
-   * the graph never changes collapse state or the epic filter" is guaranteed here by the
-   * fact that a selection goes into a function that returns AN ID TO LIGHT — no collapse
-   * set among its arguments, no fold among its results. A selection arriving from a tree
-   * row, the command palette or prev/next in the detail panel reaches the canvas through
-   * this line and nowhere else, and this line cannot fold anything.
-   */
+  const checkedRef = useCheckedRowRef(session, tasks);
+  const [picked, setPicked] = useState<string | null | undefined>(shared?.mode === "path" ? null : shared?.target ?? undefined);
+  const selected = picked === undefined ? (ticket ? null : canvasSelection(scope, session.selection?.ref ?? checkedRef, graph.nodes)) : picked;
   const target = selectionTarget(selected, absorbed, containment.headers);
-
-  /** Path-to-target has nothing to answer about a target that is not on the canvas. */
-  const hasTarget = target !== null && nodes.some((node) => node.id === target);
-  /** A ticket's Show on map, waiting for this canvas to frame it (Tasks › Graph only), and the node it is drawn as. */
+  const focal = ticket ? selectionTarget(scope.focus, absorbed, containment.headers) : null;
+  const nodeMap = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
+  const hasTarget = !!target && nodeMap.has(target);
   const revealAsked = useMapReveal();
-  const revealNode = revealAsked === null ? null : selectionTarget(revealAsked, absorbed, containment.headers);
-  const revealTarget = revealNode !== null && nodes.some((node) => node.id === revealNode) ? revealNode : null;
-  /** A canvas that opens to frame a ticket does not frame the whole graph first: that fit would land after, and win. */
-  const fitOnArrival = useRef(revealAsked === null).current;
+  const revealNode = selectionTarget(revealAsked, absorbed, containment.headers);
+  const revealTarget = revealNode && nodeMap.has(revealNode) ? revealNode : null;
+  const boxes = useMemo(() => nodes.filter((node) => node.kind !== "container").map((node) => ({
+    id: node.id, status: node.kind === "task" ? node.task.status : node.epic.status,
+  })), [nodes]);
+  const ready = useMemo(() => frontier(boxes, pairs), [boxes, pairs]);
+  const [pathTarget, setPathTarget] = useState<string | null>(shared?.mode === "path" ? shared.target : null);
+  const pathId = selectionTarget(pathTarget, absorbed, containment.headers);
+  const path = useMemo(() => mode === "path" && pathId && nodeMap.has(pathId)
+    ? unfinishedChain(boxes, pairs, pathId) : null, [mode, pathId, boxes, pairs, nodeMap]);
+  const checkpoints = useMemo(() => lanes ? checkpointFlowEdges(lanes, new Set(nodeMap.keys())) : [], [lanes, nodeMap]);
+  const allLinks = useMemo<CanvasLink[]>(() => checkpoints.length ? [...links, ...checkpoints.map((edge) => ({
+    from: edge.source, to: edge.target, kind: "verified" as const, derived: false, cross: false, count: 1,
+  }))] : links, [links, checkpoints]);
+  const traceGraph = useMemo(() => {
+    const pills = new Set(checkpoints.map((edge) => edge.target));
+    const traceNodes: CanvasNode[] = pills.size ? [...nodes, ...[...pills].map((id): CanvasNode => ({
+      kind: "task", id, task: { id, title: id, workspace: "", status: "todo" },
+    }))] : nodes;
+    const graph = { nodes: traceNodes, links: allLinks, parentOf: containment.parentOf, index: pills.size ? buildLineageIndex(allLinks) : index };
+    return { ...graph, lookup: traceLookup(graph, pills.size ? undefined : nodeMap) };
+  }, [nodes, allLinks, checkpoints, containment, index, nodeMap]);
+  const emphasis = useMemo(() => graphEmphasis(traceGraph, {
+    pointer, keyboard, selected: target, focal, mode, ready, path,
+  }), [traceGraph, pointer, keyboard, target, focal, mode, ready, path]);
 
-  const hoverLineage = useMemo<Lineage | null>(
-    () => (hovered ? lineageFrom(index, hovered) : null),
-    [index, hovered],
-  );
-  const selectionLineage = useMemo<Lineage | null>(
-    () => (target ? lineageFrom(index, target) : null),
-    [index, target],
-  );
-
-  // Computed only when its mode is on: both walk the whole graph, and doing that on
-  // every poll to throw the answer away is exactly the waste G2 went to lengths to avoid.
-  /**
-   * The planning modes read the boxes AS DRAWN, which is how "which of these is ready"
-   * keeps answering the question at whatever level the canvas is currently showing —
-   * tickets where an epic is open, the epic itself where it is not. A container carries
-   * its aggregate status for exactly the reason a cluster does, so `graph-planning.ts`
-   * still never learns that either of them exists.
-   *
-   * Separate from `planning` above because that one has to be computed BEFORE the hidden
-   * set it feeds; this one is computed after. Both say the same thing about every node
-   * they share.
-   */
-  const boxes = useMemo(
-    () =>
-      nodes.map((node) => ({
-        id: node.id,
-        status: node.kind === "task" ? node.task.status : node.epic.status,
-      })),
-    [nodes],
-  );
-
-  const frontierSet = useMemo(
-    () => (mode === "frontier" ? frontier(boxes, pairs) : null),
-    [mode, boxes, pairs],
-  );
-  const pathChain = useMemo(
-    () => (mode === "path" && hasTarget && target ? unfinishedChain(boxes, pairs, target) : null),
-    [mode, hasTarget, target, boxes, pairs],
-  );
-
-  /**
-   * One emphasis, chosen by one rule (graph-planning.ts): hover > mode > selection.
-   * `null` dims nothing, which is the contract G1 established and every mode inherits.
-   */
-  const emphasis = useMemo<Emphasis | null>(
-    () => emphasisFor({ hoverLineage, mode, frontierSet, pathChain, selectionLineage }),
-    [hoverLineage, mode, frontierSet, pathChain, selectionLineage],
-  );
-
-  /** The node the emphasis is being traced FROM, for the focus ring. */
-  const focus = hovered ?? (mode === "path" && hasTarget ? target : (target ?? null));
-
-  /**
-   * `fade` keeps finished work on the canvas at low opacity. It is deliberately NOT the
-   * same visual as `dim`: dim means "not part of what you asked about" and comes and
-   * goes with the pointer, while faded means "this is done", which is a fact about the
-   * ticket. Two different sentences earn two different opacities.
-   */
   const faded = doneMode === "fade" ? resolvedIds : null;
 
   const showWorkspace = session.mode === "hub";
@@ -993,9 +915,9 @@ export function GraphCanvas({
       doneMode,
       epicFilters: [...epicFilters],
       collapsed: [...collapsed],
-      target: selected,
+      target: selected ?? (mode === "path" ? pathTarget : null),
     }),
-    [mode, doneMode, epicFilters, collapsed, selected],
+    [mode, doneMode, epicFilters, collapsed, selected, pathTarget],
   );
 
   /**
@@ -1013,12 +935,12 @@ export function GraphCanvas({
    */
   useEffect(() => {
     // Only Tasks › Graph writes its view into the address; a Map lives inside another page's.
-    if (!tasks) return;
+    if (!tasks || systemState) return;
     afterHistorySettles(() => {
       const next = withGraphView(window.location.href, viewState);
       if (next !== window.location.href) replaceUrl(next);
     });
-  }, [viewState, tasks]);
+  }, [viewState, tasks, systemState]);
 
   const [copied, setCopied] = useState<string | null>(null);
   const copyLink = useCallback(() => {
@@ -1036,9 +958,7 @@ export function GraphCanvas({
 
   /**
    * Export (G5). Geometry comes from `positions` and the node list — the same data dagre
-   * laid out — so the file cannot disagree with the screen. Only the edge SHAPES are read
-   * from the DOM, because smoothstep routing is React Flow's and re-deriving it would be
-   * a second, worse implementation of it.
+   * laid out. React Flow supplies the same Bezier paths even for culled endpoints.
    *
    * O4c: `positions` is no longer one coordinate space. A member of a box is stored
    * relative to the box, and the export does NOT go through React Flow, so it has to
@@ -1047,7 +967,7 @@ export function GraphCanvas({
    */
   const exportView = useCallback(
     async (format: "svg" | "png") => {
-      const canvasEl = document.querySelector('[data-testid="graph-canvas"]');
+      const canvasEl = canvasBox.current;
       const styles = canvasEl ? getComputedStyle(canvasEl) : null;
       const readVar = (name: string, fallback: string) =>
         styles?.getPropertyValue(name).trim() || fallback;
@@ -1093,21 +1013,12 @@ export function GraphCanvas({
         };
       });
 
-      /*
-       * Edge shapes, by index. `flowEdges` and the rendered paths are the same list in
-       * the same order, so position in the DOM is the join key — matching on the `d`
-       * string instead would fail on two edges that happen to be routed identically.
-       *
-       * The join is against `links` rather than `bridged` since O4c: an arrow lifted to a
-       * box's edge stands for several bridged edges, so `bridged` is no longer the list
-       * that got rendered.
-       */
-      const drawnPaths = canvasEl?.querySelectorAll<SVGPathElement>(".react-flow__edge-path") ?? [];
-      const exportEdges: ExportEdge[] = [...drawnPaths].flatMap((path, i) => {
-        const d = path.getAttribute("d");
-        const source = links[i];
-        if (!d || !source) return [];
-        return [{ d, cross: source.cross, derived: source.derived }];
+      // Virtualized views do not mount offscreen paths. Use the same default
+      // Bezier math as React Flow with the fixed left/right handle positions.
+      const exportEdges: ExportEdge[] = links.flatMap((link) => {
+        const d = curvePath(link, flat, sizes);
+        if (!d) return [];
+        return [{ d, cross: link.cross, derived: link.derived }];
       });
 
       const svg = buildSvg({
@@ -1127,70 +1038,76 @@ export function GraphCanvas({
     [nodes, compound, positions, sizes, links, faded, showWorkspace, session.mode, session.ws],
   );
 
-  /** Who is faded back, boxes included. See `canvasDimmed`. */
-  const dimmed = useMemo(
-    () => canvasDimmed(nodes, containment, emphasis),
-    [nodes, containment, emphasis],
-  );
-
-  const previousFlowNodes = useRef<GraphFlowNode[]>([]);
-  const ticketNodes = useMemo<GraphFlowNode[]>(
-    () =>
-      (previousFlowNodes.current = reuseUnchangedNodes(previousFlowNodes.current, canvasFlowNodes({
-        nodes,
-        containment,
-        positions,
-        sizes,
-        dimmed,
-        faded,
-        focus,
-        showWorkspace,
-        onExpand: expandOne,
-        onCollapse: collapseOne,
-        ...(ticket ? { draggable: false } : {}),
-        ...(classNameFor ? { classNameFor } : {}),
-        ...(grammarNodes ? { unified: grammarNodes } : {}),
-      }))),
-    [
-      nodes,
-      positions,
-      sizes,
-      containment,
-      dimmed,
-      faded,
-      focus,
-      showWorkspace,
-      expandOne,
-      collapseOne,
-      ticket,
-      classNameFor,
-      grammarNodes,
-    ],
-  );
-
-  const ticketEdges = useMemo<Edge[]>(() => canvasFlowEdges(links, emphasis, grammar), [links, emphasis, grammar]);
-  /** In lanes (a coordinated milestone's Map): the same nodes moved into their stream's lane, the lane bands and the checkpoint pills. */
+  const selection = useMemo(() => selectionInfo(shape, target, showWorkspace, traceGraph.lookup, index), [shape, target, showWorkspace, traceGraph, index]);
+  const select = useCallback((id: string) => {
+    const node = nodeMap.get(id);
+    if (!node) return;
+    setPicked(node.kind === "task" ? node.id : node.epic.id);
+    setKeyboard(null);
+    canvasBox.current?.focus({ preventScroll: true });
+  }, [nodeMap]);
+  const localWorkspace = session.mode === "workspace" ? session.workspaces[0]?.slug : undefined;
+  const open = useCallback((id: string) => {
+    const node = nodeMap.get(id);
+    if (!node) return;
+    clear();
+    const record = node.kind === "task" ? node.task : node.epic;
+    if (localWorkspace && record.workspace !== localWorkspace) return;
+    const ref = node.kind === "task" && node.task.planned ? node.task.parent ?? id : record.id;
+    if (fullscreen && !tasks) setDetail({ workspace: record.workspace, ref });
+    else session.open(record.workspace, ref);
+  }, [nodeMap, localWorkspace, fullscreen, tasks, session.open, clear]);
+  // Stable header callbacks keep polls and full-screen toggles from replacing
+  // every epic's data. Resolve the current action only when it is invoked.
+  const actions = useRef({ select, open });
+  useLayoutEffect(() => { actions.current = { select, open }; }, [select, open]);
+  const headerHandlers = useMemo<EpicHeaderHandlers>(() => ({
+    onHeaderPointerEnter: (id, event) => schedule({ node: id }, event),
+    onHeaderPointerLeave: (_, event) => schedule(null, event),
+    onHeaderClick: (id, event) => { event.stopPropagation(); actions.current.select(id); },
+    onHeaderDoubleClick: (id, event) => { event.stopPropagation(); actions.current.open(id); },
+  }), [schedule]);
+  const draggable = ticket || lanes ? false : undefined;
+  const options = useMemo(() => ({
+    nodes, containment, positions: {}, sizes, showWorkspace, onExpand: expandOne, onCollapse: collapseOne, headerHandlers,
+    draggable, classNameFor, unified: grammarNodes,
+  }), [nodes, containment, sizes, showWorkspace, expandOne, collapseOne, headerHandlers, draggable, classNameFor, grammarNodes]);
+  const render = useMemo(() => canvasRenderer(options, allLinks, grammar),
+    [layoutSignature, grammar, showWorkspace, grammarNodes, draggable]);
+  const { nodes: ticketNodes, edges: flowEdges } = useMemo(() =>
+    render(emphasis, lod, keyboard, positions, options, allLinks), [render, emphasis, lod, keyboard, positions, options, allLinks]);
   const laneParents = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node.parent ?? null])), [graph.nodes]);
-  const flowNodes = useMemo<GraphFlowNode[]>(
-    () => (lanes ? (arrangeInLanes(ticketNodes, lanes, laneParents) as GraphFlowNode[]) : ticketNodes),
-    [lanes, ticketNodes, laneParents],
-  );
-  const flowEdges = useMemo<Edge[]>(
-    () => (lanes ? [...ticketEdges, ...checkpointFlowEdges(lanes, new Set(ticketNodes.map((node) => node.id)))] : ticketEdges),
-    [lanes, ticketEdges, ticketNodes],
-  );
+  // Lane placement translates top-level nodes. Reuse translated wrappers
+  // between traces just as we do for cards in the default arrangement.
+  const laneProjection = useMemo(() => {
+    let previous: GraphFlowNode[] = [];
+    return (next: GraphFlowNode[]) => previous = reuseUnchangedNodes(previous, next);
+  }, [lanes]);
+  const flowNodes = useMemo(() => {
+    if (!lanes) return ticketNodes;
+    return laneProjection(arrangeInLanes(ticketNodes, lanes, laneParents).map((node) => {
+      if (!isLaneLayer(node)) return node;
+      const measured = { width: node.width!, height: node.height! };
+      const facts = traceGraph.lookup.nodeMap.has(node.id) ? emphasis.node(node.id) : undefined;
+      if (facts) facts.emphasis = renderedState(facts.emphasis);
+      const domAttributes = { "data-graph-state": facts?.emphasis ?? "rest", "aria-hidden": false };
+      return { ...node, measured, handles: graphHandles(measured.width, measured.height), domAttributes,
+        data: { ...node.data, ...facts }, zIndex: node.type === "checkpoint" ? 10 : -2,
+        style: { pointerEvents: node.type === "checkpoint" ? "all" : "none" } };
+    }) as GraphFlowNode[]);
+  }, [lanes, ticketNodes, laneParents, emphasis, traceGraph, laneProjection]);
 
   /**
    * Every box's size, in one lookup, for the drag clamp below. Through a ref so that
    * `onNodesChange` stays referentially stable across the poll — React Flow re-subscribes
    * on a new handler, and doing that every 1.5s is how a smooth drag becomes a jumpy one.
    */
-  const geometry = useRef({ parentOf: containment.parentOf, sizes, nodes });
-  geometry.current = { parentOf: containment.parentOf, sizes, nodes };
+  const geometry = useRef({ parentOf: containment.parentOf, sizes, nodeMap });
+  geometry.current = { parentOf: containment.parentOf, sizes, nodeMap };
 
   /**
-   * Drag. Only position changes are applied — selection and dimensions are React Flow's
-   * business, and this app's idea of "selected" is `session.selection`, not the canvas's.
+   * Only position changes are applied. The canvas manages selection separately
+   * from React Flow so a single click can pin a chain without opening a drawer.
    *
    * O4c CLAMPS A MEMBER TO ITS BOX HERE rather than trusting `extent: "parent"`, because
    * `extent` clamps what React Flow DRAWS and not what it REPORTS. A drag that overshoots
@@ -1205,9 +1122,9 @@ export function GraphCanvas({
         change.type === "position" && change.position !== undefined,
     );
     if (moves.length === 0) return;
-    const { parentOf, sizes: boxes, nodes: current } = geometry.current;
+    const { parentOf, sizes: boxes, nodeMap: current } = geometry.current;
     const sizeOf = (id: string): Size => {
-      const node = current.find((candidate) => candidate.id === id);
+      const node = current.get(id);
       return node?.kind === "container"
         ? (boxes[id] ?? { width: MIN_CONTAINER_W, height: MIN_CONTAINER_H })
         : { width: NODE_W, height: NODE_H };
@@ -1236,230 +1153,385 @@ export function GraphCanvas({
     });
   }, [storageKey]);
 
-  /**
-   * Clicking a box opens the ticket it stands for — including a super-node, which stands
-   * for a real epic ticket with a real detail panel. Expanding is the chevron's job (see
-   * ClusterNode), so that "click a node, read the node" survives collapsing.
-   */
-  const localWorkspace = session.mode === "workspace" ? session.workspaces[0]?.slug : undefined;
-  const openTicket = useCallback((workspace: string, id: string) => {
-    if (!localWorkspace || workspace === localWorkspace) session.open(workspace, id);
-  }, [localWorkspace, session.open]);
-  const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>(
-    (_event, node) => {
-      // A lane or a checkpoint (a coordinated Map) is not a ticket.
-      if (isLaneLayer(node)) return;
-      const ticket = canvasTicket(node);
-      openTicket(ticket.workspace, ticket.id);
-    },
-    [openTicket],
-  );
-
-  const onNodeMouseEnter = useCallback<NodeMouseHandler<GraphFlowNode>>(
-    (_event, node) => setHovered(isLaneLayer(node) ? null : node.id),
-    [],
-  );
-  const onNodeMouseLeave = useCallback(() => setHovered(null), []);
-
-  // React Flow applies these once, on its first fit; kept current until then so that fit
-  // sees the laid-out positions rather than the placeholders before layout. Keyed on the
-  // layout, not on the nodes: a hover re-emphasises nodes and moves none of them.
-  const layoutNodes = useRef(flowNodes);
-  /** The canvas's box: a Map inside another page frames by the width it has (FitOnShape). */
-  const canvasBox = useRef<HTMLDivElement | null>(null);
-  layoutNodes.current = flowNodes;
-  const fitOptions = useMemo(
-    () => initialFit(layoutNodes.current, window.innerWidth, Math.max(window.innerWidth - 32, 200)),
-    [positions, containment, nodes],
-  );
-
-  // Same distinction the tree makes: a graph with nothing in it, one with only hidden finished
-  // work, and one the filter emptied are different facts (views/graph/graph-state.ts).
-  const verified = useMemo(() => lanes ? visibleCheckpointEdges(lanes, new Set(nodes.map(node => node.id))) : [], [lanes, nodes]);
-  /** What the legend lists: the kinds on the canvas, and planned or outside nodes. */
-  const facts = useMemo(() => {
-    const found = legendFacts(nodes, links);
-    // A "verified with" edge ending on a checkpoint (a coordinated milestone's Map) is on the canvas too.
-    if (verified.length > 0) return { ...found, kinds: new Set([...found.kinds, "verified" as const]) };
-    return found;
-  }, [nodes, links, verified]);
-  /** The List alternative opens what a row names, as a click on its box does. */
-  const openFromList = useCallback(
-    (id: string) => {
-      const box = flowNodes.find((node) => node.id === id);
-      if (!box) return;
-      const target = canvasTicket(box);
-      openTicket(target.workspace, target.id);
-    },
-    [flowNodes, openTicket],
-  );
-
-  const state = graphState({
-    drawn: nodes.length,
-    candidates: canvas.nodes.map((node) => node.id),
-    hiddenByFilter,
+  const verified = useMemo(() => lanes ? visibleCheckpointEdges(lanes, new Set(nodeMap.keys())) : [], [lanes, nodeMap]);
+  const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>((_, node) => {
+    if (!isLaneLayer(node) && node.type !== "container") actions.current.select(node.id);
+  }, []);
+  const onNodeDoubleClick = useCallback<NodeMouseHandler<GraphFlowNode>>((_, node) => {
+    if (!isLaneLayer(node) && node.type !== "container") actions.current.open(node.id);
+  }, []);
+  const focusCanvas = useCallback(() => canvasBox.current?.focus({ preventScroll: true }), []);
+  const onPaneClick = useCallback(() => {
+    setPicked(null);
+    setKeyboard(null);
+    focusCanvas();
+  }, [focusCanvas]);
+  const anchor = useMemo(() => focal ?? workAnchor(nodes, containment.parentOf, ready), [focal, nodes, containment, ready]);
+  const state = useMemo(() => graphState({
+    drawn: nodes.length, candidates: canvas.nodes.map((node) => node.id), hiddenByFilter,
     hiddenAsDone: doneMode === "hide" ? resolvedIds : NO_IDS,
-  });
-  // A record's Map with nothing but the record itself has no work to draw yet.
-  if (!tasks && (state === "empty" || (scope.kind !== "ticket" && graph.nodes.every((candidate) => candidate.id === scope.root)))) {
-    return (
-      <EmptyState kind="empty" size="pane" icon={viewIcon("graph")} title="No work yet" action={actions}>
-        {scope.kind === "milestone" ? "Add tasks or features from any workspace, and the map draws them." : "Scaffold the plan, or add a task, and the map draws it."}
-      </EmptyState>
-    );
-  }
-  if (state === "filtered") {
-    return <FilterEmptyState rows={session.issues.data ?? []} state={session.filters} context={session.filterContext} noun="dependencies" />;
-  }
-  if (state === "done") {
-    return (
-      <EmptyState kind="done" title="Everything here is done" footer={actions} action={<EmptyStateAction onClick={() => setDoneMode("show")}>Show done tasks</EmptyStateAction>}>
-        Finished tasks are hidden from the graph.
-      </EmptyState>
-    );
-  }
-  if (state === "empty") {
-    return (
-      <EmptyState kind="empty" icon={viewIcon("graph")} title="No dependencies yet">
-        {unified ? "Link two tasks and the graph draws them." : "When one task has to wait for another, the two show up here, joined by a line."}
-      </EmptyState>
-    );
-  }
+  }), [nodes.length, canvas.nodes, hiddenByFilter, doneMode, resolvedIds]);
+  const displaying = !systemState && state === "content" && !asList;
 
-  const legend = unified ? (
-    <EdgeLegend
-      facts={facts}
-      outsideOf={scope.kind === "milestone" ? "this milestone" : scope.kind === "ticket" ? "this task" : "this feature"}
-      sentence={tasks && desk ? GRAPH_SENTENCE : undefined}
-    />
-  ) : desk ? (
-    <DeskLegend />
-  ) : (
-    <Legend />
-  );
-  const listProps = { nodes, resolved: (status: string) => isResolved(status as IssueStatus), onOpen: openFromList, localWorkspace };
-  /** The grammar's text alternative: a toggle button, pressed while the list stands in for the canvas. */
-  const listToggle = unified ? (
-    <Button type="button" variant="outline" size="sm" aria-pressed={asList} data-graph-list-toggle onClick={() => setAsList((on) => !on)}>
-      <ListIcon className="size-3.5" aria-hidden />
-      List
-    </Button>
-  ) : null;
+  // Chevron buttons are also reachable through the Epics menu. Keep them out
+  // of the graph's single tab stop, including nodes mounted later by culling.
+  useLayoutEffect(() => {
+    const layer = canvasBox.current?.querySelector(".react-flow");
+    if (!layer) return;
+    const selector = ".react-flow__node button, .react-flow__attribution a";
+    const skip = (root: Element) => {
+      if (root instanceof HTMLElement && root.matches(selector)) root.tabIndex = -1;
+      for (const control of root.querySelectorAll<HTMLElement>(selector)) control.tabIndex = -1;
+    };
+    skip(layer);
+    const observer = new MutationObserver((changes) => {
+      for (const change of changes) for (const item of change.addedNodes) {
+        if (item instanceof HTMLElement) skip(item);
+      }
+    });
+    observer.observe(layer, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [displaying]);
 
-  /*
-    On a phone (unified workflow) the legend and the canvas's controls are ONE line that scrolls
-    sideways, as the quick filters do, rather than wrapping into rows that each hold a control or
-    two beside empty space; a fade at its end says there is more. Its buttons keep their desk size
-    (32px) and reach 44px through an invisible area (7px round a bordered one's padding box), which
-    the line's 8px of padding leaves unclipped.
-  */
-  const oneLine = unified && !desk;
-  return (
-    <>
-      <div
-        className={
-          oneLine
-            ? "staple-momentum staple-no-scrollbar flex shrink-0 flex-nowrap items-center gap-3 overflow-x-auto py-2 pr-6 [mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)] [&>*]:shrink-0 [&_button]:relative [&_button]:min-h-0 [&_button]:before:absolute [&_button]:before:-inset-y-[7px] [&_button]:before:inset-x-0 [&_button]:before:content-['']"
-            : "flex shrink-0 flex-wrap items-center justify-between gap-2"
+  // Explicit geometry lets us fit without waiting for culled nodes to mount.
+  const bounds = useRef<FrameRect | null>(null);
+  const checkBounds = useCallback((view: Viewport) => {
+    const box = canvasBox.current;
+    const rect = bounds.current;
+    if (!box || !rect) return;
+    const { x, y, zoom } = view;
+    setClipped(x + rect.x * zoom < -1 || y + rect.y * zoom < -1
+      || x + (rect.x + rect.width) * zoom > box.clientWidth + 1
+      || y + (rect.y + rect.height) * zoom > box.clientHeight + 1);
+  }, []);
+  const writtenZoom = useRef(0);
+  const denseRef = useRef(false);
+  denseRef.current = flowNodes.length + flowEdges.length > 350;
+  const writeZoom = useCallback((zoom: number) => {
+    writtenZoom.current = zoom;
+    frame.current?.style.setProperty("--graph-zoom", String(zoom));
+  }, []);
+  const moved = useCallback((view: Viewport) => {
+    const zoomed = view.zoom !== viewport.current.zoom;
+    viewport.current = view;
+    if (zoomed) checkBounds(view);
+    const next = zoomLevel(view.zoom, level.current);
+    const lodChanged = level.current !== next;
+    // On dense graphs, avoid per-wheel-tick root custom property writes that recalculate
+    // thousands of descendants; update on LOD transitions and snap to exact zoom on move end.
+    if (next !== "near" && (lodChanged || (!denseRef.current && Math.abs(view.zoom - writtenZoom.current) >= writtenZoom.current * 0.12))) {
+      writeZoom(view.zoom);
+    }
+    if (lodChanged) {
+      level.current = next;
+      setLod(next);
+    }
+  }, [checkBounds, writeZoom]);
+  const center = useCallback((id: string, animate = true) => {
+    const node = flow.getInternalNode(id);
+    if (!node) return;
+    const { x, y } = node.internals.positionAbsolute;
+    const zoom = animate ? Math.max(0.75, viewport.current.zoom) : viewport.current.zoom;
+    // A phone sheet covers the bottom of the stage. Centre in the part that
+    // remains visible, including when walking the sheet's dependency list.
+    const sheet = canvasBox.current?.querySelector<HTMLElement>('[data-variant="sheet"]');
+    const covered = sheet && canvasBox.current ? canvasBox.current.clientHeight - sheet.offsetTop : 0;
+    void flow.setCenter(x + (node.width ?? NODE_W) / 2, y + (node.height ?? NODE_H) / 2 + covered / (2 * zoom),
+      { zoom, duration: animate ? duration() : 0 });
+  }, [flow]);
+  const currentFrame = useRef({ flowNodes, target, anchor, revealTarget, signature, committed });
+  currentFrame.current = { flowNodes, target, anchor, revealTarget, signature, committed };
+  const fit = useCallback(() => {
+    if (!canvasBox.current) return;
+    const current = currentFrame.current;
+    const rect = committedBounds(current.signature, current.committed, current.flowNodes);
+    if (!rect) return;
+    bounds.current = rect;
+    const { clientWidth, clientHeight } = canvasBox.current;
+    void flow.setViewport(frameViewport(rect, clientWidth, clientHeight), { duration: duration() });
+  }, [flow]);
+  const moveEnded = useCallback((_: unknown, view: Viewport) => {
+    if (level.current !== "near" && Math.abs(view.zoom - writtenZoom.current) >= writtenZoom.current * 0.02) {
+      writeZoom(view.zoom);
+    }
+    checkBounds(view);
+  }, [checkBounds, writeZoom]);
+  // The projection changes identity on hover, but its geometry only changes
+  // with placement, lane configuration or a new payload.
+  const overviewPaths = useMemo(() => lod === "far" && flowNodes.length > 500 ? overviewGeometry(allLinks, flowNodes) : null,
+    [lod, allLinks, positions, sizes, lanes, laneParents, flowNodes.length]);
+  const lastShape = useRef<string | null>(null);
+  const lastFullscreen = useRef(false);
+  useEffect(() => {
+    const box = canvasBox.current;
+    if (!box || !displaying || !flow.viewportInitialized || committed !== signature) return;
+    let pending = 0;
+    const resize = () => {
+      cancelAnimationFrame(pending);
+      pending = requestAnimationFrame(() => {
+        const width = box.clientWidth;
+        const height = box.clientHeight;
+        if (!width || !height) return;
+        const { flowNodes: drawing, anchor: work, target: pinned, revealTarget: reveal, committed: ready } = currentFrame.current;
+        const rect = committedBounds(signature, ready, drawing);
+        if (!rect?.width || !rect.height) return;
+        bounds.current = rect;
+        const previous = previousSize.current;
+        const changed = lastShape.current !== layoutSignature;
+        const toggled = lastFullscreen.current !== fullscreen;
+        const fold = foldFrame(folded.current, collapsed, bulk.current);
+        // ResizeObserver also delivers the initial size. A duplicate must
+        // not interrupt the animated fit started on the preceding frame.
+        if (!changed && !toggled && !fold && previous?.width === width && previous.height === height) return;
+        folded.current = collapsed;
+        bulk.current = false;
+        lastShape.current = layoutSignature;
+        lastFullscreen.current = fullscreen;
+        previousSize.current = { width, height };
+        let view = viewport.current;
+        if (fold === "all") {
+          void flow.setViewport(frameViewport(rect, width, height), { duration: duration() });
+          return;
         }
-        data-graph-controls-line={oneLine ? "" : undefined}
-      >
-        {legend}
-        {ticket ? (
-          <div className="flex flex-wrap items-center gap-1.5">{listToggle}</div>
+        if (fold && flow.getInternalNode(clusterId(fold.epic))) {
+          void flow.fitView({ nodes: [{ id: clusterId(fold.epic) }], padding: FOLD_FIT_PADDING,
+            maxZoom: foldFitZoom(fold.opened, view.zoom), duration: prefersReducedMotionNow() ? 0 : FOLD_FIT_MS });
+          return;
+        }
+        if (changed && !reveal) {
+          const item = work ? flow.getInternalNode(work) : undefined;
+          const focus = item && flow.getNodesBounds([item.id]);
+          const epic = !ticket && item?.parentId ? flow.getNodesBounds([item.parentId]) : undefined;
+          view = frameViewport(rect, width, height, focus, epic, { compact, ticket });
+          level.current = undefined;
+        } else if (previous && !reveal && (toggled || !fullscreen || previous.height !== height)) {
+          view = { ...view, x: view.x + (width - previous.width) / 2, y: view.y + (height - previous.height) / 2 };
+        }
+        moved(view);
+        checkBounds(view);
+        const pinnedNode = pinned && flow.getInternalNode(pinned);
+        // The inspector docks on the right after the first selection. A
+        // click in that strip must leave the selected card in view.
+        const covered = fullscreen && previous && width < previous.width && pinnedNode &&
+          view.x + (pinnedNode.internals.positionAbsolute.x + (pinnedNode.width ?? NODE_W)) * view.zoom > width;
+        if (pinnedNode && (toggled || covered)) center(pinnedNode.id, false);
+        else if (!reveal) void flow.setViewport(view);
+      });
+    };
+    resize();
+    const observer = new ResizeObserver(resize);
+    observer.observe(box);
+    return () => { observer.disconnect(); cancelAnimationFrame(pending); };
+  }, [flow, signature, committed, layoutSignature, displaying, fullscreen, collapsed, checkBounds, center, moved, ticket, compact]);
+
+  useEffect(() => {
+    const box = canvasBox.current;
+    const peek = box?.querySelector<HTMLElement>("[data-graph-peek]");
+    if (!box || !peek || !hasTarget) return;
+    const revealCard = () => {
+      const card = box.querySelector<HTMLElement>(".react-flow__node[data-graph-selected]");
+      if (!card || card.classList.contains("react-flow__node-container")) return;
+      const a = card.getBoundingClientRect();
+      const b = peek.getBoundingClientRect();
+      if (a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top) return;
+      const dy = compact ? b.top - a.bottom - 12 : b.bottom - a.top + 12;
+      const view = viewport.current;
+      void flow.setViewport({ ...view, y: view.y + dy }, { duration: duration() });
+    };
+    const observer = new ResizeObserver(revealCard);
+    observer.observe(peek);
+    return () => observer.disconnect();
+  }, [flow, hasTarget, target, compact, fullscreen, displaying]);
+
+  const edgeHover = useMemo<GraphEdgeHoverInfo | null>(() => {
+    if (!pointer || !("edge" in pointer)) return null;
+    const link = allLinks[pointer.edge];
+    const group = canvasBox.current?.querySelector<SVGGElement>(`[data-graph-index="${pointer.edge}"]`);
+    const curve = group?.querySelector<SVGPathElement>(".react-flow__edge-path");
+    const matrix = curve?.getScreenCTM();
+    const box = canvasBox.current?.getBoundingClientRect();
+    if (!link || !curve || !matrix || !box) return null;
+    const point = curve.getPointAtLength(curve.getTotalLength() / 2).matrixTransform(matrix);
+    const kind = link.kind ?? "blocks";
+    const sourceId = link.from.replace(/^epic:/, "");
+    const targetId = link.to.replace(/^epic:/, "");
+    return { id: group?.dataset.id ?? "", sourceId, targetId, kind, behind: !!link.behind, count: link.count,
+      throughHidden: link.derived, label: `${sourceId} ${EDGE_KIND_VERBS[kind]} ${targetId}`,
+      x: point.x - box.left, y: point.y - box.top };
+  }, [pointer, allLinks]);
+
+  const facts = useMemo(() => legendFacts(nodes, allLinks), [nodes, allLinks]);
+  const extra = keyHasExtra(facts);
+  const keyOpen = keyOverride ?? (!compact && extra);
+  const toggleKey = useCallback(() => setKeyOverride(!keyOpen), [keyOpen]);
+  const clearSelection = useCallback(() => { setPicked(null); focusCanvas(); }, [focusCanvas]);
+  const unwind = useCallback(() => {
+    if (hasTarget) clearSelection();
+    else if (keyboard) setKeyboard(null);
+    else return false;
+    clear();
+    return true;
+  }, [hasTarget, keyboard, clear, clearSelection]);
+  const toggleFullscreen = useCallback(() => {
+    clear();
+    setFullscreen((value) => !value);
+  }, [clear]);
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || isTyping(event.target)) return;
+      const element = frame.current;
+      if (!element || element.closest('[aria-hidden="true"]') || detail) return;
+      const inside = event.target instanceof Element && element.contains(event.target);
+      if (!inside && (event.target !== document.body || element !== Array.from(document.querySelectorAll(".staple-graph-frame")).at(-1))) return;
+      if (event.key.toLowerCase() === "f") {
+        if (!event.repeat) toggleFullscreen();
+      } else if (event.key === "Escape") {
+        if (!unwind()) {
+          if (!fullscreen) return;
+          toggleFullscreen();
+        }
+      } else if (event.target !== canvasBox.current) return;
+      else if (event.key === "?") toggleKey();
+      else if (event.key === "1") fit();
+      else if (event.key === "+" || event.key === "=") void flow.zoomIn();
+      else if (event.key === "-") void flow.zoomOut();
+      else if (event.key.startsWith("Arrow")) {
+        clear();
+        const coordinates = nodes.flatMap(({ id, kind }) => {
+          const node = flow.getInternalNode(id);
+          return node ? [{ id, container: kind === "container", parent: node.parentId, ...node.internals.positionAbsolute }] : [];
+        });
+        const next = walkGraph(coordinates, keyboard ?? target ?? focal, event.key, index, anchor);
+        setKeyboard(next);
+        if (next) center(next);
+      } else if (event.key === " " || event.key === "Enter") {
+        const id = keyboard ?? target ?? focal ?? anchor ?? nodes[0]?.id;
+        if (!id) return;
+        if (event.key === "Enter") open(id);
+        else { select(id); setKeyboard(id); }
+      } else return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    // Capture before the parent detail dialog's Escape handler, but ignore
+    // portalled menus and nested dialogs (their DOM targets live elsewhere).
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
+  }, [detail, fullscreen, toggleFullscreen, toggleKey, unwind, flow, fit, keyboard, target, focal, anchor, nodes, index, center, clear, open, select]);
+
+  const counts = useMemo(() => {
+    const tasks = nodes.filter((node) => node.kind === "task").length;
+    return { tasks, links: allLinks.length, epics: nodes.length - tasks };
+  }, [nodes, allLinks.length]);
+  const miniOpen = !compact && (miniOverride ?? (!ticket && clipped));
+  const title = fullscreenTitle ?? (tasks ? "Tasks graph" : ticket ? "Connections" : "Map");
+  const message = systemState ?? (state === "filtered" ? (
+    <FilterEmptyState rows={session.issues.data ?? []} state={session.filters} context={session.filterContext} noun="dependencies" />
+  ) : state === "done" ? (
+    <EmptyState kind="done" title="Everything here is done" action={<EmptyStateAction onClick={() => setDoneMode("show")}>Show done tasks</EmptyStateAction>}>
+      Finished tasks are hidden from the graph.
+    </EmptyState>
+  ) : state === "empty" ? (
+    <GraphSystemState kind="empty" surface={tasks ? "graph" : ticket ? "relations" : "map"}
+      onAction={relateSlot ? () => openRelate() : undefined} />
+  ) : null);
+  const epicsSlot = ticket || !epics.length ? undefined : (
+    <EpicPicker variant="bar" epics={epics} selected={epicFilters} onToggleSelect={toggleEpicFilter} onClearSelection={clearEpicFilters}
+      collapsed={collapsed} onSetCollapse={setEpicCollapse} onCollapseAll={collapseAll} onExpandAll={expandAll} />
+  );
+  const peek = selection && displaying ? (
+    <GraphPeek selection={selection} variant={compact ? "sheet" : fullscreen ? "inspector" : "peek"}
+      onOpenTask={() => open(selection.nodeId)} onSelectNode={(id) => { clear(); select(id); requestAnimationFrame(() => center(id)); }} onClose={clearSelection} />
+  ) : null;
+  const dock = fullscreen && !compact;
+  const focused = keyboard && nodeMap.get(keyboard);
+  const announced = focused ? (focused.kind === "task" ? focused.task : focused.epic) : selection;
+  return (
+    <GraphFullscreen open={fullscreen} frame={frame} onClose={toggleFullscreen}>
+      <div ref={frame} className={fullscreen ? "staple-graph-frame staple-graph-fullscreen" : "staple-graph-frame"}
+        role={fullscreen ? "dialog" : undefined} aria-modal={fullscreen || undefined} aria-label={fullscreen ? title : undefined}
+        data-graph-surface={tasks ? "graph" : ticket ? "relations" : "map"}
+        data-graph-as-list={asList ? "" : undefined}
+        data-graph-active={emphasis.active ? "on" : undefined}
+        data-graph-dense={flowNodes.length + flowEdges.length > 350 ? "on" : undefined}
+        data-graph-done={doneMode} data-graph-hover={pointer ? "on" : undefined} data-graph-fullscreen={fullscreen ? "on" : undefined} data-graph-lod={lod}>
+        <GraphBar surface={tasks ? "graph" : ticket ? "relations" : "map"} fullscreen={fullscreen} fullscreenTitle={title}
+          compact={compact} onToggleFullscreen={toggleFullscreen}
+          counts={counts}
+          selection={selection} onClearSelection={clearSelection}
+          mode={mode} onMode={(next) => {
+            if (next === "path" && selected) { setPathTarget(selected); clearSelection(); setKeyboard(null); }
+            setMode(next);
+          }}
+          hasTarget={hasTarget || !!path} doneMode={doneMode} onDoneMode={setDoneMode}
+          asList={asList} onAsList={(value) => { clear(); setAsList(value); onAsListChange?.(value); }} showListToggle
+          keyOpen={keyOpen} keyHasExtra={extra} onToggleKey={toggleKey}
+          minimapOpen={miniOpen} onToggleMinimap={() => setMiniOverride(!miniOpen)} showMinimapToggle={!compact}
+          onAutoArrange={ticket || lanes ? undefined : autoArrange} onCopyLink={tasks ? copyLink : undefined}
+          copied={copied} onExport={(format) => void exportView(format)} epicsSlot={epicsSlot}
+          relateSlot={relateSlot ?? extraActions} lanesSlot={lanesSlot} disabled={!!systemState} />
+        <span aria-live="polite" className="sr-only">{announced ? `${selection?.id === announced.id ? "Selected" : "Focused"} ${announced.id}, ${announced.title}` : ""}</span>
+        {message ? <div className="staple-graph-stage flex items-center justify-center">{message}</div> : (asList ? (
+          <GraphEdgeList
+            nodes={nodes}
+            links={links}
+            resolved={(status) => isResolved(status as IssueStatus)}
+            onOpen={open}
+            localWorkspace={localWorkspace}
+            className={tasks ? undefined : "flex-none overflow-visible"}
+            footer={lanes && verified.length > 0 ? (
+              <VerifiedWithList lanes={lanes} edges={verified} nodes={nodes} resolved={(status) => isResolved(status as IssueStatus)} onOpen={open} localWorkspace={localWorkspace} />
+            ) : null}
+          />
         ) : (
-        <div className={oneLine ? "flex flex-nowrap items-center gap-1.5" : "flex flex-wrap items-center gap-1.5"}>
-          <GraphToolbar
-            mode={mode}
-            onMode={setMode}
-            doneMode={doneMode}
-            onDoneMode={setDoneMode}
-            hasTarget={hasTarget}
-            onExport={(format) => void exportView(format)}
-            {...(tasks ? { onCopyLink: copyLink } : {})}
-            copied={copied}
-          />
-          <EpicPicker
-            epics={epics}
-            selected={epicFilters}
-            onToggleSelect={toggleEpicFilter}
-            onClearSelection={clearEpicFilters}
-            collapsed={collapsed}
-            onSetCollapse={setEpicCollapse}
-            onCollapseAll={collapseAll}
-            onExpandAll={expandAll}
-          />
-          {/*
-            O4a's hand-off (STA-133): the label was lowercase because that file deliberately
-            left this button alone. Sentence case matches every other word in this row —
-            View, Copy link, Export — and the picker's Collapse all / Expand all.
-          */}
-          {/* In lanes nothing is dragged, so there is nothing to put back. */}
-          {lanes ? null : (
-            <Button type="button" variant="outline" size="sm" onClick={autoArrange}>
-              Auto-arrange
-            </Button>
-          )}
-          {actions ? <div className="flex items-center gap-1.5">{listToggle}{actions}</div> : listToggle}
-        </div>
-        )}
+          <div className="staple-graph-body">
+            <div ref={canvasBox} className="staple-graph-stage focus-ring-inset" data-testid="graph-canvas"
+              data-graph-sheet={compact && !dock && peek ? "on" : undefined}
+              tabIndex={0} role="application" aria-label="Dependency graph. Arrow keys move, Space selects, Enter opens, F toggles full screen, 1 fits."
+              onPointerOver={(event) => boundary(event, true)} onPointerOut={(event) => boundary(event, false)}
+              onPointerLeave={clear} onPointerCancel={clear}>
+              <ReactFlow<GraphFlowNode>
+                nodes={flowNodes} edges={overviewPaths ? noEdges : flowEdges} nodeTypes={nodeTypes} proOptions={proOptions} edgeTypes={edgeTypes} zIndexMode="manual"
+                nodesFocusable={false} edgesFocusable={false} disableKeyboardA11y panActivationKeyCode={null} deleteKeyCode={null}
+                nodesConnectable={false} nodesDraggable={!ticket && !lanes} elementsSelectable={false} zoomOnDoubleClick={false}
+                onlyRenderVisibleElements={flowNodes.length > 150 && (clipped || lod !== "far")}
+                onNodesChange={onNodesChange} onNodeDragStart={clear} onNodeDragStop={onNodeDragStop}
+                onNodeClick={onNodeClick} onNodeDoubleClick={onNodeDoubleClick}
+                // Without a click handler non-selectable edges get XYFlow's
+                // "inactive" class, which disables even the 14px hover target.
+                onEdgeClick={focusCanvas} onPaneClick={onPaneClick}
+                onMoveStart={clear} onViewportChange={moved} onMoveEnd={moveEnded}
+                defaultViewport={viewport.current} minZoom={0.001} maxZoom={2}>
+                <Background gap={20} size={1} />
+                {overviewPaths && <ViewportPortal><OverviewEdges geometry={overviewPaths} lit={emphasis.litEdges} /></ViewportPortal>}
+                {tasks && <RevealOnMap asked={revealAsked} selected={session.selection?.ref ?? null} target={revealTarget} />}
+                {miniOpen && <MiniMap pannable zoomable nodeColor={minimapColor} nodeStrokeWidth={0} className="!bg-card" />}
+              </ReactFlow>
+              <ZoomControls fit={fit} />
+              <GraphKey facts={facts} open={keyOpen} onToggle={toggleKey}
+                outsideOf={scope.kind === "milestone" ? "this milestone" : ticket ? "this task" : "this feature"} />
+              {edgeHover && <EdgeHoverPill info={edgeHover} />}
+              {!dock && peek}
+            </div>
+            {dock && peek}
+          </div>
+        ))}
       </div>
-      {asList ? (
-        <GraphEdgeList
-          {...listProps}
-          links={links}
-          className={tasks ? undefined : "flex-none overflow-visible"}
-          footer={lanes && verified.length > 0 ? <VerifiedWithList lanes={lanes} edges={verified} {...listProps} /> : null}
-        />
-      ) : (
-      <div ref={canvasBox} className={CANVAS_CLASS} data-testid="graph-canvas">
-        <ReactFlow<GraphFlowNode>
-          nodes={flowNodes}
-          edges={flowEdges}
-          nodeTypes={nodeTypes}
-          onNodesChange={onNodesChange}
-          onNodeDragStop={onNodeDragStop}
-          onNodeClick={onNodeClick}
-          onNodeMouseEnter={onNodeMouseEnter}
-          onNodeMouseLeave={onNodeMouseLeave}
-          // Dependencies are a store write, never a canvas gesture.
-          nodesConnectable={false}
-          {...(ticket || lanes ? { nodesDraggable: false } : {})}
-          elementsSelectable={false}
-          proOptions={{ hideAttribution: false }}
-          minZoom={0.1}
-          maxZoom={2}
-          // Only on the first arrangement: re-fitting after every poll would yank the
-          // viewport out from under someone who had zoomed in on a corner.
-          // A canvas inside another page frames itself (FitOnShape).
-          fitView={ticket || !!lanes || (tasks && fitOnArrival)}
-          // A phone frames the first screen of the graph at a readable zoom — phone-fit.ts.
-          // Checkpoint pills and lane labels extend beyond the task layout.
-          // Frame them on mount, including when the nodes arrive with fixed dimensions.
-          fitViewOptions={ticket || lanes ? { padding: 0.16, maxZoom: 1 } : fitOptions}
-        >
-          <Background gap={20} size={1} />
-          <Controls showInteractive={false} />
-          {/* A read-only canvas, and a Map inside another page, frame what they draw whenever its shape changes. */}
-          {tasks ? <RevealOnMap asked={revealAsked} selected={session.selection?.ref ?? null} target={revealTarget} /> : null}
-          {!tasks ? <FitOnShape signature={lanes ? `${signature}|lanes:${lanes.lanes.length}:${lanes.checkpointEdges.length}` : signature} readable={!ticket} nodes={layoutNodes} box={canvasBox} whole={lanes !== null} /> : null}
-          {ticket ? null : (
-          <MiniMap
-            pannable
-            zoomable
-            // A collapsed epic shows its AGGREGATE status, so the minimap keeps saying
-            // the same thing the canvas does at whatever level it is currently drawn.
-            nodeColor={minimapColor}
-            nodeStrokeWidth={0}
-            // On a phone the minimap is a third of the canvas and says less than the
-            // canvas beside it; pinch and drag do its job there.
-            className="!bg-card max-[719px]:!hidden"
-          />
-          )}
-        </ReactFlow>
-      </div>
-      )}
-    </>
+      {detail && <GraphDetail initial={detail} close={() => setDetail(null)} restoreFocus={focusCanvas} />}
+    </GraphFullscreen>
   );
 }
 
+/** Keep the bar (including Relate) in place through a first load or a retry.
+ * Mount the real graph with its data, so its initial folds use the actual shape. */
+export function GraphPending({ error, retry, scope, relateSlot, fullscreenTitle }: {
+  error?: Error; retry: () => void; scope?: GraphScope; relateSlot?: ReactNode; fullscreenTitle?: string;
+}) {
+  return (
+    <GraphCanvas graph={EMPTY_GRAPH} hiddenByFilter={NO_IDS} scope={scope} relateSlot={relateSlot} fullscreenTitle={fullscreenTitle}
+      systemState={<GraphSystemState kind={error ? "error" : "loading"} description={error?.message}
+        surface={!scope || scope.kind === "tasks" ? "graph" : scope.kind === "ticket" ? "relations" : "map"}
+        onAction={error ? retry : undefined} />} />
+  );
+}
+const EMPTY_GRAPH: Graph = { nodes: [], edges: [] };

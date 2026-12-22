@@ -1,62 +1,47 @@
 import { MapUsage } from "./MilestoneMap";
 /**
- * An EXPANDED epic, as a box its work is drawn inside — O4c (STA-135).
+ * An EXPANDED epic, as a box its work is drawn inside — O4c (STA-135), redrawn for STA-789.
  *
- * ── The other half of ClusterNode ────────────────────────────────────────────────────
+ * ── A box is a place, not a card ─────────────────────────────────────────────────────
  *
- * `ClusterNode` is this epic collapsed: one ticket-shaped card standing in for several.
- * This is the same epic open, and the two are deliberately built out of the same parts —
- * the same aggregate `data-status` driving the same `--sc` accent, the same status dot,
- * the same `resolved/total` badge, the same chevron in the same corner pointing the other
- * way. They even share an id (`clusterId`), so collapsing swaps one for the other in
- * place. A reader who collapses an epic should see the box shrink to a card, not see one
- * diagram replaced by a different one.
- *
- * What is NOT shared is the silhouette: a card is a thing, and a box is a place. Hence no
- * `staple-rf-node` card shadow here, a dashed-quiet border, and a translucent fill that
- * lets the canvas grid read through — the box has to be legible as background behind the
- * cards it holds, because that is literally where they sit.
+ * `ClusterNode` is this epic collapsed; this is the same epic open, and they share an id so
+ * collapsing swaps one for the other in place. The box is OPAQUE, in one of two tints that
+ * alternate by depth, so an arrow passing behind it never shows through and a card stepping
+ * back inside it can take the box's tint as its own fill (graph.css §3, §5).
  *
  * ── The children are NOT inside this DOM ─────────────────────────────────────────────
  *
- * React Flow renders sub-flow children as SIBLINGS of the parent in the viewport, offset
- * by the parent's position, not as descendants of this element. Three consequences worth
- * stating because each one looks like a bug from the outside:
+ * React Flow renders sub-flow children as SIBLINGS of the parent, offset by its position.
+ * Three consequences, each of which looks like a bug from outside:
  *
- *   1. Nothing here can be laid out around the members. The header's height is a
- *      CONSTANT that `graph-layout.ts` insets the contents by (`CONTAINER_HEADER_H`), and
- *      a header that grew past it would sit on top of the first row of cards. Hence the
- *      fixed height and the truncation.
- *   2. Dimming this box does not dim its contents; they are separate nodes with their own
- *      opacity. `dimContainers` is what stops a ghost outline being drawn around bright
- *      cards — a box is only dim when everything in it is.
- *   3. The BODY of the box is `pointer-events: none`, and this is the one real design
- *      decision in the file. An expanded epic can cover most of the canvas, and a body
- *      that took the pointer would mean no panning, no marquee, and a click on empty
- *      space inside a box opening a detail panel for the epic. So the HEADER is the drag
- *      handle and the click target — the title-bar idiom, which is what a box that can be
- *      moved as a unit looks like everywhere else — and the interior belongs to the
- *      cards drawn over it and to the canvas underneath.
+ *   1. Nothing here can be laid out around the members. The header is a CONSTANT height
+ *      inside `CONTAINER_HEADER_H`, which `graph-layout.ts` insets the contents by.
+ *   2. Stepping this box back does not step its contents back; they are separate nodes with
+ *      their own state. A box steps back only when everything inside it has.
+ *   3. The BODY takes no pointer. An open epic can cover most of the canvas, and a body that
+ *      took the pointer would mean no panning over it and a hover on empty space inside it
+ *      lighting the whole box. So only `.staple-epic-header` opts in: it is the drag handle,
+ *      the click target and the only part that reports pointer enter and leave
+ *      (`EpicHeaderHandlers`). Its events still bubble to React Flow's node handlers unless a
+ *      handler stops them.
  */
-import { memo } from "react";
-import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
+import { memo, useCallback, type CSSProperties } from "react";
+import { Handle, Position, useStore, type NodeProps, type Node, type ReactFlowState } from "@xyflow/react";
 import { ChevronDown } from "lucide-react";
 import { KindGlyph } from "@/components/task-list";
-import { cn } from "@/lib/utils";
-import { EpicProgress } from "./EpicProgress";
+import { isResolvedStatus } from "@/lib/settings";
 import type { IssueKind } from "@/lib/types";
+import type { EpicHeaderHandlers, GraphNodePresentation } from "./graph-contract";
+import { EpicProgress } from "./EpicProgress";
 import type { EpicSummary } from "./graph-clusters";
-import { CONTAINER_HEADER_H, CONTAINER_PAD } from "./graph-layout";
+import { CONTAINER_HEADER_H } from "./graph-layout";
+import { presentationAttributes, type LegacyEmphasis } from "./TaskNode";
 
-export interface EpicContainerNodeData extends Record<string, unknown> {
+export interface EpicContainerNodeData extends GraphNodePresentation, EpicHeaderHandlers, LegacyEmphasis, Record<string, unknown> {
   epic: EpicSummary;
   /** Hub mode prefixes the identifier with its workspace, as every other view does. */
   showWorkspace: boolean;
-  /** Outside the emphasis — and, for a box, only when nothing inside it is lit. */
-  dim: boolean;
-  /** The node the emphasis is being traced FROM. */
-  focused: boolean;
-  /** The measured box, from `compoundLayout`. Declared, never inferred — see GraphView. */
+  /** The measured box, from `compoundLayout`. Declared, never inferred. */
   width: number;
   height: number;
   /** Collapse this epic back to a super-node. The mirror of ClusterNode's `onExpand`. */
@@ -64,97 +49,105 @@ export interface EpicContainerNodeData extends Record<string, unknown> {
   /** Drawn in the unified workflow's grammar; `home` is the page's workspace (null: All workspaces). */
   unified?: true;
   home?: string | null;
+  /**
+   * Something inside this box is lit, origin or selected while the canvas traces: the box keeps
+   * its strength while the rest of the canvas steps back (`data-graph-has-lit`, graph.css §5).
+   */
+  hasLit?: boolean;
 }
 
 export type EpicContainerFlowNode = Node<EpicContainerNodeData, "container">;
 
+/** A frame label is drawn at far zoom only where its box is at least this wide on screen (spec §3). */
+export const FRAME_LABEL_MIN_PX = 96;
 /**
- * The kind mark — the SHARED glyph since R5e (STA-185), as O4c's placeholder asked.
- *
- * This was a hard-coded `Layers` with a note saying it should become `<KindGlyph/>` the
- * moment one existed, for the reason the note gave: a second vocabulary of kind icons in
- * the graph is how a canvas and a list start disagreeing about what an epic looks like.
- * It now resolves the workspace's CONFIGURED appearance, like every other surface, so a
- * glyph changed in settings changes here too — and `EpicPicker`'s mark beside it is the
- * same component at the same 14px, which is why the popover and the canvas agree.
- *
- * `size={14}` is `EpicPicker`'s graph size, not the row's 12: this bar is 10px mono type
- * and sits beside a 6px status dot. `data-epic-kind` survives as its own attribute — the
- * shared glyph spells its seam `data-issue-kind`, and the canvas tests query this one.
- *
- * `kind: undefined` means an older server omitted the field, never "no kind".
+ * ...and only where the header strip it is drawn in is at least this tall on screen. The label
+ * lives in the strip the layout keeps clear above the first row (`CONTAINER_HEADER_H`), so no
+ * card ever covers it; under this height its type would be too small to read (graph.css §7).
+ */
+export const FRAME_LABEL_MIN_STRIP_PX = 10;
+
+/**
+ * The kind mark: the SHARED glyph (R5e, STA-185), resolving the workspace's configured
+ * appearance like every other surface, at EpicPicker's 14px so the popover and the canvas
+ * agree. `data-epic-kind` survives as its own attribute for the canvas tests.
  */
 function EpicKindMark({ kind }: { kind?: IssueKind }) {
   return (
-    <span className="inline-flex shrink-0 text-muted-foreground" data-epic-kind={kind ?? "epic"}>
+    <span className="inline-flex shrink-0 text-text-tertiary" data-epic-kind={kind ?? "epic"}>
       <KindGlyph kind={kind ?? "epic"} size={14} labelled={false} />
     </span>
   );
 }
 
-export const EpicContainerNode = memo(function EpicContainerNode({
-  data,
-}: NodeProps<EpicContainerFlowNode>) {
-  const { epic, showWorkspace, dim, focused, width, height, onCollapse } = data;
+export const EpicContainerNode = memo(function EpicContainerNode({ id, data }: NodeProps<EpicContainerFlowNode>) {
+  const { epic, showWorkspace, width, height, onCollapse } = data;
+  // Re-renders only when the answer flips, not on every pan or zoom frame.
+  const labelFits = useStore(useCallback((state: ReactFlowState) => {
+    const zoom = state.transform[2];
+    return zoom * width >= FRAME_LABEL_MIN_PX && zoom * CONTAINER_HEADER_H >= FRAME_LABEL_MIN_STRIP_PX;
+  }, [width]));
+  const number = `${showWorkspace ? `${epic.workspace} · ` : ""}${epic.id}`;
 
   return (
     <div
       data-status={epic.status}
       data-issue={epic.id}
       data-container={epic.id}
-      data-dim={dim ? "" : undefined}
-      style={{ width, height }}
-      className={cn(
-        "staple-epic-container staple-accent-edge relative rounded-lg border",
-        focused && "border-ring ring-1 ring-ring",
-      )}
+      data-graph-label-fits={labelFits ? "" : undefined}
+      data-graph-has-lit={data.hasLit ? "" : undefined}
+      {...presentationAttributes(data, { done: isResolvedStatus(epic.status) })}
+      style={{ width, height, "--graph-header": CONTAINER_HEADER_H } as CSSProperties}
+      className="staple-epic-container"
     >
       {/*
-        Handles sit on the box edge, which is the whole point of the boundary rule in
-        `boundaryEdges`: when the far side is collapsed, one arrow lands HERE rather than
-        nine landing on nine cards inside. Left/Right because the arrangement is LR.
+        Handles sit on the box edge: when the far side is collapsed, one arrow lands HERE
+        rather than nine landing on nine cards inside. Left/Right because the arrangement is LR.
       */}
       <Handle type="target" position={Position.Left} isConnectable={false} className="!opacity-0" />
       <Handle type="source" position={Position.Right} isConnectable={false} className="!opacity-0" />
 
-      {/*
-        The header: drag handle, click target, and the only part of the box that takes
-        the pointer. See the file header for why the interior does not.
-      */}
       <div
-        className="staple-epic-container-bar flex items-center gap-1.5 px-2 font-mono text-[10px] text-muted-foreground"
-        style={{ height: CONTAINER_HEADER_H - CONTAINER_PAD / 2 }}
+        className="staple-epic-header"
+        onPointerEnter={data.onHeaderPointerEnter ? (event) => data.onHeaderPointerEnter?.(id, event) : undefined}
+        onPointerLeave={data.onHeaderPointerLeave ? (event) => data.onHeaderPointerLeave?.(id, event) : undefined}
+        onClick={data.onHeaderClick ? (event) => data.onHeaderClick?.(id, event) : undefined}
+        onDoubleClick={data.onHeaderDoubleClick ? (event) => data.onHeaderDoubleClick?.(id, event) : undefined}
       >
-        {/* Same status dot as TaskNode and ClusterNode — here the AGGREGATE status. */}
-        <span className="size-1.5 shrink-0 rounded-full bg-[var(--sc,var(--border))]" aria-hidden />
-        <EpicKindMark kind={epic.kind} />
-        <span className="shrink-0">
-          {showWorkspace ? `${epic.workspace} · ` : ""}
-          {epic.id}
-        </span>
-        <span className="truncate font-sans text-[11px] font-medium text-card-foreground">
-          {epic.title}
-        </span>
-        <MapUsage node={epic} />
-        <EpicProgress resolved={epic.resolved} total={epic.total} />
         <button
           type="button"
           // nodrag: a press on the chevron must not become a drag of the whole box.
-          // stopPropagation: it must not ALSO reach onNodeClick and open the panel behind.
-          // Touch: the house 44px button rule (unlayered, hence the `!`) would push the title out of this fixed-size
-          // node, so the button keeps its drawn size and a ::before carries the target. On touch it
-          // reaches 10px up and about 8px right (the node clips past those), 28px down and 24px
-          // left, over the count: past 44px on screen from the tablet's minimum zoom of 1 up
-          // (graph/phone-fit.ts).
-          className="nodrag relative shrink-0 rounded-sm p-0.5 leading-none hover:bg-muted pointer-coarse:min-h-0! before:absolute before:-inset-3 before:content-[''] pointer-coarse:before:-top-2.5 pointer-coarse:before:-right-4 pointer-coarse:before:-bottom-7 pointer-coarse:before:-left-6"
+          // stopPropagation: it must not ALSO reach the header's or the node's click.
+          // Touch: the house 44px rule would push the title out of this fixed header, so the
+          // button keeps its drawn size and a ::before carries the target.
+          // One tab stop per canvas (spec §4): the canvas's keyboard walk reaches a box, not its
+          // chevron, so opening every epic adds no tab stops.
+          tabIndex={-1}
+          className="staple-epic-chevron nodrag pointer-coarse:min-h-0! before:absolute before:-inset-3.5 before:content-['']"
           aria-label={`collapse ${epic.id}`}
+          title="Collapse"
           onClick={(event) => {
             event.stopPropagation();
             onCollapse(epic.id);
           }}
+          onDoubleClick={(event) => event.stopPropagation()}
         >
-          <ChevronDown className="size-3" aria-hidden />
+          <ChevronDown className="size-3.5" aria-hidden />
         </button>
+        <EpicKindMark kind={epic.kind} />
+        <span className="staple-epic-id">{number}</span>
+        <span className="staple-epic-title">{epic.title}</span>
+        <MapUsage node={epic} />
+        <EpicProgress resolved={epic.resolved} total={epic.total} />
+      </div>
+
+      {/* Mid and far zoom: the header becomes this frame label, at a constant size on screen. */}
+      <div className="staple-epic-label" aria-hidden>
+        <span className="staple-epic-id">{number}</span>
+        {epic.title}
+        <span className="staple-epic-count">
+          {epic.resolved}/{epic.total}
+        </span>
       </div>
     </div>
   );

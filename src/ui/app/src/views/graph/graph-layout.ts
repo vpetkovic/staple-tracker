@@ -11,6 +11,7 @@
  * auto-arrange restores you to.
  */
 import dagre from "@dagrejs/dagre";
+import { edgeKey } from "@/lib/graph-lineage";
 
 /**
  * Node box, in pixels. Shared with TaskNode.tsx's card, and it has to be: dagre packs
@@ -134,7 +135,7 @@ export function graphSignature(
   nodes: readonly CompoundNode[],
   edges: readonly LayoutEdge[],
 ): string {
-  const ids = nodes.map((n) => (n.parent ? `${n.id}<${n.parent}` : n.id)).sort();
+  const ids = nodes.map((n) => `${n.container ? "[]" : ""}${n.id}${n.parent ? "<" + n.parent : ""}`).sort();
   const pairs = edges.map((e) => `${e.from}>${e.to}`).sort();
   return `${ids.join(",")}|${pairs.join(",")}`;
 }
@@ -273,8 +274,17 @@ export function compoundLayout(
   nodes: readonly CompoundNode[],
   edges: readonly LayoutEdge[],
 ): CompoundLayout {
-  return arrange(nodes, edges, null);
+  const signature = graphSignature(nodes, edges);
+  const hit = layoutCache.get(signature);
+  if (hit) return hit;
+  const layout = arrange(nodes, edges, null);
+  if (layoutCache.size >= 8) layoutCache.delete(layoutCache.keys().next().value!);
+  layoutCache.set(signature, layout);
+  return layout;
 }
+
+// Canonical geometry is immutable. Manual arrangements never enter this cache.
+const layoutCache = new Map<string, CompoundLayout>();
 
 /**
  * The arrangement as it currently stands — O4d (STA-136). The argument `relayout` needs
@@ -295,56 +305,86 @@ export interface LayoutSnapshot {
   sizes: Record<string, Size>;
 }
 
-/**
- * The compound arrangement, RE-RUN ONLY WHERE THE SHAPE MOVED — O4d (STA-136).
- *
- * ── The observation this is built on ─────────────────────────────────────────────────
- *
- * A fold does not change any level's child SET. `collapseGraph` replaces a collapsed
- * epic's members with the cluster `epic:E`; `containerize` turns that same id into a box
- * and puts the members inside it. O4c made the container REUSE the cluster id, so `epic:E`
- * is present either way, at the same level, under the same string. What a fold changes is
- * therefore only: the members of E's own level, which appear or vanish.
- *
- * So "lay out only the container that was toggled" needs no argument saying which one was
- * toggled. It falls out of a rule about the data:
- *
- *   A LEVEL IS RE-LAID OUT IFF ONE OF ITS DIRECT CHILDREN IS NOT SETTLED, where a node is
- *   settled when it was on the canvas before, IN THE SAME BOX, with a position.
- *
- * Expanding E: E's members are new, so E's level is stale and dagre runs for E alone. The
- * top level's children are all settled, so it is not touched and every coordinate out
- * there is the same OBJECT it was — not merely equal, identical. Collapsing E: its members
- * are gone and nothing is new anywhere, so NO level is stale and nothing moves at all.
- *
- * Deriving it from the data rather than from the call site is what makes it also cover the
- * cases nobody would remember to pass in: a fold arriving from a shared link, an epic
- * revealed by an epic-filter change, and a nested epic that was ALREADY expanded when its
- * parent opened — its box needs laying out too, it is deeper, and `containersDeepestFirst`
- * already runs it first.
- *
- * ── What still moves, and why that is the ticket rather than a defect ─────────────────
- *
- * An expanded box is bigger than the cluster it replaced and nothing moves out of its way,
- * so it can overlap its neighbours. "Every other node keeps its coordinates" and
- * "auto-arrange is the only thing that moves everything" together say exactly that. The
- * viewport fit is the answer — you are looking INSIDE the epic, not at the board — and
- * auto-arrange is the gesture that tidies the board. Written down so that nobody later
- * reads the overlap as a bug and repairs it by re-seeding.
- *
- * A level that IS stale re-lays out all of its children, settled ones included. That is
- * deliberate and it is the pre-O4d behaviour for the one case that reaches it — a genuinely
- * new ticket arriving on the top level. Keeping some coordinates and taking dagre's for the
- * rest would place the newcomer relative to an arrangement that no longer exists, i.e. on
- * top of something. `mergePositions` still layers the stored arrangement back over the
- * result, so anything the user had dragged returns to where they dragged it.
- */
+/** Reuse settled levels, then make room for expanded boxes from the inside out. */
 export function relayout(
   nodes: readonly CompoundNode[],
   edges: readonly LayoutEdge[],
   previous: LayoutSnapshot | null,
 ): CompoundLayout {
-  return arrange(nodes, edges, previous);
+  if (!previous) return compoundLayout(nodes, edges);
+  const layout = arrange(nodes, edges, previous);
+  return separateBoxes(nodes, layout);
+}
+
+/** A collapsed card and its expanded box share an id and top-left. Preserve
+ * those anchors and the order within a rank. Sweep ranks left to right and
+ * cards top to bottom, reserving space for each box before placing the next.
+ * Each level sorts once, with no pairwise intersection scan. */
+export function separateBoxes(nodes: readonly CompoundNode[], layout: CompoundLayout): CompoundLayout {
+  const levels = levelsOf(nodes);
+  const positions = { ...layout.positions };
+  const sizes = { ...layout.sizes };
+  for (const level of [...containersDeepestFirst(nodes), ""]) {
+    const kids = levels.get(level);
+    if (!kids?.some((node) => node.container)) continue;
+    const columns = new Map<number, string[]>();
+    for (const { id } of kids) {
+      const x = positions[id]!.x;
+      const column = columns.get(x);
+      if (column) column.push(id);
+      else columns.set(x, [id]);
+    }
+    // Reserve vertical room within each column first. The horizontal sweep
+    // below only shifts cards whose vertical spans actually intersect.
+    const rows = new Set<number>();
+    for (const column of columns.values()) {
+      let bottom = -Infinity;
+      column.sort((a, b) => positions[a]!.y - positions[b]!.y);
+      for (const id of column) {
+        const at = positions[id]!;
+        const y = at.y < bottom ? bottom + NODE_SEP : at.y;
+        if (y !== at.y) positions[id] = { x: at.x, y };
+        bottom = y + sizeOf(id, sizes).height;
+        rows.add(y);
+        rows.add(bottom);
+      }
+    }
+    // Range maximum on compressed y intervals. A very tall box costs the
+    // same O(log n) as a card. No iteration over empty pixels or columns.
+    const row = new Map([...rows].sort((a, b) => a - b).map((y, i) => [y, i]));
+    const max = new Float64Array(rows.size * 4).fill(-Infinity);
+    const cover = new Float64Array(max.length).fill(-Infinity);
+    function reserve(start: number, end: number, right: number, i = 1, low = 0, high = row.size): number {
+      if (end <= low || high <= start) return -Infinity;
+      const before = max[i]!;
+      max[i] = Math.max(before, right);
+      if (start <= low && high <= end) {
+        cover[i] = Math.max(cover[i]!, right);
+        return before;
+      }
+      const middle = (low + high) >>> 1;
+      return Math.max(cover[i]!, reserve(start, end, right, 2 * i, low, middle), reserve(start, end, right, 2 * i + 1, middle, high));
+    }
+    for (const [x, column] of [...columns].sort(([a], [b]) => a - b)) {
+      for (const id of column) {
+        const { y } = positions[id]!;
+        const box = sizeOf(id, sizes);
+        const start = row.get(y)!;
+        const end = row.get(y + box.height)!;
+        const right = reserve(start, end, x + box.width);
+        if (x < right) {
+          positions[id] = { x: right + RANK_SEP, y };
+          reserve(start, end, right + RANK_SEP + box.width);
+        }
+      }
+    }
+    if (level) {
+      const needed = boxFor(kids.map((kid) => kid.id), positions, sizes);
+      const size = sizes[level]!;
+      sizes[level] = { width: Math.max(size.width, needed.width), height: Math.max(size.height, needed.height) };
+    }
+  }
+  return { positions, sizes };
 }
 
 /**
@@ -390,18 +430,31 @@ function arrange(
    * one, an ancestor when it is nested deeper, `null` when it is not inside `level` at
    * all (which is also the answer for an edge naming a node we are not drawing).
    */
-  const withinLevel = (id: string, level: string): string | null => {
+  // Project each dependency onto its lowest common sibling level only.
+  const byLevel = new Map<string, Map<string, LayoutEdge>>();
+  const path = (id: string) => {
+    const result: string[] = [];
     const seen = new Set<string>();
     let cursor: string | null = id;
-    while (cursor !== null && !seen.has(cursor)) {
+    while (cursor && parentOf.has(cursor) && !seen.has(cursor)) {
       seen.add(cursor);
-      const parent = parentOf.get(cursor);
-      if (parent === undefined) return null; // not a node we are drawing
-      if ((parent ?? "") === level) return cursor;
-      cursor = parent;
+      result.push(cursor);
+      cursor = parentOf.get(cursor) ?? null;
     }
-    return null;
+    return result.reverse();
   };
+  for (const edge of edges) {
+    const a = path(edge.from);
+    const b = path(edge.to);
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    if (!a[i] || !b[i]) continue;
+    const level = a[i - 1] ?? "";
+    const projected = { from: a[i]!, to: b[i]! };
+    let bucket = byLevel.get(level);
+    if (!bucket) byLevel.set(level, bucket = new Map());
+    bucket.set(edgeKey(projected.from, projected.to), projected);
+  }
 
   const layoutLevel = (level: string): void => {
     const kids = levels.get(level) ?? [];
@@ -410,36 +463,45 @@ function arrange(
       return;
     }
 
-    const g = new dagre.graphlib.Graph({ multigraph: true });
-    g.setGraph({ rankdir: "LR", ranksep: RANK_SEP, nodesep: NODE_SEP, marginx: 0, marginy: 0 });
-    g.setDefaultEdgeLabel(() => ({}));
-
-    for (const kid of kids) g.setNode(kid.id, { ...sizeOf(kid.id, sizes) });
-    for (const edge of edges) {
-      const from = withinLevel(edge.from, level);
-      const to = withinLevel(edge.to, level);
-      // An edge naming a node we are not drawing would make dagre invent it as a
-      // zero-size node and open a hole in the layout. Cross-workspace edges into a
-      // workspace file that is not on this machine do exactly that.
-      if (from === null || to === null || from === to) continue;
-      // multigraph + an explicit name: a duplicated dependency row must not silently
-      // replace its twin, which is what setEdge without a name would do. Two members of
-      // the same pair of boxes lift to the SAME name here, which is correct — they are
-      // one ranking constraint, not two.
-      g.setEdge(from, to, {}, `${from}>${to}`);
-    }
-
-    dagre.layout(g);
-
-    // dagre reports node CENTRES; React Flow positions by top-left corner.
+    const links = Array.from(byLevel.get(level)?.values() ?? []);
     const corners = new Map<string, XY>();
-    for (const kid of kids) {
-      const laid = g.node(kid.id) as { x?: number; y?: number } | undefined;
-      const box = sizeOf(kid.id, sizes);
-      corners.set(kid.id, {
-        x: (laid?.x ?? 0) - box.width / 2,
-        y: (laid?.y ?? 0) - box.height / 2,
+    if (kids.length > 150 || links.length > 450) {
+      // Dagre inserts dummy nodes for every skipped rank, potentially millions
+      // for dense graphs. Longest-path ranks bound work to O(V + E) here.
+      const ranks = dependencyRanks(kids, links);
+      const widths: number[] = [];
+      const heights: number[] = [];
+      for (const { id } of kids) {
+        const rank = ranks.get(id) ?? 0;
+        const size = sizeOf(id, sizes);
+        widths[rank] = Math.max(widths[rank] ?? 0, size.width);
+        heights[rank] = (heights[rank] ?? 0) + size.height + NODE_SEP;
+      }
+      const maxHeight = Math.max(...heights);
+      const left: number[] = [];
+      let x = 0;
+      widths.forEach((width, i) => {
+        left[i] = x;
+        heights[i] = (maxHeight - heights[i]!) / 2;
+        x += width + RANK_SEP;
       });
+      for (const { id } of kids) {
+        const rank = ranks.get(id) ?? 0;
+        corners.set(id, { x: left[rank]!, y: heights[rank]! });
+        heights[rank] = heights[rank]! + sizeOf(id, sizes).height + NODE_SEP;
+      }
+    } else {
+      const g = new dagre.graphlib.Graph({ multigraph: true });
+      g.setGraph({ rankdir: "LR", ranksep: RANK_SEP, nodesep: NODE_SEP, marginx: 0, marginy: 0 });
+      g.setDefaultEdgeLabel(() => ({}));
+      for (const kid of kids) g.setNode(kid.id, { ...sizeOf(kid.id, sizes) });
+      for (const { from, to } of links) g.setEdge(from, to, {}, `${from}>${to}`);
+      dagre.layout(g);
+      for (const kid of kids) {
+        const laid = g.node(kid.id);
+        const box = sizeOf(kid.id, sizes);
+        corners.set(kid.id, { x: laid.x - box.width / 2, y: laid.y - box.height / 2 });
+      }
     }
 
     const originX = level === "" ? OUTER_MARGIN : CONTAINER_PAD;
@@ -630,4 +692,38 @@ export function mergePositions(
     if (id in merged) merged[id] = position;
   }
   return merged;
+}
+
+/** Iterative DFS keeps long chains off the call stack. In reverse finish order
+ * only back edges point backwards. Ignore those for ranking, never for drawing. */
+function dependencyRanks(nodes: readonly LayoutNode[], links: readonly LayoutEdge[]) {
+  const next = new Map(nodes.map(({ id }) => [id, [] as string[]]));
+  for (const { from, to } of links) next.get(from)!.push(to);
+  const seen = new Set<string>();
+  const order: string[] = [];
+  for (const { id } of nodes) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const stack = [{ id, cursor: 0 }];
+    while (stack.length) {
+      const frame = stack[stack.length - 1]!;
+      const child = next.get(frame.id)![frame.cursor++];
+      if (child === undefined) {
+        order.push(frame.id);
+        stack.pop();
+      } else if (!seen.has(child)) {
+        seen.add(child);
+        stack.push({ id: child, cursor: 0 });
+      }
+    }
+  }
+  const ranks = new Map<string, number>();
+  for (const id of order.reverse()) {
+    seen.delete(id);
+    const rank = ranks.get(id) ?? 0;
+    for (const child of next.get(id)!) {
+      if (seen.has(child)) ranks.set(child, Math.max(ranks.get(child) ?? 0, rank + 1));
+    }
+  }
+  return ranks;
 }

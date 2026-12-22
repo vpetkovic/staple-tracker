@@ -161,7 +161,7 @@ export interface BridgedEdge<E> {
  * WITHOUT THIS, HIDING DONE WORK LIES. A plan where `A → done → C` becomes two
  * disconnected islands the moment finished work is hidden, and a graph that shows two
  * unrelated boxes when they are in fact one chain is worse than a cluttered one — the
- * clutter is honest. So every path that ran through a hidden node is redrawn as a single
+ * clutter is honest. So a path that ran through a hidden node is redrawn as a single
  * arrow between the visible ends, and drawn dotted so it is never mistaken for a
  * dependency somebody actually recorded.
  *
@@ -179,11 +179,20 @@ export function bridgeResolved<E extends PlanningEdge>(
   const direct: BridgedEdge<E>[] = [];
   const bridged = new Map<string, BridgedEdge<E>>();
 
+  // A hidden hub can turn a few hundred dependencies into tens of
+  // thousands of inferred pairs. Bound both single hubs and chained fans.
+  const maxDerived = Math.min(4096, Math.max(64, edges.length));
   const outgoing = new Map<string, E[]>();
+  const incoming = new Map<string, number>();
   for (const edge of edges) {
+    if (hidden.has(edge.to)) incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
+    if (!hidden.has(edge.from)) continue;
     const bucket = outgoing.get(edge.from);
     if (bucket) bucket.push(edge);
     else outgoing.set(edge.from, [edge]);
+  }
+  for (const [id, list] of outgoing) {
+    if ((incoming.get(id) ?? 0) * list.length > 64) outgoing.delete(id);
   }
 
   const seenDirect = new Set<string>();
@@ -194,10 +203,12 @@ export function bridgeResolved<E extends PlanningEdge>(
       seenDirect.add(planKey(edge.from, edge.to));
       continue;
     }
+    // Never cap direct edges, including ones later in the input.
+    if (!outgoing.has(edge.to) || bridged.size >= maxDerived) continue;
     // Into the hidden region: keep walking until visible ground.
     const visited = new Set<string>([edge.to]);
     const queue = [edge.to];
-    while (queue.length > 0) {
+    while (queue.length > 0 && bridged.size < maxDerived) {
       const current = queue.pop()!;
       for (const next of outgoing.get(current) ?? []) {
         if (hidden.has(next.to)) {
@@ -210,6 +221,7 @@ export function bridgeResolved<E extends PlanningEdge>(
         const key = planKey(edge.from, next.to);
         if (!bridged.has(key)) {
           bridged.set(key, { edge, from: edge.from, to: next.to, derived: true });
+          if (bridged.size >= maxDerived) break;
         }
       }
     }
@@ -218,21 +230,7 @@ export function bridgeResolved<E extends PlanningEdge>(
   return [...direct, ...[...bridged.values()].filter((b) => !seenDirect.has(planKey(b.from, b.to)))];
 }
 
-/**
- * Which set of ids the canvas should light, given everything that could want a say.
- *
- * HOVER WINS. It is the most recent thing the user did and it is transient; a planning
- * mode is a standing question that the pointer is temporarily interrupting. The other
- * order — mode outranks hover — makes the graph stop reacting to the pointer while a mode
- * is on, which reads as the page having frozen. Letting go restores the mode, so it never
- * has to be re-armed.
- *
- * Selection is last because it is the stickiest and least deliberate of the three: a
- * ticket stays selected long after you stopped asking about it.
- *
- * `null` means nothing is emphasized and therefore NOTHING dims — the same contract
- * `lineage === null` has carried since G1.
- */
+/** A pointer preview replaces the pinned chain, which in turn supersedes mode dimming. */
 export function emphasisFor(input: {
   hoverLineage: Emphasis | null;
   mode: PlanningMode;
@@ -241,11 +239,12 @@ export function emphasisFor(input: {
   selectionLineage: Emphasis | null;
 }): Emphasis | null {
   if (input.hoverLineage) return input.hoverLineage;
+  if (input.selectionLineage) return input.selectionLineage;
   if (input.mode === "frontier" && input.frontierSet) {
     // Frontier is a statement about NODES. Lighting the edges between two ready tickets
     // would suggest a relationship between them; being ready together is not one.
     return { nodes: input.frontierSet, edges: new Set() };
   }
   if (input.mode === "path" && input.pathChain) return input.pathChain;
-  return input.selectionLineage;
+  return null;
 }

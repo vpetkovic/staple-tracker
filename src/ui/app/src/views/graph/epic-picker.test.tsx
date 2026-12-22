@@ -65,6 +65,7 @@ function picker(input: {
   epics?: readonly (typeof EPICS)[number][];
   selected?: string[];
   collapsed?: string[];
+  variant?: "row" | "bar";
 }): string {
   return renderToStaticMarkup(
     <EpicPicker
@@ -76,6 +77,7 @@ function picker(input: {
       onSetCollapse={noop}
       onCollapseAll={noop}
       onExpandAll={noop}
+      {...(input.variant ? { variant: input.variant } : {})}
     />,
   );
 }
@@ -276,5 +278,20 @@ describe("the row reads like the search popup's row", () => {
 
   it("gives the search box a name, since it has no visible label", () => {
     expect(body({})).toContain('aria-label="Search epics"');
+  });
+});
+
+describe("in the canvas's 40px bar (STA-789)", () => {
+  it("draws the trigger at the bar's 28px, truncating its label rather than wrapping", () => {
+    const markup = picker({ selected: ["E1"], collapsed: ["E2", "E3"], variant: "bar" });
+    expect(trigger(markup)).toMatch(/class="[^"]*\bh-7\b/);
+    expect(markup).toMatch(/<span class="min-w-0 truncate">Epics: 1 selected · 2 collapsed<\/span>/);
+    // The label is still the accessible name; nothing covers it.
+    expect(trigger(markup)).not.toContain("aria-label");
+  });
+
+  it("keeps the chips out of the bar, where they would grow it", () => {
+    expect(picker({ selected: ["E1"], variant: "bar" })).not.toContain("data-epic-chips");
+    expect(picker({ selected: ["E1"] })).toContain("data-epic-chips");
   });
 });

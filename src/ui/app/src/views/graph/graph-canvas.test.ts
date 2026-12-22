@@ -26,15 +26,18 @@
 import { describe, expect, it } from "vitest";
 import type { GraphEdge, GraphNode } from "@/lib/types";
 import {
+  committedBounds,
   canvasDimmed,
   canvasFlowEdges,
   canvasFlowNodes,
   canvasTicket,
   expandedCanvasShape,
   reuseUnchangedNodes,
+  walkGraph,
 } from "./graph-canvas";
+import { frameViewport } from "./phone-fit";
 import { absolutePositions, compoundLayout } from "./graph-layout";
-import { lineageOf } from "../../lib/graph-lineage";
+import { buildLineageIndex, lineageOf } from "../../lib/graph-lineage";
 
 const node = (id: string, parent: string | null, extra: Partial<GraphNode> = {}): GraphNode => ({
   id,
@@ -213,7 +216,10 @@ describe("canvasFlowNodes", () => {
   const byId = new Map(flow.map((box) => [box.id, box]));
 
   it("registers each box against the component that draws it", () => {
-    expect(byId.get("epic:F")!.type).toBe("container");
+    expect(byId.get("epic:F")).toMatchObject({
+      type: "container", dragHandle: ".staple-epic-header", style: { pointerEvents: "none" }, zIndex: -1,
+    });
+    expect(byId.get("C1")).toMatchObject({ focusable: false, zIndex: 10 });
     expect(byId.get("C1")!.type).toBe("task");
   });
 
@@ -239,11 +245,11 @@ describe("canvasFlowNodes", () => {
     expect(byId.get("epic:F")!.data.focused).toBe(true);
     expect(byId.get("C1")!.data.focused).toBe(false);
     expect(byId.get("C1")!.draggable).toBe(false);
-    expect(byId.get("UP")!.className).toBe("staple-relation-unresolved");
-    expect(byId.get("C1")!.className).toBeUndefined();
+    expect(byId.get("UP")!.className).toContain("staple-relation-unresolved");
+    expect(byId.get("C1")!.className).toContain("staple-state-rest");
   });
 
-  it("leaves draggability and class alone when the caller says nothing", () => {
+  it("leaves draggability alone when the caller says nothing", () => {
     const plain = canvasFlowNodes({
       nodes: shape.nodes,
       containment: shape.containment,
@@ -257,11 +263,11 @@ describe("canvasFlowNodes", () => {
       onCollapse: () => {},
     });
     expect(plain[0]!.draggable).toBeUndefined();
-    expect(plain[0]!.className).toBeUndefined();
+    expect(plain[0]!.className).toContain("staple-state-rest");
     expect(plain.every((box) => box.data.showWorkspace === true)).toBe(true);
   });
 
-  it("fades resolved work without letting fade fight dim", () => {
+  it("keeps done as a fact even while dimmed", () => {
     const faded = canvasFlowNodes({
       nodes: shape.nodes,
       containment: shape.containment,
@@ -275,8 +281,8 @@ describe("canvasFlowNodes", () => {
       onCollapse: () => {},
     });
     const at = new Map(faded.map((box) => [box.id, box]));
-    expect(at.get("C1")!.style).toEqual({ opacity: 0.32 });
-    // Already dim: the class owns the opacity and an inline style would outrank it.
+    expect(at.get("C1")!.style).toBeUndefined();
+    expect(at.get("C2")!.domAttributes).toMatchObject({ "data-done": "", "data-graph-state": "dim" });
     expect(at.get("C2")!.style).toBeUndefined();
   });
 });
@@ -296,7 +302,7 @@ describe("canvasFlowEdges", () => {
       "staple-rf-edge",
     ]);
     expect(edges[0]!.markerEnd).toEqual({ type: "arrowclosed", width: 16, height: 16 });
-    expect(edges[0]!.type).toBe("smoothstep");
+    expect(edges[0]).toMatchObject({ type: "default", interactionWidth: 14, zIndex: 0 });
   });
 
   it("lights the asked-about chain and dims the rest", () => {
@@ -311,7 +317,7 @@ describe("canvasFlowEdges", () => {
 
   it("draws a bridged edge dotted and an unbundled one plain", () => {
     const edges = canvasFlowEdges(links, null);
-    expect(edges[2]!.style).toEqual({ strokeDasharray: "1 4", opacity: 0.7 });
+    expect(edges[2]!.style).toEqual({ strokeDasharray: "1 4" });
     expect(edges[0]!.style).toBeUndefined();
   });
 
@@ -320,7 +326,7 @@ describe("canvasFlowEdges", () => {
     expect(edges[0]!.label).toBeUndefined();
     expect(edges[1]!.label).toBe("×3");
     // A bridged edge has no count: it says "there is a path", not "there are n of them".
-    expect(edges[2]!.label).toBeUndefined();
+    expect(edges[2]!.label).toBe("hidden");
   });
 
   it("keeps duplicated dependencies apart, which React Flow keys on", () => {
@@ -414,4 +420,54 @@ describe("reuseUnchangedNodes", () => {
     const changed = hovered.filter((box, index) => box !== first[index]).map((box) => box.id);
     expect(changed).toEqual(["C2"]);
   });
+});
+
+
+describe("keyboard navigation", () => {
+  const positions = [
+    { id: "A", x: 0, y: 110 }, { id: "B", x: 270, y: 10 },
+    { id: "C", x: 270, y: 100 }, { id: "D", x: 270, y: 150 },
+    { id: "E", x: 530, y: 101 },
+  ];
+  const index = buildLineageIndex([{ from: "A", to: "B" }, { from: "A", to: "C" }]);
+  const walk = (id: string, direction: string) => walkGraph(positions, id, "Arrow" + direction, index);
+
+  it("follows actual links horizontally, preferring the nearest row", () => {
+    expect(walk("A", "Right")).toBe("C");
+    expect(walk("C", "Left")).toBe("A");
+    expect(walk("C", "Right")).toBe("C");
+    expect(walk("D", "Left")).toBe("A");
+  });
+  it("walks up and down within the rank and stays put at the edge", () => {
+    expect(walk("C", "Down")).toBe("D");
+    expect(walk("C", "Up")).toBe("B");
+    expect(walk("B", "Up")).toBe("B");
+  });
+});
+
+it("starts from framed work and steps out of an unlinked epic into a member", () => {
+  const nodes = [
+    { id: "epic:P", container: true, x: -900, y: 0 },
+    { id: "A", parent: "epic:P", x: -880, y: 50 },
+    { id: "B", x: 20, y: 20 }, { id: "C", x: 300, y: 20 },
+  ];
+  const index = buildLineageIndex([{ from: "B", to: "C" }]);
+  expect(walkGraph(nodes, null, "ArrowRight", index, "B")).toBe("B");
+  expect(walkGraph(nodes, "B", "ArrowRight", index)).toBe("C");
+  expect(walkGraph(nodes, "epic:P", "ArrowRight", index)).toBe("A");
+  expect(walkGraph(nodes, "A", "ArrowRight", index)).toBe("B");
+});
+
+it("defers Expand all until the expanded layout commits and fits its complete bounds", () => {
+  const shape = expandedCanvasShape([node("P", null), ...Array.from({ length: 50 }, (_, i) => node("A" + i, "P"))], []);
+  const layout = compoundLayout(shape.compound, shape.pairs);
+  const options = { ...shape, showWorkspace: false, onCollapse() {}, onExpand() {} };
+  const stale = canvasFlowNodes({ ...options, positions: { "epic:P": { x: 24, y: 24 } }, sizes: {} });
+  expect(committedBounds(shape.signature, "collapsed", stale)).toBeNull();
+  const expanded = canvasFlowNodes({ ...options, ...layout });
+  const bounds = committedBounds(shape.signature, shape.signature, expanded)!;
+  expect(bounds.height).toBe(layout.sizes["epic:P"]!.height);
+  const view = frameViewport(bounds, 900, 600);
+  expect(view.zoom).toBeLessThan(0.2);
+  expect(view.y + (bounds.y + bounds.height) * view.zoom).toBeLessThan(600);
 });

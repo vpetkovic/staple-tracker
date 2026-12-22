@@ -23,14 +23,13 @@ import { ReactFlowProvider } from "@xyflow/react";
 import { getScopedGraph } from "@/lib/api";
 import type { ScopedGraph, TrackedSource } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
-import { GraphCanvas, type GraphScope } from "@/views/graph/GraphCanvas";
-import { ErrorState, LoadingState } from "@/views/ViewChrome";
+import { GraphCanvas, GraphPending, type GraphScope } from "@/views/graph/GraphCanvas";
+import { StaleLine } from "@/components/plain/States";
 import { useSession } from "@/lib/session";
 import { hasNoNumber } from "../plan-record";
 import { checkpointLines, memberFacts, milestoneDisclosure, lookupIn } from "../record/milestone-model";
 import { statusCategory } from "@/lib/settings";
 import { dayLabel } from "@/views/plan/plan-model";
-import type { CanvasLanes } from "@/views/graph/graph-lanes";
 import { cn } from "@/lib/utils";
 import type { TabProps } from "./registry";
 import "@/styles/graph.css";
@@ -86,18 +85,6 @@ function mapSources(graph: ScopedGraph | undefined, sources: TrackedSource[] = [
   for (const source of sources) usage.set(source.producer.ref, source);
   return usage;
 }
-
-function MapCanvas({ graph, lanes, canRelate }: { graph: ScopedGraph; lanes: CanvasLanes | null; canRelate: boolean }) {
-  const scope = useMemo<GraphScope>(
-    () => ({ kind: graph.scope.kind === "milestone" ? "milestone" : "feature", root: graph.scope.root }),
-    [graph.scope.kind, graph.scope.root],
-  );
-  const relate = canRelate ? (
-    <Button variant="outline" size="sm" onClick={() => openRelate()}><Plus aria-hidden />Relate</Button>
-  ) : null;
-  return <GraphCanvas graph={graph} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" lanes={lanes} actions={relate} />;
-}
-
 export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   const session = useSession();
   const root = mapRootOf(detail);
@@ -113,54 +100,59 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   }, [spec, resource.data]);
   // Lanes: Streams or None, for a milestone that has streams.
   const [byStream, setByStream] = useState(true);
+  const [asList, setAsList] = useState(false);
   const lanes = laned && !byStream ? (laned.checkpointEdges.length > 0 ? { ...laned, lanes: [] } : null) : laned;
 
+  const scope: GraphScope = { kind: detail.issue.kind === "milestone" ? "milestone" : "feature", root };
+  const title = resource.data?.scope.title ?? detail.issue.title;
+  const relateSlot = labEnabled(session.labs, "coordination", workspace) ? (
+    <Button variant="outline" size="sm" onClick={() => openRelate({ workspace: detail.workspace, ref: detail.issue.id })}><Plus aria-hidden />Relate</Button>
+  ) : undefined;
+  const lanesSlot = laned && laned.lanes.length > 0 ? (
+    <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
+      Lanes
+      <div className={SEGMENT_TRACK}>
+        {(["streams", "none"] as const).map((choice) => {
+          const pressed = (choice === "streams") === byStream;
+          return (
+            <button
+              key={choice}
+              type="button"
+              aria-pressed={pressed}
+              onClick={() => setByStream(choice === "streams")}
+              className={cn(SEGMENT, pressed ? SEGMENT_PRESSED : SEGMENT_IDLE)}
+            >
+              {choice === "streams" ? "Streams" : "None"}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  ) : undefined;
   return (
-    <div className="staple-map-canvas tab-fade-in flex w-full flex-col gap-1" data-graph-scope={resource.data?.scope.kind ?? "loading"}>
-      {laned && laned.lanes.length > 0 ? (
-        <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
-          Lanes
-          <div className={SEGMENT_TRACK}>
-            {(["streams", "none"] as const).map((choice) => {
-              const pressed = (choice === "streams") === byStream;
-              return (
-                <button
-                  key={choice}
-                  type="button"
-                  aria-pressed={pressed}
-                  onClick={() => setByStream(choice === "streams")}
-                  className={cn(SEGMENT, pressed ? SEGMENT_PRESSED : SEGMENT_IDLE)}
-                >
-                  {choice === "streams" ? "Streams" : "None"}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      ) : null}
-      {resource.error ? (
-        <ErrorState error={resource.error} />
-      ) : resource.data === undefined ? (
-        <LoadingState rows={3} />
-      ) : (
-        // Keyed on the record: another record is another picture with its own arrangement.
-        <ReactFlowProvider key={`${workspace}:${root}`}>
-          <MilestoneMap.Provider value={view ? {
-            checkpoint: (pill, trigger) => {
-              const current = view.goal.criteria[pill.position - 1];
-              const line = spec?.checkpoints.find(item => item.position === pill.position);
-              if (!current?.criterionId || !line || line.text !== pill.text) return trigger;
-              return <CheckpointPopover view={view} workspace={workspace} line={line}>{trigger}</CheckpointPopover>;
-            },
-            usedBy: (ws, id) => {
-              const source = usage.get(id);
-              return source?.producer.workspace === ws && <UsedBy source={source} />;
-            },
-          } : null}>
-            <MapCanvas graph={resource.data} lanes={lanes} canRelate={labEnabled(session.labs, "coordination", workspace)} />
-          </MilestoneMap.Provider>
-        </ReactFlowProvider>
-      )}
+    <div className="staple-map-canvas tab-fade-in flex w-full flex-col" data-graph-scope={resource.data?.scope.kind ?? scope.kind} data-graph-as-list={asList ? "" : undefined}>
+      {resource.data && resource.error && <StaleLine message={resource.error.message} />}
+      <ReactFlowProvider key={`${workspace}:${root}`}>
+        <MilestoneMap.Provider value={view ? {
+          checkpoint: (pill, trigger) => {
+            const current = view.goal.criteria[pill.position - 1];
+            const line = spec?.checkpoints.find(item => item.position === pill.position);
+            if (!current?.criterionId || !line || line.text !== pill.text) return trigger;
+            return <CheckpointPopover view={view} workspace={workspace} line={line}>{trigger}</CheckpointPopover>;
+          },
+          usedBy: (ws, id) => {
+            const source = usage.get(id);
+            return source?.producer.workspace === ws && <UsedBy source={source} />;
+          },
+        } : null}>
+          {resource.data ? (
+            <GraphCanvas graph={resource.data} hiddenByFilter={NO_HIDDEN} scope={{ ...scope, root: resource.data.scope.root }}
+              grammar="unified" lanes={lanes} fullscreenTitle={title} relateSlot={relateSlot} lanesSlot={lanesSlot} onAsListChange={setAsList} />
+          ) : (
+            <GraphPending scope={scope} fullscreenTitle={title} relateSlot={relateSlot} error={resource.error} retry={resource.reload} />
+          )}
+        </MilestoneMap.Provider>
+      </ReactFlowProvider>
     </div>
   );
 }

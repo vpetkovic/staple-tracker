@@ -646,15 +646,16 @@ export function containerize(
    */
   const boxed = new Map<string, EpicSummary>();
   const byDepth = [...epics].sort((a, b) => depthOfEpic(b.id) - depthOfEpic(a.id));
+  const withChildren = new Set<string>();
   for (const epic of byDepth) {
-    // A collapsed epic is a super-node, not a place. That is what collapsing means.
-    if (collapsed.has(epic.id)) continue;
-    const holdsWork = epic.members.some((member) => member !== epic.id && present.has(member));
-    const holdsEpic = epics.some(
-      (child) =>
-        child.parent === epic.id && (boxed.has(child.id) || (collapsed.has(child.id) && present.has(child.id))),
-    );
-    if (holdsWork || holdsEpic) boxed.set(epic.id, epic);
+    if (collapsed.has(epic.id)) {
+      if (epic.parent && present.has(epic.id)) withChildren.add(epic.parent);
+      continue;
+    }
+    if (withChildren.has(epic.id) || epic.members.some((id) => id !== epic.id && present.has(id))) {
+      boxed.set(epic.id, epic);
+      if (epic.parent) withChildren.add(epic.parent);
+    }
   }
 
   const headers = new Map<string, string>();

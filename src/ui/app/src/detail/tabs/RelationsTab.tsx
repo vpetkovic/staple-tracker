@@ -18,57 +18,24 @@
  * graph is fetched for the map and for the one figure only the graph knows — how much
  * more is waiting further up the chain.
  *
- * ── The map ──────────────────────────────────────────────────────────────────────────
- *
- * The graph view, pointed at one ticket — O2b (STA-132), rebuilt by O2c (STA-155).
- * `views/graph/graph-canvas.ts` is the canvas derivation both views call; this file is the
- * other caller. Same `TaskNode`, same `EpicContainerNode`, same edge classes, same
- * `MarkerType`, same emphasis rule, same dagre `rankdir: LR` — the only difference is which
- * sub-graph goes in. Ancestors become nested containers, the focus becomes the innermost
- * box when it has children, and the only edges dagre ever ranks are dependencies.
- * Read-only: no dragging, no persisted positions, no toolbar; Background and zoom Controls
- * only.
- *
- * Which boxes and arrows:   lib/relation-context.ts
- * How they become a canvas: views/graph/graph-canvas.ts    (shared with GraphView)
- * Where they go:            views/graph/graph-layout.ts    (compoundLayout, unchanged)
- * What the summary says:    detail/relation-stats.ts       (pure, tested)
+ * Both workflows hand the same read-only neighbourhood to GraphCanvas.
  */
 import { ConnectionGroups, LinkMenu, RelationActions } from "@/components/relate/ConnectionGroups";
 import { connectionMap } from "@/components/relate/connection-map";
 import { LineSample } from "@/components/relate/LineSample";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Background,
-  Controls,
-  ReactFlow,
-  ReactFlowProvider,
-  useReactFlow,
-  type NodeMouseHandler,
-} from "@xyflow/react";
+import { useCallback, useMemo, useState } from "react";
+import { ReactFlowProvider } from "@xyflow/react";
 import { ChevronRight, CircleCheck, EyeOff, Map as MapIcon, Network, OctagonAlert } from "lucide-react";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
 import { getGraph, getConnections, type Connections } from "@/lib/api";
-import { buildLineageIndex, lineageFrom, type Lineage } from "@/lib/graph-lineage";
-import { relationContext, type RelationContext } from "@/lib/relation-context";
+import { relationContext } from "@/lib/relation-context";
 import { useSession } from "@/lib/session";
 import { isResolvedStatus, statusLabel } from "@/lib/settings";
 import type { CrossBlocker, Graph, IssueDetail } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
-import { GraphCanvas } from "@/views/graph/GraphCanvas";
+import { GraphCanvas, GraphPending } from "@/views/graph/GraphCanvas";
 import type { CanvasNode } from "@/views/graph/graph-clusters";
-import {
-  canvasDimmed,
-  canvasFlowEdges,
-  canvasFlowNodes,
-  canvasTicket,
-  expandedCanvasShape,
-} from "@/views/graph/graph-canvas";
-import { compoundLayout } from "@/views/graph/graph-layout";
-import { emphasisFor, type Emphasis } from "@/views/graph/graph-planning";
-import { selectionTarget } from "@/views/graph/graph-folding";
-import { nodeTypes, type GraphFlowNode } from "@/views/graph/node-types";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { EmptyState } from "@/components/plain/States";
 import { SectionHeading, cn } from "../parts";
@@ -77,203 +44,6 @@ import type { TabProps } from "./registry";
 
 import "@/styles/graph.css";
 import "./tabs.css";
-
-/** Collapsing has no meaning on a canvas that exists to show one tree fully expanded. */
-const noop = () => {};
-
-/**
- * Re-frame when the SHAPE changes, not when the data does.
- *
- * `fitView` as a prop only runs on the first arrangement, which is right for mount and
- * useless for prev/next: the panel keeps this component mounted and hands it a new focus,
- * and without this the reader would arrive on the next ticket looking at the previous
- * one's corner of the coordinate space. Keyed on the canvas signature so a status change
- * — which re-tints without relocating anything — does not move the viewport.
- */
-function FitOnFocus({ signature }: { signature: string }) {
-  const flow = useReactFlow();
-  useEffect(() => {
-    // Deferred a frame: on the render that introduces new nodes React Flow has not
-    // measured them yet, and fitting against unmeasured boxes lands on the wrong zoom.
-    const frame = requestAnimationFrame(() => void flow.fitView({ padding: 0.16, maxZoom: 1 }));
-    return () => cancelAnimationFrame(frame);
-  }, [flow, signature]);
-  return null;
-}
-
-function RelationCanvas({
-  context,
-  showWorkspace,
-}: {
-  context: RelationContext;
-  /** Hub mode prefixes every identifier with its workspace — the graph view's own rule. */
-  showWorkspace: boolean;
-}) {
-  const session = useSession();
-  const [hovered, setHovered] = useState<string | null>(null);
-
-  /**
-   * The canvas, from O2a's sub-graph. Blocks edges only — parenthood is expressed by the
-   * containers `expandedCanvasShape` builds out of `GraphNode.parent`, which is what
-   * leaves dagre one axis to rank and makes this view flow left-to-right like the other.
-   */
-  const shape = useMemo(
-    () =>
-      expandedCanvasShape(
-        context.graph.nodes,
-        // The payload's three fields only: a relation's kind is not the graph grammar's.
-        context.graph.edges.filter((edge) => edge.kind === "blocks").map(({ from, to, cross }) => ({ from, to, cross })),
-      ),
-    [context],
-  );
-  const { nodes, containment, links, pairs, compound, signature } = shape;
-
-  /**
-   * Positions are DERIVED here, where the graph view holds them as state.
-   *
-   * That view has drag, storage and `relayout` to reconcile, and O4d's whole subject is
-   * keeping coordinates still across those. This canvas has none of them: the arrangement
-   * is a pure function of the shape, so `compoundLayout` — the canonical arrangement,
-   * the thing the graph's Auto-arrange restores you to — is the only thing that needs to
-   * run, and it runs when the SHAPE changes rather than when the poll delivers a new
-   * object. The ref is the same trick GraphView uses for the same reason: listing
-   * `compound`/`pairs` as dependencies would re-lay the canvas every 1.5 seconds and
-   * hand React Flow a new coordinate object for every node each time.
-   */
-  const latest = useRef({ compound, pairs });
-  latest.current = { compound, pairs };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const layout = useMemo(() => compoundLayout(latest.current.compound, latest.current.pairs), [signature]);
-
-  /**
-   * The blocks chain, from the SAME index the graph view builds — over the CANVAS edges,
-   * post-containment, so hovering traces the chain at the level being displayed.
-   */
-  const index = useMemo(() => buildLineageIndex(pairs), [pairs]);
-
-  /**
-   * The focus, mapped to whatever box currently draws it. `selectionTarget` is the graph
-   * view's own answer to "a ticket is selected, which box do I light": here the absorption
-   * map is empty (nothing is collapsed) and the header map is what matters — a focus with
-   * children IS a container now, under `epic:<id>`, and lighting its old ticket id would
-   * light nothing.
-   */
-  const target = selectionTarget(context.focus, new Map(), containment.headers);
-
-  const hoverLineage = useMemo<Lineage | null>(
-    () => (hovered ? lineageFrom(index, hovered) : null),
-    [index, hovered],
-  );
-  const selectionLineage = useMemo<Lineage | null>(
-    () => (target ? lineageFrom(index, target) : null),
-    [index, target],
-  );
-
-  /**
-   * One emphasis, chosen by the graph view's rule with the planning modes switched off:
-   * hover wins, otherwise the focus's own chain is lit and everything else dims. The tab's
-   * focus IS a selection, so this is the same sentence the big canvas says about the same
-   * ticket — which is the point of the ticket.
-   *
-   * The DEPTH of the dim is scoped down in detail.css. `app.css` fades to 0.16, which
-   * earns its severity on a fifty-box board where a faded box is genuinely irrelevant;
-   * here the set has already been narrowed to the focus's own relatives, so a dimmed box
-   * is still something you asked about. Same class, same verb, gentler value, and the
-   * graph view is untouched.
-   */
-  const emphasis = useMemo<Emphasis | null>(
-    () =>
-      emphasisFor({
-        hoverLineage,
-        mode: "off",
-        frontierSet: null,
-        pathChain: null,
-        selectionLineage,
-      }),
-    [hoverLineage, selectionLineage],
-  );
-
-  const focus = hovered ?? target;
-
-  const dimmed = useMemo(
-    () => canvasDimmed(nodes, containment, emphasis),
-    [nodes, containment, emphasis],
-  );
-
-  /** Direct blockers that are not done or cancelled — the ones that stop you starting. */
-  const unresolved = useMemo(() => new Set(context.unresolvedBlockers), [context]);
-
-  const flowNodes = useMemo<GraphFlowNode[]>(
-    () =>
-      canvasFlowNodes({
-        nodes,
-        containment,
-        positions: layout.positions,
-        sizes: layout.sizes,
-        dimmed,
-        // `fade` is the graph toolbar's done mode and there is no toolbar here. Resolved
-        // work on this canvas is a relation like any other and is drawn as one.
-        faded: null,
-        focus,
-        showWorkspace,
-        onExpand: noop,
-        onCollapse: noop,
-        draggable: false,
-        // The tint for an unresolved blocker. One class, defined in detail.css against the
-        // blocked status token — no new hue, and it rides on React Flow's node wrapper so
-        // `TaskNode` did not have to learn what a blocker is.
-        classNameFor: (node) =>
-          unresolved.has(node.id) ? "staple-relation-unresolved" : undefined,
-      }),
-    [nodes, containment, layout, dimmed, focus, showWorkspace, unresolved],
-  );
-
-  const flowEdges = useMemo(() => canvasFlowEdges(links, emphasis), [links, emphasis]);
-
-  /**
-   * Click a box, open that ticket — through `session.open`, the single navigation
-   * primitive the graph view and the breadcrumb also use. That is the whole reason
-   * prev/next (R6) keeps working: selection is session state, and this only sets it.
-   * `canvasTicket` is the graph view's mapping, so a container opens its epic here too.
-   */
-  const onNodeClick = useCallback<NodeMouseHandler<GraphFlowNode>>(
-    (_event, node) => {
-      const ticket = canvasTicket(node);
-      session.open(ticket.workspace, ticket.id);
-    },
-    [session],
-  );
-
-  const onNodeMouseEnter = useCallback<NodeMouseHandler<GraphFlowNode>>(
-    (_event, node) => setHovered(node.id),
-    [],
-  );
-  const onNodeMouseLeave = useCallback(() => setHovered(null), []);
-
-  return (
-    <ReactFlow<GraphFlowNode>
-      nodes={flowNodes}
-      edges={flowEdges}
-      nodeTypes={nodeTypes}
-      onNodeClick={onNodeClick}
-      onNodeMouseEnter={onNodeMouseEnter}
-      onNodeMouseLeave={onNodeMouseLeave}
-      // Read-only, stated three ways because React Flow has three opinions to override.
-      nodesDraggable={false}
-      nodesConnectable={false}
-      elementsSelectable={false}
-      minZoom={0.1}
-      maxZoom={2}
-      fitView
-      fitViewOptions={{ padding: 0.16, maxZoom: 1 }}
-      proOptions={{ hideAttribution: false }}
-    >
-      <Background gap={20} size={1} />
-      <Controls showInteractive={false} />
-      <FitOnFocus signature={signature} />
-    </ReactFlow>
-  );
-}
 
 /** One task, as a row you can tap: its status glyph, its title, and its status in words. */
 function TaskRow({
@@ -441,39 +211,13 @@ function Summary({ detail, graph, links }: { detail: IssueDetail; links?: Connec
   );
 }
 
-function RelationMap({ graph, focus, links }: { graph: Graph; focus: string; links?: Connections }) {
-  const session = useSession();
-  const unified = useUnifiedWorkflow();
-  const context = useMemo(() => relationContext(graph, focus), [graph, focus]);
-  const map = useMemo(() => connectionMap(context, graph, focus, links), [context, graph, focus, links]);
-  if (!context.found || (!context.hasRelations && !map.graph.edges.length && !map.lanes)) {
-    return <p className="px-1 py-4 text-body text-text-secondary">There is nothing to draw on the map for this task.</p>;
-  }
-  if (unified) return <UnifiedRelationMap context={context} focus={focus} map={map} />;
-  return (
-    <div className="staple-relations-canvas tab-fade-in w-full overflow-hidden rounded-xl border border-border bg-card">
-      {/*
-        Keyed on the focus: a different ticket is a different picture, and remounting
-        resets React Flow's viewport and internal node store together rather than
-        leaving the previous shape's pan behind.
-      */}
-      <ReactFlowProvider key={focus}>
-        <RelationCanvas context={context} showWorkspace={session.mode === "hub"} />
-      </ReactFlowProvider>
-    </div>
-  );
-}
-
 const NO_HIDDEN: ReadonlySet<string> = new Set();
 
-/**
- * Connections in the unified workflow: the ticket's neighbourhood drawn by the one graph
- * component (views/graph/GraphCanvas.tsx) in its grammar, with its legend and List alternative,
- * fitted round the ticket and never dragged. Its open blockers keep their tint.
- */
-function UnifiedRelationMap({ context, focus, map }: {
-  context: RelationContext; focus: string; map: ReturnType<typeof connectionMap>;
-}) {
+function RelationMap({ graph, detail, links }: { graph: Graph; detail: IssueDetail; links?: Connections }) {
+  const unified = useUnifiedWorkflow();
+  const focus = detail.issue.identifier;
+  const context = useMemo(() => relationContext(graph, focus), [graph, focus]);
+  const map = useMemo(() => connectionMap(context, graph, focus, links), [context, graph, focus, links]);
   const unresolved = useMemo(() => new Set(context.unresolvedBlockers), [context]);
   const scope = useMemo(() => ({ kind: "ticket" as const, focus }), [focus]);
   const classNameFor = useCallback(
@@ -483,7 +227,9 @@ function UnifiedRelationMap({ context, focus, map }: {
   return (
     <div className="staple-relations-canvas tab-fade-in flex w-full flex-col gap-1" data-graph-scope="ticket">
       <ReactFlowProvider key={focus}>
-        <GraphCanvas graph={map.graph} lanes={map.lanes} hiddenByFilter={NO_HIDDEN} scope={scope} grammar="unified" classNameFor={classNameFor} />
+        <GraphCanvas graph={map.graph} lanes={map.lanes} hiddenByFilter={NO_HIDDEN} scope={scope}
+          grammar={unified ? "unified" : "legacy"} classNameFor={classNameFor} fullscreenTitle={detail.issue.title}
+          relateSlot={unified ? <RelationActions detail={detail} /> : undefined} />
       </ReactFlowProvider>
     </div>
   );
@@ -563,7 +309,7 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
 
   return (
     <div className="w-full max-w-readable space-y-5">
-      <RelationActions detail={detail} />
+      {!showMap && <RelationActions detail={detail} />}
       <Summary detail={detail} graph={resource.data} links={links} />
 
       {parent || milestone ? (
@@ -701,12 +447,15 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
           {showMap ? "Hide map" : "Show map"}
         </button>
         {showMap ? (
-          resource.error ? (
-            <ErrorState error={resource.error} />
-          ) : resource.data === undefined ? (
-            <LoadingState rows={2} />
+          resource.data ? (
+            <RelationMap graph={resource.data} detail={detail} links={links} />
           ) : (
-            <RelationMap graph={resource.data} focus={detail.issue.identifier} links={links} />
+            <div className="staple-relations-canvas flex w-full flex-col">
+              <ReactFlowProvider>
+                <GraphPending scope={{ kind: "ticket", focus: detail.issue.identifier }} fullscreenTitle={detail.issue.title}
+                  relateSlot={<RelationActions detail={detail} />} error={resource.error} retry={resource.reload} />
+              </ReactFlowProvider>
+            </div>
           )
         ) : null}
       </section>
