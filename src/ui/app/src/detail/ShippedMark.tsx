@@ -18,7 +18,7 @@ export function ShippedCheck({ className, label = "Shipped" }: { className?: str
     <span
       {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })}
       data-shipped-check
-      className={cn("inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-[color:var(--status-task-icon-done)] text-white", className)}
+      className={cn("inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-[color:var(--status-task-icon-done)] text-primary-foreground", className)}
     >
       <Check className="size-3" strokeWidth={3} aria-hidden />
     </span>

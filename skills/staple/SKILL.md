@@ -165,7 +165,11 @@ each one before handing on. First match wins:
    milestone instead (`blocks: "<scope>"`, `--blocks <scope>`). A workaround is a
    stopgap while the blocker is open, never the resolution.
 3. **Follow-up**: real, same area, but the ticket is correct without it: `found_in`
-   only. Security and data-integrity follow-ups are high priority and queued next.
+   only (`new "<title>" --found-in <ref>`). Leave the follow-up detached.
+   Do not use `--parent`, `queue add` or `milestone add`. Give security and
+   data-integrity findings `high` or `critical` priority according to impact.
+   Use `queue next --scope follow-ups` for dedicated pickup. The workspace
+   policy controls automatic ordering and optional pickup during scoped runs.
 4. **Independent**: an unrelated area. No `found_in`; say where it was noticed.
 5. **Note only**: latent risk or tidy-up goes in the worklog, not a ticket.
 

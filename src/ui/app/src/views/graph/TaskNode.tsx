@@ -1,45 +1,56 @@
 import { MapSpeculative, MapUsage } from "./MilestoneMap";
 /**
- * One ticket on the canvas — G2 (STA-55).
+ * One ticket on the canvas, in the ONE card grammar both workflows share (STA-789).
  *
- * This is the SVG `<g>` the old view drew, re-expressed as HTML so it can carry the same
- * vocabulary every other surface uses: `data-status` drives the accent stripe through
- * `--sc` (app.css), `.staple-accent-edge` is the same border-left the board cards wear,
- * and the stale-claim badge is the SAME component the inbox and the detail header render
- * rather than a graph-flavoured copy of it. Nothing here invents a colour.
+ * The card says status with the status icon, as the task list does, then the number, then two
+ * lines of title. The 3px accent stripe and the status dot of the old grammar are gone: legacy
+ * and unified now differ only in what a line style means, never in what a card looks like.
  *
- * WHY IT IS NOT `IssueCard`. That card takes an `Issue` — priority, assignee,
- * checkoutAgent, a dozen fields the graph endpoint does not return — and it is a
- * `<button>`, which cannot be the drag handle of a React Flow node without fighting it
- * for the pointer. The overlap is the accent stripe and the badge, and both are shared
- * as the things they are rather than by forcing one component to be two.
+ * STATE IS ATTRIBUTES, STRENGTH IS CSS. The card carries what it is (`data-done`,
+ * `data-outside`, `data-planned`, `data-ready`, `data-graph-depth`) and how strongly it is
+ * drawn right now (`data-graph-state="rest|lit|origin|dim"`, `data-graph-selected`).
+ * `styles/graph.css` is the only place a strength is written; nothing here sets an opacity.
+ * Engineering may also put the same attributes on React Flow's wrapper; the stylesheet reads
+ * either.
+ *
+ * WHY IT IS NOT `IssueCard`. That card takes an `Issue` (priority, assignee, a dozen fields
+ * the graph endpoint does not return) and it is a `<button>`, which cannot be the drag handle
+ * of a React Flow node without fighting it for the pointer.
  *
  * FIXED SIZE, AND IT MATTERS. dagre packs ranks using the box sizes it was given
- * (NODE_W/NODE_H in graph-layout.ts), so a card allowed to grow to its content would
- * overlap its neighbours no matter how good the arrangement is. Hence the truncation.
+ * (NODE_W/NODE_H in graph-layout.ts), so a card allowed to grow to its content would overlap
+ * its neighbours no matter how good the arrangement is. Hence the truncation.
  */
 import { memo } from "react";
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import { StaleClaimBadge } from "@/components/StaleClaimBadge";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
 import { isStaleClaim } from "@/lib/claim";
+import { isResolvedStatus, statusCategory } from "@/lib/settings";
 import type { GraphNode } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import type { GraphNodePresentation } from "./graph-contract";
 import { NODE_H, NODE_W } from "./graph-layout";
 
-export interface TaskNodeData extends Record<string, unknown> {
+/**
+ * The fields every node carries before the emphasis model existed. Still accepted so a caller
+ * that has not moved to `GraphNodePresentation` draws the same thing: `focused` reads as
+ * origin and `dim` as stepped back.
+ */
+export interface LegacyEmphasis {
+  /** Outside the asked-about chain: step back. Superseded by `emphasis: "dim"`. */
+  dim?: boolean;
+  /** The node the chain is traced FROM. Superseded by `emphasis: "origin"`. */
+  focused?: boolean;
+}
+
+export interface TaskNodeData extends GraphNodePresentation, LegacyEmphasis, Record<string, unknown> {
   node: GraphNode;
-  /** Hub mode prefixes the identifier with its workspace, as every other view does. */
+  /** Hub mode: the node wears its workspace's tile, as every other view names a workspace. */
   showWorkspace: boolean;
-  /** Outside the focused node's lineage — fade back. */
-  dim: boolean;
-  /** The node the lineage is being traced FROM. */
-  focused: boolean;
   /**
-   * Drawn in the unified workflow's grammar (design/web-ui.md, Graph): a status icon, the
-   * workspace as a tile when the node is not the page's (`home`; null on All workspaces, where
-   * every node wears one), a planned row as a dashed card with a hollow ring and its estimate, and
-   * a node outside the page's scope dashed at 45%. Absent, the card is drawn as it always was.
+   * The unified workflow (design/web-ui.md, Graph): planned rows, nodes outside the page's
+   * scope, and the workspace tile on a node that is not the page's (`home`; null on All
+   * workspaces, where every node wears one). The card itself is the same either way.
    */
   unified?: true;
   home?: string | null;
@@ -47,69 +58,86 @@ export interface TaskNodeData extends Record<string, unknown> {
 
 export type TaskFlowNode = Node<TaskNodeData, "task">;
 
+/** The attributes `styles/graph.css` reads, from a node's presentation. Shared by every card. */
+export function presentationAttributes(data: GraphNodePresentation & LegacyEmphasis, facts: { done?: boolean; outside?: boolean; planned?: boolean } = {}) {
+  const state = data.emphasis ?? (data.focused ? "origin" : data.dim ? "dim" : undefined);
+  const done = data.done ?? facts.done ?? false;
+  const outside = data.outside ?? facts.outside ?? false;
+  const planned = data.planned ?? facts.planned ?? false;
+  return {
+    "data-graph-state": state,
+    "data-graph-selected": data.selected ? "" : undefined,
+    "data-graph-depth": data.depth,
+    "data-ready": data.ready ? "" : undefined,
+    "data-done": done ? "" : undefined,
+    "data-outside": outside ? "" : undefined,
+    "data-planned": planned ? "" : undefined,
+  };
+}
+
 /**
- * `memo` is load-bearing rather than decorative.
- *
- * The nodes array is rebuilt on every hover (to restamp `dim`) and on every 1.5s poll.
- * Without memo that is a full re-render of every card per mouse move; with it, and with
- * GraphView preserving object identity for nodes whose data did not change, only the
- * cards that actually changed state re-render.
+ * `memo` is load-bearing. The nodes array is rebuilt on every emphasis change and on every
+ * 1.5s poll; with memo, and with object identity kept for nodes whose data did not change,
+ * only the cards whose state changed re-render.
  */
 export const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskFlowNode>) {
-  if (data.unified) return <GrammarTaskNode data={data} />;
-  const { node, showWorkspace, dim, focused } = data;
+  const { node, showWorkspace, unified, home } = data;
   const stale = isStaleClaim(node.claim);
+  const planned = data.planned ?? node.planned === true;
+  // Outside is a scoped graph's fact, and only the unified workflow draws scoped graphs.
+  const outside = data.outside ?? (unified ? node.outside === true : false);
+  const tile = unified ? home === null || home === undefined || node.workspace !== home : showWorkspace;
+  const label = planned ? plannedKey(node) : node.id;
 
   return (
     <div
       data-status={node.status}
+      data-status-category={statusCategory(node.status)}
       data-issue={node.id}
-      data-dim={dim ? "" : undefined}
+      data-grammar={unified ? "" : undefined}
+      {...presentationAttributes(data, { done: isResolvedStatus(node.status), outside, planned })}
       style={{ width: NODE_W, height: NODE_H }}
-      className={cn(
-        "staple-accent-edge staple-rf-node overflow-hidden rounded-md border bg-card px-2.5 py-1.5 text-left",
-        focused && "border-ring ring-1 ring-ring",
-      )}
+      className="staple-rf-node"
     >
       {/*
-        Handles are what React Flow attaches edges to. Left/Right rather than Top/Bottom
-        because the arrangement is rankdir: LR — a target on the top of the box would
-        make every arrow loop around the card it is pointing at.
-        `opacity-0`: they are anchor points, not affordances. Nothing here is connectable
-        by hand; dependencies are a store write, not a drag gesture (and making them one
-        is not this ticket).
+        Handles are what React Flow attaches edges to: Left/Right because the arrangement is
+        LR. `opacity-0`: they are anchor points, not affordances; nothing is connectable by
+        hand, dependencies are a store write.
       */}
       <Handle type="target" position={Position.Left} isConnectable={false} className="!opacity-0" />
       <Handle type="source" position={Position.Right} isConnectable={false} className="!opacity-0" />
 
-      <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-        {/*
-          The status dot — G4 (STA-57).
-          The 3px accent stripe is legible on a card you are reading and marginal on a
-          canvas zoomed out to fit fifty of them, which is exactly the moment status
-          matters most. A filled dot survives that zoom. It invents NO colour: `--sc` is
-          already in scope from `data-status` on the wrapper, so this is the same value
-          the stripe uses and there is still only one place a status colour is decided.
-        */}
-        <span
-          className="size-1.5 shrink-0 rounded-full bg-[var(--sc,var(--border))]"
-          aria-hidden
-        />
-        <span className="truncate">
-          {showWorkspace ? `${node.workspace} · ` : ""}
-          {node.id}
+      <div className="staple-node-meta">
+        {planned ? (
+          <span aria-hidden data-planned-ring className="size-[13px] shrink-0 rounded-full border border-dashed border-text-tertiary" />
+        ) : (
+          <StatusIcon status={node.status} className="size-[13px] shrink-0" />
+        )}
+        <span className="staple-node-id">{label}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {planned ? (
+            <span className="staple-node-tag">planned{node.estimate ? ` · ${node.estimate}` : ""}</span>
+          ) : outside ? (
+            <span className="staple-node-tag">outside</span>
+          ) : null}
+          <span className="staple-node-ready">Ready</span>
+          {tile ? <NodeWorkspaceTile node={node} /> : null}
+          <MapSpeculative node={node} />
+          <MapUsage node={node} />
         </span>
       </div>
       {/* Two lines, hard-clamped. See the fixed-size note at the top of the file. */}
-      <div className="mt-0.5 line-clamp-2 text-[12px] leading-snug font-medium wrap-anywhere text-card-foreground">
-        {node.title}
+      <div className="staple-node-title">{node.title}</div>
+      {/* Mid zoom: status and number at a constant size on screen (graph.css §7). */}
+      <div className="staple-node-big" aria-hidden>
+        {planned ? null : <StatusIcon status={node.status} className="size-3 shrink-0" />}
+        {label}
       </div>
       {/*
-        Renders only when the payload carried a claim AND that claim is past the silence
-        threshold — see the `claim` note on GraphNode. Today /api/graph sends no claim, so
-        this is dormant; the ticket asked for the state to be handled, not faked.
+        Only when the payload carried a claim past the silence threshold; /api/graph sends no
+        claim today, so this is dormant. The ticket asked for the state, not a fake of it.
       */}
-      {stale && node.claim ? <StaleClaimBadge claim={node.claim} className="mt-0.5" /> : null}
+      {stale && node.claim ? <StaleClaimBadge claim={node.claim} className="staple-node-extra mt-0.5" /> : null}
     </div>
   );
 });
@@ -127,56 +155,10 @@ export function NodeWorkspaceTile({ node }: { node: Pick<GraphNode, "id" | "work
       title={node.workspace}
       aria-label={`in ${node.workspace}`}
       data-node-tile={node.workspace}
-      className="ml-auto flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-foreground font-sans text-[9px] leading-none font-semibold text-background"
+      className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-foreground font-sans text-[9px] leading-none font-semibold text-background"
     >
       {letter}
     </span>
-  );
-}
-
-function GrammarTaskNode({ data }: { data: TaskNodeData }) {
-  const { node, dim, focused, home } = data;
-  const stale = isStaleClaim(node.claim);
-  const planned = node.planned === true;
-  const tile = home === null || home === undefined ? true : node.workspace !== home;
-  return (
-    <div
-      data-status={node.status}
-      data-issue={node.id}
-      data-dim={dim ? "" : undefined}
-      data-grammar=""
-      data-planned={planned ? "" : undefined}
-      data-outside={node.outside ? "" : undefined}
-      style={{ width: NODE_W, height: NODE_H }}
-      className={cn(
-        "staple-rf-node overflow-hidden rounded-lg border bg-surface-raised px-2.5 py-1.5 text-left",
-        focused && "border-ring ring-1 ring-ring",
-      )}
-    >
-      <Handle type="target" position={Position.Left} isConnectable={false} className="!opacity-0" />
-      <Handle type="source" position={Position.Right} isConnectable={false} className="!opacity-0" />
-      <div className="flex items-center gap-1.5 font-mono text-[11px] text-text-tertiary">
-        {planned ? (
-          <span aria-hidden data-planned-ring className="size-3 shrink-0 rounded-full border border-dashed border-text-tertiary" />
-        ) : (
-          <StatusIcon status={node.status} className="size-3 shrink-0" />
-        )}
-        <span className="truncate">{planned ? plannedKey(node) : node.id}</span>
-        {planned ? (
-          <span className="ml-auto shrink-0 font-sans text-[10px] text-text-tertiary">
-            planned{node.estimate ? ` · ${node.estimate}` : ""}
-          </span>
-        ) : tile ? (
-          <NodeWorkspaceTile node={node} />
-        ) : null}
-        <MapSpeculative node={node} />
-        <MapUsage node={node} />
-      </div>
-      <div className={cn("mt-0.5 line-clamp-2 text-[12px] leading-snug wrap-anywhere", planned ? "text-text-secondary" : "text-card-foreground")}>
-        {node.title}
-      </div>
-      {stale && node.claim ? <StaleClaimBadge claim={node.claim} className="mt-0.5" /> : null}
-    </div>
   );
 }
 

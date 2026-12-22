@@ -34,8 +34,20 @@ export interface FieldCopy {
 }
 
 const PICKING_UP = "Picking up work";
+const FOLLOW_UPS = "Follow-up findings";
 const YOU = "You";
 const THIS_COMPUTER = "This computer";
+
+/** The follow-up group's stable id: what a group footer (its live preview) is keyed on, not its title. */
+export const FOLLOW_UPS_GROUP_ID = "follow_ups";
+
+/** Each titled group's stable id. A group not listed gets one made from its title. */
+const GROUP_IDS: Readonly<Record<string, string>> = {
+  [PICKING_UP]: "picking_up",
+  [FOLLOW_UPS]: FOLLOW_UPS_GROUP_ID,
+  [YOU]: "you",
+  [THIS_COMPUTER]: "this_computer",
+};
 
 export const FIELD_COPY: Readonly<Record<string, FieldCopy>> = {
   "queue.policy": {
@@ -54,6 +66,44 @@ export const FIELD_COPY: Readonly<Record<string, FieldCopy>> = {
   "queue.requireEstimate": {
     label: "Require an estimate to queue",
     description: "Work without an estimate can't be added to the queue. People can still override with a reason from the CLI.",
+  },
+  "queue.followUps": {
+    group: FOLLOW_UPS,
+    label: "Where follow-ups wait",
+    description: "Follow-ups are findings filed while working on something else, that block nothing and belong to no milestone.",
+    options: {
+      off: { label: "Mixed into the backlog", description: "They sit with the rest of the open work after your plan, in ordinary list order." },
+      band: { label: "Own band after your plan", description: "They get their own band right after the plan, most urgent first, ahead of the rest of the backlog." },
+    },
+    optionsNote: "A finding that blocks other work is not a follow-up: it moves up to just before the work it blocks, whichever you pick.",
+  },
+  "queue.followUpRuns": {
+    group: FOLLOW_UPS,
+    label: "Follow-ups in autopilot runs",
+    description: "What a run over an epic or milestone does with follow-ups found in its own work once it has nothing else to take.",
+    options: {
+      park: { label: "Leave them", description: "The run finishes its own work and lists what it found for you." },
+      drain_high: { label: "Take urgent ones", description: "The run also takes critical and high priority follow-ups, up to the limit below." },
+      drain_all: { label: "Take all of them", description: "The run takes every follow-up it found, up to the limit below." },
+    },
+    optionsNote: "Blockers found in a run's work are always taken and never count. Goal runs drain follow-ups only while waiting on other work.",
+  },
+  "queue.followUpRunCap": {
+    group: FOLLOW_UPS,
+    label: "Follow-ups per run",
+    unit: "tickets",
+    description: "The most follow-ups one run takes on top of its own work. Zero means none.",
+  },
+  "queue.followUpUrgentAttention": {
+    group: FOLLOW_UPS,
+    label: "Flag urgent follow-ups",
+    description: "Critical and high priority follow-ups show up in the Inbox as soon as they can be picked up.",
+  },
+  "queue.followUpStaleDays": {
+    group: FOLLOW_UPS,
+    label: "Flag waiting follow-ups after",
+    unit: "days",
+    description: "A follow-up still waiting this long shows up in the Inbox. Zero turns this off.",
   },
   "machine.humanName": {
     group: YOU,
@@ -103,7 +153,7 @@ const CATEGORY_GROUP: Readonly<Record<string, string>> = {
 };
 
 /** Groups in page order; a group not listed follows them in the order its first row arrives. */
-const GROUP_ORDER: readonly string[] = [PICKING_UP, YOU, THIS_COMPUTER];
+const GROUP_ORDER: readonly string[] = [PICKING_UP, FOLLOW_UPS, YOU, THIS_COMPUTER];
 
 const FALLBACK_GROUP = "Settings";
 
@@ -134,8 +184,13 @@ export function valueWords(definition: SettingDefinitionView, value: unknown): s
   return value === undefined || value === null ? "" : String(value);
 }
 
+/** A group's stable id: its listed one, else its title in lower snake case. */
+export function groupId(title: string): string {
+  return GROUP_IDS[title] ?? title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+}
+
 /** The definitions to show, in groups, in page order. Hidden ones are left out. */
-export function groupDefinitions(definitions: readonly SettingDefinitionView[]): { title: string; definitions: SettingDefinitionView[] }[] {
+export function groupDefinitions(definitions: readonly SettingDefinitionView[]): { id: string; title: string; definitions: SettingDefinitionView[] }[] {
   const groups = new Map<string, SettingDefinitionView[]>();
   for (const definition of definitions) {
     const copy = fieldCopy(definition.key);
@@ -150,5 +205,5 @@ export function groupDefinitions(definitions: readonly SettingDefinitionView[]):
     return index === -1 ? GROUP_ORDER.length : index;
   };
   // Array.prototype.sort is stable, so unlisted groups keep their arrival order.
-  return [...groups].map(([title, list]) => ({ title, definitions: list })).sort((a, b) => rank(a.title) - rank(b.title));
+  return [...groups].map(([title, list]) => ({ id: groupId(title), title, definitions: list })).sort((a, b) => rank(a.title) - rank(b.title));
 }

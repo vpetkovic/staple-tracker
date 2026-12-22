@@ -1354,6 +1354,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         pickup: params.get("pickup") === "1" ? handle.store.members() : null,
       })),
       policy: queuePolicyOf(handle),
+      followUps: handle.store.getSetting("queue.followUps"),
     };
   }
 
@@ -1786,7 +1787,7 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   function runEntry(h: StoreHandle, status: RunStatus): Record<string, unknown> {
     const { scope } = status.run;
-    const scopeProgress = scope.kind === "queue" || scope.kind === "milestone-ref" ? null : h.store.queue().scopeProgress(scope.issueId);
+    const scopeProgress = scope.kind === "issue" || scope.kind === "milestone" ? h.store.queue().scopeProgress(scope.issueId) : null;
     const ticket = status.run.tickets.find(t => t.outcome === null);
     const agentSession = ticket ? taskSession(h.store, ticket.issueId, status.run.id) : undefined;
     const overlapPolicy = h.store.getSetting("queue.overlapPolicy") as "warn" | "hold";
@@ -6672,7 +6673,7 @@ export function startUiServer(options: UiOptions): UiHandle {
             .statuses({ all: true })
             .filter(({ run }) => scopeId === null
               ? LIVE_RUN_STATES.includes(run.state) || ended++ < limit
-              : run.scope.kind !== "queue" && run.scope.issueId === scopeId)
+              : "issueId" in run.scope && run.scope.issueId === scopeId)
             .map((status) => runEntry(h, status)));
         });
         out.sort((a, b) => String((b.run as { startedAt: string }).startedAt).localeCompare(String((a.run as { startedAt: string }).startedAt)));
@@ -6813,14 +6814,14 @@ export function startUiServer(options: UiOptions): UiHandle {
          */
         const overlap = body.overlap && typeof body.overlap === "object" ? (body.overlap as Record<string, unknown>) : body.kind === "overlap" ? body : null;
         if (overlap === null) {
-          json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body)) });
+          json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug }) });
           return;
         }
         const decision = recordOverlapDecision(handle.store, { ...overlapInput(overlap), decision: "proceed", actor: personActor(body), person: { via: "web" } });
         let dismissed: ReturnType<typeof dismissAttention> | null = null;
         if (target.trim()) {
           try {
-            dismissed = dismissAttention(handle.store, target, bodyActor(body));
+            dismissed = dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug });
           } catch (error) {
             // The decision already took the row off: an overlap row is not one the list dismisses itself.
             if (!(error instanceof StapleError) || (error.code !== "not_found" && error.code !== "validation")) throw error;
@@ -7526,8 +7527,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         // What `next` is worked under, as MCP next_task and `queue next --json` answer it, and
         // with planning on the plan steps of the horizons it concerns.
         const instructions = next ? handle.store.instructions(next.issueId) : [];
-        const planSteps = handle.store.plan().pickupPlanSteps({ scope: scope?.issueId ?? null, next: next?.issueId ?? null });
-        const steps = planSteps === undefined ? {} : { planSteps };
+        const steps = handle.store.queue().pickupSteps(scope, next?.issueId ?? null);
         json(res, 200, scope ? { revision, scope, next, skipped, instructions, ...steps } : { revision, next, skipped, instructions, ...steps });
         return;
       }
@@ -7556,6 +7556,7 @@ export function startUiServer(options: UiOptions): UiHandle {
             bodyActor(body),
           )),
           policy: queuePolicyOf(handle),
+          followUps: handle.store.getSetting("queue.followUps"),
         });
         return;
       }

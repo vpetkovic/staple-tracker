@@ -53,6 +53,7 @@ import {
   type PresetContext,
 } from "./presets";
 import { useBackToClose } from "@/lib/back-to-close";
+import { selfMember, useMembersCache, useMineReason } from "@/lib/members";
 
 const FOCUS = "focus-ring-inset";
 
@@ -63,11 +64,12 @@ const PILL =
   "flex h-7 items-center gap-1.5 rounded-full border px-3 text-label whitespace-nowrap transition-colors max-md:h-9 max-md:px-3.5 max-md:text-[14px]";
 
 /** The page's vocabulary as the presets need it. Read at render, like every other status surface. */
-export function presetContextNow(me: string | null): PresetContext {
+export function presetContextNow(me: string | null, meIsMember = false): PresetContext {
   return {
     statuses: configuredStatusOrder().map((id) => ({ id, category: statusCategory(id) })),
     kinds: configuredKindOrder(),
     me,
+    meIsMember,
   };
 }
 
@@ -78,18 +80,31 @@ export function presetContextNow(me: string | null): PresetContext {
  */
 export type FilterChipsVariant = "strip" | "inline";
 
-export function FilterChips({ variant = "strip", lead }: { variant?: FilterChipsVariant; lead?: ReactNode } = {}) {
+/** The member list is a nicety here: a refused read leaves "My tasks" as it always was. */
+const ignoreMembersAuthError = () => {};
+
+export function FilterChips({ variant = "strip", lead, views }: { variant?: FilterChipsVariant; lead?: ReactNode; views?: boolean } = {}) {
   const session = useSession();
-  const [me, setMe] = useState<string | null>(() => loadMe());
+  const [asked, setMe] = useState<string | null>(() => loadMe());
+  /*
+   * WHERE THE LIST DRAWS MINE | ALL (the same `useMineReason` the list asks), this machine's
+   * member IS "me": the chip never asks who you are, and it reads "Assigned to me", so it cannot
+   * be mistaken for a second Mine. Elsewhere it is "My tasks", as it always was.
+   */
+  const members = useMembersCache(session.mode === "hub" && session.ws === "" ? undefined : session.ws, session.version, ignoreMembersAuthError);
+  const reason = useMineReason(members, session.issues.data, session.filters.showDone);
+  const self = reason && members ? selfMember(members) : null;
+  const me = self ? self.name : asked;
   return (
     <FilterChipStrip
       variant={variant}
       lead={lead}
+      views={views}
       rows={session.issues.data ?? []}
       state={session.filters}
       context={session.filterContext}
       onChange={session.setFilters}
-      presetContext={presetContextNow(me)}
+      presetContext={presetContextNow(me, self !== null)}
       onChooseMe={(name) => {
         saveMe(name);
         setMe(name);
@@ -110,15 +125,17 @@ export interface FilterChipStripProps {
   onChooseMe?: (name: string | null) => void;
   variant?: FilterChipsVariant;
   /**
-   * What leads the strip before the chips (unified workflow, phone): the page's lens control and
-   * the list's Mine | All, so the page's controls are one line under its name. Absent, the strip
+   * What leads the strip before the chips (phone): Tasks' lens control (unified workflow) and the
+   * list's Mine | All slot, so the page's controls are one line under its name. Absent, the strip
    * is the chips alone, as it always was.
    */
   lead?: ReactNode;
+  /** Whether the lead holds the page's views (Tasks' lens), which names the strip. Default: whether there is a lead. */
+  views?: boolean;
 }
 
 /*
-  WITH A LEAD (the page's lens and Mine | All, unified workflow) the chips that are on start after
+  WITH A LEAD (the page's lens and/or Mine | All, phone) the chips that are on start after
   it, and on a phone the lead and one lit chip with Clear all are wider than the screen. What is on
   still never scrolls out of sight: the strip moves just far enough to show the chips that are on
   and Clear all, and no further than the first of them, so as much of the lead stays in view as
@@ -222,6 +239,7 @@ export function FilterChipStrip({
   onChooseMe,
   variant = "strip",
   lead,
+  views = lead !== undefined,
 }: FilterChipStripProps) {
   const presets = useMemo(() => filterPresets(presetContext), [presetContext]);
   const [asking, setAsking] = useState(false);
@@ -232,6 +250,8 @@ export function FilterChipStrip({
   );
   const filtering = isFilteringNow(filters);
   const me = presetContext.me;
+  // "Me" is this machine's member, not this browser's guess: there is nothing to correct.
+  const meIsMember = presetContext.meIsMember === true;
   /**
    * WHAT IS ON COMES FIRST: lit quick filters, then the other active filters, then Clear
    * all, then the quick filters that are off. On a phone the row scrolls sideways, and a
@@ -302,7 +322,7 @@ export function FilterChipStrip({
       onScroll={(event) => (scrolled.current = event.currentTarget.scrollLeft !== 0)}
       data-filter-chips
       role="toolbar"
-      aria-label={led ? "Views and quick filters" : "Quick filters"}
+      aria-label={views ? "Views and quick filters" : "Quick filters"}
       data-variant={variant}
       className={cn(
         "staple-momentum staple-no-scrollbar flex items-center gap-1.5",
@@ -318,7 +338,7 @@ export function FilterChipStrip({
       {lead}
       {litPresets.map(renderPreset)}
 
-      {me && presets.some((preset) => preset.id === MY_TASKS_ID && presetActive(filters, preset)) ? (
+      {me && !meIsMember && presets.some((preset) => preset.id === MY_TASKS_ID && presetActive(filters, preset)) ? (
         <button
           type="button"
           data-filter-not-me

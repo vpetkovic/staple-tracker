@@ -18,7 +18,7 @@ import type { EffectiveQueueRow, OverlapPolicy, QueuePolicy } from "@/lib/types"
 import { cn } from "@/lib/utils";
 import { Meter, ReviewMark } from "./QueueRow";
 import type { QueueSummary } from "./queue-summary";
-import { bandWords, countParts, isReviewRow, OVERLAP_POLICY_TEXT, type Why } from "./queue-words";
+import { bandWords, countParts, followUpWords, isReviewRow, OVERLAP_POLICY_TEXT, type Why } from "./queue-words";
 
 // ---------- the policy tag ----------
 
@@ -417,8 +417,21 @@ export function NextRow({ state, onOpen, onShow }: { state: NextState; onOpen: (
 
 // ---------- the band after the plan ----------
 
-export function BandHead({ count, hasPlan, open, onToggle }: { count: number; hasPlan: boolean; open: boolean; onToggle: () => void }) {
-  const words = bandWords(count, hasPlan);
+export function BandHead({
+  count,
+  hasPlan,
+  open,
+  onToggle,
+  afterFollowUps = false,
+}: {
+  count: number;
+  hasPlan: boolean;
+  open: boolean;
+  onToggle: () => void;
+  /** A follow-up band comes before this one: agents reach it after those too. */
+  afterFollowUps?: boolean;
+}) {
+  const words = bandWords(count, hasPlan, afterFollowUps);
   return (
     <button type="button" className="q-band-head" data-queue-unqueued-toggle aria-expanded={open} onClick={onToggle}>
       <ChevronRight aria-hidden className="q-band-chev size-3.5" />
@@ -431,12 +444,27 @@ export function BandHead({ count, hasPlan, open, onToggle }: { count: number; ha
   );
 }
 
+/** The follow-up band's heading, a toggle: folds the band apart from the one after it. */
+export function FollowUpHead({ count, riders = 0, hasPlan, open, onToggle }: { count: number; riders?: number; hasPlan: boolean; open: boolean; onToggle: () => void }) {
+  const words = followUpWords(count, hasPlan, riders);
+  return (
+    <button type="button" className="q-band-head" data-queue-followups-toggle aria-expanded={open} onClick={onToggle}>
+      <ChevronRight aria-hidden className="q-band-chev size-3.5" />
+      <b>{words.title}</b>
+      <span data-queue-followups-count>
+        {words.count}
+        <span className="q-wide"> · {words.rest}</span>
+      </span>
+    </button>
+  );
+}
+
 /**
  * A workspace page's queue with no plan. With no open work either it is the whole page
  * (`page`), and its action is New task; with open work it sits above that work, and its
  * action is Add to queue.
  */
-export function EmptyPlan({ action, page }: { action: ReactNode; page: boolean }) {
+export function EmptyPlan({ action, page, hasFollowUps = false }: { action: ReactNode; page: boolean; hasFollowUps?: boolean }) {
   if (page) {
     return (
       <EmptyState kind="empty" icon={viewIcon("queue")} title="Nothing to queue yet" action={action} data-queue-empty="">
@@ -447,7 +475,9 @@ export function EmptyPlan({ action, page }: { action: ReactNode; page: boolean }
   return (
     <div className="q-noplan">
       <EmptyState kind="empty" size="pane" icon={viewIcon("queue")} title="No plan yet" action={action} data-queue-empty="">
-        Agents take open work in list order until you put something first.
+        {hasFollowUps
+          ? "Agents take follow-ups first, then open work in list order, until you put something in the plan."
+          : "Agents take open work in list order until you put something first."}
       </EmptyState>
     </div>
   );

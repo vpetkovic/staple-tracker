@@ -55,11 +55,13 @@ function refusal(call: () => unknown): StapleError {
 }
 
 describe("the registry", () => {
-  it("marks every generated labs setting person-only, and nothing else", () => {
+  it("reserves every generated Labs setting and the five follow-up settings for people", () => {
     const labs = SETTING_DEFINITIONS.filter((definition) => definition.key.startsWith("labs."));
     expect(labs.map((definition) => definition.key)).toEqual(expect.arrayContaining([KEY, BASE, DEPENDENT]));
     for (const definition of labs) expect(definition.personOnly, definition.key).toBe(true);
-    expect(SETTING_DEFINITIONS.filter((definition) => definition.personOnly && !definition.key.startsWith("labs.")).map((d) => d.key)).toEqual([]);
+    expect(SETTING_DEFINITIONS.filter((definition) => definition.personOnly && !definition.key.startsWith("labs.")).map((d) => d.key)).toEqual([
+      "queue.followUps", "queue.followUpRuns", "queue.followUpRunCap", "queue.followUpUrgentAttention", "queue.followUpStaleDays",
+    ]);
   });
 
   it("refuses a labs setting that is not person-only, and personOnly on a global setting", () => {

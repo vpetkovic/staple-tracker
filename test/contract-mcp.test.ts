@@ -1882,6 +1882,9 @@ describe("tool response shapes (31/31)", () => {
           gate: null,
           queuedBy: null,
           // A leaf, so it IS an effective row: first in the unqueued band.
+          band: "unqueued",
+          followUp: null,
+          ridesWith: null,
           position: 1,
           planPosition: null,
         }),
@@ -1917,6 +1920,9 @@ describe("tool response shapes (31/31)", () => {
            * because this fixture's queue is empty — which is also why every row
            * here is still in exactly its old presentation order.
            */
+          band: null,
+          followUp: null,
+          ridesWith: null,
           position: null,
           planPosition: null,
         }),

@@ -12,6 +12,7 @@ import {
   endedStateText,
   isLiveRun,
   liveStateText,
+  parkedFollowUps,
   progress,
   stopRuleText,
   tickets,
@@ -26,7 +27,7 @@ export const AUTOPILOT_WIDE = 900;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-const SCOPE_WORDS: Record<Run["scope"]["kind"], string> = { queue: "Whole queue", issue: "Epic", milestone: "Milestone", "milestone-ref": "Milestone" };
+const SCOPE_WORDS: Record<Run["scope"]["kind"], string> = { queue: "Whole queue", follow_ups: "Follow-ups", issue: "Epic", milestone: "Milestone", "milestone-ref": "Milestone" };
 
 /** "Whole queue", "Epic", "Milestone" (its own, or this workspace's part of another workspace's). */
 export function scopeWords(run: Pick<Run, "scope">): string {
@@ -36,7 +37,7 @@ export function scopeWords(run: Pick<Run, "scope">): string {
 /** The scope's identifier as it is NOW (the payload's issues), else as the run recorded it; null for the queue. */
 export function scopeRef(entry: Pick<RunEntry, "run"> & { issues?: RunEntry["issues"] }): string | null {
   const scope = entry.run.scope;
-  if (scope.kind === "queue") return null;
+  if (!("issueId" in scope)) return null;
   return (entry.issues ?? []).find((issue) => issue.issueId === scope.issueId)?.identifier ?? scope.identifier;
 }
 
@@ -229,6 +230,82 @@ export function upNextRows(facts: Pick<RunFacts, "workable" | "waiting">): { rea
 
 /** How many Up next shows before "n more ready". */
 export const UP_NEXT_SHOWN = 5;
+
+// ---------- follow-ups ----------
+
+const FOLLOW_UP_POLICY_WORDS: Record<string, string> = {
+  park: "Leaves follow-ups for you",
+  drain_high: "Takes urgent follow-ups",
+  drain_all: "Takes all follow-ups",
+};
+
+/** Why a run left a follow-up, in a word or two. Never calls a high/critical finding "not urgent". */
+function leftWhy(why: string, policy: string, priority: string | null): string {
+  if (why === "cap") return "limit reached";
+  if (why === "not_eligible") return "not ready";
+  if (why === "out_of_order") return "out of order";
+  if (policy === "drain_high" && (priority === "medium" || priority === "low")) return "not urgent";
+  return policy === "park" ? "parked" : "parked";
+}
+
+const FOLLOW_UPS_NAMED = 3;
+
+export interface FollowUpsFactModel {
+  /** Leading summary ("Takes urgent follow-ups · 1 of 3 taken"), or null when settings are unreadable. */
+  summary: string | null;
+  /** Structured parked rows so RunDetail links by immutable issueId instead of historical ref text. */
+  parked: Array<{ issueId: string | null; identifier: string; reason: string }>;
+  /** How many more parked rows were omitted past FOLLOW_UPS_NAMED. */
+  more: number;
+  /** Plain-text representation for tests and screen readers. */
+  text: string;
+  /** Warning shown when the run's follow-up metadata could not be read. */
+  warning: string | null;
+}
+
+/**
+ * The run's follow-up fact line, for an epic or milestone run: what its policy does, how many of
+ * its limit it has taken, and what it left and why. When the run's follow-up metadata could not
+ * be read (`invalid`), suppresses the policy/cap claim and explains that the run cannot continue.
+ */
+export function followUpsLine(entry: Pick<RunEntry, "run" | "facts">): FollowUpsFactModel | null {
+  const { run } = entry;
+  const followUps = run.followUps;
+  if (!followUps) return null;
+  if (followUps.invalid) {
+    return {
+      summary: null,
+      parked: [],
+      more: 0,
+      text: "",
+      warning: "Follow-up settings could not be read, so this run refuses to continue until they are repaired.",
+    };
+  }
+  const parkedRaw = isLiveRun(run)
+    ? (entry.facts?.followUps?.parked ?? []).map((row) => ({
+        issueId: row.issueId ?? null,
+        identifier: row.identifier,
+        why: String(row.why),
+        priority: row.priority ?? null,
+      }))
+    : parkedFollowUps(run.stop?.detail);
+  const summaryParts = [FOLLOW_UP_POLICY_WORDS[followUps.policy] ?? followUps.policy];
+  const taken = followUps.drained.length;
+  if (followUps.policy !== "park" || taken > 0) summaryParts.push(`${taken} of ${followUps.cap} taken`);
+  const summary = summaryParts.join(" · ");
+  const parked = parkedRaw.slice(0, FOLLOW_UPS_NAMED).map((row) => ({
+    issueId: row.issueId,
+    identifier: row.identifier,
+    reason: leftWhy(row.why, followUps.policy, row.priority),
+  }));
+  const more = Math.max(0, parkedRaw.length - parked.length);
+  const textParts = [summary];
+  if (parked.length > 0) {
+    const named = parked.map((row) => `${row.identifier} (${row.reason})`);
+    textParts.push(`left: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}`);
+  }
+  return { summary, parked, more, text: textParts.join(" · "), warning: null };
+}
 
 /** "2 instruction documents changed since its last take: rules, stacking"; null when none did. */
 export function instructionsLine(entry: Pick<RunEntry, "instructionsChanged">): string | null {

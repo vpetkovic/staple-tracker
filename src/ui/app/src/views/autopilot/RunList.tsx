@@ -161,14 +161,14 @@ function Group({ label, items, ...rest }: { label: string; items: readonly LiveR
                     {rest.showWorkspace ? <WorkspacePill workspace={first.workspace} /> : null}
                   </div>
                   {progress ? <InitiativeProgress progress={progress} /> : null}
-                  {live.length > 1 && scope.kind !== "queue" ? <InitiativeControls live={live} scopeId={scope.issueId} /> : null}
+                  {live.length > 1 && "issueId" in scope ? <InitiativeControls live={live} scopeId={scope.issueId} /> : null}
                 </div>
               ) : null}
               <ul role={grouped ? "list" : "none"} aria-label={grouped ? runTitle(first) : undefined} className={cn("m-0 list-none p-0", grouped && "ml-4 border-l")}>
                 {buttons}
               </ul>
               {!grouped && progress ? <div className="px-4"><InitiativeProgress progress={progress} /></div> : null}
-              {scope.kind !== "queue" ? (
+              {"issueId" in scope ? (
                 <InitiativeHistory ws={first.workspace} scopeId={scope.issueId} now={rest.now} onSelectRun={rest.onSelectRun} onAuthError={rest.onAuthError} />
               ) : null}
             </li>

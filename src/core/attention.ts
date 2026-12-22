@@ -37,10 +37,9 @@
  *
  * ## Dismissal
  *
- * Two kinds report something that happened rather than a state that holds: a ticket made
- * ready because its cross-repository blockers closed, and a stopped autopilot run. Each stays
- * until the state moves on (the ticket is claimed, a new run starts on the same scope) or a
- * person dismisses it. A dismissal is an `attention_dismissed` event naming the row's key, a
+ * People can dismiss cross-workspace unblocks, run notices and urgent or stale
+ * findings. Urgent keys include priority so an escalation is a new notice.
+ * A dismissal is an `attention_dismissed` event naming the row's key, a
  * local fact like the `cross_blockers_resolved` event it answers.
  */
 import { matchSummary } from "./coordination/brief-lines.js";
@@ -49,6 +48,7 @@ import { withHub } from "./hub-read.js";
 import { readRegistered } from "./workspace-tickets.js";
 import { holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { listWords, revisionKey, sourceName, standingFromMemory, type EdgeStanding, type PillState, type Standing } from "./coordination/standing.js";
+import { FOLLOW_UPS_SCOPE, DRAIN_HIGH_PRIORITIES } from "./follow-ups.js";
 import { pendingReports, type IncomingReport } from "./integrations/issue-inbox.js";
 import { InboxRecords } from "./integrations/issue-inbox-store.js";
 import { storedMapping } from "./integrations/mapping.js";
@@ -316,7 +316,34 @@ function ghChecksCommand(pr: { key: string; url: string }): string {
   return match && pr.url.startsWith("https://github.com/") ? `gh pr checks ${match[2]} --repo ${match[1]}` : `gh pr checks ${pr.url}`;
 }
 
-const scopeKey = (run: Run): string => (run.scope.kind === "queue" ? "queue" : run.scope.issueId);
+const openFollowUps = (context: AttentionContext) => once(context, "follow-ups", () =>
+  context.issues.some((issue) => issue.originKind === "finding")
+    ? context.store.queue().effectiveQueue({ scope: FOLLOW_UPS_SCOPE }).rows
+    : []);
+
+function findingNotices(context: AttentionContext, urgent: boolean): RowDraft[] {
+  const alert = context.store.getSetting("queue.followUpUrgentAttention") === true;
+  const days = Number(context.store.getSetting("queue.followUpStaleDays"));
+  if (urgent ? !alert : !days) return [];
+  const rows: RowDraft[] = [];
+  for (const row of openFollowUps(context)) {
+    if (row.eligibility !== "eligible" || !row.followUp) continue;
+    const { priority, createdAt, foundIn } = row.followUp;
+    // Classify before dismissal so an old urgent row cannot reappear as stale.
+    if ((alert && DRAIN_HIGH_PRIORITIES.includes(priority)) !== urgent) continue;
+    if (!urgent && secondsBetween(createdAt, context.now) < days * 86400) continue;
+    const id = urgent ? `${row.issueId}@${priority}` : row.issueId;
+    if (context.dismissed.has(`${urgent ? "follow_up_urgent" : "follow_up_stale"}/${id}`)) continue;
+    rows.push({
+      id, ref: row.identifier, title: row.title, since: createdAt,
+      detail: `${priority} priority · found in ${foundIn}`,
+      action: { verb: "open", label: "Open", command: `staple show ${row.identifier} ${ws(context)}` },
+    });
+  }
+  return rows;
+}
+
+const scopeKey = (run: Run): string => ("issueId" in run.scope ? run.scope.issueId : run.scope.kind);
 
 /**
  * THE KINDS, in presentation order. Gates and blockers owned by a person come first.
@@ -378,6 +405,12 @@ export const ATTENTION_KINDS = [
           since: issue.blockedTransitionAt ?? issue.updatedAt,
           action: { verb: "unblock", label: issue.pickupHold?.action || issue.unblockAction?.trim() || "Unblock", command: `staple show ${issue.identifier} ${ws(context)}` },
         })),
+  },
+  {
+    kind: "follow_up_urgent",
+    label: "Urgent follow-ups",
+    dismissible: true,
+    collect: (context) => findingNotices(context, true),
   },
   {
     kind: "in_review",
@@ -505,7 +538,15 @@ export const ATTENTION_KINDS = [
       const runs = allRuns(context);
       const rows: RowDraft[] = [];
       for (const run of runs) {
-        if (run.state !== "stopped" || run.stop === null || run.endedAt === null) continue;
+        if (run.stop === null || run.endedAt === null) continue;
+        let remaining = 0;
+        if (run.state === "completed") {
+          const summary = run.stop.detail.followUps as { parked?: Array<{ issueId: string }> } | undefined;
+          if (!summary?.parked?.length) continue;
+          const open = once(context, "follow-up-ids", () => new Set(openFollowUps(context).filter(row => row.followUp !== null).map(row => row.issueId)));
+          remaining = summary.parked.filter(row => open.has(row.issueId)).length;
+          if (!remaining) continue;
+        } else if (run.state !== "stopped") continue;
         // A person who stopped a run knows; a stop the driver recorded is the driver's.
         if (run.stop.reason === "stopped_by_human" && run.stop.by !== DRIVER_ACTOR) continue;
         // A later run on the same scope by the same actor is the person having moved on.
@@ -516,9 +557,9 @@ export const ATTENTION_KINDS = [
         rows.push({
           id: run.id,
           runId: run.id,
-          ref: run.scope.kind === "queue" ? null : run.scope.identifier,
+          ref: "identifier" in run.scope ? run.scope.identifier : null,
           title: runName(context.store, run),
-          detail: `stopped: ${REASON_WORDS[run.stop.reason] ?? run.stop.reason} · run by ${run.actor}`,
+          detail: remaining ? `Completed with ${remaining} parked follow-up${remaining === 1 ? "" : "s"} still open` : `stopped: ${REASON_WORDS[run.stop.reason] ?? run.stop.reason} · run by ${run.actor}`,
           since: run.endedAt,
           action: { verb: "inspect", label: "Inspect", command: `staple run status ${run.id} ${ws(context)}` },
         });
@@ -548,7 +589,7 @@ export const ATTENTION_KINDS = [
             {
               id: run.id,
               runId: run.id,
-              ref: run.scope.kind === "queue" ? null : run.scope.identifier,
+              ref: "identifier" in run.scope ? run.scope.identifier : null,
               title: runName(context.store, run),
               detail: `its ${driver.agent} driver stopped responding; it takes nothing until a driver attaches or it is stopped · run by ${run.actor}`,
               since: driver.heartbeatAt || run.updatedAt,
@@ -583,6 +624,12 @@ export const ATTENTION_KINDS = [
       }
       return rows;
     },
+  },
+  {
+    kind: "follow_up_stale",
+    label: "Stale follow-ups",
+    dismissible: true,
+    collect: (context) => findingNotices(context, false),
   },
   {
     kind: "cloud_conflict",
@@ -974,12 +1021,17 @@ export function attentionList(sources: ReadonlyArray<AttentionSource>, options: 
 }
 
 /**
- * Take a row off the list without acting on it: a ticket made ready by its cross-repository
- * blockers, or a stopped run. `target` is the row's key, its ticket, or its run id. Refuses a
+ * Take a dismissible notice off the list without acting on it.
+ * `target` is the row's key, its ticket, or its run id. Refuses a
  * row of a kind a person cannot dismiss (a gate is answered, never dismissed).
  */
-export function dismissAttention(store: WorkspaceStore, target: string, actor: string | null, options: { home?: string } = {}): AttentionRow {
-  const rows = workspaceAttention(store, store.slug, options);
+export function dismissAttention(
+  store: WorkspaceStore,
+  target: string,
+  actor: string | null,
+  options: { home?: string; slug?: string } = {},
+): AttentionRow {
+  const rows = workspaceAttention(store, options.slug ?? store.slug, options);
   const wanted = target.trim();
   const matches = rows.filter(
     (row) => row.key === wanted || row.runId === wanted || (row.ref !== null && row.ref.toUpperCase() === wanted.toUpperCase()),

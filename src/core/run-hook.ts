@@ -535,13 +535,14 @@ export function takeReason(input: { answer: Extract<ContinueAnswer, { action: "t
   const { ref, run } = answer;
   const as = actorPrefix(run.actor, input.db);
   const goalCheck = run.goal?.children.some((child) => child.identifier === ref && child.purpose === "goal_check") === true;
-  const milestone = answer.goal?.milestone.identifier ?? null;
+  const milestone = answer.followUp ? null : answer.goal?.milestone.identifier ?? null;
   const lines = [
     `staple autopilot: next ticket ${ref} "${answer.title}". It is already checked out to ${run.actor} for you: do not check it out again.`,
     answer.resumed ? `Resuming: ${ref} was left unfinished. Read its comments, plan and worklog first and carry on from there; an earlier review does not count.` : answer.why,
     `Run every staple command as the run's actor, on its workspace: ${as} staple ...`,
     worklogReminder(ref),
   ];
+  if (answer.resumed && answer.followUp) lines.push(`Follow-up from ${answer.followUp.foundIn} (${answer.followUp.priority}).`);
   if (goalCheck && milestone !== null) {
     lines.push(
       `This is the goal check of milestone ${milestone}: change no code. Judge each criterion that is not met against the evidence, and record each verdict: staple milestone criterion ${milestone} <n> --met --evidence <ticket|ticket:doc|text>, or --unmet --evidence "<what is missing>" --follow-up "<title of the work that meets it>". Review your verdicts adversarially, comment "review: ...", then close it: staple done ${ref} --json.`,
@@ -552,7 +553,8 @@ export function takeReason(input: { answer: Extract<ContinueAnswer, { action: "t
       `2. Comment a branch pointer, store a plan (staple doc ${ref} plan --put <file>) and keep a worklog. Work on a branch; never merge to master or main, never push to them.`,
       `3. Run the repository's gates and read the counts. Green gates are not evidence on their own.`,
       `4. Review adversarially before you hand it on (a separate reviewer sub-agent if you can), fix what it finds, and record it: staple comment ${ref} "review: ...".`,
-      `5. Comment the evidence, then: staple status ${ref} in_review --json.`,
+      `5. File separate follow-ups with staple new "<title>" --found-in ${ref}. Leave them detached (no --parent, queue add or milestone add). Use high or critical for urgent findings. Add --blocks only for a blocker.`,
+      `6. Comment the evidence, then: staple status ${ref} in_review --json.`,
     );
     if (milestone !== null) lines.push(`This run's goal is milestone ${milestone}: when your work is evidence that one of its criteria is met, mark it (staple milestone criterion ${milestone} <n> --met --evidence ${ref}). Mark only what your work shows.`);
   }

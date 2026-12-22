@@ -6,7 +6,9 @@
  * the Inbox. Under each header the first row is the pinned next row: what an agent asking now
  * would be handed, and why that one. Then the plan's entries in order; a container entry rolls
  * up its tasks and opens to them (paged, first five), with an epic caption above the tasks it
- * holds. Then the band of open work after the plan, folded. The words for every state are
+ * holds; a finding that blocks an entry's work rides just above that entry, with no plan number.
+ * Then the follow-up band (findings from other work, when the workspace gives them a band of
+ * their own), open. Then the band of open work after the plan, folded. The words for every state are
  * queue-words.ts; which rows are drawn is queue-lines.ts; the rows are QueueRow.tsx and
  * QueueParts.tsx.
  *
@@ -328,10 +330,18 @@ function SectionController({
   const layout = useMemo(
     () =>
       sectionLayout(
-        { workspace, view: view ?? { effective: [], entries: [] }, rows: queue.rows, unqueued: queue.unqueued, next: queue.next, known: queue.known },
+        {
+          workspace,
+          view: view ?? { effective: [], entries: [] },
+          rows: queue.rows,
+          followUps: queue.followUps,
+          unqueued: queue.unqueued,
+          next: queue.next,
+          known: queue.known,
+        },
         folds,
       ),
-    [workspace, view, queue.rows, queue.unqueued, queue.next, queue.known, folds],
+    [workspace, view, queue.rows, queue.followUps, queue.unqueued, queue.next, queue.known, folds],
   );
   const drawnKeys = folded || !view ? "" : layout.keys.join("\n");
   useEffect(() => report(workspace, drawnKeys ? drawnKeys.split("\n") : []), [report, workspace, drawnKeys]);
@@ -583,6 +593,8 @@ function SectionController({
           }
           onBand={() => setFolds((current) => ({ ...current, bandOpen: !(layout.band?.open ?? false) }))}
           onBandWhole={() => setFolds((current) => ({ ...current, bandWhole: !current.bandWhole }))}
+          onFollowUps={() => setFolds((current) => ({ ...current, followUpsOpen: !current.followUpsOpen }))}
+          onFollowUpsWhole={() => setFolds((current) => ({ ...current, followUpsWhole: !current.followUpsWhole }))}
           onAdd={(identifier) => queue.add(identifier)}
           onRetry={queue.retry}
           onDismiss={queue.dismissFailure}
@@ -594,6 +606,7 @@ function SectionController({
             parts?.emptyPlan ? (
               <EmptyPlan
                 page={parts.bodyAction === "new-task"}
+                hasFollowUps={layout.followUps !== null}
                 action={
                   parts.bodyAction === "add" ? (
                     <AddToQueue workspace={workspace} options={addable} onPick={(ref) => queue.add(ref)} disabled={queue.busy} empty />

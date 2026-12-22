@@ -115,3 +115,9 @@ export function selectionTarget(
   if (selected === null) return null;
   return absorbed.get(selected) ?? headers.get(selected) ?? selected;
 }
+
+/** A bulk command must refit even when only one epic was left to expand. */
+export function foldFrame(previous: ReadonlySet<string>, next: ReadonlySet<string>, bulk: boolean): Fold | "all" | null {
+  if (bulk) return "all";
+  return foldOf(previous, next);
+}

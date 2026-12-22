@@ -397,6 +397,7 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
           finish: options.finish,
           instructions: options.instructions,
           goal: answer.goal,
+          followUp: answer.followUp,
           goalCheck: answer.run.goal?.children.some((child) => child.identifier === answer.ref && child.purpose === "goal_check") ?? false,
           resumed: answer.resumed,
           ticketInstructions: answer.instructions,

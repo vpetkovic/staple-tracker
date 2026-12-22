@@ -345,12 +345,27 @@ describe("Files", () => {
     expect(html).toContain('<div data-file-row="" data-file-kind="other"');
     expect(html).toContain('<button type="button" data-file-row="" data-file-kind="pdf"');
     expect(html).not.toContain('data-file-kind="other" aria-pressed');
+    expect(html).toContain("Downloads only");
     // The viewer is a side panel. Nothing is open on the first paint.
     expect(html).not.toContain("data-file-panel");
     expect(html).not.toContain("data-file-viewer");
     expect(html).not.toContain("data-file-split");
     expect(html).not.toContain("<iframe");
     expect(html).not.toContain("<video");
+  });
+
+  it("omits the filter bar when every attachment belongs to a single kind", () => {
+    const html = render(
+      FilesTab,
+      detail({
+        attachments: [
+          file({ id: "a", filename: "before.png", mediaType: "image/png" }),
+          file({ id: "b", filename: "after.png", mediaType: "image/png" }),
+        ],
+      }),
+    );
+    expect(html).not.toContain("data-file-filter");
+    expect(html).toContain('data-file-images=""');
   });
 });
 

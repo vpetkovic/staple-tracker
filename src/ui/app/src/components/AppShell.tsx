@@ -28,8 +28,8 @@
  *     bottom sheet), the sync state as one icon, search, and New task. It sits under the
  *     status bar's safe area. There is no menu button and no drawer.
  *   THE CONTENT HEADER — the view's name, large, and its controls as 44px icon buttons.
- *   THE QUICK FILTERS — one sideways-scrolling row (FilterChips). With the unified workflow on
- *     it is the page's one controls line: Tasks' List | Graph and the list's Mine | All lead it.
+ *   THE QUICK FILTERS — one sideways-scrolling row (FilterChips), the page's one controls line:
+ *     Tasks' List | Graph (unified workflow) and the list's Mine | All lead it.
  *   A BOTTOM TAB BAR — Inbox, Autopilot, Queue, Tasks, and More: a sheet with the rest of
  *     the rail (the other views, the projects, this computer). It is the phone's one menu,
  *     on the home-indicator safe area (`components/nav/ViewTabBar.tsx` argues the pattern).
@@ -484,9 +484,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const record = useRecordPage();
   const pageOpen = unified && record !== null;
   /*
-    ONE CONTROLS LINE UNDER THE NAME (unified workflow, phone). Tasks' lenses lead the quick-filter
+    ONE CONTROLS LINE UNDER THE NAME (phone). Tasks' lenses (unified workflow) lead the quick-filter
     strip, with the list's Mine | All after them (portalled into the strip's slot by the list,
-    lib/phone-chips-slot.ts), rather than each taking a row of its own beside empty space.
+    lib/filter-lead-slot.ts, under either flag state), rather than each taking a row of its own.
   */
   const lensesInStrip = phoneLenses !== null && filterable;
   const recordTitle = pageOpen && record?.crumb ? `${record.crumb.title} · ${record.crumb.noun}` : null;
@@ -585,13 +585,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             {/* The quick-filter strip, directly under the header. See FilterChips. */}
             {filterable && !pageOpen ? (
               <FilterChips
+                views={lensesInStrip}
                 lead={
-                  lensesInStrip && phoneLenses ? (
-                    <>
-                      <ShellLensControl lenses={phoneLenses} />
-                      <span data-phone-chips-slot="" className="contents" />
-                    </>
-                  ) : undefined
+                  <>
+                    {lensesInStrip && phoneLenses ? <ShellLensControl lenses={phoneLenses} /> : null}
+                    {/* The list's Mine | All, when it has a reason (lib/filter-lead-slot.ts). No box of its own. */}
+                    <span data-filter-lead-slot="" className="contents" />
+                  </>
                 }
               />
             ) : null}

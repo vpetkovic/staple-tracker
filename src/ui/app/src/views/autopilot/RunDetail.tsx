@@ -17,6 +17,7 @@ import type { RunEntry, RunTicket } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import {
   endedEyebrow,
+  followUpsLine,
   headerPill,
   instructionsLine,
   isRetry,
@@ -64,7 +65,7 @@ function Header({ entry, showWorkspace, open }: { entry: RunEntry; showWorkspace
         <RunStatePill text={pill.text} tone={pill.tone} />
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <span>{scopeWords(run)}</span>
-          {run.scope.kind === "queue" ? null : (
+          {!("issueId" in run.scope) ? null : (
             <TicketChip issue={issueOf(entry, run.scope.issueId)} fallbackRef={ref ?? "a deleted issue"} onOpen={open} variant="inline" />
           )}
         </span>
@@ -166,6 +167,49 @@ function EndedNow({ entry, open, now }: { entry: RunEntry; open: Open; now: Date
         ) : null}
       </div>
     </section>
+  );
+}
+
+/** The follow-up fact line of an epic or milestone run: its policy, what it took, what it left. */
+function FollowUpsFact({ entry, open }: { entry: RunEntry; open: Open }) {
+  const line = followUpsLine(entry);
+  if (!line) return null;
+  return (
+    <div data-run-follow-ups="" className="flex min-w-0 flex-col gap-1 text-label">
+      {line.summary ? (
+        <p className="m-0 min-w-0 text-text-secondary text-pretty wrap-anywhere">
+          <span className="font-medium text-foreground">Follow-ups</span>
+          <span aria-hidden className="px-1.5 text-border-strong">
+            ·
+          </span>
+          <span>{line.summary}</span>
+          {line.parked.length > 0 ? (
+            <>
+              <span>{" · left: "}</span>
+              {line.parked.map((row, index) => (
+                <span key={row.issueId ?? `${row.identifier}-${index}`}>
+                  {index > 0 ? ", " : null}
+                  <TicketChip
+                    issue={row.issueId ? issueOf(entry, row.issueId) : null}
+                    fallbackRef={row.identifier}
+                    onOpen={open}
+                    variant="inline"
+                  />{" "}
+                  ({row.reason})
+                </span>
+              ))}
+              {line.more > 0 ? ` and ${line.more} more` : null}
+            </>
+          ) : null}
+        </p>
+      ) : null}
+      {line.warning ? (
+        <p data-run-follow-ups-invalid="" className="m-0 inline-flex items-start gap-1.5" style={{ color: "var(--plain-tight-fg)" }}>
+          <TriangleAlert aria-hidden className="mt-[3px] size-3.5 shrink-0" />
+          <span>{line.warning}</span>
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -367,6 +411,7 @@ export function RunDetail({
       {live ? <LiveNow entry={entry} open={open} now={now} /> : <EndedNow entry={entry} open={open} now={now} />}
       {entry.agentSession ? <AgentSessionStatus session={entry.agentSession} /> : null}
       <StatTiles entry={entry} now={now} />
+      <FollowUpsFact entry={entry} open={open} />
       <GoalBlock entry={entry} now={now} />
       <div className="flex flex-col gap-2">
         <TicketsBlock entry={entry} open={open} now={now} />

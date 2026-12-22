@@ -330,6 +330,7 @@ it.skipIf(Boolean(browserSkipReason("ui-relate"))).each(["desktop", "phone"])(
 
     await drawer.getByRole("button", { name: "Show map" }).click();
     await drawer.locator(`.react-flow [data-issue="${producer.identifier}"]`).click();
+    await drawer.locator("[data-graph-peek]").getByRole("button", { name: /Open/ }).click();
     await usedBy.waitFor();
     await back.click();
     await returned(task.identifier);

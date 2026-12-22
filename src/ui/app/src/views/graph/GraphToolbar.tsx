@@ -32,12 +32,31 @@
  * Export and Copy link stay buttons at the end of the row: they are what you reach for
  * when you have finished looking, and neither is view state.
  */
-import { Check, Download, Link2, SlidersHorizontal } from "lucide-react";
+import {
+  Check,
+  CircleAlert,
+  CircleQuestionMark,
+  Download,
+  Ellipsis,
+  LayoutGrid,
+  Link2,
+  List as ListIcon,
+  Map as MapIcon,
+  Maximize2,
+  Minimize2,
+  Network,
+  SlidersHorizontal,
+  Workflow,
+  X,
+} from "lucide-react";
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { useBackToClose } from "@/lib/back-to-close";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { StatusIcon } from "@/components/task-list/StatusIcon";
 import { cn } from "@/lib/utils";
+import type { GraphBarProps, GraphSelectionInfo, GraphSurface } from "./graph-contract";
 import type { DoneMode, PlanningMode } from "./graph-planning";
 
 /**
@@ -68,9 +87,13 @@ const MODE_OPTIONS: readonly ViewOption<PlanningMode>[] = [
  */
 const NO_TARGET_HINT = "Select a ticket on the canvas first — this mode needs a target";
 
+/*
+ * STA-789: done is a FACT drawn settled (a quieter fill and title), never a fade. `fade` keeps
+ * its id, for links already shared, and is now "Settled": finished work stays, quieter still.
+ */
 const DONE_OPTIONS: readonly ViewOption<DoneMode>[] = [
-  { id: "show", label: "Shown", hint: "Finished work stays on the canvas" },
-  { id: "fade", label: "Faded", hint: "Finished work dims into the background" },
+  { id: "show", label: "Shown", hint: "Finished work stays, drawn settled" },
+  { id: "fade", label: "Settled", hint: "Finished work stays, quieter than open work" },
   { id: "hide", label: "Hidden", hint: "Finished work leaves and its edges bridge across it" },
 ];
 
@@ -79,7 +102,7 @@ const DONE_OPTIONS: readonly ViewOption<DoneMode>[] = [
 export function viewTriggerLabel(mode: PlanningMode, doneMode: DoneMode): string {
   const parts: string[] = [];
   if (mode !== "off") parts.push(MODE_OPTIONS.find((o) => o.id === mode)?.label ?? "");
-  if (doneMode !== "show") parts.push(`done ${doneMode === "fade" ? "faded" : "hidden"}`);
+  if (doneMode !== "show") parts.push(`done ${doneMode === "fade" ? "settled" : "hidden"}`);
   return parts.length === 0 ? "View" : `View: ${parts.join(" · ")}`;
 }
 
@@ -408,3 +431,391 @@ function ViewRadio<T extends string>({
  * replaces both, and the `Select` primitive left this file with it — the View menu is a
  * popover of radios, and nothing in this row is a native select any more.
  */
+
+/* ═════════════════════════════════════════════════════════════════════════════════════
+ * THE BAR — STA-789.
+ *
+ * One 40px row inside the canvas frame replaces the sentence, the legend row and the toolbar
+ * row, and it is the same row on Tasks › Graph, a record's Map, a ticket's Connections and in
+ * full screen (where it grows to 48px and carries the record's name and Exit). Left: what is
+ * drawn, or the selection when there is one. Right: Relate, Lanes, View, Epics, Canvas|List,
+ * `⋯` (Key, Minimap, Auto-arrange, Copy link, Export), then Full screen.
+ *
+ * Like the row before it, it holds no state: GraphCanvas owns every value and the bar says
+ * what is true. On a phone (`compact`) Epics, List and Relate fold into `⋯`, and every
+ * control is drawn at 28px and reached at 44px through an invisible area (graph.css §9).
+ * ═════════════════════════════════════════════════════════════════════════════════════ */
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+
+/** The bar's left side at rest: what the canvas draws, in counts. Exported for tests. */
+export function graphCountsLabel(counts: GraphBarProps["counts"], compact = false): string {
+  const parts = [plural(counts.tasks, "task"), plural(counts.links, "link")];
+  if (counts.epics > 0 && !compact) parts.push(plural(counts.epics, "epic"));
+  return parts.join(" · ");
+}
+
+/** The selection, in the bar's words: `waits on 16 · 7 wait on it`. Exported for tests. */
+export function selectionTraceLabel(selection: Pick<GraphSelectionInfo, "waitsOn" | "waitingOn">): string {
+  const waits = selection.waitsOn.length;
+  const waiting = selection.waitingOn.length;
+  return `waits on ${waits} · ${waiting} ${waiting === 1 ? "waits" : "wait"} on it`;
+}
+
+export function GraphBar(props: GraphBarProps) {
+  const {
+    surface,
+    fullscreen,
+    fullscreenTitle,
+    onToggleFullscreen,
+    counts,
+    selection,
+    onClearSelection,
+    mode,
+    onMode,
+    doneMode,
+    onDoneMode,
+    hasTarget,
+    asList,
+    onAsList,
+    showListToggle = true,
+    epicsSlot,
+    relateSlot,
+    lanesSlot,
+    disabled = false,
+    compact = false,
+  } = props;
+  const [viewOpen, setViewOpen] = useState(false);
+  useBackToClose(viewOpen, () => setViewOpen(false));
+  const viewLabel = viewTriggerLabel(mode, doneMode);
+  // A phone's bar keeps the selection in the sheet; the bar keeps saying what is drawn.
+  const showTrace = selection !== null && !compact;
+
+  return (
+    <div
+      role="toolbar"
+      aria-label="Graph controls"
+      className="staple-graph-bar staple-graph-chrome"
+      data-graph-bar={surface}
+      data-graph-controls-line=""
+      data-fullscreen={fullscreen ? "" : undefined}
+      data-compact={compact ? "" : undefined}
+      data-disabled={disabled ? "" : undefined}
+    >
+      {fullscreen && fullscreenTitle ? (
+        <div className="staple-graph-bar-title" data-graph-bar-title="">
+          <span title={fullscreenTitle}>{fullscreenTitle}</span>
+        </div>
+      ) : null}
+      {showTrace ? (
+        <SelectionTrace selection={selection} onClear={onClearSelection} />
+      ) : compact && fullscreen ? null : (
+        <div className="staple-graph-sum" data-graph-counts="" aria-live="polite">
+          {disabled ? <span>Loading…</span> : <b>{graphCountsLabel(counts, compact)}</b>}
+        </div>
+      )}
+      <div className="staple-graph-spacer" />
+
+      {relateSlot && !compact ? <div className="staple-graph-slot" data-graph-relate-slot="">{relateSlot}</div> : null}
+      {lanesSlot ? <div className="staple-graph-slot staple-graph-needs-graph" data-graph-lanes-slot="">{lanesSlot}</div> : null}
+
+      <Popover open={viewOpen} onOpenChange={setViewOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="staple-graph-btn staple-graph-needs-graph"
+            data-icon={compact ? "" : undefined}
+            data-active={viewLabel !== "View" ? "" : undefined}
+            data-graph-view
+            data-graph-mode={mode}
+            data-graph-done={doneMode}
+            disabled={disabled}
+          >
+            <SlidersHorizontal aria-hidden />
+            {compact ? <span className="sr-only">{viewLabel}</span> : <span className="staple-graph-btn-label">{viewLabel}</span>}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="staple-graph-chrome w-72 p-1">
+          <ViewOptions mode={mode} onMode={onMode} doneMode={doneMode} onDoneMode={onDoneMode} hasTarget={hasTarget} />
+        </PopoverContent>
+      </Popover>
+
+      {epicsSlot && !compact ? <div className="staple-graph-slot staple-graph-needs-graph" data-graph-epics-slot="">{epicsSlot}</div> : null}
+
+      {showListToggle && !compact ? (
+        <div className="staple-graph-seg staple-graph-needs-graph" role="group" aria-label="Show as">
+          <button type="button" aria-pressed={!asList} aria-label="Canvas" title="Canvas" data-graph-canvas-toggle onClick={() => onAsList(false)} disabled={disabled}>
+            <Workflow aria-hidden />
+          </button>
+          <button type="button" aria-pressed={asList} aria-label="List" title="List" data-graph-list-toggle onClick={() => onAsList(!asList)} disabled={disabled}>
+            <ListIcon aria-hidden />
+          </button>
+        </div>
+      ) : null}
+
+      <GraphOverflow {...props} />
+      <div className="staple-graph-divider" aria-hidden />
+      <FullscreenButton fullscreen={fullscreen} compact={compact} onToggle={onToggleFullscreen} />
+    </div>
+  );
+}
+
+function SelectionTrace({ selection, onClear }: { selection: GraphSelectionInfo; onClear: () => void }) {
+  return (
+    <div className="staple-graph-trace" data-graph-trace={selection.id} title={selection.title}>
+      <StatusIcon status={selection.status} className="size-[13px] shrink-0" />
+      <span className="staple-trace-id">{selection.showWorkspace ? `${selection.workspace} · ${selection.id}` : selection.id}</span>
+      <span className="staple-trace-text">{selectionTraceLabel(selection)}</span>
+      <button type="button" className="staple-graph-trace-clear" aria-label="Clear selection" title="Clear (Esc)" onClick={onClear}>
+        <X className="size-3.5" aria-hidden />
+      </button>
+    </div>
+  );
+}
+
+function FullscreenButton({ fullscreen, compact, onToggle }: { fullscreen: boolean; compact: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      className="staple-graph-btn"
+      data-line=""
+      data-icon={!fullscreen || compact ? "" : undefined}
+      data-graph-fullscreen-toggle=""
+      aria-label={fullscreen ? "Exit full screen" : "Full screen"}
+      aria-keyshortcuts={fullscreen ? "Escape" : "F"}
+      title={fullscreen ? "Exit full screen (Esc)" : "Full screen (F)"}
+      aria-pressed={fullscreen}
+      onClick={onToggle}
+    >
+      {fullscreen ? <Minimize2 aria-hidden /> : <Maximize2 aria-hidden />}
+      {fullscreen && !compact ? (
+        <>
+          <span>Exit</span>
+          <kbd>Esc</kbd>
+        </>
+      ) : null}
+    </button>
+  );
+}
+
+/**
+ * `⋯`: what is used now and then. A popover of buttons rather than a Radix menu, because on a
+ * phone it also holds Epics and Relate, which are the surface's own controls with popovers of
+ * their own, and a menu would close itself (and unmount them) the moment one of them opens.
+ */
+function GraphOverflow({
+  surface,
+  compact = false,
+  asList,
+  onAsList,
+  showListToggle = true,
+  keyOpen,
+  onToggleKey,
+  keyHasExtra = false,
+  minimapOpen,
+  onToggleMinimap,
+  showMinimapToggle = true,
+  onAutoArrange,
+  onCopyLink,
+  copied,
+  onExport,
+  epicsSlot,
+  relateSlot,
+  disabled = false,
+}: GraphBarProps) {
+  const [open, setOpen] = useState(false);
+  useBackToClose(open, () => setOpen(false));
+  const close = () => setOpen(false);
+  const folded = compact && (epicsSlot || relateSlot || showListToggle);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" className="staple-graph-btn" data-icon="" aria-label="More graph options" title="More" data-graph-more="">
+          <Ellipsis aria-hidden />
+          {keyHasExtra && !keyOpen ? <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-[var(--status-task-in_progress)]" /> : null}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="staple-graph-chrome staple-graph-menu" data-graph-menu="more">
+        {folded ? (
+          <>
+            {relateSlot ? <MenuSlot label="Relate">{relateSlot}</MenuSlot> : null}
+            {epicsSlot && surface !== "relations" ? <MenuSlot label="Epics">{epicsSlot}</MenuSlot> : null}
+            {showListToggle ? (
+              <MenuButton
+                icon={asList ? <Workflow aria-hidden /> : <ListIcon aria-hidden />}
+                label={asList ? "Show as canvas" : "Show as list"}
+                pressed={asList}
+                attrs={{ "data-graph-list-toggle": "" }}
+                disabled={disabled}
+                onClick={() => {
+                  onAsList(!asList);
+                  close();
+                }}
+              />
+            ) : null}
+            <MenuSeparator />
+          </>
+        ) : null}
+        <MenuButton icon={<CircleQuestionMark aria-hidden />} label="Key" shortcut="?" pressed={keyOpen} onClick={() => { onToggleKey(); close(); }} />
+        {showMinimapToggle ? (
+          <MenuButton icon={<MapIcon aria-hidden />} label="Minimap" shortcut="M" pressed={minimapOpen} onClick={() => { onToggleMinimap(); close(); }} />
+        ) : null}
+        {onAutoArrange ? (
+          <MenuButton icon={<LayoutGrid aria-hidden />} label="Auto-arrange" hint="Put every card back where the layout wants it" disabled={disabled} onClick={() => { onAutoArrange(); close(); }} />
+        ) : null}
+        <MenuSeparator />
+        {onCopyLink ? (
+          // Copy link reports the result in its own label: the confirmation belongs where the click was.
+          <MenuButton icon={copied ? <Check aria-hidden /> : <Link2 aria-hidden />} label={copied ?? "Copy link"} attrs={{ "data-graph-copy": "" }} onClick={onCopyLink} />
+        ) : null}
+        <MenuButton icon={<Download aria-hidden />} label="Export PNG" hint="For a slide" attrs={{ "data-graph-export": "png" }} disabled={disabled} onClick={() => { onExport("png"); close(); }} />
+        <MenuButton icon={<Download aria-hidden />} label="Export SVG" hint="Vector, editable" attrs={{ "data-graph-export": "svg" }} disabled={disabled} onClick={() => { onExport("svg"); close(); }} />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function MenuButton({
+  icon,
+  label,
+  hint,
+  shortcut,
+  pressed,
+  disabled = false,
+  attrs,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  hint?: string;
+  shortcut?: string;
+  pressed?: boolean;
+  disabled?: boolean;
+  attrs?: Record<string, string>;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "staple-graph-menu-item flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-[13px] pointer-coarse:min-h-0",
+        disabled ? "cursor-not-allowed opacity-50" : "hover:bg-surface-hover",
+        "[&_svg]:mt-0.5 [&_svg]:size-[15px] [&_svg]:shrink-0 [&_svg]:text-text-secondary",
+      )}
+      aria-pressed={pressed}
+      disabled={disabled}
+      onClick={onClick}
+      {...attrs}
+    >
+      {icon}
+      <span className="min-w-0 flex-1">
+        {label}
+        {hint ? <small>{hint}</small> : null}
+      </span>
+      {pressed ? <Check aria-hidden className="!text-foreground" strokeWidth={3} /> : null}
+      {shortcut ? <kbd className="ml-1 rounded border px-1 font-mono text-[10px] text-text-tertiary">{shortcut}</kbd> : null}
+    </button>
+  );
+}
+
+/**
+ * A surface's own control (Relate, Epics) folded into `⋯` on a phone: one row, named once, by
+ * the control's own button, which graph.css draws in the menu's row language. The slot's label
+ * names the row for tests and for the row's accessible group, never as a second visible word.
+ */
+export function MenuSlot({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="staple-graph-menu-slot" role="group" aria-label={label} data-graph-menu-slot={label}>
+      {children}
+    </div>
+  );
+}
+
+function MenuSeparator() {
+  return <div role="separator" className="my-1 border-t" />;
+}
+
+/* ── System states: inside the canvas frame, with the bar in place ─────────────────────── */
+
+export type GraphSystemStateKind = "loading" | "empty" | "error" | "filtered";
+
+const STATE_WORDS: Record<Exclude<GraphSystemStateKind, "loading">, Record<"graph" | "record", { title: string; body: string; action: string }>> = {
+  empty: {
+    graph: { title: "No dependencies yet", body: "Link two tasks and the graph draws them.", action: "Link tasks" },
+    record: { title: "No work yet", body: "Add a task or relate existing work, and the map draws it.", action: "Relate work" },
+  },
+  error: {
+    graph: { title: "The graph could not be loaded", body: "The server did not answer. What you had open is unchanged.", action: "Try again" },
+    record: { title: "The map could not be loaded", body: "The server did not answer. What you had open is unchanged.", action: "Try again" },
+  },
+  filtered: {
+    graph: { title: "The filter hides every task here", body: "Nothing on this graph matches the filter.", action: "Clear the filter" },
+    record: { title: "The filter hides every task here", body: "Nothing on this map matches the filter.", action: "Clear the filter" },
+  },
+};
+
+/**
+ * Loading (skeleton cards), empty (one sentence, one action), could not load (Try again) and
+ * the filter hiding everything (names the filter, Clear the filter). Drawn over the stage, so
+ * the bar stays where it is and Relate still works on an empty Map.
+ */
+export function GraphSystemState({
+  kind,
+  surface = "graph",
+  title,
+  description,
+  actionLabel,
+  onAction,
+}: {
+  kind: GraphSystemStateKind;
+  surface?: GraphSurface;
+  title?: string;
+  description?: ReactNode;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  if (kind === "loading") {
+    return (
+      <div className="staple-graph-state" data-graph-state-kind="loading" role="status" aria-label="Loading the graph">
+        <div className="staple-graph-skeleton" aria-hidden>
+          <span className="staple-graph-skel" data-box="" style={{ left: "calc(50% - 290px)", top: "calc(50% - 96px)", width: 580, height: 192 }} />
+          {([[-270, -52], [-270, 20], [-75, -16], [120, -52], [120, 20]] as const).map(([x, y]) => (
+            <span key={`${x}:${y}`} className="staple-graph-skel" style={{ left: `calc(50% + ${x}px)`, top: `calc(50% + ${y}px)`, width: 150, height: 44 }} />
+          ))}
+        </div>
+      </div>
+    );
+  }
+  const words = STATE_WORDS[kind][surface === "graph" ? "graph" : "record"];
+  const Icon = kind === "error" ? CircleAlert : kind === "filtered" ? SlidersHorizontal : Network;
+  const action = actionLabel ?? words.action;
+  if (kind === "empty" || kind === "filtered") {
+    return (
+      <EmptyState
+        kind={kind}
+        icon={Icon}
+        title={title ?? words.title}
+        data-graph-state-kind={kind}
+        action={onAction ? <EmptyStateAction onClick={onAction}>{action}</EmptyStateAction> : undefined}
+      >
+        {description ?? words.body}
+      </EmptyState>
+    );
+  }
+  return (
+    <div className="staple-graph-state" data-graph-state-kind={kind} role="alert">
+      <div className="staple-graph-state-card">
+        <div className="staple-graph-state-icon" data-tone="error">
+          <Icon aria-hidden />
+        </div>
+        <h2>{title ?? words.title}</h2>
+        <p>{description ?? words.body}</p>
+        {onAction ? (
+          <button type="button" className="staple-graph-state-action" onClick={onAction}>
+            {action}
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}

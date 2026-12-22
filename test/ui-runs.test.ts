@@ -423,3 +423,16 @@ describe("initiative progress and controls", () => {
     }
   });
 });
+
+it("returns a rootless follow-ups run from both HTTP reads", async () => {
+  const ws = openWorkspace(dbPath);
+  try {
+    const run = ws.store.runs().start({ actor: "virtual-reader", scope: "follow-ups" });
+    const entry = (await runs()).find(candidate => candidate.run.id === run.id);
+    expect(entry).toMatchObject({ title: "Follow-ups", scopeProgress: null, run: { scope: { kind: "follow_ups" } } });
+    expect((await get(`/api/run?id=${run.id}`)).body).toEqual({ ...entry, facts: { ...entry?.facts as object, now: expect.any(String) } });
+    expect(entry?.facts).not.toHaveProperty("planSteps");
+  } finally {
+    ws.store.db.close();
+  }
+});

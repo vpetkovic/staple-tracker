@@ -75,12 +75,12 @@ import { ViewState } from "./ViewChrome";
 import { tasksState } from "./tree/tasks-state";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { hasRecordPage, openRecordPage } from "@/lib/record-page";
-import { MineSwitch, MineToggle } from "@/components/members/MineToggle";
+import { MineHiddenLine, MineSwitch } from "@/components/members/MineToggle";
 import { labEnabled } from "@/lib/labs";
 import { ReviewTasksToggle, useHideReviewTasks, withoutReviewTasks } from "@/components/review/ReviewTasksToggle";
 import { isReviewTask } from "@/components/review/review-task";
-import { usePhoneChipsSlot } from "@/lib/phone-chips-slot";
-import { otherMembersRule, partitionMine, useMembersCache, useMineToggle } from "@/lib/members";
+import { useFilterLeadSlot } from "@/lib/filter-lead-slot";
+import { applyMine, otherMembersRule, useMembersCache, useMineReason, useMineToggle } from "@/lib/members";
 
 export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
   const session = useSession();
@@ -516,10 +516,12 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
   );
 
   /**
-   * MINE / ALL, in a shared workspace. Applied after every filter, as
-   * one more narrowing: Mine leaves out the rows assigned to ANOTHER member, and says how
-   * many. A workspace with no member list on this machine has no toggle and loses nothing,
-   * and All workspaces has none either — each workspace has its own members.
+   * MINE / ALL, in a shared workspace. Applied after every filter, as one more narrowing: Mine
+   * leaves out the rows assigned to ANOTHER member, and says how many. Drawn, and applied, only
+   * while Mine has a reason (`mineHasReason`, lib/members.ts — the quick filters ask the same):
+   * one member, a team where nobody else holds a task, a workspace with no member list on this
+   * machine, and All workspaces (each workspace has its own members) get no switch and lose
+   * nothing, whatever this browser remembers.
    */
   /**
    * REVIEW TICKETS, which Staple files to check a ticket against a source's new revision, can be
@@ -533,13 +535,10 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
   const listed = useMemo(() => withoutReviewTasks(filtered, hideReview && reviewCount > 0).rows, [filtered, hideReview, reviewCount]);
 
   const [mine, setMine] = useMineToggle(session.ws);
-  // Unified workflow, phone: Mine | All joins the quick-filter strip after the lens; off, it is the list's own row.
-  const chipsSlot = usePhoneChipsSlot();
-  const mineSlot = unified ? chipsSlot : null;
-  const mineSplit = useMemo(
-    () => (members && mine ? partitionMine(members, listed) : null),
-    [members, mine, listed],
-  );
+  const mineReason = useMineReason(members, session.issues.data, filters.showDone);
+  // The switch leads the filter line: the desk's Toolbar, or the phone's quick-filter strip.
+  const mineSlot = useFilterLeadSlot();
+  const mineSplit = useMemo(() => applyMine(members, mineReason, mine, listed), [members, mineReason, mine, listed]);
   const rows = mineSplit ? mineSplit.mine : listed;
 
   /**
@@ -663,17 +662,14 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           <SelectionSummary summary={summary} onDismiss={() => setSummary(null)} />
         </div>
       ) : null}
+      {/* Mine | All, portalled to lead the page's filter line (lib/filter-lead-slot.ts). */}
+      {mineReason && mineSlot ? createPortal(<MineSwitch mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />, mineSlot) : null}
       <div className="scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
         {/*
           A queue write refused from the row menu. It renders HERE rather than over the row,
           because the refusal is about the plan rather than about the task, and the row it came
           from may have been filtered away by the time the answer lands.
         */}
-        {!members ? null : mineSlot ? (
-          createPortal(<MineSwitch mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />, mineSlot)
-        ) : (
-          <MineToggle mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />
-        )}
         <ReviewTasksToggle count={reviewCount} hide={hideReview} onChange={setHideReview} />
         {queueRefusal ? (
           <div className="px-4 pt-3">
@@ -804,6 +800,8 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
                   onVisibleOrder={publishVisibleOrder}
                   selection={{ selected, setSelected }}
                 />
+                {/* What Mine left out, said where it would have been. Nothing under All. */}
+                {mineSplit ? <MineHiddenLine hidden={mineSplit.hidden} onShowAll={() => setMine(false)} /> : null}
               </AutopilotTreeContext>
             );
           }}

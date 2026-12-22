@@ -22,17 +22,17 @@ const HELP = `staple attention [--hub] [--json]
   whose owner is a person, tickets in review, pull requests with failing checks, open
   tickets whose pull request merged, tickets made ready because their blockers in other
   workspaces closed, stopped autopilot runs, live runs whose driver stopped, claims
-  silent past queue.silentClaimMinutes, and sync conflicts. Gates and person-owned
+  silent past queue.silentClaimMinutes, urgent and stale follow-ups, completed runs
+  with parked follow-ups and sync conflicts. Gates and person-owned
   blockers come first; within a kind the longest waiting comes first. A ready ticket is
   never listed just because it is in the pickup queue: the queue is the plan (staple queue).
   A silent claim is shown, never taken over from here.
   --hub   every workspace this machine's hub knows; each row names its workspace
 
 staple attention dismiss <ref|run-id|key>
-  Take a row off the list without acting on it. Only a ticket made ready by its
-  cross-workspace blockers and a stopped run can be dismissed; a gate, a review, a
-  blocker, a pull request row, a silent claim and a conflict leave the list when someone
-  acts on them.`;
+  Use the exact row key to dismiss a follow-up notice, a completed or stopped
+  run notice or a cross-workspace unblock. A gate, a review, a blocker, a pull
+  request row, a silent claim and a conflict leave the list when someone acts on them.`;
 
 export async function runAttentionCommand(rest: string[]): Promise<void> {
   const { values, positionals } = parseArgs({

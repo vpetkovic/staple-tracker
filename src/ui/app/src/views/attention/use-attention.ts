@@ -34,7 +34,7 @@ import { useSession } from "@/lib/session";
 import { markStopsSeen } from "@/lib/stop-seen-store";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
-import { afterRowLeft, attentionGo, inboxOrder, rowStopKey } from "./attention-model";
+import { afterRowLeft, attentionGo, dismissTarget, inboxOrder, rowStopKey } from "./attention-model";
 
 export interface AttentionHandlers {
   act: (row: AttentionRow) => void;
@@ -67,7 +67,7 @@ export interface AttentionState {
 export function dismissBody(row: AttentionRow, actor?: string): Parameters<typeof dismissAttention>[0] {
   const who = actor ? { actor } : {};
   if (row.kind === "overlap" && row.meta) return { ws: row.workspace, target: row.key, kind: "overlap", overlap: row.meta, ...who };
-  return { ws: row.workspace, target: row.runId ?? row.ref ?? row.key, ...who };
+  return { ws: row.workspace, target: dismissTarget(row), ...who };
 }
 
 const seenFor = (row: AttentionRow): void => {

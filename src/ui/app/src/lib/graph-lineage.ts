@@ -99,56 +99,44 @@ export function buildLineageIndex(edges: readonly LineageEdge[]): LineageIndex {
  * layout took the same position with its pass cap; this is the same promise, kept the
  * same way, for the traversal that replaced it.
  */
-function reach(adjacency: Map<string, string[]>, start: string): Set<string> {
-  const seen = new Set<string>();
-  const queue: string[] = [start];
-  while (queue.length > 0) {
-    const current = queue.pop()!;
-    for (const next of adjacency.get(current) ?? []) {
+// The canvas memoizes the index by structural signature. Keep a bounded working
+// set per index so visiting a long chain cannot retain a quadratic number of sets.
+const histories = new WeakMap<LineageIndex, Map<string, Lineage>>();
+
+function reach(adjacency: Map<string, string[]>, start: string, upstream: boolean, result: Lineage): void {
+  const seen = upstream ? result.ancestors : result.descendants;
+  const queue = [start];
+  for (let i = 0; i < queue.length; i++) {
+    const current = queue[i]!;
+    const adjacent = adjacency.get(current);
+    if (!adjacent) continue;
+    for (const next of adjacent) {
+      // Every traversed edge is on this side of the focus, including secondary
+      // paths to already visited nodes. Cousins are never traversed.
+      result.edges.add(upstream ? edgeKey(next, current) : edgeKey(current, next));
       if (seen.has(next)) continue;
       seen.add(next);
-      queue.push(next);
+      result.nodes.add(next);
+      if (next !== start) queue.push(next);
     }
   }
-  return seen;
 }
 
-/**
- * The lineage of `focusId` over a prebuilt index.
- *
- * WHY THE EDGE RULE IS "BOTH ENDS ON THE SAME SIDE" rather than "either end is lit".
- * Take a diamond — A→B, A→C, B→D, C→D — focused on D. Both rules keep all four edges,
- * so the diamond does not tell them apart. A sibling does: with A→B and A→C focused on
- * B, "either end is lit" would light A→C, because A is lit. But C is not on any path
- * through B; it is a cousin, and lighting it is how a highlight feature slowly becomes a
- * highlight-everything feature on a real board. Requiring both ends to sit on the SAME
- * side of the focus — both upstream, or both downstream — is what keeps the lit subgraph
- * to paths that actually run through the focused ticket.
- *
- * Note the two sides both include the focus, which is what lets the last hop in
- * (A→focus is upstream; focus→Z is downstream) without any special-casing.
- */
+/** The result belongs to the index. Callers treat the sets as immutable. */
 export function lineageFrom(index: LineageIndex, focusId: string): Lineage {
-  const ancestors = reach(index.blockers, focusId);
-  const descendants = reach(index.dependents, focusId);
-
-  const nodes = new Set<string>([focusId]);
-  for (const id of ancestors) nodes.add(id);
-  for (const id of descendants) nodes.add(id);
-
-  const upstream = new Set<string>(ancestors).add(focusId);
-  const downstream = new Set<string>(descendants).add(focusId);
-
-  const edges = new Set<string>();
-  for (const [to, froms] of index.blockers) {
-    for (const from of froms) {
-      const onUpstream = upstream.has(from) && upstream.has(to);
-      const onDownstream = downstream.has(from) && downstream.has(to);
-      if (onUpstream || onDownstream) edges.add(edgeKey(from, to));
-    }
-  }
-
-  return { focus: focusId, ancestors, descendants, nodes, edges };
+  let cache = histories.get(index);
+  if (!cache) histories.set(index, cache = new Map());
+  const hit = cache.get(focusId);
+  if (hit) return hit;
+  const result: Lineage = {
+    focus: focusId, ancestors: new Set(), descendants: new Set(),
+    nodes: new Set([focusId]), edges: new Set(),
+  };
+  reach(index.blockers, focusId, true, result);
+  reach(index.dependents, focusId, false, result);
+  if (cache.size >= 32) cache.delete(cache.keys().next().value!);
+  cache.set(focusId, result);
+  return result;
 }
 
 /**

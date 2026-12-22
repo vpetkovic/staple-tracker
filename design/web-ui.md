@@ -65,9 +65,9 @@ app: a top bar, the view, and a tab bar.
 
 **The frame.** The page is the sidebar tint and the content is a card on it:
 one hairline, rounded corners, and an 8px gutter round it.
-Below 768px the gutter and the radius go and the frame is `100dvh`. Dark mode
-is charcoal, not near-black. Every shell size is a token in
-`styles/system-tokens.css`.
+Below 768px the gutter and the radius go and the frame is `100dvh`. In dark
+mode the rail and frame are true black, with the content card one shade
+lighter. Every shell size is a token in `styles/system-tokens.css`.
 
 **The rail** is the desk's left column. Its head is the scope, everything under
 it is in that scope, its foot is the computer, and exactly one row is
@@ -222,12 +222,31 @@ reads `/api/cloud/status` once per workspace shown (on *All workspaces*,
 **The toolbar** (44px) is only on views that use it (`viewControls` in
 `lib/session.ts`): Tasks has all of it, Graph has the filters only, Milestones
 has only *Done*, which moves into the top bar, and Queue, Usage and Analytics
-have no toolbar. On the left: **Filter** with its count as a badge, then the
+have no toolbar. On the left: **Mine | All** where it has a reason (below),
+then **Filter** with its count as a badge, then the
 **quick filters**, one click each: *My tasks*, *In progress*, *Blocked*, *High
 priority*, *Bugs* (only where `bug` is a configured kind) and *Unassigned*
 (`components/filters/presets.ts`). Each is an ordinary filter, so a quick
 filter and the same filter built in the menu are one thing. *My tasks* asks
 once which assignee is you and remembers it in this browser (`staple:me:v1`).
+
+**Mine | All** (`components/members/MineToggle.tsx`) is drawn only when Mine
+would leave something out: the workspace has a member list on this computer
+and, at the current Done setting with every other filter ignored, a task is
+assigned to another member (a removed one included). One member, or a team
+where nobody else holds a task: no switch, and the list is whole whatever the
+browser remembers; the remembered choice waits for the switch to return
+(`mineHasReason` in `lib/members.ts`, asked by the list and the quick filters
+alike). It is the 28px segmented switch the List | Graph lens is, reaching 44px
+under a finger, and it leads the filter line at every width under either state
+of the unified workflow: first in this toolbar with a rule after it, first in
+the phone's quick-filter strip (after Tasks' lens when the lens is there). The
+list portals it into the line's lead slot (`lib/filter-lead-slot.ts`); it has
+no row of its own. Under Mine, *All +2* says what is hidden (named in full for
+a screen reader, "All, 2 assigned to jon hidden"), and the list's last line
+says it in words: *2 tasks assigned to jon are hidden · Show all*. With the
+switch drawn, "me" is this computer's member: *My tasks* reads *Assigned to
+me*, never asks, and offers no *Not maya?*.
 On the right: **Group**, **Sort**, **Done** and the **search** field. Controls
 are 32px. Below 1280px their words drop and they become icon buttons with
 tooltips, and the search folds into an icon that opens in place. Escape in the
@@ -748,46 +767,110 @@ join and the counts.
 The Graph view (`views/GraphView.tsx`, `views/graph/`) draws the dependency
 graph from `GET /api/graph` with React Flow, laid out left to right by dagre.
 Only issues that take part in a dependency are drawn. The toolbar's filters
-apply here too (the same predicates as Tasks, joined on identifier), and an
-empty canvas says which filter to remove, or that there are no dependencies
-yet.
+apply here too (the same predicates as Tasks, joined on identifier). One canvas
+(`GraphCanvas.tsx`) draws three surfaces: *Tasks › Graph*, a feature's or
+milestone's **Map**, and a ticket's **Connections**. They differ only in size
+and in what the bar offers. Full screen is the same canvas at the window's size.
 
-**Nodes and edges.** A node is an issue: identifier, status, a two-line title,
-and in hub mode its workspace. An arrow runs from an issue to the work that
-waits on it. An edge to another workspace is dashed, an edge bridged across
-hidden done work is dotted, and an arrow that stands for several dependencies
-is labelled `×N`. A legend names each mark. A click on any node opens it in the
-[detail](#task-detail). Hovering or selecting an issue lights the chain it
-waits on and dims the rest.
+**Surfaces.** *Tasks › Graph* runs full bleed under the filter row. A record
+page's Map runs from its tabs to the bottom of the window (at least 22rem), so
+the Key, zoom control and minimap are on screen when the tab opens. In the
+drawer, the Map is `clamp(22rem, 62vh, 44rem)` and Connections is
+`clamp(20rem, 52vh, 34rem)`. Connections marks its ticket without tracing from
+it, since everything drawn there is already its chain. Loading, empty, could
+not load and *the filter hides everything* are drawn inside the frame with the
+bar in place, so Relate still works on an empty Map.
 
-**Epics.** An expanded epic is a box around its members, with its progress
-(*3/4 done*) and a *collapse* chevron in its header; a collapsed epic is one
-node with its done count, and its chevron expands it. With more than 24 issues
-drawn, every epic starts collapsed. Opening or closing one epic re-lays out
-that level only and zooms to it. The **Epics** picker lists the epics as a
-tree: search, *Collapse all* / *Expand all*, and ticking epics narrows the
-canvas to them and their child epics. `/api/graph` on *All workspaces* carries no
-parents, so the hub graph is flat and the picker is hidden.
+**The bar.** A 40px bar inside the canvas frame (48px in full screen) replaces
+the old sentence, legend and toolbar rows. The left side says what is drawn
+(*34 tasks · 33 links · 6 epics*), or the selection (*STA-232 waits on 16 · 7
+wait on it ✕*) while there is one. The right side holds, in order: Relate and
+Lanes (Map, Connections), **View**, **Epics**, Canvas|List, `⋯` (Key, Minimap,
+Auto-arrange, Copy link, Export) and Full screen. On a phone, Epics, List and
+Relate move into `⋯`, one row each. Every control is drawn at 28 to 32px, and
+under a finger it is reached through an invisible area of at least 44 × 44px.
 
-**The toolbar**, left to right:
-
-- **View** (*View: Frontier · done faded*): a mode, *Off*, *Frontier* (only what
-  could be picked up right now) or *Path to target* (only the unfinished work
-  between now and the selected issue; disabled until one is selected); and done
-  work *Shown*, *Faded* or *Hidden* (its edges bridge across it). The done
+- **View** (*View: Frontier · done settled*): a mode, *Off*, *Frontier* (only
+  what could be picked up right now; a blue *Ready* mark that survives hover and
+  selection) or *Path to target* (only the unfinished work between now and the
+  selected issue; disabled until one is selected). Done work can be *Shown*,
+  *Settled* (quieter still) or *Hidden* (its edges bridge across it). The done
   setting starts from the page's Done toggle.
+- **Epics**: the picker lists the epics as a tree, with search and *Collapse all*
+  / *Expand all*. Ticking epics narrows the canvas to them and their child epics.
+  `/api/graph` on *All workspaces* carries no parents, so the hub graph is flat
+  and the picker is hidden.
 - **Copy link** puts the canvas state in the address as `?graph=` (mode, done,
   selected and collapsed epics, the target), so a shared link opens the same
   canvas and reopens the target.
-- **Export**: *PNG — for a slide* or *SVG — vector, editable*, saved as
+- **Export**: *PNG (for a slide)* or *SVG (vector, editable)*, saved as
   `staple-graph-YYYY-MM-DD` with a caption naming the scope and the date.
-- **Epics**, the picker above.
 - **Auto-arrange** drops dragged positions and applies the default layout.
+- **The Key** names only what the canvas draws. It opens by itself only when
+  there is more than Blocks to explain; otherwise `⋯` carries a dot.
+
+**Full screen.** An in-app overlay over the whole window, shell included, made
+from the same canvas, not a second copy, so the view, zoom and selection carry
+across. `F` or the bar's button toggles it, and Esc or a phone's Back leaves it.
+The bar carries the record's name and *Exit Esc*. On a desk the selected ticket
+docks as a 344px inspector whose *Waits on* and *Waiting on this* rows select
+their ticket on the canvas, and open it when it is not drawn. On a phone it is a
+sheet at the bottom of the canvas. Opening a ticket from full screen stacks the
+detail above it, and closing the detail returns to full screen.
+
+**Selecting.** A click selects. The selected ticket gets a ring, its chain stays
+lit, and a peek card at the stage's top right shows its status, number, title,
+three facts (open blockers, what waits on it, then progress, estimate or the size
+of its chain) and **Open task**. Enter, a double click or Open task opens the
+[detail](#task-detail). Esc steps back one level at a time: menu, selection,
+focus, full screen.
+
+**One hierarchy.** Everything on the canvas is drawn at one of five strengths:
+rest, lit (on the chain), origin (pointed at, or the keyboard's card), selected,
+or stepped back. A stepped-back card keeps an opaque fill and its content drops to
+30% (34% in dark), so an arrow never shows through a card. A stepped-back arrow
+keeps its colour at 26% (32% in dark), always quieter than the cards it joins.
+Opacity never states a fact: done work is settled (a muted fill and title),
+outside work is dashed and tagged *outside*, and planned work is dashed and tagged
+*planned*. `styles/graph.css` is the only place a strength is written. Hover
+waits 70ms before it traces (40ms from card to card), keeps the trace 120ms after
+the pointer leaves, and never removes the selection's ring. Pointing at an epic
+box's header lights only the box, and the empty space inside a box pans.
+
+**Arrows.** One curve per arrow, drawn under the cards and over the epic boxes,
+running from an issue to the work that waits on it. *Verified with* is dashed,
+*may affect* is dotted, an arrow behind its source wears the one warning hue, and
+an arrow that stands for several dependencies or crosses hidden work carries a
+pill (`×3`, `hidden`). Pointing at an arrow lights it and both its ends, and a pill
+at its midpoint says what it means (*STA-231 blocks STA-232*).
+
+**Epics.** An expanded epic is an opaque box around its members, with its progress
+(*3/4 done*) and a *collapse* chevron in its header. A collapsed epic is one card
+with a stacked edge and its done count, and its chevron expands it. With more
+than 24 issues drawn, every epic starts collapsed. Opening or closing one epic
+re-lays out that level only and zooms to it; *Expand all* refits. A record's Map
+does not draw the record as a box around itself.
+
+**Zoom and framing.** The canvas opens on everything when everything fits
+readably. Otherwise it opens on the epic with the most unfinished work that has
+something ready, with the minimap on. The zoom control (−, the zoom as a number,
++, and **Fit**) replaces React Flow's controls. Zoom is semantic:
+
+| Zoom | A card shows | An epic shows | Arrows |
+| --- | --- | --- | --- |
+| 68% and up | status, number, two-line title | its header | as above |
+| 30% to 68% | status and number, 11px on screen | a frame label in its header strip, 11px on screen | 1.1px on screen, lit 1.9px |
+| under 30% | a block in its status colour | the frame label, where the box is at least 96px wide | 0.9px on screen, no heads |
 
 Dragged positions are kept per mode and workspace in the browser
-(`staple:graph-positions:v2:…`) and saved when a drag ends. On a narrow screen
-the first view frames the leftmost nodes at a readable zoom rather than fitting
-everything, and the minimap is hidden.
+(`staple:graph-positions:v2:…`) and saved when a drag ends. On a phone the Key
+starts closed and there is no minimap.
+
+**Keyboard.** The canvas is one tab stop (it never adds a stop per card). Right
+and Left walk along the arrows, Up and Down move within a column, Space selects,
+Enter opens, Esc unwinds, `F` toggles full screen, `1` fits, `+` and `-` zoom,
+`?` toggles the Key and `M` the minimap. The focused card wears the house focus
+ring over every other state.
 
 **Scope.** With one workspace chosen in hub mode, the canvas shows that
 workspace's issues plus each issue in another workspace that blocks one of them
@@ -2538,7 +2621,7 @@ The styles are four layers, imported in this order by `styles/app.css`:
   recipe, and the plain-language card tones (`--plain-*`) and chart ramp
   (`--viz-*`).
 - `geist-tokens.css` re-layers colour, type, surfaces and focus onto the Geist
-  palette, including the charcoal dark mode.
+  palette, including the true-black dark mode.
 - `system-tokens.css` is the desktop visual system: a seven-step type scale
   (`text-caption` … `text-display`, each with its own line height, registered
   with `cn()` in `lib/utils.ts` so a size and a colour class merge correctly), the
@@ -2548,6 +2631,17 @@ The styles are four layers, imported in this order by `styles/app.css`:
   in it is new.
 - `app.css` is staple's own layer on top: the status-to-hue mapping and the SVG
   chrome for the dependency graph, which has no Tailwind equivalent.
+
+**Dark surfaces.** The canvas, rail, wells, fields, graph and media stages
+share true black (`#000000`). Cards, list rows and the detail drawer use
+`#0a0a0a`. Menus, dialogs and sheets use `#141414`, with brighter borders and
+control fills to keep them distinct. A modal dims the page with 62% black,
+a drawer with 50%. Full-screen detail leaves the scrim transparent.
+
+Primary text stays `#ededed`. Tertiary text (`#8f8f8f`) clears 4.5:1 even on
+a selected row, where 12% white overlays the card. The page sets its theme
+and browser chrome before first paint and keeps both in sync with the
+system or the stored choice.
 
 The load-bearing family is `--status-task-*`: one hue per built-in status, so a
 status badge is one variable and light/dark both fall out of the same color-mix.

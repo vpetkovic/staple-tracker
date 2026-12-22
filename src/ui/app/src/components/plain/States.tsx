@@ -47,7 +47,7 @@
  */
 import type { LucideIcon } from "lucide-react";
 import { Check, CircleCheck, Copy, FilterX, Inbox, Lock, SearchX, TriangleAlert } from "lucide-react";
-import { forwardRef, useState, type ComponentProps, type ReactNode } from "react";
+import { forwardRef, useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -123,11 +123,23 @@ export function EmptyState({
   );
 }
 
+let emptyNewTaskCount = 0;
+
 /** The empty state's button. Forwards its ref, so it can be a popover's trigger (`asChild`). */
 export const EmptyStateAction = forwardRef<HTMLButtonElement, ComponentProps<typeof Button>>(function EmptyStateAction(
   { className, variant = "outline", size = "sm", ...props },
   ref,
 ) {
+  const hasNewTask = "data-new-task" in props && (props as Record<string, unknown>)["data-new-task"] !== undefined;
+  useEffect(() => {
+    if (!hasNewTask) return;
+    emptyNewTaskCount += 1;
+    document.querySelector("[data-shell]")?.setAttribute("data-empty-new-task", "");
+    return () => {
+      emptyNewTaskCount = Math.max(0, emptyNewTaskCount - 1);
+      if (emptyNewTaskCount === 0) document.querySelector("[data-shell]")?.removeAttribute("data-empty-new-task");
+    };
+  }, [hasNewTask]);
   return <Button ref={ref} variant={variant} size={size} className={cn(TAP, "h-8", className)} {...props} />;
 });
 

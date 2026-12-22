@@ -99,7 +99,12 @@ export interface QueueSection {
   next: EffectiveQueueRow | null;
   /** Every row ahead of `next` in effective order: what the pick stepped over, and why. */
   skipped: EffectiveQueueRow[];
-  /** The whole unqueued band, in effective order (no cap: the view pages it). */
+  /**
+   * The follow-up band (`band: "follow_up"`, only under `queue.followUps = band`), in effective
+   * order: detached findings most urgent first, each blocker riding ahead of what it blocks.
+   */
+  followUps: EffectiveQueueRow[];
+  /** The rest of the open work after the plan, in effective order (no cap: the view pages it). Never a follow-up band row. */
   unqueued: EffectiveQueueRow[];
   /** This workspace's rows from the page's issue list, by identifier. */
   known: ReadonlyMap<string, IssueRow>;
@@ -133,6 +138,20 @@ export interface QueueSection {
   /** Re-apply the conflicted order against the plan the reload brought back. */
   retry: () => void;
   dismissFailure: () => void;
+}
+
+/**
+ * The rows after the plan, split by the store's `band`: the follow-up band, and the rest of the
+ * open work. A row from an older server with no `band` is the rest of the open work.
+ */
+export function afterThePlan(view: Pick<QueueView, "effective"> | null): { followUps: EffectiveQueueRow[]; unqueued: EffectiveQueueRow[] } {
+  const followUps: EffectiveQueueRow[] = [];
+  const unqueued: EffectiveQueueRow[] = [];
+  for (const row of view?.effective ?? []) {
+    if (!row.unqueued) continue;
+    (row.band === "follow_up" ? followUps : unqueued).push(row);
+  }
+  return { followUps, unqueued };
 }
 
 /** One workspace's queue page: its own read, and its writes. */
@@ -208,7 +227,8 @@ export function useQueueSection(workspace: string, read: QueueRead): QueueSectio
   // The member rung is the store's (`pickup`), so the first eligible row IS the next pick.
   const next = useMemo(() => (view ? nextEligible(view.effective) : null), [view]);
   const skipped = useMemo(() => (view ? skippedBefore(view.effective, next) : []), [view, next]);
-  const unqueued = useMemo(() => (view ? view.effective.filter((row) => row.unqueued) : []), [view]);
+  // Partitioned once, by the band the store put each row in: a row is drawn in exactly one place.
+  const { followUps, unqueued } = useMemo(() => afterThePlan(view), [view]);
   /**
    * WHAT YOU MAY QUEUE: this workspace's work, minus what is already in the plan. Excluding
    * what is queued is not a policy the store shares — enqueuing twice is a replay it answers
@@ -375,6 +395,7 @@ export function useQueueSection(workspace: string, read: QueueRead): QueueSectio
     rows,
     next,
     skipped,
+    followUps,
     unqueued,
     known,
     candidates,

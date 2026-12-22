@@ -38,7 +38,7 @@ function RungMark({ status, done = false }: { status: Rung["status"]; done?: boo
   if (status === "passed") {
     // Shipped: all five in the done green.
     return (
-      <span aria-hidden className={cn(base, done ? "bg-[var(--status-task-done)] text-white" : "bg-text-tertiary text-card")}>
+      <span aria-hidden className={cn(base, done ? "bg-[var(--status-task-done)] text-primary-foreground" : "bg-text-tertiary text-card")}>
         <Check className="size-2.5" strokeWidth={3} />
       </span>
     );
@@ -264,7 +264,7 @@ export function CheckpointTrack({ model, wrap }: { model: CheckpointTrackModel; 
                     // 44px every way, centred: an inset would be measured from inside the ring's border.
                     "pointer-coarse:before:absolute pointer-coarse:before:top-[calc(50%-22px)] pointer-coarse:before:left-[calc(50%-22px)] pointer-coarse:before:size-11 pointer-coarse:before:content-['']",
                     marker.status === "met"
-                      ? "bg-[var(--status-task-done)] text-white"
+                      ? "bg-[var(--status-task-done)] text-primary-foreground"
                       : marker.status === "reverify"
                         ? "border-2 border-[var(--plain-tight-fg)] text-[var(--plain-tight-fg)]"
                         : "border-[1.5px] border-text-tertiary text-text-secondary",

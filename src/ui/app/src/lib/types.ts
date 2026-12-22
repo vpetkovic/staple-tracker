@@ -601,6 +601,9 @@ export interface BlockingChild {
 }
 
 export interface InboxIssue extends Issue {
+  band?: EffectiveQueueRow["band"] | null;
+  followUp?: EffectiveQueueRow["followUp"];
+  ridesWith?: string | null;
   unresolvedBlockers: string[];
   claim: ClaimActivity | null;
   /**
@@ -2309,6 +2312,19 @@ export interface QueueEntry {
 }
 
 export interface EffectiveQueueRow {
+  /**
+   * Which part of the order the row is in: the plan (`unqueued: false`), the follow-up band (only
+   * under `queue.followUps = band`), or the rest of the open work. Absent from an older server.
+   */
+  band?: "plan" | "follow_up" | "unqueued";
+  /** A detached finding: where it was found, its priority, proximity and age. Null otherwise. */
+  followUp?: import("../../../../core/queue-store.js").EffectiveQueueRow["followUp"];
+  /** A finding riding ahead of the work it blocks: that work's identifier. Null otherwise. */
+  ridesWith?: string | null;
+  /** The issue id the rider is placed before: its plan entry's, else the blocked row's. */
+  ridesBefore?: string | null;
+  /** The plan entry (issue id) the rider sits above, when the work it blocks is planned. */
+  ridesBeforeEntry?: string | null;
   issueId: string;
   identifier: string;
   title: string;
@@ -2381,9 +2397,12 @@ export interface QueueView {
   replayed?: boolean;
   /** The workspace's `queue.policy`: under `strict` a later row cannot be claimed. */
   policy?: QueuePolicy;
+  /** The workspace's `queue.followUps`: `band` gives detached findings their own band after the plan. */
+  followUps?: FollowUpPickup;
 }
 
 export type QueuePolicy = "advisory" | "strict";
+export type FollowUpPickup = import("../../../../core/follow-ups.js").FollowUpPickup;
 
 /** `GET /api/queues`: every workspace's plan, one section each, and the ones that could not be read. */
 export interface HubQueues {
@@ -2393,6 +2412,7 @@ export interface HubQueues {
 
 /** `GET /api/queue/next`: the one row an agent should take, and what it stepped over. */
 export interface QueueNext {
+  scope?: import("../../../../core/queue-store.js").QueueScope;
   revision: number;
   next: EffectiveQueueRow | null;
   skipped: EffectiveQueueRow[];
@@ -4047,6 +4067,7 @@ export type RunWaitReason = (typeof RUN_WAIT_REASONS)[number];
  */
 export type RunScope =
   | { kind: "queue" }
+  | { kind: "follow_ups" }
   | { kind: "issue" | "milestone"; issueId: string; identifier: string | null }
   | { kind: "milestone-ref"; repositoryId: string; issueId: string; identifier: string | null; ownerWorkspace: string | null };
 
@@ -4119,6 +4140,7 @@ export interface RunGoal {
 export type RunGoalChildPurpose = "goal_check" | "follow_up";
 
 export interface Run {
+  followUps?: import("../../../../core/run-store.js").Run["followUps"];
   id: string;
   actor: string;
   /** The person who started the run, else null. */
@@ -4157,6 +4179,8 @@ export type RunDecision =
   | { stop: true; reason: RunStopReason; state: "stopped" | "completed"; detail: Record<string, unknown>; message: string };
 
 export interface RunFacts {
+  followUps?: import("../../../../core/run-store.js").RunFacts["followUps"];
+  drainable?: import("../../../../core/run-store.js").RunFacts["drainable"];
   now: string;
   workable: Array<{ issueId: string; identifier: string; held: boolean }>;
   waiting: Array<{ issueId: string; identifier: string; eligibility: string; reason: string | null }>;

@@ -23,6 +23,21 @@ whole [pickup queue](queue.md). The run takes tickets in queue order. The budget
 optional: `--max-tickets`, `--until` (`90m`, `4h`, or a date and time), and
 `--ceiling 80` to stop once your provider's usage limit is 80% used.
 
+### Work on follow-ups
+
+Use `staple run start --scope follow-ups` to work through detached findings
+directly. This scope skips planning steps and takes findings even when other
+runs leave them parked.
+
+An epic, parent or milestone run always includes finding blockers. It leaves
+optional findings parked by default. For example, to take up to two critical or
+high priority findings when no primary work is ready, use
+`staple run start --scope APP-7 --followups drain_high --followup-cap 2`.
+Use `drain_all` for all priorities or `park` to leave them for later.
+The cap defaults to 3 and accepts 0 through 50. Each new finding also counts
+toward `--max-tickets`. A milestone run only takes optional findings while
+waiting on others. Check `staple run status` for drained and parked counts.
+
 ## 2. Choose how it is driven
 
 Something has to open a session for each ticket. Pick one:

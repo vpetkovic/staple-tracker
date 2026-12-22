@@ -67,6 +67,11 @@ These are every registered setting today (`SETTING_DEFINITIONS`):
 | `queue.policy` | workspace | `advisory`, `strict` | `advisory` | `staple settings set queue.policy <value>` |
 | `queue.silentClaimMinutes` | workspace | integer 1–10080 | `30` | `staple settings set queue.silentClaimMinutes <value>` |
 | `queue.requireEstimate` | workspace | `true`, `false` | `false` | `staple settings set queue.requireEstimate <value>` |
+| `queue.followUps` | workspace | `off`, `band` | `off` | Person chooses whether detached findings follow the plan |
+| `queue.followUpRuns` | workspace | `park`, `drain_high`, `drain_all` | `park` | Person selects optional work for scoped runs |
+| `queue.followUpRunCap` | workspace | integer 0–50 | `3` | Distinct optional tickets per run |
+| `queue.followUpUrgentAttention` | workspace | boolean | `true` | Eligible high and critical findings |
+| `queue.followUpStaleDays` | workspace | integer 0–365 | `14` | Eligible findings at least this old in days, zero disables |
 | `analytics.roles`, `analytics.roleMapping`, `analytics.scenario`, `analytics.solo`, `analytics.company` | workspace | the parts of the Analytics cost model, as JSON | the built-in cost model | the Analytics ROI page |
 | `plan.discoveryPaths` | workspace | a JSON list of repo-relative paths or globs | `["*.md","plans/**"]` | the Plan view's Plan files |
 | `filters.saved` | workspace | a JSON list of `{"name", "address"}` | `[]` | the web command palette |
@@ -76,6 +81,14 @@ The workspace setting `labs.coordination` syncs with the workspace. This compute
 
 A workspace key is refused on the config surface and a global key is refused
 on the workspace surface, each refusal naming the surface that does own it.
+
+### Follow-up controls
+
+All five follow-up settings are person-only and sync with the workspace.
+A person can use Settings or `staple settings set queue.followUps band --person`.
+Urgent notices take precedence over stale ones even after dismissal. Dismissal
+uses the ticket UUID and, for urgent notices, its priority so escalation resurfaces.
+See [pickup](queue.md) and [scoped runs](runs.md#detached-follow-ups).
 
 ### `queue.policy`
 

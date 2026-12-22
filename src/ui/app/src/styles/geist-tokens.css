@@ -19,8 +19,8 @@
  *     theme-tokens.css   →   geist-tokens.css   →   app.css
  *     (mapping + geometry)       (this file: colour,     (staple's status→hue
  *                                 type, surface, focus)    map, graph chrome)
- * `:root` and `.dark` both resolve on <html>, so `.dark` wins by specificity and
- * a mode flip is a class toggle with no second sheet to keep in sync.
+ * `:root` and `.dark` both match <html> with equal specificity. Put a dark
+ * override after its default so the class toggle always wins.
  *
  * THE LANGUAGE, in one paragraph. Monochrome. Contrast comes from a neutral ramp,
  * not from hue. Depth comes from a 1px border, not from a shadow — shadows exist
@@ -154,31 +154,30 @@
 
 /* ── Raw scale · dark ────────────────────────────────────────────────────────
  *
- * The scale itself is Vercel's. Where the SURFACES sit on it moved in the polish
- * pass: the page and the card used to be #0a0a0a and #111, below the bottom of
- * this ramp, and VP's verdict against Linear was "near-black, not charcoal".
- * They now sit ON the ramp — page at 100, card at 200, menus at 300 — which is
- * Linear's register, and the foreground drops one step to 900 so white text no
- * longer glares against it. See the surface block further down.
+ * Two background stops sit below the neutral ramp. The canvas is true black,
+ * cards sit above it and the ramp starts at the overlay surface.
  */
 .dark {
   color-scheme: dark;
 
-  --ds-gray-100: #1a1a1a;
-  --ds-gray-200: #1f1f1f;
+  --ds-background-200: #000000;
+  --ds-background-100: #0a0a0a;
+
+  --ds-gray-100: #141414;
+  --ds-gray-200: #1c1c1c;
   --ds-gray-300: #262626;
   --ds-gray-400: #333333;
-  --ds-gray-500: #444444;
+  --ds-gray-500: #474747;
   --ds-gray-600: #5c5c5c;
   --ds-gray-700: #7d7d7d;
   --ds-gray-800: #a1a1a1;
   --ds-gray-900: #ededed;
   --ds-gray-1000: #ffffff;
 
-  --ds-gray-alpha-100: rgb(255 255 255 / 0.05);
-  --ds-gray-alpha-200: rgb(255 255 255 / 0.08);
-  --ds-gray-alpha-300: rgb(255 255 255 / 0.12);
-  --ds-gray-alpha-400: rgb(255 255 255 / 0.18);
+  --ds-gray-alpha-100: rgb(255 255 255 / 0.06);
+  --ds-gray-alpha-200: rgb(255 255 255 / 0.09);
+  --ds-gray-alpha-300: rgb(255 255 255 / 0.13);
+  --ds-gray-alpha-400: rgb(255 255 255 / 0.19);
   --ds-gray-alpha-500: rgb(255 255 255 / 0.3);
   --ds-gray-alpha-600: rgb(255 255 255 / 0.5);
 
@@ -195,9 +194,9 @@
 
   /* Dark mode barely uses shadow. What is left keeps a menu from dissolving into
      the page; it is not there to suggest height. */
-  --elevation-weak: rgb(0 0 0 / 0.3);
-  --elevation: rgb(0 0 0 / 0.5);
-  --elevation-strong: rgb(0 0 0 / 0.7);
+  --elevation-weak: rgb(0 0 0 / 0.5);
+  --elevation: rgb(0 0 0 / 0.7);
+  --elevation-strong: rgb(0 0 0 / 0.9);
 }
 
 /* ── Semantic re-point · mode-independent ────────────────────────────────────
@@ -218,7 +217,7 @@
   /* Secondary text. It carries most of the metadata in the app and must clear AA
      solid AND where it is drawn at 80% (hints: `text-muted-foreground/80`). #666 did the
      first (5.7:1) but not the second (3.7:1 on white). #525252 is 7.8:1 solid and 4.6:1 at
-     80% on white. Dark mode is unchanged: #a1a1a1 is 8.9:1 solid, 4.6:1 at 80% on a card. */
+     80% on white. */
   --muted-foreground: #525252;
 
   /* shadcn's `--accent` is a HOVER SURFACE, not the brand accent. Keeping it
@@ -256,15 +255,7 @@
 
   /* Tertiary text: identifiers, timestamps, tree guides, "held by" — present,
      subordinate, never the thing you read first.
-     NOT `--ds-gray-700`, and the difference is deliberate. Vercel's own gray-700
-     is #8f8f8f and they do use it for exactly this register, but on white that is
-     3.0:1 — fine as a non-text hairline, below AA as words. #737373 is 4.7:1 on
-     #ffffff and 4.6:1 on the #fafafa page, so the whole tier clears AA on both
-     surfaces it can land on. Dark mode needs no such nudge: gray-700 there is
-     #7d7d7d, which is 4.9:1 on the page and 4.7:1 on a card.
-     The desk shell puts this tier on the SIDEBAR tint (#f2f2f2) and in sunken fields
-     (#f6f6f6), where #737373 is only 4.2–4.4:1. #6b6b6b clears 4.5:1 on every light
-     surface it lands on (4.8:1 on #f2f2f2, 5.3:1 on white). */
+     #6b6b6b clears 4.5:1 on the white card, the sidebar and sunken fields. */
   --text-tertiary: #6b6b6b;
 
   /* One knob for the corner language; the ladder in theme-tokens.css is
@@ -294,71 +285,51 @@
   --primary-foreground: #ffffff;
   --field: #ffffff;
 
-  /* The segmented control needs its own pair, and this is the one place the
-     surface roles do NOT simply invert. Its rule is relational, not absolute:
-     the selected thumb must sit one step ABOVE its own track in both modes.
-     Deriving the thumb from `--card` looked right in light (white on #f2f2f2)
-     and inverted in dark (#111 thumb inside a #1a1a1a track), where the selected
-     tab read as a hole punched in the control. */
+  /* The selected thumb is lighter than its track in both themes. */
   --segment-track: var(--ds-gray-100);
   --segment-thumb: #ffffff;
 }
 
 .dark {
-  /* CHARCOAL, on the ramp. Page 100, card 200, menus 300: each surface one step
-     above the one it sits on, so a border has somewhere to live without being
-     drawn brighter than the text. */
-  --background: var(--ds-gray-100); /* #1a1a1a — the page, the rail, the frame */
-  --card: var(--ds-gray-200); /* #1f1f1f — the content pane, rows, panels */
-  --popover: var(--ds-gray-300); /* #262626 — menus float one more step up */
-  /* The foreground drops to 900. Pure white on charcoal glares; #ededed on
-     #1f1f1f is 14:1 and reads as ink rather than light. */
+  /* Canvas, card and overlay are three distinct surfaces. */
+  --background: var(--ds-background-200); /* #000000 — the page, the rail, the frame */
+  --card: var(--ds-background-100); /* #0a0a0a — the content pane, rows, panels */
+  --popover: var(--ds-gray-100); /* #141414 — menus, dialogs and sheets */
+  /* #ededed gives 16.9:1 on a card without the glare of pure white. */
   --foreground: var(--ds-gray-900);
-  /* Muted text on charcoal: #a1a1a1, 8.9:1 solid and 4.6:1 at 80% on a card. (The light
-     value is a fixed #525252, so dark has to say its own.) */
   --muted-foreground: var(--ds-gray-800);
   --card-foreground: var(--ds-gray-900);
   --popover-foreground: var(--ds-gray-900);
   --primary: var(--ds-gray-900);
-  --primary-foreground: var(--ds-gray-100);
+  --primary-foreground: var(--ds-background-200);
   /* A field sits BELOW its surface in dark mode — inset rather than raised —
      which is how Vercel's inputs read against a panel. */
-  --field: var(--ds-gray-100);
+  --field: var(--ds-background-200);
 
-  /* The neutral surfaces the primitives tint with (`--muted`, `--accent`,
-     `--secondary`) were gray-100, which is now the PAGE and would sit below the
-     card they are drawn on. One step above the card instead. */
-  --muted: var(--ds-gray-300);
-  --accent: var(--ds-gray-300);
-  --secondary: var(--ds-gray-300);
+  /* Neutral controls sit above the card. Overlays get their own fills below. */
+  --muted: var(--ds-gray-200);
+  --accent: var(--ds-gray-200);
+  --secondary: var(--ds-gray-200);
   --secondary-foreground: var(--ds-gray-900);
   --accent-foreground: var(--ds-gray-900);
 
-  /* With the card at gray-200 a gray-300 hairline is one step away and reads
-     as a smudge; borders move one step up each. */
-  --border: var(--ds-gray-400);
-  --border-strong: var(--ds-gray-500);
-  --input: var(--ds-gray-500);
+  --border: var(--ds-gray-300);
+  --border-strong: var(--ds-gray-400);
+  --input: var(--ds-gray-400);
 
-  /* The alpha surfaces need a little more on a lighter ground to stay visible. */
-  --surface-hover: rgb(255 255 255 / 0.06);
-  --surface-selected: rgb(255 255 255 / 0.09);
-  --surface-active: rgb(255 255 255 / 0.14);
+  --surface-hover: rgb(255 255 255 / 0.08);
+  --surface-selected: rgb(255 255 255 / 0.12);
+  --surface-active: rgb(255 255 255 / 0.17);
 
-  --segment-track: var(--ds-gray-300); /* #262626 */
-  --segment-thumb: var(--ds-gray-400); /* #333333 — one step UP from the track */
+  --segment-track: var(--ds-gray-200); /* #1c1c1c */
+  --segment-thumb: var(--ds-gray-400); /* #333333 — above the track */
 }
 
 /* ── Dark overlay neutrals ───────────────────────────────────────────────────
  *
- * Menus, popovers, dialogs and sheets are gray-300 (#262626), and so are the
- * neutrals the primitives fill with: `--accent` (a cmdk row's keyboard
- * highlight), `--muted` (a disabled filled button), `--secondary` and
- * `--segment-track`. Drawn on an overlay, each of those fills IS the overlay
- * and disappears. On an overlay they move off it: the fills one step above
- * (gray-400), the track one step below (gray-200), so the thumb still sits
- * above its track. Light needs none of this: its overlay is white and its
- * neutrals are gray-100.
+ * Menus, popovers, dialogs and sheets start at #141414. Raise neutral fills
+ * to #262626, strengthen the borders and inset the segmented track to black.
+ * Its thumb uses the same raised fill as the other controls.
  *
  * The scope is the overlay fill itself: every overlay paints with exactly
  * `bg-popover` or `bg-surface-overlay` (contrast.test.ts holds that), and the
@@ -366,25 +337,31 @@
  * value. A raised surface nested in an overlay gets the page values back.
  */
 .dark :is(.bg-popover, .bg-surface-overlay) {
-  --accent: var(--ds-gray-400); /* #333333 */
-  --muted: var(--ds-gray-400);
-  --secondary: var(--ds-gray-400);
-  --segment-track: var(--ds-gray-200); /* #1f1f1f */
+  --accent: var(--ds-gray-300); /* #262626 */
+  --muted: var(--ds-gray-300);
+  --secondary: var(--ds-gray-300);
+  --segment-track: var(--ds-background-200); /* #000000 */
+  --segment-thumb: var(--ds-gray-300);
+  --border: var(--ds-gray-400);
+  --border-strong: var(--ds-gray-500);
+  --input: var(--ds-gray-500);
 }
 
 .dark :is(.bg-popover, .bg-surface-overlay) :is(.bg-card, .bg-surface-raised) {
-  --accent: var(--ds-gray-300);
-  --muted: var(--ds-gray-300);
-  --secondary: var(--ds-gray-300);
-  --segment-track: var(--ds-gray-300);
+  --accent: var(--ds-gray-200);
+  --muted: var(--ds-gray-200);
+  --secondary: var(--ds-gray-200);
+  --segment-track: var(--ds-gray-200);
+  --segment-thumb: var(--ds-gray-400);
+  --border: var(--ds-gray-300);
+  --border-strong: var(--ds-gray-400);
+  --input: var(--ds-gray-400);
 }
 
 /* ── Sidebar family ──────────────────────────────────────────────────────────
  *
- * The rail and the frame around the content card. `--sidebar` is ONE STEP OFF the
- * card on the ramp and never equal to it: that step is what makes the inset card
- * read as a card. Light: the 100 gray under a white card. Dark: the page (100)
- * under a 200 card — see the dark surface block.
+ * The rail and frame share a surface beneath the content card. In light mode
+ * it is gray-100. In dark mode it is the true-black canvas.
  */
 :root {
   --sidebar: var(--ds-gray-100);
@@ -397,18 +374,14 @@
   --sidebar-ring: var(--ring);
 }
 
+.dark {
+  --sidebar: var(--ds-background-200);
+}
+
 /* ── Status hues ─────────────────────────────────────────────────────────────
  *
- * The names are the theme sheet's and they STAY — `--status-task-*` is consumed by
- * app.css's `[data-status]` map, by StatusBadge, by the graph edges, by the
- * accent edge, and by the V5 row spec being written against them right now. Only
- * the values move.
- *
- * Departing from the theme sheet on one point: these are now mode-specific. It
- * ran a single hue through a color-mix in both modes, which is elegant and, at
- * these saturations against a #0a0a0a page, wrong — the light-mode blue and green
- * go muddy on near-black. Two values per status is a small price for a chip that
- * is legible in the mode you are actually in.
+ * Status chips and graph edges share a hue per status. Each hue follows the
+ * mode-specific scale so it stays legible against its own card.
  */
 :root {
   --status-task-backlog: var(--ds-gray-700);
@@ -444,9 +417,8 @@
 }
 
 .dark {
-  /* gray-700 (#7d7d7d) was 4.9:1 on the old #0a0a0a page and is 3.9:1 on the
-     charcoal card; #8b8b8b is 4.6:1 there and 4.9:1 on the page. */
-  --text-tertiary: #8b8b8b;
+  /* Tertiary labels still clear 4.5:1 over the selected row's 12% white tint. */
+  --text-tertiary: #8f8f8f;
   --status-task-icon-todo: var(--ds-amber-700);
   --status-task-icon-done: var(--ds-green-700);
   --status-task-icon-backlog: var(--ds-gray-700);
@@ -621,9 +593,9 @@
 }
 
 .dark .status-chip {
-  background-color: color-mix(in oklab, var(--sc) 14%, transparent);
-  color: color-mix(in oklab, var(--sc) 82%, var(--ds-gray-1000));
-  border-color: color-mix(in oklab, var(--sc) 28%, transparent);
+  background-color: color-mix(in oklab, var(--sc) 16%, transparent);
+  color: color-mix(in oklab, var(--sc) 84%, var(--ds-gray-1000));
+  border-color: color-mix(in oklab, var(--sc) 30%, transparent);
 }
 
 .status-fill {
@@ -633,7 +605,7 @@
 /* ── Scrollbars ──────────────────────────────────────────────────────────────
  *
  * The theme sheet's rules hard-code oklch values, including a PAINTED dark track at
- * `oklch(0.205 0 0)` — which on a #0a0a0a page is a visible light rail down the
+ * `oklch(0.205 0 0)` — which on a black page is a visible light rail down the
  * side of every scroll region. Re-pointed onto tokens and un-painted: the track
  * is the surface, the thumb is a low-alpha neutral. `!important` appears only
  * where the theme sheet used it first — matching it, not escalating.

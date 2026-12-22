@@ -67,6 +67,12 @@ export interface PlanRow {
   effective: EffectiveQueueRow | null;
   /** The effective rows this entry expanded to, in effective order. Empty for a leaf. */
   expansion: EffectiveQueueRow[];
+  /**
+   * Findings that block work of this entry and so ride ahead of it (`ridesBeforeEntry`), in
+   * effective order. Not part of the expansion: a rider is not inside the container, and a leaf
+   * entry with riders is still a leaf.
+   */
+  riders: EffectiveQueueRow[];
 }
 
 /**
@@ -122,7 +128,9 @@ export function planRows(view: QueueView, issues: readonly IssueRow[], workspace
   const known = new Map(issues.map((row) => [row.issue.identifier, row]));
   const own = new Map<string, EffectiveQueueRow>();
   const expandedFrom = new Map<string, EffectiveQueueRow[]>();
+  const riding = ridersByEntry(view);
   for (const row of view.effective) {
+    if (isPlanRider(row)) continue;
     if (row.via === null) {
       // First occurrence wins, as it does in the resolver: an issue reached twice is
       // emitted once, and a later duplicate must not overwrite the row that is real.
@@ -145,8 +153,43 @@ export function planRows(view: QueueView, issues: readonly IssueRow[], workspace
       row: flatRow(source, { isLast: index === view.entries.length - 1 }),
       effective: own.get(entry.identifier) ?? null,
       expansion: expandedFrom.get(entry.identifier) ?? [],
+      riders: riding.get(entry.issueId) ?? [],
     };
   });
+}
+
+/** A finding riding ahead of planned work: in the plan band, with no plan position of its own. */
+export function isPlanRider(row: EffectiveQueueRow): boolean {
+  return !row.unqueued && Boolean(row.ridesWith);
+}
+
+/**
+ * The plan's riders by the entry (issue id) they sit above. `ridesBeforeEntry` names it; a row
+ * that names only `ridesBefore` is placed above the entry whose own row or expansion holds that
+ * issue. Each rider is placed once, in effective order.
+ */
+export function ridersByEntry(view: Pick<QueueView, "entries" | "effective">): Map<string, EffectiveQueueRow[]> {
+  const entryIds = new Set(view.entries.map((entry) => entry.issueId));
+  const byIdentifier = new Map<string, string>();
+  for (const entry of view.entries) if (!byIdentifier.has(entry.identifier)) byIdentifier.set(entry.identifier, entry.issueId);
+  /** Each planned row's entry: its own when queued directly, else the container's it came out of. */
+  const entryOf = new Map<string, string>();
+  for (const row of view.effective) {
+    if (row.unqueued || isPlanRider(row)) continue;
+    const entry = byIdentifier.get(row.via ?? row.identifier);
+    if (entry && !entryOf.has(row.issueId)) entryOf.set(row.issueId, entry);
+  }
+  const out = new Map<string, EffectiveQueueRow[]>();
+  for (const row of view.effective) {
+    if (!isPlanRider(row)) continue;
+    const before = row.ridesBeforeEntry ?? row.ridesBefore ?? null;
+    const entry = before === null ? undefined : entryIds.has(before) ? before : entryOf.get(before);
+    if (!entry) continue;
+    const list = out.get(entry) ?? [];
+    list.push(row);
+    out.set(entry, list);
+  }
+  return out;
 }
 
 /** The first `limit` of a list, and how many it did not show. */
@@ -178,7 +221,7 @@ export function effectivePreview(
   isOtherMembers?: (identifier: string) => boolean,
 ): EffectivePreview {
   const band = previewOf(
-    view.effective.filter((row) => row.unqueued),
+    view.effective.filter((row) => row.unqueued && row.band !== "follow_up"),
     limit,
   );
   return { unqueued: band.shown, unqueuedHidden: band.hidden, next: nextEligible(view.effective, isOtherMembers) };

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { LEGACY_THEME_KEY, THEME_KEY, createThemeStore, decodeThemeChoice, resolveDark } from "./theme";
 
@@ -21,7 +23,11 @@ function fakeEnv(stored: Record<string, string>, systemDark: boolean) {
         removeItem: (key: string) => void values.delete(key),
       },
       media: media as unknown as MediaQueryList,
-      root: { toggle: (name: string, on?: boolean) => (on ? classes.add(name) : classes.delete(name), Boolean(on)) },
+      root: {
+        classList: { toggle: (name: string, on?: boolean) => (on ? classes.add(name) : classes.delete(name), Boolean(on)) },
+        style: { backgroundColor: "", colorScheme: "" },
+      },
+      themeColor: { content: "" },
     },
     values,
     writes,
@@ -34,6 +40,46 @@ function fakeEnv(stored: Record<string, string>, systemDark: boolean) {
 }
 
 describe("the theme", () => {
+  function expectPage(page: ReturnType<typeof fakeEnv>, dark: boolean) {
+    const color = dark ? "#000000" : "#ffffff";
+    expect(page.classes.has("dark")).toBe(dark);
+    expect(page.env.root.style.backgroundColor).toBe(color);
+    expect(page.env.root.style.colorScheme).toBe(dark ? "dark" : "light");
+    expect(page.env.themeColor.content).toBe(color);
+  }
+
+  it("paints the stored choice or system theme before loading the app, even if storage is blocked", () => {
+    const html = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
+    expect(html).toContain('<meta name="color-scheme" content="light dark"');
+    expect(html).toContain('<meta name="theme-color" content="#ffffff"');
+    const boot = /<script>([\s\S]*?)<\/script>/.exec(html)![1]!;
+    for (const [choice, systemDark, expected] of [["light", true, false], ["dark", false, true], [null, true, true]] as const) {
+      const page = fakeEnv(choice ? { [THEME_KEY]: choice } : {}, systemDark);
+      runInNewContext(boot, {
+        document: { documentElement: page.env.root, querySelector: () => page.env.themeColor },
+        matchMedia: () => page.env.media,
+        get localStorage() {
+          if (!choice) throw new Error("Storage denied");
+          return page.env.storage;
+        },
+      });
+      expectPage(page, expected);
+    }
+  });
+
+  it("keeps the root and browser chrome in sync on system changes and manual toggles", () => {
+    const page = fakeEnv({}, true);
+    const store = createThemeStore(page.env);
+    expectPage(page, true);
+    page.systemChanges(false);
+    expectPage(page, false);
+    store.choose(true);
+    expectPage(page, true);
+    store.choose(false);
+    page.systemChanges(true);
+    expectPage(page, false);
+  });
+
   it("reads only a real pick from storage", () => {
     expect(decodeThemeChoice("dark")).toBe("dark");
     expect(decodeThemeChoice("light")).toBe("light");

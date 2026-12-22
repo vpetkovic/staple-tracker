@@ -77,6 +77,54 @@ export interface FieldsFormProps {
    * answer to "can anything be changed here".
    */
   renderField?: (definition: SettingDefinitionView) => ReactNode | undefined;
+  /**
+   * Something under a group's rows that follows its unsaved values as they are typed: the
+   * follow-up group's live preview is the one so far. Keyed on the group's stable `id`.
+   */
+  renderGroupFooter?: (group: FieldsGroupContext) => ReactNode;
+}
+
+/** What a group footer sees: the group, and its values as the page shows them now. */
+export interface FieldsGroupContext {
+  /** Stable (`field-copy.ts`), unlike the title. */
+  id: string;
+  title: string;
+  /** A row of this group has an unsaved edit. */
+  dirty: boolean;
+  /** No row of this group holds a value Save would refuse. */
+  valid: boolean;
+  /**
+   * A setting's value as its row shows it now: the unsaved draft's, else the saved one. A number
+   * field being typed can hold something that is not a number yet ("" or "1.5"); `valid` says so.
+   */
+  read: (key: string) => unknown;
+  /** A setting's saved value (its default when nothing is stored): the fallback for a value being typed. */
+  saved: (key: string) => unknown;
+}
+
+/** A group's footer context from the form's draft: pure, so a test can call it without a DOM. */
+export function groupFooterContext(
+  group: { id: string; title: string; definitions: readonly SettingDefinitionView[] },
+  draft: FieldsDraft,
+  served: Readonly<Record<string, SettingValueView | undefined>>,
+  errors: Readonly<Record<string, string>>,
+  all: readonly SettingDefinitionView[] = group.definitions,
+): FieldsGroupContext {
+  const byKey = new Map(all.map((definition) => [definition.key, definition]));
+  return {
+    id: group.id,
+    title: group.title,
+    dirty: group.definitions.some((definition) => definition.key in draft),
+    valid: group.definitions.every((definition) => !errors[definition.key]),
+    read: (key) => {
+      const definition = byKey.get(key);
+      return definition ? shownValue(draft, definition, served[key]) : undefined;
+    },
+    saved: (key) => {
+      const definition = byKey.get(key);
+      return definition ? (served[key]?.value ?? definition.default) : undefined;
+    },
+  };
 }
 
 /** With `TAP` on a 24px (`xs`) button: its touch area reaches 44px. */
@@ -422,7 +470,7 @@ export function UnsavedFooter({
   );
 }
 
-export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyChange, renderField }: FieldsFormProps) {
+export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyChange, renderField, renderGroupFooter }: FieldsFormProps) {
   const served = useMemo(
     () => Object.fromEntries(definitions.map((d) => [d.key, settingValueIn(settings, d.key)])),
     [definitions, settings],
@@ -543,7 +591,8 @@ export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyC
         const resettable = group.definitions.filter((d) => drafted(d) && d.ui.resettable !== false && differs(d));
         return (
           <PageGroup
-            key={group.title}
+            key={group.id}
+            data-settings-group={group.id}
             title={group.title}
             action={
               resettable.length > 0 ? (
@@ -554,6 +603,7 @@ export function FieldsForm({ definitions, settings, write, writeGlobal, onDirtyC
             }
           >
             <Rows>{group.definitions.map(row)}</Rows>
+            {renderGroupFooter?.(groupFooterContext(group, value, served, errors, definitions))}
           </PageGroup>
         );
       })}

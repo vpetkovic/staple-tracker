@@ -1244,8 +1244,8 @@ Tasks
               gates, blockers a person owns, reviews, failing checks, open tickets
               with merged PRs, tickets made ready by closed cross-workspace blockers,
               stopped runs, live runs whose driver stopped, silent claims, sync
-              conflicts; each row: workspace, age, one action. Never the pickup queue;
-              attention dismiss <ref|run-id>; staple attention --help
+              conflicts, urgent or stale findings and runs with parked follow-ups
+              attention dismiss <ref|run-id|key>    see staple attention --help
   catchup [<ref>] [--all] [--behind N]  read-only catch-up briefing for stale or drifted
               work: PR state (merged/closed/failing), local git drift and overlapping
               files against the default branch, silent claims, worklog standing, and
@@ -1525,11 +1525,11 @@ The pickup queue
               its eligibility column; --all keeps resolved entries visible
   overlaps [--json]                     live shared files, decisions and unchecked branches
   overlap defer|proceed <ref> --with <otherRef> --files p1,p2 --person
-  next [--scope <ref>]                  same as queue next
-  queue next [--actor A] [--scope <ref>]
+  next [--scope <ref|follow-ups>]       same as queue next
+  queue next [--actor A] [--scope <ref|follow-ups>]
               the one row an agent should take, and every row it stepped over
               with why (resolved, gated, blocked, claimed); --scope limits both to
-              the work inside an epic, a milestone or any parent, queued or not
+              an epic, milestone, parent or detached findings (follow-ups)
   queue add <ref> [--before R|--after R|--at N] [--base N] [-m note] [--override -m why]
               queue a task, an epic or a milestone; a container is never picked up
               itself, it expands to its open leaf work. With queue.requireEstimate
@@ -1546,10 +1546,11 @@ The pickup queue
               plan with "checkout <ref> --override -m <why>", which is recorded
 
 Autopilot runs
-  run start --scope <queue|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
+  run start --scope <queue|follow-ups|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
+              [--followups park|drain_high|drain_all] [--followup-cap N]
               [--gate-owner W] [--goal-cap N] [--instructions <file>]...
               --instructions: this run's own instructions, handed to every ticket it takes
-              one agent working the queue, an epic or parent, or a milestone,
+              one agent working the queue, follow-ups, an epic, a parent or a milestone,
               ticket after ticket; one live run per actor per scope. Under strict
               queue.policy it follows the whole plan unless started with --override.
               A milestone run is a goal run: it gates the milestone to W and ends goal_met
@@ -1562,7 +1563,7 @@ Autopilot runs
               after each ticket: record how it ended, then take (already claimed),
               wait (paused, waiting_on_others, out_of_order) or stop (a stop
               reason, or no_run)
-  run drive [--run <id> | --scope <ref> ...] --agent <claude|codex|custom>
+  run drive [--run <id> | --scope <queue|follow-ups|ref> ...] --agent <claude|codex|custom>
               loop continue with a fresh headless agent session per ticket
               (staple run drive --help)
 

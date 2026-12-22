@@ -205,7 +205,7 @@ describe("the Inbox's Overlap rows", () => {
 
   it("keeps every other row's dismissal as it was", () => {
     const stopped = overlapRow({ kind: "run_stopped", key: "exercises-api/run_stopped/run-9", runId: "run-9", meta: undefined });
-    expect(dismissBody(stopped)).toEqual({ ws: "exercises-api", target: "run-9" });
+    expect(dismissBody(stopped)).toEqual({ ws: "exercises-api", target: "exercises-api/run_stopped/run-9" });
   });
 });
 

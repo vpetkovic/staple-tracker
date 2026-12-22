@@ -161,7 +161,7 @@ describe("emphasisFor", () => {
     expect([...result!.nodes]).toEqual(["HOVER"]);
   });
 
-  it("falls back to the mode when the pointer leaves", () => {
+  it("restores the selection before the mode when the pointer leaves", () => {
     const result = emphasisFor({
       hoverLineage: null,
       mode: "frontier",
@@ -169,7 +169,7 @@ describe("emphasisFor", () => {
       pathChain: null,
       selectionLineage: lit("SELECTED"),
     });
-    expect([...result!.nodes]).toEqual(["READY"]);
+    expect([...result!.nodes]).toEqual(["SELECTED"]);
   });
 
   it("lights no EDGES in frontier mode", () => {
@@ -207,4 +207,23 @@ describe("emphasisFor", () => {
       }),
     ).toBeNull();
   });
+});
+
+it("bounds hidden hub expansion while keeping real dependencies and small bridges", () => {
+  const fan = Array.from({ length: 240 }, (_, i) => [e("a" + i, "hub"), e("hub", "b" + i)]).flat();
+  const result = bridgeResolved([...fan, e("a0", "b0"), e("start", "done"), e("done", "end")], new Set(["hub", "done"]));
+  expect(result.length).toBeLessThanOrEqual(66);
+  expect(result).toContainEqual(expect.objectContaining({ from: "a0", to: "b0", derived: false }));
+  expect(result).toContainEqual(expect.objectContaining({ from: "start", to: "end", derived: true }));
+});
+
+it("bounds transitive fan-out even when no single hidden node exceeds the hub limit", () => {
+  const hidden = new Set(["in", "out"]);
+  const fan = Array.from({ length: 64 }, (_, i) => [e("a" + i, "in"), e("out", "b" + i)]).flat();
+  const edges = [...fan, e("in", "out"), e("a0", "b0")];
+  const result = bridgeResolved(edges, hidden);
+  expect(result.filter((link) => link.derived).length).toBeLessThanOrEqual(edges.length);
+  expect(result.filter((link) => link.from === "a0" && link.to === "b0")).toEqual([
+    { from: "a0", to: "b0", edge: e("a0", "b0"), derived: false },
+  ]);
 });

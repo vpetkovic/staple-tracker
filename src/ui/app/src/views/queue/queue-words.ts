@@ -302,6 +302,19 @@ export interface Why {
  * nothing ready or there is no plan.
  */
 export function whyNext(next: EffectiveQueueRow, skipped: readonly EffectiveQueueRow[], hasPlan: boolean): Why {
+  const why = whyNextAlone(next, skipped, hasPlan);
+  // A finding riding ahead of what it blocks says so: that is why it is here at all.
+  if (!next.ridesWith) return why;
+  return { wide: `${why.wide} · it blocks ${next.ridesWith}`, narrow: `${why.narrow} · blocks ${next.ridesWith}` };
+}
+
+function whyNextAlone(next: EffectiveQueueRow, skipped: readonly EffectiveQueueRow[], hasPlan: boolean): Why {
+  if (next.unqueued && next.band === "follow_up") {
+    const text = hasPlan
+      ? "The plan has nothing ready, so agents take follow-ups next, most urgent first"
+      : "No plan, so agents take follow-ups first, most urgent first";
+    return { wide: text, narrow: hasPlan ? "Plan has nothing ready · follow-ups next" : "No plan · follow-ups first" };
+  }
   if (next.unqueued) {
     const text = hasPlan
       ? "The plan has nothing ready, so agents take this from the open work"
@@ -387,14 +400,16 @@ export function expansionLines(
       previous = [];
     }
     stream = key;
-    const chain = chainBelow(row, root);
-    let same = 0;
-    while (same < chain.length && same < previous.length && chain[same] === previous[same]) same += 1;
-    for (const identifier of chain.slice(same)) {
-      const issue = known.get(identifier)?.issue;
-      lines.push({ kind: "caption", identifier, title: issue?.title ?? "", issueKind: issue?.kind ?? "epic" });
+    if (!row.ridesWith) {
+      const chain = chainBelow(row, root);
+      let same = 0;
+      while (same < chain.length && same < previous.length && chain[same] === previous[same]) same += 1;
+      for (const identifier of chain.slice(same)) {
+        const issue = known.get(identifier)?.issue;
+        lines.push({ kind: "caption", identifier, title: issue?.title ?? "", issueKind: issue?.kind ?? "epic" });
+      }
+      previous = chain;
     }
-    previous = chain;
     lines.push({ kind: "task", row });
   }
   return lines;
@@ -452,11 +467,28 @@ export function paged<T>(rows: readonly T[], page: number, whole: boolean): T[] 
 
 // ---------- the band ----------
 
-export function bandWords(count: number, hasPlan: boolean): { title: string; count: string; rest: string } {
+export function bandWords(count: number, hasPlan: boolean, afterFollowUps = false): { title: string; count: string; rest: string } {
+  const runsOut = hasPlan ? (afterFollowUps ? " once the plan and follow-ups run out" : " once the plan runs out") : afterFollowUps ? " once follow-ups run out" : "";
   return {
     title: hasPlan ? "After the plan" : "Open work",
     count: plural(count, "open task"),
-    rest: `agents take ${count === 1 ? "it" : "these"} in list order${hasPlan ? " once the plan runs out" : ""}`,
+    rest: `agents take ${count === 1 ? "it" : "these"} in list order${runsOut}`,
+  };
+}
+
+/** The follow-up band's heading: findings from other work, taken after the plan, most urgent first. */
+export function followUpWords(count: number, hasPlan: boolean, riderCount = 0): { title: string; count: string; rest: string } {
+  const followUps = Math.max(0, count - riderCount);
+  const label =
+    riderCount === 0
+      ? plural(count, "follow-up")
+      : followUps === 0
+        ? plural(riderCount, "blocker")
+        : `${plural(followUps, "follow-up")} · ${plural(riderCount, "blocker")}`;
+  return {
+    title: "Follow-ups",
+    count: label,
+    rest: `found in other work · agents take ${count === 1 ? "it" : "these"}${hasPlan ? " after the plan" : " first"}, most urgent first`,
   };
 }
 

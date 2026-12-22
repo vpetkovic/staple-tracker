@@ -52,8 +52,20 @@ The `→` numbers are the order agents actually receive, and the word after each
 a ticket can be taken now.
 
 The queue never lifts a blocker, a gate or another agent's claim. A blocked ticket
-keeps its place and is skipped until it is free. Work you did not queue still counts:
-it comes after everything you queued.
+keeps its place and is skipped until it is free. A finding that blocks a ticket can
+appear just ahead of it. The `blocks` label names the ticket it holds up.
+
+### Follow-ups
+
+File a separate finding with `staple new "Improve error details" --found-in APP-8`.
+Leave it out of the plan, parent hierarchy and milestone. If APP-8 cannot finish
+without it, add `--blocks`. Scoped pickup includes these blockers automatically.
+
+Use `staple queue next --scope follow-ups` to pick a detached finding by priority,
+then proximity to active work, then oldest first. By default these findings stay
+among ordinary unqueued tickets. A person can set `queue.followUps` to `band` to
+show them between the plan and other unqueued work. Urgent findings and those
+waiting at least 14 days appear in Attention by default.
 
 ## 3. Ask what is next
 

@@ -160,3 +160,10 @@ describe("selectionTarget", () => {
     expect(selectionTarget("STA-7", both, new Map([["STA-7", "epic:OTHER"]]))).toBe("epic:STA-7");
   });
 });
+
+import { foldFrame } from "./graph-folding";
+
+it("fits the entire drawing for Expand all even with a single remaining folded epic", () => {
+  expect(foldFrame(new Set(["P"]), new Set(), true)).toBe("all");
+  expect(foldFrame(new Set(["P"]), new Set(), false)).toEqual({ opened: true, epic: "P" });
+});

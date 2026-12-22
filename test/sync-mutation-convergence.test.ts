@@ -100,7 +100,7 @@ const READS: Record<StoreName, readonly string[]> = {
     // Whether some horizon's status inputs moved since this device last settled them (`rederivePlanHolds`).
     "owesPlanHolds",
     // This machine's hub links into the workspace (`hub-cross-blockers.ts`), read-only.
-    "crossBlockers",
+    "crossBlockers", "queueOrderCheck",
     // Read-only coordination guidance for `get_task` and `/api/agent-context`.
     "agentContextCoordination",
     // Overlap Defer/Proceed decisions write only `overlap_decisions`, machine-local like `runs`.
@@ -111,7 +111,7 @@ const READS: Record<StoreName, readonly string[]> = {
   // `milestonesOf`: the task list's milestone axis, beside the horizon.
   MilestoneStore: ["queueSeam", "get", "list", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf", "streamMembers"],
   // `scopeMembership`: which issues a scope holds, the same resolution a scoped `effectiveQueue` reads.
-  QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership", "scopeProgress"],
+  QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership", "resolveScopeWork", "pickupSteps", "scopeProgress"],
   ProjectStore: ["list", "get", "issueCounts"],
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
   PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "plainEpicState", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices"],

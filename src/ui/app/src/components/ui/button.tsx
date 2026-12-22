@@ -44,10 +44,10 @@ const buttonVariants = cva(
         // the 40px default was the single biggest source of the "generic admin
         // dashboard" read. Every step drops one notch; `lg` keeps 40px so a real
         // primary action still has presence.
-        default: "h-9 px-3.5 py-2 has-[>svg]:px-3",
-        xs: "h-6 gap-1 rounded-md px-2 text-xs has-[>svg]:px-1.5 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-8 rounded-md gap-1.5 px-2.5 text-[13px] has-[>svg]:px-2",
-        lg: "h-10 rounded-md px-5 has-[>svg]:px-4",
+        default: "h-9 px-3 py-2",
+        xs: "h-6 gap-1 rounded-md px-2 text-xs [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-8 rounded-md gap-1.5 px-2.5 text-[13px]",
+        lg: "h-10 rounded-md px-4",
         icon: "size-8",
         "icon-xs": "size-6 rounded-md [&_svg:not([class*='size-'])]:size-3",
         "icon-sm": "size-8",

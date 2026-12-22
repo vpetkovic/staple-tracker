@@ -480,6 +480,11 @@ describe("registered settings on /api/settings", () => {
       "queue.requireEstimate:workspace",
       "queue.preserveAssignee:workspace",
       "machine.humanName:global",
+      "queue.followUps:workspace",
+      "queue.followUpRuns:workspace",
+      "queue.followUpRunCap:workspace",
+      "queue.followUpUrgentAttention:workspace",
+      "queue.followUpStaleDays:workspace",
       "machine.attentionNotifications:global",
       "machine.openScope:global",
       "machine.tailnetUrl:global",
@@ -499,6 +504,11 @@ describe("registered settings on /api/settings", () => {
       "queue.silentClaimMinutes": { key: "queue.silentClaimMinutes", scope: "workspace", value: 30, source: "default", version: 1 },
       "queue.requireEstimate": { key: "queue.requireEstimate", scope: "workspace", value: false, source: "default", version: 1 },
       "queue.preserveAssignee": { key: "queue.preserveAssignee", scope: "workspace", value: false, source: "default", version: 1 },
+      "queue.followUps": { key: "queue.followUps", scope: "workspace", value: "off", source: "default", version: 1 },
+      "queue.followUpRuns": { key: "queue.followUpRuns", scope: "workspace", value: "park", source: "default", version: 1 },
+      "queue.followUpRunCap": { key: "queue.followUpRunCap", scope: "workspace", value: 3, source: "default", version: 1 },
+      "queue.followUpUrgentAttention": { key: "queue.followUpUrgentAttention", scope: "workspace", value: true, source: "default", version: 1 },
+      "queue.followUpStaleDays": { key: "queue.followUpStaleDays", scope: "workspace", value: 14, source: "default", version: 1 },
       // The Analytics cost model (STA-575): its values are served, its definitions are not (edited on the ROI page).
       ...Object.fromEntries(
         (["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => [

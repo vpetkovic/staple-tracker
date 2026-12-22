@@ -1096,3 +1096,18 @@ describe("elastic initiative capacity", () => {
     expect(JSON.parse((await cli(dir, ["run", "status", "--all", "--json"])).stdout).runs).toHaveLength(0);
   });
 });
+
+it("previews a drain while primary work is held without taking it", async () => {
+  const { dir } = await workspace([]);
+  const create = async (...args: string[]) => JSON.parse((await cli(dir, ["new", ...args, "--json"])).stdout).identifier;
+  const epic = await create("Drain preview", "--kind", "epic");
+  const child = await create("Held", "--parent", epic);
+  const finding = await create("Optional", "--found-in", child);
+  expect((await cli(dir, ["checkout", child, "--json"], "somebody")).status).toBe(0);
+  const args = ["run", "drive", "--scope", epic, "--followups", "drain_all", "--agent", "codex", "--dry-run", "--json"];
+  const dry = await cli(dir, args);
+  expect(dry.status, dry.stderr).toBe(0);
+  expect(JSON.parse(dry.stdout)).toMatchObject({ next: { ref: finding }, brief: expect.stringContaining(`Follow-up from ${child}`) });
+  expect(JSON.parse((await cli(dir, [...args, "--followup-cap", "0"])).stdout).next).toBeNull();
+  expect((await showIssue(dir, finding)).checkoutAgent).toBeNull();
+});

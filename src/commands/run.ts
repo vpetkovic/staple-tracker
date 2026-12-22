@@ -1,8 +1,8 @@
 /**
  * `staple run` — autopilot runs (`src/core/run-store.ts`).
  *
- *   run start --scope <queue|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
- *             [--gate-owner W] [--goal-cap N] [--instructions <file>]...
+ *   run start --scope <queue|follow-ups|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
+ *             [--gate-owner W] [--goal-cap N] [--followups park|drain_high|drain_all] [--followup-cap N] [--instructions <file>]...
  *   run status [<run-id>] [--all]
  *   run stop [<run-id>] [-m why]
  *   run pause|resume [<run-id>]
@@ -16,6 +16,7 @@
  * answer for `continue` (design/runs.md). Errors are thrown as `StapleError` and
  * formatted by the top-level catch in cli.ts like every other command's.
  */
+import type { FollowUpRunPolicy } from "../core/follow-ups.js";
 import { parseArgs } from "node:util";
 import { renderCoordinationBrief } from "../core/coordination/brief-lines.js";
 import { readInputFile } from "../core/input-file.js";
@@ -29,10 +30,14 @@ const USAGE = "Use: start, status, stop, pause, resume, continue, drive, hook (s
 const HELP = `staple run — autopilot runs: one agent working a scope ticket after ticket
 until a stop rule, run by the tracker, says otherwise.
 
-  run start (--scope <queue|ref> | --milestone <ref>) [--started-by W] [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
-              start a run over the whole queue, an epic or parent (<ref>), or a
-              milestone (--milestone <ref> accepts a local or cross-workspace ref
-              such as exercises-api:EXE-512; non-owner workspaces run as milestone-ref). N caps the distinct tickets it takes (a retry is not
+  run start (--scope <queue|follow-ups|ref> | --milestone <ref>) [--started-by W] [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
+              Start over the whole queue, detached findings (follow-ups), an epic,
+              a parent or a milestone (--milestone <ref> accepts a local or
+              cross-workspace ref such as exercises-api:EXE-512; non-owner
+              workspaces run as milestone-ref). For a parent, epic or milestone,
+              override optional pickup with --followups park|drain_high|drain_all
+              and --followup-cap N (0–50).
+              --max-tickets caps the distinct tickets it takes (a retry is not
               another); T is an ISO instant with a zone or a duration from now
               (90m, 2h, 1d); P stops it once a current rate-limit window on this
               machine reaches P% used (staple budget), over every account or only
@@ -72,7 +77,7 @@ until a stop rule, run by the tracker, says otherwise.
               --outcome failed on a ticket you still hold also releases it. With
               no live run, your last ended run with an unsettled ticket is the
               one continued: its ticket is settled and its stop reason answered
-  run drive [--run <run-id> | --scope <queue|ref> ...] --agent <claude|codex|custom>
+  run drive [--run <run-id> | --scope <queue|follow-ups|ref> ...] --agent <claude|codex|custom>
               loop continue headless: a fresh agent session per ticket, a
               brief each, logs under .staple/runs/<run-id>/; stoppable
               mid-ticket with run stop (staple run drive --help)
@@ -189,6 +194,12 @@ function printRun(run: Run): void {
 
 function printStatus(status: RunStatus): void {
   printRun(status.run);
+  const followUps = status.run.followUps;
+  if (followUps) {
+    const ended = status.run.stop?.detail.followUps as { parked?: unknown[] } | undefined;
+    const parked = status.facts?.followUps?.parked ?? ended?.parked ?? [];
+    console.log(`  follow-ups: ${followUps.policy} · ${followUps.drained.length}/${followUps.cap} drained · ${parked.length} parked`);
+  }
   const driver = status.driver;
   if (driver !== null) {
     const state = driver.alive === true ? "attached" : driver.alive === false ? "gone (its process is not running)" : "on another host";
@@ -205,7 +216,9 @@ function printStatus(status: RunStatus): void {
         ? `  continues: goal check — ${decision.goalCheck.message}`
         : decision.wait
           ? `  waits: ${decision.wait.reason} — ${decision.wait.message}`
-          : `  continues: ${status.facts.workable.length} workable in scope`,
+          : !status.facts.workable.length && status.facts.drainable?.length
+            ? `  continues: follow-up ${status.facts.drainable[0]!.identifier}`
+            : `  continues: ${status.facts.workable.length} workable in scope`,
   );
 }
 
@@ -237,6 +250,8 @@ export function runRunCommand(rest: string[]): void {
       "ceiling-account": { type: "string" },
       "gate-owner": { type: "string" },
       "goal-cap": { type: "string" },
+      followups: { type: "string" },
+      "followup-cap": { type: "string" },
       all: { type: "boolean" },
       message: { type: "string", short: "m" },
       run: { type: "string" },
@@ -253,6 +268,9 @@ export function runRunCommand(rest: string[]): void {
     throw new StapleError("validation", `Unknown run command "${sub}". ${USAGE}`);
   }
   const actor = values.actor ?? process.env.STAPLE_AGENT ?? process.env.USER ?? "user";
+  if (sub !== "start" && (values.followups !== undefined || values["followup-cap"] !== undefined)) {
+    throw new StapleError("validation", "--followups and --followup-cap require run start or run drive with an issue or milestone scope.");
+  }
   if (sub !== "start" && (values["gate-owner"] !== undefined || values["goal-cap"] !== undefined)) {
     throw new StapleError("validation", `--gate-owner and --goal-cap apply to "run start" only, not "run ${sub}".`);
   }
@@ -285,6 +303,8 @@ export function runRunCommand(rest: string[]): void {
       ceilingPercent: percentOption(values.ceiling, "--ceiling"),
       ceilingAccount: values["ceiling-account"],
       gateOwner: values["gate-owner"],
+      followUps: values.followups as FollowUpRunPolicy | undefined,
+      followUpCap: positiveInteger(values["followup-cap"], "--followup-cap"),
       goalChildCap: positiveOrZero(values["goal-cap"], "--goal-cap"),
       // `--override` alone reaches the store as an empty reason and is refused there, as on checkout.
       override: values.override === true ? (values.message ?? "") : undefined,

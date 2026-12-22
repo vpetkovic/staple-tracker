@@ -20,7 +20,7 @@ import {
   type WorkspaceSettingsEnvelope,
 } from "@/lib/settings";
 import { CategoryContent } from "./CategoryContent";
-import { FieldsForm, UnsavedFooter } from "./FieldsForm";
+import { FieldsForm, groupFooterContext, UnsavedFooter } from "./FieldsForm";
 
 /** The first button whose opening tag contains `marker` (an attribute, or the text right after the tag). */
 function buttonTag(html: string, marker: string): string {
@@ -391,5 +391,85 @@ describe("the Queue category renders from registry metadata alone", () => {
       expect(source, file).not.toMatch(/["'`]queue(\.policy)?["'`]/);
       expect(source, file).not.toMatch(/advisory|strict/);
     }
+  });
+});
+
+/**
+ * A GROUP FOOTER FOLLOWS THE UNSAVED DRAFT. `renderGroupFooter` gets each group's stable id and
+ * a context read from the draft: `groupFooterContext` is that context, called directly (no DOM
+ * to type into), and the render proves it is mounted under the group's rows with a clean draft.
+ */
+describe("a group footer", () => {
+  const followUps: SettingDefinitionView[] = [
+    definition("queue.followUps", {
+      category: "queue",
+      schema: { type: "enum", values: ["off", "band"] },
+      default: "off",
+      ui: { label: "Follow-up pickup", description: "Registry words.", control: "select", order: 40 },
+    }),
+    definition("queue.followUpRunCap", {
+      category: "queue",
+      schema: { type: "integer", min: 0, max: 50 },
+      default: 3,
+      ui: { label: "Follow-ups per run", description: "Registry words.", control: "number", order: 42 },
+    }),
+  ];
+  const all = [...DEFINITIONS, ...followUps];
+  const served = {
+    "queue.followUpRunCap": { key: "queue.followUpRunCap", scope: "workspace" as const, value: 5, source: "workspace" as const, version: 1 },
+  };
+
+  it("gets a stable id per group, and is drawn inside that group", () => {
+    const seen: string[] = [];
+    const page = renderToStaticMarkup(
+      <FieldsForm
+        definitions={all}
+        settings={envelope(served, all)}
+        write={async () => null}
+        renderGroupFooter={(group) => {
+          seen.push(`${group.id}|${group.title}|${group.dirty}|${group.valid}|${String(group.read("queue.followUpRunCap"))}`);
+          return <p data-footer-of={group.id} />;
+        }}
+      />,
+    );
+    expect(seen).toContain("follow_ups|Follow-up findings|false|true|5");
+    expect(seen.some((line) => line.startsWith("picking_up|Picking up work|"))).toBe(true);
+    const group = page.slice(page.indexOf('data-settings-group="follow_ups"'));
+    expect(group.indexOf('data-settings-field="setting-queue.followUpRunCap"')).toBeLessThan(group.indexOf('data-footer-of="follow_ups"'));
+  });
+
+  it("reads the live draft, says when it is dirty, and when a typed number is not valid yet", () => {
+    const group = { id: "follow_ups", title: "Follow-up findings", definitions: followUps };
+    const clean = groupFooterContext(group, {}, served, {});
+    expect([clean.dirty, clean.valid, clean.read("queue.followUps"), clean.read("queue.followUpRunCap")]).toEqual([false, true, "off", 5]);
+
+    const edited = groupFooterContext(group, { "queue.followUps": { op: "set", key: "queue.followUps", value: "band" } }, served, {});
+    expect([edited.dirty, edited.valid, edited.read("queue.followUps"), edited.saved("queue.followUps")]).toEqual([true, true, "band", "off"]);
+
+    const typing = groupFooterContext(
+      group,
+      { "queue.followUpRunCap": { op: "set", key: "queue.followUpRunCap", value: "" } },
+      served,
+      { "queue.followUpRunCap": "Enter a whole number." },
+    );
+    expect([typing.dirty, typing.valid, typing.read("queue.followUpRunCap"), typing.saved("queue.followUpRunCap")]).toEqual([true, false, "", 5]);
+
+    const reset = groupFooterContext(group, { "queue.followUpRunCap": { op: "reset", key: "queue.followUpRunCap" } }, served, {});
+    expect(reset.read("queue.followUpRunCap")).toBe(3);
+    // An error or edit in another group is not this group's.
+    expect(groupFooterContext(group, { "workflow.limit": { op: "set", key: "workflow.limit", value: 99 } }, served, { "workflow.limit": "x" }, all))
+      .toMatchObject({ dirty: false, valid: true });
+    expect(groupFooterContext(group, {}, served, {}).read("unknown.key")).toBeUndefined();
+  });
+
+  it("CategoryContent mounts the follow-up preview under the follow-up group only", () => {
+    const category: SettingCategoryView = { id: "queue", label: "Queue", description: "", scope: "workspace", editor: "fields", order: 0 };
+    const page = renderToStaticMarkup(
+      <CategoryContent category={category} settings={envelope(served, all)} applyTo={async () => null} onDirtyChange={() => {}} />,
+    );
+    expect(page.match(/data-followup-preview=""/g)).toHaveLength(1);
+    const group = page.slice(page.indexOf('data-settings-group="follow_ups"'));
+    expect(group).toContain("data-followup-preview");
+    expect(page.slice(0, page.indexOf('data-settings-group="follow_ups"'))).not.toContain("data-followup-preview");
   });
 });

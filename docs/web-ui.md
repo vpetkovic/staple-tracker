@@ -209,12 +209,32 @@ turning the notification on or off never changes what is on it.
 
 ![The graph: tickets as nodes inside their epics, with arrows from each ticket to the work waiting on it](../site/static/img/screens/graph-light.webp)
 
-Tickets that take part in a dependency, inside boxes for their epics, with an arrow
-from each ticket to the work that waits on it. Hover a ticket to light up the chain
-it waits on, and use the **Epics** picker to narrow the canvas. With the [unified
-workflow](unified-workflow.md#tasks-list-and-graph) on, the graph is *Tasks › Graph*
-(an old `?view=graph` link opens it), **List** shows the same edges as rows, and a
-feature's or milestone's page draws its own part of it on its **Map** tab.
+Tickets that take part in a dependency, inside boxes for their epics, with a curved
+arrow from each ticket to the work that waits on it. Point at a ticket to light up
+its chain; the rest of the canvas steps back. Point at an arrow to see what it means
+(*STA-231 blocks STA-232*).
+
+- **Click to select.** A click rings the ticket, keeps its chain lit and shows a small
+  card with its status, what is still in its way, what waits on it and **Open task**.
+  Enter or a double click opens it.
+- **One bar.** The canvas's controls sit in one bar on its top edge: what is drawn
+  (or the selection) on the left, then **View** (Frontier, Path to target, done work),
+  **Epics**, Canvas or List, `⋯` (Key, Minimap, Auto-arrange, Copy link, Export) and
+  **Full screen**. On a phone, Epics and List move into `⋯`.
+- **Full screen.** Press `F` or the bar's button for the graph at the size of the
+  window. Esc leaves. On a desk the selected ticket docks beside it with its *Waits
+  on* and *Waiting on this* lists, and each row selects that ticket on the graph.
+- **Zoom.** Zoomed out, cards show only their status and number, and further out they
+  become blocks in their status colour, so a large graph reads as a status map. **Fit**
+  shows everything. A large graph opens on the epic with the most unfinished work.
+- **Keyboard.** Tab reaches the canvas once. The arrow keys walk along the arrows,
+  Space selects, Enter opens, `1` fits and `+` / `-` zoom.
+
+With the [unified workflow](unified-workflow.md#tasks-list-and-graph) on, the graph
+is *Tasks › Graph* (an old `?view=graph` link opens it), **List** shows the same
+edges as rows, a feature's or milestone's page draws its own part of it on its
+**Map** tab, filling the window under the tabs, and a ticket's **Connections** tab
+draws its chain.
 
 ## 6. Milestones: dated plans
 
