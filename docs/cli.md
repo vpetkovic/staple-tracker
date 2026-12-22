@@ -299,7 +299,7 @@ to preserve the decision history. The retraction registry lists
 uses `POST /api/retract`. Agents must leave withdrawal to a person.
 
 ```bash
-staple verdict withdraw APP-7 --source SDK-3 --verdict <id> --reason "Wrong build"
+staple verdict withdraw APP-7 --source SDK-3 --verdict <id> --person --reason "Wrong build"
 ```
 
 Run `staple gate check APP-7 --json` to [check coordination flow gates](milestones.md#coordination-flow-gates)
