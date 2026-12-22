@@ -106,12 +106,12 @@ function sourcesCurrent(store: WorkspaceStore, standing: Standing, subject: Subj
   const edges = edgesOf(standing, subject);
   const blocking: FlowGateBlocker[] = edges.filter(edge => edge.state === "behind")
     .map(edge => ({ ...at(edge), state: "Behind", detail: edge.pill.text }));
-  // A follow-up stands for a move until it is done: the ticket is not current before then.
-  const filed = edges.filter(edge => edge.state !== "behind").flatMap(edge => {
-    const { verdict, basis } = answerOf(standing, edge);
-    // The follow-up is filed in the consumer's workspace.
-    return basis === "follow_up" && verdict?.followUpIssueId
-      ? [{ edge, verdict, ticket: { repositoryId: edge.consumer.repositoryId, issueId: verdict.followUpIssueId, identifier: verdict.followUpIssueId } }]
+  // A follow-up stands for a move until it is done and verified: the ticket is not current before then.
+  const filed = edges.filter(edge => edge.state === "follow_up").flatMap(edge => {
+    const { followUp } = answerOf(standing, edge);
+    const id = followUp?.followUpIssueId ?? edge.followUpRef;
+    return id
+      ? [{ edge, verdict: followUp, ticket: { repositoryId: edge.consumer.repositoryId, issueId: id, identifier: edge.followUpRef ?? id } }]
       : [];
   });
   const facts = checkpointFacts(store, filed.map(({ ticket }) => ({ ticket })));
@@ -131,9 +131,10 @@ function verifiedCurrent(standing: Standing, subject: Subject): Omit<FlowGateRes
   const edges = edgesOf(standing, subject).filter(edge => edge.state !== "not_tracked_here");
   const blocking: FlowGateBlocker[] = [];
   for (const edge of edges) {
+    if (edge.verifiedVia && edge.state !== "behind") continue;
     const { verdict, basis } = answerOf(standing, edge);
-    if (edge.state === "behind") {
-      blocking.push({ ...at(edge), state: basis === "verify" || basis === "not_affected" ? "Re-verify" : "Behind", detail: edge.pill.text });
+    if (edge.state === "behind" || edge.state === "follow_up") {
+      blocking.push({ ...at(edge), state: edge.state === "follow_up" ? "Follow-up open" : (basis === "verify" || basis === "not_affected" ? "Re-verify" : "Behind"), detail: edge.followUpRef ? `follow-up ${edge.followUpRef}` : edge.pill.text });
     } else if (basis !== "verify" && basis !== "not_affected") {
       blocking.push({ ...at(edge), state: "Not verified", detail: basis === "follow_up" ? "a follow-up is filed" : null });
     } else if (edge.state === "may_be_behind" && !revisionLabel(verdict)) {

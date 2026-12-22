@@ -155,7 +155,7 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
     const mark = [...marks.values()].find(value => value.criterion === criterion.text) ?? null;
     const verifiedWith = links.filter(link => link.checkpoint === criterion.position);
     const edges = verifiedWith.flatMap(link => standing.uses({ repositoryId: link.repositoryId, issueId: link.issueId }));
-    const lapse = standing.lapse({ met: criterion.verdict === "met", markedAt: criterion.markedAt, revisions: mark?.revisions ?? [] }, edges);
+    const lapse = standing.lapse({ met: criterion.verdict === "met" || criterion.toReverify === true, markedAt: criterion.markedAt, revisions: mark?.revisions ?? [] }, edges);
     return {
       position: criterion.position, revisions: mark?.revisions ?? [], toReverify: lapse.toReverify,
       ...(lapse.toReverify ? { verdict: "unknown" as const, why: lapse.why } : {}),

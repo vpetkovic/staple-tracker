@@ -125,6 +125,8 @@ export interface GoalCriterion {
   runId: string | null;
   /** Why `verdict` reads `unknown` over a mark, or that nothing was marked; null when the mark stands. */
   why: string | null;
+  /** True when a met checkpoint lapsed because a linked source made a confirmed move. */
+  toReverify?: boolean;
 }
 
 export interface GoalCounts {

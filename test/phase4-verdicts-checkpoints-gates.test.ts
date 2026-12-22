@@ -330,11 +330,18 @@ describe("flow gate blocks", () => {
     const filed = await answerSource(store, { source, consumer, kind: "follow_up" }, "sam") as { issue: { id: string; identifier: string } };
     expect(gates().results[0]).toMatchObject({ passed: false, blocking: [{ state: "Follow-up open", detail: expect.stringContaining(filed.issue.identifier) }] });
     store.updateIssue(filed.issue.id, { status: "done" });
-    expect(gates().results).toMatchObject([{ passed: true }, { passed: false, blocking: [{ state: "Not verified" }] }]);
+    // An unverified done follow-up returns the consumer to Behind until verified.
+    expect(gates().results).toMatchObject([
+      { block: "sources-current", passed: false, blocking: [{ state: "Behind" }] },
+      { block: "verified-current", passed: false, blocking: [{ state: "Behind" }] },
+    ]);
+    await verifySource(store, { source, consumer: filed.issue.id, evidence: [ci] }, "sam");
+    expect(gates()).toMatchObject({ passed: true });
+    bump();
     const { verdict } = await verifySource(store, { source, consumer, evidence: [ci] }, "sam") as { verdict: { id: string } };
     expect(gates()).toMatchObject({ passed: true });
     await answerSource(store, { source, consumer, kind: "withdraw", supersedes: verdict.id }, "sam", person);
-    expect(gates().results[1]).toMatchObject({ passed: false, blocking: [{ state: "Not verified" }] });
+    expect(gates().results[1]).toMatchObject({ passed: false, blocking: [{ state: "Behind" }] });
     await answerSource(store, { source, consumer, kind: "not_affected", reason: "unused" }, "lee");
     expect(gates()).toMatchObject({ passed: true });
   });
