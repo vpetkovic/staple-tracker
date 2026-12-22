@@ -25,7 +25,7 @@ import { milestoneCoordination } from "../cloud/coordination.js";
 import { stmt } from "../db.js";
 import { withHub } from "../hub-read.js";
 import type { CriterionMarkValue, RevisionSnapshot } from "../milestone-goal.js";
-import { heldMarks } from "../milestone-marks.js";
+import { heldMarks, metCheckpointRevisions } from "../milestone-marks.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { sourceResolver, type SourceRepo } from "../source-repositories.js";
 import {
@@ -280,6 +280,8 @@ export interface StandingOptions {
 export interface StandingRequest {
   /** Consumers whose edges to read, or every edge in the local workspace. */
   consumers?: Array<{ repositoryId: string; issueId: string }> | "local";
+  /** Tickets linked to checkpoints can belong to peers even when gathering all local edges. */
+  extraConsumers?: Array<{ repositoryId: string; issueId: string }>;
   /** Producers whose users, across every workspace, to read with their edges. */
   producers?: VerdictSource[];
   /** Tickets whose verified-with checkpoints to read, in every workspace. */
@@ -300,6 +302,7 @@ export function gatherStanding(store: Pick<WorkspaceStore, "db" | "slug">, reque
     };
     const all = request.consumers === "local";
     if (Array.isArray(request.consumers)) for (const ref of request.consumers) want(ref.repositoryId, ref.issueId);
+    for (const ref of request.extraConsumers ?? []) want(ref.repositoryId, ref.issueId);
     const producers = request.producers ?? [];
     const repos = producers.length || request.checkpoints?.length ? [...new Set([...(peers.own ? [peers.own] : []), ...peers.others()])] : [];
     if (producers.length) {
@@ -371,6 +374,7 @@ export function gatherStanding(store: Pick<WorkspaceStore, "db" | "slug">, reque
     };
     if (all && peers.own) take(read(peers.own, null));
     for (const [repositoryId, ids] of consumersByRepo) {
+      if (all && repositoryId === peers.own) continue;
       const rows = read(repositoryId, [...ids]);
       if (rows === null) input.incomplete = true;
       take(rows);
@@ -1154,9 +1158,22 @@ export function standingFromMemory(store: Pick<WorkspaceStore, "db" | "slug">, r
   return new Standing(gatherStanding(store, request, options), memoryBook(), options);
 }
 
-/** Load the revisions every edge in these workspaces needs, so a synchronous read sees them. */
+/** Load local edges and the comparisons needed by synchronous milestone and run reads. */
 export async function primeStanding(stores: ReadonlyArray<Pick<WorkspaceStore, "db" | "slug">>, options: StandingOptions = {}): Promise<void> {
-  await Promise.all(stores.map(store => loadRevisions(gatherStanding(store, { consumers: "local" }, options)).catch(() => undefined)));
+  await Promise.all(stores.map(async store => {
+    try {
+      const request: StandingRequest = { consumers: "local" };
+      // A read-only workspace may predate checkpoint snapshots.
+      if (stmt(store.db, "SELECT 1 FROM pragma_table_info('milestone_criterion_marks') WHERE name = 'revisions'").get()) {
+        request.snapshots = metCheckpointRevisions(store.db);
+        request.extraConsumers = stmt(store.db, "SELECT DISTINCT repository_id AS repositoryId, issue_id AS issueId FROM milestone_checkpoint_links")
+          .all() as Array<{ repositoryId: string; issueId: string }>;
+      }
+      await loadRevisions(gatherStanding(store, request, options));
+    } catch {
+      // Priming is best-effort; callers fall back to unread standing rather than failing reads.
+    }
+  }));
 }
 
 // ------------------------------------------------------------------ the ticket's strip

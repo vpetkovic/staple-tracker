@@ -564,7 +564,19 @@ export async function checkCompletion(store: WorkspaceStore, ref: string, status
 
 /** Follow checkpoint identity across edits and store each readable source once, even when several tickets use it. */
 export async function checkpointRevisions(store: WorkspaceStore, ref: string, position: number) {
-  const goal = store.writeTarget(ref);
+  if (typeof ref !== "string" || !ref.trim()) return { criterionId: undefined, revisions: [] as RevisionSnapshot[] };
+  const prefix = ticketPrefix(ref);
+  if (prefix && prefix !== store.prefix) return { criterionId: undefined, revisions: [] as RevisionSnapshot[] };
+  let goal;
+  try {
+    goal = store.writeTarget(ref);
+  } catch (error) {
+    if (error instanceof StapleError && error.code === "not_found") {
+      return { criterionId: undefined, revisions: [] as RevisionSnapshot[] };
+    }
+    throw error;
+  }
+  if (goal.kind !== "milestone") return { criterionId: undefined, revisions: [] as RevisionSnapshot[] };
   const words = goal.acceptanceCriteria ?? [];
   const ids = checkpointIds(goal.id, words);
   const sources = new Map<string, VerdictSource>();

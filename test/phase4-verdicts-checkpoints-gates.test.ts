@@ -6,7 +6,7 @@
  * and the composable coordination gate blocks.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -16,7 +16,8 @@ import {
   COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates, evaluateCoordinationFlowGate, evaluateCoordinationFlowGates,
 } from "../src/core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../src/core/coordination/retract.js";
-import { answerSource, bulkAnswerSource, followUpKey, sourceReviewOriginId, verifySource } from "../src/core/coordination/verify.js";
+import { forgetRevisions, primeStanding, standingFromMemory } from "../src/core/coordination/standing.js";
+import { answerSource, bulkAnswerSource, checkpointRevisions, followUpKey, sourceReviewOriginId, verifySource } from "../src/core/coordination/verify.js";
 import { bindJournal } from "../src/core/journal.js";
 import { heldMarks } from "../src/core/milestone-marks.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
@@ -70,13 +71,18 @@ const issueCount = (on: typeof store, title: string) =>
 const milestoneOf = (on: typeof store, id: string) =>
   (on.db.prepare("SELECT milestone_id AS id FROM milestone_members WHERE issue_id = ?").get(id) as { id: string } | undefined)?.id;
 
-function taggedSource(source: string) {
+function gitRepository() {
   const repository = "github.com/team/api";
   const git = (...args: string[]) => execFileSync("git", args, { cwd: home, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
   const commit = (message: string) => git("-c", "user.name=Tester", "-c", "user.email=test@example.org", "commit", "-q", "--no-gpg-sign", "--allow-empty", "-m", message);
-  commit("draft");
   updateConfig(home, { sources: { repositories: { [repository]: home } } });
+  return { repository, git, commit };
+}
+
+function taggedSource(source: string) {
+  const { repository, git, commit } = gitRepository();
+  commit("draft");
   editSource(store, source, { action: "set", definition: { kind: "tags", repository, pattern: "v*", name: "API" } }, "sam");
   return { git, commit };
 }
@@ -255,6 +261,75 @@ describe("checkpoints", () => {
     store.milestones().editCheckpoint(goal.id, { action: "add", checkpoint: 1, ticket: consumer }, "sam");
     return goal;
   }
+
+  function goalRun(consumer: string) {
+    const goal = goalWith(consumer);
+    const ms = store.milestones();
+    ms.addMember(goal.id, consumer, {}, "sam");
+    const run = store.runs().start({ actor: "lee", scope: goal.identifier, gateOwner: "sam" });
+    store.updateIssue(consumer, { status: "done" });
+    ms.markCriterion(goal.id, 2, { verdict: "met", evidence: ["Docs published"] }, "sam");
+    const mark = async () => ms.markCriterion(goal.id, 1, {
+      verdict: "met", evidence: [ci], ...await checkpointRevisions(store, goal.id, 1),
+    }, "sam");
+    return { mark, next: () => store.runs().continue({ actor: "lee", run: run.id }) };
+  }
+
+  it.each(["manual", "paths"])("takes a goal check after a %s move even when the consumer is verified again", async kind => {
+    const { source, consumer, bump } = setup();
+    let move: () => void = bump;
+    if (kind === "paths") {
+      const { repository, git, commit } = gitRepository();
+      const change = (text: string) => {
+        writeFileSync(join(home, "schema.json"), text);
+        git("add", "schema.json");
+        commit(text);
+      };
+      change("first");
+      editSource(store, source, { action: "set", definition: { kind, repository, paths: ["schema.json"], name: "API" } }, "sam");
+      move = () => change("second");
+    }
+    const { mark, next } = goalRun(consumer);
+    expect((await mark()).goal.met).toBe(true);
+    move();
+    expect(await verifySource(store, { source, consumer, evidence: [ci] }, "sam")).toMatchObject({ verdict: { number: 2 } });
+    forgetRevisions();
+    await primeStanding([store]);
+    const check = next();
+    expect(check).toMatchObject({ action: "take", title: "Goal check: Release", goal: { met: false } });
+    if (check.action !== "take") throw new Error("Expected a goal check");
+    expect(check.goal?.criteria[0]).toMatchObject({ verdict: "unknown", toReverify: true });
+    expect(store.getIssue(check.ref).labels).toContain("goal-check");
+    expect((await mark()).goal.criteria[0]).not.toHaveProperty("toReverify");
+    store.updateIssue(check.ref, { status: "done" }, "lee");
+    expect(next()).toMatchObject({ action: "stop", reason: "goal_met", goal: { met: true } });
+  });
+
+  it("stops a goal run with a met checkpoint when only an unreleased draft follows the tag", async () => {
+    const { source, consumer } = setup();
+    const { git, commit } = taggedSource(source);
+    git("tag", "v1.20");
+    const { mark, next } = goalRun(consumer);
+    const marked = await mark();
+    expect(heldMarks(store.db, marked.milestone.id).get(1)?.revisions).toMatchObject([{ tag: "v1.20" }]);
+    commit("unreleased work");
+    forgetRevisions();
+    await primeStanding([store]);
+    expect(standingFromMemory(store, { consumers: "local" }).edges[0]?.now).toMatchObject({ state: "may_be_behind", draft: { count: 1 } });
+    expect(next()).toMatchObject({ action: "stop", reason: "goal_met", goal: { met: true } });
+  });
+
+  it("ignores malformed checkpoint revision rows while priming standing", async () => {
+    const { consumer } = setup();
+    const goal = goalWith(consumer);
+    store.milestones().markCriterion(goal.id, 1, { verdict: "met", evidence: [ci] }, "sam");
+    store.db.prepare("UPDATE milestone_criterion_marks SET revisions = ? WHERE milestone_id = ? AND position = 1")
+      .run("{not-json", goal.id);
+    await expect(primeStanding([store])).resolves.toBeUndefined();
+    store.db.prepare("UPDATE milestone_criterion_marks SET revisions = ? WHERE milestone_id = ? AND position = 1")
+      .run("null", goal.id);
+    await expect(primeStanding([store])).resolves.toBeUndefined();
+  });
 
   it("snapshots linked revisions on met, lapses to To re-verify on a confirmed move, and re-verifying clears it", () => {
     const { consumer, producer, bump } = setup();
