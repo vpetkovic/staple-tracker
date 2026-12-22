@@ -2930,9 +2930,10 @@ with HTTP 426 `protocol_unsupported` and `requiredProtocol: 6`. It never filters
 verdicts out of the log. Upgrade the client before retrying. Even a page
 without verdicts can stop an older client with `schema_ahead`.
 
-**`schema`** is the workspace migration number, currently 36
-(`WORKSPACE_LATEST_VERSION`). A
-device receiving operations stamped with a schema newer than it understands
+**`schema`** is the workspace migration number, currently 38
+(`WORKSPACE_LATEST_VERSION`). The latest migrations are `036-source-verdicts`,
+`037-phase3-scheduling-overlap-runs` and `038-phase4-relation-scope`.
+A device receiving operations stamped with a schema newer than it understands
 refuses with `schema_ahead` and says which version to upgrade to. It never applies
 part of a page and never guesses at a column it does not have. This mirrors the
 refusal the migration runner already performs on a database written by a newer

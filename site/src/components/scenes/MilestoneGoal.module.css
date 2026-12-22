@@ -1,14 +1,8 @@
 .head {
   display: flex;
   align-items: center;
-  gap: var(--st-space-3);
-}
-
-.due {
-  flex: 1 1 0;
-  font-size: var(--st-text-xs);
-  color: var(--st-fg-subtle);
-  white-space: nowrap;
+  justify-content: space-between;
+  gap: var(--st-space-2);
 }
 
 .name {
@@ -20,14 +14,6 @@
   color: var(--st-fg-strong);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.progress {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--st-space-3);
-  margin: var(--st-space-3) 0;
 }
 
 .figure {
@@ -42,60 +28,57 @@
   color: var(--st-fg-strong);
 }
 
-.criteria {
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  border: var(--st-hairline) solid var(--st-border);
-  border-radius: var(--st-radius-md);
-  background: var(--st-bg);
-  list-style: none;
+.meter {
+  margin: var(--st-space-3) 0;
 }
 
 .criterion {
-  display: flex;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
   gap: var(--st-space-2);
   padding: var(--st-space-2) var(--st-space-3);
-  transition: background-color var(--st-duration-scene) var(--st-ease);
+  color: var(--st-fg-strong);
 }
 
 .criterion + .criterion {
   border-top: var(--st-hairline) solid var(--st-border);
 }
 
-.criterionLit {
-  background: var(--st-accent-soft);
-}
-
-.verdict {
-  margin-top: 0.15em;
-}
-
-.text {
-  flex: 1 1 0;
-  min-width: 0;
-  color: var(--st-fg-strong);
-  text-wrap: pretty;
-}
-
-.number {
-  font-family: var(--st-font-mono);
+.relation,
+.path {
+  display: block;
+  color: var(--st-fg-muted);
   font-size: var(--st-text-xs);
-  color: var(--st-fg-subtle);
 }
 
-.evidence {
-  flex: none;
-  /* A chip is taller than a line of text: level it with the first line. */
-  margin-top: -0.1rem;
+.review {
+  margin-top: var(--st-space-3);
+  padding: var(--st-space-3);
+  border: var(--st-hairline) solid var(--st-border);
+  border-radius: var(--st-radius-md);
+  background: var(--st-bg);
+  font-weight: var(--st-weight-medium);
 }
 
-.unknown {
-  flex: none;
+.path {
+  margin: var(--st-space-1) 0 var(--st-space-3);
   font-family: var(--st-font-mono);
-  font-size: var(--st-text-xs);
-  line-height: 1.375rem;
-  margin-top: -0.1rem;
-  color: var(--st-fg-subtle);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--st-space-1);
+}
+
+@container scene (max-width: 20rem) {
+  .criterion,
+  .review {
+    padding: var(--st-space-2);
+  }
+
+  .actions > span {
+    padding-inline: var(--st-space-1);
+  }
 }

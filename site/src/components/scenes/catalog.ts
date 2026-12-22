@@ -29,13 +29,13 @@ export type SceneEntry = {
 // (ScenesReview.tsx) lists them from here, so a new scene shows up there once it is added.
 export const SCENES: SceneEntry[] = [
   {name: 'PlanToTickets', feature: 'Plan to tickets', story: 'A Markdown plan becomes an epic, its tickets and the dependencies between them.', Component: PlanToTickets},
-  {name: 'QueuePickup', feature: 'Queue pickup', story: 'An agent asks what is next, gets the top ready ticket and claims it.', Component: QueuePickup},
+  {name: 'QueuePickup', feature: 'Queue pickup', story: 'An agent starts speculative work and the queue holds a ticket that overlaps on tenant.ts.', Component: QueuePickup},
   {name: 'TicketContext', feature: 'Ticket context', story: 'Done-when criteria are ticked and the worklog document moves to a new version.', Component: TicketContext},
   {name: 'UnifiedWork', feature: 'Tasks, Features, Milestones', story: 'The rail’s three kinds of work: Tasks switch from List to Graph, a feature is started on its track, and a milestone gathers work from anywhere.', Component: UnifiedWork},
   {name: 'Handoff', feature: 'Handoff', story: 'A session goes silent; another agent takes the claim over and reads the worklog.', Component: Handoff},
   {name: 'ApprovalGate', feature: 'Approval gate', story: 'An epic waits on a person. Approve all is pressed and the tickets under it become ready.', Component: ApprovalGate},
-  {name: 'AutopilotRun', feature: 'Autopilot run', story: 'Tickets go done one after another, then the budget stops the run.', Component: AutopilotRun},
-  {name: 'MilestoneGoal', feature: 'Milestone goal', story: 'Goal criteria are marked met with evidence and the progress fills.', Component: MilestoneGoal},
+  {name: 'AutopilotRun', feature: 'Autopilot run', story: 'Two workspaces run one milestone and the owner waits for the SDK team.', Component: AutopilotRun},
+  {name: 'MilestoneGoal', feature: 'Milestone goal', story: 'A change to a watched path prompts a source review and a separate checkpoint decision.', Component: MilestoneGoal},
   {name: 'IdeaToShipped', feature: 'Planning', story: 'An idea is shaped, scheduled on a horizon, scaffolded into an epic and its tasks, and ships.', Component: IdeaToShipped},
   {name: 'TrackerSync', feature: 'Tracker links', story: 'staple beside GitHub, Linear, Azure DevOps, ClickUp, monday.com and Jira, which it reads, with writing back marked planned.', Component: TrackerSync},
   {name: 'Budget', feature: 'Budget', story: 'Provider limits as gauges with the reserve, and an estimate against what the work took.', Component: Budget},

@@ -273,7 +273,7 @@ export const FEATURES: FeatureEntry[] = [
     id: 'coord-drift',
     pillar: 'planning',
     name: 'Source reviews and follow-ups',
-    summary: 'Track source revisions and narrow changes to watched paths. Notify the claimant or queue one review. Open “See what changed” to verify, file a follow-up or explain why a change has no effect.',
+    summary: 'Track source revisions from repository paths, release tags, ticket outcomes or manual bumps. Drafts show “May be behind”. Confirmed changes to watched paths show “Behind” and prompt the claimant or queue a review. Verify, file a follow-up or mark “Not affected”. Protocol 6 sync carries pins and verdicts.',
     status: 'labs',
     labFlag: 'coordination',
     surfaces: ['CLI', 'MCP', 'UI', 'Sync'],

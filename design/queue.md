@@ -38,20 +38,30 @@ separately"*.)
 
 One function, `store.queue().effectiveQueue({actor?})`, is the only thing that computes
 the effective order, and every surface — `inbox`, `queue`, `queue next`, the
-checkout guard, MCP, HTTP and the editor's preview — reads it. Its inputs are
-exactly: the `queue_entries` table; the issue tree (`parent_id`, sibling order);
-status categories; local `blocks` edges and hub `cross_links`; gates
-(`queuedByFor`); live claims (`checkout_agent`);
-milestone membership order; and the configured checkout statuses. The
-optional actor remains accepted for caller compatibility; a held row is never
-a fresh pickup, even for its holder.
-Cross-workspace blockers live in the hub, not in the workspace file, so the
-resolver reads them from this machine's hub once per answer
-(`WorkspaceStore.crossBlockers`, `core/hub-cross-blockers.ts`): one read-only
-query for the links that end in this workspace, then one read-only open per
-blocker workspace, never one per row. Every surface therefore sees a link
-without remembering to inject it; a caller that already holds them may still
-hand them in. Same inputs, same output, on every surface and after a restart. (Pinned by `queue-surfaces.test.ts` — *"CLI, MCP, HTTP and
+checkout guard, MCP, HTTP and the editor's preview — reads it. It combines
+plan ranks, the issue tree, milestone membership, statuses, gates, claims
+and dependencies with the workspace's pickup and overlap settings.
+Even the holder's own claim is never a fresh pickup.
+
+**Start gates.** The queue and checkout share `resolveGates`
+(`src/core/coordination/resolver.ts`). Local hard blockers use the store's
+batched index and atomic checkout guard. The resolver reads local contracts
+from `relations` and portable start gates from the consumer's
+`foreign_relations`. It groups foreign reads by producer repository and
+resolves repository and issue IDs through the hub. Legacy hub `cross_links`
+still use workspace slug and ticket identifier. A missing hub can hide legacy
+links, but a saved portable gate still holds if the producer is unreadable.
+Stored gates apply even with coordination off.
+
+| Edge | When pickup can start |
+|---|---|
+| `blocks` | The blocker has resolved (done or cancelled). An unreadable blocker holds pickup. |
+| `contract` | The producer has agreed. Completion alone is insufficient. Missing, unreadable, revoked or cancelled producers hold new starts. |
+| `verified-with` | Never holds start. It links work to a checkpoint. |
+| `may-affect` | Never holds start. It flags possible impact for review. |
+
+Callers such as Inbox can supply the maps from the same read.
+(Pinned by `queue-surfaces.test.ts` — *"CLI, MCP, HTTP and
 inbox return the same revision and the same order"*; `store-queue.test.ts` —
 *"survives restart with a stable total order"*.)
 
@@ -108,6 +118,12 @@ the immediate target in `ridesWith` and placement in `ridesBefore` and
 external finding also holds automatic container completion until the edge is
 removed or the finding resolves.
 
+[Source review tasks](../docs/queue.md#source-review-tasks) take precedence
+among unclaimed ready or unstarted rows. The resolver keeps other rows in
+their slots. Milestone pickup includes reviews of consumers inside the
+milestone and of local consumers referenced by it. These checks add nothing
+to milestone progress.
+
 **Step 3 — classify.** Each effective row gets one `eligibility`, the first
 rule that matches; the ladder is hard constraints only, and rank is not on it:
 
@@ -115,10 +131,13 @@ rule that matches; the ladder is hard constraints only, and rank is not on it:
 |---|---|---|
 | 1 | `resolved` | category `done` or `cancelled` |
 | 2 | `gated` | `queuedBy` non-null, or category `gated` — named before a blocker, as the inbox does |
-| 3 | `blocked` | any unresolved local blocker, any unresolved or *unresolvable* cross-workspace blocker, or category `blocked` |
+| 3 | `blocked` | a pickup hold, an unresolved local or foreign blocker, an unresolvable foreign blocker, or category `blocked` |
 | 4 | `claimed` | any live claim, including the actor's own ongoing work |
-| 5 | `unavailable` | status is outside the configured checkout status set, such as review or active without a claim |
-| 6 | `eligible` | an unclaimed leaf in a checkout status |
+| 5 | `blocked` | a contract still waiting for agreement |
+| 6 | `unavailable` | status outside the configured checkout set |
+| 7 | `assigned_to_other_member` | pickup with a member list, when assigned to another member |
+| 8 | `blocked` | an active deferral or a predicted overlap held by policy |
+| 9 | `eligible` | a leaf that passed the checks above |
 
 Every non-eligible row carries a `reason` sentence and a `detail` object saying
 why (`queuedBy`, the blocker identifiers, the holder and their `idleSeconds`, or
@@ -133,7 +152,8 @@ target dates appear as `dueAt` on the row — the day's inclusive `endsAt` bound
 the whole target day ([milestones.md](milestones.md#dates-calendar-days-utc-inclusive)) —
 and are not an input to order or eligibility: a date explains urgency, it never
 reorders a plan somebody wrote by hand — change every date in the workspace and the effective answer is
-byte-identical but for `dueAt`. Assignee is deliberately not an input either.
+byte-identical but for `dueAt`. The member check applies to pickup only.
+`--any-assignee` omits it.
 (Pinned by `store-queue-resolver.test.ts` — *"classifies by the ladder, first
 match wins"*, *"names the gate before the blocker"*, *"treats an unresolvable
 cross-workspace blocker as blocked"*, *"never drops an ineligible row"*, *"a
@@ -158,8 +178,8 @@ milestone and epic path for every effective row"*; `queue-surfaces.test.ts` —
 surface"*.)
 
 **Next item** is the first `eligible` row; the rows before it are returned as
-`skipped`, each with its eligibility, detail, and claim context. Every held row
-is `claimed`, including the caller's own ongoing work. (Pinned by
+`skipped`, each with its eligibility, detail, and claim context. A live claim
+prevents fresh pickup even for the holder. (Pinned by
 `store-queue-resolver.test.ts` — *"next is the first
 eligible row and lists what it skipped"*, *"has no eligible row, and no next,
 when everything is held"*.)
@@ -220,11 +240,11 @@ foreign ref as validation"*; `queue-surfaces.test.ts` — *"scoped next is one
 shape on CLI, MCP and HTTP, limited to the scope"*, *"an unknown or leaf scope is
 refused the same way on every surface"*.)
 
-**READY takes its order from the resolver and keeps its membership.** The three
-inbox buckets partition open work exactly as they do without a queue (`gated` and `queuedBy` →
-QUEUED; `blocked` and unresolved blockers → BLOCKED; the rest → READY); what
-changes is that READY is printed in effective order rather than presentation
-sort, with each row's `position`, and QUEUED/BLOCKED rows that are in the plan
+**Inbox.** A gate or `queuedBy` puts work in QUEUED first. BLOCKED
+includes blocked rows, pickup holds, unresolved blockers and unclaimed
+work waiting for agreement. Other tickets go in READY, which can include a
+claimed ticket. READY uses effective order and shows each row's
+`position`. QUEUED/BLOCKED rows in the plan
 carry their `planPosition` as a cue. A container is in READY but is not an
 effective row, so it has no `position` of its own and ranks where its earliest
 plan-band descendant does; with an EMPTY queue nothing is in the plan band and
@@ -233,11 +253,64 @@ the list is byte-identical to the presentation sort. (Pinned by
 positions"*, *"a queued-but-gated row stays in QUEUED with its plan
 position"*.)
 
+## Coordination on queue rows
+
+Even an eligible row can carry `detail.coordination`. For an unclaimed
+consumer, `waitsOnAgreement` names the producers, workspaces, agreement
+states and reasons. Once agreed, each still-open producer appears in
+`speculative` with its source name and the revision and commit when known.
+The resolver prefers the consumer's pin or latest answer. It derives the
+list on each read, so a finished producer drops out without a ticket edit.
+Revocation or cancellation during work leaves the claim in place and
+surfaces `agreementRevoked` with the actor, time and reason when known.
+The next fresh start waits again.
+
+### File overlaps
+
+Migration `037-phase3-scheduling-overlap-runs` adds nullable `issues.paths`.
+Tickets and plan rows accept repository-relative paths, directories and
+globs. Scaffold copies a row's `paths` onto its ticket. These declarations
+sync. Overlap decisions and [run snapshots](runs.md#milestone-runs-across-workspaces)
+stay on this machine.
+
+Before pickup, `predictOverlap` compares a candidate with live work in the
+same repository, including worktrees and registered workspaces sharing a
+Git directory or normalized remote. It combines the recorded branch diff,
+**Files touched** from the latest worklog and declared paths. A missing
+branch goes in `uncheckedBranches` without a fetch. With no file evidence
+and no branch it returns `checked: false` and
+`predictionSkipped: "no_declared_paths_or_branch"`. A skipped prediction
+says nothing about file safety. Pickup can omit this field in an idle
+workspace with coordination off.
+
+The row's `detail.coordination.overlap` describes the first pair, shared
+files and whether the match is predicted and held. Pickup and checkout
+can return all matches in `overlapWarnings` and guidance in `coordination`.
+The workspace setting `queue.overlapPolicy` applies even to an empty plan.
+
+- `warn` (default) keeps the row eligible and includes unmerged branches in review.
+- `hold` skips a predicted overlap with live work. Review branches cannot
+  hold pickup. Checkout checks again in the claim transaction and exits 10
+  with `detail.code` of `overlap_hold`. A person can authorize
+  `staple checkout APP-4 --override -m "We agreed to edit separate functions"`.
+
+After pickup, checkpoints, branch updates and attempt heartbeats can report
+observed overlaps. Both policies allow the write and keep the claim. Only
+a person decides how to proceed. Migration 037 stores that choice in
+`overlap_decisions`, keyed by the unordered ticket pair and sorted shared files.
+
+- `defer` asks the holder to checkpoint and release at the next handoff
+  (`releaseRequested`). The selected ticket shows `detail.coordination.deferred`
+  and waits for the other claim. A later checkout of the other ticket does
+  not reactivate the decision.
+- `proceed` suppresses that pair for exactly those shared files. A change
+  to the set can raise a new warning.
+
 ## Policy: advisory or strict
 
-`queue.policy` is a workspace-scoped setting with two values, registered through
-the settings registry (`src/core/settings-registry.ts`) and read by the
-resolver on every checkout.
+The workspace setting `queue.policy` in `src/core/settings-registry.ts`
+controls checkout order independently of file overlaps. Checkout reads it
+on every attempt.
 **`advisory`** is the default: the queue orders and explains, and checkout is
 never refused for order. Upgrading a workspace changes nothing an agent can
 observe until a human sets `strict`. (Pinned by `store-settings.test.ts` —
@@ -272,8 +345,8 @@ out_of_order triple"*, *"refuses the same way on MCP and HTTP"*.)
 
 **Where the guard sits.** In `checkoutIssue`, the order check runs after the
 crash-recovery re-claim (an agent resuming its own held ticket is mid-flight
-work, not a pickup) and after the `gated` guard (a gate is the more binding
-fact), inside the same immediate transaction as the claiming `UPDATE`. That
+work, not a pickup) and after the gate, contract, cross-workspace and file
+overlap checks, inside the same immediate transaction as the claiming `UPDATE`. That
 placement is what makes strict serializable: two agents racing for the head
 row are the ordinary `conflict` case, and the loser's next read sees the row as
 `claimed` and gets the second row — so two agents never both pass the same
@@ -303,31 +376,19 @@ because a re-derivation that needed a queue write would not be one.)
 
 ## Human override
 
-The store cannot tell a human from an agent and does not try; the override flag
-is the distinction. `staple checkout <ref> --override -m "<reason>"` (MCP
-`checkout_task {override_reason}`, HTTP `/api/action` with `overrideReason`)
-skips **only** the `out_of_order` check. The web UI offers no override: its
-checkout shows the `out_of_order` refusal and leaves the choice to the CLI or
-MCP. The reason is mandatory, as it is for `request-changes`. Local blockers,
-gates and conflicts still refuse — an override is "take this out of turn", never
-"take this regardless". (Pinned by `store-queue-resolver.test.ts` — *"override
-takes a later row and records why"*, *"override requires a reason"*, *"override
-does not bypass a gate, a blocker or a live claim"*.)
+A person can authorize `staple checkout <ref> --override -m "<reason>"`
+(MCP `checkout_task {override_reason}`, HTTP `/api/action` with
+`overrideReason`). A reason is mandatory. Local hard blockers, approval
+gates and another agent's claim still apply.
 
-The one blocker it does step over is a **cross-repository** one (`staple link`).
-Checkout refuses a ticket whose hub blocker is unresolved, or cannot be read on
-this machine, naming the link; that refusal is a `conflict` like a local
-blocker's. Unlike a local edge, the hub is this machine's view of another
-repository and can be stale or absent, so a person may take the ticket anyway
-with the same flag, and the step is recorded as **`cross_blocker_overridden`**
-with the reason and the blockers it stepped over (and `queue_overridden` too only
-when the same take also stepped over queue rows). A `--steal-if-stale` takeover
-is refused the same way unless it carries the override. (Pinned by
-`hub-cross-blocker-holds.test.ts` — *"checkout refuses it, and a recorded
-override is the only way through"*, *"an override never steps over a local
-blocker"*.)
+Checkout records each hold it steps over, including on a takeover.
 
-Every override emits **`queue_overridden`** on the checked-out issue, with
+- `cross_blocker_overridden` records unresolved or unreadable foreign blockers.
+- `contract_overridden` records the contracts. Their pins wait for agreement.
+- `overlap_overridden` records the deferral or predicted hold and shared work.
+
+A coordination override also emits `queue_overridden` only if it steps over
+queue rows. An ordinary order override emits **`queue_overridden`** with
 `actor`, `reason`, `policy`, `expected` (the identifiers it stepped over),
 `position` and `expectedPosition`. It does not modify the plan: the displaced
 rows keep their positions and the next agent still gets them first. In
@@ -402,12 +463,17 @@ re-parenting** do not touch the entry: it references `issues.id`, never the
 identifier, title or parent. (Pinned by *"an entry survives rename,
 status change and re-parent"*, *"deleting an issue deletes its entry"*.)
 
-**Cross-workspace items.** A queue belongs to one workspace file and references
-only its own issues; enqueueing a foreign identifier is refused with
-`validation` naming the workspace it belongs to. Other workspaces reach the
-queue only as blockers, through the hub's `cross_links`, and those are hard
-constraints as everywhere else — a blocker whose file is not on this machine is
-`unresolvable` and reads as blocked. There is no cross-workspace queue:
+**Cross-workspace items.** A queue belongs to one workspace file. Its entries
+reference only local issues. Enqueueing a foreign identifier fails with
+`validation` naming its workspace. Foreign work affects eligibility through
+the start gates above. For a queued milestone, `QueueStore.view` also adds
+stream names and keys, showing foreign references beside the local rows
+at the milestone's plan position. These rows carry `foreign: true` and
+`workspace`. They show the home queue's row when available, otherwise an
+unavailable row with `not_here` when the status is unknown. Only the home
+queue hands out those tickets. Display rows never enter local `next`,
+`skipped` or the strict order check.
+
 `inbox --hub` lists each available registered workspace's issues, workspace by
 workspace in slug order, each in presentation sort rather than effective order,
 and strict enforcement is per workspace, since a checkout consults the queue of
@@ -630,9 +696,10 @@ The protocol the generated `AGENTS.md` teaches ([working-a-ticket.md](../docs/wo
 page reduced to what an agent must not get wrong: READY is the effective queue
 rather than a suggestion, a queued container stands for its leaf work and is
 never a checkout target, `staple queue next` answers before you claim, and
-`conflict` (exit 4), `gated` (exit 9) and `out_of_order` (exit 10) each mean
-STOP and take what the refusal names — never retry, never wait, never escalate
-to `--steal-if-stale`. It also tells an agent not to reorder the plan or send
+a refusal ends that pickup attempt. On `out_of_order` (exit 10), take the
+expected ticket. On `overlap_hold` (also exit 10), ask the queue for another
+ticket. Never retry a refused claim or escalate to `--steal-if-stale`.
+It also tells an agent not to reorder the plan or send
 `--override`: both work for it, both record it as the actor, and both are a
 human's decision. `staple queue --help` and the MCP `inbox`, `list_queue`,
 `next_task` and `checkout_task` descriptions carry the same distinction between

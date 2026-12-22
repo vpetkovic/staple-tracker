@@ -26,3 +26,15 @@
   color: var(--st-fg-muted);
   text-overflow: ellipsis;
 }
+
+.overlap {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--st-space-2);
+  margin-top: var(--st-space-2);
+  padding: var(--st-space-2) var(--st-space-3);
+  border-radius: var(--st-radius-md);
+  background: var(--st-warning-soft);
+  color: var(--st-warning);
+  font: var(--st-text-xs) var(--st-font-mono);
+}
