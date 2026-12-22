@@ -7,7 +7,7 @@
  * "Where it stands" holds.
  */
 import { Pencil, Plus, Trash2 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -16,6 +16,7 @@ import { Markdown } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import { offers } from "../plain-actions";
 import type { PlanWrite } from "../plan-record";
+import { usePlanBreakdown, type PlanBreakdownProps } from "./use-plan-breakdown";
 import { estimateHours, foldsLong, planSectionsOf, type PlanSectionEntry, type PlanSectionId } from "./plan-tab-model";
 
 /** The star a section shaping requires carries, read as words by assistive technology. */
@@ -261,50 +262,15 @@ export function InheritedBadge() {
 
 const cellValue = (row: BreakdownRow, field: keyof BreakdownRow): string => (field === "dependsOn" ? row.dependsOn.join(", ") : ((row[field] as string | null) ?? ""));
 
-function withCell(row: BreakdownRow, field: keyof BreakdownRow, value: string): BreakdownRow {
-  if (field === "dependsOn") return { ...row, dependsOn: value.split(/\s*[,;]\s*/).map((item) => item.trim()).filter(Boolean) };
-  return { ...row, [field]: field === "key" || field === "title" ? value : value.trim() ? value : null };
-}
-
-function nextKey(rows: readonly BreakdownRow[]): string {
-  const numbers = rows.map((row) => /^(\d+)\.(\d+)$/.exec(row.key)).filter((match): match is RegExpExecArray => match !== null);
-  if (numbers.length === 0) return String(rows.length + 1);
-  const last = numbers.at(-1)!;
-  return `${last[1]}.${Number(last[2]) + 1}`;
-}
-
-const EMPTY_ROW = (rows: readonly BreakdownRow[]): BreakdownRow => ({ key: nextKey(rows), title: "", estimate: null, dependsOn: [], acceptance: null, owner: null, notes: null });
-
 /**
  * The task breakdown: a read table (#, Task, Est., After) whose row opens in place to its notes,
  * done-when and owner, and, where edits are offered, to the row's editor. Every change that
  * leaves a field saves the breakdown whole, against the revision this editor read.
  */
-export function BreakdownSection({ rows, editable, onSave, inherits, warnings, opened, onClose }: { rows: BreakdownRow[]; editable: boolean; onSave: (rows: BreakdownRow[]) => void; inherits: boolean; warnings: string[]; opened?: boolean; onClose?: () => void }) {
-  const [draft, setDraft] = useState(() => (opened && rows.length === 0 && editable ? [EMPTY_ROW(rows)] : rows));
-  /** The row open in place; one at a time. */
-  const [open, setOpen] = useState<number | null>(opened && rows.length === 0 && editable ? 0 : null);
-  // A new payload replaces the draft; the first render keeps the row a chip opened.
-  const seen = useRef(rows);
-  useEffect(() => {
-    if (seen.current === rows) return;
-    seen.current = rows;
-    setDraft(rows);
-  }, [rows]);
-  const commit = (next: BreakdownRow[]) => {
-    setDraft(next);
-    if (JSON.stringify(next) !== JSON.stringify(rows)) onSave(next);
-  };
-  const edit = (index: number, field: keyof BreakdownRow, value: string) => setDraft((current) => current.map((row, at) => (at === index ? withCell(row, field, value) : row)));
-  const save = () => commit(draft.filter((row) => row.key.trim() || row.title.trim()));
-  const close = () => {
-    setOpen(null);
-    if (rows.length === 0 && draft.every((row) => !row.key.trim() && !row.title.trim())) onClose?.();
-  };
-  const remove = (index: number) => {
-    commit(draft.filter((_, at) => at !== index));
-    setOpen(null);
-  };
+export function BreakdownSection(props: PlanBreakdownProps & { inherits: boolean; warnings: string[] }) {
+  const { rows, editable, inherits, warnings } = props;
+  const { draft, open, toggle, add, edit, save, close, remove } = usePlanBreakdown(props);
+  if (!rows.length && !props.opened && !draft.length) return null;
   const total = estimateHours(rows);
   const missingAcceptance = draft.filter((row) => !row.acceptance).length;
   const gap = missingAcceptance === 0 || inherits ? "" : ` · ${missingAcceptance} without "done when"`;
@@ -321,10 +287,7 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
             variant="ghost"
             size="sm"
             className="-my-1 h-7 px-2 text-caption text-text-secondary"
-            onClick={() => {
-              setDraft((current) => [...current, EMPTY_ROW(current)]);
-              setOpen(draft.length);
-            }}
+            onClick={add}
             data-plan-add-row
           >
             <Plus aria-hidden className="size-3.5" />
@@ -349,7 +312,7 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
                 <Fragment key={row.id ?? `new-${index}`}>
                   <tr
                     className={cn("cursor-pointer border-t align-top hover:bg-surface-hover", open === index && "bg-surface-selected hover:bg-surface-selected")}
-                    onClick={() => setOpen(open === index ? null : index)}
+                    onClick={() => toggle(index)}
                     data-plan-row={row.key}
                     data-plan-row-inherits={!row.acceptance && inherits ? "" : undefined}
                   >
@@ -361,7 +324,7 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
                         aria-expanded={open === index}
                         onClick={(event) => {
                           event.stopPropagation();
-                          setOpen(open === index ? null : index);
+                          toggle(index);
                         }}
                         data-plan-row-open={row.key}
                       >
@@ -502,18 +465,16 @@ export function PlanSectionsView({ record, write }: { record: IdeaDetailData; wr
       ) : null}
       {text("goal", "Goal", plan.goal, "What done means, in one paragraph.", (goal) => save({ goal }), { star: true, rows: 3 })}
       {text("context", "Context and constraints", plan.context, "Layering, contracts, the ground rules that bind it.", (context) => save({ context }), { rows: 5, fold: true })}
-      {shown("breakdown") ? (
-        <BreakdownSection
-          rows={plan.breakdown}
-          editable={editable}
-          inherits={plan.acceptance.length > 0}
-          warnings={record.planWarnings}
-          opened={opened.has("breakdown")}
-          onClose={close("breakdown")}
-          // Saved against the breakdown this editor read: a newer edit made meanwhile refuses the save instead of being lost.
-          onSave={(breakdown) => void write("update", { ref: record.idea.id, plan: { breakdown }, breakdownBase: record.breakdownRevision })}
-        />
-      ) : null}
+      <BreakdownSection
+        rows={plan.breakdown}
+        revision={record.breakdownRevision}
+        editable={editable}
+        inherits={plan.acceptance.length > 0}
+        warnings={record.planWarnings}
+        opened={editable && opened.has("breakdown")}
+        onClose={close("breakdown")}
+        onSave={(breakdown, breakdownBase) => void write("update", { ref: record.idea.id, plan: { breakdown }, breakdownBase })}
+      />
       {list("acceptance", "Acceptance criteria", plan.acceptance, "How the whole is proven done.", (acceptance) => save({ acceptance }), { star: true })}
       {list("dependencies", "Dependencies", plan.dependencies, "Other ideas or epics this waits on.", (dependencies) => save({ dependencies }))}
       {text("out-of-scope", "Out of scope", plan.outOfScope, "What this deliberately does not do.", (outOfScope) => save({ outOfScope }), { rows: 3 })}

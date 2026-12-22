@@ -15,24 +15,22 @@
  *
  * The original lists come straight off `IssueDetail` (ancestors, children, blockedBy, blocks,
  * crossBlockers), so they render with the detail and never wait on a second request. The
- * graph is fetched for the map and for the one figure only the graph knows — how much
- * more is waiting further up the chain.
+ * map adds the one figure only the graph knows — how much more is waiting further up the chain.
  *
  * Both workflows hand the same read-only neighbourhood to GraphCanvas.
  */
 import { ConnectionGroups, LinkMenu, RelationActions } from "@/components/relate/ConnectionGroups";
 import { connectionMap } from "@/components/relate/connection-map";
 import { LineSample } from "@/components/relate/LineSample";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { ChevronRight, CircleCheck, EyeOff, Map as MapIcon, Network, OctagonAlert } from "lucide-react";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
-import { getGraph, getConnections, type Connections } from "@/lib/api";
+import type { Connections } from "@/lib/api";
 import { relationContext } from "@/lib/relation-context";
-import { useSession } from "@/lib/session";
 import { isResolvedStatus, statusLabel } from "@/lib/settings";
 import type { CrossBlocker, Graph, IssueDetail } from "@/lib/types";
-import { useResource } from "@/lib/useStaple";
+import { useRelationsTab } from "./use-relations-tab";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { GraphCanvas, GraphPending } from "@/views/graph/GraphCanvas";
 import type { CanvasNode } from "@/views/graph/graph-clusters";
@@ -244,16 +242,12 @@ function RelationMap({ graph, detail, links }: { graph: Graph; detail: IssueDeta
  * Node ids in BOTH producers are identifiers (`hub.graph()` sets `id: issue.identifier`),
  * which is why hub mode needs no branch anywhere in this file.
  */
-export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
-  const session = useSession();
-  const [showMap, setShowMap] = useState(false);
-  const unified = useUnifiedWorkflow();
-  const id = detail.issue.id;
-  const connections = useResource(signal => getConnections(workspace, id, signal),
-    [workspace, id, session.version, unified], onAuthError, workspace + "/" + id, !unified);
-  const links = unified ? connections.data : undefined;
-  const foreignDependents = links?.outgoing.filter(row => row.type === "blocks" && row.workspace !== workspace) ?? [];
-  const hasLinks = links && (links.outgoing.length || links.incoming.length || links.checkpoints.some(cp => cp.linked));
+export function RelationsTab(props: TabProps) {
+  const { detail, workspace } = props;
+  const {
+    session, unified, id, connections, links, foreignDependents, open, parent, doneChildren, waitingOn,
+    milestone, foundIn, findings, nothing, resource, showMap, setLens,
+  } = useRelationsTab(props);
 
   function portableMenu(blocker: TitledCrossBlocker) {
     if (!blocker.relationId) return null;
@@ -265,36 +259,6 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
       item.type === "blocks" && item.identifier === identifier && item.workspace === workspace);
     return link && <LinkMenu detail={detail} link={link} reverse={reverse} />;
   }
-  const open = (identifier: string, ws: string = workspace) => session.open(ws, identifier);
-  const parent = detail.ancestors.at(-1);
-  const doneChildren = detail.children.filter((child) => isResolvedStatus(child.status)).length;
-  const waitingOn = [...detail.blockedBy].sort(
-    (a, b) => Number(isResolvedStatus(a.status)) - Number(isResolvedStatus(b.status)),
-  );
-  const milestone = detail.milestone ?? null;
-  const foundIn = detail.foundIn ?? null;
-  const findings = detail.findings ?? [];
-  const nothing =
-    !hasLinks &&
-    !parent &&
-    !milestone &&
-    !foundIn &&
-    findings.length === 0 &&
-    detail.children.length === 0 &&
-    detail.blockedBy.length === 0 &&
-    detail.blocks.length === 0 &&
-    detail.crossBlockers.length === 0;
-
-  // Fetch the full hub graph only when the map is open or unresolved blockers need transitive counts.
-  const fetchGraph =
-    !nothing &&
-    (showMap || detail.blockedBy.some((b) => !isResolvedStatus(b.status)) || detail.crossBlockers.length > 0);
-  const load = useCallback(
-    (signal?: AbortSignal) => (fetchGraph ? getGraph(signal) : Promise.resolve(undefined)),
-    [fetchGraph],
-  );
-  const resource = useResource<Graph | undefined>(load, [fetchGraph, session.version], onAuthError);
-
   if (nothing) {
     return (
       <div className="w-full max-w-readable">
@@ -310,7 +274,7 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
   return (
     <div className="w-full max-w-readable space-y-5">
       {!showMap && <RelationActions detail={detail} />}
-      <Summary detail={detail} graph={resource.data} links={links} />
+      <Summary detail={detail} graph={showMap ? resource.data : undefined} links={links} />
 
       {parent || milestone ? (
         <Group title="Part of">
@@ -440,7 +404,7 @@ export function RelationsTab({ detail, workspace, onAuthError }: TabProps) {
         <button
           type="button"
           aria-expanded={showMap}
-          onClick={() => setShowMap((on) => !on)}
+          onClick={() => setLens(showMap ? "list" : "map")}
           className="focus-ring inline-flex min-h-10 items-center gap-2 rounded-lg border border-border bg-surface-raised px-3 text-body text-foreground transition-colors duration-150 hover:bg-surface-hover"
         >
           <MapIcon aria-hidden className="size-4 text-text-secondary" />

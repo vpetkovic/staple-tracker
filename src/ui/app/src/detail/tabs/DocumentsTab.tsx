@@ -19,25 +19,20 @@
  * what it claims: ./EvidenceDocument.tsx.
  *
  * Diffing itself lives in ../diff.ts (pure) and ../DocumentDiff.tsx (presentation);
- * this file is only the fetch plumbing and the mode switch.
+ * selection and fetches live in ./use-documents-tab.ts.
  */
-import { useCallback, useMemo, useState } from "react";
 import { FileText, History, RotateCcw, ScrollText } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { action, ApiError, getDocument, getRevisions } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import type { DocumentRevision } from "@/lib/types";
-import { useResource } from "@/lib/useStaple";
-import { contentLocked } from "../plan-record";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { diffBodies } from "../diff";
 import { DocumentDiff } from "../DocumentDiff";
 import { EmptyState } from "@/components/plain/States";
-import { PersonChip, RelativeTime, SectionHeading, cn, personActor } from "../parts";
+import { PersonChip, RelativeTime, SectionHeading, cn } from "../parts";
 import { Dot } from "./Dot";
 import { EvidenceDocument } from "./EvidenceDocument";
-import { restoreWrite } from "./writes";
-import { takePendingDocumentKey, type TabProps } from "./registry";
+import type { TabProps } from "./registry";
+import { useDocument, useDocumentsTab } from "./use-documents-tab";
 import "./tabs.css";
 
 /** `plan` -> `Plan`, `design-notes` -> `Design notes`: a key as a name. */
@@ -82,23 +77,6 @@ function Segmented<T extends string>({
 
 const SELECT =
   "focus-ring h-9 rounded-lg border border-border bg-surface-raised px-2.5 text-body text-foreground max-sm:h-10";
-
-/**
- * Which document opens first.
- *
- * `listDocuments` orders by key, so an issue with `notes` and `plan` would open on
- * `notes` — which is exactly backwards for this tab, whose whole premise is that the
- * plan document is the ticket. Prefer `plan`, then anything that reads like one, then
- * fall back to the first key.
- */
-const PREFERRED_KEYS = ["plan", "design", "spec"];
-
-function defaultKey(keys: readonly string[]): string | undefined {
-  for (const preferred of PREFERRED_KEYS) {
-    if (keys.includes(preferred)) return preferred;
-  }
-  return keys[0];
-}
 
 /** One row of the revision log: which version, who wrote it, when, and what changed. */
 function RevisionRow({
@@ -156,121 +134,9 @@ function RevisionRow({
   );
 }
 
-export function DocumentsTab({ detail, workspace, onAuthError, refresh }: TabProps) {
-  const ref = detail.issue.identifier;
-  // An idea whose state offers no edit (shipped, dropped) is read here, never restored.
-  const locked = contentLocked(detail);
-  /**
-   * `takePendingDocumentKey` first — W3 (STA-115). Arriving here from Overview's
-   * "Show all" means the reader has already named the document they want, and
-   * `defaultKey` would otherwise open `plan` on top of them. It only ever returns
-   * non-null on the render that immediately follows an `openDetailTab(…, key)`, so
-   * every other visit to this tab still gets `PREFERRED_KEYS`.
-   */
-  const [key, setKey] = useState<string | undefined>(
-    () => takePendingDocumentKey(ref) ?? defaultKey(detail.documents.map((doc) => doc.key)),
-  );
-  const [mode, setMode] = useState<"read" | "history">("read");
-  /** null = "whatever is current". A number pins the view to one revision. */
-  const [reading, setReading] = useState<number | null>(null);
-  const [range, setRange] = useState<{ from: number; to: number } | null>(null);
-  /** The revision whose restore button is armed — restore is deliberately two-click. */
-  const [arming, setArming] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [writeError, setWriteError] = useState("");
-
-  const meta = detail.documents.find((doc) => doc.key === key);
-  const currentRevision = meta?.currentRevision ?? 0;
-
-  // currentRevision is in the dep list so a restore (which does not touch the issue's
-  // updated_at) still invalidates every fetch on this tab.
-  const revisions = useResource<DocumentRevision[]>(
-    useCallback(
-      () => (key ? getRevisions({ ws: workspace, ref, key }) : Promise.resolve([])),
-      [workspace, ref, key],
-    ),
-    [workspace, ref, key, currentRevision],
-    onAuthError,
-  );
-
-  const shown = reading ?? currentRevision;
-  const body = useResource(
-    useCallback(
-      () => (key ? getDocument({ ws: workspace, ref, key, revision: shown || undefined }) : Promise.resolve(undefined)),
-      [workspace, ref, key, shown],
-    ),
-    [workspace, ref, key, shown, currentRevision],
-    onAuthError,
-  );
-
-  const from = useResource(
-    useCallback(
-      () =>
-        key && range ? getDocument({ ws: workspace, ref, key, revision: range.from }) : Promise.resolve(undefined),
-      [workspace, ref, key, range?.from],
-    ),
-    [workspace, ref, key, range?.from, currentRevision],
-    onAuthError,
-  );
-  const to = useResource(
-    useCallback(
-      () => (key && range ? getDocument({ ws: workspace, ref, key, revision: range.to }) : Promise.resolve(undefined)),
-      [workspace, ref, key, range?.to],
-    ),
-    [workspace, ref, key, range?.to, currentRevision],
-    onAuthError,
-  );
-
-  const diff = useMemo(
-    () => (from.data && to.data ? diffBodies(from.data.body, to.data.body) : undefined),
-    [from.data, to.data],
-  );
-
-  const selectKey = (next: string) => {
-    setKey(next);
-    setReading(null);
-    setRange(null);
-    setArming(null);
-    setWriteError("");
-  };
-
-  const openDiff = (to_: number) => {
-    setRange({ from: Math.max(1, to_ - 1), to: to_ });
-    setMode("history");
-  };
-
-  const restore = async (revision: number) => {
-    if (!key) return;
-    if (arming !== revision) {
-      setArming(revision);
-      return;
-    }
-    setBusy(true);
-    setWriteError("");
-    try {
-      const write = restoreWrite(workspace, detail.issue.id, key, revision, currentRevision, personActor());
-      await action(write.target, write.payload);
-      setArming(null);
-      setReading(null);
-      refresh();
-      revisions.reload();
-      body.reload();
-    } catch (caught) {
-      // AuthError never lands here — the api client hands those to the shell.
-      setWriteError(
-        caught instanceof ApiError
-          ? caught.retryable
-            ? `${caught.message} (someone wrote to this document first — reload and try again)`
-            : caught.message
-          : String(caught),
-      );
-      setArming(null);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (detail.documents.length === 0) {
+export function DocumentsTab(props: TabProps) {
+  const view = useDocumentsTab(props);
+  if (!view.key) {
     return (
       <EmptyState size="pane" icon={FileText} title="No documents yet">
         Screenshots and other files are under Files.
@@ -278,7 +144,17 @@ export function DocumentsTab({ detail, workspace, onAuthError, refresh }: TabPro
     );
   }
 
-  const defaultFrom = Math.max(1, currentRevision - 1);
+  return <DocumentView key={`${props.workspace}:${props.detail.issue.id}:${view.key}`} tab={props} docKey={view.key} view={view} />;
+}
+
+function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: string; view: ReturnType<typeof useDocumentsTab> }) {
+  const { detail, workspace } = tab;
+  const { mode, selectKey, setMode } = view;
+  const {
+    ref, locked, reading, setReading, range, setRange, arming, busy, writeError, meta, currentRevision,
+    revisions, body, from, to, diff, openDiff, restore, readRevision, defaultFrom,
+  } = useDocument(tab, key, setMode);
+
 
   return (
     <div className="w-full min-w-0 space-y-4">
@@ -486,10 +362,7 @@ export function DocumentsTab({ detail, workspace, onAuthError, refresh }: TabPro
                       rev={rev}
                       current={rev.revision === currentRevision}
                       restoring={arming === rev.revision}
-                      onRead={() => {
-                        setReading(rev.revision === currentRevision ? null : rev.revision);
-                        setMode("read");
-                      }}
+                      onRead={() => readRevision(rev.revision)}
                       onDiff={() => openDiff(rev.revision)}
                       onRestore={() => void restore(rev.revision)}
                       canRestore={!locked}

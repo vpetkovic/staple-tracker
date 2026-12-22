@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { action, assignProject, planWrite } from "@/lib/api";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import type { ActionPayload, Issue } from "@/lib/types";
@@ -10,77 +10,54 @@ export function fieldTarget(ws: string, ref: string): { ws: string; ref: string;
   return actor ? { ws, ref, actor } : { ws, ref };
 }
 
-/**
- * The write half of the action-based editors: POST, refetch on success, keep the refusal on
- * failure. Returns whether it succeeded, so a caller can decide what to close.
- */
-export function useUpdate(issue: Issue, workspace: string, refresh: () => void) {
+type Refresh = () => void | Promise<void>;
+
+/** Lock synchronously, including a second event before React renders the disabled editor. */
+function usePropertyWrite(refresh: Refresh) {
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
 
-  const update = async (
-    patch: Extract<ActionPayload, { type: "update" }> | Extract<ActionPayload, { type: "assignee" }>,
-  ): Promise<boolean> => {
-    if (busy) return false;
+  const submit = async (write: () => Promise<unknown>): Promise<boolean> => {
+    if (inFlight.current) return false;
+    inFlight.current = true;
     setBusy(true);
     setRefusal(null);
     try {
-      // Signed like a status change: the person's name when they have given it, else "ui".
-      await action(fieldTarget(workspace, issue.id), patch);
-      refresh();
+      await write();
+      await refresh();
       return true;
     } catch (caught) {
       setRefusal(describeRefusal(caught));
       return false;
     } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
 
-  return { update, busy, refusal, dismiss: () => setRefusal(null) };
+  return { submit, busy, pending: busy, refusal, dismiss: () => setRefusal(null) };
 }
 
-export function useProjectAssignment(issue: Issue, workspace: string, refresh: () => void) {
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
-  const [busy, setBusy] = useState(false);
+export function useUpdate(issue: Issue, workspace: string, refresh: Refresh) {
+  const { submit, ...state } = usePropertyWrite(refresh);
+  const update = (patch: Extract<ActionPayload, { type: "update" | "assignee" }>) =>
+    submit(() => action(fieldTarget(workspace, issue.id), patch));
+  return { update, ...state };
+}
 
+export function useProjectAssignment(issue: Issue, workspace: string, refresh: Refresh) {
+  const { submit, ...state } = usePropertyWrite(refresh);
   const assign = async (project: string | null) => {
-    if (busy) return;
-    setBusy(true);
-    setRefusal(null);
-    try {
-      // The project route takes the actor in its body; passed as a value, the name rides
-      // along without widening the declared shape in lib/.
-      const body = { ...fieldTarget(workspace, issue.id), project };
-      await assignProject(body);
-      refresh();
-    } catch (caught) {
-      setRefusal(describeRefusal(caught));
-    } finally {
-      setBusy(false);
-    }
+    await submit(() => assignProject({ ...fieldTarget(workspace, issue.id), project }));
   };
-
-  return { assign, busy, refusal, dismiss: () => setRefusal(null) };
+  return { assign, ...state };
 }
 
-export function useHorizonSchedule(issue: Issue, workspace: string, refresh: () => void) {
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
-  const [busy, setBusy] = useState(false);
-
+export function useHorizonSchedule(issue: Issue, workspace: string, refresh: Refresh) {
+  const { submit, ...state } = usePropertyWrite(refresh);
   const schedule = async (horizon: string | null) => {
-    if (busy) return;
-    setBusy(true);
-    setRefusal(null);
-    try {
-      await planWrite("epic-horizon", { ...fieldTarget(workspace, issue.id), horizon });
-      refresh();
-    } catch (caught) {
-      setRefusal(describeRefusal(caught));
-    } finally {
-      setBusy(false);
-    }
+    await submit(() => planWrite("epic-horizon", { ...fieldTarget(workspace, issue.id), horizon }));
   };
-
-  return { schedule, busy, refusal, dismiss: () => setRefusal(null) };
+  return { schedule, ...state };
 }

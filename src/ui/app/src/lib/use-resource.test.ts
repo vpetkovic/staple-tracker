@@ -30,6 +30,9 @@ const runtime = vi.hoisted(() => {
     useRef<T>(init: T) {
       return slot(() => ({ current: init }))[1];
     },
+    useContext<T>(ctx: { _currentValue?: T }) {
+      return ctx._currentValue as T;
+    },
     useCallback<T>(fn: T) {
       return slot(() => fn)[1];
     },

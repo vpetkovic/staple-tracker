@@ -38,7 +38,8 @@ export function useIssueDetail(
     },
     [selection.workspace, target, session.version],
   );
-  const resource = useResource(load, [selection.workspace, target, session.version], onAuthError);
+  // The session exposes one hub version. Cross-workspace blockers can also change this detail.
+  const resource = useResource(load, [selection.workspace, target, session.version], onAuthError, undefined, false, { stable: true });
   // A ticket that loaded stays when a later re-read fails, under the stale line (lib/page-state.ts).
   const state = readState(resource);
 

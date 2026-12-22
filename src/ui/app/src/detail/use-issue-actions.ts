@@ -100,9 +100,10 @@ export type Feedback = { kind: "refused"; refusal: Refusal } | { kind: "notice";
  * `run` resolves to whether the write went through. Field editors report their refusals
  * here too (`report`), so a refusal has one look and one place.
  */
-export function useIssueActions(refresh: () => void, extras: ContextExtras = {}) {
+export function useIssueActions(refresh: () => void | Promise<void>, extras: ContextExtras = {}) {
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
   const [names, setNames] = useState<Names>(() =>
     typeof window === "undefined" ? { worker: null, person: null } : { worker: readName("worker"), person: readName("person") },
   );
@@ -127,27 +128,29 @@ export function useIssueActions(refresh: () => void, extras: ContextExtras = {})
 
   const run = useCallback(
     async (call: WriteCall): Promise<boolean> => {
-      if (busy) return false;
+      if (inFlight.current) return false;
+      inFlight.current = true;
       setBusy(true);
       setFeedback(null);
       try {
         const outcome = await controller.run(call);
         if (outcome.kind === "sent") {
-          refresh();
+          await refresh();
           return true;
         }
         setFeedback(outcome.kind === "cancelled" ? { kind: "notice", message: outcome.message } : { kind: "refused", refusal: describeRefusal(outcome.error) });
         return false;
       } finally {
+        inFlight.current = false;
         setBusy(false);
       }
     },
-    [busy, controller, refresh],
+    [controller, refresh],
   );
 
   const report = useCallback((refusal: Refusal | null) => setFeedback(refusal ? { kind: "refused", refusal } : null), []);
 
-  return { busy, feedback, names, extras, run, report, dismiss: () => setFeedback(null) };
+  return { busy, pending: busy, feedback, names, extras, run, report, dismiss: () => setFeedback(null) };
 }
 
 /** The context for a detail, as the controller's names and extras see it. */

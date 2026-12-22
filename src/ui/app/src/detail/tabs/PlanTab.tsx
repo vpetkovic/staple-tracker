@@ -15,19 +15,18 @@
  * actual dates, lateness) is shown, never edited.
  */
 import { ChevronDown, Link2, Octagon, Unlink } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties, type RefObject } from "react";
+import { useState, type ComponentProps, type CSSProperties } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { getPlan } from "@/lib/api";
 import type { BlockerRefData, IdeaDetailData, PlanData } from "@/lib/plan-types";
 import { useSession } from "@/lib/session";
-import { useResource } from "@/lib/useStaple";
+import { useDelivery, usePlanTab } from "./use-plan-tab";
 import { cn } from "@/lib/utils";
 import { dayLabel, descendantsOf } from "@/views/plan/plan-model";
 import { Flag, Progress, StateGlyph } from "@/views/plan/plan-parts";
 import { offers } from "../plain-actions";
-import { STATE_WORDS, onScaffoldRequest, planRecordOf, takeScaffoldArrival, usePlanWrite, type PlanWrite } from "../plan-record";
+import { STATE_WORDS, type PlanWrite } from "../plan-record";
 import { EmptyValue, PropertyList, PropertyRow } from "../PropertyGrid";
 import { AddLine, FoldButton, PlanSectionsView, Section } from "./PlanSections";
 import { WhereItStands } from "./PlanStanding";
@@ -35,39 +34,17 @@ import { datedDecision, planSectionsOf, type PlanSectionEntry, type PlanSectionI
 import type { TabProps } from "./registry";
 import { useFieldText } from "@/lib/unified-workflow";
 
-export function PlanTab({ detail, workspace, onAuthError, refresh }: TabProps) {
-  const record = planRecordOf(detail);
-  const session = useSession();
-  const loadPlan = useCallback(() => getPlan({ ws: workspace }), [workspace]);
-  const plan = useResource(loadPlan, [workspace, session.version], onAuthError).data ?? null;
-  const { write, refusal } = usePlanWrite(workspace, refresh);
-  const [scaffoldOpen, setScaffoldOpen] = useState(() => (record ? takeScaffoldArrival(record.idea.id) : false));
-  const [busy, setBusy] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const stick = useTabStripHeight(rootRef);
-  // The header's Scaffold opens the preview here: it is never a one-click write.
-  useEffect(
-    () =>
-      onScaffoldRequest(() => {
-        if (record) takeScaffoldArrival(record.idea.id);
-        setScaffoldOpen(true);
-      }),
-    [record],
-  );
+export function PlanTab(props: TabProps) {
+  const { workspace } = props;
+  const { record, plan, write, refusal, rootRef, stick, jump, scaffold } = usePlanTab(props);
   if (!record) return null;
   const { idea } = record;
-  const scaffold = async (fingerprint: string) => {
-    setBusy(true);
-    if (await write("scaffold", { ref: idea.id, fingerprint })) setScaffoldOpen(false);
-    setBusy(false);
-  };
   // Started or shipped: the work in the tracker is what it is now, so it comes right under the properties.
   const workFirst = idea.state === "started" || idea.state === "shipped";
-  const jump = (id: PlanSectionId) => jumpTo(rootRef.current, id);
   return (
     <div ref={rootRef} className="@container/plantab space-y-6" style={{ "--plan-stick": `${stick}px` } as CSSProperties} data-plan-tab={idea.id} data-plan-state={idea.state}>
       {refusal ? <GuardRefusal refusal={refusal} /> : null}
-      <WhereItStands record={record} write={write} onJump={jump} scaffold={{ open: scaffoldOpen, onToggle: () => setScaffoldOpen((open) => !open), onConfirm: (fingerprint) => void scaffold(fingerprint), busy }} />
+      <WhereItStands record={record} write={write} onJump={jump} scaffold={scaffold} />
       <Fields record={record} plan={plan} write={write} />
       {workFirst ? <Work record={record} write={write} /> : null}
       <SectionNav record={record} onJump={jump} />
@@ -80,35 +57,6 @@ export function PlanTab({ detail, workspace, onAuthError, refresh }: TabProps) {
       <RareActions record={record} write={write} />
     </div>
   );
-}
-
-/** The drawer's sticky tab strip's height: where the section chips stick, under it. */
-function useTabStripHeight(rootRef: RefObject<HTMLElement | null>): number {
-  const [height, setHeight] = useState(0);
-  useLayoutEffect(() => {
-    const strip = rootRef.current?.closest("[data-detail-layout]")?.querySelector<HTMLElement>("[data-detail-tabs]");
-    if (!strip || typeof ResizeObserver === "undefined") return;
-    const measure = () => setHeight(strip.offsetHeight);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(strip);
-    return () => observer.disconnect();
-  }, [rootRef]);
-  return height;
-}
-
-const reducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-
-/** Scrolls a section (or its chip on the "Not written yet" line) to just under the stuck chips, and moves focus there. */
-function jumpTo(root: HTMLElement | null, id: PlanSectionId): void {
-  const target = root?.querySelector<HTMLElement>(`[data-plan-anchor="${id}"]`);
-  const scroller = root?.closest<HTMLElement>(".staple-detail-scroll");
-  const nav = root?.querySelector<HTMLElement>("[data-plan-section-nav]");
-  if (!target || !scroller) return;
-  const covered = (Number.parseFloat(root ? getComputedStyle(root).getPropertyValue("--plan-stick") : "0") || 0) + (nav?.offsetHeight ?? 0);
-  const top = scroller.scrollTop + target.getBoundingClientRect().top - scroller.getBoundingClientRect().top - covered - 12;
-  scroller.scrollTo({ top: Math.max(0, top), behavior: reducedMotion() ? "auto" : "smooth" });
-  target.focus({ preventScroll: true });
 }
 
 /**
@@ -484,17 +432,8 @@ function LinkRows({ links, onUnlink, kind }: { links: IdeaDetailData["linked"]; 
  */
 function RareActions({ record, write }: { record: IdeaDetailData; write: PlanWrite }) {
   const { idea } = record;
-  const [open, setOpen] = useState(false);
-  const today = new Date().toISOString().slice(0, 10);
-  const [on, setOn] = useState(today);
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { open, setOpen, today, on, setOn, note, setNote, busy, mark } = useDelivery(idea.id, write);
   if (idea.delivered || !offers(idea, "mark_delivered")) return null;
-  const mark = async () => {
-    setBusy(true);
-    if (await write("update", { ref: idea.id, delivered: { on, note } })) setOpen(false);
-    setBusy(false);
-  };
   return (
     <div className="border-t pt-3" data-plan-rare>
       {open ? (

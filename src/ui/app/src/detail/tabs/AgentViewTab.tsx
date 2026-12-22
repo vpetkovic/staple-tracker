@@ -15,81 +15,27 @@
  * fact worth knowing: document bodies are usually most of the payload, and an agent that
  * asks for them is working with a very different context window than one that does not.
  */
-import { useCallback, useMemo, useState } from "react";
 import { Check, ChevronDown, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { getAgentContext } from "@/lib/api";
-import type { AgentContext } from "@/lib/types";
-import { useResource } from "@/lib/useStaple";
+import { StaleLine } from "@/components/plain/States";
+import { useAgentViewTab } from "./use-agent-view-tab";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { breakdown, CHARS_PER_TOKEN, estimateTokens, thousands, wireJson } from "../agentPayload";
+import { CHARS_PER_TOKEN, thousands } from "../agentPayload";
 import type { TabProps } from "./registry";
 import "./tabs.css";
 import { cn } from "../parts";
 
 const plural = (n: number, one: string, many: string) => `${thousands(n)} ${n === 1 ? one : many}`;
 
-export function AgentViewTab({ detail, workspace, onAuthError }: TabProps) {
-  const ref = detail.issue.identifier;
-  const [withDocuments, setWithDocuments] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const version = `${detail.issue.updatedAt}:${detail.comments.length}:${detail.documents
-    .map((doc) => doc.currentRevision)
-    .join(".")}`;
-
-  // Two real calls, one per value of include_documents, rather than deriving one from
-  // the other client-side. Fetch the heavy `?documents=1` payload only when toggled on.
-  const lean = useResource<AgentContext>(
-    useCallback((signal?: AbortSignal) => getAgentContext({ ws: workspace, ref }, signal), [workspace, ref]),
-    [workspace, ref, version],
-    onAuthError,
-  );
-  const full = useResource<AgentContext | undefined>(
-    useCallback(
-      (signal?: AbortSignal) => (withDocuments ? getAgentContext({ ws: workspace, ref, documents: true }, signal) : Promise.resolve(undefined)),
-      [workspace, ref, withDocuments],
-    ),
-    [workspace, ref, version, withDocuments],
-    onAuthError,
-  );
-
-  const shown: AgentContext | undefined = withDocuments ? full.data : lean.data;
-
-  const stats = useMemo(() => {
-    if (!shown) return undefined;
-    const wire = wireJson(shown);
-    return {
-      payload: shown,
-      wire,
-      pretty: JSON.stringify(shown, null, 2),
-      chars: wire.length,
-      tokens: estimateTokens(wire),
-      slices: breakdown(shown as unknown as Record<string, unknown>),
-    };
-  }, [shown]);
-
-  const leanTokens = lean.data ? estimateTokens(wireJson(lean.data)) : undefined;
-  const fullTokens = full.data ? estimateTokens(wireJson(full.data)) : undefined;
-  const documentCost =
-    leanTokens !== undefined && fullTokens !== undefined ? fullTokens - leanTokens : undefined;
-
-  const copy = () => {
-    if (!stats) return;
-    void navigator.clipboard?.writeText(stats.wire).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    });
-  };
-
-  const error = withDocuments ? full.error : lean.error;
-  if (error) return <ErrorState error={error} />;
-  if (!stats) return <LoadingState rows={3} />;
+export function AgentViewTab(props: TabProps) {
+  const { withDocuments, setWithDocuments, copied, copy, stats, documentCost, error } = useAgentViewTab(props);
+  if (!stats) return error ? <ErrorState error={error} /> : <LoadingState rows={3} />;
 
   const relations = stats.payload.blockedBy.length + stats.payload.blocks.length;
 
   return (
     <div className="w-full min-w-0 space-y-4">
+      {error ? <StaleLine message={error.message} /> : null}
       <div className="max-w-readable space-y-1">
         <p className="text-reading text-foreground">This is exactly what an AI agent sees when it opens this task.</p>
         <p className="text-body text-text-secondary">
