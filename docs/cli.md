@@ -236,6 +236,28 @@ the producer does not imply agreement. An unavailable producer or disputed
 source also holds pickup. Switching off the experiment leaves stored sources
 and hold reasons visible and disables edits. Existing contracts still apply.
 
+### Watch and compare source paths
+
+`relate` takes the consumer first. In the consumer workspace, narrow a
+`contract` or `may-affect` link to paths inside the producer's tracked
+paths. Repeat `--watches` or separate paths with commas. Use `relate scope`
+to edit an existing link, or clear it to watch the whole source.
+
+```bash
+staple relate APP-7 API-4 --type contract --watches 'schemas/equipment/**'
+staple relate scope APP-7 API-4 --watches 'schemas/equipment/**,schemas/units/**'
+staple source change API-4 --for APP-7 --json
+staple source change API-4 --from r1 --to r3 --for APP-7 --all
+staple relate scope APP-7 API-4 --clear-watches
+```
+
+For path and tag sources, omit the revision range to see the
+[coalesced review](milestones.md#review-watched-paths). Repeat `--for` to
+compare consumers on the same revision. `--all` includes files outside
+their watched paths. The web app reads
+`GET /api/sources/change?source=API-4&for=APP-7&from=r1&to=r3&all=1`.
+Use `staple source reconcile` to refresh [queued reviews](queue.md#source-review-tasks).
+
 ### Verify consumers
 
 With coordination enabled, review a `contract` or `may-affect` source with
@@ -246,6 +268,7 @@ consumer workspace. These examples show alternative answers.
 staple verify APP-4 --source SDK-3 --expected v1.21 --evidence APP-8
 staple verify APP-4 APP-7 --source SDK-3 --expected v1.21 \
   --evidence https://ci.example.org/runs/42 --evidence "Both clients passed" --json
+staple verify APP-7 --source SDK-3 --expected v1.21 --follow-up --title "Adopt the new reset link"
 staple verify APP-7 --source SDK-3 --expected v1.21 --not-affected -m "Uses only sign-in"
 ```
 
@@ -258,7 +281,7 @@ staple verify APP-7 --source SDK-3 --expected v1.21 --not-affected -m "Uses only
   Read the new revision and check it again.
 - Multiple refs share one source read and the same answer. Each ticket
   commits separately. Check every entry in `results` for `recorded`,
-  `replayed`, `already_decided` or `refused`. Repeating the same decision
+  `created` (follow-up), `replayed`, `already_decided` or `refused`. Repeating the same decision
   at the same revision returns the existing verdict. If someone else
   recorded a different answer there, review their decision. A refusal
   leaves other successes intact.
@@ -269,6 +292,18 @@ or `staple update APP-4 --status done --behind-reason "..."`. Both accept
 the `-m` comment as the reason if the flag is absent. A reason explains
 the closure without clearing the warning. [Source changes](milestones.md#verify-a-source-change)
 never reopen done tickets automatically.
+
+Only a person may withdraw a verdict. Use the ID of the original answer
+to preserve the decision history. The retraction registry lists
+`source_verdict` as person-only in `GET /api/retractable`. The web action
+uses `POST /api/retract`. Agents must leave withdrawal to a person.
+
+```bash
+staple verdict withdraw APP-7 --source SDK-3 --verdict <id> --reason "Wrong build"
+```
+
+Run `staple gate check APP-7 --json` to [check coordination flow gates](milestones.md#coordination-flow-gates)
+before handing off.
 
 ### Approval gates
 

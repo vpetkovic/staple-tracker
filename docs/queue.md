@@ -101,6 +101,27 @@ If the team revokes agreement or cancels SDK-3 during a claim, the row reads
 [what changed](working-a-ticket.md#when-something-gets-in-the-way). An
 **Agreement revoked** row appears in Inbox. A fresh start waits again.
 
+### Source review tasks
+
+After a confirmed source change, run `staple source reconcile --ws app`
+or call MCP `reconcile_reviews` in the consumer workspace. Repeating it
+updates the same open task for each affected consumer and source. It also
+retires checks that no longer apply. [Watched paths](milestones.md#review-watched-paths)
+can spare a consumer entirely.
+
+- For done or unclaimed work, Queue puts a review ahead of unstarted work.
+  This is a real task with `origin_kind = 'source_review'` (`originKind` in
+  JSON). It links back to the consumer and adds nothing to milestone progress.
+- For work in flight, the claimant sees **Behind** in the next handoff or
+  resumed run. Keep the claim and inspect the named revision. No second
+  worker needs to pick it up.
+
+Answer on the **consumer** using [`staple verify`](cli.md#verify-consumers) or
+MCP `answer_source`. Recording the verdict closes the review automatically.
+Trying to mark the review done first is refused. To close the consumer
+itself while still behind, explain why with `--behind-reason` or MCP
+`behind_reason`. The explanation leaves the source review unresolved.
+
 ### File overlaps
 
 Two tickets can be ready and still change the same file. To give the queue

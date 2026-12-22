@@ -1,4 +1,10 @@
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi, onTestFinished} from 'vitest';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {listWorkspaceOverlaps} from '../src/core/coordination/overlap.js';
+import {readSourceChange} from '../src/core/coordination/source-change.js';
+import {heldMarks} from '../src/core/milestone-marks.js';
 import {openDb} from '../src/core/db.js';
 import {migrateWorkspace} from '../src/core/schema.js';
 import {WorkspaceStore} from '../src/core/store.js';
@@ -21,7 +27,7 @@ function fixture() {
 }
 afterEach(() => { for (const store of stores.splice(0)) store.db.close(); });
 function act(demo: DemoScenario, id: string) { return demo.act(id, demo.snapshot().revision); }
-function actions(demo: DemoScenario, ids: string[]) { for (const id of ids) act(demo, id); return demo.snapshot(); }
+async function actions(demo: DemoScenario, ids: string[]) { for (const id of ids) await act(demo, id); return demo.snapshot(); }
 function brainstorm(demo: DemoScenario, permission = 'owners', expiry = 'week') {
   return actions(demo, ['ideas', 'brainstorm', permission, expiry]);
 }
@@ -46,13 +52,13 @@ describe('conversation-driven real workspace demo', () => {
     expect(store.listIssues({includeResolved: true}).filter(issue => issue.labels.includes('demo-history') && issue.kind !== 'epic')).toHaveLength(60);
     expect(other.store.listIssues({includeResolved: true}).filter(issue => issue.labels.includes('demo-history'))).toHaveLength(0);
   });
-  it('captures two ideas directly in Plan and never opens a Markdown surface on that path', () => {
+  it('captures two ideas directly in Plan and never opens a Markdown surface on that path', async () => {
     const {store, demo} = fixture();
-    const captured = act(demo, 'ideas');
+    const captured = await act(demo, 'ideas');
     expect(store.plan().view().ideas).toHaveLength(2);
     expect(store.plan().detail(captured.idea!).idea.maturity).toBe('raw');
     for (const id of ['brainstorm', 'everyone', 'day', 'skill', ...execution]) {
-      const snapshot = act(demo, id);
+      const snapshot = await act(demo, id);
       expect(snapshot.files).toEqual([]);
       expect(snapshot.activeFile).toBeNull();
     }
@@ -66,29 +72,29 @@ describe('conversation-driven real workspace demo', () => {
     expect(store.listFiles(captured.idea!)).toEqual([]);
   });
 
-  it('uses one realistic plan and adds the GitHub URL inline, retaining exactly that file on import', () => {
+  it('uses one realistic plan and adds the GitHub URL inline, retaining exactly that file on import', async () => {
     const {store, demo} = fixture();
     expect(demo.snapshot().replies.map(reply => reply.id)).toEqual(['markdown', 'ideas', 'tour']);
-    const draft = act(demo, 'markdown');
+    const draft = await act(demo, 'markdown');
     expect(draft.files.map(file => file.name)).toEqual(['plan.md']);
     expect(draft.files[0]!.content).toContain('Who may invite is still open');
-    const complete = actions(demo, ['brainstorm', 'everyone', 'day']);
+    const complete = await actions(demo, ['brainstorm', 'everyone', 'day']);
     expect(complete.files[0]!.content).toContain('## Implementation steps');
     expect(complete.files[0]!.content).toContain('## Verification');
     expect(complete.files[0]!.content).toContain('24 hours');
     expect(complete.files[0]!.content).toContain('- [ ]');
     expect(complete.messages.map(message => message.text).join(' ')).not.toContain('tasks.md');
     expect(store.plan().view().ideas).toHaveLength(0);
-    expect(act(demo, 'resume').messages.at(-1)?.text).toContain('token model comes first');
-    const sourced = act(demo, 'source');
+    expect((await act(demo, 'resume')).messages.at(-1)?.text).toContain('token model comes first');
+    const sourced = await act(demo, 'source');
     expect(sourced.files.map(file => file.name)).toEqual(['plan.md']);
     expect(sourced.files[0]!.content).toContain(`[GitHub issue #42](${DEMO_ISSUE_URL})`);
-    expect(() => act(demo, 'import')).toThrow();
-    const skilled = act(demo, 'skill');
+    await expect(act(demo, 'import')).rejects.toThrow();
+    const skilled = await act(demo, 'skill');
     expect(skilled.skillInstalled).toBe(true);
     expect(skilled.files).toEqual(sourced.files);
     expect(skilled.messages.find(message => message.role === 'terminal')?.text).toContain(SKILL_COMMAND);
-    const imported = act(demo, 'import');
+    const imported = await act(demo, 'import');
     const detail = store.plan().detail(imported.idea!);
     expect(detail.plan.breakdown[1]?.dependsOn).toEqual(['model']);
     expect(detail.plan.breakdown[1]?.estimate).toBe('45m');
@@ -99,43 +105,43 @@ describe('conversation-driven real workspace demo', () => {
     expect(new ExternalLinkStore(store).list(imported.idea!)).toEqual([]);
   });
 
-  it('mock-connects GitHub after scaffold, then opens External links with the actual persisted association', () => {
+  it('mock-connects GitHub after scaffold, then opens External links with the actual persisted association', async () => {
     const {store, demo} = fixture();
-    brainstorm(demo);
-    expect(() => act(demo, 'shape')).toThrow();
-    const installed = act(demo, 'skill');
+    await brainstorm(demo);
+    await expect(act(demo, 'shape')).rejects.toThrow();
+    const installed = await act(demo, 'skill');
     expect(installed.activeFile).toBeNull();
     expect(installed.messages.at(-1)?.text).toContain('follow the saved Plan');
-    act(demo, 'shape');
-    const scaffolded = act(demo, 'scaffold');
+    await act(demo, 'shape');
+    const scaffolded = await act(demo, 'scaffold');
     expect(scaffolded.tab).toBe('external-links');
     expect(demo.mockGitHubConnected).toBe(false);
     expect(new ExternalLinkStore(store).list(scaffolded.idea!)).toEqual([]);
-    expect(() => act(demo, 'link')).toThrow();
-    const connected = act(demo, 'github');
+    await expect(act(demo, 'link')).rejects.toThrow();
+    const connected = await act(demo, 'github');
     expect(demo.mockGitHubConnected).toBe(true);
     expect(connected.location).toContain('settings=integrations');
     expect(connected.tab).toBeNull();
-    const linked = act(demo, 'link');
+    const linked = await act(demo, 'link');
     expect(linked.tab).toBe('external-links');
     expect(linked.location).toContain('view=tasks');
     const links = new ExternalLinkStore(store).list(linked.idea!);
     expect(links).toHaveLength(1);
     expect(links[0]?.resource.url).toBe(DEMO_ISSUE_URL);
     expect(links[0]?.resource.title).toBe('Team owners need invitation links');
-    expect(() => act(demo, 'continue')).toThrow();
-    const estimated = act(demo, 'estimate');
+    await expect(act(demo, 'continue')).rejects.toThrow();
+    const estimated = await act(demo, 'estimate');
     expect(estimated.estimate?.totalSeconds).toBe(9900);
     expect(estimated.tab).toBe('analytics');
     expect(store.listIssues({parent: linked.idea!}).every(issue => issue.checkoutAgent === null)).toBe(true);
-    expect(act(demo, 'queue').location).toBe('/app/?view=queue');
+    expect((await act(demo, 'queue')).location).toBe('/app/?view=queue');
     expect(store.queue().effectiveQueue().next?.title).toBe('Model invitation tokens and expiry');
   });
 
-  it('rejects stale submissions and keeps visitors isolated', () => {
+  it('rejects stale submissions and keeps visitors isolated', async () => {
     const a = fixture(); const b = fixture();
-    const first = a.demo.act('ideas', 0);
-    expect(() => a.demo.act('ideas', 0)).toThrow();
+    const first = await a.demo.act('ideas', 0);
+    await expect(a.demo.act('ideas', 0)).rejects.toThrow();
     expect(a.store.plan().view().ideas).toHaveLength(2);
     expect(b.store.plan().view().ideas).toHaveLength(0);
     expect(first.messages.filter(message => message.role === 'you')).toHaveLength(1);
@@ -143,28 +149,28 @@ describe('conversation-driven real workspace demo', () => {
     expect(b.demo.snapshot().canGoBack).toBe(false);
   });
 
-  it.each(['ideas', 'markdown'] as const)('finishes the %s path through dependency handoffs, reviews and closure', (path) => {
+  it.each(['ideas', 'markdown'] as const)('finishes the %s path through dependency handoffs, reviews and closure', async (path) => {
     const {store, demo} = fixture();
-    if (path === 'ideas') { brainstorm(demo); act(demo, 'skill'); }
-    else actions(demo, markdownFlow);
-    actions(demo, execution);
+    if (path === 'ideas') { await brainstorm(demo); await act(demo, 'skill'); }
+    else await actions(demo, markdownFlow);
+    await actions(demo, execution);
     const epic = demo.snapshot().idea!;
     const first = demo.snapshot().task!;
     expect(store.getIssue(first).status).toBe('in_progress');
     expect(store.getDocument(first, 'worklog').body).toContain('## Next');
-    expect(act(demo, 'inbox').location).toContain('view=inbox');
+    expect((await act(demo, 'inbox')).location).toContain('view=inbox');
     expect(store.getIssue(first).status).toBe('in_review');
-    act(demo, 'approve-inbox');
+    await act(demo, 'approve-inbox');
     expect(store.getIssue(first).status).toBe('done');
-    const milestone = act(demo, 'milestone');
+    const milestone = await act(demo, 'milestone');
     const milestoneId = new URL(milestone.location, 'http://demo').searchParams.get('focus')!;
     expect(store.milestones().get(milestoneId).members).toHaveLength(1);
-    const run = act(demo, 'autopilot');
+    const run = await act(demo, 'autopilot');
     const runId = new URL(run.location, 'http://demo').searchParams.get('run')!;
     const remaining = demo.snapshot().task!;
     expect(store.getIssue(remaining).status).toBe('in_progress');
     expect(run.replies.map(reply => reply.id)).toEqual(['finish-run']);
-    const finished = act(demo, 'finish-run');
+    const finished = await act(demo, 'finish-run');
     expect(finished.stage).toBe('epic-review');
     const children = store.listIssues({parent: epic, includeResolved: true});
     expect(children).toHaveLength(3);
@@ -172,28 +178,31 @@ describe('conversation-driven real workspace demo', () => {
     expect(finished.messages.filter(message => message.role === 'you' && /Approve/.test(message.text))).toHaveLength(1);
     expect(store.getIssue(epic).status).toBe('in_review');
     expect(store.runs().status(runId).run.state).toBe('completed');
-    act(demo, 'close');
+    await act(demo, 'close');
     expect(store.getIssue(epic).status).toBe('done');
     expect(store.getIssue(milestoneId).status).toBe('done');
-    const final = act(demo, 'analytics');
+    const final = await act(demo, 'analytics');
     expect(final.location).toContain('view=analytics');
     expect(final.replies.map(reply => reply.id)).toEqual(['history']);
-    const history = act(demo, 'history');
+    const history = await act(demo, 'history');
     expect(history.location).toContain('period=90d');
     const samples = store.listIssues({includeResolved: true}).filter(issue => issue.labels.includes('demo-history'));
     expect(samples.length).toBeGreaterThanOrEqual(50);
     expect(samples.every(issue => issue.status === 'done')).toBe(true);
     expect(new Set(samples.map(issue => issue.completedAt!.slice(0, 7))).size).toBeGreaterThanOrEqual(3);
-    const returned = act(demo, 'analytics-return');
+    const returned = await act(demo, 'analytics-return');
     expect(returned.location).toContain('lens=return');
     expect(returned.replies).toEqual([]);
     expect(returned.stepNumber).toBe(returned.totalSteps);
     expect(final.canGoBack).toBe(true);
   });
 
-  it('tours an idea, a feature page, Tasks in List and Graph and a milestone on seeded real records', () => {
+  it('tours an idea, a feature page, Tasks in List and Graph and a milestone on seeded real records', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tour-'));
+    vi.stubEnv('STAPLE_HOME', home);
+    onTestFinished(() => { vi.unstubAllEnvs(); rmSync(home, {recursive: true, force: true}); });
     const {store, demo} = fixture();
-    const started = act(demo, 'tour');
+    const started = await act(demo, 'tour');
     expect(started).toMatchObject({path: 'tour', stage: 'tour-idea', totalSteps: TOUR_STEPS, files: [], tab: null, activeFile: null});
     const plan = store.plan();
     const idea = plan.detail(started.idea!).idea;
@@ -222,6 +231,8 @@ describe('conversation-driven real workspace demo', () => {
       'tour-tasks': {view: 'tasks'},
       'tour-graph': {view: 'tasks', lens: 'graph'},
       'tour-milestones': {view: 'milestones'},
+      'tour-review': {view: 'milestones', issue: byTitle('Spring release').identifier, page: 'full', tab: 'readiness'},
+      'tour-answers': {view: 'milestones', issue: byTitle('Spring release').identifier, page: 'full', tab: 'readiness'},
       'tour-milestone': {view: 'milestones', issue: byTitle('Spring release').identifier, page: 'full', tab: 'overview'},
       'tour-milestone-map': {view: 'milestones', issue: byTitle('Spring release').identifier, page: 'full', tab: 'map'},
     };
@@ -229,18 +240,36 @@ describe('conversation-driven real workspace demo', () => {
     for (const [id, address] of Object.entries(addresses)) {
       const before = demo.snapshot();
       expect(before.replies.map(reply => reply.id)).toEqual([id]);
-      const step = act(demo, id);
+      const step = await act(demo, id);
+      const reviews = store.listIssues({includeResolved: true}).filter(issue => issue.originKind === 'source_review');
+      if (id === 'tour-milestones') expect(store.listEvents(0, 10_000)).toHaveLength(written);
+      if (id === 'tour-review') {
+        const change = await readSourceChange(store, {source: step.coordination!.source, forConsumers: [started.task!]});
+        expect(change).toMatchObject({fromLabel: 'r1', toLabel: 'r3', matchedCount: 1, totalFiles: 2, sparedCount: 1});
+        expect(change.consumers.filter(row => row.state === 'behind')).toHaveLength(3);
+        expect(change.consumers.find(row => row.spared)).toMatchObject({state: 'current', watches: ['schema/usage.json']});
+        expect(reviews).toHaveLength(2);
+        expect(listWorkspaceOverlaps(store).overlaps).toMatchObject([{files: ['src/billing.ts']}]);
+        expect(store.milestones().criteriaCheck(milestone.milestone.id).criteria[0]).toMatchObject({toReverify: true});
+      }
+      if (id === 'tour-answers') {
+        expect(reviews.map(row => row.status)).toEqual(['done', 'done']);
+        expect(store.getIssue(byTitle('Show usage on the billing page').id).status).toBe('done');
+        expect(store.getIssue(step.coordination!.followUp!).status).not.toBe('done');
+      }
+      if (id === 'tour-milestone') {
+        expect(store.getIssue(step.coordination!.followUp!).status).toBe('done');
+        expect(heldMarks(store.db, milestone.milestone.id).get(1)?.revisions).toMatchObject([{number: 3}]);
+      }
       expect(step.stage).toBe(id);
       expect(Object.fromEntries(new URL(step.location, 'http://demo').searchParams)).toEqual(address);
       progress.push(step.progress);
     }
-    // Only the first mission writes: the rest navigate the same records.
-    expect(store.listEvents(0, 10_000)).toHaveLength(written);
-    expect(progress).toEqual(['Mission 1 of 4 · Capture an idea', 'Mission 2 of 4 · Features', 'Mission 2 of 4 · Features', 'Mission 2 of 4 · Features', 'Mission 3 of 4 · Tasks: List and Graph', 'Mission 3 of 4 · Tasks: List and Graph', 'Mission 4 of 4 · Milestones', 'Mission 4 of 4 · Milestones', 'Tour complete']);
+    expect(progress).toEqual(['Mission 1 of 4 · Capture an idea', 'Mission 2 of 4 · Features', 'Mission 2 of 4 · Features', 'Mission 2 of 4 · Features', 'Mission 3 of 4 · Tasks: List and Graph', 'Mission 3 of 4 · Tasks: List and Graph', 'Mission 4 of 4 · Milestones', 'Mission 4 of 4 · Milestones', 'Mission 4 of 4 · Milestones', 'Mission 4 of 4 · Milestones', 'Tour complete']);
     const final = demo.snapshot();
     expect(final.replies).toEqual([]);
     expect(final.stepNumber).toBe(final.totalSteps);
     expect(final.canGoBack).toBe(true);
-    expect(() => act(demo, 'analytics')).toThrow();
+    await expect(act(demo, 'analytics')).rejects.toThrow();
   });
 });

@@ -43,6 +43,11 @@ The loop an agent follows, described in
 | `get_task` | One ticket with claim, time, gate, blockers, attempts and file metadata. Completed tasks without sub-tasks include [predictions at checkout](budget-and-estimates.md#2-compare-with-what-it-took) in `predictionsAtStart`. `foundIn` names the ticket a finding was filed from, and `findings` lists what was found in this one; each carries `disposition`, `blocker` or `follow-up`. With planning on, `scaffoldedFrom` names the idea (`ideaNumber`) and breakdown row (`rowKey`, null once the row was removed) a scaffolded ticket came from, `sparkedBy` the ticket that sparked an idea or the epic it became, and `sparked` the ideas this ticket's work sparked; null and `[]` while planning is off. `scaffoldedFrom.parentUnsettled` flags an open ticket whose idea has an idea above it that went back to exploring or was dropped since it was scaffolded (the ticket stays; null otherwise). On a parent, `subtreePullRequests` lists the pull requests of the parent and all its descendants, each once with `own` and the `tickets` it is linked on (each with `childId`, the parent's direct child it sits under) | `staple show` | no |
 | `create_task` | File a ticket, with parent, blockers and estimate. For a review finding, `found_in` names the ticket it was found in, and `blocks` (`true`, or a parent, ancestor or milestone of that ticket) blocks it in the same write. With planning on, its description routes a brainstorm or a new, unplanned capability found while working a ticket to `capture_idea` instead ([Idea or ticket](plan.md#idea-or-ticket)) | `staple new --found-in` | yes |
 | `update_task` | Change status or fields. For `status: "done"` while behind a source, supply `behind_reason`. `acceptance_criteria` replaces the criteria, `remove_criteria` (1-based positions) and `add_criteria` edit them in place (answers `criteriaChange`, naming any mark it cleared); `parent` moves the ticket and its subtree, null to the top level (answers `parentChange`); `unblock_owner` and `unblock_action` go together with a blocked status, both non-blank; a missing, null or blank half is refused, and the descriptor clears when the ticket leaves blocked | `staple status`, `staple done`, `staple criteria`, `staple move` | yes |
+| `relate` | Set a relation with watched `scope` or edit it with `action: "scope"` | `staple relate`, `staple relate scope` | except `check` |
+| `source_change` | Compare a source for one or several consumers | `staple source change` | no |
+| `answer_source` | Verify, file a follow-up or explain why a change has no effect | `staple verify` | yes |
+| `reconcile_reviews` | Refresh [source review tasks](queue.md#source-review-tasks) in the consumer workspace | `staple source reconcile` | yes |
+| `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates) | `staple gate check` | no |
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |
 | `overlaps` | List shared files, `policy`, `uncheckedBranches` and current `decisions` | `staple overlaps` | no |
 | `overlap_decide` | Record a person's [Defer or Proceed anyway decision](#file-overlaps) | `staple overlap defer`, `staple overlap proceed` | yes |
@@ -103,6 +108,36 @@ With coordination enabled, `attention` groups consumers that are **Behind**
 by source revision. A `behind_source` row has `action.verb` set to `assess`,
 a command to inspect the source and `children` naming the consumers.
 Draft changes (**May be behind**) raise no row.
+
+Use `relate` in the consumer workspace with `producer`, `consumer`,
+`type: "contract"` or `"may-affect"` and an optional `scope` array of watched
+paths. On an existing link, `action: "scope"` changes just the paths.
+`scope: []` restores the whole source.
+
+Call `source_change` with `source` and `for` (one consumer or an array).
+Optional `from` and `to` select revisions. `all: true` includes files outside
+the selection. Pass the reviewed `toLabel` as `expected` to `answer_source`.
+Choose exactly one of `ref`, `refs` for a shared answer, or `answers` for
+individual decisions on a shared starting revision.
+
+```json
+{
+  "ws": "app",
+  "actor": "agent-1",
+  "source": "API-4",
+  "expected": "r3",
+  "answers": [
+    {"consumer": "APP-4", "kind": "verify", "evidence": ["Equipment tests passed"]},
+    {"consumer": "APP-7", "kind": "follow_up", "title": "Update equipment labels"},
+    {"consumer": "APP-8", "kind": "not_affected", "reason": "Uses only the unchanged ID"}
+  ]
+}
+```
+
+Check each result. A follow-up leaves done work closed. Only a person can
+withdraw a verdict. After checking the evidence, use `check_flow_gate` with
+`ref` and optionally `blocks`, an array drawn from `sources-current`,
+`verified-current` and `checkpoints-met`.
 
 After checking the change, call `verify_source` with the source ticket,
 the revision you reviewed and your evidence.

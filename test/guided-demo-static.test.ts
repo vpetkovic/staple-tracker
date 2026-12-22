@@ -65,6 +65,14 @@ describe('static site walkthrough navigation', () => {
     expect(demoReadKey('/api/analytics?from=2026-09-03&to=2026-12-01')).toBe('/api/analytics?period=90');
   });
 
+  it('separates source comparisons, selections, folded files and gate checks', () => {
+    const change = '/api/sources/change?source=APP-1';
+    const selections = ['', '&for=APP-2', '&for=APP-3', '&for=APP-2&for=APP-3', '&from=r1', '&to=r2', '&all=1'];
+    expect(new Set(selections.map(query => demoReadKey(change + query))).size).toBe(selections.length);
+    expect(demoReadKey(change + '&for=APP-2&for=APP-3')).toBe(demoReadKey(change + '&for=APP-2,APP-3'));
+    expect(demoReadKey('/api/flow-gates/check?ref=APP-2&blocks=checkpoints-met')).not.toBe(demoReadKey('/api/flow-gates/check?ref=APP-2'));
+  });
+
   it('keeps the unified workflow’s plan and graph answers apart', () => {
     // The plan answers per workspace, for every workspace, and as the rail's started features.
     const plans = ['/api/plan?ws=launchpad', '/api/plan?scope=all', '/api/plan?ws=launchpad&summary=started', '/api/plan?scope=all&summary=started'].map(path => demoReadKey(path));

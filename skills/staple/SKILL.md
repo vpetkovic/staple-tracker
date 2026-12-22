@@ -226,8 +226,8 @@ Read `next.coordination.guidanceLines` on `next_task` and `coordination` on
 `checkout_task` and `get_task`. **Speculative** means the producer agreed
 to a contract and has yet to finish. Use the named revision and recheck if
 it changes. If agreement is revoked or the producer is cancelled, your
-claim stays intact. Check with the team before finishing or checkpoint
-and release at the next handoff. A new start needs agreement again.
+claim stays intact. Check with the team before finishing or save a
+handoff and release the ticket. A new start needs agreement again.
 
 For an authorized link, choose the effect with `staple link --questions`.
 Use `link_tasks` with `ws` set to the consumer workspace. Preview with
@@ -236,10 +236,24 @@ agreement and `may-affect` for a heads-up. Only the producer workspace records
 agreement. For `verified-with`, use the milestone as consumer and specify the
 checkpoint. Verify the evidence separately before marking a criterion.
 
+Use `relate` with `scope` to narrow a Contract or May affect link to the
+paths the consumer uses. Keep them within the source's tracked paths.
+An empty array watches the whole source.
+
 Check **Compatibility** and **Verification** before handoff. A draft (**May
 be behind**) can wait. For **Behind**, inspect the source and the consumers
 grouped under `attention` → `assess`. A source change never reopens done
 tickets. Leave them done while you check the new revision.
+
+Use `reconcile_reviews` in the consumer workspace to refresh the queue.
+On a `source_review` task, answer for the named consumer. The verdict
+closes the review. For a Behind notice on work you hold, keep the claim
+and assess it yourself. Read `source_change` with `source` and `for` the
+consumer. Pass the reviewed revision as `expected` to `answer_source`
+with the consumer `ref`. Choose `verify` with evidence, `follow_up` to
+file linked work or `not_affected` with a reason. Check each bulk result.
+Only a person can withdraw a verdict. Before advancing a gated flow,
+read `check_flow_gate` for blockers and skipped checks.
 
 - For a manual source, record an actual change in its workspace with
   `staple source bump <source> -m "Reset tokens now expire after 30 minutes"`.
@@ -268,7 +282,7 @@ is off in the owning workspace, stored gates still apply. Respect
   edits to shared files small and mention them in the worklog. A skipped
   prediction (`no_declared_paths_or_branch`) gives no assurance.
 - Only a person chooses **Defer** or **Proceed anyway**. On
-  `releaseRequested`, checkpoint and release at the next handoff. A run's
+  `releaseRequested`, save a handoff and release the ticket. A run's
   `continue_run` answer carries the same request.
 
 ## Respect refusals and human decisions

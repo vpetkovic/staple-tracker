@@ -218,19 +218,29 @@ Read \`next.coordination\` on \`next_task\` and \`coordination\` on \`checkout_t
 and \`get_task\`. For speculative work, build against the agreed revision.
 The producer is still working. Recheck if the revision changes. If the team
 revokes agreement or cancels the producer, you keep your claim. Check with
-the team before finishing or checkpoint and release at the next handoff.
+the team before finishing or save a handoff and release the ticket.
 
 Declare likely \`paths\` with \`--paths\` on \`staple new\` or \`staple update\`.
 Keep **Files touched** current in the worklog. Check \`overlapWarnings\` at
-pickup and after branch updates, checkpoints and heartbeats. Keep shared
+pickup and after branch updates, handoffs and heartbeats. Keep shared
 edits small and record them. Only a person chooses Defer or Proceed anyway.
-On \`releaseRequested\`, checkpoint and release at the next handoff.
+On \`releaseRequested\`, save a handoff and release the ticket.
 
 ### Tracked sources
 
 With coordination enabled, check Compatibility and Verification before handoff.
 **May be behind** means a draft. For **Behind**, review the source change, even
 if the ticket is done. Never reopen a done ticket just because a source moved.
+
+Use \`relate\` with \`scope\` for watched paths on Contract or May affect links.
+Use \`reconcile_reviews\` to refresh queued checks. A \`source_review\` task
+closes when you answer for the consumer. On a Behind notice during a claim,
+keep the claim and check the change yourself. Read \`source_change\` with
+\`source\` and \`for\` the consumer. Call \`answer_source\` on the consumer
+\`ref\` with \`expected\` set to the revision reviewed. Choose \`verify\` with
+evidence, \`follow_up\` for linked work or \`not_affected\` with a reason.
+Only a person can withdraw a verdict. Read \`check_flow_gate\` for blockers
+and skipped checks before advancing a gated flow.
 
 - Record a manual revision with \`staple source bump <source> -m "<change>"\`.
 - After checking the work, use \`verify_source\` or

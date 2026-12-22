@@ -1,3 +1,4 @@
+import {answerBillingReview, finishBillingReview, seedBillingReview, type BillingReview} from './coordination.js';
 import {tx} from '../../src/core/db.js';
 import type {WorkspaceStore} from '../../src/core/store.js';
 import {seedDemoHistory} from './history.js';
@@ -58,6 +59,7 @@ export class DemoScenario {
   private task: string | null = null;
   private milestone: string | null = null;
   private run: string | null = null;
+  private coordination?: BillingReview;
   private tour: (TourRefs & {idea: string}) | null = null;
   private permissions = 'Only team owners';
   private changed = 'A fresh workspace, ready for your idea.';
@@ -96,16 +98,19 @@ export class DemoScenario {
   /** The tour's position: its mission, the page it opened, and no files, estimates or tabs. */
   private tourSnapshot(stage: TourStage): DemoSnapshot {
     const params = tourLocation(stage, this.tour!, this.store);
-    return {estimate: null, path: 'tour', files: [], progress: tourProgress(stage), stepNumber: this.steps + 1, totalSteps: TOUR_STEPS, revision: this.revision, stage, messages: this.messages.map(item => ({...item})), replies: REPLIES[stage].map(item => ({...item})), idea: this.tour!.idea, task: this.tour!.task, location: `/app/?${params}`, tab: null, activeFile: null, canGoBack: this.steps > 0, skillInstalled: this.skillInstalled, changed: this.changed};
+    return {coordination: this.coordination, estimate: null, path: 'tour', files: [], progress: tourProgress(stage), stepNumber: this.steps + 1, totalSteps: TOUR_STEPS, revision: this.revision, stage, messages: this.messages.map(item => ({...item})), replies: REPLIES[stage].map(item => ({...item})), idea: this.tour!.idea, task: this.tour!.task, location: `/app/?${params}`, tab: null, activeFile: null, canGoBack: this.steps > 0, skillInstalled: this.skillInstalled, changed: this.changed};
   }
 
-  act(id: string, revision: number): DemoSnapshot {
+  async act(id: string, revision: number): Promise<DemoSnapshot> {
     if (revision !== this.revision) throw new StapleError('conflict', 'This conversation has advanced. Reload its latest state.');
     const reply = this.snapshot().replies.find(item => item.id === id);
     if (!reply) throw new StapleError('validation', 'Choose a suggested reply for the current conversation step.');
     const plan = this.store.plan();
-    // All DB effects in a step either commit together or roll back. Stage and
-    // transcript update only after success, so a failure is safe to retry.
+    // Git reads must finish outside the synchronous journal. The review uses the same
+    // per-consumer writes as the app. Advance the conversation only once they finish.
+    if (id === 'tour-review') this.coordination = await seedBillingReview(this.store, this.tour!);
+    if (id === 'tour-answers') this.coordination = await answerBillingReview(this.store, this.coordination!);
+    if (id === 'tour-milestone') await finishBillingReview(this.store, this.tour!.milestone, this.coordination!);
     const execute = (): {stage: Stage; changed: string; messages: Message[]; tour?: TourRefs & {idea: string}; idea?: string; task?: string; path?: DemoPath; expiry?: string; estimate?: DemoEstimate; milestone?: string; run?: string; sourceUrl?: string; skillInstalled?: boolean; githubConnected?: boolean} => {
       if (id === 'tour' || isTour(this.stage)) return {...tourStep(id, this.store, this.tour), ...(id === 'tour' ? {path: 'tour' as const} : {})};
       if (id === 'markdown') {
@@ -128,7 +133,7 @@ export class DemoScenario {
       ]};
       if (id === 'skill') return {stage: 'skilled', skillInstalled: true, changed: 'The simulated npx install downloaded the Staple skill. The new agent session now follows its workflow.', messages: [
         {role: 'terminal', text: `$ ${SKILL_COMMAND}\nResolving vpetkovic/staple-tracker…\nDownloading skills/staple/SKILL.md…\nInstalling → .claude/skills/staple/SKILL.md\n✓ Staple skill installed\nStarting a new agent session…\nLoaded skill: staple\nSIMULATION ONLY · no package downloaded or installed on your machine.`},
-        {role: 'agent', text: this.path === 'markdown' ? 'I’ve loaded the Staple skill. “Bring this plan into Staple” is enough now: I’ll preserve your original, map the steps and decisions, and ask for your approval before shaping it.' : 'I’ve loaded the Staple skill. I can now follow the saved Plan, choose ready work, checkpoint progress and hand it off for review. You still approve shaping and completion. Approve this plan when you’re ready.'},
+        {role: 'agent', text: this.path === 'markdown' ? 'I’ve loaded the Staple skill. “Bring this plan into Staple” is enough now: I’ll preserve your original, map the steps and decisions, and ask for your approval before shaping it.' : 'I’ve loaded the Staple skill. I can now follow the saved Plan, choose ready work, save progress and hand it off for review. You still approve shaping and completion. Approve this plan when you’re ready.'},
       ]};
       if (id === 'github') {
         writeMapping(this.store, [DEMO_GITHUB_TARGET], 'demo-person');
@@ -260,8 +265,8 @@ export class DemoScenario {
         this.store.putDocument(task.id, 'worklog', `## Done\n- Simulated implementation of ${task.title}.\n- Walked through the saved acceptance criteria in this scripted demo. No code or tests executed.\n\n## Next\n- Person reviews this simulated outcome before closure.\n\n## Files touched\n- None. Demo only.`, {author: 'claude'});
         this.store.addComment(task.id, 'review: Simulated acceptance review recorded. No real implementation or test run is claimed. Demo outcome ready for person approval.', 'claude', 'agent');
         this.store.updateIssue(task.id, {status: 'in_review'}, 'claude');
-        return {stage: 'inbox', changed: `${task.identifier} is in review. Its checkpoint and review are saved.`, messages: [
-          {role: 'staple', text: `checkpoint → ${task.identifier}\nreview: simulated acceptance check\nstatus → in_review`},
+        return {stage: 'inbox', changed: `${task.identifier} is in review. Its handoff and review are saved.`, messages: [
+          {role: 'staple', text: `handoff → ${task.identifier}\nreview: simulated acceptance check\nstatus → in_review`},
           {role: 'agent', text: `${task.title} is ready for your simulated review. ${id === 'inbox' ? 'Inbox is open with this review waiting for you. Active claims stay in Tasks and Queue; Inbox surfaces what needs a person.' : 'Activity is open so you can see the handoff.'} The dependency stays unresolved until you accept this task.`},
         ]};
       }
@@ -314,8 +319,8 @@ export class DemoScenario {
       const task = this.store.checkoutIssue(next.identifier, 'claude');
       this.store.putDocument(task.id, 'worklog', '## Done\n- Claimed the token-model task and read its inherited plan and acceptance criteria.\n- Simulated implementation: sketched the token model. No code was executed or changed.\n\n## Next\n- Implement expiry validation and single-use token tests on the demo branch.\n\n## Files touched\n- None. Demo branch: feature/team-invitations.', {author: 'claude'});
       this.store.addComment(task.id, 'Branch pointer: feature/team-invitations. Simulated coding session; no real repository changes.', 'claude', 'agent');
-      return {stage: 'working', task: task.id, changed: `${task.identifier} is claimed by Claude and has a saved checkpoint. Dependent work remains blocked.`, messages: [
-        {role: 'staple', text: `next_task → ${task.identifier}\ncheckout_task → claude\ncheckpoint → Done, Next, Files touched`},
+      return {stage: 'working', task: task.id, changed: `${task.identifier} is claimed by Claude and has a saved handoff. Dependent work remains blocked.`, messages: [
+        {role: 'staple', text: `next_task → ${task.identifier}\ncheckout_task → claude\nhandoff → Done, Next, Files touched`},
         {role: 'agent', text: `I've claimed ${task.identifier} and saved where the next session should continue. The coding is simulated; the claim, dependency rules and worklog you see in Staple are real demo records. You can inspect this ticket, its documents and the plan. Next, let’s see Inbox and track the rest of this epic through delivery.`},
       ]};
     };

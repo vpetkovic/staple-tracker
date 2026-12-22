@@ -133,6 +133,43 @@ means you need to fetch to compare. The ticket can show **Current** with a
 hint about the other computer. Fetch the branch and tags yourself, deepen
 the clone if needed, then check again. Inconclusive ancestry reads **Unknown**.
 
+### Review watched paths
+
+Suppose API-4 tracks `schemas/`. The invoice page uses `schemas/invoice/`
+and the meter uses `schemas/usage/`. In **Relate**, give each **Contract**
+or **May affect** link the paths that consumer watches. An empty scope
+watches the whole source. Paths must fit inside the source's tracked paths.
+
+If r2 and r3 change only invoices, the meter stays **Current** without a
+verdict. The page gets one **Behind** review from r1 to r3. An answer
+already recorded at r2 leaves only r2 to r3 to check. Matching a path says
+where to look. Only a person or agent can judge compatibility.
+
+Open **See what changed** from the ticket, Inbox or milestone. The Source
+Review dialog shows the revision range, affected tickets and matching files.
+Expand files outside the watched paths for context. A comparison lists up
+to 300 files and opens up to 20, with a limit of 2,000 lines or 256 KB per
+file. Inspect larger files in the repository. If the clone is missing,
+**Not tracked here** means the comparison is unavailable.
+
+Select tickets with the same starting revision for a bulk answer. Review
+other starting revisions separately. If the source moves while the dialog
+is open, refresh and check the new revision. If another reviewer answered
+first, inspect their decision. Retry only the tickets that were refused.
+
+| Decision | What happens |
+|---|---|
+| **Verify at rN** | Record evidence such as a CI run, ticket, attachment or test note at the revision checked. |
+| **File follow-up** | Create a linked task in the consumer's workspace. It inherits the relation and watched paths and joins coordinated milestones that hold the consumer. The original stays done. |
+| **Not affected** | Record who decided and why. This clears the review without claiming a test ran. |
+
+A follow-up takes its own pin at checkout. The consumer stays behind with a
+link to the follow-up and leaves the decision count. Once the follow-up is
+done and verified at that revision or later, the consumer shows **Verified
+via** the linked ticket. Cancellation or completion without verification
+brings the review back. A person can [withdraw a mistaken answer](cli.md#verify-consumers).
+See [review tasks](queue.md#source-review-tasks) for agent pickup.
+
 ### Verify a source change
 
 Read **Compatibility** and **Verification** separately in Readiness. A ticket
@@ -211,10 +248,41 @@ in Readiness. A draft alone cannot. Check the evidence and mark the
 checkpoint again. Verifying a consumer and judging the checkpoint are
 separate decisions.
 
+For example, a checkpoint met at r1 reads **To re-verify** after a confirmed
+move to r3. Its verdict is `unknown`, which prevents a goal run from reaching
+`goal_met`. Check the linked work and mark it met again with fresh evidence
+to replace the snapshot. To reopen it explicitly, give a reason.
+
+```bash
+staple milestone criterion APP-11 2 --unmet -m "The receipt omits the new currency"
+staple milestone criterion APP-11 2 --met --evidence sdk:SDK-3
+```
+
+A ticket from another workspace counts when done. An open ticket waits,
+and a workspace missing on this computer leaves the evidence unknown.
+
 Two devices can disagree while they are apart. A criterion marked on one device and
 removed on another, or marked on both at once, leaves a mark that counts for nothing:
 the removed one's, or the earlier of the two. The goal lists it under the criteria as
 cleared (`goal.cleared`), and the next edit of the criteria drops it.
+
+### Coordination flow gates
+
+Use `staple gate check APP-11 --json` on a milestone or a ticket. Read
+`passed` and each result's `blocking` and `notes` before continuing. The
+command checks all three blocks by default. Select a subset with
+`--blocks sources-current,verified-current`.
+
+| Block | What it checks |
+|---|---|
+| `sources-current` | No confirmed **Behind** change or outstanding follow-up. A draft alone can pass. |
+| `verified-current` | Tracked work has a current verification, verified follow-up or **Not affected** answer. A pin alone is insufficient. |
+| `checkpoints-met` | All linked checkpoints on the ticket, or every criterion on the milestone, are met. **To re-verify** blocks this gate. |
+
+Sources unavailable here are noted. With coordination off the blocks pass
+with an explanation. Existing pickup dependencies still apply. MCP
+`check_flow_gate` and `GET /api/flow-gates/check?ref=APP-11&blocks=checkpoints-met`
+return the same assessment.
 
 ## 6. See where it stands
 

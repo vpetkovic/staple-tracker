@@ -14,6 +14,19 @@ export function demoReadKey(path: string, body?: {action?: unknown; ref?: unknow
   const params = new URLSearchParams();
   // `root` selects one record's graph; `scope` and `summary` select the plan's other answers.
   const selectors = ['ref', 'id', 'key', 'roleId', 'documents', 'parent', 'revision', 'issue', 'root', ...(url.pathname === '/api/plan' ? ['scope', 'summary'] : [])];
+  if (url.pathname === '/api/sources/detect') {
+    selectors.push('type', 'repo', 'branch', 'tagPattern', 'prereleases');
+    for (const path of url.searchParams.getAll('path')) params.append('path', path);
+  }
+  if (url.pathname === '/api/sources/change') {
+    selectors.push('from', 'to');
+    const local = (ref: string) => ref.replace(/^launchpad:/, '');
+    params.set('source', local(url.searchParams.get('source') ?? ''));
+    if (['true', '1'].includes(url.searchParams.get('all') ?? '')) params.set('all', '1');
+    const consumers = url.searchParams.getAll('for').flatMap(value => value.split(',')).map(local).sort().join(',');
+    if (consumers) params.set('for', consumers);
+  }
+  if (url.pathname === '/api/flow-gates/check') selectors.push('blocks');
   for (const key of selectors) {
     const value = url.searchParams.get(key);
     if (value !== null) params.set(key, value);

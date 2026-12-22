@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {once} from 'node:events';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -149,6 +149,26 @@ describe('demo-only gateway', () => {
     // The replayed branch has one epic and three tasks, not duplicates from the prior route.
     const issues = await call('/api/issues').then(r => r.json());
     expect(JSON.stringify(issues).match(/Model invitation tokens and expiry/g)).toHaveLength(1);
+  });
+
+  it('replays the Git-backed review on Back and refuses direct answers', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'staple-demo-billing-'));
+    vi.stubEnv('STAPLE_HOME', home);
+    cleanups.push(() => { vi.unstubAllEnvs(); rmSync(home, {recursive: true, force: true}); });
+    const {act, back, call, post} = await fixture();
+    for (const id of ['tour', 'tour-roadmap', 'tour-feature', 'tour-work', 'tour-tasks', 'tour-graph', 'tour-milestones']) await act(id);
+    const review = await act('tour-review');
+    const {source, invoice, page} = review.coordination!;
+    const change = () => call(`/api/sources/change?source=${source}&for=${invoice}`).then(response => response.json());
+    expect(await change()).toMatchObject({fromLabel: 'r1', toLabel: 'r3', matchedCount: 1, sparedCount: 1});
+    expect((await post('/api/sources/answer', {source, consumer: page, kind: 'follow_up'})).status).toBe(409);
+    await act('tour-answers');
+    expect(await change()).toMatchObject({fromLabel: 'r3', totalFiles: 0});
+    expect((await back()).stage).toBe('tour-review');
+    expect(await change()).toMatchObject({fromLabel: 'r1', toLabel: 'r3', matchedCount: 1});
+    await act('tour-answers');
+    await act('tour-milestone');
+    expect(await call(`/api/flow-gates/check?ref=${page}&blocks=verified-current`).then(response => response.json())).toMatchObject({passed: true});
   });
 
   it('serves only the owning visitor’s original single plan', async () => {

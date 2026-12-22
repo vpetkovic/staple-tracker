@@ -38,6 +38,7 @@ try {
     page.on('pageerror', error => failures.push(error.message));
     // The static reader answers a read it has no export for itself, with no network response.
     page.on('console', message => { if (message.text().startsWith('demo read not exported')) failures.push(message.text()); });
+    context.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url()); });
     // Direct entry/reload must work as well as client-side landing navigation.
     await page.goto(base + 'demo');
     await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').locator('#demo-replies button').first().waitFor();
@@ -45,7 +46,6 @@ try {
     await page.reload();
     await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').locator('#demo-replies button').first().waitFor();
     await page.frameLocator('iframe[title="Try Staple guided walkthrough"]').frameLocator('#demo-app').getByText('Ideas', {exact: true}).first().waitFor();
-    page.on('request', request => { if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url()); });
     await page.goto(base);
     const button = page.getByRole('link', {name: 'Try Staple', exact: true}).first();
     assert.equal(new URL(await button.getAttribute('href') ?? '', base).href, base + 'demo');
@@ -189,6 +189,8 @@ try {
     ['tour-tasks', app => app.getByText('Generate the monthly invoice', {exact: true}).first().waitFor()],
     ['tour-graph', app => app.locator('.react-flow').first().waitFor()],
     ['tour-milestones', app => app.getByText('Spring release', {exact: true}).first().waitFor()],
+    ['tour-review', app => app.getByText('Billing schema', {exact: false}).first().waitFor()],
+    ['tour-answers', app => app.getByText('Billing schema', {exact: false}).first().waitFor()],
     ['tour-milestone', app => app.getByText('Teams are billed for their usage.', {exact: true}).first().waitFor()],
     ['tour-milestone-map', app => app.locator('.react-flow').first().waitFor()],
   ];
@@ -213,6 +215,50 @@ try {
       await shell.getByRole('button', {name: reply.text, exact: true}).click();
       await shell.locator('#demo-status').filter({hasText: 'Agent is updating'}).waitFor({state: 'hidden'});
       await shows(app, shell).catch(async error => { throw new Error(`${String(error)}\nTour ${action}: ${await app.locator('body').innerText()}`); });
+      if (['tour-review', 'tour-answers', 'tour-milestone'].includes(action)) {
+        const {refs, change, expanded, release, gates, ticket, brief, queue, overlaps} = await frame.evaluate(async () => {
+          const demo = window.stapleDemo!;
+          const step = await demo.request('/demo/state');
+          const refs = step.coordination!;
+          const milestone = new URL(step.location, location.href).searchParams.get('issue');
+          const path = `/api/sources/change?source=launchpad:${refs.source}&for=launchpad:${refs.invoice}&to=r3`;
+          const [change, expanded, release, gates, ticket, brief, queue, overlaps] = await Promise.all([
+            path, path + '&all=1', `/api/milestone?ref=${milestone}`, `/api/flow-gates/check?ref=${milestone}`,
+            `/api/issue?ref=${refs.page}`, `/api/agent-context?ref=${refs.invoice}`, '/api/queue', '/api/overlaps',
+          ].map(async url => (await demo.read(url)).json()));
+          return {refs, change, expanded, release, gates, ticket, brief, queue, overlaps};
+        });
+        const consumer = (ref: string) => change.consumers.find((item: {identifier: string}) => item.identifier === ref);
+        const result = {
+          from: change.fromLabel, to: change.toLabel, matched: change.matchedCount, total: change.totalFiles,
+          expanded: expanded.files.every((file: {hunks: unknown}) => Array.isArray(file.hunks)),
+          invoice: consumer(refs.invoice), meter: consumer(refs.meter), email: consumer(refs.email), page: consumer(refs.page),
+          followUp: refs.followUp, status: ticket.issue.status, guidance: brief.coordination.guidanceLines.join(' '),
+          reviews: queue.effective.filter((row: {originKind: string}) => row.originKind === 'source_review'),
+          criterion: release.coordination.criteria[0], gates: gates.results,
+        };
+        assert.equal(result.status, 'done', 'The original billing page stays done');
+        assert.equal(result.to, 'r3');
+        assert.equal(result.meter.spared, true);
+        assert.equal(result.meter.state, 'current');
+        if (action === 'tour-review') {
+          assert.deepEqual([result.from, result.matched, result.total, result.expanded], ['r1', 1, 2, true]);
+          assert.equal(result.invoice.state, 'behind');
+          assert.equal(result.reviews.length, 2);
+          assert.deepEqual(overlaps.overlaps[0].files, ['src/billing.ts']);
+          assert.match(result.guidance, /r1 → r3.*source_change.*answer_source/);
+          assert.equal(result.gates[0].passed, false);
+          assert.equal(result.gates[2].blocking[0].state, 'To re-verify');
+        } else {
+          assert.equal(result.invoice.decidedLabel, 'Verified at r3');
+          assert.equal(result.email.decidedLabel, 'Not affected');
+          assert.ok(result.followUp);
+          assert.equal(result.page.decidedLabel, action === 'tour-answers' ? `Follow-up ${result.followUp}` : `Verified (r3) via ${result.followUp}`);
+        }
+        assert.equal(result.criterion.revisions[0].number, action === 'tour-milestone' ? 3 : 1);
+        if (action === 'tour-milestone') assert.equal(result.gates[0].passed, true);
+        else assert.equal(result.criterion.toReverify, true);
+      }
       if (evidence) await page.screenshot({animations: 'disabled', path: join(evidence, `tour-${viewport.width}-${action}.png`)});
     }
     const final = await frame.evaluate(async () => ({

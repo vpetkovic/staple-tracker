@@ -79,8 +79,10 @@ export default function FeatureMatrixBand(): ReactNode {
             <Link to="/docs/queue#speculative-work">Start speculative work</Link> on an agreed contract.
             Choose whether to <Link to="/docs/queue#file-overlaps">warn or hold pickup</Link> when files overlap.
             Follow <Link to="/docs/runs#run-a-milestone-across-workspaces">one milestone across workspaces</Link>.{' '}
-            Try <strong>{labs.length} features in Labs</strong>, including{' '}
-            <Link to="/docs/milestones#track-source-revisions">source tracking and verification</Link>.{' '}
+            With <strong>{labs.length} features in Labs</strong>, you can{' '}
+            <Link to="/docs/milestones#review-watched-paths">review changes to watched paths</Link>,{' '}
+            <Link to="/docs/queue#source-review-tasks">route reviews through Queue</Link> and file follow-ups.
+            Re-verify checkpoints before running <Link to="/docs/milestones#coordination-flow-gates">flow gates</Link>.{' '}
             <strong>{comingNext.length} additions</strong> are in progress.
           </p>
           <Link to="/features" className={styles.ctaBtn}>
