@@ -15,6 +15,17 @@
  */
 import { replaceUrl } from "./back-to-close";
 import type {
+  BulkSourceAnswerResult,
+  FlowGateBlock,
+  FlowGateCheckResponse,
+  RetractableActionInfo,
+  SourceAnswerInput,
+  SourceAnswerResult,
+  SourceAnswerRow,
+  SourceChange,
+  SourceVerdictRecord,
+} from "./types";
+import type {
   AttentionList,
   AttentionOverlapMeta,
   AttentionRow,
@@ -1146,33 +1157,53 @@ export const saveSource = (target: {
 });
 
 /**
- * An answer to a source revision (I-STA-9 §4.10): Verify at rN with evidence, or Not affected
- * with a reason. `expected` is the revision the person reviewed: a source that moved since is
- * refused (`revision_conflict`, "… moved to r3 while you were reviewing. Nothing was recorded.").
- * A done ticket stays done. `source` is the source's ticket, `<workspace>:<ref>` from elsewhere.
+ * The narrowed change of a source for the review dialog (DESIGN-SPEC §4.10): each consumer's own
+ * coalesced base and match counts, and the files of the selected comparison. `for` names the
+ * selected consumers; `all` draws the files outside what they watch too. A repository not on this
+ * computer answers `state: "not_here"` and `files: null`.
  */
-export interface SourceAnswer {
-  ws: string;
-  source: string;
-  expected?: string;
-  consumer: string;
-  workspace?: string;
-  kind: "verify" | "not_affected";
-  evidence?: string[];
-  note?: string;
-  reason?: string;
-  actor?: string;
+export const getSourceChange = (
+  params: { ws?: string; source: string; from?: string; to?: string; for?: string | string[]; all?: boolean },
+  signal?: AbortSignal,
+) => {
+  const consumers = params.for === undefined ? undefined : ([] as string[]).concat(params.for).join(",");
+  const query = qs({ ws: params.ws, source: params.source, from: params.from, to: params.to, for: consumers, all: params.all ? "1" : undefined });
+  return request<SourceChange>(`/api/sources/change${query}`, signal ? { signal } : undefined);
+};
+
+/**
+ * An answer to a source revision (DESIGN-SPEC §4.10): Verify at rN with evidence, File follow-up,
+ * Not affected with a reason, or a person's Withdraw. `expected` is the revision the person
+ * reviewed: a source that moved since is refused (`revision_conflict`, "… moved to r3 while you
+ * were reviewing. Nothing was recorded."). A done ticket stays done. `source` is the source's
+ * ticket, `<workspace>:<ref>` from elsewhere. Several at once go in `answers` and answer with
+ * each consumer's outcome, a refusal included.
+ */
+export type SourceAnswer = SourceAnswerInput;
+export type { SourceAnswerResult, SourceVerdictRecord };
+
+export function answerSource(answer: SourceAnswerInput & { answers: SourceAnswerRow[] }): Promise<BulkSourceAnswerResult>;
+export function answerSource(answer: SourceAnswerInput & SourceAnswerRow): Promise<SourceAnswerResult>;
+export function answerSource(answer: SourceAnswerInput) {
+  return postJson<SourceAnswerResult | BulkSourceAnswerResult>("/api/sources/answer", answer);
 }
 
-export type SourceVerdictRecord = import("../../../../core/source-verdicts.js").SourceVerdict;
-export type SourceAnswerResult =
-  | { status: "recorded" | "replayed"; verdict: SourceVerdictRecord }
-  | { status: "already_decided"; existing: SourceVerdictRecord };
-
-export const answerSource = (answer: SourceAnswer) => postJson<SourceAnswerResult>("/api/sources/answer", answer);
-
-export const verifySource = (answer: Omit<SourceAnswer, "kind" | "reason">) =>
+export const verifySource = (answer: Omit<SourceAnswerInput & SourceAnswerRow, "kind" | "reason">) =>
   postJson<SourceAnswerResult>("/api/sources/verify", { ...answer, kind: "verify" });
+
+/** The coordination gate blocks on a ticket, or on every ticket a milestone holds. All blocks by default. */
+export const checkFlowGates = (params: { ws?: string; ref: string; blocks?: FlowGateBlock[] }, signal?: AbortSignal) =>
+  request<FlowGateCheckResponse>(
+    `/api/flow-gates/check${qs({ ws: params.ws, ref: params.ref, blocks: params.blocks?.join(",") })}`,
+    signal ? { signal } : undefined,
+  );
+
+/** What a person may withdraw through the retraction registry. */
+export const getRetractableActions = () => request<{ actions: RetractableActionInfo[] }>("/api/retractable");
+
+/** Withdraw a recorded action, e.g. `{ kind: "source_verdict", input: { source, consumer, supersedes, reason } }`. */
+export const retractActionApi = (body: { ws?: string; kind: string; input: Record<string, unknown>; actor?: string }) =>
+  postJson<unknown>("/api/retract", body);
 
 /** Raise a manual source's revision by hand, with a note (`staple source bump`). */
 export const bumpSource = (target: { ws: string; ref: string; message: string; actor?: string }) =>
@@ -1710,8 +1741,16 @@ type RelationInput = {
   ws: string; producer: string; consumer: string; actor?: string;
   type: import("../../../../core/coordination/relation-questions.js").RelationChoice;
   checkpoint?: string; replace?: string; expectedProducerId?: string;
+  /** Contract and may-affect only: the paths of the source the edge watches. `null` or `[]` clears. */
+  scope?: string[] | null;
 };
 export const saveRelation = (action: "set" | "remove", input: RelationInput) =>
   postJson("/api/relations/" + action, input);
+export const setRelation = (input: RelationInput) => saveRelation("set", input);
+
+/** Set or clear the paths an existing contract or may-affect edge watches (`[]` watches the whole source). */
+export const setRelationScope = (body: {
+  ws?: string; consumer: string; producer: string; scope: string[] | null; type?: "contract" | "may-affect"; actor?: string;
+}) => postJson<{ type: "contract" | "may-affect"; scope: string[] | null; changed?: boolean }>("/api/relations/scope", body);
 export const checkRelation = (input: RelationInput) =>
   postJson<{ existing: RelationInput["type"] | null }>("/api/relations/check", input);

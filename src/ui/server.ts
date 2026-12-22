@@ -5,7 +5,10 @@ import { gatherStanding, loadRevisions, primeStanding, readStanding, standingFro
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
 import { SourceRefScanner } from "../core/ref-scanner.js";
-import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, type Answer } from "../core/coordination/verify.js";
+import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
+import { readSourceChange } from "../core/coordination/source-change.js";
+import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
+import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { bumpSource, editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
@@ -757,6 +760,25 @@ function bodyActor(body: Record<string, unknown>): string {
 }
 
 /**
+ * One answer read back from a one-row bulk answer, in `answerSource`'s shape: a refusal is
+ * thrown again as the error it was, so the page reads the same envelope either way.
+ */
+function singleAnswer(result: BulkAnswerResult) {
+  if (result.status === "refused") {
+    const error = result.error!;
+    if (error.code === "unknown") throw new Error(error.message);
+    throw new StapleError(error.code, error.message, error.detail);
+  }
+  if (result.status === "already_decided") return { status: result.status, existing: result.existing! };
+  return {
+    status: result.status,
+    verdict: result.verdict!,
+    ...(result.issue ? { issue: result.issue } : {}),
+    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+  };
+}
+
+/**
  * The person a page decision is recorded under: the body's `actor`, else this machine's
  * `humanName`, else VP. Reserved names are refused as everywhere else.
  */
@@ -1325,12 +1347,33 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   function queueListing(handle: StoreHandle, params: URLSearchParams) {
     return {
-      ...handle.store.queue().view({
+      ...withOrigins(handle.store, handle.store.queue().view({
         all: params.get("all") === "1",
         actor: queryActor(params.get("actor")),
         pickup: params.get("pickup") === "1" ? handle.store.members() : null,
-      }),
+      })),
       policy: queuePolicyOf(handle),
+    };
+  }
+
+  /**
+   * Where each local row came from (`origin_kind`, `origin_id`), so the Queue can word a
+   * `source_review` row as a review rather than as work. A foreign row is another workspace's
+   * and is left as it is; a field core already set wins.
+   */
+  function withOrigins<View extends { effective: Array<{ issueId: string; foreign?: boolean }> }>(store: WorkspaceStore, view: View): View {
+    const ids = view.effective.filter((row) => !row.foreign).map((row) => row.issueId);
+    if (!ids.length) return view;
+    const rows = store
+      .stmt("SELECT id, origin_kind, origin_id FROM issues WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(ids)) as Array<{ id: string; origin_kind: string; origin_id: string | null }>;
+    const origins = new Map(rows.map((row) => [row.id, { originKind: row.origin_kind, originId: row.origin_id }]));
+    return {
+      ...view,
+      effective: view.effective.map((row) => {
+        const origin = row.foreign ? undefined : origins.get(row.issueId);
+        return origin ? { ...origin, ...row } : row;
+      }),
     };
   }
 
@@ -2766,6 +2809,8 @@ export function startUiServer(options: UiOptions): UiHandle {
           url.pathname === "/api/issue/update" ||
           url.pathname === "/api/sources/verify" ||
           url.pathname === "/api/sources/answer" ||
+          /** Withdrawing a recorded decision through the retraction registry. `/api/retractable` is its read. */
+          url.pathname === "/api/retract" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -7091,17 +7136,55 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
+      /**
+       * `GET /api/sources/change?source=&from=&to=&for=&all=`: the narrowed change of one source
+       * for the review dialog (DESIGN-SPEC §4.10), with every consumer's own coalesced base.
+       * `for` repeats or is comma-separated; `all=1` draws the files outside what they watch too.
+       * A repository not on this computer answers `state: "not_here"` with no files.
+       */
+      if (url.pathname === "/api/sources/change") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        store.assertLabFlag("coordination");
+        const source = url.searchParams.get("source")?.trim();
+        if (!source) throw new StapleError("validation", "Supply a source ticket.", { field: "source" });
+        const forConsumers = url.searchParams.getAll("for").flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
+        const all = url.searchParams.get("all");
+        json(res, 200, await readSourceChange(store, {
+          source,
+          from: url.searchParams.get("from")?.trim() || undefined,
+          to: url.searchParams.get("to")?.trim() || undefined,
+          ...(forConsumers.length ? { forConsumers } : {}),
+          includeAll: all === "1" || all === "true",
+          openByPath: coordinationReaders(),
+        }));
+        return;
+      }
+
+      /**
+       * `POST /api/sources/answer` (and `/api/sources/verify`, whose kind defaults to verify): Verify
+       * at rN, File follow-up, Not affected, or a person's Withdraw. `expected` (or `to`) is the
+       * revision the person reviewed; a source that moved since is refused. `expectedFrom` is the
+       * base the change was measured from; a consumer no longer standing there is refused. `answers`
+       * or `refs` answer several at once and report each one, a refusal included, with 200.
+       */
       if (url.pathname === "/api/sources/verify" || url.pathname === "/api/sources/answer") {
         const body = await readBody(req);
         const { store } = handleFor(body.ws as string | undefined);
-        const target = { source: body.source as string, expected: (body.expected ?? body.to) as string | number | undefined };
+        const revisionRef = (value: unknown) => (value ?? undefined) as string | number | undefined;
+        const expectedFrom = revisionRef(body.expectedFrom);
+        const target = {
+          source: body.source as string,
+          expected: revisionRef(body.expected ?? body.to),
+          ...(expectedFrom !== undefined ? { expectedFrom } : {}),
+        };
         const actor = bodyActor(body);
+        // The page is a person's: only a person may withdraw a verdict.
         const person = { via: "ui" };
         const answer = (item: Record<string, unknown>) => ({
           ...item, consumer: item?.consumer ?? item?.ref,
           kind: item?.kind ?? item?.verdict ?? (url.pathname === "/api/sources/verify" ? "verify" : undefined),
         }) as Answer;
-        const result = await withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
+        const result = await withRenumberAcknowledged(body.acknowledgeRenumber === true, async () => {
           if (body.answers !== undefined) {
             if (!Array.isArray(body.answers)) throw new StapleError("validation", "Supply a list of answers.");
             return bulkAnswerSource(store, { ...target, answers: body.answers.map(answer) }, actor, person);
@@ -7110,8 +7193,50 @@ export function startUiServer(options: UiOptions): UiHandle {
             if (!Array.isArray(body.refs)) throw new StapleError("validation", "Supply a list of tickets.");
             return bulkAnswerSource(store, { ...target, answers: body.refs.map(consumer => answer({ ...body, consumer })) }, actor, person);
           }
+          // Only the bulk path checks the base; one answer checked against it reads as one answer.
+          if (expectedFrom !== undefined) {
+            const { results } = await bulkAnswerSource(store, { ...target, answers: [answer(body)] }, actor, person);
+            return singleAnswer(results[0]!);
+          }
           return answerSource(store, { ...answer(body), ...target }, actor, person);
         });
+        json(res, 200, result);
+        return;
+      }
+
+      /**
+       * `GET /api/flow-gates/check?ref=&blocks=`: the coordination gate blocks a flow can compose
+       * (sources-current, verified-current, checkpoints-met), on a ticket or on every ticket a
+       * milestone holds, with the revisions read first. `blocks` is comma-separated; all by default.
+       */
+      if (url.pathname === "/api/flow-gates/check") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        const ref = url.searchParams.get("ref")?.trim();
+        if (!ref) throw new StapleError("validation", "Supply a ticket or milestone.", { field: "ref" });
+        const named = (url.searchParams.get("blocks") ?? "").split(",").map((block) => block.trim()).filter(Boolean);
+        const blocks = named.length ? named : [...COORDINATION_FLOW_GATE_BLOCKS];
+        const checked = await checkCoordinationFlowGates(store, ref, blocks as typeof COORDINATION_FLOW_GATE_BLOCKS[number][], {
+          openByPath: coordinationReaders(),
+        });
+        json(res, 200, { ref, ...checked });
+        return;
+      }
+
+      /** `GET /api/retractable`: what a person may withdraw, and whether only a person may. */
+      if (url.pathname === "/api/retractable") {
+        json(res, 200, { actions: listRetractableActions() });
+        return;
+      }
+
+      /**
+       * `POST /api/retract { kind, input }`: withdraw a recorded action through the retraction
+       * registry. The page is a person, so a person-only action is allowed here.
+       */
+      if (url.pathname === "/api/retract") {
+        const body = await readBody(req);
+        const { store } = handleFor(body.ws as string | undefined);
+        if (typeof body.kind !== "string" || !body.kind.trim()) throw new StapleError("validation", "Name what to withdraw.", { field: "kind" });
+        const result = await retractAction(store, body.kind.trim(), body.input, bodyActor(body), { via: "ui" });
         json(res, 200, result);
         return;
       }
@@ -7129,7 +7254,8 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname.startsWith("/api/relations/")) {
         const action = url.pathname.slice("/api/relations/".length);
-        if (action !== "check" && action !== "set" && action !== "remove") {
+        // `scope` sets or clears the paths a contract or may-affect edge watches (null or [] clears).
+        if (action !== "check" && action !== "set" && action !== "remove" && action !== "scope") {
           json(res, 404, { error: "not found" });
           return;
         }
@@ -7408,7 +7534,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         const handle = handleFor((body.ws as string) ?? undefined);
         const verb = QUEUE_VERBS[url.pathname]!;
         json(res, 200, {
-          ...handle.store.queue().mutate(
+          ...withOrigins(handle.store, handle.store.queue().mutate(
             verb,
             {
               ref: body.ref as string | undefined,
@@ -7425,7 +7551,7 @@ export function startUiServer(options: UiOptions): UiHandle {
               pickup: body.pickup === true ? handle.store.members() : null,
             },
             bodyActor(body),
-          ),
+          )),
           policy: queuePolicyOf(handle),
         });
         return;

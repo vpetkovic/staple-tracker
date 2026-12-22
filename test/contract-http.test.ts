@@ -647,6 +647,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/events",
       // The bytes of one attachment. GET-only. The type is sniffed again on the way out.
       "/api/file",
+      // The coordination gate blocks on a ticket or milestone (sources-current, verified-current, checkpoints-met). GET-only.
+      "/api/flow-gates/check",
       // `staple forecast` / MCP `forecast`: GET-only, a read.
       "/api/forecast",
       /**
@@ -940,6 +942,13 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/queue/reorder",
       // Every workspace's plan, one section each: the Queue page on All workspaces.
       "/api/queues",
+      /**
+       * The retraction registry: `/api/retract` withdraws a recorded action as the page's person
+       * (POST, named in the method gate); `/api/retractable` lists what can be withdrawn (GET-only).
+       * `test/phase4-http-api.test.ts` pins both.
+       */
+      "/api/retract",
+      "/api/retractable",
       "/api/revisions",
       /**
        * Autopilot runs (design/runs.md): the page watches and stops, nothing more. Two reads
@@ -963,6 +972,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/source-repositories",
       "/api/sources/answer",
       "/api/sources/bump",
+      // The source review's narrowed change (DESIGN-SPEC §4.10). GET-only; `test/phase4-http-api.test.ts`.
+      "/api/sources/change",
       "/api/sources/detect",
       "/api/sources/verify",
       "/api/timing/quality",

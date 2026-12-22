@@ -1315,6 +1315,89 @@ export type OverlapPolicy = import("../../../../core/settings-registry.js").Over
 export type VerificationRecord = ReturnType<StandingModule["verificationRecords"]>[number];
 export type SourceRevisionEntry = import("../../../../core/coordination/standing.js").ProducerStanding["history"][number];
 
+/**
+ * PHASE 4: THE SOURCE REVIEW (DESIGN-SPEC §4.10). The narrowed change of a source, the answers to
+ * it, the coordination gate blocks and the retraction registry. Aliases of core's own types where
+ * core exports them; the hand-written ones are pinned in test/contract-ui-types.test.ts.
+ */
+type SourceChangeModule = typeof import("../../../../core/coordination/source-change.js");
+type VerifyModule = typeof import("../../../../core/coordination/verify.js");
+/** One diff row: old and new line numbers, the sign column and the text. */
+export type DiffLine = import("../../../../core/coordination/source-change.js").DiffLine;
+/** A hunk: its `@@` header line and its rows. */
+export type DiffHunk = import("../../../../core/coordination/source-change.js").DiffHunk;
+/** A changed file: whether it is in what the selection watches, and its hunks when drawn open. */
+export type SourceChangeFile = import("../../../../core/coordination/source-change.js").SourceChangeFile;
+/** A ticket that uses the source, with its own coalesced base and how many changed files match it. */
+export type SourceChangeConsumer = import("../../../../core/coordination/source-change.js").SourceChangeConsumer;
+/** `GET /api/sources/change`: the comparison, its consumers and its files (`files: null` when not drawable here). */
+export type SourceChange = Awaited<ReturnType<SourceChangeModule["readSourceChange"]>>;
+/** How the change narrows to what an edge watches: `2 of 9 changed files match`, or spared entirely. */
+export type NarrowedMatch = import("../../../../core/coordination/standing.js").Narrowed;
+
+/** The four answers to a source revision. `withdraw` is a person's, never an agent's. */
+export type SourceAnswerKind = "verify" | "follow_up" | "not_affected" | "withdraw";
+/** One consumer's answer, as `answers[]` carries it. */
+export interface SourceAnswerRow {
+  /** The consumer ticket, `<workspace>:<ref>` from elsewhere. */
+  consumer: string;
+  workspace?: string;
+  kind: SourceAnswerKind;
+  /** Verify: a CI run URL (https), a ticket ref in any workspace, `attachment:<uuid>` or a note. */
+  evidence?: string[];
+  /** Not affected (required) and Withdraw. */
+  reason?: string;
+  /** Verify: a note beside the evidence; File follow-up: recorded on the follow-up verdict. */
+  note?: string;
+  /** Withdraw: the verdict id withdrawn (`VerificationRecord.id`). */
+  supersedes?: string;
+  /** File follow-up: the new ticket's title (defaults to one naming the consumer and revision) and description. */
+  title?: string;
+  description?: string;
+  allowDuplicate?: boolean;
+}
+/**
+ * `POST /api/sources/answer`. `expected` is the revision reviewed (a source that moved since is
+ * refused, `revision_conflict`); `expectedFrom` the base the change was measured from (a
+ * consumer no longer at it is refused, `conflict`). One answer inline, or several in `answers`.
+ */
+export type SourceAnswerInput = {
+  ws?: string;
+  /** The source's ticket, `<workspace>:<ref>` from elsewhere. */
+  source: string;
+  expected?: string | number;
+  expectedFrom?: string | number;
+  actor?: string;
+  acknowledgeRenumber?: boolean;
+} & (SourceAnswerRow | { answers: SourceAnswerRow[] });
+/** A recorded answer (`source_verdicts` row). */
+export type SourceVerdictRecord = import("../../../../core/source-verdicts.js").SourceVerdict;
+/** The follow-up ticket a `follow_up` answer filed, in the consumer's workspace. */
+export type FollowUpIssueRef = import("../../../../core/coordination/verify.js").FollowUpIssue;
+/** One answer's outcome. `already_decided` is someone else's answer at the same revision (E10). */
+export type SourceAnswerResult =
+  | { status: "recorded" | "replayed"; verdict: SourceVerdictRecord; issue?: FollowUpIssueRef; warnings?: string[] }
+  | { status: "created"; verdict: SourceVerdictRecord; issue: FollowUpIssueRef; warnings?: string[] }
+  | { status: "already_decided"; existing: SourceVerdictRecord };
+/** One consumer's outcome in a bulk answer; `refused` carries the error and never undoes the others (E9). */
+export type BulkSourceAnswerRow = import("../../../../core/coordination/verify.js").BulkAnswerResult;
+/** The bulk answer: the source, the revision answered and each consumer's outcome. */
+export type BulkSourceAnswerResult = Awaited<ReturnType<VerifyModule["bulkAnswerSource"]>>;
+
+/** The coordination gate blocks a flow can compose. Pinned against core in test/contract-ui-types.test.ts. */
+export const FLOW_GATE_BLOCKS = ["sources-current", "verified-current", "checkpoints-met"] as const;
+export type FlowGateBlock = (typeof FLOW_GATE_BLOCKS)[number];
+export type FlowGateBlocker = import("../../../../core/coordination/flow-gates.js").FlowGateBlocker;
+export type FlowGateResult = import("../../../../core/coordination/flow-gates.js").FlowGateResult;
+/** `GET /api/flow-gates/check`: whether every block passed, and each block's blockers and notes. */
+export interface FlowGateCheckResponse {
+  ref: string;
+  passed: boolean;
+  results: FlowGateResult[];
+}
+/** `GET /api/retractable`: what can be withdrawn, and whether only a person may. */
+export type RetractableActionInfo = import("../../../../core/coordination/retract.js").RetractableActionInfo;
+
 /** A Uses row: one source this ticket uses, where it stands against it. */
 export interface SourceUse {
   type: "contract" | "may-affect";
@@ -1322,7 +1405,16 @@ export interface SourceUse {
   ref: string;
   workspace: string | null;
   kind: SourceDefinition["kind"] | null;
+  /** The paths this edge watches; empty watches the whole source. */
   watches: string[];
+  /** What the source tracks (its paths, or its tag pattern), for the scope editor. Absent from an older server. */
+  sourceTracks?: string[];
+  /** How the move narrows to what it watches. Absent when nothing moved or the repository is not here. */
+  narrowed?: NarrowedMatch;
+  /** The open follow-up filed for the move: `Behind · follow-up EXE-563`. */
+  followUpRef?: string;
+  /** The follow-up that verified it: `Verified (r2) via EXE-563`. */
+  verifiedVia?: string;
   pin: string | null;
   verifiedAt: string | null;
   revision: string | null;
@@ -1337,6 +1429,7 @@ export interface SourceUse {
 /** A Used by row on a source's card, with where that ticket stands (absent on an older server). */
 export type ProducerUsedBy = ProducerView["usedBy"][number] & Partial<{
   pin: string | null; verifiedAt: string | null; state: PillState; pill: RevisionPill; compatibility: string; speculative: boolean;
+  watches: string[]; narrowed: NarrowedMatch; followUpRef: string; verifiedVia: string;
 }>;
 
 /** The Source card's view: the agreement, plus the revision now, its history and who is behind. */
@@ -1351,6 +1444,8 @@ export type ProducerStandingView = Omit<ProducerView, "usedBy"> & { usedBy: Prod
   behindCount: number;
   mayBeBehindCount: number;
   currentCount: number;
+  /** Tickets the narrowing spared: what they watch did not change. */
+  sparedCount: number;
   standingIncomplete: boolean;
 }>;
 
@@ -1911,6 +2006,8 @@ export interface MilestoneCoordination {
   behindLine?: string | null;
   /** Each checkpoint's revisions and whether it is to verify again. */
   criteria?: CriterionStanding[];
+  /** Tickets of the milestone the narrowing spared on a move. */
+  sparedCount?: number;
 }
 
 /** A member's one cue on a stream card: `behind · r1` (warn), `may be behind · v1.20` (hollow). */
@@ -1944,8 +2041,13 @@ export interface BehindGroup {
   source: { key: string; name: string; ref: string; workspace: string | null };
   revision: string | null;
   revisedAt: string | null;
-  tickets: Array<{ ref: string; workspace: string | null; title: string | null; status: string | null; at: string | null; verifiedAt: string | null; isDone: boolean }>;
+  tickets: Array<{
+    ref: string; workspace: string | null; title: string | null; status: string | null; at: string | null; verifiedAt: string | null; isDone: boolean;
+    watches?: string[]; narrowed?: NarrowedMatch;
+  }>;
   behindCount: number;
+  /** Its tickets the narrowing spared on this move. */
+  sparedCount?: number;
   outsideBehind: number;
   mayBeBehindCount: number;
 }
@@ -1990,6 +2092,8 @@ export interface TrackedSource {
   verdict?: StandingVerdict;
   draft?: { count: number; label: string; newestAt: string | null } | null;
   draftCount?: number;
+  /** Consumers the narrowing spared: what they watch did not change. */
+  sparedCount?: number;
   lastFetchAt?: string | null;
   behindCount?: number;
   mayBeBehindCount?: number;
@@ -2011,6 +2115,10 @@ export interface SourceConsumer {
   pill?: RevisionPill;
   compatibility?: string;
   speculative?: boolean;
+  watches?: string[];
+  narrowed?: NarrowedMatch;
+  followUpRef?: string;
+  verifiedVia?: string;
 }
 
 export interface CheckpointEdge {
@@ -2228,6 +2336,12 @@ export interface EffectiveQueueRow {
   /** The milestone stream the row runs in, when the milestone names streams. */
   streamKey?: string | null;
   streamName?: string | null;
+  /**
+   * Where the ticket came from: `source_review` is a review Staple filed for a moved source,
+   * `finding` a ticket found in another. Absent on a foreign row and from an older server.
+   */
+  originKind?: string;
+  originId?: string | null;
   /** The milestone target date this row inherits. Explains urgency; never reorders. */
   dueAt: string | null;
   /**
