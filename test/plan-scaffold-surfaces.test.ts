@@ -131,6 +131,20 @@ describe("Scaffold on every surface", () => {
     ],
   };
 
+  it("keeps declared paths from MCP update_idea through Scaffold", async () => {
+    const ref = await capture("Scoped build", { maturity: "shaped", plan: READY_PLAN });
+    const paths = ["src/**", "schemas/"];
+    const breakdown = [{ ...READY_PLAN.breakdown![0], paths }];
+    const edited = toolPayload(await mcp.call("update_idea", { ws: WS, ref, plan: { breakdown } }));
+    expect(edited).toMatchObject({ plan: { breakdown: [{ paths }] } });
+    const preview = toolPayload(await mcp.call("scaffold_idea", { ws: WS, ref })) as { scaffold: { fingerprint: string } };
+    const result = toolPayload(await mcp.call("scaffold_idea", {
+      ws: WS, ref, confirm: true, fingerprint: preview.scaffold.fingerprint,
+    })) as { scaffold: { tasks: Array<{ existing: string }> } };
+    const task = toolPayload(await mcp.call("get_task", { ws: WS, ref: result.scaffold.tasks[0]!.existing }));
+    expect(task).toMatchObject({ issue: { paths } });
+  });
+
   it("previews the same on the page, the CLI and MCP, writes nothing, and creates once on confirm", async () => {
     const id = await capture("Scaffold me", { maturity: "shaped", plan: PLAN });
     const page = (await http("/api/plan/scaffold", { ref: id, preview: true })).body.scaffold;

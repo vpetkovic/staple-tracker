@@ -42,7 +42,9 @@ async function serve() {
     return { status: response.status, body: await response.json() };
   };
   return {
+    call,
     get: (path: string) => call(path),
+    patch: (path: string, body: Record<string, unknown>) => call(path, { method: "PATCH", body: JSON.stringify(body) }),
     post: (path: string, body: Record<string, unknown>) => call(path, { method: "POST", body: JSON.stringify(body) }),
   };
 }
@@ -94,6 +96,40 @@ function manual() {
     recordVerdict(on, { consumer, source: identity, kind: "pin", number }, "lee");
   return { store, peer, producer, source, identity, local, consumer: local.identifier, remote, bump, pin };
 }
+
+it("returns contract and may-affect consumers with the same standing as the producer counts", async () => {
+  const { source, local, remote, peer, bump, pin } = manual();
+  pin(1);
+  bump();
+  pin(2, peer, remote.id);
+  const { get } = await serve();
+  const { producer } = ok(await get(`issue?ws=client&ref=${source}`));
+  expect(producer).toMatchObject({ behindCount: 1, currentCount: 1, mayBeBehindCount: 0 });
+  expect(producer.usedBy).toHaveLength(2);
+  expect(producer.usedBy).toEqual(expect.arrayContaining([
+    expect.objectContaining({ identifier: local.identifier, type: "contract", workspace: "client", state: "behind", pin: "r1" }),
+    expect.objectContaining({ identifier: remote.identifier, type: "may-affect", workspace: "other", state: "current", pin: "r2" }),
+  ]));
+});
+
+it("round-trips declared paths through issue creation and PATCH, preserving omitted paths and rejecting invalid edits", async () => {
+  env.workspace("app");
+  const { get, post, patch, call } = await serve();
+  const created = ok(await post("issues?ws=app", { title: "Build app", paths: ["./src/**", "src/**"] }));
+  expect(created.paths).toEqual(["src/**"]);
+  const path = `issues/${created.identifier}`;
+  expect((await call(path, { method: "PATCH", headers: {} })).status).toBe(401);
+  expect((await call(path + "?token=" + ui!.token, {
+    method: "PATCH", headers: { origin: "https://other.example.org" }, body: JSON.stringify({ ws: "app", paths: [] }),
+  })).status).toBe(403);
+  expect((await post(path, { ws: "app", paths: [] })).status).toBe(405);
+  expect(ok(await patch(path, { ws: "app", paths: ["lib/"] })).paths).toEqual(["lib/"]);
+  expect(ok(await patch(path, { ws: "app", title: "Build library" })).paths).toEqual(["lib/"]);
+  expect(await patch(path, { ws: "app", paths: ["../bad"] })).toMatchObject({ status: 409, body: { code: "validation" } });
+  expect(await post("issues", { ws: "app", title: "Invalid", paths: "bad" })).toMatchObject({ status: 409, body: { code: "validation" } });
+  expect(ok(await get(`issue?ws=app&ref=${created.identifier}`)).issue.paths).toEqual(["lib/"]);
+  expect(ok(await patch(path, { ws: "app", paths: [] })).paths).toBeUndefined();
+});
 
 describe("GET /api/sources/change", () => {
   it("narrows to what each consumer watches, coalesces unreviewed revisions and selects with for=", async () => {

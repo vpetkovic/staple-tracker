@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { updateConfig } from "../src/config/file.js";
 import { workspaceAttention } from "../src/core/attention.js";
 import { reconcileSourceReviewTasks, sourceReviewMeta } from "../src/core/coordination/review-tasks.js";
 import { answerSource, sourceReviewOriginId } from "../src/core/coordination/verify.js";
@@ -21,8 +22,8 @@ function setup() {
   bump();
   const ticket = store.createIssue({ title: "Build client" });
   contract(store, producer, ticket);
-  verify(store, ticket, sourceOf(store, producer), { number: 1 });
-  return { store, producer, source, ticket, consumer: ticket.identifier, bump };
+  const verdict = verify(store, ticket, sourceOf(store, producer), { number: 1 });
+  return { store, producer, source, ticket, consumer: ticket.identifier, bump, verdict };
 }
 
 it("coalesces one queued review, guards done, and resolves it without reopening the consumer", async () => {
@@ -149,6 +150,20 @@ it("selects a review in the consumer workspace for a milestone that references i
   });
 });
 
+it("requires a person to withdraw a verdict and attributes the withdrawal to the named person", () => {
+  const { store, source, consumer, verdict } = setup();
+  const args = ["verdict", "withdraw", consumer, "--source", source, "--verdict", verdict.id, "--ws", "client", "--json"];
+  const refused = runCli(args, { STAPLE_HOME: env.home, STAPLE_AGENT: "lee" });
+  expect(refused.status).not.toBe(0);
+  expect(refused.stderr).toContain("--person");
+  const misplaced = runCli([...args, "extra", "--person"], { STAPLE_HOME: env.home });
+  expect(misplaced.status).not.toBe(0);
+  expect(store.listEvents(0, 500).some(event => event.kind === "verdict_withdrawn")).toBe(false);
+  const result = runCli([...args, "--person", "Sam"], { STAPLE_HOME: env.home });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({ status: "recorded", verdict: { actor: "Sam", supersedes: verdict.id } });
+});
+
 it("answers in bulk, withdraws only from CLI, and checks the gates on the same standing", async () => {
   const { store, producer, source, consumer, bump } = setup();
   const second = store.createIssue({ title: "Also uses API" });
@@ -172,7 +187,9 @@ it("answers in bulk, withdraws only from CLI, and checks the gates on the same s
     expect((await call("answer_source", { ref: consumer, source, kind: "withdraw", supersedes: verdict })).isError).toBe(true);
     expect((await call("check_flow_gate", { ref: consumer, blocks: ["sources-current"] })).structuredContent).toMatchObject({ passed: true });
     expect(store.queue().entries()).toHaveLength(0);
-    expect(cli("verdict", "withdraw", consumer, "--source", source, "--verdict", verdict).status).toBe("recorded");
+    updateConfig(env.home, { humanName: "Sam" });
+    expect(cli("verdict", "withdraw", consumer, "--source", source, "--verdict", verdict, "--person"))
+      .toMatchObject({ status: "recorded", verdict: { actor: "Sam" } });
     expect(cli("source", "reconcile").created).toHaveLength(1);
     expect(cli("verify", consumer, "--source", source, "--follow-up", "--title", "Adapt client", "--expected", "r2")).toMatchObject({
       status: "created", issue: { title: "Adapt client" },

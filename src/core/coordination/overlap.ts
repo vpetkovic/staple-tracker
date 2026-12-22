@@ -128,15 +128,15 @@ type ClaimRow = {
 };
 
 function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir: string | null,
-  policy: OverlapPolicy, unchecked: UncheckedBranch[], candidate?: Issue): Claim[] {
+  includeReview: boolean, unchecked: UncheckedBranch[], candidate?: Issue): Claim[] {
   const rows = db.prepare(`SELECT i.id, i.identifier, i.title, i.checkout_agent, i.checkout_at, i.paths,
       s.category, r.body, r.created_at AS worklog_at
     FROM issues i JOIN workspace_statuses s ON s.id=i.status
     LEFT JOIN documents d ON d.issue_id=i.id AND d.key='worklog'
     LEFT JOIN document_revisions r ON r.issue_id=i.id AND r.key=d.key AND r.revision=d.current_revision
-    WHERE ${candidate ? "i.id=?" : `s.category='active' OR (s.category='review' AND ?='warn')
+    WHERE ${candidate ? "i.id=?" : `s.category='active' OR (s.category='review' AND ?)
       OR (i.checkout_agent IS NOT NULL AND s.category NOT IN ('done','cancelled','review'))`}
-    ORDER BY i.rowid`).all(candidate?.id ?? policy) as ClaimRow[];
+    ORDER BY i.rowid`).all(candidate?.id ?? Number(includeReview)) as ClaimRow[];
   const branches = ticketBranches({ db }, rows.map(row => row.id));
   let read: ReturnType<typeof branchReader> | undefined;
   const claims: Claim[] = [];
@@ -173,13 +173,15 @@ function directory(path: string, home: string) {
   return path && isCheckoutBacked(path, home) ? gitDirectory(dirname(path)) : null;
 }
 
-function context(store: WorkspaceStore, options: OverlapOptions) {
+function context(store: WorkspaceStore, options: OverlapOptions, mode: "observe" | "predict" = "observe") {
   const policy = options.policy ?? store.getSetting("queue.overlapPolicy") as OverlapPolicy;
   const home = options.home ?? stapleHome();
   const repositoryId = repositoryOf(store);
   const path = databaseFile(store.db) ?? "";
   const dir = options.repoRoot ? gitDirectory(options.repoRoot) : directory(path, home);
-  return { policy, home, repositoryId, path, dir };
+  // In review, an unmerged branch remains visible but cannot hold a new pickup.
+  const includeReview = mode === "observe" || policy === "warn";
+  return { policy, home, repositoryId, path, dir, includeReview };
 }
 
 // A queue read can predict many candidates. Share only the live side within
@@ -187,14 +189,14 @@ function context(store: WorkspaceStore, options: OverlapOptions) {
 function liveClaims(store: WorkspaceStore, options: OverlapOptions, ctx = context(store, options)) {
   const read = () => readClaims(store, options, ctx);
   if (options.hub || options.openByPath) return read();
-  return store.inScope(JSON.stringify(["overlap", ctx.policy, ctx.dir, ctx.home]), read);
+  return store.inScope(JSON.stringify(["overlap", ctx.policy, ctx.includeReview, ctx.dir, ctx.home]), read);
 }
 
 /** Read each registered database through the hub's identity checks. Keep no foreign handles. */
 function readClaims(store: WorkspaceStore, options: OverlapOptions, ctx: ReturnType<typeof context>) {
-  const { policy, home, repositoryId, path, dir } = ctx;
+  const { policy, home, repositoryId, path, dir, includeReview } = ctx;
   const uncheckedBranches: UncheckedBranch[] = [];
-  const claims = claimsIn(store.db, store.slug, repositoryId, dir, policy, uncheckedBranches);
+  const claims = claimsIn(store.db, store.slug, repositoryId, dir, includeReview, uncheckedBranches);
   const records = decisionsIn(store.db, repositoryId);
   function collect(hub: DatabaseSync) {
     const peers = hub.prepare("SELECT prefix, path, repository_id FROM workspaces WHERE path <> ? AND repository_id IS NOT NULL ORDER BY slug").all(path);
@@ -203,7 +205,7 @@ function readClaims(store: WorkspaceStore, options: OverlapOptions, ctx: ReturnT
         const otherDir = directory(String(peer.path), home);
         if (peer.repository_id !== repositoryId && !sameCheckout(dir, otherDir)) continue;
         readRegistered(hub, "prefix", String(peer.prefix), (db, row) => {
-          const other = claimsIn(db, row.slug, row.repositoryId, otherDir, policy, uncheckedBranches);
+          const other = claimsIn(db, row.slug, row.repositoryId, otherDir, includeReview, uncheckedBranches);
           for (const c of other) {
             if (!claims.some(h => h.ticket.repositoryId === row.repositoryId && h.ticket.issueId === c.ticket.issueId)) claims.push(c);
           }
@@ -240,9 +242,9 @@ function compareClaims(live: ReturnType<typeof liveClaims>, target?: Claim): Ove
 }
 
 export function predictOverlap(store: WorkspaceStore, issue: Issue, options: OverlapOptions = {}): OverlapPrediction {
-  const ctx = context(store, options);
+  const ctx = context(store, options, "predict");
   const unchecked: UncheckedBranch[] = [];
-  const [candidate] = claimsIn(store.db, store.slug, ctx.repositoryId, ctx.dir, ctx.policy, unchecked, issue);
+  const [candidate] = claimsIn(store.db, store.slug, ctx.repositoryId, ctx.dir, ctx.includeReview, unchecked, issue);
   if (!candidate || (!candidate.files.size && !candidate.hasBranch)) {
     return { policy: ctx.policy, checked: false, predictionSkipped: "no_declared_paths_or_branch",
       overlaps: [], uncheckedBranches: [], decisions: [], held: false };

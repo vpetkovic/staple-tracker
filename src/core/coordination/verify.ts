@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { stapleHome } from "../../config/home.js";
+import { relationScopes } from "../cloud/apply.js";
 import { milestoneCheckpointLinks, readTypedEdges } from "../cloud/coordination.js";
 import { openDb, openReadOnlyDb } from "../db.js";
 import { insertEvent } from "../event-log.js";
@@ -348,7 +349,8 @@ function copyEdgeScope(consumer: WorkspaceStore, from: string, to: string, sourc
     consumer.db.prepare("UPDATE relations SET scope = ? WHERE blocked_id = ? AND blocker_id = ? AND type IN ('contract', 'may-affect')")
       .run(scope, to, source.issueId);
   }
-  consumer.journal.record({ entity: "relation", entityId: to, verb: "update", payload: { typed: readTypedEdges(consumer.db, to) }, actor });
+  const payload = { typed: readTypedEdges(consumer.db, to), ...(!foreign ? { scope: relationScopes(consumer.db, to) } : {}) };
+  consumer.journal.record({ entity: "relation", entityId: to, verb: "update", payload, actor });
 }
 
 /** Coordinated milestones of the consumer's own workspace holding it: as a member, or by reference. */

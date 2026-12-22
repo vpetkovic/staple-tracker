@@ -33,7 +33,7 @@ import {
   type GitSource, type RevisionEntry, type SourceRevision as GitReading,
 } from "../source-revisions.js";
 import {
-  hasRevision, listVerdicts, pendingPins, pinResolutionAt, resolvePendingPins,
+  currentPins, hasRevision, listVerdicts, pinResolutionAt, resolvePendingPins, settleAwaitingAgreement,
   type SourceRevision as Revision, type SourceVerdict, type VerdictSource,
 } from "../source-verdicts.js";
 import { producerFact, type SourceDefinition } from "../sources.js";
@@ -810,6 +810,7 @@ export function sourceVerdict(now: SourceNow): Verdict {
 }
 
 export interface ConsumerStanding {
+  claimedBy: string | null;
   workspace: string | null;
   issueId: string;
   ref: string;
@@ -946,7 +947,8 @@ export class Standing {
     const users = this.users(sourceKey);
     const usedBy = users.map((edge): ConsumerStanding => ({
       workspace: edge.consumer.workspace, issueId: edge.consumer.issueId, ref: edge.consumer.identifier, title: edge.consumer.title,
-      status: edge.consumer.status, category: edge.consumer.category, type: edge.type, watches: edge.watches, pin: edge.baseline.label,
+      claimedBy: edge.consumer.claimedBy, status: edge.consumer.status, category: edge.consumer.category,
+      type: edge.type, watches: edge.watches, pin: edge.baseline.label,
       narrowed: edge.narrowed, followUpRef: edge.followUpRef, verifiedVia: edge.verifiedVia,
       verifiedAt: edge.verifiedAt, state: edge.state, pill: edge.pill, compatibility: edge.compatibility.text,
       speculative: edge.speculative, isDone: DONE(edge.consumer.category),
@@ -1232,10 +1234,17 @@ export function verificationRecords(standing: Standing, ticket: { repositoryId: 
  * the git read runs outside any transaction, each answer in its own short mutation.
  */
 export async function resolveStandingPins(store: WorkspaceStore, actor = "staple", options: StandingOptions = {}) {
-  const pending = pendingPins(store.db);
+  // Include overrides in the same batched producer read. Only agreed sources can settle them.
+  const pending = currentPins(store.db).filter(pin => !hasRevision(pin));
   if (!pending.length) return [];
   const input = gatherStanding(store, { consumers: [...new Set(pending.map(pin => pin.consumerIssueId))]
     .map(issueId => ({ repositoryId: readStoredRepositoryId(store.db) ?? "", issueId })) }, options);
+  if (pending.some(pin => pin.reason === "awaiting_agreement")) {
+    settleAwaitingAgreement(store, actor, source => {
+      const node = input.sources.get(ticketKey(source));
+      return node?.fact?.state === "agreed" ? agreedAt(node) : null;
+    });
+  }
   const resolve = sourceResolver();
   return resolvePendingPins(store, async pin => {
     const node = input.sources.get(`${pin.sourceRepositoryId}/${pin.sourceIssueId}`);

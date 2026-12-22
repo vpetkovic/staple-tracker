@@ -9,7 +9,8 @@ import { attentionList, workspaceAttention } from "../src/core/attention.js";
 import { dayOf, forgetRevisions, primeStanding, readStanding, resolveStandingPins, standingFromMemory } from "../src/core/coordination/standing.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { readGitRevision } from "../src/core/source-revisions.js";
-import { currentPins } from "../src/core/source-verdicts.js";
+import { bindJournal } from "../src/core/journal.js";
+import { currentPins, listVerdicts } from "../src/core/source-verdicts.js";
 import { bumpSource, editSource } from "../src/core/sources.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { at, contract, read, refOf, sourceOf, standingHome, verify } from "./fixtures/standing-support.js";
@@ -112,6 +113,38 @@ describe("a source on repository paths", () => {
     expect(standing.verification(refOf(api, conformance)).text).toBe("Verified · r3");
     await primeStanding([api]);
     expect(behindRows(api)).toEqual([]);
+  });
+
+  it("settles a foreign override checkout at agreement and journals its historical revision once", async () => {
+    const repo = repository("schema");
+    const commit = repo.commit("schema.json", "agreed", at(-1));
+    mapRepository(repo.name, repo.dir);
+    const fds = workspace("fds");
+    const api = workspace("api");
+    bindJournal(api.db, "device-api");
+    const producer = fds.createIssue({ title: "Schema" });
+    const consumer = api.createIssue({ title: "Generate client" });
+    contract(api, producer, consumer);
+    api.checkoutIssue(consumer.id, "sam", undefined, { overrideReason: "Proceed before agreement" });
+    const [waiting] = currentPins(api.db);
+    expect(waiting?.reason).toBe("awaiting_agreement");
+    expect(await resolveStandingPins(api)).toEqual([]);
+
+    const agreed = editSource(fds, producer.id, { action: "agree", definition: {
+      kind: "paths", name: "Schema", repository: repo.name, paths: ["schema.json"],
+    } }, "lee");
+    const instant = agreed.source!.agreement!.at;
+    repo.commit("schema.json", "later", at(1));
+    await resolveStandingPins(api);
+    const pins = listVerdicts(api.db, { kinds: ["pin"] });
+    const agreement = pins.find(pin => pin.reason === "agreement");
+    expect(agreement).toMatchObject({ at: instant, supersedes: waiting!.id, sourceIssueId: producer.id });
+    expect(currentPins(api.db)).toMatchObject([{ reason: "resolved", commit, at: instant, supersedes: agreement!.id }]);
+    expect(await resolveStandingPins(api)).toEqual([]);
+    expect(api.db.prepare(`SELECT json_extract(payload, '$.reason') AS reason, json_extract(payload, '$.commit') AS sha
+      FROM sync_outbox WHERE entity = 'verdict' AND verb = 'create' ORDER BY client_seq`).all()).toEqual([
+      { reason: "awaiting_agreement", sha: null }, { reason: "agreement", sha: null }, { reason: "resolved", sha: commit },
+    ]);
   });
 
   it("resolves a checkout pin lazily, reads an in-progress ticket as behind without reopening, and records the pin when writable", async () => {

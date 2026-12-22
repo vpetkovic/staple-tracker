@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { workspaceAttention } from "../src/core/attention.js";
 import { writeCheckpoint } from "../src/core/checkpoint.js";
 import {
   activeDeferralFor, clearOverlapDecision, detectObservedOverlaps, listWorkspaceOverlaps,
@@ -262,6 +263,34 @@ function scratch() {
 }
 
 describe("Git evidence and workspace boundaries", () => {
+  it("observes an unmerged review branch in the Inbox under hold without blocking pickup", () => {
+    const { close, repo, workspace } = scratch();
+    try {
+      const dir = repo("app");
+      const store = workspace(dir, "app");
+      store.setSetting("labs.coordination", true, "vp", { via: "settings" });
+      store.setSetting("queue.overlapPolicy", "hold", "vp");
+      const base = git(dir, "rev-parse", "HEAD");
+      git(dir, "switch", "-qc", "topic");
+      writeFileSync(join(dir, "a.ts"), "a");
+      git(dir, "add", "a.ts");
+      git(dir, "commit", "-qm", "change a");
+      const review = live(store, "ada");
+      setTicketBranch(store, review.id, { branch: "topic", base }, "ada");
+      store.updateIssue(review.id, { status: "in_review" }, "ada");
+      const next = store.createIssue({ title: "Edit a", paths: ["a.ts"] });
+      expect(predictOverlap(store, next)).toMatchObject({ policy: "hold", held: false, overlaps: [] });
+      const active = store.checkoutIssue(next.id, "lee");
+      const scan = detectObservedOverlaps(store, active);
+      expect(scan).toMatchObject({ policy: "hold", overlaps: [{ other: { issueId: review.id }, files: ["a.ts"] }] });
+      const pairKey = scan.overlaps[0]!.pairKey;
+      expect(listWorkspaceOverlaps(store).overlaps).toMatchObject([{ pairKey }]);
+      expect(workspaceAttention(store).filter(row => row.kind === "overlap")).toMatchObject([{ group: "overlap:" + pairKey }]);
+      git(dir, "branch", "-f", "main", "HEAD");
+      expect(listWorkspaceOverlaps(store).overlaps).toEqual([]);
+    } finally { close(); }
+  });
+
   it("caches a branch diff by commit, reads tracking refs and notes missing branches", () => {
     const { root, close, repo, workspace } = scratch();
     try {

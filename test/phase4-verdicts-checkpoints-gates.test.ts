@@ -17,6 +17,7 @@ import {
 } from "../src/core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../src/core/coordination/retract.js";
 import { answerSource, bulkAnswerSource, followUpKey, sourceReviewOriginId, verifySource } from "../src/core/coordination/verify.js";
+import { bindJournal } from "../src/core/journal.js";
 import { heldMarks } from "../src/core/milestone-marks.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { listVerdicts, pinnedEdges, recordVerdict } from "../src/core/source-verdicts.js";
@@ -108,6 +109,24 @@ describe("follow-up filing", () => {
     expect(issueCount(store, followUp.title)).toBe(1);
     expect(listVerdicts(store.db, { kinds: ["follow_up"] })).toHaveLength(1);
     expect(store.getIssue(consumer)).toEqual(before);
+  });
+
+  it("journals the watched scope copied to the follow-up's local relation", async () => {
+    bindJournal(store.db, "device-client");
+    const { source, producer, consumer, pin, bump } = setup();
+    const scope = ["sdk/api/**"];
+    store.relation("scope", { producer: source, consumer, scope }, "sam");
+    pin(1);
+    bump();
+    const result = await answerSource(store, { source, consumer, kind: "follow_up" }, "sam");
+    if (result.status !== "created") throw new Error("Expected a new follow-up");
+    const followUp = result.issue.id;
+    expect(store.relation("check", { producer: source, consumer: followUp, type: "contract" }).scope).toEqual(scope);
+    const op = store.db.prepare(`SELECT payload FROM sync_outbox WHERE entity = 'relation' AND entity_id = ?
+      ORDER BY client_seq DESC LIMIT 1`).get(followUp);
+    expect(JSON.parse(String(op?.payload))).toMatchObject({
+      typed: [{ type: "contract" }], scope: [{ issueId: producer.id, type: "contract", scope, createdAt: expect.any(String) }],
+    });
   });
 
   it("files a follow-up against an unreleased draft while Verify and Not affected stay closed", async () => {

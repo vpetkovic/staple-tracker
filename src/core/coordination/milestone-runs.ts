@@ -26,7 +26,7 @@ import type { WorkspaceStore } from "../store.js";
 import { ticketBranches } from "../ticket-branch.js";
 import { MAX_TREE_DEPTH, StapleError } from "../types.js";
 import { readRegistered } from "../workspace-tickets.js";
-import { activeDeferralFor, listWorkspaceOverlaps, predictOverlap, type OverlapFile, type OverlapPair, type OverlapTicket } from "./overlap.js";
+import { activeDeferralFor, listWorkspaceOverlaps, predictOverlap, type OverlapFile, type OverlapPair, type OverlapTicket, type UncheckedBranch } from "./overlap.js";
 import { resolveGates, type SpeculativeContract } from "./resolver.js";
 
 export interface MilestoneRunStore {
@@ -171,6 +171,7 @@ export interface MilestoneRunGroup {
   overlapPoliciesDiffer: boolean;
   runs: GroupedRun[];
   overlaps: GroupedOverlap[];
+  uncheckedBranches: UncheckedBranch[];
   heldBeforeTake: HeldBeforeTake[];
   tiles: GroupedTiles;
   ticketsTaken: GroupedTicketTaken[];
@@ -393,6 +394,10 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
   const groupTickets = new Set([...currentOf.keys()]);
   for (const [repositoryId, set] of memberSets) for (const id of set.ids) groupTickets.add(`${repositoryId}:${id}`);
   const overlaps: GroupedOverlap[] = [];
+  const unchecked = new Map<string, UncheckedBranch>();
+  const collectUnchecked = (branches: UncheckedBranch[]) => {
+    for (const branch of branches) unchecked.set(JSON.stringify([branch.workspace, branch.identifier, branch.branch]), branch);
+  };
   const seenPairs = new Set<string>();
   const scanned = new Set<string>();
   const participants = new Map<string, MilestoneRunStore>([...memberSets.entries()].map(([repositoryId, set]) => [repositoryId, set.ws] as const));
@@ -407,6 +412,7 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
     } catch {
       continue;
     }
+    collectUnchecked(scan.uncheckedBranches);
     for (const pair of scan.overlaps) {
       const a = `${pair.issue.repositoryId}:${pair.issue.issueId}`;
       const b = `${pair.other.repositoryId}:${pair.other.issueId}`;
@@ -468,6 +474,7 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
         continue;
       }
       const prediction = safe(() => predictOverlap(store, issue, { policy, openByPath: options.openByPath, ...(hub ? { hub } : {}) }));
+      if (prediction) collectUnchecked(prediction.uncheckedBranches);
       if (prediction?.held) {
         handled.add(row.issueId);
         const others = [...new Set(prediction.overlaps.map((pair) => pair.other.identifier))];
@@ -534,6 +541,7 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
     overlapPoliciesDiffer: policies.size > 1,
     runs,
     overlaps,
+    uncheckedBranches: [...unchecked.values()],
     heldBeforeTake,
     tiles: {
       done, total, openTotal: total - done, atWork, ready: upNext.length, heldByGraph: heldByGraph.length,

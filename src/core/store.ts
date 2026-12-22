@@ -3645,8 +3645,9 @@ export class WorkspaceStore {
       if (scope) {
         const source = (db: DatabaseSync) => producerFact(db, issueId)?.source?.definition;
         const definition = repositoryId ? withHub(stapleHome(), null, hub => readRegistered(hub, "repository_id", repositoryId, source)) : source(this.db);
-        if (definition?.kind === "paths") {
-          const outside = scope.find(watch => !definition.paths.some(path =>
+        if (definition && "paths" in definition && definition.paths?.length) {
+          const tracked = definition.paths;
+          const outside = scope.find(watch => !tracked.some(path =>
             pathsOverlap(watch, path) || (!/[*?]/.test(path) && pathsOverlap(watch, path + "/"))));
           if (outside) throw new StapleError("validation", `Watched path ${outside} is outside the paths tracked by ${definition.name}.`);
         }

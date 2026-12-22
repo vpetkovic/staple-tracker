@@ -94,12 +94,7 @@ export function issueStandingFields(
     }) } : {}),
     ...(producer && source ? { producer: {
       ...producer,
-      usedBy: producer.usedBy.map(row => {
-        const standingRow = source.usedBy.find(item => item.issueId === row.issueId && item.workspace === row.workspace);
-        return standingRow ? { ...row, watches: standingRow.watches, narrowed: standingRow.narrowed,
-          followUpRef: standingRow.followUpRef, verifiedVia: standingRow.verifiedVia, pin: standingRow.pin, verifiedAt: standingRow.verifiedAt, state: standingRow.state,
-          pill: standingRow.pill, compatibility: standingRow.compatibility, speculative: standingRow.speculative } : row;
-      }),
+      usedBy: source.usedBy.map(({ ref, ...row }) => ({ ...row, identifier: ref })),
       revision: source.revision, revisedAt: source.revisedAt, commit: source.commit, verdict: source.verdict,
       draft: source.draft, lastFetchAt: source.lastFetchAt, history: source.history,
       sparedCount: source.sparedCount, behindCount: source.behindCount, mayBeBehindCount: source.mayBeBehindCount, currentCount: source.currentCount,

@@ -1327,7 +1327,8 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
                      [--expected <revision>] [--json]  repeat --evidence for additional items
   verify <ref...> --source <producer> --not-affected -m <reason> [--expected <revision>]
   verify <ref...> --source <producer> --follow-up [--title <text>] [--expected <revision>]
-  verdict withdraw <ref> --source <producer> --verdict <id> [--reason <text>]  person only
+  verdict withdraw <ref> --source <producer> --verdict <id> --person [<name>] [--reason <text>]
+              Only a person can withdraw a verdict. Omit the name to use your configured humanName.
   source change <source> [--from <rev>] [--to <rev>] [--for <consumer>] [--all]
   source reconcile                      queue reviews for confirmed changes and retire stale ones
   source set <ref> --name <name> --kind paths|tags|outcome|manual
@@ -2854,13 +2855,22 @@ async function main() {
     case "verdict": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
         ...common, source: { type: "string" }, verdict: { type: "string" }, reason: { type: "string", short: "m" },
+        person: { type: "boolean" },
       } });
-      if (positionals[0] !== "withdraw" || positionals.length !== 2 || !values.source || !values.verdict) {
-        throw new StapleError("validation", "Use staple verdict withdraw <ref> --source <source> --verdict <id>.");
+      if (positionals[0] !== "withdraw" || !positionals[1] || positionals.length > 3 || !values.source || !values.verdict) {
+        throw new StapleError("validation", "Use staple verdict withdraw <ref> --source <source> --verdict <id> --person [<name>].");
       }
+      if (!values.person) throw new StapleError("forbidden", "Only a person can withdraw a verdict. Supply --person.");
+      const explicitName = positionals[2];
+      if (explicitName !== undefined && rest[rest.indexOf("--person") + 1] !== explicitName) {
+        throw new StapleError("validation", "Put the name immediately after --person.");
+      }
+      const name = explicitName?.trim() ?? configuredHumanName();
+      if (!name) throw new StapleError("validation", '--person needs your name. Supply --person <name> or run `staple config set humanName "Your Name"` first.');
+      assertNotReservedActor(name);
       const result = await answerSource(getStore(values).store, {
         consumer: positionals[1]!, source: values.source, kind: "withdraw", supersedes: values.verdict, reason: values.reason,
-      }, agentName(), { via: "cli" });
+      }, name, { via: "cli" });
       if (values.json) outJson(result);
       else console.log(`${positionals[1]} · withdrawal ${result.status} for ${values.verdict}`);
       break;

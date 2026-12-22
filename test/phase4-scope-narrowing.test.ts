@@ -70,6 +70,17 @@ describe("watched paths", () => {
     }
   });
 
+  it("bounds watched paths on a tags source that tracks a subset of its repository", () => {
+    const store = env.workspace("fds");
+    const producer = store.createIssue({ title: "Release" });
+    editSource(store, producer.id, { action: "agree", definition: {
+      name: "SDK", kind: "tags", repository: "github.com/team/fds", pattern: "v*", paths: ["sdk"],
+    } }, "vp");
+    const pair = { producer: producer.id, consumer: store.createIssue({ title: "Client" }).id, type: "contract" };
+    expect(() => store.relation("set", { ...pair, scope: ["docs/**"] })).toThrow(/docs.*outside.*SDK/);
+    expect(store.relation("set", { ...pair, scope: ["sdk/api/**"] }).scope).toEqual(["sdk/api/**"]);
+  });
+
   it("syncs seeded local scope, incremental edits and clears on protocol 6", async () => {
     const repo = "5eed0000-0000-4000-8000-0000000001a2";
     const server = new FakeSyncServer({ repositoryId: repo });

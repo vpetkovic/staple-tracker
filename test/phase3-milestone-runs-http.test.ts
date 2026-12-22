@@ -13,6 +13,7 @@ import {
   listGroupedMilestoneRuns, pauseMilestoneRunGroup, repositoryOf, stopMilestoneRunGroup, type MilestoneRunStore,
 } from "../src/core/coordination/milestone-runs.js";
 import { listWorkspaceOverlaps, recordOverlapDecision } from "../src/core/coordination/overlap.js";
+import { setTicketBranch } from "../src/core/ticket-branch.js";
 import { databaseFile } from "../src/core/run-attachment.js";
 import { buildBrief } from "../src/core/run-brief.js";
 import { editSource } from "../src/core/sources.js";
@@ -65,6 +66,21 @@ function world() {
 const stores = (...list: WorkspaceStore[]): MilestoneRunStore[] => list.map((store) => ({ slug: store.slug, store }));
 
 describe("a workspace's part of a milestone another workspace owns", () => {
+  it("reports remote-only branches once across the milestone workspaces and pickup predictions", () => {
+    const { api, fds, t1, t2, milestone } = world();
+    fds.runs().start({ actor: "fds-bot", scope: `api:${milestone.identifier}` });
+    expect(fds.runs().continue({ actor: "fds-bot" })).toMatchObject({ action: "take", ref: t1.identifier });
+    setTicketBranch(fds, t1.id, { branch: "elsewhere" }, "fds-bot");
+    setTicketBranch(fds, t2.id, { branch: "remote-docs" }, "lee");
+    fds.queue().enqueue(t2.id);
+    const [group] = listGroupedMilestoneRuns(null, stores(api, fds));
+    expect(group!.uncheckedBranches).toEqual([{
+      identifier: t1.identifier, workspace: "fds", branch: "elsewhere", reason: "branch_not_on_this_computer",
+    }, {
+      identifier: t2.identifier, workspace: "fds", branch: "remote-docs", reason: "branch_not_on_this_computer",
+    }]);
+  });
+
   it("starts a milestone-ref run, records who started it, where each ticket was taken and its speculative cue", () => {
     const { api, fds, lib, producer, t1, milestone } = world();
     const runs = fds.runs();
