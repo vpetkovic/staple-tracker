@@ -81,7 +81,7 @@ describe("the owner's plan tweaks", () => {
     } finally { db.close(); }
   });
   it.each([false, true])("shares the drawer's strip and Radix accessibility, sheet=%s", sheet => {
-    const html = renderToStaticMarkup(<Tabs value="ideas"><DetailTabStrip sheet={sheet} label="Plan lens" items={[{ id: "ideas", label: "Ideas" }, { id: "horizons", label: "Horizons" }]} /></Tabs>);
+    const html = renderToStaticMarkup(<Tabs value="ideas"><DetailTabStrip sheet={sheet} compact label="Plan lens" items={[{ id: "ideas", label: "Ideas" }, { id: "horizons", label: "Horizons" }]} /></Tabs>);
     expect(html).toContain('aria-label="Plan lens"');
     expect(html).toContain('role="tablist"');
     expect(html).toContain('role="tab"');
