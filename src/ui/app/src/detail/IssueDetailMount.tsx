@@ -56,7 +56,6 @@ import {
   whenHistoryIsFree,
 } from "@/lib/back-to-close";
 import { issueHistoryStep, readIssueUrl, resolveIssueWorkspace, sameIssue, withIssue } from "@/lib/issue-url";
-import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { useSession, type Selection, type StapleSession } from "@/lib/session";
 import {
   askRecordPage,
@@ -74,56 +73,15 @@ import {
 } from "@/lib/record-page";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
-import { loadMode, otherMode, panelClass, presentationFor, saveMode, SHEET_BELOW, type DetailMode } from "./drawer";
+import { otherMode, panelClass, type DetailMode } from "./drawer";
 import { lazyNamed } from "@/lib/lazy";
 import { LoadingState } from "@/views/ViewChrome";
-import { focusRow } from "./focus-return";
-import { backInDrawer, emptyDrawer, readableDrawerRef, rememberTab, visitDrawer } from "./drawer-history";
-import { neighbours, type NavTarget } from "./navigation";
+import { readableDrawerRef } from "./drawer-history";
+import { useDetailFrame } from "./use-detail-frame";
 import "./detail.css";
 
-/** `window.localStorage` can throw on ACCESS, not just on use, when site data is blocked. */
 /** The kinds a record page shows (a horizon is a milestone too, and the panel corrects that once it loads). */
 const RECORD_KINDS: ReadonlySet<string> = new Set(["idea", "epic", "milestone"]);
-
-function safeStorage(): Storage | undefined {
-  try {
-    return window.localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * "Is this event coming out of somewhere the user is TYPING?" is `isTyping` from
- * lib/keyboard.ts — the same answer the create shortcut and the rail's shortcuts use,
- * so no two surfaces can disagree about it (it counts a SELECT, which a local copy here
- * once did not). The panel contains an inline title editor, a label composer and a
- * comment box; a hotkey that fires while one of them has the caret is not a hotkey, it
- * is data loss with a keyboard shortcut.
- */
-
-/**
- * The viewport width as the sheet rule sees it: below `SHEET_BELOW` or not. Asked through
- * `matchMedia` and kept live, so rotating a tablet moves between sheet and drawer.
- */
-function readViewportWidth(): number {
-  const narrow =
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia(`(max-width: ${SHEET_BELOW - 1}px)`).matches;
-  return narrow ? 0 : Number.POSITIVE_INFINITY;
-}
-
-function useViewportWidth(): number {
-  const [width, setWidth] = useState(readViewportWidth);
-  useEffect(() => {
-    const onResize = () => setWidth(readViewportWidth());
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-  return width;
-}
 
 /**
  * THE OPEN TICKET IS IN THE ADDRESS — `?issue=STA-12` (lib/issue-url.ts).
@@ -425,13 +383,6 @@ export function IssueDetailMount() {
   const session = useSession();
   const selection = session.selection;
 
-  /**
-   * The mode lives here rather than in the panel, and that is deliberate: the panel
-   * is keyed per issue and remounts every time you open a different one, so a mode
-   * held down there would silently collapse back to `drawer` on every navigation.
-   * It is a preference about how you are working, not a property of the ticket.
-   */
-  const [mode, setMode] = useState<DetailMode>(() => loadMode(safeStorage()));
   /*
    * In the unified workflow, the record is drawn in the content card. A different selection
    * opens a drawer over that page. A task opened from a list keeps the stored mode.
@@ -441,22 +392,7 @@ export function IssueDetailMount() {
   const host = unified ? recordBehindDrawer(selection) : null;
   const pageShown = unified && page !== null && !host;
   // Keep ticket steps local to the drawer. Browser Back still dismisses one overlay.
-  // Reconcile before rendering the keyed panel so it starts on the right tab.
   const drawerSelection = pageShown ? null : selection;
-  const [savedHistory, setHistory] = useState(emptyDrawer);
-  const history = visitDrawer(savedHistory, drawerSelection);
-  if (history !== savedHistory) setHistory(history);
-  const onTab = useCallback((id: string, identifier: string, tab: string) => {
-    setHistory(current => rememberTab(current, id, identifier, tab));
-  }, []);
-  const previous = history.stack.at(-1);
-  const goBack = () => {
-    if (!previous) return;
-    setHistory(backInDrawer(history));
-    session.open(previous.workspace, previous.ref);
-    // Keep the original URL and list position even if sync has reassigned its number.
-    if (previous.id) session.pin(previous.workspace, previous.ref, previous.id);
-  };
   /** The panel's answer: the open ticket is a feature or a milestone (reported only while unified). */
   const [record, setRecord] = useState<{ key: string; record: boolean } | null>(null);
   const selectionKey = selection ? `${selection.workspace}:${selection.ref}` : null;
@@ -479,8 +415,22 @@ export function IssueDetailMount() {
   useEffect(() => {
     if (!host) setNestedMode("drawer");
   }, [host]);
-  const detailMode = isRecord ? "drawer" : host ? nestedMode : mode;
-  const presentation = presentationFor(useViewportWidth(), detailMode);
+
+  /*
+   * The frame (use-detail-frame.ts): Previous/Next and J/K over the list behind, the drawer's
+   * history and Alt+← Back, the remembered mode, focus return, the dialog's name and the
+   * navigation announcement. The same frame drives the graph's drawer (GraphFullscreen.tsx).
+   */
+  const frame = useDetailFrame({
+    selection: drawerSelection,
+    order: session.visibleOrder,
+    rows,
+    open: session.open,
+    pin: session.pin,
+    mode: isRecord ? "drawer" : host ? nestedMode : undefined,
+  });
+  const detailMode = isRecord ? "drawer" : host ? nestedMode : frame.mode;
+  const { presentation } = frame;
   /*
    * Back to the drawer from the page: the focus goes to the drawer, not with the page that held it
    * (Radix focuses on open only once its content has mounted afresh, and a drawer that was still
@@ -491,21 +441,18 @@ export function IssueDetailMount() {
     const back = wasShown.current && !pageShown;
     wasShown.current = pageShown;
     if (!back || selection === null) return;
-    const frame = requestAnimationFrame(() => {
+    const animation = requestAnimationFrame(() => {
       const drawer = document.querySelector<HTMLElement>("[data-detail-overlay][data-state='open']");
       if (drawer && !drawer.contains(document.activeElement)) drawer.focus({ preventScroll: true });
     });
-    return () => cancelAnimationFrame(frame);
+    return () => cancelAnimationFrame(animation);
   }, [pageShown, selection]);
   const onRecord = useCallback((key: string, value: boolean) => setRecord((current) => (current?.key === key && current.record === value ? current : { key, record: value })), []);
+  const frameToggle = frame.toggleMode;
   const toggleMode = useCallback(() => {
     if (host) return setNestedMode(otherMode);
-    setMode((current) => {
-      const next = otherMode(current);
-      saveMode(safeStorage(), next);
-      return next;
-    });
-  }, [host]);
+    frameToggle();
+  }, [host, frameToggle]);
 
   /**
    * `useResource` requires a handler, and this one deliberately does almost nothing.
@@ -520,45 +467,7 @@ export function IssueDetailMount() {
     /* handled by App.tsx, over the window channel api.ts broadcasts on */
   }, []);
 
-  /**
-   * PREV/NEXT (R6 / STA-106). The logic is all in navigation.ts; what is here is the
-   * wiring, and the one thing worth defending is where it lives. The mount already
-   * holds `session` and already owns the frame-level controls (the mode toggle sits
-   * next to these), so the panel keeps taking a small, explicit set of props instead
-   * of learning how to find the list it is floating over.
-   *
-   * Two dependencies, and no more, because `session.visibleOrder` is plain data held
-   * behind a value-equality guard: an unchanged list on the 1.5s poll is the SAME
-   * array, so this memo sleeps through every tick that did not actually reorder
-   * anything, and wakes for every one that did. That guard is the whole reason this
-   * can be an ordinary derivation — the first cut of this ticket had to read the
-   * rendered treegrid during render, and depend on `session.version` to know when to
-   * bother, because there was no published order to depend on instead.
-   */
-  const nav = useMemo(
-    () => neighbours(session.visibleOrder, selection),
-    [session.visibleOrder, selection],
-  );
-
-  const navigate = useCallback(
-    (target: NavTarget | null) => {
-      // `session.open()` is the single navigation primitive, and using it is what
-      // makes the list highlight follow for free: TreeView passes
-      // `currentRef={selection?.ref}` down to the rows, which render `aria-current`.
-      // The dialog is never closed and reopened — only its selection changes.
-      if (target) session.open(target.workspace, target.ref);
-    },
-    [session],
-  );
-
   useIssueAddress(session, host);
-
-  /**
-   * The task the detail showed last, for focus return. Kept past the close, because the
-   * close is what clears `selection` and the focus decision runs after it.
-   */
-  const lastRef = useRef<string | null>(null);
-  if (selection && !pageShown) lastRef.current = selection.ref;
 
   return (
     <DialogPrimitive.Root
@@ -599,21 +508,6 @@ export function IssueDetailMount() {
             (event.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
           }}
           /**
-           * ESC BELONGS TO THE INNERMOST THING THAT CAN USE IT.
-           *
-           * This panel is full of fields that already treat Escape as "cancel what I
-           * am typing": the inline title editor reverts its draft, the label composer
-           * drops the chip it was about to add. Those handlers call preventDefault(),
-           * which does nothing to Radix — it listens on the document — so without
-           * this, one Escape while renaming would cancel the rename AND close the
-           * drawer, throwing away the panel the user was mid-edit in.
-           *
-           * So: inside a field, Escape is the field's. Anywhere else, it closes.
-           * That is what Linear does and what anyone who has typed in a modal
-           * expects; it is only a special case because Radix cannot know which of
-           * its descendants are editors.
-           */
-          /**
            * FOCUS GOES BACK TO THE ROW of the task that was showing — not to whatever held
            * focus when the detail opened (on a phone, nothing; from the row menu, its `⋯`;
            * after Previous/Next, a different task's row). See focus-return.ts.
@@ -622,67 +516,25 @@ export function IssueDetailMount() {
             if (recordPageState()) {
               event.preventDefault();
               document.querySelector<HTMLElement>("[data-record-page]")?.focus({ preventScroll: true });
-            } else if (focusRow(document, lastRef.current)) event.preventDefault();
+            } else if (frame.returnFocus()) event.preventDefault();
           }}
-          onEscapeKeyDown={(event) => {
-            if (isTyping(event.target)) event.preventDefault();
-          }}
-          /**
-           * PREV/NEXT FROM THE KEYBOARD (R6 / STA-106).
-           *
-           * `J` / `K` — next and previous. Linear's binding for exactly this, and
-           * vim's before it, which is most of the argument: the people who will use a
-           * hotkey to page through tickets are the people who already have these two
-           * in their hands.
-           *
-           * `Alt+ArrowDown` / `Alt+ArrowUp` for everyone else, because a letter key
-           * is not discoverable and the arrows are.
-           *
-           * WHAT IS DELIBERATELY NOT BOUND: bare ArrowUp/ArrowDown. This panel has one
-           * scroll container and can hold a thousand-row activity timeline; taking the
-           * arrow keys away from scrolling to save a modifier would break the panel's
-           * most ordinary interaction to speed up one of its rarest. The modifier is
-           * cheap and scrolling is not.
-           *
-           * The listener sits on Content rather than on the document because Radix
-           * traps focus inside it — everything the user can type while the panel is
-           * open bubbles through here, and nothing else does, so there is no global
-           * listener to install, scope or tear down.
-           */
-          onKeyDown={(event) => {
-            if (event.metaKey || event.ctrlKey) return;
-            if (isTyping(event.target)) return;
-
-            const alt = event.altKey;
-            const key = event.key;
-            if (alt && key === "ArrowLeft" && !event.shiftKey && previous) {
-              if (event.defaultPrevented || floatingSurfaceIsOpen({ allowDetail: true })) return;
-              event.preventDefault();
-              goBack();
-              return;
-            }
-            const wantsNext = (!alt && key === "j") || (alt && key === "ArrowDown");
-            const wantsPrev = (!alt && key === "k") || (alt && key === "ArrowUp");
-            if (!wantsNext && !wantsPrev) return;
-
-            const target = wantsNext ? nav.next : nav.prev;
-            // Swallow the key even at the ends of the list. Letting a bare `j` fall
-            // through to the page would type it into whatever the app decides to do
-            // with a loose keystroke, and "the shortcut did nothing because you are
-            // at the bottom" is a better outcome than "the shortcut did something
-            // else because you are at the bottom".
-            event.preventDefault();
-            navigate(target);
-          }}
+          // Inside a field, Escape is the field's; anywhere else it closes (use-detail-frame.ts).
+          onEscapeKeyDown={frame.onEscapeKeyDown}
+          // J/K, Alt+↑/↓ and Alt+← (use-detail-frame.ts, lib/keyboard.ts).
+          onKeyDown={frame.onKeyDown}
         >
           {/*
-            A stable accessible name, present before the detail loads. The selection
-            can be an unpromoted idea's internal id, which is never a reader-facing
-            label. The loaded record's title is the heading immediately inside.
+            The dialog's accessible name: the ticket once the list knows it ("STA-12: Fix
+            the login race"), else the stable "Issue detail". The selection can be an
+            unpromoted idea's internal id, which is never a reader-facing label.
           */}
           <VisuallyHidden.Root asChild>
-            <DialogPrimitive.Title>Issue detail</DialogPrimitive.Title>
+            <DialogPrimitive.Title>{frame.label}</DialogPrimitive.Title>
           </VisuallyHidden.Root>
+          {/* Says which ticket J/K or Previous/Next moved to; focus stays on the dialog. */}
+          <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-detail-announcer="">
+            {frame.announcement}
+          </p>
 
           {selection ? (
           <Panel.Component
@@ -697,10 +549,10 @@ export function IssueDetailMount() {
             presentation={presentation}
             onRecord={unified ? onRecord : undefined}
             onToggleMode={toggleMode}
-            nav={nav}
-            back={previous && { label: previous.label, onClick: goBack }}
-            drawerTabs={history.current ? { tab: history.current.tab, onTab } : undefined}
-            onNavigate={navigate}
+            nav={frame.nav}
+            back={frame.back}
+            drawerTabs={frame.drawerTabs}
+            onNavigate={frame.navigate}
             onClose={session.close}
             onAuthError={onAuthError}
           />
