@@ -345,7 +345,12 @@ export function ConnectionLinks({
         const group = peers.get(link.id) ?? [link];
         if (expanded === link.id) return (
           <LinkRow key={link.id} link={link} peers={group} links={group} depth={0} guides={[]} hasChildren={false}
-            refreshWith={refreshConnection(link, known)} open onOpenChange={() => { holdScroll?.(); setExpanded(null); }}
+            refreshWith={refreshConnection(link, known)} open onOpenChange={open => {
+              // A failed write requests the open row so its error stays visible.
+              if (open) return;
+              holdScroll?.();
+              setExpanded(null);
+            }}
             onWrite={onWrite} now={now} />
         );
         return <ConnectionLinkRow key={link.id} item={item} now={now} fetchedAt={item.fetchedAt}

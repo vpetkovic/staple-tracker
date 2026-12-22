@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 /**
- * The idea drawer's Plan tab in a real browser: a question answered and deferred from "Where it
- * stands" writes what it wrote before; a section chip brings its section under the stuck chips;
+ * The idea drawer's Plan tab in a real browser: a question answered and deferred from Open
+ * questions writes what it wrote before; a section chip brings its section under the stuck chips;
  * a breakdown row opens to its editor and saves; an unwritten section opens from its chip and
  * saves; the Delivered form opens from the end of the tab; the header's Scaffold opens the
  * preview in the panel; the phone keeps the primary in its bottom bar.
@@ -89,10 +89,10 @@ function stored(id: string) {
   }
 }
 
-it("answers one question and defers another from the panel, writing what the old controls wrote", async () => {
+it("answers one question and defers another from Open questions, writing what the old controls wrote", async () => {
   const { page, close } = await openIdea(exploring);
   try {
-    const panel = page.locator("[data-plan-standing]");
+    const panel = page.locator('[data-plan-section="questions"]');
     await panel.locator('[data-plan-answer="1"]').click();
     await panel.locator("[data-plan-answered-toggle]").waitFor();
     await panel.locator('[data-plan-defer="2"]').click();
@@ -127,7 +127,7 @@ for (const width of [1280, 390]) {
   }, 20_000);
 }
 
-it("opens a breakdown row to its editor and saves a field when it is left", async () => {
+it("keeps a breakdown edit through a background refresh and saves it on blur", async () => {
   const { page, close } = await openIdea(exploring);
   try {
     expect(await page.locator('[data-plan-breakdown="read"] input').count()).toBe(0);
@@ -136,6 +136,16 @@ it("opens a breakdown row to its editor and saves a field when it is left", asyn
     await editor.waitFor();
     const owner = editor.getByRole("textbox", { name: "Owner for 1.2" });
     await owner.fill("mira");
+    const ws = resolveWorkspace({ ws: "larkspur" });
+    try {
+      ws.store.plan().addQuestion(exploring, "Who can revoke the link?", "Jules");
+    } finally {
+      ws.store.db.close();
+    }
+    // Observe the refreshed detail before reading the still-unsaved editor.
+    await page.getByText("Who can revoke the link?", { exact: true }).waitFor({ timeout: 10_000 });
+    expect(await owner.evaluate(input => input === document.activeElement)).toBe(true);
+    expect(await owner.inputValue()).toBe("mira");
     await owner.blur();
     await expect.poll(() => stored(exploring).plan.breakdown[1]?.owner).toBe("mira");
   } finally {

@@ -78,7 +78,8 @@ export function DetailTabs({
                   onAuthError={onAuthError}
                   refresh={refresh}
                   holdScroll={holdScroll}
-                  tabIntent={tabIntent}
+                  // Radix can keep the outgoing panel mounted while the new one opens.
+                  tabIntent={definition.id === active ? tabIntent : null}
                   clearTabIntent={clearTabIntent}
                 />
               </TabsContent>

@@ -340,11 +340,13 @@ function FileThumb({ file, workspace }: { file: IssueAttachment; workspace: stri
 
 function ImageThumb({ file, workspace }: { file: IssueAttachment; workspace: string }) {
   const ref = useRef<HTMLButtonElement>(null);
-  const { loaded } = useFileBytes(workspace, file.id, { lazy: true, ref });
+  const { loaded, error } = useFileBytes(workspace, file.id, { lazy: true, ref });
   return (
     <button ref={ref} type="button" onClick={() => openDetailTab("files")} aria-label={`${file.filename}. Open Files`} title={file.caption || file.filename} className={THUMB}>
       {loaded ? (
         <img src={loaded.url} alt="" className="absolute inset-0 size-full object-cover object-top" />
+      ) : error ? (
+        <FileIcon aria-hidden className="size-4" />
       ) : (
         <span aria-hidden className="absolute inset-0 bg-surface-sunken motion-safe:animate-pulse" />
       )}

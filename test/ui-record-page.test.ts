@@ -135,7 +135,7 @@ describe.skipIf(Boolean(reason))("the record page", () => {
           if (await page.locator("[data-record-details]").isVisible() !== details) await page.locator("[data-record-details-toggle]").click();
           for (const [name, prose, wide] of [
             ["Activity", ".activity-comment-body", ".activity-tab h3, [data-activity-composer], article"],
-            ["Documents", ".tab-prose", "article"],
+            ["Documents", ".staple-document-prose", "[data-document-body]"],
           ] as const) {
             await page.locator("[data-record-tabs]").getByRole("tab", { name: new RegExp(name) }).click();
             await panel.locator(prose).waitFor();

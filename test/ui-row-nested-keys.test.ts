@@ -11,8 +11,8 @@
  *
  * Per list: Enter on the control does the control's job and leaves the drawer as it was;
  * Enter on an item of the control's menu runs the item and leaves the drawer as it was;
- * Enter on the row itself still opens it. The Tasks-inside list draws no `⋯` (its preset
- * turns the column off), so its control is the pull request badge.
+ * Enter on the row itself still opens it. In the drawer, Connections separates the
+ * pull request link from the buttons for the tickets that own it.
  *
  * SKIPPED, SAYING WHY, when there is no built bundle or no Chromium for `playwright-core`
  * (in CI it must run). Everything is scratch: STAPLE_HOME is a temp dir and the server is
@@ -31,6 +31,7 @@ import { initWorkspace } from "../src/core/workspace.js";
 import type { MilestoneCreateResult } from "../src/core/milestone-store.js";
 import { startUiServer, uiBundleExists, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+import { selectDetailTab } from "./fixtures/detail-tabs.js";
 
 const reason = browserSkipReason("ui-row-nested-keys");
 
@@ -235,15 +236,14 @@ describe.skipIf(Boolean(reason))("the Tasks tree: keys on a row's own controls",
   });
 });
 
-describe.skipIf(Boolean(reason))("the Tasks-inside list in the detail: keys on a row's own controls", () => {
-  const children = (page: Page) => page.getByRole("listbox", { name: "Children" });
+describe.skipIf(Boolean(reason))("keyboard navigation from a parent's drawer", () => {
 
-  it("Enter on a row's pull request badge follows the link and leaves the drawer on the parent", async () => {
+  it("Enter on a descendant pull request follows the link and leaves the drawer on the parent", async () => {
     const { page, context, errors } = await openAt(`view=tasks&issue=${refs.epic}`);
     try {
-      const badge = children(page).locator(`[data-identifier="${refs.withPr}"] [data-testid="pr-badge"]`);
-      await badge.waitFor({ timeout: 5_000 });
-      await badge.focus();
+      await selectDetailTab(page, "relations");
+      const link = page.locator('[data-subtree-link="team/repo#7"]').getByRole("link");
+      await link.focus();
       const popup = context.waitForEvent("page", { timeout: 5_000 });
       await page.keyboard.press("Enter");
       expect((await popup).url()).toBe(PR_URL);
@@ -258,7 +258,7 @@ describe.skipIf(Boolean(reason))("the Tasks-inside list in the detail: keys on a
   it("Enter on the row itself still opens the child", async () => {
     const { page, context, errors } = await openAt(`view=tasks&issue=${refs.epic}`);
     try {
-      const child = children(page).locator(`[role="option"][data-identifier="${refs.withPr}"]`);
+      const child = page.locator(`[data-sub-tasks] [data-relation="${refs.withPr}"] button`);
       await child.waitFor({ timeout: 5_000 });
       await child.focus();
       await page.keyboard.press("Enter");
