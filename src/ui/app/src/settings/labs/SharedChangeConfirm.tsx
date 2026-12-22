@@ -16,7 +16,7 @@ export function ConfirmFacts({ copy, names }: { copy: ConfirmCopy; names: readon
   if (copy.stale) return null;
   return (
     <>
-      <dl data-labs-confirm-facts className="m-0 mt-3 grid grid-cols-[minmax(6rem,max-content)_1fr] gap-x-3 gap-y-1.5 rounded-lg bg-surface-sunken px-3 py-2.5 text-label dark:bg-black/[0.18]">
+      <dl data-labs-confirm-facts className="m-0 mt-3 grid grid-cols-[minmax(6rem,max-content)_1fr] gap-x-3 gap-y-1.5 rounded-lg bg-surface-sunken px-3 py-2.5 text-label">
         {copy.facts.map((fact) => (
           <div key={fact.label} className="contents">
             <dt className="text-text-tertiary">{fact.label}</dt>

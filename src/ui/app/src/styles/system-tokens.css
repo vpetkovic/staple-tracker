@@ -155,8 +155,9 @@
 
 .dark {
   --badge-fresh: var(--ds-blue-700);
-  --surface-sunken: color-mix(in oklab, #000 18%, var(--card));
-  --scrim: rgb(0 0 0 / 0.55);
+  --surface-sunken: var(--ds-background-200);
+  --scrim: rgb(0 0 0 / 0.62);
+  --surface-stage: #000000;
   --text-secondary: var(--ds-gray-800);
   --flag-late: var(--ds-red-800);
   --flag-todo: var(--ds-amber-700);

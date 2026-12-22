@@ -3,7 +3,7 @@
  * (card, border, text-tertiary, --viz-*, --plain-*).
  *
  * Categorical series: six fixed slots in a fixed order, validated on the light card (#fff) and
- * the dark card (#1f1f1f) for adjacent CVD separation and the normal-vision floor. A slot belongs
+ * the dark card (#0a0a0a) for adjacent CVD separation and the normal-vision floor. A slot belongs
  * to the entity it was given to (a workspace keeps its colour whatever else is on screen); what
  * does not get a slot folds into "Other", which is the neutral. Three light steps sit under 3:1 on
  * white, so every chart that uses them ships a legend, a tooltip and a table view.
@@ -30,9 +30,9 @@
   --viz-series-5: #d55181;
   --viz-series-6: #008300;
   --viz-series-other: #6b6b6b;
-  --viz-grid: #2c2c2c;
-  --viz-baseline: #454545;
-  --viz-muted-mark: #24467d;
+  --viz-grid: #1c1c1c;
+  --viz-baseline: #3d3d3d;
+  --viz-muted-mark: #1d3a6b;
 }
 
 /* The heat ramp: one hue, from the track (nothing) to the accent (the busiest cell). */

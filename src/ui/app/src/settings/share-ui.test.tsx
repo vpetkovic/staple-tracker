@@ -244,6 +244,12 @@ describe("the shared badge and the switcher's marker", () => {
     expect(sharedChips(SHARED).shown.map((m) => m.name)).toEqual(["marko", "VP"]);
   });
 
+  it("uses the review hue for the offline attention dot", () => {
+    const html = renderToStaticMarkup(<SharedBadgeView row={SHARED} report={{ state: "offline", mode: "automatic" }} />);
+    expect(html).toContain('data-sync-dot="attention"');
+    expect(html).toContain("bg-[var(--status-task-in_review)]");
+  });
+
   it("renders nothing for a workspace that is not shared, or with no member list", () => {
     expect(renderToStaticMarkup(<SharedBadgeView row={null} report={{ state: "automatic", mode: "automatic" }} />)).toBe("");
     const rows = new Map([

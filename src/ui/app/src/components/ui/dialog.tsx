@@ -37,12 +37,7 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        // A lighter scrim plus a small blur, rather than 50% flat black. Geist and
-        // Linear both keep the page legible behind a dialog — you are meant to
-        // still see the thing you are acting on. 50% black in dark mode is also
-        // nearly a no-op (black over near-black), so the blur is what actually
-        // does the separating there.
-        // The shared scrim token (--scrim): 32% black in light, 55% in dark.
+        // The shared scrim dims the page. Blur keeps the dialog distinct even over black.
         "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 fixed inset-0 z-50 bg-scrim backdrop-blur-[2px] duration-100",
         className
       )}
@@ -72,10 +67,7 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          // `bg-popover`, not `bg-background`. A dialog is a raised surface, and in
-          // dark mode the page is #0a0a0a while raised surfaces are #111 — using
-          // the page colour made the dialog and the scrimmed page behind it the
-          // same value, so the only thing holding the modal together was its border.
+          // The overlay surface also sets the local contrast for borders and controls.
           "bg-surface-overlay data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.97] data-[state=open]:zoom-in-[0.97] data-[state=closed]:slide-out-to-top-[1%] data-[state=open]:slide-in-from-top-[1%] fixed top-(--sz-calc-26) md:top-(--pct-50) left-(--pct-50) z-50 grid w-full max-w-(--sz-calc-25) translate-x-(--pct-neg-50) translate-y-0 md:translate-y-(--pct-neg-50) gap-4 rounded-xl border p-6 shadow-xl duration-150 ease-(--e-cubic-bezier-0_16-1-0_3-1) outline-none sm:max-w-lg [&>*]:min-w-0",
           className
         )}

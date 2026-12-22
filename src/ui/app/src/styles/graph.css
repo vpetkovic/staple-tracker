@@ -49,12 +49,12 @@
 :where(.dark) :where(.react-flow, .staple-graph-frame, .staple-graph-chrome) {
   --graph-dim: 0.34;
   --graph-edge-dim: 0.32;
-  --graph-node: color-mix(in oklab, #fff 4.5%, var(--card));
-  --graph-node-settled: color-mix(in oklab, #fff 1.5%, var(--card));
-  --graph-box-a: color-mix(in oklab, #fff 2%, var(--graph-stage));
-  --graph-box-b: color-mix(in oklab, #000 14%, var(--graph-stage));
+  --graph-node: color-mix(in oklab, #fff 7%, var(--card));
+  --graph-node-settled: color-mix(in oklab, #fff 3%, var(--card));
+  --graph-box-a: var(--card);
+  --graph-box-b: color-mix(in srgb, var(--card) 50%, var(--graph-stage));
   --graph-edge: var(--ds-gray-600);
-  --graph-select-wash: color-mix(in oklab, var(--ring) 14%, var(--card));
+  --graph-select-wash: color-mix(in oklab, var(--ring) 16%, var(--card));
 }
 @media (prefers-reduced-motion: reduce) {
   :where(.react-flow, .staple-graph-frame, .staple-graph-chrome) {

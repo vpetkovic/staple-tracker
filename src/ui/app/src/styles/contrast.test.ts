@@ -1,27 +1,33 @@
-/**
- * The text tiers clear WCAG AA (4.5:1) on every light surface the desk shell puts them on —
- * computed from the token sheets themselves, so a value edit that drops below AA fails here.
- */
+/** Measure the colours the token sheets put on each surface in both themes. */
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const geist = readFileSync(fileURLToPath(new URL("./geist-tokens.css", import.meta.url)), "utf8");
-// Every `.dark … { … }` rule removed (the theme blocks and the dark overlay scope): what is left
-// is the light theme.
-const lightRoot = geist.replace(/^\.dark[^{\n]*\{[^}]*\}/gm, "");
+const read = (name: string) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), "utf8");
+const geist = read("./geist-tokens.css");
+const sheets = [read("./theme-tokens.css"), geist, read("./system-tokens.css")].join("\n");
 
-// And only the `.dark { … }` blocks: what dark mode overrides.
-const darkRoot = [...geist.matchAll(/^\.dark\s*\{([^}]*)\}/gm)].map((m) => m[1]).join("\n");
+// :root and .dark have equal specificity on <html>. Keep the last declaration in import
+// order, then resolve aliases so a shared status hue follows its mode-specific scale.
+function rootTokens(dark: boolean) {
+  const blocks = [...sheets.matchAll(/^(:root|\.dark)\s*\{([^}]*)\}/gm)];
+  return blocks.filter((m) => dark || m[1] === ":root").map((m) => m[2]).join("\n");
+}
+const lightRoot = rootTokens(false);
+const darkRoot = rootTokens(true);
+
+function token(name: string, sheet: string) {
+  const matches = sheet.matchAll(new RegExp("^\\s*" + name + ":\\s*([^;]+);", "gm"));
+  return [...matches].at(-1)?.[1]?.trim() ?? "";
+}
 
 function hexOf(name: string, sheet: string = lightRoot): string {
-  const scale = (key: string) => new RegExp(`${key}:\\s*(#[0-9a-f]{6})`, "i").exec(sheet)?.[1];
-  const raw = new RegExp(`\\n\\s*${name}:\\s*([^;]+);`).exec(sheet)?.[1]?.trim() ?? "";
-  const ref = /var\((--[a-z0-9-]+)\)/.exec(raw)?.[1];
-  const hex = ref ? scale(ref) : raw;
-  expect(hex, name).toMatch(/^#[0-9a-f]{6}$/i);
-  return hex!;
+  const raw = token(name, sheet);
+  const ref = /^var\((--[\w-]+)\)$/.exec(raw)?.[1];
+  if (ref) return hexOf(ref, sheet);
+  expect(raw, name).toMatch(/^#[0-9a-f]{6}$/i);
+  return raw;
 }
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const lum = (c: number[]) => {
@@ -35,7 +41,7 @@ const ratio = (fg: number[], bg: number[]) => {
 const over = (fg: number[], bg: number[], alpha: number) => fg.map((v, i) => v * alpha + bg[i]! * (1 - alpha));
 
 const WHITE = rgb("#ffffff");
-const SIDEBAR = rgb("#f2f2f2"); // --ds-gray-100, the rail
+const SIDEBAR = rgb(hexOf("--sidebar"));
 const SUNKEN = rgb("#f6f6f6"); // --surface-sunken on a white card
 
 describe("light-mode text contrast", () => {
@@ -51,14 +57,30 @@ describe("light-mode text contrast", () => {
   });
 });
 
-describe("dark-mode text contrast", () => {
-  const CARD = rgb("#1f1f1f"); // --ds-gray-200, the dark card
-  const RAIL = rgb("#1a1a1a"); // --ds-gray-100, the dark rail
+const CARD = rgb(hexOf("--card", darkRoot));
+const RAIL = rgb(hexOf("--sidebar", darkRoot));
+const whiteAlpha = (name: string) => {
+  const alpha = /^rgb\(255 255 255 \/ ([0-9.]+)\)$/.exec(token(name, darkRoot))?.[1];
+  expect(alpha, name).toBeDefined();
+  return Number(alpha);
+};
+const SELECTED = over(WHITE, CARD, whiteAlpha("--surface-selected"));
 
-  it("dark mode says its own muted and tertiary text, AA on the card and the rail, muted AA at 80%", () => {
+describe("dark-mode text contrast", () => {
+  it("keeps the canvas, rail, wells, inputs and stage black beneath cards and overlays", () => {
+    for (const name of ["--background", "--surface-canvas", "--sidebar", "--surface-sunken", "--field", "--surface-stage"]) {
+      expect(hexOf(name, darkRoot), name).toBe("#000000");
+    }
+    expect(hexOf("--surface-raised", darkRoot)).toBe("#0a0a0a");
+    expect(hexOf("--surface-overlay", darkRoot)).toBe("#141414");
+    expect(hexOf("--foreground", darkRoot)).toBe("#ededed");
+  });
+
+  it("keeps text AA on cards, the rail and selected rows, including muted hints at 80% on cards", () => {
     const muted = rgb(hexOf("--muted-foreground", darkRoot));
     const tertiary = rgb(hexOf("--text-tertiary", darkRoot));
-    for (const bg of [CARD, RAIL]) {
+    for (const bg of [CARD, RAIL, SELECTED]) {
+      expect(ratio(rgb(hexOf("--foreground", darkRoot)), bg)).toBeGreaterThanOrEqual(4.5);
       expect(ratio(muted, bg)).toBeGreaterThanOrEqual(4.5);
       expect(ratio(tertiary, bg)).toBeGreaterThanOrEqual(4.5);
     }
@@ -66,32 +88,47 @@ describe("dark-mode text contrast", () => {
   });
 });
 
-/**
- * The plan's flags: text in a hue on a tag tinted with that hue at 12% (16% for the amber),
- * over a card or a sunken surface, in both themes. The text tokens live in system-tokens.css.
- */
-describe("plan flag contrast", () => {
-  const system = readFileSync(fileURLToPath(new URL("./system-tokens.css", import.meta.url)), "utf8");
-  const systemLight = system.replace(/^\.dark\s*\{[^}]*\}/gm, "");
-  const systemDark = [...system.matchAll(/^\.dark\s*\{([^}]*)\}/gm)].map((m) => m[1]).join("\n");
-  // A flag token is a hex, or a Geist scale step resolved in the same theme.
-  const flag = (name: string, dark: boolean) => {
-    const raw = new RegExp(`${name}:\\s*([^;]+);`).exec(dark ? systemDark : systemLight)?.[1]?.trim() ?? "";
-    const ref = /var\((--[a-z0-9-]+)\)/.exec(raw)?.[1];
-    return rgb(ref ? hexOf(ref, dark ? darkRoot : lightRoot) : raw);
-  };
-  const themes = [
-    { dark: false, surfaces: [WHITE, SUNKEN], hues: { late: "--ds-red-700", todo: "--ds-amber-700", you: "--ds-blue-700" } },
-    // The dark card, and the sunken well 18% black over it.
-    { dark: true, surfaces: [rgb("#1f1f1f"), rgb("#191919")], hues: { late: "--ds-red-700", todo: "--ds-amber-700", you: "--ds-blue-700" } },
-  ] as const;
+for (const [mode, sheet, surfaces] of [
+  ["light", lightRoot, [WHITE, SIDEBAR]],
+  ["dark", darkRoot, [CARD, RAIL, SELECTED]],
+] as const) {
+  describe(mode + " status and analytics contrast", () => {
+    const colour = (name: string) => rgb(hexOf(name, sheet));
 
-  for (const theme of themes) {
-    it(`late, not started and needs you are AA on their own tint in ${theme.dark ? "dark" : "light"} mode`, () => {
-      for (const [tone, hue] of Object.entries(theme.hues)) {
-        const tint = rgb(hexOf(hue, theme.dark ? darkRoot : lightRoot));
-        const text = flag(`--flag-${tone}`, theme.dark);
-        for (const surface of theme.surfaces) {
+    it("keeps bare status icons at 3:1 or better", () => {
+      for (const status of ["backlog", "todo", "in_progress", "in_review", "done", "blocked", "cancelled", "in_queue"]) {
+        const icon = colour("--status-task-icon-" + status);
+        for (const surface of surfaces) expect(ratio(icon, surface), status).toBeGreaterThanOrEqual(3);
+      }
+    });
+
+    it("keeps shipped and checkpoint checks legible on both done greens", () => {
+      for (const fill of ["--status-task-icon-done", "--status-task-done"]) {
+        expect(ratio(colour("--primary-foreground"), colour(fill)), fill).toBeGreaterThanOrEqual(3);
+      }
+    });
+
+    it("keeps plain-language text AA on its tint and chart marks distinct on cards", () => {
+      for (const tone of ["--plain-ok", "--plain-tight", "--plain-risk", "--plain-unknown"]) {
+        expect(ratio(colour(tone + "-fg"), colour(tone + "-bg")), tone).toBeGreaterThanOrEqual(4.5);
+      }
+      for (const mark of ["--viz-likely", "--viz-wide-edge", "--viz-track-edge", "--viz-marker"]) {
+        expect(ratio(colour(mark), colour("--card")), mark).toBeGreaterThanOrEqual(3);
+      }
+    });
+  });
+}
+
+describe("plan flag contrast", () => {
+  const hues = { late: "--ds-red-700", todo: "--ds-amber-700", you: "--ds-blue-700" };
+  for (const dark of [false, true]) {
+    it(`late, not started and needs you are AA on their own tint in ${dark ? "dark" : "light"} mode`, () => {
+      const sheet = dark ? darkRoot : lightRoot;
+      const surfaces = dark ? [CARD, rgb(hexOf("--surface-sunken", sheet))] : [WHITE, SUNKEN];
+      for (const [tone, hue] of Object.entries(hues)) {
+        const tint = rgb(hexOf(hue, sheet));
+        const text = rgb(hexOf("--flag-" + tone, sheet));
+        for (const surface of surfaces) {
           expect(ratio(text, over(tint, surface, tone === "todo" ? 0.16 : 0.12)), `${tone} on ${surface}`).toBeGreaterThanOrEqual(4.5);
         }
       }
@@ -99,58 +136,36 @@ describe("plan flag contrast", () => {
   }
 });
 
-/**
- * The Settings switch's off state in dark mode: its thumb is `--ds-gray-800` on a track of
- * `--surface-active` (14% white) over the card and the page. The page's own background, the
- * thumb before, was darker than its track (1.6:1); a page that is mostly switches needs the
- * thumb to read against it, at 3:1 for a control's state.
- */
 describe("dark-mode switch contrast", () => {
-  const alphaOf = (name: string) => {
-    const raw = new RegExp(`\\n\\s*${name}:\\s*rgb\\(255 255 255 / ([0-9.]+)\\);`).exec(darkRoot)?.[1];
-    expect(raw, name).toBeDefined();
-    return Number(raw);
-  };
-  it("the off thumb clears 3:1 against its track on the card and the page, and the old one did not", () => {
+  it("the off thumb clears 3:1 against its track on the card and the page", () => {
     const thumb = rgb(hexOf("--ds-gray-800", darkRoot));
-    const active = alphaOf("--surface-active");
-    for (const under of [rgb(hexOf("--ds-gray-200", darkRoot)), rgb(hexOf("--ds-gray-100", darkRoot))]) {
-      const track = over(WHITE, under, active);
+    for (const under of [CARD, RAIL]) {
+      const track = over(WHITE, under, whiteAlpha("--surface-active"));
       expect(ratio(thumb, track)).toBeGreaterThanOrEqual(3);
-      // The page background the thumb used to be.
-      expect(ratio(rgb(hexOf("--ds-gray-100", darkRoot)), track)).toBeLessThan(3);
     }
   });
 });
 
-/**
- * Overlay surfaces in dark mode. The menus, popovers, dialogs and sheets are gray-300 (#262626),
- * which is also the value of the neutrals the primitives fill with: `--accent` (a cmdk row's
- * keyboard highlight), `--muted` (a disabled filled button), `--secondary` and `--segment-track`.
- * Unscoped, each of those fills is the overlay itself and disappears. The dark overlay scope gives
- * them their own values: the fills one ramp step above the overlay, the track one step below it,
- * so the segmented control's thumb still sits above its track.
- */
 describe("dark-mode overlay surfaces", () => {
   const SCOPE = /^\.dark\s+:is\(\.bg-popover,\s*\.bg-surface-overlay\)\s*\{([^}]*)\}/m;
   const overlayScope = SCOPE.exec(geist)?.[1] ?? "";
   const NESTED = /^\.dark\s+:is\(\.bg-popover,\s*\.bg-surface-overlay\)\s+:is\(\.bg-card,\s*\.bg-surface-raised\)\s*\{([^}]*)\}/m;
   const nestedScope = NESTED.exec(geist)?.[1] ?? "";
   // A token's value inside the scope, resolved against the dark ramp.
-  const scoped = (name: string, block: string = overlayScope) => rgb(hexOf(name, `\n${block}\n${darkRoot}`));
-  // One step on the dark ramp near the overlay: #1f1f1f to #262626 is 1.09:1. Equal colours are 1:1.
+  const overlayTokens = `${darkRoot}\n${overlayScope}`;
+  const scoped = (name: string) => rgb(hexOf(name, overlayTokens));
+  // Minimum separation between adjacent neutral fills, independent of text contrast.
   const STEP = 1.08;
   const lighter = (a: number[], b: number[]) => lum(a) > lum(b);
 
   it("is a dark-only rule on both overlay fills", () => {
     expect(overlayScope, "the .dark :is(.bg-popover, .bg-surface-overlay) rule").not.toBe("");
-    expect(lightRoot).not.toMatch(/bg-surface-overlay\)\s*\{/);
+    expect(geist).not.toMatch(/^:is\(\.bg-popover,\s*\.bg-surface-overlay\)/m);
   });
 
-  it("collides without the scope: the dark neutrals equal the overlay", () => {
-    const overlay = hexOf("--popover", darkRoot);
-    for (const name of ["--accent", "--muted", "--secondary", "--segment-track"]) {
-      expect(hexOf(name, darkRoot), name).toBe(overlay);
+  it("strengthens the neutral fills and borders inside an overlay", () => {
+    for (const name of ["--accent", "--muted", "--secondary", "--border", "--border-strong", "--input"]) {
+      expect(lighter(scoped(name), rgb(hexOf(name, darkRoot))), name).toBe(true);
     }
   });
 
@@ -175,8 +190,8 @@ describe("dark-mode overlay surfaces", () => {
 
   it("gives a raised surface inside an overlay the page values back", () => {
     expect(nestedScope, "the nested raised-surface rule").not.toBe("");
-    for (const name of ["--accent", "--muted", "--secondary", "--segment-track"]) {
-      expect(hexOf(name, `\n${nestedScope}\n${darkRoot}`), name).toBe(hexOf(name, darkRoot));
+    for (const name of ["--accent", "--muted", "--secondary", "--segment-track", "--segment-thumb", "--border", "--border-strong", "--input"]) {
+      expect(hexOf(name, `${overlayTokens}\n${nestedScope}`), name).toBe(hexOf(name, darkRoot));
     }
   });
 
@@ -198,8 +213,8 @@ describe("dark-mode overlay surfaces", () => {
 
 /**
  * The scope matches the overlay fill by its utility class, so an overlay painted any other way
- * (an arbitrary `bg-[var(--popover)]` or `bg-(--popover)`, an opacity modifier, a raw `#262626`,
- * an inline style) would escape it and collide again. Every overlay in the app paints with one of
+ * (an arbitrary `bg-[var(--popover)]` or `bg-(--popover)`, an opacity modifier, a raw `#141414`,
+ * an inline style) would escape it and miss its local neutrals. Every overlay in the app paints with one of
  * the two classes. Comments are stripped first, so a class named in a comment proves nothing.
  */
 describe("overlay fills stay inside the scope", () => {
@@ -211,20 +226,20 @@ describe("overlay fills stay inside the scope", () => {
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/^\s*(?:\/\/|\*).*$/gm, "");
   const SCOPED = /(?<![\w:-])bg-(?:popover|surface-overlay)(?![\w/-])/;
-  const OVERLAY = "(?:popover|surface-overlay|ds-gray-300)";
+  const OVERLAY = "(?:popover|surface-overlay|ds-gray-100)";
   const escaping = new RegExp(
     [
       `bg-\\[var\\(--(?:color-)?${OVERLAY}\\)\\]`, // bg-[var(--popover)]
       `bg-\\((?:color:)?--(?:color-)?${OVERLAY}\\)`, // bg-(--popover)
       `bg-(?:popover|surface-overlay)\\/[\\d[(]`, // bg-popover/95
-      `bg-\\[#262626\\]`, // the raw value
+      `bg-\\[#141414\\]`, // the raw value
       `background(?:-color)?:\\s*var\\(--${OVERLAY}\\)`, // CSS
       `background(?:Color)?:\\s*["'\`]var\\(--${OVERLAY}\\)`, // a JSX style object
     ].join("|"),
   );
 
   it("the escape pattern catches every escaping form and spares the scoped classes", () => {
-    for (const form of ["bg-[var(--popover)]", "bg-(--popover)", "bg-(--surface-overlay)", "bg-(color:--popover)", "bg-popover/95", "bg-[#262626]", "background-color: var(--popover)", 'backgroundColor: "var(--surface-overlay)"', "bg-[var(--ds-gray-300)]"]) {
+    for (const form of ["bg-[var(--popover)]", "bg-(--popover)", "bg-(--surface-overlay)", "bg-(color:--popover)", "bg-popover/95", "bg-[#141414]", "background-color: var(--popover)", 'backgroundColor: "var(--surface-overlay)"', "bg-[var(--ds-gray-100)]"]) {
       expect(form, form).toMatch(escaping);
     }
     for (const form of ["bg-popover", "bg-surface-overlay", "hover:bg-popover text-popover-foreground"]) {
@@ -241,7 +256,7 @@ describe("overlay fills stay inside the scope", () => {
     const overlays = ["components/ui/command.tsx", "components/ui/popover.tsx", "components/ui/dropdown-menu.tsx", "components/ui/select.tsx", "components/ui/dialog.tsx", "components/nav/BottomSheet.tsx", "settings/SettingsDialog.tsx", "settings/form/ConfirmDialog.tsx", "components/command-palette/CommandPalette.tsx", "components/join/JoinRequestToast.tsx", "components/join/LinkJoinMount.tsx", "components/analytics/chart-parts.tsx"];
     for (const file of overlays) expect(code(file), file).toMatch(SCOPED);
     // Anything that renders a Radix overlay primitive directly is one of them, or the detail panel:
-    // a #1f1f1f card-coloured side panel, not an overlay surface.
+    // a card-coloured side panel, not an overlay surface.
     const NOT_OVERLAY = ["detail/IssueDetailMount.tsx"];
     const primitive = /\b(?:DialogPrimitive|PopoverPrimitive|SelectPrimitive|DropdownMenuPrimitive)\.(?:Sub)?Content\b/;
     const direct = files.filter((f) => /\.tsx$/.test(f) && primitive.test(code(f)) && !NOT_OVERLAY.includes(f));

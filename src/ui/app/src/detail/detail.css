@@ -35,9 +35,8 @@
 /* The scrim, and the one mode that does not draw it.
  *
  *   drawer — you are still working in the list; the drawer is a side channel and the
- *            rows behind it must stay readable. Light wash, no blur. Black-alpha
- *            rather than a token, matching dialog.tsx: a scrim is not a surface, it
- *            is an absence of one, and it has to work over both themes unchanged.
+ *            rows behind it must stay readable. Both themes use a lighter wash
+ *            than a modal dialog and leave the rows unblurred.
  *
  *   full   — nothing. R3 (STA-104) made expanded edge-to-edge, and a scrim under an
  *            opaque panel that covers the viewport has no pixels to occupy. It is
@@ -56,6 +55,10 @@
   inset: 0;
   z-index: 50;
   background-color: rgb(0 0 0 / 0.28);
+}
+
+.dark .staple-detail-scrim {
+  background-color: rgb(0 0 0 / 0.5);
 }
 
 .staple-detail-scrim[data-mode="full"] {
