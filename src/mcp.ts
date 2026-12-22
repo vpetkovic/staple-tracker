@@ -257,7 +257,7 @@ const PLANNING_TOOLS = new Set(["list_ideas", "get_idea", "list_horizons", "capt
  */
 function gatedBy(name: string): Array<(ws: string | undefined) => void> {
   const gates: Array<(ws: string | undefined) => void> = [];
-  const flag = featureGate("mcp", name === "relate" ? "link_tasks" : name);
+  const flag = featureGate("mcp", name);
   if (flag) gates.push((ws) => assertFeatureGate(flag, () => storeFor(ws)));
   if (PLANNING_TOOLS.has(name)) gates.push((ws) => storeFor(ws).plan().assertEnabled());
   return gates;
@@ -470,7 +470,7 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
     }
     // A tool behind an experiment says so in its description: fixed text, never the flag's
     // state, which a person changes long after a host has read the list.
-    const flag = featureGate("mcp", name === "relate" ? "link_tasks" : name);
+    const flag = featureGate("mcp", name);
     if (flag) rawConfig = { ...rawConfig, description: `${labsNotice(flag)}${rawConfig.description ?? ""}` };
     // A tool that declares an MCP Apps view: checked, both meta spellings, results stamped.
     const [viewConfig, cb] = linkToolView(name, rawConfig, rawCb);

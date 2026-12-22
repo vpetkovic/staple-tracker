@@ -117,8 +117,8 @@ try {
   // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
-  // Typed relations add link_tasks, and source verification adds verify_source.
-  assert(tools.tools.length === 114, `tools/list exposes ${tools.tools.length} tools`);
+  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
+  assert(tools.tools.length === 119, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -127,7 +127,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 44 &&
+    readOnly.length === 46 &&
       [
         "integration_read",
         "inbox",
@@ -198,8 +198,11 @@ try {
         "thread_snapshot",
         // The In this thread card: the same read, drawn as a view.
         "show_thread",
+        // Source changes and coordination flow gates are pure reads.
+        "source_change",
+        "check_flow_gate",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 44 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 46 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1013,7 +1016,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 114,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 119,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1060,7 +1063,8 @@ try {
   // (list_acp_usage reads this machine's hub.db and takes no ws). STA-780 added catch_up, 98.
   // Typed relations and source verification add link_tasks and verify_source, 100.
   // File overlaps adds overlaps and overlap_decide, 102.
-  assert(wsTargetable.length === 102, `102 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
+  assert(wsTargetable.length === 107, `107 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1271,6 +1275,7 @@ try {
         // STA-172: every milestone write is attributed — membership events carry
         // the actor, and a plan nobody signed is not a plan.
         "add_milestone_member",
+        "answer_source",
         "approve_task",
         // Attaching a file records who attached it.
         "attach_file",
@@ -1311,8 +1316,10 @@ try {
         "pause_run",
         "prune_queue",
         "put_document",
+        "reconcile_reviews",
         // Execution attempts: a report on an attempt is a write and is attributed like one.
         "record_attempt_event",
+        "relate",
         "release_task",
         // Removing a file records who removed it. Export writes a path and takes no actor.
         "remove_file",

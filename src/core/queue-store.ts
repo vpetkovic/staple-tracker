@@ -328,10 +328,10 @@ export class QueueStore {
     return this.rows().findIndex((row) => row.issue_id === issueId) + 1;
   }
 
-  private toEntry(row: EntryRow, index: number): QueueEntry {
+  private toEntry(row: EntryRow, index: number, reviews: ReadonlyMap<string, SourceReviewMeta>): QueueEntry {
     const parent = row.parent_identifier;
     return {
-      ...reviewRow(queueReviews(this.store).get(row.issue_id)),
+      ...reviewRow(reviews.get(row.issue_id)),
       issueId: row.issue_id,
       identifier: row.identifier,
       title: row.title,
@@ -359,7 +359,8 @@ export class QueueStore {
    */
   entries(options: { all?: boolean } = {}): QueueEntry[] {
     return this.store.readScope(() => {
-      const all = this.rows().map((row, index) => this.toEntry(row, index));
+      const reviews = queueReviews(this.store);
+      const all = this.rows().map((row, index) => this.toEntry(row, index, reviews));
       return options.all === true ? all : all.filter((entry) => !entry.resolved);
     });
   }

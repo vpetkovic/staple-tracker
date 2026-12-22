@@ -200,7 +200,7 @@ export function listVerdicts(db: DatabaseSync, filter: VerdictFilter = {}): Sour
   if (filter.sourceRepositoryId) { where.push("source_repository_id = ?"); params.push(filter.sourceRepositoryId); }
   if (filter.sourceIssueId) { where.push("source_issue_id = ?"); params.push(filter.sourceIssueId); }
   if (filter.kinds) { where.push("kind IN (SELECT value FROM json_each(?))"); params.push(JSON.stringify(filter.kinds)); }
-  const rows = stmt(db, `SELECT * FROM source_verdicts ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY at, id`)
+  const rows = stmt(db, `SELECT * FROM source_verdicts ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY at, CASE WHEN supersedes IS NOT NULL THEN 1 ELSE 0 END, id`)
     .all(...params) as VerdictRow[];
   return rows.map(fromRow);
 }
