@@ -1,7 +1,8 @@
 /**
- * Where a record came from, as the detail draws it: a scaffolded ticket's "from I-STA-n · row K"
- * chip opening its idea in Plan, on the drawer and on the phone sheet; the ticket that sparked an
- * idea; and a ticket's sparked ideas. Nothing is drawn when the server sends none (planning off).
+ * Where a record came from, as the detail draws it: Properties' Came from row (STA-810), with a
+ * scaffolded ticket's "from I-STA-n · row K" opening its idea in Plan, in the drawer's panel and
+ * on the page's rail; the ticket that sparked an idea; and a ticket's sparked ideas. Nothing is
+ * drawn when the server sends none (planning off).
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -12,6 +13,7 @@ import { detail, issue } from "./detail-fixture";
 import type { DetailPresentation } from "./drawer";
 import { DetailContent } from "./IssueDetailPanel";
 import { useIssueActions } from "./IssueActions";
+import { PropertiesPanel } from "./PropertyGrid";
 import { OverviewTab } from "./tabs/OverviewTab";
 
 const noop = () => {};
@@ -35,10 +37,15 @@ function Content({ d, presentation }: { d: IssueDetail; presentation: DetailPres
   );
 }
 
-const render = (d: IssueDetail, presentation: DetailPresentation = "drawer") =>
+/** The drawer's Properties, open (the panel); `full` is the page with its rail. */
+const render = (d: IssueDetail, presentation: "drawer" | "full" | "header" = "drawer") =>
   renderToStaticMarkup(
     <SessionContext.Provider value={fakeSession()}>
-      <Content d={d} presentation={presentation} />
+      {presentation === "drawer" ? (
+        <PropertiesPanel detail={d} mode="workspace" refresh={noop} />
+      ) : (
+        <Content d={d} presentation={presentation === "header" ? "drawer" : presentation} />
+      )}
     </SessionContext.Provider>,
   );
 
@@ -70,15 +77,27 @@ describe("a scaffolded ticket whose idea's parent went back", () => {
   });
 });
 
-describe("a scaffolded ticket's chip", () => {
-  for (const presentation of ["drawer", "sheet", "full"] as const) {
-    it(`reads "from I-STA-n · row K" and opens the idea in Plan (${presentation})`, () => {
+describe("a scaffolded ticket's Came from", () => {
+  for (const presentation of ["drawer", "full"] as const) {
+    it(`reads "from I-STA-n · row K" in Properties and opens the idea in Plan (${presentation})`, () => {
       const html = render(SCAFFOLDED, presentation);
-      expect(html).toContain('data-scaffolded-from="I-STA-4"');
+      expect(html).toMatch(/data-property="came-from"[\s\S]*?data-scaffolded-from="I-STA-4"/);
       expect(html).toContain("from I-STA-4 · row R2");
       expect(html).toContain('href="?ws=staple&amp;view=plan&amp;issue=idea-1"');
     });
   }
+
+  it("is a value in its row, not a bordered chip", () => {
+    const link = /<a[^>]*data-scaffolded-from="I-STA-4"[^>]*>/.exec(render(SCAFFOLDED))?.[0] ?? "";
+    expect(link).not.toContain("border");
+    expect(link).toContain("text-foreground");
+  });
+
+  it("is no longer in the header: the facts line carries what is read on every visit", () => {
+    const header = /<header data-detail-header=""[\s\S]*?<\/header>/.exec(render(SCAFFOLDED, "header"))?.[0] ?? "";
+    expect(header).not.toBe("");
+    expect(header).not.toContain("data-scaffolded-from");
+  });
 
   it("says the row was removed when the breakdown no longer holds it", () => {
     const html = render(detail({ ...SCAFFOLDED, scaffoldedFrom: { ...SCAFFOLDED.scaffoldedFrom!, rowKey: null } }));
@@ -88,6 +107,7 @@ describe("a scaffolded ticket's chip", () => {
   it("draws nothing for a ticket with no provenance, as the server sends it with planning off", () => {
     const html = render(detail({ scaffoldedFrom: null, sparkedBy: null, sparked: [] }));
     expect(html).not.toContain("data-provenance");
+    expect(html).not.toContain('data-property="came-from"');
     expect(html).not.toContain("data-sparked-ideas");
   });
 });

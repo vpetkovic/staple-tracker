@@ -34,6 +34,7 @@ import { cn } from "./parts/cn";
 import { ISSUE_PRIORITIES, type EpicHorizonChoice, type EpicHorizonDetail, type Issue, type IssueKind, type IssuePriority, type UiMembersCache } from "@/lib/types";
 import { assignableMembers, memberNamed } from "@/lib/members";
 import { MemberChip } from "./parts/MemberChip";
+import { FACT_CARET_CLASS, FACT_CLASS } from "./parts/layout";
 import { RefusalNotice } from "./IssueActions";
 import { MILESTONE_KIND, rekindReason } from "./plain-actions";
 import { PRIORITY_WORDS } from "./properties";
@@ -47,9 +48,23 @@ const ignoreAuthError = () => {};
 
 /**
  * How an editor's trigger is drawn: `row` for a value in the property list (quiet, grows a
- * hover wash), `chip` for the phone's summary chips (a bordered, finger-sized pill).
+ * hover wash), `chip` for a bordered, finger-sized pill, `fact` for the header's facts line
+ * (28px, borderless, a caret on hover, 44px under a finger through an invisible area).
  */
-export type EditorVariant = "row" | "chip";
+export type EditorVariant = "row" | "chip" | "fact";
+
+/**
+ * A fact's accessible name: the property, the value and what pressing it does, because the
+ * visible text is the value alone ("Priority: Medium. Change priority").
+ */
+export function factLabel(property: string, value: string): string {
+  return `${property}: ${value}. Change ${property.toLowerCase()}`;
+}
+
+/** The trigger's name: the property alone in a labelled row, the whole fact on the facts line. */
+function triggerLabel(variant: EditorVariant, property: string, value: string): string {
+  return variant === "fact" ? factLabel(property, value) : property;
+}
 
 interface EditorProps {
   issue: Issue;
@@ -65,6 +80,7 @@ function triggerClass(variant: EditorVariant): string {
   // Sizes are arbitrary values on purpose: the Select trigger merges these with its own
   // `text-base md:text-sm` through the shared `cn`, which does not know the type-scale
   // tokens (see parts/cn.ts). 13px is `text-body`.
+  if (variant === "fact") return `${FACT_CLASS} ${FACT_CARET_CLASS}`;
   return variant === "chip"
     ? "focus-ring w-auto gap-1.5 rounded-full border border-border bg-surface-raised px-3 text-[13px] md:text-[13px] font-medium text-foreground shadow-none hover:bg-surface-hover data-[size=sm]:h-9 [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-60"
     : "focus-ring -ml-1.5 w-auto max-w-full gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-[13px] md:text-[13px] text-foreground shadow-none hover:bg-surface-hover data-[size=sm]:h-8 pointer-coarse:data-[size=sm]:h-10 [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-0 hover:[&>svg:last-child]:opacity-60 focus-visible:[&>svg:last-child]:opacity-60";
@@ -110,38 +126,35 @@ export function InlineTitle({ issue, workspace, refresh, size = "display", repor
 
   if (readOnly) {
     return (
-      <h2 data-title-read-only="" className={cn("min-w-0 font-semibold text-balance wrap-anywhere text-foreground", size === "display" ? "text-display" : "text-heading")}>
+      <h2 data-title-read-only="" data-detail-title="" className={cn("m-0 min-w-0 font-semibold text-balance wrap-anywhere text-foreground", size === "display" ? "text-display" : "text-heading")}>
         {issue.title}
       </h2>
     );
   }
 
   if (!editing) {
+    // The heading holds the button, never the other way round (F11): a heading inside a button
+    // is flattened into the button's name, so VoiceOver and Chromium lose the heading.
     return (
       <>
-        <button
-          type="button"
-          data-edit-title
-          onClick={() => setEditing(true)}
-          title="Rename"
-          className="group focus-ring flex w-full items-start gap-2 rounded-md text-left"
-        >
-          <h2
-            className={cn(
-              "min-w-0 font-semibold text-balance wrap-anywhere text-foreground",
-              size === "display" ? "text-display" : "text-heading",
-            )}
+        <h2 data-detail-title="" className={cn("m-0 min-w-0 font-semibold text-balance wrap-anywhere text-foreground", size === "display" ? "text-display" : "text-heading")}>
+          <button
+            type="button"
+            data-edit-title
+            onClick={() => setEditing(true)}
+            title="Rename"
+            className="group focus-ring -mx-1 rounded-md px-1 text-left [font:inherit] [letter-spacing:inherit] text-inherit"
           >
             {issue.title}
-          </h2>
-          <Pencil
-            aria-hidden
-            className={cn(
-              "shrink-0 text-text-tertiary opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100",
-              size === "display" ? "mt-2 size-4" : "mt-1.5 size-3.5",
-            )}
-          />
-        </button>
+            <Pencil
+              aria-hidden
+              className={cn(
+                "ml-2 inline-block shrink-0 align-baseline text-text-tertiary opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100",
+                size === "display" ? "size-4" : "size-3.5",
+              )}
+            />
+          </button>
+        </h2>
         <RefusalSlot refusal={refusal} onDismiss={dismiss} report={report} />
       </>
     );
@@ -243,7 +256,7 @@ export function InlineKind({ issue, workspace, refresh, variant = "row", report 
         <SelectTrigger
           size="sm"
           data-edit-kind
-          aria-label="Kind"
+          aria-label={triggerLabel(variant, "Kind", kindLabel(issue.kind))}
           className={triggerClass(variant)}
         >
           <span className="flex items-center gap-1.5">
@@ -313,7 +326,7 @@ export function InlineProject({ issue, workspace, refresh, variant = "row", repo
         <SelectTrigger
           size="sm"
           data-edit-project
-          aria-label="Project"
+          aria-label={triggerLabel(variant, "Project", current ? current.project.name : "No project")}
           className={triggerClass(variant)}
         >
           <span className={cn("truncate", !current && "text-text-tertiary")}>
@@ -351,10 +364,15 @@ export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row"
   const current = epic.horizon;
   // Not scheduled itself, it may still sit on a horizon it takes from above it.
   const inherited = current === null ? epic.effective : null;
+  const words = current ? horizonLabel(current) : inherited ? `${horizonLabel(inherited)} (from above)` : "Not scheduled";
 
   if (epic.refusal !== null && current === null) {
     return (
-      <span data-epic-horizon="" title={epic.refusal} className={cn(!epic.effective && "text-text-tertiary")}>
+      <span
+        data-epic-horizon=""
+        title={epic.refusal}
+        className={cn(variant === "fact" && "inline-flex h-7 min-w-0 items-center px-2 text-body whitespace-nowrap", !epic.effective && "text-text-tertiary")}
+      >
         {epic.effective ? horizonLabel(epic.effective) : "Not scheduled"}
       </span>
     );
@@ -363,8 +381,8 @@ export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row"
   return (
     <>
       <Select value={current?.id ?? NO_HORIZON} disabled={busy} onValueChange={(value) => void schedule(value === NO_HORIZON ? null : value)}>
-        <SelectTrigger size="sm" data-edit-horizon aria-label="Horizon" className={triggerClass(variant)}>
-          <span className={cn("truncate", !current && "text-text-tertiary")}>{current ? horizonLabel(current) : inherited ? `${horizonLabel(inherited)} (from above)` : "Not scheduled"}</span>
+        <SelectTrigger size="sm" data-edit-horizon aria-label={triggerLabel(variant, "Horizon", words)} className={triggerClass(variant)}>
+          <span className={cn("truncate", !current && "text-text-tertiary")}>{words}</span>
         </SelectTrigger>
         <SelectContent position="popper" align="start">
           <SelectItem value={NO_HORIZON} className="pointer-coarse:min-h-11">Not scheduled</SelectItem>
@@ -401,7 +419,7 @@ export function InlinePriority({ issue, workspace, refresh, variant = "row", rep
         <SelectTrigger
           size="sm"
           data-edit-priority
-          aria-label="Priority"
+          aria-label={triggerLabel(variant, "Priority", PRIORITY_WORDS[issue.priority])}
           className={triggerClass(variant)}
         >
           <PriorityValue priority={issue.priority} />
@@ -500,7 +518,7 @@ export function InlineLabels({ issue, workspace, refresh, report }: EditorProps)
             disabled={busy}
             aria-label="New label"
             placeholder="label"
-            className="h-7 w-32 px-2.5 py-0 text-label"
+            className="h-7 w-32 px-2.5 py-0 text-[16px] md:text-[12px]"
             onChange={(event) => setDraft(event.target.value)}
             onBlur={() => void add()}
             onKeyDown={(event) => {
@@ -573,7 +591,7 @@ export function InlineAssignee({ issue, workspace, refresh, members, variant = "
           value={draft}
           aria-label="Assignee name"
           placeholder="An agent or a name"
-          className="h-8 w-44 text-[13px] md:text-[13px]"
+          className="h-8 w-44 text-[16px] md:text-[13px]"
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape") setTyping(false);
@@ -607,13 +625,18 @@ export function InlineAssignee({ issue, workspace, refresh, members, variant = "
           if (member) void assign(member.name);
         }}
       >
-        <SelectTrigger size="sm" data-edit-assignee aria-label="Assignee" className={triggerClass(variant)}>
+        <SelectTrigger
+          size="sm"
+          data-edit-assignee
+          aria-label={triggerLabel(variant, "Assignee", issue.assignee ?? "Unassigned")}
+          className={triggerClass(variant)}
+        >
           {current ? (
             <MemberChip member={current} you={current.memberId === members.self.memberId} withName />
           ) : issue.assignee ? (
             <span className="truncate">{issue.assignee}</span>
           ) : (
-            <span className="text-text-tertiary">Unassigned</span>
+            <span className={variant === "fact" ? "text-text-secondary" : "text-text-tertiary"}>Unassigned</span>
           )}
         </SelectTrigger>
         <SelectContent position="popper" align="start">

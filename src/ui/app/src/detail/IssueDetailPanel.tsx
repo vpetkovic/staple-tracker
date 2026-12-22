@@ -1,74 +1,88 @@
-import { SourceCard } from "./SourceCard";
-import { BranchDiscoveryNote } from "@/integrations/BranchDiscoveryNote";
-import { ExternalLinkAdd, ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
-import { ideaPlanHref } from "./PlannedIdeaLinks";
-import { ProvenanceChips } from "./Provenance";
 /**
- * The detail panel's contents: the bar, the header (breadcrumb, title, status line, actions),
- * the properties, and the tab slot.
+ * The detail panel's contents: the bar, the header, Properties, the notices and the tab slot.
+ * DetailTabs renders the registered tabs; the panel loads the detail once for all of them.
  *
- * DetailTabs renders the registered tabs. The panel loads the detail once for all of them.
+ * ── THE SHAPE, AND WHY (STA-810) ────────────────────────────────────────────────────────
  *
- * ── THE SHAPE, AND WHY ──────────────────────────────────────────────────────────────────
+ * A ticket reads down the drawer once: what it is, where it stands, what it needs from you,
+ * then the work. The header answers the first three in three lines:
  *
- * Calm and typographic, one clear action, nothing that reads as a database dump:
+ *   1. THE TITLE. 24px on a desk, 18px on a phone, balanced; click to rename.
+ *   2. THE STATUS ROW. The status pill (the one status control), the sentence and a quiet time
+ *      ("handed over yesterday"), then the one primary action and ⋯ at its end.
+ *   3. THE FACTS LINE. What is read on every visit, each fact the editor for itself: kind,
+ *      priority, who has it, time against the plan, the pull request with its state, a way to
+ *      link, and Properties at the right. A fact with no value is not drawn, except the
+ *      assignee, whose absence is information.
  *
- *   1. A QUIET BAR. Where you are (the parent's title, not its id) and how to move: position
- *      in the list, previous/next, and the frame controls. Fixed height, never scrolls.
+ * Properties opens the complete list on demand (closed by default, remembered per person).
  *
- *   2. THE TITLE IS THE SUBJECT: `text-display` on a desk, `text-heading` on a phone.
- *
- *   3. ONE STATUS LINE IN PLAIN WORDS: the status pill (which is the only status control)
- *      and a sentence ("Being worked on by dux-shell · started 12 min ago"). The one primary
- *      action the state calls for sits at its end; every other verb is in ⋯.
- *
- *   4. PROPERTIES AS A QUIET LIST: people as chips, dates relative, priority as icon + word.
- *      The raw values sit behind "More details".
+ * THE BAR. 48px, outside the scroller: where you are and how to move. Once the title scrolls
+ * out, the same bar shows the status, the number, the title and the primary action in place
+ * of the breadcrumb, so the controls never leave and nothing under it moves.
  *
  * Three presentations share one DOM and one scroll container:
  *
- *   drawer — one calm column; properties in a compact two-column list under the status line.
- *   full   — a readable column (`max-w-readable`) and a sticky properties rail to its right.
- *   sheet  — the phone: a compact bar (Back, "3 of 24", previous/next, ⋯), summary chips
- *            under the status line, and the primary action in a sticky bottom bar within
- *            thumb reach, above the home indicator.
+ *   drawer — one column, 24px gutters; Properties as a sunken panel under the facts line.
+ *   full   — a readable column and Properties as the sticky rail at its right, always open;
+ *            the rail stands in for the facts line.
+ *   sheet  — the phone, 16px gutters: Back, position, previous and next in the bar; the
+ *            nearest parent and the number above the title; the facts on two compact rows;
+ *            Properties as a bottom sheet; the primary action in the bottom bar.
  */
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Maximize2, Milestone as MilestoneIcon, Minimize2, Plus, RotateCw, TriangleAlert, X } from "lucide-react";
+import { useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
-import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
-import type { ReactNode, RefObject } from "react";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
+import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { requestExternalSection } from "@/integrations/external-section";
+import { detailPullRequests } from "@/integrations/ExternalPropertySummary";
+import { leadingTone } from "@/integrations/link-state";
+import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
+import { LinkGlyph } from "@/integrations/parts";
+import { ChecksMark } from "@/integrations/PullRequestParts";
+import { entryTone, entryWords, tallyOf, tallyWords, type PullRequestEntry } from "@/integrations/pull-requests";
 import type { AuthError } from "@/lib/api";
+import { PACE_WORDS } from "@/lib/goal-text";
+import { issueNotFoundText } from "@/lib/issue-url";
+import { useMembersCache } from "@/lib/members";
+import { hasRecordPage, openRecordPage } from "@/lib/record-page";
 import { useSession, type Selection } from "@/lib/session";
+import { openLinkExternal } from "@/lib/shell-events";
 import { statusCategory } from "@/lib/settings";
 import type { IssueDetail, UiMode } from "@/lib/types";
-import { cn } from "./parts/cn";
-import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
-import { issueNotFoundText } from "@/lib/issue-url";
-import type { DetailMode, DetailPresentation } from "./drawer";
-import type { NavState, NavTarget } from "./navigation";
-import { readableDrawerRef } from "./drawer-history";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { ErrorState } from "@/views/ViewChrome";
 import { DetailTabs } from "./DetailTabs";
+import type { DetailMode, DetailPresentation } from "./drawer";
+import { readableDrawerRef } from "./drawer-history";
+import { InlineAssignee, InlineHorizon, InlineKind, InlinePriority, InlineTitle } from "./InlineProperties";
 import { ActionRefusal, GateSection, OverflowMenu, PrimaryAction, StatusMenu } from "./IssueActions";
+import { MilestoneCrumb, MilestoneDue, MilestoneSentence, OpenPlanAction, opensPlan, planOf } from "./MilestoneParts";
+import type { NavState, NavTarget } from "./navigation";
+import { FACT_CLASS, FactItem, FactSeparator, FactText, FactsLine, PersonChip, RelativeTime } from "./parts";
+import { cn } from "./parts/cn";
+import { offers, primaryItem, statusSentence } from "./plain-actions";
+import { HorizonSection, IdeaStatusLine, PlanOverflow, PlanPrimary } from "./PlanActions";
+import { ideaPlanHref } from "./PlannedIdeaLinks";
+import { hasNoNumber, horizonPlanOf, isIdeaDetail, planRecordOf } from "./plan-record";
+import { factsShapeOf, planTimeOf, planTimeWords } from "./properties";
+import { usePropertiesOpen } from "./properties-pref";
+import { Properties, PropertiesPanel, PropertiesRail, PropertiesSheet, planWindowWords } from "./PropertyGrid";
+import { CompactTrack } from "./record/CompactTrack";
+import { SourceCard } from "./SourceCard";
+import { openDetailTab } from "./tabs/open-tab";
+import { useHeaderOutOfView } from "./use-header-out-of-view";
 import { contextOf, openBlockerCount, type IssueActionsController } from "./use-issue-actions";
 import { useIssueDetail } from "./use-issue-detail";
 import type { DrawerTabs } from "./use-tab-frame";
-import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePriority, InlineProject, InlineTitle } from "./InlineProperties";
-import { useMembersCache } from "@/lib/members";
-import { EmptyValue, MoreDetails, PropertyList, PropertyRow, type PropertyLayout } from "./PropertyGrid";
-import { PersonChip, RelativeTime } from "./parts";
-import { MilestoneCrumb, MilestoneDue, MilestoneSentence, MilestoneValue, OpenPlanAction, opensPlan, planOf } from "./MilestoneParts";
-import { offers, primaryItem, statusSentence } from "./plain-actions";
-import { HorizonSection, IdeaStatusLine, PlanOverflow, PlanPrimary } from "./PlanActions";
-import { hasNoNumber, horizonPlanOf, isIdeaDetail, planRecordOf } from "./plan-record";
-import { unifiedWorkflowOn } from "@/lib/unified-workflow";
-import { detailFacts } from "./properties";
-import { hasRecordPage, openRecordPage } from "@/lib/record-page";
-import { CompactTrack } from "./record/CompactTrack";
 
 export { useQueueAhead } from "./use-queue-ahead";
 export { useTabScroll } from "./use-tab-frame";
+/** The record page renders the same list in its rail. */
+export { Properties };
 
 interface DrawerBack {
   label: string;
@@ -112,6 +126,9 @@ export function IssueDetailPanel({
     useIssueDetail(selection, onAuthError, onRecord);
   const sheet = presentation === "sheet";
   const expanded = !sheet && mode === "full";
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  // The sentinel sits right under the title: once it scrolls out, the bar carries the title.
+  const { sentinelRef, outOfView } = useHeaderOutOfView(scrollerRef);
 
   return (
     // `aria-label` and the `aside` role are what the evidence scripts select on.
@@ -127,6 +144,11 @@ export function IssueDetailPanel({
         onToggleMode={onToggleMode}
         onOpenPage={openPage}
         onClose={onClose}
+        condensed={
+          outOfView && detail && !sheet ? (
+            <CondensedTitle detail={detail} selection={selection} controller={controller} onReview={reviewGate} />
+          ) : null
+        }
         overflow={
           sheet && detail ? (
             isIdeaDetail(detail) ? (
@@ -138,16 +160,14 @@ export function IssueDetailPanel({
         }
       />
 
+      {/* A re-read failed while the ticket is still on screen: say so under the bar, with a retry. */}
+      {state.kind === "ready" && state.stale ? <StaleBar message={state.stale.message} sheet={sheet} onRetry={refresh} /> : null}
+
       {/* ONE scroll container in every presentation. A sticky rail inside one scroll gets the
           two-column page without two scrollbars to choose between. */}
-      <div className="staple-detail-scroll scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollerRef} className="staple-detail-scroll scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
         {state.kind === "error" ? <IssueLoadFailure error={state.error} selection={selection} onClose={onClose} /> : null}
-        {state.kind === "ready" && state.stale ? <StaleLine message={state.stale.message} /> : null}
-        {state.kind === "loading" ? (
-          <div className="px-5 py-4">
-            <LoadingState rows={4} />
-          </div>
-        ) : null}
+        {state.kind === "loading" ? <HeaderSkeleton presentation={presentation} expanded={expanded} /> : null}
 
         {detail ? (
           <DetailContent
@@ -164,6 +184,7 @@ export function IssueDetailPanel({
             onCloseRequest={() => setRequestOpen(false)}
             onReview={reviewGate}
             gateRef={gateRef}
+            titleSentinelRef={sentinelRef}
           />
         ) : null}
       </div>
@@ -205,7 +226,7 @@ function PrimaryReason({ detail, controller }: { detail: IssueDetail; controller
   );
 }
 
-// ───────────────────────────────────────────────────────────────────── bar
+// ───────────────────────────────────────────────────────────────────── states
 
 /**
  * WHY THE DETAIL HAS NOTHING TO SHOW. A ticket that is not there — a link to a ref that was
@@ -231,6 +252,69 @@ function IssueLoadFailure({ error, selection, onClose }: { error: Error; selecti
   );
 }
 
+/**
+ * Loading keeps the bar and draws the header as three skeleton lines in the header's own
+ * geometry (title, status row, facts line), so nothing jumps when the ticket arrives.
+ */
+function HeaderSkeleton({ presentation, expanded }: { presentation: DetailPresentation; expanded: boolean }) {
+  const sheet = presentation === "sheet";
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-label="Loading"
+      data-detail-loading=""
+      className={cn("flex w-full flex-col", expanded ? "mx-auto max-w-readable px-6 pt-8" : sheet ? "px-4 pt-3" : "px-6 pt-5")}
+    >
+      {sheet ? <Skeleton className="mb-1.5 h-4 w-40" /> : null}
+      <Skeleton className={cn("w-3/4", sheet ? "h-[26px]" : "h-[30px]")} />
+      <div className={cn("flex items-center gap-3", sheet ? "mt-2.5" : "mt-3")}>
+        <Skeleton className="h-7 w-24 rounded-full" />
+        <Skeleton className="h-4 w-56" />
+      </div>
+      <div className={cn("flex items-center gap-2", sheet ? "mt-2.5" : "mt-3.5")}>
+        <Skeleton className="h-7 w-16" />
+        <Skeleton className="h-7 w-20" />
+        <Skeleton className="h-7 w-28" />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A re-read failed while the drawer still shows what it loaded: one slim line under the bar
+ * that says so, with Try now. A live region, so it is read out when it appears.
+ */
+function StaleBar({ message, sheet, onRetry }: { message: string; sheet: boolean; onRetry: () => void }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      title={message}
+      data-slot="stale-line"
+      data-detail-stale=""
+      className={cn(
+        "flex min-h-9 shrink-0 items-center gap-2 border-b border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] py-1.5 text-label text-[var(--plain-tight-fg)] dark:border-[color-mix(in_oklab,var(--plain-tight-fg)_40%,transparent)]",
+        sheet ? "px-4" : "px-6",
+      )}
+    >
+      <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1">The last refresh failed. This may be out of date.</span>
+      <button
+        type="button"
+        onClick={onRetry}
+        data-stale-retry=""
+        className="focus-ring relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-medium hover:bg-surface-hover pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:content-['']"
+      >
+        <RotateCw aria-hidden className="size-3" />
+        Try now
+      </button>
+    </div>
+  );
+}
+
+// ───────────────────────────────────────────────────────────────────── bar
+
 function DetailBar({
   back,
   selection,
@@ -243,6 +327,7 @@ function DetailBar({
   onOpenPage,
   onClose,
   overflow,
+  condensed,
 }: {
   selection: Selection;
   detail: IssueDetail | undefined;
@@ -256,6 +341,8 @@ function DetailBar({
   onClose: () => void;
   back?: DrawerBack;
   overflow: ReactNode;
+  /** The title has scrolled out: this takes the breadcrumb's place, at the same height. */
+  condensed?: ReactNode;
 }) {
   const sheet = presentation === "sheet";
   const position = nav.index >= 0 && nav.total > 0 ? `${nav.index + 1} of ${nav.total}` : null;
@@ -291,7 +378,7 @@ function DetailBar({
             Back
           </Button>
         )}
-        <span className="min-w-0 flex-1 truncate text-center text-label text-text-tertiary tabular-nums" data-detail-position="">
+        <span className="min-w-0 flex-1 truncate text-right text-label text-text-tertiary tabular-nums" data-detail-position="">
           {position}
         </span>
         {onOpenPage ? (
@@ -312,12 +399,12 @@ function DetailBar({
   }
 
   return (
-    <div className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
+    <div className="staple-detail-bar flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4" data-detail-bar={condensed ? "condensed" : "full"}>
       {historyBack}
-      <Breadcrumb selection={selection} detail={detail} className="flex-1" />
+      {condensed ?? <Breadcrumb selection={selection} detail={detail} className="flex-1" />}
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
         {position ? (
-          <span className="mr-1.5 text-label text-text-tertiary tabular-nums" data-detail-position="">
+          <span className="mr-1.5 text-label whitespace-nowrap text-text-tertiary tabular-nums" data-detail-position="">
             {position}
           </span>
         ) : null}
@@ -328,7 +415,7 @@ function DetailBar({
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-4" />} />
         <span aria-hidden className="mx-1 h-4 w-px bg-border" />
         {/* A feature's or a milestone's drawer (unified workflow): its track, compact, beside Open page. */}
-        {onOpenPage && detail ? <CompactTrack detail={detail} /> : null}
+        {onOpenPage && detail && !condensed ? <CompactTrack detail={detail} /> : null}
         {onOpenPage ? (
           <Button
             variant="outline"
@@ -343,17 +430,17 @@ function DetailBar({
             Open page
           </Button>
         ) : (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={expanded ? "Collapse to drawer" : "Expand to full screen"}
-          aria-pressed={expanded}
-          title={expanded ? "Collapse to drawer" : "Expand to full screen"}
-          onClick={onToggleMode}
-          className="focus-ring text-text-secondary"
-        >
-          {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
-        </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={expanded ? "Collapse to drawer" : "Expand to full screen"}
+            aria-pressed={expanded}
+            title={expanded ? "Collapse to drawer" : "Expand to full screen"}
+            onClick={onToggleMode}
+            className="focus-ring text-text-secondary"
+          >
+            {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+          </Button>
         )}
         <Button variant="ghost" size="icon" aria-label="Close detail" title="Close (Esc)" onClick={onClose} className="focus-ring text-text-secondary">
           <X className="size-4" />
@@ -364,13 +451,65 @@ function DetailBar({
 }
 
 /**
- * Where this task sits: its parents by TITLE (they are what a person recognises), each one a
- * link, then this task's own reference in the quietest register. Truncates rather than wraps.
+ * The bar once the title has scrolled out: the status, the number, the title and the primary
+ * action, so what the header said is still on screen. The number keeps the breadcrumb's
+ * `data-detail-identifier`, so there is always exactly one.
  */
-function Breadcrumb({ selection, detail, className }: { selection: Selection; detail: IssueDetail | undefined; className?: string }) {
+function CondensedTitle({
+  detail,
+  selection,
+  controller,
+  onReview,
+}: {
+  detail: IssueDetail;
+  selection: Selection;
+  controller: IssueActionsController;
+  onReview: () => void;
+}) {
+  const idea = isIdeaDetail(detail) ? planRecordOf(detail) : null;
+  return (
+    <div className="staple-detail-bar-condensed flex min-w-0 flex-1 items-center gap-2" data-detail-condensed="">
+      {idea ? null : <StatusIcon status={detail.issue.status} className="size-4 shrink-0" />}
+      <span className="shrink-0 text-body whitespace-nowrap text-text-tertiary tabular-nums" data-detail-identifier="">
+        {referenceOf(selection, detail)}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-body font-medium text-foreground" title={detail.issue.title}>
+        {detail.issue.title}
+      </span>
+      <span className="shrink-0 [&_[data-action=primary]]:h-7 [&_[data-action=primary]]:px-2 [&_[data-action=primary]]:text-label [&_[data-plan-primary]]:h-7 [&_[data-plan-primary]]:px-2 [&_[data-plan-primary]]:text-label">
+        {idea ? (
+          <PlanPrimary workspace={detail.workspace} idea={idea.idea} controller={controller} />
+        ) : opensPlan(detail) ? (
+          <OpenPlanAction workspace={detail.workspace} identifier={detail.issue.identifier} />
+        ) : (
+          <PrimaryAction detail={detail} controller={controller} onReview={onReview} />
+        )}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Where this task sits: its parents by TITLE (they are what a person recognises), each one a
+ * link, then this task's own reference in the quietest register. Ancestor names truncate from
+ * 220px; the reference never does. `nearest` (the phone, above the title) keeps only the
+ * nearest parent.
+ */
+function Breadcrumb({
+  selection,
+  detail,
+  className,
+  nearest = false,
+}: {
+  selection: Selection;
+  detail: IssueDetail | undefined;
+  className?: string;
+  nearest?: boolean;
+}) {
   const session = useSession();
-  const ancestors = detail?.ancestors ?? [];
-  const milestone = detail?.milestone ?? null;
+  const all = detail?.ancestors ?? [];
+  const ancestors = nearest ? all.slice(-1) : all;
+  const milestone = detail?.milestone && !(nearest && all.length > 0) ? detail.milestone : null;
   return (
     <nav aria-label="Ancestry" className={cn("flex min-w-0 items-center gap-1 text-label text-text-tertiary", className)} data-detail-breadcrumb="">
       {/* Membership is not a parent, but it is where this work sits: the plan comes first. */}
@@ -390,15 +529,15 @@ function Breadcrumb({ selection, detail, className }: { selection: Selection; de
               if (unifiedWorkflowOn(session.labs) && hasRecordPage(ancestor.kind)) openRecordPage(session, detail!.workspace, ancestor.identifier);
               else session.open(detail!.workspace, ancestor.identifier);
             }}
-            className="focus-ring max-w-[18rem] min-w-0 truncate rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:py-2"
+            className="focus-ring relative max-w-[13.75rem] min-w-0 truncate rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-3 pointer-coarse:before:content-['']"
           >
             {ancestor.title}
           </button>
           <ChevronRight aria-hidden className="size-3.5 shrink-0" />
         </span>
       ))}
-      {/* Never wraps: on a phone the row gives its column to the title, so this is where the
-          reference is read, and it has to read as one word. */}
+      {/* Never wraps or truncates: on a phone the row gives its column to the title, so this is
+          where the reference is read, and it has to read as one word. */}
       <span className="shrink-0 px-1 whitespace-nowrap" data-detail-identifier="">
         {referenceOf(selection, detail)}
       </span>
@@ -489,6 +628,7 @@ export function DetailContent({
   onCloseRequest,
   onReview,
   gateRef,
+  titleSentinelRef,
 }: {
   drawerTabs?: DrawerTabs;
   detail: IssueDetail;
@@ -503,69 +643,98 @@ export function DetailContent({
   onCloseRequest: () => void;
   onReview: () => void;
   gateRef?: RefObject<HTMLDivElement | null>;
+  /** The zero-height marker under the title that the condensed bar watches. */
+  titleSentinelRef?: Ref<HTMLDivElement>;
 }) {
   const sheet = presentation === "sheet";
   const { issue } = detail;
   const gate = <GateSection detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={onCloseRequest} />;
   const idea = isIdeaDetail(detail) ? planRecordOf(detail) : null;
   const horizon = horizonPlanOf(detail);
+  const layout = sheet ? "sheet" : expanded ? "page" : "drawer";
+  // Properties: the drawer's panel is remembered per person; the phone's sheet opens on demand.
+  const [panelOpen, setPanelOpen] = usePropertiesOpen();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const propertiesId = `detail-properties-${issue.id}`;
+  const toggle = sheet ? (
+    <PropertiesToggle open={sheetOpen} sheet onToggle={() => setSheetOpen(true)} />
+  ) : (
+    <PropertiesToggle open={panelOpen} controls={propertiesId} onToggle={() => setPanelOpen(!panelOpen)} />
+  );
+
+  const header = (statusLine: ReactNode) => (
+    <header data-detail-header="" className="flex min-w-0 flex-col">
+      {sheet ? <Breadcrumb selection={{ workspace: detail.workspace, ref: issue.identifier }} detail={detail} nearest className="-ml-1 mb-1.5" /> : null}
+      <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={idea ? !offers(idea.idea, "edit") : false} />
+      <div ref={titleSentinelRef} aria-hidden className="h-0" data-detail-title-sentinel="" />
+      {statusLine}
+      {/* The expanded page has the rail; everywhere else the facts line carries what is read. */}
+      {expanded ? null : (
+        <DetailFacts detail={detail} controller={controller} refresh={refresh} className={sheet ? "mt-2.5" : "mt-3.5"}>
+          {toggle}
+        </DetailFacts>
+      )}
+      {!sheet && !expanded && panelOpen ? <PropertiesPanel id={propertiesId} detail={detail} mode={mode} refresh={refresh} /> : null}
+      {sheet ? <PropertiesSheet detail={detail} mode={mode} refresh={refresh} open={sheetOpen} onOpenChange={setSheetOpen} /> : null}
+    </header>
+  );
+
+  const frame = cn(
+    "flex w-full flex-col",
+    expanded
+      ? // The page: a readable column and a rail, centred as one block so neither is
+        // stranded on a wide screen. Below `lg` the rail moves above the content.
+        "mx-auto max-w-[calc(var(--container-readable)+17.5rem+3.5rem)] gap-8 px-6 pt-8 pb-12 lg:flex-row lg:items-start lg:gap-14 lg:px-8"
+      : sheet
+        ? "px-4 pt-3 pb-6"
+        : "px-6 pt-5 pb-10",
+  );
+
+  const rail = expanded ? (
+    <PropertiesRail detail={detail} mode={mode} refresh={refresh} className="w-full shrink-0 max-lg:order-first lg:sticky lg:top-8 lg:w-[17.5rem] lg:border-l lg:pl-6" />
+  ) : null;
 
   if (idea) {
-    // An idea is a plan, not work: no status pill, no claim, no properties grid. Its state and the
-    // actions that state offers lead; the Plan tab holds the rest.
+    // An idea is a plan, not work: no status pill and no claim. Its state and the actions that
+    // state offers lead; the Plan tab holds the rest.
     return (
-      <div data-detail-layout={sheet ? "sheet" : expanded ? "page" : "drawer"} data-detail-idea={idea.idea.id} className={cn("flex w-full flex-col", expanded ? "mx-auto max-w-readable px-6 pt-8 pb-12" : sheet ? "px-4 pt-3 pb-6" : "px-6 pt-6 pb-10")}>
-        {sheet ? <Breadcrumb selection={{ workspace: detail.workspace, ref: issue.id }} detail={detail} className="-ml-1 mb-1.5" /> : null}
-        <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={!offers(idea.idea, "edit")} />
-        <IdeaStatusLine record={idea} className="mt-3">
-          {sheet ? null : (
-            <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
-              <PlanPrimary workspace={detail.workspace} idea={idea.idea} controller={controller} />
-              <PlanOverflow workspace={detail.workspace} idea={idea.idea} controller={controller} />
-            </div>
+      <div data-detail-layout={layout} data-detail-idea={idea.idea.id} className={frame}>
+        <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "lg:max-w-readable")}>
+          {header(
+            <IdeaStatusLine record={idea} className={sheet ? "mt-2.5" : "mt-3"}>
+              {sheet ? null : (
+                <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+                  <PlanPrimary workspace={detail.workspace} idea={idea.idea} controller={controller} />
+                  <PlanOverflow workspace={detail.workspace} idea={idea.idea} controller={controller} />
+                </div>
+              )}
+            </IdeaStatusLine>,
           )}
-        </IdeaStatusLine>
-        <ProvenanceChips detail={detail} className="mt-3" />
-        {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
-        <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
+          {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
+          <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
+        </div>
+        {rail}
       </div>
     );
   }
 
   return (
-    <div
-      data-detail-layout={sheet ? "sheet" : expanded ? "page" : "drawer"}
-      className={cn(
-        "flex w-full flex-col",
-        expanded
-          ? // The page: a readable column and a rail, centred as one block so neither is
-            // stranded on a wide screen. Below `lg` the rail moves above the content.
-            "mx-auto max-w-[calc(var(--container-readable)+17.5rem+3.5rem)] gap-8 px-6 pt-8 pb-12 lg:flex-row lg:items-start lg:gap-14 lg:px-8"
-          : sheet
-            ? "px-4 pt-3 pb-6"
-            : "px-6 pt-6 pb-10",
-      )}
-    >
+    <div data-detail-layout={layout} className={frame}>
       <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "lg:max-w-readable")}>
-        {sheet ? <Breadcrumb selection={{ workspace: detail.workspace, ref: issue.identifier }} detail={detail} className="-ml-1 mb-1.5" /> : null}
+        {header(
+          <StatusLine detail={detail} controller={controller} onRequestApproval={onRequestApproval} className={sheet ? "mt-2.5" : "mt-3"}>
+            {sheet ? null : (
+              <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+                {/* A milestone is a plan, not work: nobody starts it; its plan is edited on its page. */}
+                {opensPlan(detail) ? <OpenPlanAction workspace={detail.workspace} identifier={issue.identifier} /> : <PrimaryAction detail={detail} controller={controller} onReview={onReview} />}
+                <OverflowMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} />
+              </div>
+            )}
+          </StatusLine>,
+        )}
 
-        <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} />
-
-        <StatusLine detail={detail} controller={controller} withPill={!sheet} onRequestApproval={onRequestApproval} className="mt-3">
-          {sheet ? null : (
-            <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
-              {/* A milestone is a plan, not work: nobody starts it; its plan is edited on its page. */}
-              {opensPlan(detail) ? <OpenPlanAction workspace={detail.workspace} identifier={issue.identifier} /> : <PrimaryAction detail={detail} controller={controller} onReview={onReview} />}
-              <OverflowMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} />
-            </div>
-          )}
-        </StatusLine>
+        {/* The notice slot (restyled in P2): source, live run, merged pull request, refusal, gate. */}
         <SourceCard detail={detail} />
-
-        {/* Where it came from: the idea and row Scaffold made it from, the ticket that sparked it. */}
-        <ProvenanceChips detail={detail} className="mt-3" />
-
-        {sheet ? <SummaryChips detail={detail} controller={controller} refresh={refresh} onRequestApproval={onRequestApproval} className="mt-4" /> : null}
 
         {/* A live autopilot run is working on this task: which one, and the way to it. */}
         <AutopilotNotice workspace={detail.workspace} issueId={issue.id} className="mt-3" />
@@ -580,56 +749,38 @@ export function DetailContent({
           {gate}
         </div>
 
-        {planRecordOf(detail)?.idea.promoted ? <a data-original-idea href={ideaPlanHref(detail.workspace, issue.id)} className="focus-ring mt-3 inline-flex min-h-11 items-center text-label text-text-secondary hover:underline">Open original idea in Plan ↗</a> : null}
+        {planRecordOf(detail)?.idea.promoted ? (
+          <a data-original-idea href={ideaPlanHref(detail.workspace, issue.id)} className="focus-ring mt-3 inline-flex min-h-11 items-center text-label text-text-secondary hover:underline">
+            Open original idea in Plan ↗
+          </a>
+        ) : null}
         {horizon ? <HorizonSection detail={detail} horizon={horizon.horizon} ideas={horizon.ideas} horizons={horizon.horizons} controller={controller} className="mt-5" /> : null}
-
-        {!sheet && !expanded ? (
-          <section aria-label="Properties" className="mt-6 border-t pt-4">
-            <Properties detail={detail} layout="grid" mode={mode} refresh={refresh} />
-          </section>
-        ) : null}
-
-        {sheet ? (
-          <section aria-label="Properties" className="mt-3">
-            <MoreDetails facts={detailFacts(detail, mode)}>
-              <Properties detail={detail} layout="rail" mode={mode} refresh={refresh} phone />
-            </MoreDetails>
-          </section>
-        ) : null}
 
         <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
       </div>
-
-      {expanded ? (
-        <aside
-          aria-label="Properties"
-          data-detail-rail=""
-          className="w-full shrink-0 max-lg:order-first lg:sticky lg:top-8 lg:w-[17.5rem] lg:border-l lg:pl-6"
-        >
-          <Properties detail={detail} layout="rail" mode={mode} refresh={refresh} />
-        </aside>
-      ) : null}
+      {rail}
     </div>
   );
 }
 
 // ─────────────────────────────────────────────────────────────── status
 
+const STATUS_PILL_REACH =
+  "relative pointer-coarse:h-7 pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']";
+
 /**
- * The status in plain words: the pill (the one status control) and one sentence. `children`
- * is the end of the line, where the desktop puts its primary action and ⋯.
+ * The status in plain words: the pill (the one status control), one sentence and its quiet
+ * time. `children` is the end of the line, where the desk puts its primary action and ⋯.
  */
 function StatusLine({
   detail,
   controller,
-  withPill,
   onRequestApproval,
   className,
   children,
 }: {
   detail: IssueDetail;
   controller: IssueActionsController;
-  withPill: boolean;
   onRequestApproval: () => void;
   className?: string;
   children?: ReactNode;
@@ -653,12 +804,16 @@ function StatusLine({
   );
 
   return (
-    <div className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2", className)} data-status-line="">
-      {withPill ? <StatusMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} /> : null}
+    <div className={cn("flex min-w-0 items-center gap-x-3 gap-y-2 max-md:items-start", className)} data-status-line="">
+      {/* Drawn at 28px everywhere and reached at 44px under a finger, never a 44px pill. */}
+      <StatusMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} className={STATUS_PILL_REACH} />
       <p
         data-status-sentence=""
         data-tone={sentence.tone}
-        className={cn("m-0 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-body text-text-secondary wrap-anywhere", !plan && sentence.tone === "attention" && "text-foreground")}
+        className={cn(
+          "m-0 flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-body text-text-secondary wrap-anywhere max-md:pt-1",
+          !plan && sentence.tone === "attention" && "text-foreground",
+        )}
       >
         {plan ? <MilestoneSentence plan={plan} /> : null}
         {!plan && sentence.lead ? <span>{sentence.lead}</span> : null}
@@ -681,178 +836,258 @@ function StatusLine({
   );
 }
 
-// ─────────────────────────────────────────────────────────── properties
+// ─────────────────────────────────────────────────────────────── facts
 
 /** lib/api broadcasts an auth failure on its own channel; the page handles it there. */
 const ignoreMembersAuthError = () => {};
 
 /**
- * The readable properties. Kind leads (what IS this), then priority, the people, where it is
- * filed, and when things happened. Kind, priority, project and labels are editable where they
- * are read; the rest are facts. The raw values follow behind "More details" (except on the
- * phone, where the whole list is itself inside that disclosure).
+ * The facts line (STA-810 §4). What is read on every visit, each fact the editor for itself;
+ * a fact with no value is not drawn, except the assignee. `children` is the Properties toggle,
+ * at the right on a desk and after the last fact on a phone.
  */
-export function Properties({
-  detail,
-  layout,
-  mode,
-  refresh,
-  phone = false,
-}: {
-  detail: IssueDetail;
-  layout: PropertyLayout;
-  mode: UiMode;
-  refresh: () => void;
-  /** Inside the phone's "More details": the chips already carry kind, priority and assignee. */
-  phone?: boolean;
-}) {
-  const { issue, workspace } = detail;
-  const editor = { issue, workspace, refresh };
-  const plan = planOf(detail);
-  // A shared workspace's members make the assignee a picker; without them it stays a fact.
-  const session = useSession();
-  const members = useMembersCache(workspace, session.version, ignoreMembersAuthError);
-
-  return (
-    <div className="flex flex-col gap-3">
-      <PropertyList layout={layout}>
-        {phone ? null : (
-          <>
-            <PropertyRow label="Kind">
-              <InlineKind {...editor} />
-            </PropertyRow>
-            <PropertyRow label="Priority">
-              <InlinePriority {...editor} />
-            </PropertyRow>
-            <PropertyRow label="Assignee">
-              {members ? (
-                <InlineAssignee {...editor} members={members} />
-              ) : issue.assignee ? (
-                <PersonChip name={issue.assignee} kind={issue.assignee === issue.checkoutAgent ? "agent" : "human"} />
-              ) : (
-                <EmptyValue>No one yet</EmptyValue>
-              )}
-            </PropertyRow>
-          </>
-        )}
-        <PropertyRow label="Project">
-          <InlineProject {...editor} />
-        </PropertyRow>
-        {detail.epicHorizon ? (
-          <PropertyRow label="Horizon">
-            <InlineHorizon {...editor} epic={detail.epicHorizon} />
-          </PropertyRow>
-        ) : null}
-        {/* A plain epic's Horizon row already names the horizon it sits on; the Milestone row would only repeat it. */}
-        {detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? (
-          <PropertyRow label="Milestone">
-            <MilestoneValue milestone={detail.milestone} workspace={workspace} />
-          </PropertyRow>
-        ) : null}
-        {plan ? (
-          <>
-            <PropertyRow label="Due">
-              <MilestoneDue plan={plan} workspace={detail.workspace} />
-            </PropertyRow>
-            {plan.milestone.startDate ? (
-              <PropertyRow label="Starts">
-                <span>{plan.milestone.startDate}</span>
-              </PropertyRow>
-            ) : null}
-          </>
-        ) : null}
-        {issue.startedAt ? (
-          <PropertyRow label="Started">
-            <RelativeTime iso={issue.startedAt} inSentence />
-          </PropertyRow>
-        ) : null}
-        {issue.completedAt ? (
-          <PropertyRow label="Finished">
-            <RelativeTime iso={issue.completedAt} inSentence />
-          </PropertyRow>
-        ) : null}
-        {issue.cancelledAt ? (
-          <PropertyRow label="Cancelled">
-            <RelativeTime iso={issue.cancelledAt} inSentence />
-          </PropertyRow>
-        ) : null}
-        <PropertyRow label="Updated">
-          <RelativeTime iso={issue.updatedAt} inSentence />
-        </PropertyRow>
-        <PropertyRow label="Created">
-          <RelativeTime iso={issue.createdAt} inSentence />
-        </PropertyRow>
-        {detail.branch ? (
-          <PropertyRow label="Branch" span>
-            <span className="min-w-0 wrap-anywhere" data-branch={detail.branch.source}>
-              {detail.branch.name}
-              {detail.branch.base ? <span className="text-text-tertiary">{` · base ${detail.branch.base}`}</span> : null}
-              {detail.branch.source === "comment" ? <span className="text-text-tertiary"> · from a comment</span> : null}
-            </span>
-            {detail.pullRequestDiscovery ? <BranchDiscoveryNote notice={detail.pullRequestDiscovery} /> : null}
-          </PropertyRow>
-        ) : null}
-        {!phone ? (
-          <>
-            <PropertyRow label="Linked issues" span>
-              <ExternalPropertySummary detail={detail} kind="issue" refresh={refresh} />
-            </PropertyRow>
-            <PropertyRow label="Pull requests" span>
-              <ExternalPropertySummary detail={detail} kind="pull_request" refresh={refresh} />
-            </PropertyRow>
-          </>
-        ) : null}
-        <PropertyRow label="Labels" span>
-          <InlineLabels {...editor} />
-        </PropertyRow>
-      </PropertyList>
-      {phone ? null : <MoreDetails facts={detailFacts(detail, mode)} />}
-    </div>
-  );
-}
-
-/**
- * The phone's summary: status, priority, kind and the assignee as wrapping chips, each a
- * finger-sized control (the status and the two editors) or a fact (the person).
- */
-function SummaryChips({
+function DetailFacts({
   detail,
   controller,
   refresh,
-  onRequestApproval,
   className,
+  children,
 }: {
   detail: IssueDetail;
   controller: IssueActionsController;
   refresh: () => void;
-  onRequestApproval: () => void;
   className?: string;
+  children: ReactNode;
 }) {
-  const { issue, workspace } = detail;
-  // Chip editors report a refusal to the panel's one refusal slot instead of drawing it inside
-  // the chip row, where it would break the row and fall out of view on a phone.
-  const editor = { issue, workspace, refresh, variant: "chip" as const, report: controller.report };
-  const session = useSession();
-  const members = useMembersCache(workspace, session.version, ignoreMembersAuthError);
+  const shape = factsShapeOf(detail);
+  // Editors on the facts line report a refusal to the panel's one refusal slot, so the line
+  // never breaks around a notice.
+  const editor = { issue: detail.issue, workspace: detail.workspace, refresh, variant: "fact" as const, report: controller.report };
   return (
-    <div className={cn("flex flex-wrap items-center gap-2", className)} data-summary-chips="">
-      <StatusMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} className="h-9 px-3" />
-      <InlinePriority {...editor} />
-      <InlineKind {...editor} />
-      {members ? (
-        <InlineAssignee {...editor} members={members} />
+    <FactsLine className={className} data-facts-shape={shape}>
+      {shape === "idea" ? (
+        <IdeaFacts detail={detail} />
+      ) : shape === "milestone" ? (
+        <MilestoneFacts detail={detail} editor={editor} />
       ) : (
-      <span className="inline-flex h-9 max-w-full min-w-0 items-center rounded-full border border-border bg-surface-raised px-3 text-label font-medium pointer-coarse:h-11" data-summary-assignee="">
-        {issue.assignee ? (
-          <PersonChip name={issue.assignee} kind={issue.assignee === issue.checkoutAgent ? "agent" : "human"} />
-        ) : (
-          <span className="text-text-tertiary">No assignee</span>
-        )}
-      </span>
+        <WorkFacts detail={detail} editor={editor} epic={shape === "epic"} />
       )}
-      <ExternalPropertySummary detail={detail} kind="issue" compact />
-      <ExternalPropertySummary detail={detail} kind="pull_request" compact />
-      <ExternalLinkAdd detail={detail} />
-    </div>
+      {children}
+    </FactsLine>
+  );
+}
+
+type FactEditor = { issue: IssueDetail["issue"]; workspace: string; refresh: () => void; variant: "fact"; report: IssueActionsController["report"] };
+
+function WorkFacts({ detail, editor, epic }: { detail: IssueDetail; editor: FactEditor; epic: boolean }) {
+  const time = planTimeOf(detail);
+  const pullRequests = detailPullRequests(detail);
+  return (
+    <>
+      <InlineKind {...editor} />
+      <InlinePriority {...editor} />
+      {epic ? <ScheduleFact detail={detail} editor={editor} /> : <AssigneeFact detail={detail} editor={editor} />}
+      {time || pullRequests.length ? <FactSeparator /> : null}
+      {time ? <TimeFact detail={detail} /> : null}
+      {pullRequests.length ? <PullRequestFact entries={pullRequests} count={epic} /> : null}
+      {epic ? null : (
+        <button
+          type="button"
+          data-link-add=""
+          aria-label="Link an issue or pull request"
+          title="Link an issue or pull request"
+          onClick={() => openLinkExternal({ workspace: detail.workspace, ref: detail.issue.id })}
+          className={cn(FACT_CLASS, "w-7 justify-center px-0 text-text-tertiary hover:text-foreground")}
+        >
+          <Plus aria-hidden className="size-4" />
+        </button>
+      )}
+    </>
+  );
+}
+
+/** Who has it: a picker over the members of a shared workspace, else the name as a fact. */
+function AssigneeFact({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
+  const session = useSession();
+  const members = useMembersCache(detail.workspace, session.version, ignoreMembersAuthError);
+  const { issue } = detail;
+  if (members) return <InlineAssignee {...editor} members={members} />;
+  return (
+    <FactText property="Assignee" className={issue.assignee ? undefined : "text-text-secondary"}>
+      {issue.assignee ? <PersonChip name={issue.assignee} kind={issue.assignee === issue.checkoutAgent ? "agent" : "human"} className="min-w-0" /> : "Unassigned"}
+    </FactText>
+  );
+}
+
+/**
+ * An epic's place in the plan: its horizon when the unified workflow schedules epics, and its
+ * milestone unless that is the horizon it already names (Properties' rule).
+ */
+function ScheduleFact({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
+  const milestone = detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? detail.milestone : null;
+  const hasHorizon = Boolean(detail.epicHorizon && (detail.epicHorizon.horizon || detail.epicHorizon.effective));
+  return (
+    <>
+      {hasHorizon && detail.epicHorizon ? <InlineHorizon {...editor} epic={detail.epicHorizon} /> : null}
+      {milestone ? <MilestoneFact title={milestone.title} identifier={milestone.identifier} workspace={detail.workspace} via={milestone.via?.title ?? null} /> : null}
+    </>
+  );
+}
+
+function MilestoneFact({ title, identifier, workspace, via }: { title: string; identifier: string; workspace: string; via: string | null }) {
+  const session = useSession();
+  return (
+    <FactItem
+      property="Milestone"
+      value={via ? `${title}, via ${via}` : title}
+      verb="Open the milestone"
+      data-detail-milestone={identifier}
+      onClick={() => {
+        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, identifier);
+        else session.open(workspace, identifier);
+      }}
+    >
+      <MilestoneIcon aria-hidden className="size-3.5 shrink-0 text-text-secondary" />
+      <span className="min-w-0 truncate">{title}</span>
+    </FactItem>
+  );
+}
+
+/** Time against the plan, opening Time. Drawn only when there is a plan or time spent. */
+function TimeFact({ detail }: { detail: IssueDetail }) {
+  const time = planTimeOf(detail)!;
+  const words = planTimeWords(time);
+  return (
+    <FactItem property="Time" value={words.spoken} verb="Show time" onClick={() => openDetailTab("analytics")}>
+      <Clock3 aria-hidden className="size-3.5 shrink-0 text-text-secondary" />
+      <span className="tabular-nums">{words.figure}</span>
+      {words.rest ? <span className="text-text-tertiary">{words.rest}</span> : null}
+    </FactItem>
+  );
+}
+
+const PR_STATE_WORDS: Record<PullRequestEntry["state"], string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed", unknown: "State unknown" };
+
+/** One pull request's state as the fact says it, and the token colour that says it. */
+function pullRequestState(entry: PullRequestEntry): { words: string; color: string } {
+  if (entry.checks === "failing") return { words: "Checks failing", color: "var(--plain-risk-fg)" };
+  if (entry.checks === "pending") return { words: "Checks pending", color: "var(--plain-tight-fg)" };
+  if (entry.checks === "passing") return { words: "Checks passed", color: "var(--plain-ok-fg)" };
+  return { words: PR_STATE_WORDS[entry.state], color: "var(--text-secondary)" };
+}
+
+const showPullRequests = () => {
+  requestExternalSection("pull_request");
+  openDetailTab("external-links");
+};
+
+/**
+ * The pull request with its state and checks, or for a parent (`count`) or several, how many
+ * with a failing mark. Opens the pull requests in External links (Connections after P5).
+ */
+function PullRequestFact({ entries, count }: { entries: PullRequestEntry[]; count: boolean }) {
+  if (entries.length === 1 && !count) {
+    const entry = entries[0]!;
+    const state = pullRequestState(entry);
+    const number = `#${entry.key.split("#").pop()}`;
+    return (
+      <FactItem property="Pull request" value={entryWords(entry)} verb="Show pull requests" data-link-pill="pull_request" onClick={showPullRequests}>
+        <LinkGlyph kind="pull_request" tone={entryTone(entry)} className="size-3.5" />
+        <span className="font-mono text-label">{number}</span>
+        <span className="text-label" style={{ color: state.color }}>
+          {state.words}
+        </span>
+      </FactItem>
+    );
+  }
+  const tally = tallyOf(entries);
+  return (
+    <FactItem property="Pull requests" value={tallyWords(tally)} verb="Show pull requests" data-link-pill="pull_request" onClick={showPullRequests}>
+      <LinkGlyph kind="pull_request" tone={leadingTone(entries.map(entryTone))} className="size-3.5" />
+      {`${entries.length} pull request${entries.length === 1 ? "" : "s"}`}
+      {tally.failing > 0 ? <ChecksMark checks="failing" className="size-3.5" /> : null}
+    </FactItem>
+  );
+}
+
+/** A milestone's facts: what it is, when it is due, its priority and its pace. */
+function MilestoneFacts({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
+  const plan = planOf(detail)!;
+  const pace = plan.goal?.pace ?? null;
+  return (
+    <>
+      <FactText property="Kind">
+        <MilestoneIcon aria-hidden className="size-3.5 shrink-0 text-text-secondary" />
+        Milestone
+      </FactText>
+      <span className="inline-flex min-w-0 items-center px-1 text-body [&_button]:min-h-0" data-fact="due">
+        <span className="sr-only">Due: </span>
+        <MilestoneDue plan={plan} workspace={detail.workspace} />
+      </span>
+      <InlinePriority {...editor} />
+      {pace && pace.verdict !== "no_target" ? (
+        <FactItem property="Pace" value={PACE_WORDS[pace.verdict]} verb="Show the goal" onClick={() => openDetailTab("overview")}>
+          {PACE_WORDS[pace.verdict]}
+        </FactItem>
+      ) : null}
+    </>
+  );
+}
+
+/** An idea's facts: it is an idea, where it is scheduled, its planned window and its parent. Each opens Plan. */
+function IdeaFacts({ detail }: { detail: IssueDetail }) {
+  const record = planRecordOf(detail)!;
+  const { idea } = record;
+  const toPlan = () => openDetailTab("plan");
+  const window = idea.planned.start || idea.planned.target ? planWindowWords(idea.planned) : null;
+  return (
+    <>
+      <FactText property="Kind">
+        <span aria-hidden className="text-text-secondary">
+          ◇
+        </span>
+        Idea
+      </FactText>
+      {record.horizon ? (
+        <FactItem property="Horizon" value={record.horizon.name} verb="Show the plan" onClick={toPlan}>
+          <span className="min-w-0 truncate">◇ {record.horizon.name}</span>
+        </FactItem>
+      ) : null}
+      {window ? (
+        <FactItem property="Planned" value={window} verb="Show the plan" onClick={toPlan}>
+          {window}
+        </FactItem>
+      ) : null}
+      {record.parent ? (
+        <FactItem property="Part of" value={record.parent.title} verb="Show the plan" onClick={toPlan}>
+          <span className="text-text-secondary">in</span>
+          <span className="min-w-0 truncate">{record.parent.title}</span>
+        </FactItem>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Properties ▾ at the end of the facts line. On a desk it opens the panel in place (and is
+ * remembered); on a phone it opens the sheet.
+ */
+function PropertiesToggle({ open, sheet = false, controls, onToggle }: { open: boolean; sheet?: boolean; controls?: string; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      data-properties-toggle=""
+      aria-expanded={open}
+      aria-controls={open ? controls : undefined}
+      aria-haspopup={sheet ? "dialog" : undefined}
+      onClick={onToggle}
+      className={cn(
+        "focus-ring relative inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-label whitespace-nowrap text-text-secondary hover:bg-surface-hover hover:text-foreground aria-expanded:bg-surface-hover aria-expanded:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']",
+        !sheet && "ml-auto",
+      )}
+    >
+      Properties
+      <ChevronDown aria-hidden className={cn("size-3.5 motion-safe:transition-transform motion-safe:duration-150", open && !sheet && "rotate-180")} />
+    </button>
   );
 }

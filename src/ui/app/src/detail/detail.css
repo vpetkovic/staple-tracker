@@ -251,6 +251,75 @@
 }
 
 /*
+ * ── THE HEADER, THE CONDENSED BAR AND PROPERTIES (STA-810 P1) ───────────────────────────
+ *
+ * The header is three lines (title, status row, facts line) and is drawn in utilities in
+ * IssueDetailPanel.tsx. What lives here is what utilities cannot say well: the bar's swap to
+ * its condensed form, and Properties' row geometry in each of its three forms. Tokens only.
+ */
+
+/* Once the title scrolls out, the bar's breadcrumb gives way to the status, number, title and
+   primary action. A short rise and fade says it is the same bar, now carrying the title. */
+@keyframes staple-detail-bar-swap {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.staple-detail-bar > [data-detail-condensed] {
+  animation: staple-detail-bar-swap 160ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .staple-detail-bar > [data-detail-condensed] {
+    animation: none;
+  }
+}
+
+/* Properties: one row per property. The drawer's panel has two columns of 30px rows and a 96px
+   label column (the row's own utilities); the page's rail is one column of 32px rows with an
+   88px label; the phone's sheet is one 40px row per property, ruled, values at 15px. */
+.staple-property-row {
+  min-height: 30px;
+}
+
+[data-property-list="rail"] > .staple-property-row {
+  grid-template-columns: 88px minmax(0, 1fr);
+  min-height: 32px;
+}
+
+[data-property-list="sheet"] > .staple-property-row {
+  grid-template-columns: 104px minmax(0, 1fr);
+  min-height: 40px;
+  border-bottom: 1px solid var(--border);
+}
+
+[data-property-list="sheet"] > .staple-property-row:last-child {
+  border-bottom: 0;
+}
+
+[data-property-list="sheet"] > .staple-property-row > dt {
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
+}
+
+[data-property-list="sheet"] > .staple-property-row > dd,
+[data-property-list="sheet"] > .staple-property-row > dd [data-slot="select-trigger"],
+[data-property-list="sheet"] > .staple-property-row > dd .text-body {
+  font-size: 15px;
+}
+
+/* A field in the sheet is 16px, so focusing it never zooms the page on iOS. */
+[data-property-list="sheet"] input {
+  font-size: 16px;
+}
+
+/*
  * The tab strip sits on a hairline that runs the full width of the panel while the
  * strip itself is only as wide as its tabs. `variant="line"` draws the active
  * underline 5px below the trigger box (`--sz-neg-5px` in the vendored component),

@@ -80,6 +80,21 @@ describe("the sheet's chrome", () => {
   });
 });
 
+describe("while the ticket loads", () => {
+  for (const presentation of ["drawer", "sheet"] as const) {
+    it(`keeps the bar and draws the header as three skeleton lines, so nothing jumps (${presentation})`, () => {
+      const markup = panel(presentation);
+      expect(markup).toContain("data-detail-nav");
+      const loading = /<div role="status"[^>]*data-detail-loading=""[\s\S]*$/.exec(markup)?.[0] ?? "";
+      expect(loading).toContain('aria-live="polite"');
+      // A title line, a status row (pill and sentence) and a facts line.
+      expect(loading.match(/data-slot="skeleton"/g)!.length).toBeGreaterThanOrEqual(3);
+      expect(loading).toContain(presentation === "sheet" ? "h-[26px]" : "h-[30px]");
+      expect(markup.indexOf("data-detail-nav")).toBeLessThan(markup.indexOf("data-detail-loading"));
+    });
+  }
+});
+
 describe("the sheet's stylesheet — dvh, safe areas, momentum scroll", () => {
   const CSS = readFileSync(new URL("./detail.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (selector: string) =>
@@ -107,6 +122,13 @@ describe("the sheet's stylesheet — dvh, safe areas, momentum scroll", () => {
     const phone = /@media \(max-width: 767\.98px\)\s*{([\s\S]*?)}\s*}/.exec(CSS.slice(CSS.indexOf(".staple-map-canvas")))?.[1] ?? "";
     expect(phone).toContain(".staple-map-canvas .react-flow__controls");
     expect(phone).toMatch(/top:\s*0;\s*bottom:\s*auto/);
+  });
+
+  it("draws the Properties sheet one 40px row per property, values at 15px and fields at 16px", () => {
+    const row = rule('[data-property-list="sheet"] > .staple-property-row');
+    expect(row).toMatch(/min-height:\s*40px/);
+    expect(row).toMatch(/grid-template-columns:\s*104px/);
+    expect(rule('[data-property-list="sheet"] input')).toMatch(/font-size:\s*16px/);
   });
 
   it("scrolls the tab strip inside itself so the sheet never scrolls sideways", () => {
