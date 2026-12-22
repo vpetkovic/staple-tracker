@@ -193,6 +193,38 @@
   border-radius: 0;
 }
 
+/* While loading, the sheet itself clears the home indicator. Once the dock is
+   present, let its card background extend through the inset and pay it only once. */
+.staple-detail-panel[data-mode="sheet"]:has([data-detail-actionbar]) {
+  padding-bottom: 0;
+}
+
+.staple-detail-actionbar {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+}
+
+/* 36px controls with 8px between them. Centre the reach inside the padding
+   box so outlined buttons have the same 44px target as the filled button. */
+@media (pointer: coarse) {
+  [data-dock-controls] > button {
+    position: relative;
+  }
+
+  [data-dock-controls] > button::before {
+    content: "";
+    position: absolute;
+    inset: calc(50% - 22px) min(0px, calc(50% - 22px));
+  }
+}
+
+[data-detail-layout="sheet"] > div > [data-slot="tabs"] {
+  margin-top: 12px;
+}
+
+[data-detail-layout="sheet"] [data-detail-tabpanels] > [role="tabpanel"] {
+  padding-top: 16px;
+}
+
 .staple-detail-scrim[data-mode="sheet"] {
   background-color: transparent;
 }
@@ -333,9 +365,8 @@
 }
 
 /*
- * Six tabs do not fit a phone. The strip scrolls sideways inside itself, the way a
- * segmented control does on iOS, and the sheet around it never gains a horizontal scroll.
- * The bar is hidden because the clipped last tab already says "there is more".
+ * The main strip folds tabs into More. The compact lens strip scrolls
+ * internally so a narrow sheet never scrolls sideways.
  */
 .staple-detail-panel[data-mode="sheet"] .staple-detail-tabstrip {
   max-width: 100%;
@@ -1047,9 +1078,22 @@
   display: none;
 }
 
-[data-detail-layout="sheet"] .staple-plan-nav {
-  margin-inline: -16px;
-  padding-inline: 16px;
+/* Both the drawer and a record page can host Plan. Their phone panels
+   have the same 16px gutter, including when the page has no drawer. */
+@media (max-width: 767.98px) {
+  .staple-plan-nav {
+    margin-inline: -16px;
+    padding-inline: 16px;
+  }
+
+  .staple-plan-tab > :not(:last-child) {
+    margin-block-end: 24px;
+  }
+
+  .staple-detail-prose {
+    font-size: 15px;
+    line-height: 23px;
+  }
 }
 
 /* A section's Edit shows on hover and focus at a desk; always where the tab is narrow or the pointer coarse. */

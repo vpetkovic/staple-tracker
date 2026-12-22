@@ -253,8 +253,10 @@ describe("the three presentations", () => {
   it("full page: a readable column, the Properties rail always open, and no facts line", () => {
     const html = render("full", FULL);
     expect(html).toContain('data-detail-layout="page"');
-    expect(html).toContain("lg:max-w-readable");
-    expect(html).toMatch(/<aside aria-label="Properties" data-detail-rail=""[^>]*lg:sticky[^>]*lg:w-\[17\.5rem\]/);
+    // Include both 32px gutters in the frame, outside the reading column, gap and rail.
+    expect(html).toContain("max-w-[calc(var(--container-readable)+17.5rem+3.5rem+4rem)]");
+    expect(html).toContain("max-w-readable");
+    expect(html).toMatch(/<aside aria-label="Properties" data-detail-rail=""[^>]*sticky[^>]*w-\[17\.5rem\]/);
     expect(html).toContain('data-property-list="rail"');
     expect(html).not.toContain('data-property-list="grid"');
     expect(html).not.toContain('aria-label="Facts"');

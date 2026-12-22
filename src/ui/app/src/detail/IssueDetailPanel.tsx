@@ -28,7 +28,7 @@
  *            the rail stands in for the facts line.
  *   sheet  — the phone, 16px gutters: Back, position, previous and next in the bar; the
  *            nearest parent and the number above the title; the facts on two compact rows;
- *            Properties as a bottom sheet; the primary action in the bottom bar.
+ *            Properties as a bottom sheet; the primary action, comment and ⋯ in the dock.
  */
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Maximize2, Milestone as MilestoneIcon, Minimize2, Plus, RotateCw, TriangleAlert, X } from "lucide-react";
 import { useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
@@ -57,12 +57,12 @@ import { DetailTabs } from "./DetailTabs";
 import type { DetailMode, DetailPresentation } from "./drawer";
 import { readableDrawerRef } from "./drawer-history";
 import { InlineAssignee, InlineHorizon, InlineKind, InlinePriority, InlineTitle } from "./InlineProperties";
-import { ActionRefusal, NoticeSlot, OverflowMenu, PrimaryAction, StatusMenu } from "./IssueActions";
+import { ActionRefusal, NoticeSlot, OverflowMenu, PrimaryAction, SheetActions, StatusMenu } from "./IssueActions";
 import { MilestoneCrumb, MilestoneDue, MilestoneSentence, OpenPlanAction, opensPlan, planOf } from "./MilestoneParts";
 import type { NavState, NavTarget } from "./navigation";
 import { FACT_CLASS, FactItem, FactSeparator, FactText, FactsLine, PersonChip, RelativeTime } from "./parts";
 import { cn } from "./parts/cn";
-import { offers, primaryItem, statusSentence } from "./plain-actions";
+import { offers, statusSentence } from "./plain-actions";
 import { HorizonSection, IdeaStatusLine, PlanOverflow, PlanPrimary } from "./PlanActions";
 import { ideaPlanHref } from "./PlannedIdeaLinks";
 import { hasNoNumber, horizonPlanOf, isIdeaDetail, planRecordOf } from "./plan-record";
@@ -146,15 +146,6 @@ export function IssueDetailPanel({
             <CondensedTitle detail={detail} selection={selection} controller={controller} onReview={reviewGate} />
           ) : null
         }
-        overflow={
-          sheet && detail ? (
-            isIdeaDetail(detail) ? (
-              <PlanOverflow workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} triggerClassName="size-11" />
-            ) : (
-              <OverflowMenu detail={detail} controller={controller} onRequestApproval={() => setRequestOpen(true)} triggerClassName="size-11" />
-            )
-          ) : null
-        }
       />
 
       {/* A re-read failed while the ticket is still on screen: say so under the bar, with a retry. */}
@@ -182,44 +173,29 @@ export function IssueDetailPanel({
             onReview={reviewGate}
             gateRef={gateRef}
             titleSentinelRef={sentinelRef}
+            sheetLinks={sheet && (openPage || back) ? (
+              <>
+                {openPage ? (
+                  <Button variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label="Open page" data-detail-open-page="" onClick={openPage}>
+                    <Maximize2 aria-hidden className="size-4" />
+                  </Button>
+                ) : null}
+                {back ? (
+                  <Button variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label="Close detail" onClick={onClose}>
+                    <X aria-hidden className="size-4" />
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
           />
         ) : null}
       </div>
 
-      {/* The phone's primary action: in the thumb's reach, never scrolled away. The sheet's
-          own bottom padding keeps it above the home indicator (detail.css). */}
+      {/* Outside the scroller so the dock stays reachable even at the end of a long tab. */}
       {sheet && detail ? (
-        <div data-detail-actionbar="" className="staple-detail-actionbar flex shrink-0 flex-col gap-2 border-t bg-card px-4 pt-3 pb-3">
-          {/* A refusal from the bottom bar or the top bar's ⋯ shows here, next to the thumb
-              that caused it, never at the top of a long scroll. */}
-          <ActionRefusal controller={controller} className="max-h-[40vh] overflow-y-auto" />
-          {isIdeaDetail(detail) ? (
-            <PlanPrimary workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} size="lg" className="w-full" />
-          ) : opensPlan(detail) ? (
-            <OpenPlanAction workspace={detail.workspace} identifier={detail.issue.identifier} size="lg" className="w-full" />
-          ) : (
-            <>
-              <PrimaryReason detail={detail} controller={controller} />
-              <PrimaryAction detail={detail} controller={controller} onReview={reviewGate} size="lg" className="w-full" />
-            </>
-          )}
-        </div>
+        <SheetActions detail={detail} controller={controller} onReview={reviewGate} onRequestApproval={() => setRequestOpen(true)} />
       ) : null}
     </aside>
-  );
-}
-
-/**
- * Why the primary cannot run, as one short line above it on the phone: a finger has no hover,
- * so the reason the desk gets as a tooltip is said out loud here.
- */
-function PrimaryReason({ detail, controller }: { detail: IssueDetail; controller: IssueActionsController }) {
-  const reason = primaryItem(contextOf(detail, controller)).disabledReason;
-  if (!reason) return null;
-  return (
-    <p className="m-0 text-center text-label text-text-secondary wrap-anywhere" data-primary-reason="">
-      {reason}
-    </p>
   );
 }
 
@@ -323,7 +299,6 @@ function DetailBar({
   onToggleMode,
   onOpenPage,
   onClose,
-  overflow,
   condensed,
 }: {
   selection: Selection;
@@ -337,7 +312,6 @@ function DetailBar({
   onOpenPage?: (() => void) | null;
   onClose: () => void;
   back?: DrawerBack;
-  overflow: ReactNode;
   /** The title has scrolled out: this takes the breadcrumb's place, at the same height. */
   condensed?: ReactNode;
 }) {
@@ -362,35 +336,24 @@ function DetailBar({
 
   if (sheet) {
     return (
-      <div className="staple-detail-sheet-bar flex h-14 shrink-0 items-center gap-1 border-b px-1" data-detail-bar="sheet">
+      <div className="staple-detail-sheet-bar flex h-12 shrink-0 items-center gap-0.5 border-b px-1" data-detail-bar="sheet">
         {historyBack ?? (
           <Button
             variant="ghost"
             onClick={onClose}
             aria-label="Back to the list"
             data-detail-back=""
-            className="h-11 min-w-11 gap-0.5 px-2 text-[15px] font-normal text-foreground"
+            className="h-11 min-w-11 gap-0.5 px-2 text-[15px] font-medium text-foreground"
           >
             <ChevronLeft className="size-5" aria-hidden />
             Back
           </Button>
         )}
-        <span className="min-w-0 flex-1 truncate text-right text-label text-text-tertiary tabular-nums" data-detail-position="">
+        <span className="min-w-0 flex-1 truncate text-right text-label text-text-secondary tabular-nums" data-detail-position="">
           {position}
         </span>
-        {onOpenPage ? (
-          <Button variant="ghost" size="icon" className="focus-ring size-11" aria-label="Open page" data-detail-open-page="" onClick={onOpenPage}>
-            <Maximize2 aria-hidden className="size-4" />
-          </Button>
-        ) : null}
         <NavButton direction="prev" target={nav.prev} nav={nav} onNavigate={onNavigate} icon={<ChevronUp className="size-5" />} large />
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-5" />} large />
-        {overflow}
-        {back && (
-          <Button variant="ghost" size="icon" className="size-11" aria-label="Close detail" onClick={onClose}>
-            <X aria-hidden className="size-5" />
-          </Button>
-        )}
       </div>
     );
   }
@@ -626,6 +589,7 @@ export function DetailContent({
   onReview,
   gateRef,
   titleSentinelRef,
+  sheetLinks,
 }: {
   drawerTabs?: DrawerTabs;
   detail: IssueDetail;
@@ -642,6 +606,7 @@ export function DetailContent({
   gateRef?: RefObject<HTMLDivElement | null>;
   /** The zero-height marker under the title that the condensed bar watches. */
   titleSentinelRef?: Ref<HTMLDivElement>;
+  sheetLinks?: ReactNode;
 }) {
   const sheet = presentation === "sheet";
   const { issue } = detail;
@@ -660,7 +625,12 @@ export function DetailContent({
 
   const header = (statusLine: ReactNode) => (
     <header data-detail-header="" className="flex min-w-0 flex-col">
-      {sheet ? <Breadcrumb selection={{ workspace: detail.workspace, ref: issue.identifier }} detail={detail} nearest className="-ml-1 mb-1.5" /> : null}
+      {sheet ? (
+        <div className="-ml-1 mb-1.5 flex items-center gap-2">
+          <Breadcrumb selection={{ workspace: detail.workspace, ref: issue.identifier }} detail={detail} nearest className="flex-1" />
+          {sheetLinks}
+        </div>
+      ) : null}
       <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={idea ? !offers(idea.idea, "edit") : false} />
       <div ref={titleSentinelRef} aria-hidden className="h-0" data-detail-title-sentinel="" />
       {statusLine}
@@ -678,16 +648,16 @@ export function DetailContent({
   const frame = cn(
     "flex w-full flex-col",
     expanded
-      ? // The page: a readable column and a rail, centred as one block so neither is
-        // stranded on a wide screen. Below `lg` the rail moves above the content.
-        "mx-auto max-w-[calc(var(--container-readable)+17.5rem+3.5rem)] gap-8 px-6 pt-8 pb-12 lg:flex-row lg:items-start lg:gap-14 lg:px-8"
+      ? // The column, rail, gap and both gutters fit inside the cap. At tablet widths
+        // the column gives up space first. Phones use the sheet instead.
+        "mx-auto max-w-[calc(var(--container-readable)+17.5rem+3.5rem+4rem)] flex-row items-start gap-8 px-6 pt-8 pb-12 lg:gap-14 lg:px-8"
       : sheet
-        ? "px-4 pt-3 pb-6"
+        ? "px-4 pt-3 pb-7"
         : "px-6 pt-5 pb-10",
   );
 
   const rail = expanded ? (
-    <PropertiesRail detail={detail} mode={mode} refresh={refresh} className="w-full shrink-0 max-lg:order-first lg:sticky lg:top-8 lg:w-[17.5rem] lg:border-l lg:pl-6" />
+    <PropertiesRail detail={detail} mode={mode} refresh={refresh} className="sticky top-8 w-[17.5rem] shrink-0 border-l pl-6" />
   ) : null;
 
   if (idea) {
@@ -695,7 +665,7 @@ export function DetailContent({
     // state offers lead; the Plan tab holds the rest.
     return (
       <div data-detail-layout={layout} data-detail-idea={idea.idea.id} className={frame}>
-        <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "lg:max-w-readable")}>
+        <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "max-w-readable")}>
           {header(
             <IdeaStatusLine record={idea} className={sheet ? "mt-2.5" : "mt-3"}>
               {sheet ? null : (
@@ -716,7 +686,7 @@ export function DetailContent({
 
   return (
     <div data-detail-layout={layout} className={frame}>
-      <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "lg:max-w-readable")}>
+      <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "max-w-readable")}>
         {header(
           <StatusLine detail={detail} controller={controller} onRequestApproval={onRequestApproval} className={sheet ? "mt-2.5" : "mt-3"}>
             {sheet ? null : (

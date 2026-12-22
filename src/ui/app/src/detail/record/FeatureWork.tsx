@@ -6,7 +6,7 @@
  * glyph, its title and its standing, and while its state offers one, Scaffold. Its live tickets
  * are the task row of Tasks (`TaskList`), open ones first, finished ones folded under "N done";
  * its planned rows, the breakdown rows that are not tickets yet, are drawn as planned: a dashed
- * ring, tertiary text, what each comes after and its estimate. The page's own tab, loaded with
+ * ring, secondary text, what each comes after and its estimate. The page's own tab, loaded with
  * the page (tabs/registry.ts).
  */
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -18,6 +18,7 @@ import { askRecordPage } from "@/lib/record-page";
 import { useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { LoadingState } from "@/views/ViewChrome";
+import { DetailCard } from "../parts";
 import type { TabProps } from "../tabs/registry";
 import { planRecordOf } from "../plan-record";
 import { stateGlyphModel } from "./record-model";
@@ -40,7 +41,7 @@ export function FeatureWork({ detail, workspace, onAuthError }: TabProps) {
       <div className="flex items-center justify-end text-label text-text-secondary" data-feature-work-summary="">
         {workSummary(work.sections)}
       </div>
-      <div className="overflow-hidden rounded-xl border bg-surface-raised">
+      <DetailCard padded={false} className="overflow-hidden">
         {work.sections.map((section, index) => (
           <Section
             key={section.id}
@@ -54,7 +55,7 @@ export function FeatureWork({ detail, workspace, onAuthError }: TabProps) {
             onScaffold={(target) => startScaffold(session, detail, target)}
           />
         ))}
-      </div>
+      </DetailCard>
     </div>
   );
 }
@@ -95,7 +96,7 @@ function Section({
           {open ? <ChevronDown aria-hidden className="size-3.5" /> : <ChevronRight aria-hidden className="size-3.5" />}
         </button>
         {sub ? <TrackGlyph model={stateGlyphModel(sub.state, sub.noPlan, section.standing)} /> : null}
-        <h3 id={headingId} className="m-0 min-w-0 flex-[1_1_14rem] text-label font-semibold">
+        <h3 id={headingId} className="m-0 min-w-0 flex-[1_1_14rem] text-body font-semibold text-foreground">
           {sub ? (
             <button type="button" onClick={() => onOpenSub(sub.ref)} className="focus-ring relative rounded-sm text-left hover:underline pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-3.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']">
               {title}
@@ -144,7 +145,7 @@ function Section({
           ) : null}
           {section.planned.length > 0 ? <PlannedRows rows={section.planned} label={`${title}, planned`} /> : null}
           {section.open.length === 0 && section.done.length === 0 && section.planned.length === 0 ? (
-            <p className="m-0 border-t px-4 py-2.5 text-label text-text-tertiary">No tasks planned yet.</p>
+            <p className="m-0 border-t px-4 py-2.5 text-label text-text-secondary">No tasks planned yet.</p>
           ) : null}
         </div>
       ) : null}
@@ -152,12 +153,12 @@ function Section({
   );
 }
 
-/** Planned rows: not tickets yet. A dashed ring, tertiary text, what each comes after and its estimate. */
+/** Planned rows: not tickets yet. A dashed ring, secondary text, what each comes after and its estimate. */
 function PlannedRows({ rows, label }: { rows: readonly PlannedRow[]; label: string }) {
   return (
     <ul aria-label={label} className="m-0 list-none p-0">
       {rows.map((row) => (
-        <li key={row.id} className="flex min-h-9 items-center gap-3 border-t px-4 text-body text-text-tertiary" data-planned-row={row.id}>
+        <li key={row.id} className="flex min-h-9 items-center gap-3 border-t px-4 text-body text-text-secondary" data-planned-row={row.id}>
           <span className="w-10 shrink-0 font-mono text-caption">{row.key}</span>
           <span aria-hidden className="size-3.5 shrink-0 rounded-full border-[1.5px] border-dashed border-text-tertiary" />
           <span className="sr-only">Planned, not a ticket yet:</span>

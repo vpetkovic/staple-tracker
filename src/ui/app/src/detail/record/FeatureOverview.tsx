@@ -27,6 +27,7 @@ import { statusCategory } from "@/lib/settings";
 import type { FeatureProcess, IssueRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { dayLabel } from "@/views/plan/plan-model";
+import { DetailCard, SectionHeading } from "../parts";
 import { offers, planActionItems, type PlanItem } from "../plain-actions";
 import { planRecordOf, usePlanWrite, type PlanWrite } from "../plan-record";
 import { openDetailTab } from "../tabs/open-tab";
@@ -52,7 +53,7 @@ export function FeatureOverview({ detail, workspace, onAuthError, refresh }: Tab
   };
 
   return (
-    <div className="flex flex-col gap-8" data-feature-overview={layout} data-feature-state={facts.state}>
+    <div className="flex flex-col gap-6 md:gap-7" data-feature-overview={layout} data-feature-state={facts.state}>
       {refusal ? <GuardRefusal refusal={refusal} /> : null}
       {layout === "started" ? (
         <StartedOverview detail={detail} record={record} live={work.live} subs={subs} write={write} onOpenSub={openSub} />
@@ -91,36 +92,32 @@ export function FeatureOverview({ detail, workspace, onAuthError, refresh }: Tab
 /** Two columns only where the lists keep their whole titles beside them (DESIGN-SPEC §6.3); narrower, one. */
 function TwoColumns({ left, right }: { left: ReactNode; right: ReactNode }) {
   return (
-    <div className="grid grid-cols-1 gap-8 xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)]">
-      <div className="flex min-w-0 flex-col gap-8" data-overview-column="left">
+    <div className="grid grid-cols-1 gap-6 md:gap-7 xl:grid-cols-[minmax(0,5fr)_minmax(0,4fr)]">
+      <div className="flex min-w-0 flex-col gap-6 md:gap-7" data-overview-column="left">
         {left}
       </div>
-      <div className="flex min-w-0 flex-col gap-8" data-overview-column="right">
+      <div className="flex min-w-0 flex-col gap-6 md:gap-7" data-overview-column="right">
         {right}
       </div>
     </div>
   );
 }
 
-/** A block: its heading in small caps with its count beside it, then its body. */
+/** Keep the heading id stable for the section it names. */
 function Block({ heading, count, action, children, id }: { heading: string; count?: number | string | null; action?: ReactNode; children: ReactNode; id?: string }) {
   const headingId = `overview-${id ?? heading.toLowerCase().replace(/[^a-z]+/g, "-")}`;
   return (
     <section aria-labelledby={headingId} data-overview-block={id ?? heading}>
-      <div className="mb-2 flex min-w-0 items-center gap-2">
-        <h3 id={headingId} className="m-0 text-caption font-semibold tracking-wide text-text-secondary uppercase">
-          {heading}
-          {count !== undefined && count !== null ? <span className="ml-1.5 font-normal text-text-tertiary">{count}</span> : null}
-        </h3>
-        {action ? <div className="ml-auto flex items-center gap-1 text-label">{action}</div> : null}
-      </div>
+      <SectionHeading id={headingId} count={count} action={action} className="flex-wrap">
+        {heading}
+      </SectionHeading>
       {children}
     </section>
   );
 }
 
 function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("overflow-hidden rounded-xl border bg-surface-raised", className)}>{children}</div>;
+  return <DetailCard padded={false} className={cn("overflow-hidden", className)}>{children}</DetailCard>;
 }
 
 function TextLink({ onClick, children }: { onClick: () => void; children: ReactNode }) {
@@ -245,7 +242,7 @@ function StartedOverview({
 }
 
 function Quiet({ children }: { children: ReactNode }) {
-  return <p className="m-0 text-label text-text-tertiary">{children}</p>;
+  return <p className="m-0 text-body text-text-secondary">{children}</p>;
 }
 
 function WaitingRow({ blocker, first, onOpen }: { blocker: WaitingOn; first: boolean; onOpen: () => void }) {

@@ -9,12 +9,12 @@
  * Keeping the write in data is what lets the tests pin "the menu sends the status you chose",
  * "every write carries its workspace" and "Stop working sends a release" without a DOM.
  *
- * The pieces sit in different places per layout (header, phone top bar, phone bottom bar), so
+ * The pieces sit in different places per layout (header or phone dock), so
  * they share one controller from `useIssueActions`: one busy latch and one refusal.
  */
 import { labEnabled } from "@/lib/labs";
 import { openRelate } from "@/lib/shell-events";
-import { Bot, Check, ChevronDown, CircleAlert, Copy, Ellipsis, GitFork, GitMerge, Hand, Hourglass, Info, Loader2, LogOut, Radio, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
+import { Bot, Check, ChevronDown, CircleAlert, Copy, Ellipsis, GitFork, GitMerge, Hand, Hourglass, Info, Loader2, LogOut, MessageSquare, Radio, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { autopilotSentence } from "@/components/autopilot/AutopilotBadge";
 import { StatusIcon } from "@/components/task-list";
@@ -30,11 +30,14 @@ import { isResolvedStatus, kindLabel, statusCategory, statusLabel } from "@/lib/
 import type { IssueDetail } from "@/lib/types";
 import { idsOf } from "@/lib/write-ref";
 import { GateReview, type GateOutcome } from "./GateReview";
+import { OpenPlanAction, opensPlan } from "./MilestoneParts";
+import { PlanOverflow, PlanPrimary } from "./PlanActions";
+import { isIdeaDetail, planRecordOf } from "./plan-record";
 import { noticesFor, type DetailNotice as SlotNotice } from "./notices";
 import { DetailNotice, actorLabel } from "./parts";
 import { cn } from "./parts/cn";
 import { SourceCard } from "./SourceCard";
-import { openDetailTab } from "./tabs/open-tab";
+import { openActivityComment, openDetailTab } from "./tabs/open-tab";
 import { gateHandlers, overflowEntries, primaryEntry, statusEntries } from "./action-controller";
 import {
   ACTION_WORDS,
@@ -168,6 +171,7 @@ export function PrimaryAction({
   className,
   size = "sm",
   reopenLabel,
+  reviewLabel,
 }: {
   detail: IssueDetail;
   controller: IssueActionsController;
@@ -176,9 +180,11 @@ export function PrimaryAction({
   size?: "sm" | "lg";
   /** What Reopen is called where the page has its own word for it (a dropped feature's Restore). */
   reopenLabel?: string;
+  reviewLabel?: string;
 }) {
   const chosen = primaryItem(contextOf(detail, controller));
-  const item = primaryEntry(reopenLabel && chosen.id === "reopen" ? { ...chosen, label: reopenLabel } : chosen, controller.run, onReview);
+  const item = primaryEntry(chosen, controller.run, onReview);
+  const label = item.id === "review" ? reviewLabel : item.id === "reopen" ? reopenLabel : undefined;
   const Icon = ICON[item.id];
   // One round trip after a write (F7): the button holds still, spins, and cannot be pressed twice.
   const pending = controller.pending;
@@ -196,8 +202,62 @@ export function PrimaryAction({
       className={cn("gap-1.5", className)}
     >
       {pending ? <Loader2 aria-hidden className="size-4 motion-safe:animate-spin" /> : <Icon aria-hidden className="size-4" />}
-      {item.label}
+      {label ?? item.label}
     </Button>
+  );
+}
+
+const DOCK_PRIMARY = "h-9 min-w-0 flex-1 rounded-lg px-2 text-sm pointer-coarse:min-h-0";
+const DOCK_ICON = "size-9 rounded-lg border border-border hover:border-border-strong pointer-coarse:min-h-0";
+
+/** Keep the review decision in the checklist, including child selection and signer confirmation. */
+export function SheetActions({
+  detail,
+  controller,
+  onReview,
+  onRequestApproval,
+}: {
+  detail: IssueDetail;
+  controller: IssueActionsController;
+  onReview: () => void;
+  onRequestApproval: () => void;
+}) {
+  const idea = isIdeaDetail(detail) ? planRecordOf(detail)!.idea : null;
+  const plan = opensPlan(detail) && !isActiveGate(detail.gate);
+  const reason = !idea && !plan ? primaryItem(contextOf(detail, controller)).disabledReason : null;
+  return (
+    <div data-detail-actionbar="" className="staple-detail-actionbar flex shrink-0 flex-col gap-2 border-t bg-card px-4 pt-2.5">
+      <ActionRefusal controller={controller} className="max-h-[40dvh] overflow-y-auto" />
+      {reason ? (
+        <p className="m-0 text-center text-label text-text-secondary wrap-anywhere" data-primary-reason="">
+          {reason}
+        </p>
+      ) : null}
+      <div className="flex items-center justify-end gap-2" data-dock-controls="">
+        {idea ? (
+          <PlanPrimary workspace={detail.workspace} idea={idea} controller={controller} size="lg" className={DOCK_PRIMARY} />
+        ) : plan ? (
+          <OpenPlanAction workspace={detail.workspace} identifier={detail.issue.identifier} size="lg" className={DOCK_PRIMARY} />
+        ) : (
+          <PrimaryAction
+            detail={detail}
+            controller={controller}
+            onReview={onReview}
+            reviewLabel={detail.gate?.state === "pending" ? "Approve…" : undefined}
+            size="lg"
+            className={DOCK_PRIMARY}
+          />
+        )}
+        <Button variant="outline" size="icon" className={DOCK_ICON} aria-label="Write a comment" data-dock-comment="" onClick={openActivityComment}>
+          <MessageSquare aria-hidden className="size-4" />
+        </Button>
+        {idea ? (
+          <PlanOverflow workspace={detail.workspace} idea={idea} controller={controller} triggerClassName={DOCK_ICON} />
+        ) : (
+          <OverflowMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} triggerClassName={DOCK_ICON} />
+        )}
+      </div>
+    </div>
   );
 }
 

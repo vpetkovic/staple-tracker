@@ -41,7 +41,7 @@ surfaces that open on top of any of them.
 | [Estimates](#estimates) | A lens of Analytics: how long work took against its estimate | The *Estimates* tab of Analytics; "Go to Estimates"; `?view=analytics&lens=estimates` (`?view=estimate-accuracy` lands there) |
 | [Workspaces](#workspaces) | This computer's list of workspaces: what needs attention (missing, absent, unreadable) and what is here, with Add workspace, Find in a folder, Locate and Remove from list; the first-run page when the list is empty | *Workspaces*, first at the rail's foot and under *This computer* in More; the switcher's *Manage workspaces*; "Manage workspaces" in the palette; `?view=workspaces`. All-workspaces page only: a one-workspace page sends it to Tasks |
 | [Usage](#usage) | This computer's provider limits and the pace against each one | *Usage* at the rail's foot and under *This computer* in More; "Go to Usage"; `?view=budget` |
-| [Task detail](#task-detail) | One issue: details, connections, documents, activity, the agent payload and time | Click or Enter on any row, node or reference |
+| [Task detail](#task-detail) | One issue with its overview, activity, documents, files, connections, time and context | Click or Enter on any row, node or reference |
 | [Settings](#settings) | Statuses, kinds, workflow settings, cloud, usage capture | *Settings* at the rail's foot and in More; the palette; `?settings` |
 
 With the `unifiedWorkflow` Labs experiment on, the rail's work zone is Tasks,
@@ -1387,68 +1387,102 @@ rules (the chips at 24 px).
 
 ## Task detail
 
-Any issue opens in one detail surface (`detail/IssueDetailMount.tsx`,
-`detail/IssueDetailPanel.tsx`): a click or Enter on a row, a graph node, a
-breadcrumb, a reference chip or a palette result. It reads `GET /api/issue` and
-is not part of the address: Back closes it rather than navigating.
+A row, graph node, breadcrumb, reference chip or palette result opens the same
+detail surface. The drawer reads `GET /api/issue` and the address carries
+`issue=` and, when needed, `ws=`. Once the issue loads, the selection is pinned
+to its internal id so a renumbering cannot change what the reader sees.
 
-**Drawer or page.** On a desk it is a drawer on the right (up to 46rem, with a
-scrim) or, with *Expand to full screen*, the whole window with the properties in
-a sticky right-hand column; *Collapse to drawer* goes back. The choice is
-remembered (`staple:detail-mode`). Below 768px it is always a full-screen sheet
-with *Back to the list*, summary chips (status, priority, kind, assignee), the
-properties behind *More details* and the primary action in a bar at the bottom.
-It closes with the X (*Close detail*), Escape (except while typing in a field),
-the scrim, or the browser's Back, and focus returns to the row it came from.
+### Frame and navigation
 
-**Moving through the list.** *Previous task* and *Next task*, `j` / `k` and
-Alt-↑ / Alt-↓ step through the list on screen, after filtering, grouping and
-folding, and the bar shows the position (*3 of 24*). It does not wrap. Once the
-issue has loaded, the selection is pinned to its internal id, so a sync that
-renumbers it cannot switch the drawer to another issue.
+- The desktop drawer sits on the right, up to 46rem wide, with 24px gutters
+  and 28px between sections. **Expand to full screen** centres the header and
+  tabs in a reading column up to 720px wide alongside a sticky 280px Properties
+  rail. Both share one scroller. The rail stays open and replaces the facts
+  line. **Collapse to drawer** reverses the change. The mode is remembered in
+  `staple:detail-mode`.
+- The 48px desktop bar holds the breadcrumb, position, previous and next,
+  expand or **Open page**, and close. As the title scrolls out, status, number,
+  title and the primary action replace the breadcrumb. The sticky tab strip
+  stays below the bar. A failed refresh keeps the last result on screen and
+  offers **Try now** below the bar.
+- Below 768px, a full-screen sheet uses 16px gutters and 24px section gaps.
+  The 48px bar holds Back, the list position and previous and next. The nearest
+  parent and reference sit above the title. **More** holds tabs that do not fit
+  and keeps the selected tab visible. The dock stays outside the scroller,
+  clear of the home indicator. It holds a flexible primary action, **Write a
+  comment** and **More actions**, drawn at 36px with 44px touch targets. Comment
+  opens Activity and focuses the composer, even when Activity is already open.
+- **J** or Alt+Down moves forward and **K** or Alt+Up moves back through the
+  visible list without wrapping. Each step keeps the current tab when available
+  and falls back to the first tab otherwise. Alt+Left goes back through visited
+  tickets. Close with the X, Escape outside a field, the scrim or browser Back.
+  Focus returns to the last ticket's row.
+- Drawer tabs use manual activation. Arrow keys move focus, then Enter or Space
+  selects the tab. The header stays in place while visible. Once the strip
+  sticks, each tab remembers its scroll position for this visit. A short or
+  loading panel reserves enough height to avoid moving the strip.
+- The shell and full-screen Graph share the drawer frame. Fields, menus and
+  dialogs handle their own keys. Drawer navigation stays isolated from the
+  underlying graph and from a record page's Map. The record page keeps its own
+  tab order and standalone Map while reusing the shared tab bodies.
 
-**The top.** A breadcrumb (milestone, then parents, then the reference), the
-title (edited in place), and a status line: the status pill, a plain sentence
-(*Being worked on by …*), one primary action and a *More actions* menu. The
-actions, all `POST /api/action`, are *Start work* (a checkout, which asks for a
-working name once and remembers it as `staple:actor`), *Take it over* (when the
-holder has been silent for 30 minutes), *Mark done*, *Reopen*, *Stop working on
-it* (release), *Free it up* (a stale claim), *Ask for approval…* (a parent
-only) and *Copy task ID*. The status pill's menu lists the workspace's statuses
-with a line each; it never offers the gated status, and it sends you to *Start
-work* rather than moving an unassigned task into an active status. When a run
-holds the issue, a line names the run with *See the run*.
+### Header and notices
 
-**Properties.** Title, kind, priority and labels write through `POST
-/api/action` (`update`); the project writes through `POST /api/project/assign`.
-Assignee, milestone (with *via …* when inherited), dates and the timestamps are
-read-only here; *More details* shows ids and raw timestamps.
+The first line is the editable title, 24px on desktop and 18px on a phone.
+The second pairs the status pill with a sentence and time, followed on desktop
+by the primary action and **More actions**. The third line shows the relevant
+facts, including kind, priority, assignee, time against plan and pull request
+state. Editable facts open their own controls. A missing assignee reads
+*Unassigned*. On a phone the facts wrap.
 
-**Approval.** While the issue's gate is active, a *Review gate* block sits above
-the properties (`detail/GateReview.tsx`): the children queued behind the gate as
-a tree to tick, *Approve all* (or *Approve and close gate* when nothing is
-queued), *Approve selected (N)*, and *Send back*, which takes a required note,
-posts it as a comment and returns the issue to the next agent. Every decision
-asks the signer to type their name. *Ask for approval…* in the menu opens the
-request form with an approver. Routes: `POST /api/gate/approve`,
-`/api/gate/request-changes`, `/api/gate/request`; each answers with the
-refreshed issue. `detail/gate-review.test.tsx` pins the block.
+**Properties** starts closed in the drawer and remembers the reader's choice.
+It opens a two-column panel under the facts. The expanded rail uses one column.
+The phone opens a bottom sheet with 40px rows, 15px values and 16px inputs.
+Project, milestone, estimate, labels, dates, provenance, branch and linked work
+appear where applicable, with technical details at the foot. Title, kind,
+priority and labels use `POST /api/action` with `update`. Project assignment uses
+`POST /api/project/assign`. Shared workspaces can offer a member picker.
 
-**Tabs** (`detail/tabs/registry.ts`):
+The primary action follows the task state. *Start work* asks for a working
+name once and remembers it in `staple:actor`. Other states offer *Mark done*,
+*Reopen* or *Take it over* after 30 minutes of inactivity. The status menu
+explains each choice and directs unassigned work to *Start work*. The overflow
+menu holds *Stop working on it*, *Free it up*, *Copy task ID* and, on eligible
+parents, *Ask for approval*. Only a review request can set the gated status.
+A write disables the primary action through the refresh.
 
-| Tab | Shows | Reads and writes |
-| --- | --- | --- |
-| **Details** | The description; for a milestone its goal and *What is in this milestone*; *Done when* criteria; the unblock note; a worklog excerpt with *Show all*; *Waiting on*, *Holding up*, *Tasks inside* | `GET /api/document` |
-| **Connections** | *Part of*, *Sub-tasks* with progress, *Waiting on*, *Holding up*, as rows with summary sentences, and a read-only map behind *Show map* | `GET /api/graph` |
-| **Documents** | Only when the issue has documents. A picker, *Read* / *History*, a compare between two revisions (*One column* / *Side by side*), and *Restore this version* | `GET /api/document`, `GET /api/revisions`, `POST /api/action` (`doc_restore`, refused on a stale base revision) |
-| **Activity** | One timeline by day: comments as cards, events as lines, document revisions; a comment box (Enter sends) | `GET /api/events?issue=`, `POST /api/action` (`comment`) |
-| **For agents** | Exactly what an agent sees when it opens the issue, its size in tokens, with or without document bodies, *Copy*, *Where the size goes* | `GET /api/agent-context?ref=` |
-| **Time** | Planned against actual, the forecast, and how exact the figures are (below) | the issue payload, `GET /api/forecast`, `GET /api/timing/quality` |
+A single notice slot between the header and tabs shows the review gate first,
+then a refusal, a hold or unblock note, a merged pull request, a live run or
+session, and a source that is behind. Phone refusals appear once, above the
+dock controls. For a pending gate the dock's **Approve…** scrolls to and
+focuses the checklist. The reviewer can approve selected children, approve all
+or send the work back with a required note. When no children are queued, the
+button describes whether approval closes the record or lets work continue.
+Each decision requires the signer's name. The gate routes are
+`POST /api/gate/request`, `POST /api/gate/approve` and
+`POST /api/gate/request-changes`.
+
+### Drawer tabs
+
+**Overview** replaces **Details**. The seven standard tabs appear in the order
+below. An epic with a plan inserts **Plan** second. An unpromoted idea starts
+with Plan and omits Overview. Countable collections show their totals.
+
+| Tab | Content and behaviour |
+| --- | --- |
+| **Overview** | A digest of the description, criteria, worklog, blockers, code and latest comment, with links to the complete lists. Finished sub-tasks start folded. |
+| **Plan** | Schedule, sources, decisions, sub-ideas, dependencies and research for a plan record. |
+| **Activity** | The composer sits above the timeline. Enter sends and Shift+Enter adds a line. Comments, events and revisions are grouped by day, newest first by default. The order preference persists. Drafts are keyed by workspace and ticket id in session storage, with an in-memory fallback. A successful send clears only the submitted draft. |
+| **Documents** | Read and History use `GET /api/document` and `GET /api/revisions`. Compare two revisions in one column or side by side. Restoring with `doc_restore` requires a current base revision. |
+| **Files** | The grid reserves 16:10 frames and fetches image bytes lazily from `GET /api/file`. The image lightbox and file preview panel trap focus. Escape closes the viewer and restores focus to the original trigger. |
+| **Connections** | Parent, sub-tasks, dependencies, pull requests and issues share one tab. The old *External links* deep link (`external-links`) targets the linked work section. The old *Map* link (`map`) chooses the Map view. Both resolve within Connections. |
+| **Time** | Planned and actual work, forecast and quality of the figures. |
+| **For agents** | Copyable ticket context, optional document bodies, estimated token count and a breakdown of its size. |
 
 **A milestone's detail.** A milestone opens in the same surface. Its status line
 reads *3 of 9 tasks finished (33%). Due 11 Oct, in 13 days.*, its primary action
 is *Show in Milestones*, which lands on its section of the [Milestones](#milestones)
-view (`openMilestoneIn`, through the `focus` address), and Details carries the
+view (`openMilestoneIn`, through the `focus` address), and Overview carries the
 **goal** in place of *Done when* (`detail/MilestoneGoal.tsx`,
 `lib/goal-text.ts`): *n/m met*, a summary line, each criterion with its verdict
 (*Met*, *Not met*, *Unknown*), its evidence as links (a ticket opens it, a
