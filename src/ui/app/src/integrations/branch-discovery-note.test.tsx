@@ -1,43 +1,15 @@
-/**
- * Why a ticket's branch has no pull request, under the branch in the detail: on the drawer and
- * on the phone sheet (where the Pull requests row is folded away), with the run's note or each
- * failure's message and the connection's action. Nothing is drawn when the server sends none.
- */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SessionContext } from "@/lib/session";
 import type { IssueDetail } from "@/lib/types";
 import { fakeSession } from "@/views/fake-session";
 import { detail } from "@/detail/detail-fixture";
-import type { DetailPresentation } from "@/detail/drawer";
-import { DetailContent } from "@/detail/IssueDetailPanel";
-import { useIssueActions } from "@/detail/IssueActions";
+import { RelationsTab } from "@/detail/tabs/RelationsTab";
 
-const noop = () => {};
-
-function Content({ d, presentation }: { d: IssueDetail; presentation: DetailPresentation }) {
-  const controller = useIssueActions(noop);
-  return (
-    <DetailContent
-      detail={d}
-      presentation={presentation}
-      expanded={presentation === "full"}
-      mode="workspace"
-      controller={controller}
-      refresh={noop}
-      onAuthError={noop}
-      requestOpen={false}
-      onRequestApproval={noop}
-      onCloseRequest={noop}
-      onReview={noop}
-    />
-  );
-}
-
-const render = (d: IssueDetail, presentation: DetailPresentation = "drawer") =>
+const render = (d: IssueDetail) =>
   renderToStaticMarkup(
     <SessionContext.Provider value={fakeSession()}>
-      <Content d={d} presentation={presentation} />
+      <RelationsTab detail={d} workspace={d.workspace} refresh={() => {}} onAuthError={() => {}} />
     </SessionContext.Provider>,
   );
 
@@ -45,8 +17,8 @@ const branch = { name: "feat/notice", base: null, source: "field" as const, setB
 /** The text of the branch's discovery line, or null when none is drawn. */
 const line = (html: string) => html.match(/<span[^>]*data-branch-discovery=""[^>]*>([^<]*)<\/span>/)?.[1]?.replaceAll("&#x27;", "'") ?? null;
 
-describe("the line under a branch with no pull request", () => {
-  it("says gh is signed out and how to sign in, on the drawer and on the phone", () => {
+describe("branch discovery in Connections", () => {
+  it("says gh is signed out and how to sign in, and offers integration settings", () => {
     const d = detail({
       branch,
       pullRequestDiscovery: {
@@ -56,7 +28,9 @@ describe("the line under a branch with no pull request", () => {
     });
     const expected = "No pull requests found for this branch. Sign in to GitHub CLI on this machine for the configured host. Run gh auth login --hostname github.com on the computer running Staple.";
     expect(line(render(d))).toBe(expected);
-    expect(line(render(d, "sheet"))).toBe(expected);
+    expect(render(d)).toContain('data-detail-notice=');
+    expect(render(d)).toContain("Open Integrations");
+    expect(render(d).indexOf('id="external-links"')).toBeLessThan(render(d).indexOf("data-branch-discovery"));
   });
 
   it("says only the note when nothing is mapped (it already says none was looked for), names a forbidden repository's action, and says only none was found otherwise", () => {

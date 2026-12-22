@@ -18,7 +18,7 @@ import { openRelate } from "@/lib/shell-events";
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
 import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { getScopedGraph } from "@/lib/api";
 import type { ScopedGraph, TrackedSource } from "@/lib/types";
@@ -26,13 +26,59 @@ import { useResource } from "@/lib/useStaple";
 import { GraphCanvas, GraphPending, type GraphScope } from "@/views/graph/GraphCanvas";
 import { StaleLine } from "@/components/plain/States";
 import { useSession } from "@/lib/session";
-import { hasNoNumber } from "../plan-record";
+import { hasNoNumber, isIdeaDetail, planRecordOf } from "../plan-record";
 import { checkpointLines, memberFacts, milestoneDisclosure, lookupIn } from "../record/milestone-model";
 import { statusCategory } from "@/lib/settings";
 import { dayLabel } from "@/views/plan/plan-model";
 import { cn } from "@/lib/utils";
 import type { TabProps } from "./registry";
 import "@/styles/graph.css";
+
+export function hasScopedMap(detail: TabProps["detail"]) {
+  return isIdeaDetail(detail) || detail.issue.kind === "epic" || planRecordOf(detail) !== null ||
+    (detail.issue.kind === "milestone" && !detail.horizonPlan);
+}
+
+/** The drawer retains the lens per ticket. An explicit link to a section always opens the list first. */
+export function ConnectionsView({ tabIntent, clearTabIntent, showMap, setLens, summary, children, canMap = true }:
+  Pick<TabProps, "tabIntent" | "clearTabIntent"> & {
+    showMap: boolean;
+    setLens: (lens: "map" | "list") => void;
+    summary: ReactNode;
+    children: ReactNode;
+    canMap?: boolean;
+  }) {
+  const root = useRef<HTMLDivElement>(null);
+  // Run after the frame restores its saved scroll position in its layout effect.
+  useEffect(() => {
+    if (!tabIntent) return;
+    const external = tabIntent.anchor === "external-links";
+    const next = external ? "list" : tabIntent.lens;
+    if (canMap && next && (next === "map") !== showMap) {
+      setLens(next);
+      return;
+    }
+    if (external) root.current?.querySelector<HTMLElement>('[data-section="external-links"]')?.scrollIntoView({ block: "start" });
+    else if (next === "map") root.current?.scrollIntoView({ block: "nearest" });
+    clearTabIntent?.();
+  }, [tabIntent, showMap, canMap, setLens, clearTabIntent]);
+
+  return (
+    <div ref={root} className="@container min-w-0 space-y-6 md:space-y-7">
+      <div className="flex min-h-8 items-center justify-between gap-3">
+        <p className="min-w-0 text-body text-text-secondary" data-testid="relations-summary">{summary}</p>
+        {canMap && <div role="group" aria-label="Connections view" className={SEGMENT_TRACK}>
+          {(["list", "map"] as const).map(lens => {
+            const pressed = (lens === "map") === showMap;
+            return <button key={lens} type="button" aria-pressed={pressed} title={pressed ? undefined : lens === "map" ? "Show map" : "Hide map"} className={cn(SEGMENT, pressed ? SEGMENT_PRESSED : SEGMENT_IDLE)}
+              onClick={() => setLens(lens)}>{lens === "map" ? "Map" : "List"}</button>;
+          })}
+        </div>}
+      </div>
+      {children}
+    </div>
+  );
+}
 
 const NO_HIDDEN: ReadonlySet<string> = new Set();
 
@@ -106,7 +152,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   const scope: GraphScope = { kind: detail.issue.kind === "milestone" ? "milestone" : "feature", root };
   const title = resource.data?.scope.title ?? detail.issue.title;
   const relateSlot = labEnabled(session.labs, "coordination", workspace) ? (
-    <Button variant="outline" size="sm" onClick={() => openRelate({ workspace: detail.workspace, ref: detail.issue.id })}><Plus aria-hidden />Relate</Button>
+    <Button variant="outline" size="sm" className="relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']" onClick={() => openRelate({ workspace: detail.workspace, ref: detail.issue.id })}><Plus aria-hidden />Relate</Button>
   ) : undefined;
   const lanesSlot = laned && laned.lanes.length > 0 ? (
     <div role="group" aria-label="Lanes" className="flex items-center gap-1.5 text-label text-text-tertiary" data-map-lanes={byStream ? "streams" : "none"}>
@@ -130,7 +176,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
     </div>
   ) : undefined;
   return (
-    <div className="staple-map-canvas tab-fade-in flex w-full flex-col" data-graph-scope={resource.data?.scope.kind ?? scope.kind} data-graph-as-list={asList ? "" : undefined}>
+    <div className="staple-map-canvas tab-fade-in flex w-full min-w-0 flex-col gap-2" data-graph-scope={resource.data?.scope.kind ?? scope.kind} data-graph-as-list={asList ? "" : undefined}>
       {resource.data && resource.error && <StaleLine message={resource.error.message} />}
       <ReactFlowProvider key={`${workspace}:${root}`}>
         <MilestoneMap.Provider value={view ? {

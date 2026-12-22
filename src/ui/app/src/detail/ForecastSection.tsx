@@ -1,38 +1,11 @@
-/**
- * The forecast in the Analytics tab: what is left under this issue, and, apart from it, what that
- * work does to this machine's provider limits.
- *
- * ## Plain first, exact behind "Show details"
- *
- * Each block is a card (components/plain) that opens with ONE headline figure and a
- * plain-language sentence (lib/plain-language.ts), draws the figure as a visual with a text
- * alternative (the likely-range bar, the budget gauge), says its status in a word with an icon,
- * and explains itself under "What does this mean?". Every technical figure the page showed before
- * (quantiles, bands, the chain, confidence achieved, warning chips, reason codes, snapshot ids) is
- * still here, unchanged, behind each card's "Show details".
- *
- * ## One payload, two blocks, never blended
- *
- * Both blocks are drawn from ONE `GET /api/forecast?ref=` (`staple forecast --json`), and they stay
- * two blocks (design/timing-semantics.md, "Forecasts"): the completion forecast is replicated data,
- * the same on every device; the budget forecast is this machine's readings and nothing else. The
- * budget block sits in its own dashed frame under its own heading, and no figure crosses between
- * them.
- *
- * ## Rendered, never recomputed
- *
- * Every figure is a field of the payload, rounded and phrased by lib/plain-language.ts or
- * formatted by lib/forecast-text.ts. An unknown figure is "We can't tell yet" with the payload's
- * reason, never a 0; a lower bound says "at least".
- *
- * `ForecastReportView` takes the payload as a prop and reads no context, so the e2e test renders it
- * from the real server's answer; `IssueForecast` is the fetch around it.
- */
+/** Completion and local usage read the same report. Keep the local limits separate from the work estimate. */
+import { SectionHeading, Stat, StatGroup } from "./parts";
+import { computeDelta, shortDelta } from "./analytics";
 import { getForecast } from "@/lib/api";
 import { useId, useState } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { BudgetGauge } from "@/components/plain/BudgetGauge";
-import { PlainCard, ShowDetails } from "@/components/plain/PlainCard";
+import { HelpToggle, PlainCard, ShowDetails } from "@/components/plain/PlainCard";
 import { RangeBar } from "@/components/plain/RangeBar";
 import { ConfidencePill, StatusPill } from "@/components/plain/StatusPill";
 import {
@@ -225,12 +198,12 @@ function FigureRange({ figure, testId }: { figure: RemainingFigure; testId: stri
 
 const upperFirstWord = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** The pill of the work-left card: Done when settled, Unknown when there is no figure, else the confidence. */
-function CompletionPill({ completion }: { completion: CompletionForecast }) {
-  if (completion.settled) return <StatusPill status="on_track" label="Done" />;
-  if (completion.labor.expectedSeconds === null) return <StatusPill status="unknown" />;
-  const level = completion.confidence.label;
-  return <ConfidencePill level={level} word={CONFIDENCE_WORDS[level]} />;
+/** Add recorded effort to remaining labor once. Never project a total from a truncated list,
+ * or silently treat missing measurements for finished work as zero. */
+function likelyTotal({ units, labor, settled }: CompletionForecast) {
+  if (settled || units.truncated || labor.expectedSeconds === null ||
+    units.items.some(unit => unit.treatment !== "forecast" && unit.workSeconds === null)) return null;
+  return units.items.reduce((sum, unit) => sum + (unit.workSeconds ?? 0), labor.expectedSeconds);
 }
 
 function CompletionBlock({
@@ -273,26 +246,42 @@ function CompletionBlock({
     </>
   );
 
+  const total = likelyTotal(completion);
+  const delta = computeDelta(completion.plan.seconds, total);
+  const partial = completion.labor.partial;
+  const status = !delta || partial ? "unknown" : delta.direction === "over" ? "at_risk" : "on_track";
+  const level = completion.confidence.label;
   return (
-    <section aria-label="Completion forecast" data-block="completion" className="grid gap-3 @xl:grid-cols-2">
-      <PlainCard
-        title={full ? "Work left" : "Work left on this task"}
-        className="@xl:col-span-2"
-        pill={<CompletionPill completion={completion} />}
-        figure={headline.figure}
-        headline={headline.sentence}
-        headlineTestId="forecast-headline"
-        help={
-          <>
-            This is hands-on work time, not a date on the calendar: time waiting for someone, for a review or for other work
-            is not in it. The bar starts at zero and shows where the total will most likely land: the strong middle band is
-            the likely range (8 in 10 chances), the fainter outer band the wider range (9 in 10), and the upright line is
-            the expected figure.
-          </>
-        }
-        detailsTestId="forecast-labor-details"
-        details={
-          completion.settled ? (
+    <section aria-label="Completion forecast" data-block="completion" className="space-y-3">
+      <SectionHeading action={completion.settled ? <StatusPill status="on_track" label="Done" /> : <StatusPill status={status} />}>
+        Forecast
+      </SectionHeading>
+      {hasFigure && !completion.settled ? (
+        <StatGroup label="Forecast figures">
+          <Stat label="Work left" value={headline.figure && upperFirstWord(headline.figure)}
+            note={<span data-testid="forecast-headline">{headline.sentence}</span>} />
+          <Stat label="Likely total" value={total === null ? "Unknown" : (partial ? "At least " : "") + formatEffort(total)}
+            note={total === null ? "The work recorded so far is incomplete." : partial ? "Some work could not be estimated."
+              : delta ? upperFirstWord(shortDelta(delta)) + "." : "Includes work already recorded."} />
+          <Stat label="How sure" value={<ConfidencePill level={level} word={CONFIDENCE_WORDS[level]} />}
+            note={<span data-testid="forecast-confidence-headline">{confidenceHeadline(completion.confidence, calibrationSamples)}</span>} />
+        </StatGroup>
+      ) : (
+        <p data-testid="forecast-headline" data-confidence={level} className="text-body text-text-secondary">{headline.sentence}</p>
+      )}
+      {!completion.settled && <FigureRange figure={completion.labor} testId="forecast-range" />}
+      {notCounted && <p className="text-label text-text-secondary" data-testid="forecast-not-counted">{notCounted}</p>}
+      {outside.length > 0 && <p className="text-label text-text-secondary" data-testid="forecast-outside-plain">
+        {outside.length === 1 ? "1 task also waits" : `${outside.length} tasks also wait`} on work outside this, which isn&apos;t counted here.
+      </p>}
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <HelpToggle>
+          The estimate covers hands-on work. Waiting for an agent, a review or another task is excluded.
+          The dark band covers 8 in 10 forecasts and the lighter band covers 9 in 10. The mark shows the expected work left.
+          Confidence depends on how many similar tasks have measured work time.
+        </HelpToggle>
+        <ShowDetails testId="forecast-labor-details">
+          {completion.settled ? (
             <p className="text-[11px] text-muted-foreground" data-testid="forecast-settled">
               Every unit is done: nothing is left to forecast.
             </p>
@@ -341,32 +330,12 @@ function CompletionBlock({
               <p className="text-[10px] text-muted-foreground">
                 Effort along the work, not calendar time: waits for an agent, a review or an outside blocker are not in it.
               </p>
-              {hasFigure ? null : confidenceDetails}
             </>
-          )
-        }
-      >
-        {completion.settled ? null : <FigureRange figure={completion.labor} testId="forecast-range" />}
-        {notCounted !== null ? (
-          <p className="text-[13px] text-muted-foreground" data-testid="forecast-not-counted">
-            {notCounted}
-          </p>
-        ) : null}
-      </PlainCard>
-
-      {full && !completion.settled ? (
-        <PlainCard
-          title="What has to happen in order"
-          figure={order.figure}
-          headline={order.sentence}
-          headlineTestId="forecast-path-headline"
-          help={
-            <>
-              Some tasks can only start when others finish. This is the longest such chain: even with several people or agents
-              working at once, the work can't finish sooner than this.
-            </>
-          }
-          details={
+          )}
+          {confidenceDetails}
+          {full && !completion.settled && <>
+            <p className="text-body" data-testid="forecast-path-headline">{order.sentence}</p>
+            <FigureRange figure={completion.path} testId="forecast-path-range" />
             <RemainingRow label="Critical path" text={path} testId="forecast-path">
               {chain.length > 0 ? (
                 <ol aria-label="Critical path chain" className="flex flex-wrap items-center gap-x-1 text-[10px] text-muted-foreground">
@@ -393,35 +362,9 @@ function CompletionBlock({
                 </ul>
               ) : null}
             </RemainingRow>
-          }
-        >
-          <FigureRange figure={completion.path} testId="forecast-path-range" />
-          {outside.length > 0 ? (
-            <p className="text-[13px] text-muted-foreground" data-testid="forecast-outside-plain">
-              {outside.length === 1 ? "1 task also waits" : `${outside.length} tasks also wait`} on work outside this, which isn&apos;t counted here.
-            </p>
-          ) : null}
-        </PlainCard>
-      ) : null}
-
-      {hasFigure ? (
-        <PlainCard
-          data-confidence={completion.confidence.label}
-          title="How sure we are"
-          className={full && !completion.settled ? undefined : "@xl:col-span-2"}
-          figure={CONFIDENCE_WORDS[completion.confidence.label]}
-          headline={confidenceHeadline(completion.confidence, calibrationSamples)}
-          headlineTestId="forecast-confidence-headline"
-          help={
-            <>
-              The forecast learns from how long finished tasks really took compared with their estimates. The more finished tasks
-              like these there are, the surer it gets. &ldquo;Quite sure&rdquo;, &ldquo;Fairly sure&rdquo; and &ldquo;Rough
-              guess&rdquo; say how much to lean on it.
-            </>
-          }
-          details={confidenceDetails}
-        />
-      ) : null}
+          </>}
+        </ShowDetails>
+      </div>
     </section>
   );
 }
@@ -705,10 +648,12 @@ export function ForecastReportView({ report, mode, onOpen }: { report: ForecastR
   return (
     <div className="@container" data-forecast-mode={mode}>
       <div className="space-y-3">
-        <h3 className={HEADING}>Forecast</h3>
         <CompletionBlock completion={report.completion} calibrationSamples={report.snapshot.calibration.samples} mode={mode} onOpen={onOpen} />
-        <BudgetBlock budget={report.budget} asOf={report.asOf} />
-        <DataDisclosure report={report} />
+        <details className="text-label text-text-secondary">
+          <summary className="focus-ring cursor-pointer py-1">Usage on this computer and forecast data</summary>
+          <BudgetBlock budget={report.budget} asOf={report.asOf} />
+          <DataDisclosure report={report} />
+        </details>
       </div>
     </div>
   );
@@ -734,7 +679,7 @@ export function IssueForecast({
   if (forecast.error) {
     return (
       <section aria-label="Completion forecast">
-        <h3 className={cn(HEADING, "mb-1.5")}>Forecast</h3>
+        <SectionHeading>Forecast</SectionHeading>
         <p className={UNKNOWN}>The forecast could not be read: {forecast.error.message}</p>
       </section>
     );
@@ -742,7 +687,7 @@ export function IssueForecast({
   if (!forecast.data) {
     return (
       <section aria-label="Completion forecast">
-        <h3 className={cn(HEADING, "mb-1.5")}>Forecast</h3>
+        <SectionHeading>Forecast</SectionHeading>
         <p className="text-[12px] text-muted-foreground">Reading the forecast…</p>
       </section>
     );
@@ -757,18 +702,13 @@ export function IssueForecast({
 export function AwaitingForecast() {
   return (
     <section aria-label="Completion forecast" data-forecast-mode="awaiting" className="space-y-3">
-      <h3 className={HEADING}>Forecast</h3>
-      <PlainCard
-        title="Work left on this task"
-        pill={<StatusPill status="unknown" label="In review" />}
-        headline={AWAITING_HEADLINE}
-        headlineTestId="forecast-awaiting-plain"
-        details={
-          <p className="text-[11px] text-muted-foreground" data-testid="forecast-awaiting-self">
-            In review: not forecast. {missingText("not_forecast").replace(/^./, (c) => c.toUpperCase())}.
-          </p>
-        }
-      />
+      <SectionHeading action={<StatusPill status="unknown" label="In review" />}>Forecast</SectionHeading>
+      <p className="text-body text-text-secondary" data-testid="forecast-awaiting-plain">{AWAITING_HEADLINE}</p>
+      <ShowDetails>
+        <p className="text-label text-text-secondary" data-testid="forecast-awaiting-self">
+          In review: not forecast. {missingText("not_forecast").replace(/^./, (c) => c.toUpperCase())}.
+        </p>
+      </ShowDetails>
     </section>
   );
 }

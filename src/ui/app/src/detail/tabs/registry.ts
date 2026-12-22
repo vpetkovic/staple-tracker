@@ -15,11 +15,14 @@
  * act. If a tab needs more data it fetches it itself with useResource, which enrols it
  * in the fingerprint refresh automatically.
  */
+import type { TabIntent } from "./open-tab";
 import type { ComponentType } from "react";
 import type { AuthError } from "@/lib/api";
 import type { IssueDetail } from "@/lib/types";
 
 export interface TabProps {
+  tabIntent?: TabIntent | null;
+  clearTabIntent?: () => void;
   detail: IssueDetail;
   /** The workspace slug the detail was loaded from — required on every API call. */
   workspace: string;
@@ -65,7 +68,7 @@ import { PlanTab } from "./PlanTab";
 import { IdeaConnectionsTab } from "./IdeaConnectionsTab";
 import { IdeaAgentViewTab } from "./IdeaAgentViewTab";
 import { PlanTimeTab } from "./PlanTimeTab";
-import { MapTab } from "./MapTab";
+import { MapTab, hasScopedMap } from "./MapTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
 import { lazyNamed } from "@/lib/lazy";
 import { milestoneDisclosure } from "../record/milestone-model";
@@ -84,18 +87,19 @@ const task = (detail: Parameters<NonNullable<TabDefinition["available"]>>[0]) =>
  * unified workflow is on. Off, no detail has one and the strip is what it always was.
  */
 const hasMap = (detail: IssueDetail, context: TabContext) =>
-  context.unified &&
-  (isIdeaDetail(detail) || detail.issue.kind === "epic" || planRecordOf(detail) !== null || (detail.issue.kind === "milestone" && !detail.horizonPlan));
+  context.unified && hasScopedMap(detail);
 
 /** What the External links tab lists: the ticket's own links and, on a parent, the pull requests only its descendants carry. */
 const externalLinkCount = (detail: IssueDetail) =>
   (detail.externalLinks?.length ?? 0) + (detail.subtreePullRequests ?? []).filter((pr) => !pr.own).length || null;
 
-/** Direct relations on this ticket, including its own links but not descendant pull requests. */
+/** Count the rows shown by Connections, including descendant-only pull requests. */
 function relationCount(detail: IssueDetail): number | null {
   return detail.blockedBy.length + detail.crossBlockers.length + detail.blocks.length + detail.children.length
     + Number(detail.ancestors.length > 0) + Number(!!detail.milestone) + Number(!!detail.foundIn)
-    + (detail.externalLinks?.length ?? 0) + (detail.findings?.length ?? 0) + (detail.sparked?.length ?? 0) || null;
+    + (externalLinkCount(detail) ?? 0) + Number(!!detail.scaffoldedFrom) + Number(!!detail.sparkedBy)
+    + (detail.milestonePlan?.members.filter(member => !detail.children.some(child => child.id === member.issueId && (member.workspace ?? detail.workspace) === detail.workspace)).length ?? 0)
+    + (detail.findings?.length ?? 0) + (detail.sparked?.length ?? 0) || null;
 }
 
 /** Direct connections on an unpromoted idea: parent, horizon, sub-ideas, linked work and research. */
@@ -112,7 +116,7 @@ export const TABS: readonly TabDefinition[] = [
   { id: "activity", label: "Activity", component: ActivityTab, count: d => (d.commentPage?.total ?? d.comments.length) || null },
   { id: "documents", label: "Documents", component: DocumentsTab, count: d => d.documents.length || null },
   { id: "files", label: "Files", component: FilesTab, count: d => d.attachments.length || null },
-  { id: "external-links", label: "External links", component: ExternalLinksTab, available: task, count: externalLinkCount },
+  { id: "external-links", label: "External links", component: ExternalLinksTab, aliasOf: "relations", available: task, count: externalLinkCount },
   { id: "relations", label: "Connections", component: RelationsTab, available: task, count: relationCount },
   { id: "idea-connections", label: "Connections", component: IdeaConnectionsTab, available: isIdeaDetail, count: ideaConnectionCount },
   { id: "analytics", label: "Time", component: AnalyticsTab, available: task },
@@ -127,7 +131,7 @@ export const TABS: readonly TabDefinition[] = [
  */
 export const UNIFIED_TABS: ReadonlyArray<TabDefinition & { after: string }> = [
   /** A feature's or a milestone's Map (MapTab.tsx): after Connections, the rows it draws. */
-  { id: "map", label: "Map", component: MapTab, available: hasMap, after: "idea-connections" },
+  { id: "map", label: "Map", component: MapTab, aliasOf: "relations", available: hasMap, after: "idea-connections" },
 ];
 
 /** A milestone's page has Readiness once it has streams, a tracked source or a verified-with edge (DESIGN-SPEC §7.2). */

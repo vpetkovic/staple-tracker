@@ -191,7 +191,7 @@ describe("the hover card", () => {
 
 // ─────────────────────────────────────────────────────────────────── the tab count
 
-describe("the External links tab", () => {
+describe("the External links target and drawer Connections count", () => {
   const tab = TABS.find((t) => t.id === "external-links")!;
 
   it("counts the links, and says nothing when there are none", () => {
@@ -204,12 +204,12 @@ describe("the External links tab", () => {
     const strip = (count: number | null) =>
       renderToStaticMarkup(
         <Tabs value="overview">
-          <DetailTabStrip sheet={false} label="Tabs" items={[{ id: "overview", label: "Details" }, { id: "external-links", label: "External links", count }]} />
+          <DetailTabStrip sheet={false} label="Tabs" items={[{ id: "overview", label: "Details" }, { id: "relations", label: "Connections", count }]} />
         </Tabs>,
       );
     const html = strip(8);
-    expect(html).toMatch(/aria-label="External links, 8"[^>]*>External links<span[^>]*text-text-tertiary[^>]*>8<\/span>/);
-    expect(strip(null)).not.toContain("External links,");
-    expect(strip(null)).not.toContain("text-text-tertiary");
+    expect(html).toMatch(/aria-label="Connections, 8"[^>]*>Connections<span[^>]*detail-tab-count[^>]*>8<\/span>/);
+    expect(strip(null)).not.toContain("Connections,");
+    expect(strip(null)).toContain(">Connections</button>");
   });
 });

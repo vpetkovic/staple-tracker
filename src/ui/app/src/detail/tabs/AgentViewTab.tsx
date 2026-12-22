@@ -1,135 +1,135 @@
-/**
- * "What the agent sees" — the exact MCP `get_task` payload for this issue, and what it
- * costs.
- *
- * The gap it closes: a human hands an issue to an agent believing the ticket says
- * something, the agent receives a payload that says something slightly different, and
- * nothing anywhere shows the two side by side. This pane is the agent's side.
- *
- * The payload comes from GET /api/agent-context, which is the get_task handler's
- * expression verbatim — see the comment on that route in src/ui/server.ts and the
- * cross-surface equality test in test/ui-agent-context.test.ts. Nothing is assembled
- * here; assembling it here is exactly how the old version of this tab drifted.
- *
- * Both values of `include_documents` are fetched, because the delta between them is the
- * fact worth knowing: document bodies are usually most of the payload, and an agent that
- * asks for them is working with a very different context window than one that does not.
- */
 import { Check, ChevronDown, Copy } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { StaleLine } from "@/components/plain/States";
-import { useAgentViewTab } from "./use-agent-view-tab";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { CHARS_PER_TOKEN, thousands } from "../agentPayload";
+import { CHARS_PER_TOKEN, thousands, type PayloadSlice } from "../agentPayload";
+import { DetailCard, Stat, StatGroup, cn } from "../parts";
 import type { TabProps } from "./registry";
+import { useAgentViewTab } from "./use-agent-view-tab";
 import "./tabs.css";
-import { cn } from "../parts";
 
-const plural = (n: number, one: string, many: string) => `${thousands(n)} ${n === 1 ? one : many}`;
+export const amount = (n: number, noun: string) => `${thousands(n)} ${noun}${n === 1 ? "" : "s"}`;
 
-export function AgentViewTab(props: TabProps) {
-  const { withDocuments, setWithDocuments, copied, copy, stats, documentCost, error } = useAgentViewTab(props);
-  if (!stats) return error ? <ErrorState error={error} /> : <LoadingState rows={3} />;
+const COLORS = ["bg-[var(--status-task-in_progress)]", "bg-[var(--status-task-in_review)]",
+  "bg-[var(--status-task-icon-done)]", "bg-text-tertiary", "bg-[var(--status-task-icon-todo)]"];
 
-  const relations = stats.payload.blockedBy.length + stats.payload.blocks.length;
-
+/** Shares come from the compact wire JSON. Keep every field, including metadata, in the total. */
+function SizeBreakdown({ slices, idea }: { slices: PayloadSlice[]; idea: boolean }) {
+  const groups = new Map<string, number>();
+  for (const slice of slices) {
+    const label = ["blockedBy", "blocks", "crossBlockers", "ancestors", "children", "linked", "exploration", "parent", "horizon", "findings", "sparked"].includes(slice.key)
+      ? "Connections" : idea
+        ? ({ plan: "Plan", questions: "Questions", decisions: "Decisions" }[slice.key] ?? "Idea")
+        : ({ comments: "Comments", instructions: "Instructions", documents: "Documents" }[slice.key] ?? "Task");
+    groups.set(label, (groups.get(label) ?? 0) + slice.share);
+  }
+  const parts = [...groups].sort((a, b) => b[1] - a[1]);
   return (
-    <div className="w-full min-w-0 space-y-4">
-      {error ? <StaleLine message={error.message} /> : null}
-      <div className="max-w-readable space-y-1">
-        <p className="text-reading text-foreground">This is exactly what an AI agent sees when it opens this task.</p>
-        <p className="text-body text-text-secondary">
-          It is the same data the agent tools return, word for word, so you can check the task says what you think it
-          says before you hand it over.
-        </p>
+    <section aria-label="Where the size goes" className="space-y-2.5">
+      <div className="flex h-2 overflow-hidden rounded-full" aria-hidden>
+        {parts.map(([label, share], i) => <span key={label} className={COLORS[i]} style={{ width: share * 100 + "%" }} />)}
       </div>
+      <ul className="flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-label text-text-secondary">
+        {parts.map(([label, share], i) => (
+          <li key={label} className="inline-flex items-center gap-1.5">
+            <span aria-hidden className={cn("size-2.5 rounded-[3px]", COLORS[i])} />
+            {label} {share < 0.005 ? "<1" : Math.round(share * 100)}%
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
-      {/* The size, in a sentence. The estimate is labelled as one wherever it is shown:
-          chars ÷ 4 is close for prose and not exact for anything. */}
-      <p className="text-body text-text-secondary" title={`Estimate: ${thousands(stats.chars)} characters ÷ ${CHARS_PER_TOKEN}`}>
-        About <span className="font-medium text-foreground">{plural(stats.tokens, "token", "tokens")}</span> of context
-        {" · "}
-        {plural(stats.payload.comments.length, "comment", "comments")}
-        {" · "}
-        {relations === 0 ? "no connections" : plural(relations, "connection", "connections")}
-      </p>
+export interface AgentStats {
+  pretty: string;
+  tokens: number;
+  chars: number;
+  slices: PayloadSlice[];
+}
 
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={withDocuments}
-          onClick={() => setWithDocuments((on) => !on)}
-          className="focus-ring inline-flex min-h-10 items-center gap-2.5 rounded-lg text-body text-foreground"
-        >
-          <span
-            aria-hidden
-            className={cn(
-              "relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors duration-150",
-              withDocuments ? "bg-foreground" : "bg-text-tertiary/45",
-            )}
-          >
-            <span
-              className={cn(
-                "absolute top-0.5 size-4 rounded-full bg-background shadow-sm transition-transform duration-150 motion-reduce:transition-none",
-                withDocuments ? "translate-x-[18px]" : "translate-x-0.5",
-              )}
-            />
-          </span>
-          Include document bodies
-        </button>
-        {documentCost !== undefined ? (
-          <span className="text-label text-text-secondary">
-            {documentCost === 0
-              ? "This task has no document text to add."
-              : `Adds about ${plural(documentCost, "token", "tokens")}. Agents get these only when they ask.`}
-          </span>
-        ) : null}
-      </div>
-
-      <section aria-label="Agent payload" className="overflow-hidden rounded-xl border border-border bg-surface-sunken">
-        <header className="flex items-center gap-2 border-b border-border bg-surface-raised px-3.5 py-1.5">
-          <span className="min-w-0 flex-1 truncate text-label text-text-secondary">
-            {withDocuments ? "Task with document bodies" : "Task as agents receive it"}
-          </span>
-          <Button size="sm" variant="ghost" className="shrink-0 max-sm:h-10" onClick={copy} aria-live="polite">
-            {copied ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
+/** Only the reading copy is abbreviated. Copy always receives the complete wire response. */
+export function AgentPayload({ tool, stats, carries, connections, controls, note, copied, copy, holdScroll, error }: {
+  tool: "get_task" | "get_idea";
+  stats?: AgentStats;
+  carries?: ReactNode;
+  connections?: ReactNode;
+  controls?: ReactNode;
+  note?: ReactNode;
+  copied: boolean;
+  copy: () => void;
+  holdScroll?: () => void;
+  error?: Error;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const idea = tool === "get_idea";
+  const lines = stats?.pretty.split("\n") ?? [];
+  const limit = 24;
+  return (
+    <div className="@container w-full min-w-0 space-y-5">
+      {error && stats && <StaleLine message={error.message} />}
+      <p className="text-reading text-foreground">This is exactly what an AI agent receives when it opens this {idea ? "idea" : "task"}.</p>
+      {stats && <>
+        <StatGroup label="Agent context">
+          <Stat label="Context" value={<span title={`Estimate based on ${CHARS_PER_TOKEN} characters per token`}>About {amount(stats.tokens, "token")}</span>}
+            note={amount(stats.chars, "character")} />
+          {carries}
+          {connections}
+        </StatGroup>
+        <SizeBreakdown slices={stats.slices} idea={idea} />
+      </>}
+      <DetailCard padded={false} role="region" aria-label="Agent payload" className="overflow-hidden bg-surface-sunken">
+        <header className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1 text-label text-text-secondary">
+          <code className="mr-auto font-mono">{tool}</code>
+          {controls}
+          <Button size="xs" variant="ghost" disabled={!stats} className="relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:content-['']" onClick={copy} aria-live="polite">
+            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
             {copied ? "Copied" : "Copy"}
           </Button>
         </header>
-        <pre className="tab-code max-h-[28rem] overflow-auto p-3.5 font-mono text-[12px] leading-relaxed text-foreground max-sm:whitespace-pre-wrap max-sm:[overflow-wrap:anywhere]">
-          {stats.pretty}
-        </pre>
-      </section>
-
-      {/* Where the tokens actually go. "This context is big" is a fact; "your comment
-          thread is 60% of it" is something you can act on. Secondary, so it folds away. */}
-      <details className="group rounded-xl border border-border bg-surface-raised">
-        <summary className="focus-ring-inset flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-xl px-3.5 text-body text-foreground select-none [&::-webkit-details-marker]:hidden">
-          <span className="flex-1">Where the size goes</span>
-          <ChevronDown
-            aria-hidden
-            className="size-4 text-text-tertiary transition-transform duration-150 group-open:rotate-180 motion-reduce:transition-none"
-          />
-        </summary>
-        <div className="space-y-2 border-t border-border px-3.5 py-3">
-          {stats.slices.map((slice) => (
-            <div key={slice.key} className="grid grid-cols-[minmax(0,8rem)_minmax(0,1fr)_auto] items-center gap-3 text-label">
-              <span className="truncate text-foreground">
-                {slice.key}
-                {slice.count !== null ? <span className="text-text-tertiary"> ({slice.count})</span> : null}
-              </span>
-              <span className="h-1.5 overflow-hidden rounded-full bg-surface-sunken">
-                <span
-                  className="block h-full rounded-full bg-foreground/40"
-                  style={{ width: `${Math.max(slice.share * 100, slice.chars > 2 ? 1 : 0)}%` }}
-                />
-              </span>
-              <span className="text-right text-text-secondary tabular-nums">{Math.round(slice.share * 100)}%</span>
-            </div>
-          ))}
-        </div>
-      </details>
+        {note && <div className="px-3 pt-2 text-label text-text-secondary">{note}</div>}
+        {stats ? (
+          <pre data-idea-agent-payload={idea ? "" : undefined}
+            className="tab-code m-0 overflow-x-auto px-3.5 py-3 font-mono text-label leading-[19px] text-foreground"
+          >{expanded ? stats.pretty : lines.slice(0, limit).join("\n")}</pre>
+        ) : error ? <ErrorState error={error} /> : <LoadingState rows={3} />}
+        {lines.length > limit && (
+          <button type="button" aria-expanded={expanded}
+            onClick={() => { if (expanded) holdScroll?.(); setExpanded(!expanded); }}
+            className="focus-ring-inset flex min-h-9 w-full items-center justify-center gap-1 border-t border-border text-body text-text-secondary hover:bg-surface-hover pointer-coarse:min-h-11">
+            <ChevronDown aria-hidden className={cn("size-4", expanded && "rotate-180")} />
+            {expanded ? "Show fewer lines" : `Show all ${thousands(lines.length)} lines`}
+          </button>
+        )}
+      </DetailCard>
     </div>
+  );
+}
+
+export function AgentViewTab(props: TabProps) {
+  const { withDocuments, setWithDocuments, copied, copy, stats, documentCost, error } = useAgentViewTab(props);
+  const payload = stats?.payload;
+  const waiting = (payload?.blockedBy.length ?? 0) + (payload?.crossBlockers.length ?? 0);
+  const holding = payload?.blocks.length ?? 0;
+  return (
+    <AgentPayload tool="get_task" key={props.detail.issue.id} stats={stats} error={error} copy={copy} copied={copied} holdScroll={props.holdScroll}
+      carries={payload && <Stat label="Carries" value={amount(payload.comments.length, "comment")}
+        note={amount(payload.documents.length, "document") + (withDocuments ? " with bodies" : " by name")} />}
+      connections={<Stat label="Connections" value={amount(waiting + holding, "task")} note={`Waits on ${waiting} · holds up ${holding}`} />}
+      controls={
+        <button type="button" role="switch" aria-checked={withDocuments}
+          onClick={() => { props.holdScroll?.(); setWithDocuments(!withDocuments); }}
+          className="focus-ring relative inline-flex h-7 items-center gap-2 rounded-md pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']">
+          <span aria-hidden className={cn("inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5",
+            withDocuments ? "bg-foreground" : "bg-text-tertiary/45")}>
+            <span className={cn("size-3 rounded-full bg-background shadow-sm motion-safe:transition-transform", withDocuments && "translate-x-3")} />
+          </span>
+          Include document bodies
+        </button>
+      }
+      note={documentCost === undefined ? null : documentCost === 0 ? "This task has no document text to add."
+        : `Adds about ${amount(documentCost, "token")}. Agents get these only when they ask.`}
+    />
   );
 }

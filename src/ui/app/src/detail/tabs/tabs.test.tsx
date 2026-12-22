@@ -11,15 +11,19 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { issue } from "@/components/task-list/fixtures";
-import { prLink } from "@/integrations/pull-request-fixture";
+import { prLink, subtreePr, prTicket } from "@/integrations/pull-request-fixture";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import type { IssueAttachment, IssueComment, IssueDetail, IssueTiming } from "@/lib/types";
+import { NoticeSlot, useIssueActions } from "../IssueActions";
+import { AgentPayload } from "./AgentViewTab";
+import { Stat } from "../parts";
+import { breakdown } from "../agentPayload";
 import { ActivityTab } from "./ActivityTab";
 import { DocumentsTab } from "./DocumentsTab";
 import { FilesTab } from "./FilesTab";
 import { OverviewTab } from "./OverviewTab";
 import { RelationsTab } from "./RelationsTab";
-import { visibleTabs, type TabProps } from "./registry";
+import { PAGE_TABS, resolveTabIntent, visibleTabs, type TabProps } from "./registry";
 
 const timing = { subtreePlan: { estimatedSeconds: null, source: "none" } } as unknown as IssueTiming;
 
@@ -129,7 +133,7 @@ describe("Connections", () => {
   it("opens on plain sentences, then readable lists, with the map behind a toggle", () => {
     const html = render(RelationsTab, busy);
     expect(html).toContain("Waiting on 1 task");
-    expect(html).toContain("1 task is waiting on this");
+    expect(html).toContain("holding up 1");
     // Sub-task progress is said beside the list, once.
     expect(html).not.toContain("sub-tasks finished");
     expect(html).toContain("1 of 2 finished");
@@ -140,11 +144,11 @@ describe("Connections", () => {
     };
     expect(at('data-testid="relations-summary"')).toBeLessThan(at('aria-label="Part of"'));
     expect(at('aria-label="Part of"')).toBeLessThan(at('aria-label="Sub-tasks"'));
-    expect(at('aria-label="Sub-tasks"')).toBeLessThan(at('aria-label="Waiting on"'));
+    expect(at('aria-label="Holding up"')).toBeLessThan(at('aria-label="Sub-tasks"'));
     expect(at('aria-label="Waiting on"')).toBeLessThan(at('aria-label="Holding up"'));
     // The map is secondary: a closed toggle, and no canvas drawn until it is opened.
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain(">Show map<");
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).toContain(">Map<");
     expect(html).not.toContain("staple-relations-canvas");
     expect(html).not.toContain("upstream total");
   });
@@ -152,7 +156,7 @@ describe("Connections", () => {
   it("draws each connection as a tappable row with its title and status in words", () => {
     const html = render(RelationsTab, busy);
     for (const title of ["the parent epic", "first sub-task", "second sub-task", "an open blocker", "waiting downstream"]) {
-      expect(html).toMatch(new RegExp(`<button type="button" title="STA-\\d+ · ${title}"`));
+      expect(html).toMatch(new RegExp(`<button type="button" aria-label="STA-\\d+ · ${title} · `));
     }
     expect(html).toContain(">In Progress<");
     expect(html).not.toContain("font-mono");
@@ -183,7 +187,7 @@ describe("Connections", () => {
     );
     expect(html).toContain(">Publish the API contract<");
     expect(html).toContain("In Progress · in alpha");
-    expect(html).not.toContain(">ALP-1<");
+    expect(html).toContain(">ALP-1<");
     // A workspace that is not here, and a task that is not in a workspace that IS here, are
     // two different facts with two different sentences (the wording the frame uses too).
     expect(html).toContain("GAM-9 is in gamma, which isn&#x27;t on this computer.");
@@ -202,8 +206,8 @@ describe("Connections", () => {
       detail({ foundIn: { identifier: "STA-20", title: "where it was found", status: "in_review", disposition: "blocker" } }),
     );
     expect(html).not.toContain("This task stands on its own");
-    expect(html).toContain('aria-label="Found in"');
-    expect(html).toMatch(/<button type="button" title="STA-20 · where it was found"/);
+    expect(html).toContain('Found in');
+    expect(html).toMatch(/<button type="button" aria-label="STA-20 · where it was found · /);
     expect(html).toContain("In Review · Blocker");
   });
 
@@ -218,19 +222,19 @@ describe("Connections", () => {
         ],
       }),
     );
-    expect(html.indexOf('aria-label="Part of"')).toBeLessThan(html.indexOf('aria-label="Findings"'));
-    expect(html).toMatch(/<button type="button" title="STA-71 · a blocking finding"/);
+    expect(html.indexOf('aria-label="Part of"')).toBeLessThan(html.indexOf('aria-label="Found while working on this"'));
+    expect(html).toMatch(/<button type="button" aria-label="STA-71 · a blocking finding · /);
     expect(html).toContain("Todo · Blocker");
     expect(html).toContain("Backlog · Follow-up");
   });
 
   it("says a task with no connections stands on its own, instead of drawing an empty canvas", () => {
     const html = render(RelationsTab, detail());
-    expect(html).toContain('data-empty-state="empty"');
-    expect(html).toContain('data-empty-size="pane"');
+    expect(html).toContain('data-detail-empty="block"');
+    expect(html).toContain('Link a pull request or issue');
     expect(html).toContain(">This task stands on its own<");
-    expect(html).toContain("It has no parent, no sub-tasks, and nothing it waits on or holds up.");
-    expect(html).not.toContain("Show map");
+    expect(html).toContain("It has no parent, no sub-tasks, no pull request and nothing it waits on or holds up.");
+    expect(html).toContain(">Map<");
   });
 });
 
@@ -362,27 +366,51 @@ it("discloses when the timeline contains only the latest comments", () => {
 });
 
 it("names the pickup hold owner and decision even when the ticket is still to do", () => {
-  const html = render(OverviewTab, detail({ issue: issue({ status: "todo", pickupHold: { owner: "Reviewer", action: "Check dates" } }) }));
+  function Notices({ detail, refresh }: TabProps) {
+    const controller = useIssueActions(refresh);
+    return <NoticeSlot detail={detail} controller={controller} requestOpen={false} onCloseRequest={() => {}} />;
+  }
+  const html = render(Notices, detail({ issue: issue({ status: "todo", pickupHold: { owner: "Reviewer", action: "Check dates" } }) }));
   expect(html).toContain("Pickup on hold for");
   expect(html).toContain("Reviewer");
   expect(html).toContain("Check dates");
 });
 
 describe("drawer registry", () => {
-  it("keeps External links and the unified Map beside Connections until their sections exist", () => {
+  it("folds both legacy targets in the drawer and keeps the page tabs", () => {
     expect(visibleTabs(detail()).map(t => t.label)).toEqual([
-      "Overview", "Activity", "Documents", "Files", "External links", "Connections", "Time", "For agents",
+      "Overview", "Activity", "Documents", "Files", "Connections", "Time", "For agents",
     ]);
+    const drawer = visibleTabs(detail());
+    expect(resolveTabIntent(drawer, "map")).toEqual({ tabId: "relations", lens: "map" });
+    expect(resolveTabIntent(drawer, "external-links")).toEqual({ tabId: "relations", anchor: "external-links" });
+    for (const id of ["map", "external-links"]) expect(PAGE_TABS.find(tab => tab.id === id)?.from).toBe(id);
     const plan = (promoted: boolean) => detail({
       issue: issue({ kind: promoted ? "epic" : "idea" }),
       planRecord: { idea: { promoted } } as IssueDetail["planRecord"],
     });
     expect(visibleTabs(plan(true), { unified: true }).map(t => t.id)).toEqual([
-      "overview", "plan", "activity", "documents", "files", "external-links", "relations", "map", "analytics", "agent",
+      "overview", "plan", "activity", "documents", "files", "relations", "analytics", "agent",
     ]);
     expect(visibleTabs(plan(false)).map(t => t.id)).toEqual([
       "plan", "activity", "documents", "files", "idea-connections", "plan-time", "idea-agent",
     ]);
+  });
+
+  it("shows own and descendant pull requests once, including checks and the owning ticket", () => {
+    const d = detail({
+      externalLinks: [prLink(1, { checks: "passing" })],
+      subtreePullRequests: [subtreePr(1, { own: true }), subtreePr(2, { tickets: [prTicket("STA-2")] })],
+    });
+    expect(visibleTabs(d).find(tab => tab.id === "relations")?.count?.(d)).toBe(2);
+    const html = render(RelationsTab, d);
+    expect(html).toContain('id="external-links"');
+    expect(html).toContain('data-section="external-links"');
+    expect(html).toContain("Pull requests and issues");
+    expect(html).toContain("checks passing");
+    expect(html).toContain("STA-2");
+    expect(html.match(/>Change 1</g)).toHaveLength(1);
+    expect(html).toContain(">Change 2<");
   });
 
   it("counts all comments across pages, documents, files and relations, omitting empty badges", () => {
@@ -398,4 +426,23 @@ describe("drawer registry", () => {
       blocks: [issue()], children: [issue()], externalLinks: [prLink(3)], findings: [{ ...issue(), disposition: "blocker" }],
     }))).toMatchObject({ activity: 31, documents: 1, files: 2, relations: 6 });
   });
+});
+
+describe("For agents", () => {
+  for (const tool of ["get_task", "get_idea"] as const) {
+    it("shows a 24-line preview of " + tool + " with a single stat group and full line count", () => {
+      const pretty = Array.from({ length: 35 }, (_, i) => "line " + (i + 1)).join("\n");
+      const stats = { pretty, chars: 140, tokens: 35, slices: breakdown({ comments: ["note"], issue: { title: "Task" } }) };
+      const html = renderToStaticMarkup(<AgentPayload tool={tool} stats={stats} copied={false} copy={() => {}}
+        carries={<Stat label="Carries" value="1 comment" />} connections={<Stat label="Connections" value="0 tasks" />} />);
+      expect(html.match(/data-stat-group=""/g)).toHaveLength(1);
+      expect(html.match(/data-stat=""/g)).toHaveLength(3);
+      expect(html).toContain("Where the size goes");
+      expect(html).toContain(tool);
+      expect(html).toContain("line 24</pre>");
+      expect(html).not.toContain("line 25");
+      expect(html).toContain("Show all 35 lines");
+      expect(html).toContain(">Copy<");
+    });
+  }
 });

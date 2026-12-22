@@ -4,6 +4,7 @@ import { isResolvedStatus } from "@/lib/settings";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useResource } from "@/lib/useStaple";
 import { useTicketViewState } from "../view-state";
+import { hasScopedMap } from "./MapTab";
 import type { TabProps } from "./registry";
 
 export function useRelationsTab({ detail, workspace, onAuthError, holdScroll }: TabProps) {
@@ -44,9 +45,10 @@ export function useRelationsTab({ detail, workspace, onAuthError, holdScroll }: 
     update({ connections: { lens: next } });
   };
   // The list has direct counts on detail. Only the map needs the entire hub graph.
-  const resource = useResource(getGraph, [session.version], onAuthError, undefined, nothing || !showMap);
+  const scopedMap = unified && hasScopedMap(detail);
+  const resource = useResource(getGraph, [session.version], onAuthError, undefined, scopedMap || !showMap);
   return {
     session, unified, id, connections, links, foreignDependents, open, parent, doneChildren, waitingOn,
-    milestone, foundIn, findings, nothing, resource, lens, setLens, showMap,
+    milestone, foundIn, findings, nothing, resource, lens, setLens, showMap, scopedMap,
   };
 }

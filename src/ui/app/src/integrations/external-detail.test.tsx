@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
+import { ConnectionLinks } from "@/detail/tabs/ExternalLinksTab";
 import { LinkRow } from "./LinkList";
 import { groupLinks, type ExternalLink } from "./model";
 export function sourceLink(n: number): ExternalLink {
@@ -69,4 +70,19 @@ describe("external ticket context", () => {
     expect(html).toContain("Sharing also sends this title, description and state");
     expect(html).not.toContain('type="checkbox"');
   });
+});
+
+it("keeps the saved issue below a provider read error and offers a retry", () => {
+  const noop = () => {};
+  const html = renderToStaticMarkup(<ConnectionLinks links={[sourceLink(2)]} loading={false}
+    loadError="Could not read github.com" retry={noop} section="all" onSection={noop}
+    onLink={noop} onOpenSettings={noop} connections={null} onWrite={async () => {}}
+    refreshAll={{ running: false, error: null, run: noop }} now={Date.parse("2026-11-23T01:00:00Z")} />);
+  expect(html).toContain('role="alert"');
+  expect(html).toContain("Could not read github.com");
+  expect(html).toContain(">Try again<");
+  expect(html).toContain(">Source 2<");
+  expect(html.indexOf("Try again")).toBeLessThan(html.indexOf("Source 2"));
+  expect(html).toContain("#2 · team/repo · issue · saved");
+  expect(html).toContain('data-link-state="open"');
 });

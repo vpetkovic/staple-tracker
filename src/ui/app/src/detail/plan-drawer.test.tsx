@@ -18,6 +18,7 @@ import { visibleTabs } from "./tabs/registry";
 import { DocumentsTab } from "./tabs/DocumentsTab";
 import { FilesTab } from "./tabs/FilesTab";
 import { PlanTab } from "./tabs/PlanTab";
+import { IdeaConnectionsTab } from "./tabs/IdeaConnectionsTab";
 import { PlanTimeTab } from "./tabs/PlanTimeTab";
 import { describeEvent } from "./timeline";
 import { addressDrafts } from "@/lib/api";
@@ -162,7 +163,7 @@ describe("an idea in the shared drawer", () => {
 
   it("is the epic's strip once promoted, with the Plan tab kept for its plan actions", () => {
     const promoted = idea("started", { promoted: true, identifier: "LAR-90", kind: "epic" });
-    expect(visibleTabs(ideaDetail(promoted)).map((tab) => tab.id)).toEqual(["overview", "plan", "activity", "documents", "files", "external-links", "relations", "analytics", "agent"]);
+    expect(visibleTabs(ideaDetail(promoted)).map((tab) => tab.id)).toEqual(["overview", "plan", "activity", "documents", "files", "relations", "analytics", "agent"]);
   });
 
   it("never shows a ticket number or the record's id, in any presentation", () => {
@@ -506,4 +507,19 @@ describe("the Plan tab", () => {
     expect(read).not.toContain("data-plan-section-edit");
     expect(read).not.toContain("data-plan-section-empty");
   });
+});
+
+it("uses the same sub-ideas in Connections and the three-lane timeline", () => {
+  const d = ideaDetail(idea("started", { planned: { start: "2026-11-02", target: "2026-11-11" } }));
+  d.planRecord!.children = [idea("started", { id: "child", title: "Second phase", number: "I-STA-2",
+    actual: { start: "2026-11-03", end: null, forecastEnd: "2026-11-10" } })];
+  const props = { detail: d, workspace: "ws", onAuthError: noop, refresh: noop };
+  const links = renderToStaticMarkup(<SessionContext.Provider value={fakeSession()}><IdeaConnectionsTab {...props} /></SessionContext.Provider>);
+  expect(links).toContain('data-detail-rows=""');
+  expect(links).toContain("I-STA-2");
+  expect(links).toContain("Second phase");
+  const time = renderToStaticMarkup(<PlanTimeTab {...props} />);
+  expect(time.match(/data-plan-time-bar=/g)).toHaveLength(3);
+  expect(time).toContain(">Second phase<");
+  expect(time).toContain(">about Nov 10<");
 });
