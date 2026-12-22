@@ -9,6 +9,7 @@ import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, t
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
+import { primeReviewContext } from "../core/coordination/review-tasks.js";
 import { bumpSource, editSource, sourceView } from "../core/sources.js";
 import { dataVersion } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
@@ -5627,8 +5628,10 @@ export function startUiServer(options: UiOptions): UiHandle {
        */
       if (url.pathname === "/api/agent-context") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
+        const ref = url.searchParams.get("ref")!;
+        await primeReviewContext(handle.store, ref).catch(() => undefined);
         const payload = handle.store.readScope(() => {
-          const context = handle.store.context(url.searchParams.get("ref")!, {
+          const context = handle.store.context(ref, {
             includeDocuments: url.searchParams.get("documents") === "1",
           });
           const openByPath = coordinationReaders();
