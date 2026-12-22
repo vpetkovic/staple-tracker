@@ -21,9 +21,10 @@
  */
 import { ChevronDown, Link2, Octagon, Unlink } from "lucide-react";
 import "./documents-plan.css";
-import { useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import type { BlockerRefData, IdeaDetailData, PlanData } from "@/lib/plan-types";
 import { useSession } from "@/lib/session";
@@ -38,6 +39,7 @@ import { AddLine, FoldButton, PlanSectionsView, Section } from "./PlanSections";
 import { Questions, WhereItStands } from "./PlanStanding";
 import { datedDecision, planSectionsOf, type PlanSectionEntry, type PlanSectionId } from "./plan-tab-model";
 import type { TabProps } from "./registry";
+import { useTabOverflow } from "./use-tab-overflow";
 import { useFieldText } from "@/lib/unified-workflow";
 
 export function PlanTab(props: TabProps) {
@@ -69,54 +71,183 @@ export function PlanTab(props: TabProps) {
 }
 
 /**
- * One link per section in plan order, on a line that sticks under the tab strip: in the text
- * colour where the section has content, starred where shaping requires it, with a count for
- * lists. A link goes to its section; one whose section is not drawn (empty, and edits not
- * offered) goes nowhere. On a desk the line wraps rather than run off the edge; in a narrow
- * column it scrolls sideways.
+ * One link per section in plan order, on one sticky line under the tab strip: in the text colour
+ * where the section has content, starred where shaping requires it, with a count for lists. Any
+ * trailing sections that do not fit fold under More, matching the drawer's main tab strip at every
+ * width (never wrapping onto an orphan second line on desktop or clipping off-screen on phone).
  */
+const PLAN_CHIP_CLASS =
+  "focus-ring-inset relative inline-flex h-[34px] min-h-0 shrink-0 items-center gap-1 rounded-md px-2 text-label whitespace-nowrap hover:text-foreground disabled:cursor-default disabled:hover:text-text-tertiary pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']";
+
+function PlanChipLabel({ entry, decorative = false }: { entry: PlanSectionEntry; decorative?: boolean }) {
+  return (
+    <>
+      {entry.label}
+      {entry.star ? (
+        <>
+          <span aria-hidden className="text-[10px] text-flag-todo">
+            ★
+          </span>
+          {decorative ? null : <span className="sr-only">, required</span>}
+        </>
+      ) : null}
+      {entry.count !== null ? <span className="text-text-tertiary tabular-nums">{entry.count}</span> : null}
+      {decorative || entry.filled ? null : <span className="sr-only">, not written</span>}
+    </>
+  );
+}
+
 function SectionNav({ record, onJump }: { record: IdeaDetailData; onJump: (id: PlanSectionId) => void }) {
   const { completeness: c, idea } = record;
+  const entries = useMemo(() => planSectionsOf(record), [record]);
+  const { containerRef, measureRef, overflowIds } = useTabOverflow(entries);
+  const pendingJump = useRef<PlanSectionId | null>(null);
+  const overflow = entries.filter((entry) => overflowIds.includes(entry.id));
   const reachable = (entry: PlanSectionEntry) => entry.filled || offers(idea, entry.id === "decisions" ? "decide" : "edit");
+
   return (
-    <nav aria-label="Plan sections" className="staple-plan-nav staple-plan-subnav sticky z-[5] flex flex-wrap gap-x-0.5 border-b border-border bg-card" data-plan-section-nav data-plan-completeness={`${c.starred}/${c.starredTotal}`}>
+    <nav
+      aria-label="Plan sections"
+      className="staple-plan-nav staple-plan-subnav sticky z-[5] border-b border-border bg-card"
+      data-plan-section-nav
+      data-plan-completeness={`${c.starred}/${c.starredTotal}`}
+      data-overflow={overflow.length ? "" : undefined}
+    >
       <span className="sr-only">
         {c.starred} of {c.starredTotal} required sections, {c.filled} of {c.total} in all
       </span>
-      {planSectionsOf(record).map((entry) => (
-        <button
-          key={entry.id}
-          type="button"
-          disabled={!reachable(entry)}
-          onClick={() => onJump(entry.id)}
-          data-plan-chip={entry.id}
-          data-filled={entry.filled ? "" : undefined}
-          data-required={entry.star ? "" : undefined}
-          title={reachable(entry) ? undefined : "Not written"}
-          className={cn(
-            "focus-ring-inset inline-flex h-[34px] min-h-0 shrink-0 items-center gap-1 rounded-md px-2 text-label whitespace-nowrap hover:text-foreground disabled:cursor-default disabled:hover:text-text-tertiary",
-            entry.filled ? "text-text-secondary" : "text-text-tertiary",
-          )}
-        >
-          {entry.label}
-          {entry.star ? (
-            <>
-              <span aria-hidden className="text-[10px] text-flag-todo">
-                ★
-              </span>
-              <span className="sr-only">, required</span>
-            </>
-          ) : null}
-          {entry.count !== null ? <span className="text-text-tertiary tabular-nums">{entry.count}</span> : null}
-          {entry.filled ? null : <span className="sr-only">, not written</span>}
-        </button>
-      ))}
+      <div ref={containerRef} className="staple-plan-subnav-row flex min-w-0 items-center gap-x-0.5">
+        {entries.map((entry) => (
+          <button
+            key={entry.id}
+            type="button"
+            disabled={!reachable(entry)}
+            hidden={overflowIds.includes(entry.id) || undefined}
+            onClick={() => onJump(entry.id)}
+            data-plan-chip={entry.id}
+            data-filled={entry.filled ? "" : undefined}
+            data-required={entry.star ? "" : undefined}
+            title={reachable(entry) ? undefined : "Not written"}
+            className={cn(PLAN_CHIP_CLASS, entry.filled ? "text-text-secondary" : "text-text-tertiary")}
+          >
+            <PlanChipLabel entry={entry} />
+          </button>
+        ))}
+
+        {overflow.length ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-plan-sections-more=""
+                aria-label={`More sections, ${overflow.length}`}
+                className={cn(PLAN_CHIP_CLASS, "ml-auto text-text-secondary")}
+              >
+                More
+                <span className="text-text-tertiary tabular-nums">{overflow.length}</span>
+                <ChevronDown aria-hidden className="size-3.5 text-text-tertiary" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="min-w-[12.5rem] p-1"
+              onCloseAutoFocus={(event) => {
+                const target = pendingJump.current;
+                if (!target) return;
+                pendingJump.current = null;
+                // Jump after Radix tears down its modal FocusScope so focus lands on the target anchor.
+                event.preventDefault();
+                requestAnimationFrame(() => onJump(target));
+              }}
+            >
+              {overflow.map((entry) => {
+                const canJump = reachable(entry);
+                return (
+                  <DropdownMenuItem
+                    key={entry.id}
+                    data-plan-sections-more-item={entry.id}
+                    disabled={!canJump}
+                    className={cn("h-9 min-h-0 px-2.5 text-body pointer-coarse:min-h-9", entry.filled ? "text-foreground" : "text-text-tertiary")}
+                    onSelect={() => {
+                      pendingJump.current = entry.id;
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {entry.label}
+                      {entry.star ? (
+                        <span aria-hidden className="text-[10px] text-flag-todo">
+                          ★
+                        </span>
+                      ) : null}
+                    </span>
+                    {entry.count !== null ? <span className="ml-auto pl-3 text-label text-text-tertiary tabular-nums">{entry.count}</span> : null}
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+
+        <div ref={measureRef} aria-hidden inert className="staple-plan-subnav-measure flex items-center gap-x-0.5">
+          {entries.map((entry) => (
+            <span key={entry.id} className={PLAN_CHIP_CLASS}>
+              <PlanChipLabel entry={entry} decorative />
+            </span>
+          ))}
+          <span className={PLAN_CHIP_CLASS}>
+            More
+            <span className="text-text-tertiary tabular-nums">{Math.max(1, entries.length)}</span>
+            <ChevronDown aria-hidden className="size-3.5" />
+          </span>
+        </div>
+      </div>
     </nav>
   );
 }
 
-/** A native date field that reads as text until hovered or focused. */
-const QUIET = "h-8 min-w-0 max-w-full rounded-md border border-transparent bg-transparent px-2 text-body text-foreground hover:bg-surface-hover focus-visible:border-ring focus-visible:outline-none pointer-coarse:h-10 pointer-coarse:text-[16px]";
+/**
+ * A native date field that reads as formatted text (or quiet placeholder) on every browser,
+ * including iOS Safari where an empty `<input type="date">` otherwise renders blank.
+ */
+function QuietDate({ value, placeholder, className, onClick, onKeyDown, ...props }: Omit<ComponentProps<"input">, "type" | "value"> & { value: string; placeholder: string }) {
+  const openPicker = (input: HTMLInputElement) => {
+    try {
+      input.showPicker?.();
+    } catch {
+      // Browsers without showPicker or without a user gesture fall back to native focus/input.
+    }
+  };
+  return (
+    <span
+      className={cn(
+        "relative inline-flex h-8 max-w-full min-w-0 items-center rounded-md px-1.5 text-body hover:bg-surface-hover has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-ring",
+        value ? "text-foreground" : "text-text-tertiary",
+        className,
+      )}
+    >
+      <span aria-hidden className="truncate whitespace-nowrap tabular-nums">
+        {value ? dayLabel(value) : placeholder}
+      </span>
+      <input
+        type="date"
+        value={value}
+        className="absolute inset-0 size-full min-h-0 cursor-pointer opacity-0 pointer-coarse:-inset-y-1.5 pointer-coarse:-inset-x-0.5 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:text-[16px]"
+        onClick={(event) => {
+          onClick?.(event);
+          if (!event.defaultPrevented) openPicker(event.currentTarget);
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (!event.defaultPrevented && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            openPicker(event.currentTarget);
+          }
+        }}
+        {...props}
+      />
+    </span>
+  );
+}
 
 /**
  * A select that reads as its chosen option's words with a caret: the native control lies over
@@ -124,13 +255,14 @@ const QUIET = "h-8 min-w-0 max-w-full rounded-md border border-transparent bg-tr
  */
 function QuietSelect({ options, value, className, ...props }: Omit<ComponentProps<"select">, "children" | "value"> & { value: string; options: Array<{ value: string; label: string }> }) {
   const chosen = options.find((option) => option.value === value)?.label ?? "";
-  // The picker opens from the native select: 16px on a phone while the unified workflow is on, so focusing it never zooms.
   const fieldText = useFieldText("native");
   return (
-    <span className={cn("relative inline-flex h-8 max-w-full min-w-0 items-center gap-1.5 rounded-md px-2 text-body text-foreground hover:bg-surface-hover has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-ring pointer-coarse:h-10", className)}>
-      <span className="truncate">{chosen}</span>
+    <span className={cn("relative inline-flex h-8 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-body text-foreground hover:bg-surface-hover has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-ring", className)}>
+      <span aria-hidden className="truncate">
+        {chosen}
+      </span>
       <ChevronDown aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
-      <select value={value} className={cn("absolute inset-0 size-full min-h-0 cursor-pointer appearance-none opacity-0", fieldText)} {...props}>
+      <select value={value} className={cn("absolute inset-0 size-full min-h-0 cursor-pointer pointer-coarse:-inset-y-1.5 pointer-coarse:h-11 pointer-coarse:text-[16px] appearance-none opacity-0", fieldText)} {...props}>
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -160,7 +292,7 @@ function Fields({ record, plan, write }: { record: IdeaDetailData; plan: PlanDat
   const later = idea.state === "raw" ? "After it is explored" : null;
   const baseline = idea.baseline && (idea.baseline.start !== idea.planned.start || idea.baseline.target !== idea.planned.target) ? idea.baseline : null;
   return (
-    <dl aria-label="Schedule" className="m-0 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1 px-1 text-body" data-plan-fields>
+    <dl aria-label="Schedule" className="staple-plan-fields m-0 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-1 text-body" data-plan-fields>
       <Field label="Horizon" id="horizon">
         {offers(idea, "schedule") && plan ? (
           <QuietSelect
@@ -168,6 +300,7 @@ function Fields({ record, plan, write }: { record: IdeaDetailData; plan: PlanDat
             value={idea.horizonId ?? ""}
             options={[{ value: "", label: "Not scheduled" }, ...plan.horizons.map((option) => ({ value: option.id, label: horizonWords(option) }))]}
             onChange={(event) => save({ horizon: event.target.value || null })}
+            className="-ml-1.5"
             data-plan-detail-horizon
           />
         ) : (
@@ -181,7 +314,7 @@ function Fields({ record, plan, write }: { record: IdeaDetailData; plan: PlanDat
             value={idea.parentId ?? ""}
             options={[{ value: "", label: "Top level" }, ...parents.map((other) => ({ value: other.id, label: other.title }))]}
             onChange={(event) => save({ parent: event.target.value || null })}
-            className="max-w-[16rem]"
+            className="-ml-1.5 max-w-[16rem]"
             data-plan-detail-parent
           />
         ) : (
@@ -190,15 +323,12 @@ function Fields({ record, plan, write }: { record: IdeaDetailData; plan: PlanDat
       </Field>
       <Field label="Planned" id="planned">
         {offers(idea, "plan_dates") ? (
-          <span className="flex min-w-0 flex-wrap items-center gap-x-0.5">
-            <input type="date" aria-label="Planned start" className={cn(QUIET, "ml-0 w-[8.5rem] pointer-coarse:w-[10rem]")} value={idea.planned.start ?? ""} max={idea.planned.target ?? undefined} onChange={(event) => save({ plannedStart: event.target.value || null })} data-plan-detail-start />
-            {/* The dash wraps with the target, never alone at a line's end. */}
-            <span className="inline-flex items-center gap-x-0.5 whitespace-nowrap">
-              <span aria-hidden className="text-text-tertiary">
-                –
-              </span>
-              <input type="date" aria-label="Planned target" className={cn(QUIET, "ml-0 w-[8.5rem] pointer-coarse:w-[10rem]")} value={idea.planned.target ?? ""} min={idea.planned.start ?? undefined} onChange={(event) => save({ plannedTarget: event.target.value || null })} data-plan-detail-target />
+          <span className="-ml-1.5 inline-flex min-w-0 flex-wrap items-center gap-x-0.5">
+            <QuietDate aria-label="Planned start" placeholder="Start" value={idea.planned.start ?? ""} max={idea.planned.target ?? undefined} onChange={(event) => save({ plannedStart: event.target.value || null })} data-plan-detail-start />
+            <span aria-hidden className="text-text-tertiary">
+              –
             </span>
+            <QuietDate aria-label="Planned target" placeholder="Target" value={idea.planned.target ?? ""} min={idea.planned.start ?? undefined} onChange={(event) => save({ plannedTarget: event.target.value || null })} data-plan-detail-target />
           </span>
         ) : (
           <span data-plan-field="planned">{idea.planned.start || idea.planned.target ? windowWords(idea.planned.start, idea.planned.target) : <Quiet>{later ?? "Not planned"}</Quiet>}</span>
@@ -225,9 +355,9 @@ function Fields({ record, plan, write }: { record: IdeaDetailData; plan: PlanDat
 /** One field of the schedule line: its name in the quiet register, then its value or editor. */
 function Field({ label, id, children }: { label: string; id: string; children: ReactNode }) {
   return (
-    <div data-plan-property={id} className="flex min-h-8 min-w-0 items-center gap-1.5">
-      <dt className="shrink-0 text-label text-text-tertiary">{label}</dt>
-      <dd className="m-0 flex min-w-0 items-center text-foreground">{children}</dd>
+    <div data-plan-property={id} className="staple-plan-field flex min-h-8 min-w-0 items-center gap-2">
+      <dt className="staple-plan-field-label shrink-0 text-label text-text-tertiary">{label}</dt>
+      <dd className="m-0 flex min-w-0 flex-1 items-center text-foreground">{children}</dd>
     </div>
   );
 }

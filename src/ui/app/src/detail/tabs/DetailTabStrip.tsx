@@ -119,7 +119,7 @@ function UnderlinedStrip({ label, items, active }: { label: string; items: reado
             }}
           >
             {overflow.map((item) => (
-              <DropdownMenuItem key={item.id} data-tab-more-item={item.id} className="h-8 pointer-coarse:min-h-11" onSelect={() => choose(item.id)}>
+              <DropdownMenuItem key={item.id} data-tab-more-item={item.id} className="h-9 min-h-0 px-2.5 text-body pointer-coarse:min-h-9" onSelect={() => choose(item.id)}>
                 {item.label}
                 {item.count ? <span className="ml-auto pl-3 text-label text-text-tertiary tabular-nums">{item.count}</span> : null}
               </DropdownMenuItem>

@@ -37,17 +37,41 @@
 /* ── Plan: the section line under the tab strip ────────────────────────────────────── */
 
 /*
- * `staple-plan-nav` (detail.css) gives it its stick and its edge-to-edge run. On a desk the links
- * wrap rather than run off the edge; in a narrow column they scroll sideways on one line.
+ * `staple-plan-nav` (detail.css) gives it its stick and its edge-to-edge run. Sections stay on one
+ * line at every width, with trailing sections folding into More (matching DetailTabStrip).
  */
 .staple-plan-subnav {
-  overflow: visible;
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.staple-plan-subnav-row {
+  position: relative;
+}
+
+.staple-plan-subnav-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
 }
 
 @container plantab (width < 512px) {
-  .staple-plan-subnav {
-    flex-wrap: nowrap;
-    overflow-x: auto;
+  .staple-plan-fields {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .staple-plan-field {
+    min-height: 32px;
+    gap: 10px;
+  }
+
+  .staple-plan-field-label {
+    width: 4.5rem;
   }
 }
 

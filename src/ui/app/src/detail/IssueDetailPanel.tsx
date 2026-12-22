@@ -704,7 +704,11 @@ export function DetailContent({
         <NoticeSlot detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={onCloseRequest} gateRef={gateRef} refusal={!sheet} />
 
         {planRecordOf(detail)?.idea.promoted ? (
-          <a data-original-idea href={ideaPlanHref(detail.workspace, issue.id)} className="focus-ring mt-3 inline-flex min-h-11 items-center text-label text-text-secondary hover:underline">
+          <a
+            data-original-idea
+            href={ideaPlanHref(detail.workspace, issue.id)}
+            className="focus-ring relative mt-1.5 inline-flex h-7 items-center text-label text-text-secondary hover:text-foreground hover:underline pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']"
+          >
             Open original idea in Plan ↗
           </a>
         ) : null}

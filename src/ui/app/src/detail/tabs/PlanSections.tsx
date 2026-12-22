@@ -93,7 +93,7 @@ export function EditButton({ label, testId, onClick }: { label: string; testId: 
       type="button"
       variant="ghost"
       size="sm"
-      className="staple-plan-reveal -my-1 h-7 px-2 text-caption text-text-secondary"
+      className="staple-plan-reveal relative -my-1 h-7 px-2 text-caption text-text-secondary pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']"
       onClick={onClick}
       aria-label={`Edit ${label.toLowerCase()}`}
       data-plan-section-edit={testId}
@@ -107,7 +107,7 @@ export function EditButton({ label, testId, onClick }: { label: string; testId: 
 /** "Show all" and "Show less" for a folded part of a section. */
 export function FoldButton({ open, onToggle, testId, children }: { open: boolean; onToggle: () => void; testId: string; children?: ReactNode }) {
   return (
-    <Button type="button" variant="ghost" size="sm" className="mt-1 -ml-2 h-7 gap-1 px-2 text-label text-text-secondary" aria-expanded={open} onClick={onToggle} data-plan-fold={testId}>
+    <Button type="button" variant="ghost" size="sm" className="relative mt-1 -ml-2 h-7 gap-1 px-2 text-label text-text-secondary pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']" aria-expanded={open} onClick={onToggle} data-plan-fold={testId}>
       <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
       {open ? "Show less" : (children ?? "Show all")}
     </Button>
@@ -541,12 +541,12 @@ export function ScaffoldSection({ preview, open, onToggle, onConfirm, busy, wait
         ) : null}
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
-        <Button size="sm" variant="outline" className="bg-card" onClick={onToggle} data-plan-scaffold-preview aria-expanded={open}>
+        <Button size="sm" variant="outline" className="relative bg-card pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']" onClick={onToggle} data-plan-scaffold-preview aria-expanded={open}>
           {open ? "Hide the preview" : "Preview what it creates"}
         </Button>
         {open ? (
           // The confirm names this preview's fingerprint: the store refuses it if the plan changed since.
-          <Button size="sm" onClick={() => onConfirm(preview.fingerprint)} disabled={busy || held || fresh === 0} data-plan-scaffold-confirm>
+          <Button size="sm" className="relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']" onClick={() => onConfirm(preview.fingerprint)} disabled={busy || held || fresh === 0} data-plan-scaffold-confirm>
             {preview.epic.promoted ? `Create ${fresh} new task${fresh === 1 ? "" : "s"}` : `Create the epic and ${fresh} task${fresh === 1 ? "" : "s"}`}
           </Button>
         ) : null}
@@ -620,7 +620,7 @@ export function AddLine({ placeholder, onAdd, testId, icon, button, className }:
         if (text.trim() && (await onAdd(text.trim()))) setText("");
       }}
     >
-      <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-dashed border-border-strong bg-card px-2.5 text-text-tertiary focus-within:border-solid focus-within:border-ring pointer-coarse:h-10">
+      <label className="relative flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-dashed border-border-strong bg-card px-2.5 text-text-tertiary focus-within:border-solid focus-within:border-ring pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1 pointer-coarse:before:content-['']">
         {icon ?? <Plus aria-hidden className="size-3.5 shrink-0" />}
         <input
           value={text}
@@ -631,7 +631,7 @@ export function AddLine({ placeholder, onAdd, testId, icon, button, className }:
         />
       </label>
       {button ? (
-        <Button type="submit" size="sm" variant="outline">
+        <Button type="submit" size="sm" variant="outline" className="relative h-9 pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1 pointer-coarse:before:content-['']">
           {button}
         </Button>
       ) : null}
