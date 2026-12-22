@@ -214,7 +214,7 @@ function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: strin
         <div className="min-w-0 flex-1 @max-[30rem]/docs:basis-full">
           <h3 className="m-0 truncate text-title font-semibold text-foreground">{name}</h3>
           {meta ? (
-            <p className="m-0 mt-0.5 flex min-w-0 flex-wrap items-center gap-x-0 gap-y-0.5 text-label text-text-secondary">
+            <p className="m-0 mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-text-secondary">
               {author ? (
                 <>
                   <PersonChip name={author} kind={personKind(author)} />
