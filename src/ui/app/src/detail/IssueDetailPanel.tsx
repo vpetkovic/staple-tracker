@@ -7,9 +7,7 @@ import { ProvenanceChips } from "./Provenance";
  * The detail panel's contents: the bar, the header (breadcrumb, title, status line, actions),
  * the properties, and the tab slot.
  *
- * This file knows nothing about any individual tab. It reads detail/tabs/registry.ts,
- * renders whatever is in it, and passes every tab the same props. The panel owns the fetch,
- * so a tab always gets a loaded `IssueDetail`.
+ * DetailTabs renders the registered tabs. The panel loads the detail once for all of them.
  *
  * ── THE SHAPE, AND WHY ──────────────────────────────────────────────────────────────────
  *
@@ -38,17 +36,12 @@ import { ProvenanceChips } from "./Provenance";
 import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
 import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import type { ReactNode, RefObject } from "react";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent } from "@/components/ui/tabs";
-import { getIssue, getQueue, getSettings } from "@/lib/api";
 import type { AuthError } from "@/lib/api";
-import { readState } from "@/lib/page-state";
-import { selectionTarget, useSession, type Selection } from "@/lib/session";
-import { settingValueIn, statusCategory, subscribeWorkspaceSettings, workspaceSettingsFor } from "@/lib/settings";
+import { useSession, type Selection } from "@/lib/session";
+import { statusCategory } from "@/lib/settings";
 import type { IssueDetail, UiMode } from "@/lib/types";
-import { useResource } from "@/lib/useStaple";
 import { cn } from "./parts/cn";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
@@ -56,48 +49,26 @@ import { issueNotFoundText } from "@/lib/issue-url";
 import type { DetailMode, DetailPresentation } from "./drawer";
 import type { NavState, NavTarget } from "./navigation";
 import { readableDrawerRef } from "./drawer-history";
-import {
-  ActionRefusal,
-  contextOf,
-  openBlockerCount,
-  GateSection,
-  OverflowMenu,
-  PrimaryAction,
-  StatusMenu,
-  useIssueActions,
-  type IssueActionsController,
-} from "./IssueActions";
+import { DetailTabs } from "./DetailTabs";
+import { ActionRefusal, GateSection, OverflowMenu, PrimaryAction, StatusMenu } from "./IssueActions";
+import { contextOf, openBlockerCount, type IssueActionsController } from "./use-issue-actions";
+import { useIssueDetail } from "./use-issue-detail";
+import type { DrawerTabs } from "./use-tab-frame";
 import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePriority, InlineProject, InlineTitle } from "./InlineProperties";
-import { useMembersCache, useOtherMembersRule } from "@/lib/members";
+import { useMembersCache } from "@/lib/members";
 import { EmptyValue, MoreDetails, PropertyList, PropertyRow, type PropertyLayout } from "./PropertyGrid";
 import { PersonChip, RelativeTime } from "./parts";
 import { MilestoneCrumb, MilestoneDue, MilestoneSentence, MilestoneValue, OpenPlanAction, opensPlan, planOf } from "./MilestoneParts";
-import { offers, primaryItem, queueAheadOf, statusSentence } from "./plain-actions";
+import { offers, primaryItem, statusSentence } from "./plain-actions";
 import { HorizonSection, IdeaStatusLine, PlanOverflow, PlanPrimary } from "./PlanActions";
 import { hasNoNumber, horizonPlanOf, isIdeaDetail, planRecordOf } from "./plan-record";
-import { unifiedWorkflowOn, useUnifiedWorkflow } from "@/lib/unified-workflow";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { detailFacts } from "./properties";
-import {
-  anchorAfterScroll,
-  anchorTarget,
-  reserveFor,
-  restoreAfterResize,
-  scrollAfterTabSwitch,
-  shrinkReserve,
-  type PanelGeometry,
-  type ReserveAnchor,
-} from "./tab-scroll";
-import { DetailTabStrip } from "./tabs/DetailTabStrip";
-import { onOpenDetailTab, takeArrivalTab, visibleTabs } from "./tabs/registry";
-import { hasRecordPage, openPageFromDrawer, openRecordPage } from "@/lib/record-page";
+import { hasRecordPage, openRecordPage } from "@/lib/record-page";
 import { CompactTrack } from "./record/CompactTrack";
-import { isTyping } from "@/lib/keyboard";
-import { recordKindOf } from "./record/record-model";
 
-interface DrawerTabs {
-  tab: string;
-  onTab: (id: string, identifier: string, tab: string) => void;
-}
+export { useQueueAhead } from "./use-queue-ahead";
+export { useTabScroll } from "./use-tab-frame";
 
 interface DrawerBack {
   label: string;
@@ -137,80 +108,10 @@ export function IssueDetailPanel({
   onClose: () => void;
   onAuthError: (error: AuthError) => void;
 }) {
-  const session = useSession();
+  const { state, detail, openPage, controller, requestOpen, setRequestOpen, gateRef, reviewGate, mode: uiMode, refresh } =
+    useIssueDetail(selection, onAuthError, onRecord);
   const sheet = presentation === "sheet";
   const expanded = !sheet && mode === "full";
-
-  /**
-   * By the issue the selection was pinned to once it loaded, not by the identifier it was
-   * opened with: sync can move an open issue off its number, and the number then names
-   * another issue (`selectionTarget`).
-   */
-  const target = selectionTarget(selection);
-  const pinnedLoaded = useRef<{ workspace: string; id: string; version: number; detail: IssueDetail } | null>(null);
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      const hit = pinnedLoaded.current;
-      if (hit && hit.workspace === selection.workspace && hit.id === target && hit.version === session.version) {
-        pinnedLoaded.current = null;
-        return Promise.resolve(hit.detail);
-      }
-      return getIssue({ ws: selection.workspace, ref: target }, signal).then((loaded) => {
-        pinnedLoaded.current = { workspace: selection.workspace, id: loaded.issue.id, version: session.version, detail: loaded };
-        return loaded;
-      });
-    },
-    [selection.workspace, target, session.version],
-  );
-  const resource = useResource(load, [selection.workspace, target, session.version], onAuthError);
-  // A ticket that loaded stays when a later re-read fails, under the stale line (lib/page-state.ts).
-  const state = readState(resource);
-
-  const detail = resource.data;
-  const issue = detail?.issue;
-  const { pin } = session;
-  useEffect(() => {
-    if (issue) pin(selection.workspace, selection.ref, issue.id);
-  }, [issue, pin, selection.workspace, selection.ref]);
-
-  // The unified workflow: a feature or a milestone can be shown as its page (lib/record-page.ts).
-  const recordKind = onRecord && detail ? recordKindOf(detail) : null;
-  useEffect(() => {
-    if (onRecord && detail) onRecord(`${selection.workspace}:${selection.ref}`, recordKind !== null);
-  }, [onRecord, detail, recordKind, selection.workspace, selection.ref]);
-  const openPage = useMemo(() => {
-    if (!detail || recordKind === null) return null;
-    // Every page opens on Overview (the epic's ruling), whichever tab the drawer was on.
-    return () => openPageFromDrawer();
-  }, [detail, recordKind]);
-  // Cmd or Ctrl+Enter, anywhere in the drawer but a field: the page. The drawer holds the focus
-  // (Radix traps it), so a key on the window is a key in the drawer.
-  useEffect(() => {
-    if (!openPage) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isTyping(event.target)) return;
-      // In the drawer, or nowhere (the page it came back from took the focus with it).
-      const target = event.target instanceof Element ? event.target : null;
-      if (target !== document.body && !target?.closest("[data-detail-overlay]")) return;
-      event.preventDefault();
-      openPage();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [openPage]);
-
-  // Strict queue: the plan row that has to be taken first, read the way the Queue view reads
-  // it. Only fetched when the workspace's policy is strict.
-  const queueAhead = useQueueAhead(selection.workspace, detail?.issue.id, onAuthError, session.version);
-  const controller = useIssueActions(session.refresh, { queueAhead, workspaces: session.workspaces.map((w) => w.slug) });
-  const [requestOpen, setRequestOpen] = useState(false);
-  const gateRef = useRef<HTMLDivElement>(null);
-  const reviewGate = useCallback(() => {
-    const element = gateRef.current;
-    if (!element) return;
-    element.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-    element.focus({ preventScroll: true });
-  }, []);
 
   return (
     // `aria-label` and the `aside` role are what the evidence scripts select on.
@@ -254,9 +155,9 @@ export function IssueDetailPanel({
             detail={detail}
             presentation={presentation}
             expanded={expanded}
-            mode={session.mode}
+            mode={uiMode}
             controller={controller}
-            refresh={session.refresh}
+            refresh={refresh}
             onAuthError={onAuthError}
             requestOpen={requestOpen}
             onRequestApproval={() => setRequestOpen(true)}
@@ -302,41 +203,6 @@ function PrimaryReason({ detail, controller }: { detail: IssueDetail; controller
       {reason}
     </p>
   );
-}
-
-/** The strict queue's head for this task, or null (policy off, not loaded, or nothing ahead). */
-export function useQueueAhead(
-  ws: string | undefined,
-  issueId: string | undefined,
-  onAuthError: (error: AuthError) => void,
-  version: number,
-): { identifier: string; title: string } | null {
-  const cachedSettings = useSyncExternalStore(
-    subscribeWorkspaceSettings,
-    () => workspaceSettingsFor(ws),
-    () => undefined,
-  );
-  const needsSettings = Boolean(ws) && cachedSettings === undefined;
-  const settings = useResource(
-    useCallback((signal?: AbortSignal) => (needsSettings && ws ? getSettings({ ws }, signal) : Promise.resolve(null)), [needsSettings, ws]),
-    [needsSettings, ws, version],
-    onAuthError,
-  );
-  const effectiveSettings = cachedSettings ?? settings.data ?? undefined;
-  const strict = effectiveSettings ? settingValueIn(effectiveSettings, "queue.policy")?.value === "strict" : false;
-  const queue = useResource(
-    useCallback((signal?: AbortSignal) => (ws && strict ? getQueue({ ws }, signal) : Promise.resolve(null)), [ws, strict]),
-    [ws, strict, version],
-    onAuthError,
-  );
-  // The member rule, as the store's strict check applies it: another member's ticket is never ahead.
-  const session = useSession();
-  const isOtherMembers = useOtherMembersRule(strict ? ws : undefined, version, onAuthError as (error: Error) => void, session.issues.data);
-  return strict && queue.data && issueId ? queueAheadOf(queue.data.effective, issueId, isOtherMembers) : null;
-}
-
-function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 // ───────────────────────────────────────────────────────────────────── bar
@@ -989,228 +855,4 @@ function SummaryChips({
       <ExternalLinkAdd detail={detail} />
     </div>
   );
-}
-
-// ─────────────────────────────────────────────────────────────────── tabs
-
-/**
- * The tab strip. Sticky, so it is still reachable a thousand rows into an activity feed. On
- * a desk it is an underlined strip; on the phone a scrollable segmented control that never
- * clips a label mid-word: the edges fade while there is more to scroll, and the active tab
- * is scrolled into view.
- *
- * Switching tabs never moves the strip (tab-scroll.ts): a strip in view is left alone, and a
- * strip that was stuck stays stuck with the new tab starting right under it. A switch made
- * while scrolled gives the panels just enough reserve that a loading or short tab cannot clamp
- * the scroll; it shrinks away as the reader scrolls back up.
- */
-function DetailTabs({
-  drawerTabs,
-  detail,
-  sheet,
-  refresh,
-  onAuthError,
-}: {
-  drawerTabs?: DrawerTabs;
-  detail: IssueDetail;
-  sheet: boolean;
-  refresh: () => void;
-  onAuthError: (error: AuthError) => void;
-}) {
-  // A return visit carries its own tab even when the selection ref is a UUID.
-  const [tab, setTab] = useState(() => takeArrivalTab(detail.issue.identifier) ?? drawerTabs?.tab ?? "overview");
-  const unified = useUnifiedWorkflow();
-  const tabs = visibleTabs(detail, { unified });
-  const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
-  const onTab = drawerTabs?.onTab;
-  const label = isIdeaDetail(detail) ? planRecordOf(detail)?.idea.number ?? detail.issue.ideaNumber ?? "Idea" : detail.issue.identifier;
-  useLayoutEffect(() => {
-    onTab?.(detail.issue.id, label, active);
-  }, [onTab, detail.issue.id, label, active]);
-  const { sentinelRef, panelsRef, reserve, selectTab, holdScroll } = useTabScroll(detail, active, setTab);
-  /**
-   * A tab asking to hand the reader to another tab (Details' worklog "Show all" lands on
-   * Documents). This file subscribes to a verb and sets its own state; see
-   * `onOpenDetailTab` in tabs/registry.ts for why it is an event and not a prop.
-   */
-  useEffect(() => onOpenDetailTab(selectTab), [selectTab]);
-  const stuck = useStuck(sentinelRef);
-
-  return (
-    <Tabs value={active} onValueChange={selectTab} className={cn("gap-0", sheet ? "mt-5" : "mt-8")}>
-      {/* Zero-height marker just above the strip: once it scrolls out, the strip is stuck
-          and content runs under it, so the strip grows a hairline to separate the two. */}
-      <div ref={sentinelRef} aria-hidden className="h-0" />
-      <div
-        className={cn("sticky top-0 z-10 bg-card transition-[border-color,box-shadow] duration-150", sheet ? "-mx-4 border-b border-transparent px-4 py-2" : "border-b")}
-        data-detail-tabs=""
-        data-stuck={stuck ? "" : undefined}
-      >
-        <DetailTabStrip sheet={sheet} label="Issue detail tabs" items={tabs.map((t) => ({ id: t.id, label: t.label, count: t.count?.(detail) ?? null }))} active={active} />
-      </div>
-      <div ref={panelsRef} data-detail-tabpanels="" style={reserve !== null ? { minHeight: reserve } : undefined}>
-        {tabs.map((definition) => {
-          const Tab = definition.component;
-          return (
-            <TabsContent key={definition.id} value={definition.id} className="pt-5">
-              <Tab detail={detail} workspace={detail.workspace} onAuthError={onAuthError} refresh={refresh} holdScroll={holdScroll} />
-            </TabsContent>
-          );
-        })}
-      </div>
-    </Tabs>
-  );
-}
-
-/** The drawer and the record page share one scroll reserve. Only the page remembers
- * how far into each tab the reader had scrolled beyond the sticky strip. */
-export function useTabScroll(detail: IssueDetail, active: string, setTab: (next: string) => void, remember = false) {
-  const saved = useRef<Record<string, number>>({});
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  const panelsRef = useRef<HTMLDivElement>(null);
-  /** The panels' min-height while a stuck switch needs one, else null (tab-scroll.ts). */
-  const [reserve, setReserve] = useState<number | null>(null);
-  /** Where the reserve is holding the scroll: the stuck point, or a position (tab-scroll.ts). */
-  const anchorRef = useRef<ReserveAnchor>({ kind: "at", scrollTop: 0 });
-  useReserveRelease(reserve, setReserve, sentinelRef, panelsRef, anchorRef);
-  // A new task starts without one. (The panel is also remounted per task; this does not rely on it.)
-  useEffect(() => setReserve(null), [detail.issue.id]);
-  useEffect(() => {
-    saved.current = {};
-  }, [detail.issue.id]);
-  /** Where the scroll goes once the new tab has rendered, decided when it was chosen. */
-  const pendingScroll = useRef<number | null>(null);
-  const selectTab = useCallback((next: string) => {
-    const sentinel = sentinelRef.current;
-    const panels = panelsRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    const target = sentinel && scroller ? scrollAfterTabSwitch(scroller.scrollTop, stickOffset(sentinel, scroller)) : null;
-    if (remember && scroller) saved.current[active] = scroller.scrollTop;
-    pendingScroll.current = target !== null && remember ? Math.max(target, saved.current[next] ?? 0) : target;
-    const keep = target ?? scroller?.scrollTop ?? 0;
-    anchorRef.current = target !== null ? { kind: "stuck" } : { kind: "at", scrollTop: keep };
-    if (keep > 0 && scroller && panels) setReserve(reserveFor(keep, panelGeometry(scroller, panels)));
-    setTab(next);
-  }, [active, remember, setTab]);
-  /** The same reserve, for a tab that is about to get shorter without the tab changing: the scroll stays put. */
-  const holdScroll = useCallback(() => {
-    const sentinel = sentinelRef.current;
-    const panels = panelsRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    if (!scroller || !panels || scroller.scrollTop <= 0) return;
-    anchorRef.current = { kind: "at", scrollTop: scroller.scrollTop };
-    setReserve(reserveFor(scroller.scrollTop, panelGeometry(scroller, panels)));
-  }, []);
-  // Before paint: a stuck strip stays stuck, and the new tab starts right under it.
-  useLayoutEffect(() => {
-    const target = pendingScroll.current;
-    pendingScroll.current = null;
-    const scroller = sentinelRef.current ? scrollerOf(sentinelRef.current) : null;
-    if (target !== null && scroller) scroller.scrollTop = target;
-  }, [active]);
-
-  return { sentinelRef, panelsRef, reserve, selectTab, holdScroll };
-}
-
-/** The panel's one scroll container (see IssueDetailPanel). */
-function scrollerOf(element: HTMLElement): HTMLElement | null {
-  return element.closest<HTMLElement>(".staple-detail-scroll");
-}
-
-/** The scroller's scrollTop at which the strip just sticks: where its sentinel sits in the content. */
-function stickOffset(sentinel: HTMLElement, scroller: HTMLElement): number {
-  return scroller.scrollTop + sentinel.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-}
-
-/**
- * Where the panels sit in the scroller's content, measured now. The tail is measured to the
- * bottom of the content's own box, not from `scrollHeight`: when the content is shorter than
- * the scroller, `scrollHeight` reports the scroller's height instead, and a tail read from it
- * would come out too long by the difference.
- */
-function panelGeometry(scroller: HTMLElement, panels: HTMLElement): PanelGeometry {
-  const box = panels.getBoundingClientRect();
-  const panelsTop = scroller.scrollTop + box.top - scroller.getBoundingClientRect().top;
-  // Record panels end at the bottom of their column. The Details rail is beside it.
-  if (panels.hasAttribute("data-record-tabpanels")) return { clientHeight: scroller.clientHeight, panelsTop, tail: 0 };
-  const content = panels.closest<HTMLElement>("[data-detail-layout]");
-  const tail = content ? content.getBoundingClientRect().bottom - box.bottom : scroller.scrollHeight - (panelsTop + box.height);
-  return { clientHeight: scroller.clientHeight, panelsTop, tail };
-}
-
-/**
- * While a reserve is held: give back what the scroll no longer needs on every scroll, every
- * resize of the scroller (a phone keyboard, a rotated phone, a resized window) and every change
- * in the panels' height (the new tab's data landing), and let go once the active tab's own
- * content covers it. When the scroller grows again and the browser has pulled the scroll back
- * to fit, grow the reserve before paint and put the scroll back where it was being held.
- */
-function useReserveRelease(
-  reserve: number | null,
-  setReserve: (update: number | null | ((current: number | null) => number | null)) => void,
-  sentinelRef: RefObject<HTMLElement | null>,
-  panelsRef: RefObject<HTMLElement | null>,
-  anchorRef: RefObject<ReserveAnchor>,
-): void {
-  const holding = reserve !== null;
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    const panels = panelsRef.current;
-    if (!holding || !sentinel || !scroller || !panels) return;
-    const natural = () => panels.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]')?.offsetHeight ?? 0;
-    // The scroller's size when last looked at. A scroll event can be the browser clamping the
-    // scroll after a resize (it may arrive before or after the ResizeObserver does), so a
-    // resize is told apart by the size having changed, not by which event reported it.
-    // Only a change of HEIGHT alone (a keyboard, a window made shorter and taller again) puts
-    // the scroll back: a change of width reflows the whole task, and a pixel position from
-    // the old layout means nothing in the new one.
-    let size = { width: scroller.clientWidth, height: scroller.clientHeight };
-    const sync = () => {
-      const now = { width: scroller.clientWidth, height: scroller.clientHeight };
-      const heightOnly = Math.abs(now.width - size.width) <= 0.5 && Math.abs(now.height - size.height) > 0.5;
-      size = now;
-      const top = scroller.scrollTop;
-      const stickAt = stickOffset(sentinel, scroller);
-      if (heightOnly) {
-        const restore = restoreAfterResize(top, scroller.scrollHeight - now.height, anchorTarget(anchorRef.current, stickAt));
-        const grown = restore === null ? 0 : reserveFor(restore, panelGeometry(scroller, panels));
-        if (restore !== null && grown > natural()) {
-          // Commit the taller reserve now, inside this frame, so the restored scroll fits.
-          flushSync(() => setReserve(grown));
-          scroller.scrollTop = restore;
-          return;
-        }
-      } else {
-        // The reader scrolled (or the task reflowed): hold what is on screen now.
-        anchorRef.current = anchorAfterScroll(anchorRef.current, top, stickAt);
-      }
-      const needed = reserveFor(top, panelGeometry(scroller, panels));
-      const covered = natural();
-      setReserve((current) => shrinkReserve(current, needed, covered));
-    };
-    scroller.addEventListener("scroll", sync, { passive: true });
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
-    observer?.observe(scroller);
-    // And when the tab's content lands: once it covers the scroll, the reserve goes at once.
-    observer?.observe(panels);
-    return () => {
-      scroller.removeEventListener("scroll", sync);
-      observer?.disconnect();
-    };
-  }, [holding, sentinelRef, panelsRef, anchorRef, setReserve]);
-}
-
-/** Whether the element after `sentinel` is stuck: the sentinel has scrolled out of the panel. */
-function useStuck(sentinel: RefObject<HTMLElement | null>): boolean {
-  const [stuck, setStuck] = useState(false);
-  useEffect(() => {
-    const element = sentinel.current;
-    const root = element?.closest(".staple-detail-scroll");
-    if (!element || !root || typeof IntersectionObserver !== "function") return;
-    const observer = new IntersectionObserver(([entry]) => setStuck(!entry!.isIntersecting && entry!.boundingClientRect.top < (entry!.rootBounds?.top ?? 0) + 1), { root, threshold: 0 });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [sentinel]);
-  return stuck;
 }

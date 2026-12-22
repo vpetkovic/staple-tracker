@@ -24,27 +24,23 @@ import { KindGlyph, PrioritySignal } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
-import { action, assignProject, getMilestone, planWrite } from "@/lib/api";
+import { getMilestone } from "@/lib/api";
 import { useResource } from "@/lib/useStaple";
 import { projectsForWorkspace } from "@/lib/projects";
-import { describeRefusal, type Refusal } from "@/lib/refusal";
+import type { Refusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { configuredKindOrder, kindLabel } from "@/lib/settings";
 import { cn } from "./parts/cn";
-import { ISSUE_PRIORITIES, type ActionPayload, type EpicHorizonChoice, type EpicHorizonDetail, type Issue, type IssueKind, type IssuePriority, type UiMembersCache } from "@/lib/types";
+import { ISSUE_PRIORITIES, type EpicHorizonChoice, type EpicHorizonDetail, type Issue, type IssueKind, type IssuePriority, type UiMembersCache } from "@/lib/types";
 import { assignableMembers, memberNamed } from "@/lib/members";
 import { MemberChip } from "./parts/MemberChip";
 import { RefusalNotice } from "./IssueActions";
-import { personActor } from "./parts/person";
-
-/** Where a field edit goes, and whose it is: the person's name when set, else the server's "ui". */
-export function fieldTarget(ws: string, ref: string): { ws: string; ref: string; actor?: string } {
-  const actor = personActor();
-  return actor ? { ws, ref, actor } : { ws, ref };
-}
 import { MILESTONE_KIND, rekindReason } from "./plain-actions";
 import { PRIORITY_WORDS } from "./properties";
 import { dayLabel } from "@/views/plan/plan-model";
+import { useHorizonSchedule, useProjectAssignment, useUpdate } from "./use-property-update";
+
+export { fieldTarget } from "./use-property-update";
 
 /** lib/api broadcasts an auth failure on its own channel; the page handles it there. */
 const ignoreAuthError = () => {};
@@ -72,36 +68,6 @@ function triggerClass(variant: EditorVariant): string {
   return variant === "chip"
     ? "focus-ring w-auto gap-1.5 rounded-full border border-border bg-surface-raised px-3 text-[13px] md:text-[13px] font-medium text-foreground shadow-none hover:bg-surface-hover data-[size=sm]:h-9 [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-60"
     : "focus-ring -ml-1.5 w-auto max-w-full gap-1.5 rounded-md border-0 bg-transparent px-1.5 text-[13px] md:text-[13px] text-foreground shadow-none hover:bg-surface-hover data-[size=sm]:h-8 pointer-coarse:data-[size=sm]:h-10 [&>svg:last-child]:size-3.5 [&>svg:last-child]:opacity-0 hover:[&>svg:last-child]:opacity-60 focus-visible:[&>svg:last-child]:opacity-60";
-}
-
-/**
- * The write half of every editor below: POST, refetch on success, keep the refusal on
- * failure. Returns whether it succeeded, so a caller can decide what to close.
- */
-function useUpdate(issue: Issue, workspace: string, refresh: () => void) {
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const update = async (
-    patch: Extract<ActionPayload, { type: "update" }> | Extract<ActionPayload, { type: "assignee" }>,
-  ): Promise<boolean> => {
-    if (busy) return false;
-    setBusy(true);
-    setRefusal(null);
-    try {
-      // Signed like a status change: the person's name when they have given it, else "ui".
-      await action(fieldTarget(workspace, issue.id), patch);
-      refresh();
-      return true;
-    } catch (caught) {
-      setRefusal(describeRefusal(caught));
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return { update, busy, refusal, dismiss: () => setRefusal(null) };
 }
 
 /** The refusal panel, in the one style all three editors share. */
@@ -332,28 +298,10 @@ const NO_PROJECT = "__none__";
  */
 export function InlineProject({ issue, workspace, refresh, variant = "row", report }: EditorProps) {
   const session = useSession();
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { assign, busy, refusal, dismiss } = useProjectAssignment(issue, workspace, refresh);
   // The page's list is every workspace's; this issue can only go into its own workspace's.
   const rows = projectsForWorkspace(session.projects.data ?? [], workspace);
   const current = rows.find((row) => row.project.id === issue.projectId);
-
-  const assign = async (project: string | null) => {
-    if (busy) return;
-    setBusy(true);
-    setRefusal(null);
-    try {
-      // The project route takes the actor in its body; passed as a value, the name rides
-      // along without widening the declared shape in lib/.
-      const body = { ...fieldTarget(workspace, issue.id), project };
-      await assignProject(body);
-      refresh();
-    } catch (caught) {
-      setRefusal(describeRefusal(caught));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <>
@@ -381,7 +329,7 @@ export function InlineProject({ issue, workspace, refresh, variant = "row", repo
           ))}
         </SelectContent>
       </Select>
-      <RefusalSlot refusal={refusal} onDismiss={() => setRefusal(null)} report={report} />
+      <RefusalSlot refusal={refusal} onDismiss={dismiss} report={report} />
     </>
   );
 }
@@ -399,8 +347,7 @@ const horizonLabel = (horizon: EpicHorizonChoice) => `◇ ${horizon.name}${horiz
  * (a plan record's work) or the epic is finished, except that a horizon it kept can be taken off.
  */
 export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row", report }: EditorProps & { epic: EpicHorizonDetail }) {
-  const [refusal, setRefusal] = useState<Refusal | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { schedule, busy, refusal, dismiss } = useHorizonSchedule(issue, workspace, refresh);
   const current = epic.horizon;
   // Not scheduled itself, it may still sit on a horizon it takes from above it.
   const inherited = current === null ? epic.effective : null;
@@ -412,20 +359,6 @@ export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row"
       </span>
     );
   }
-
-  const schedule = async (horizon: string | null) => {
-    if (busy) return;
-    setBusy(true);
-    setRefusal(null);
-    try {
-      await planWrite("epic-horizon", { ...fieldTarget(workspace, issue.id), horizon });
-      refresh();
-    } catch (caught) {
-      setRefusal(describeRefusal(caught));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <>
@@ -443,7 +376,7 @@ export function InlineHorizon({ issue, workspace, refresh, epic, variant = "row"
           ))}
         </SelectContent>
       </Select>
-      <RefusalSlot refusal={refusal} onDismiss={() => setRefusal(null)} report={report} />
+      <RefusalSlot refusal={refusal} onDismiss={dismiss} report={report} />
     </>
   );
 }

@@ -15,24 +15,20 @@
 import { labEnabled } from "@/lib/labs";
 import { openRelate } from "@/lib/shell-events";
 import { Check, ChevronDown, Copy, Ellipsis, GitFork, Hand, LogOut, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { action, approveGate, recallGate, planWrite, requestGate, requestGateChanges } from "@/lib/api";
-import { isStaleClaim } from "@/lib/claim";
 import { useOptionalSession, type StapleSession } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { isActiveGate } from "@/lib/derived-queued";
-import { describeRefusal, type Refusal } from "@/lib/refusal";
-import { configuredStatusOrder, isResolvedStatus, kindLabel, statusCategory, statusLabel } from "@/lib/settings";
-import { ISSUE_STATUSES, type IssueDetail } from "@/lib/types";
+import { isResolvedStatus, kindLabel, statusCategory, statusLabel } from "@/lib/settings";
+import type { IssueDetail } from "@/lib/types";
 import { idsOf } from "@/lib/write-ref";
 import { GateReview, type GateOutcome } from "./GateReview";
 import { cn } from "./parts/cn";
-import { readPersonName, rememberPersonName } from "./parts/person";
-import { createActionController, gateHandlers, overflowEntries, primaryEntry, statusEntries, type Names } from "./action-controller";
+import { gateHandlers, overflowEntries, primaryEntry, statusEntries } from "./action-controller";
 import {
   ACTION_WORDS,
   MILESTONE_KIND,
@@ -40,161 +36,21 @@ import {
   overflowItems,
   plainRefusal,
   primaryItem,
-  statusChoices,
   statusItems,
-  type ActionContext,
   type ActionId,
-  type UnreachableBlocker,
-  type WriteCall,
 } from "./plain-actions";
+import { contextOf, type Feedback, type IssueActionsController } from "./use-issue-actions";
 
-// ─────────────────────────────────────────────────────────────── context
-
-/**
- * The working name (who is on it; may be an agent) lives at `staple:actor`. The person's own
- * name goes through parts/person.ts, which shares it with the My tasks filter.
- */
-const WORKER_KEY = "staple:actor";
-
-function readName(which: keyof Names): string | null {
-  if (which === "person") return readPersonName();
-  try {
-    return window.localStorage.getItem(WORKER_KEY) || null;
-  } catch {
-    return null;
-  }
-}
-
-function saveName(which: keyof Names, name: string): void {
-  if (which === "person") return rememberPersonName(name);
-  try {
-    window.localStorage.setItem(WORKER_KEY, name);
-  } catch {
-    /* private mode: the name lasts for this page load */
-  }
-}
-
-/** A cross-workspace blocker, with the fields the detail payload may add to it. */
-type CrossBlockerRow = IssueDetail["crossBlockers"][number] & { missing?: "workspace" | "task" | null };
-
-/**
- * Blockers this computer cannot see. The server says which kind when it knows (`missing`);
- * without it, a workspace this page lists means the task is missing there, and one it does
- * not list means the workspace is not on this computer.
- */
-export function unreachableBlockers(detail: Pick<IssueDetail, "crossBlockers">, workspaces: readonly string[]): UnreachableBlocker[] {
-  return (detail.crossBlockers as CrossBlockerRow[])
-    .filter((b) => b.unresolvable || b.missing)
-    .map((b) => ({
-      identifier: b.identifier,
-      workspace: b.workspace,
-      missing: b.missing ?? (workspaces.includes(b.workspace) ? "task" : "workspace"),
-    }));
-}
-
-/** Blockers that are not finished, here and in other workspaces (unreachable ones included). */
-export function openBlockerCount(detail: Pick<IssueDetail, "blockedBy" | "crossBlockers">): number {
-  const open = (status: string | null) => !status || !["done", "cancelled"].includes(statusCategory(status));
-  // A foreign status belongs to its producer's vocabulary. Only the resolver can classify it.
-  return detail.blockedBy.filter((ref) => open(ref.status)).length + detail.crossBlockers.filter((b) => b.unresolvable || !b.resolved).length;
-}
-
-/** What the page knows beyond the detail payload: the strict queue's head and the workspaces. */
-export interface ContextExtras {
-  queueAhead?: { identifier: string; title: string } | null;
-  workspaces?: readonly string[];
-}
-
-/** The facts the action decisions read, from the detail payload and this browser's names. */
-export function actionContextOf(detail: IssueDetail, names: Names, extras: ContextExtras = {}): ActionContext {
-  return {
-    ws: detail.workspace,
-    issue: detail.issue,
-    claim: detail.claim ?? null,
-    gate: detail.gate ?? null,
-    queuedBy: detail.queuedBy ?? null,
-    parked: isActiveGate(detail.gate),
-    stale: isStaleClaim(detail.claim),
-    childCount: detail.children.length,
-    openBlockers: openBlockerCount(detail),
-    contractHold: detail.contractHolds?.[0]?.reason,
-    unreachable: unreachableBlockers(detail, extras.workspaces ?? []),
-    queueAhead: extras.queueAhead ?? null,
-    worker: names.worker,
-    person: names.person,
-    order: statusChoices(configuredStatusOrder(), ISSUE_STATUSES, detail.issue.status),
-    categoryOf: statusCategory,
-    labelOf: statusLabel,
-  };
-}
-
-// ──────────────────────────────────────────────────────────── controller
-
-/** What the panel shows after a write that did not go through. */
-export type Feedback = { kind: "refused"; refusal: Refusal } | { kind: "notice"; message: string };
-
-/**
- * The page's side of `createActionController`: the real API functions, `window.prompt`, the
- * two remembered names, one busy latch and one feedback slot for every write on the panel.
- * `run` resolves to whether the write went through. Field editors report their refusals
- * here too (`report`), so a refusal has one look and one place.
- */
-export function useIssueActions(refresh: () => void, extras: ContextExtras = {}) {
-  const [feedback, setFeedback] = useState<Feedback | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [names, setNames] = useState<Names>(() =>
-    typeof window === "undefined" ? { worker: null, person: null } : { worker: readName("worker"), person: readName("person") },
-  );
-  const namesRef = useRef(names);
-  namesRef.current = names;
-
-  const controller = useMemo(
-    () =>
-      createActionController({
-        // The gate helpers accept the actor in their body; passed as a value, the name rides
-        // along without widening their declared shapes in lib/.
-        post: { action, requestGate, approveGate, recallGate, requestGateChanges, planWrite },
-        ask: (prompt, prefill) => window.prompt(prompt, prefill),
-        names: () => namesRef.current,
-        remember: (which, name) => {
-          saveName(which, name);
-          setNames((current) => ({ ...current, [which]: name }));
-        },
-      }),
-    [],
-  );
-
-  const run = useCallback(
-    async (call: WriteCall): Promise<boolean> => {
-      if (busy) return false;
-      setBusy(true);
-      setFeedback(null);
-      try {
-        const outcome = await controller.run(call);
-        if (outcome.kind === "sent") {
-          refresh();
-          return true;
-        }
-        setFeedback(outcome.kind === "cancelled" ? { kind: "notice", message: outcome.message } : { kind: "refused", refusal: describeRefusal(outcome.error) });
-        return false;
-      } finally {
-        setBusy(false);
-      }
-    },
-    [busy, controller, refresh],
-  );
-
-  const report = useCallback((refusal: Refusal | null) => setFeedback(refusal ? { kind: "refused", refusal } : null), []);
-
-  return { busy, feedback, names, extras, run, report, dismiss: () => setFeedback(null) };
-}
-
-/** The context for a detail, as the controller's names and extras see it. */
-export function contextOf(detail: IssueDetail, controller: Pick<IssueActionsController, "names" | "extras">): ActionContext {
-  return actionContextOf(detail, controller.names, controller.extras);
-}
-
-export type IssueActionsController = ReturnType<typeof useIssueActions>;
+export {
+  actionContextOf,
+  contextOf,
+  openBlockerCount,
+  unreachableBlockers,
+  useIssueActions,
+  type ContextExtras,
+  type Feedback,
+  type IssueActionsController,
+} from "./use-issue-actions";
 
 /** Touch-sized rows for every menu the detail renders. */
 const MENU_ITEM = "pointer-coarse:min-h-11";

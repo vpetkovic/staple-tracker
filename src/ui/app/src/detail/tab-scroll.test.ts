@@ -1,7 +1,7 @@
 /**
  * Switching detail tabs never moves the tab strip, and never leaves a task scrolling into
  * blank space it did not need. The rule is pure (tab-scroll.ts) and pinned here; the wiring is
- * pinned by a scan of the panel, because the fix is several things that must all stay: every
+ * pinned by a scan of the tab frame and markup, because several things must all stay: every
  * tab change going through the one handler that decides the scroll, the scroll applied before
  * paint, a reserve set only on a stuck switch, and a reserve that is released on scroll, on
  * resize and on a new task. The Playwright measurements in the ticket evidence are the proof
@@ -99,10 +99,11 @@ describe("after the screen gets taller again", () => {
 });
 
 describe("the detail panel wires it", () => {
-  const source = readFileSync(new URL("./IssueDetailPanel.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./use-tab-frame.ts", import.meta.url), "utf8");
+  const markup = readFileSync(new URL("./DetailTabs.tsx", import.meta.url), "utf8");
 
   it("sends every tab change through the handler that decides the scroll", () => {
-    expect(source).toMatch(/<Tabs value=\{active\} onValueChange=\{selectTab\}/);
+    expect(markup).toMatch(/<Tabs value=\{active\} onValueChange=\{selectTab\}/);
     expect(source).toMatch(/onOpenDetailTab\(selectTab\)/);
     expect(source).toMatch(/const target = [^;]*scrollAfterTabSwitch\(scroller\.scrollTop, stickOffset\(sentinel, scroller\)\)/);
   });
@@ -116,7 +117,7 @@ describe("the detail panel wires it", () => {
   it("holds a reserve only for a switch made while scrolled, sized for where the scroll will be", () => {
     expect(source).toMatch(/useState<number \| null>\(null\)/);
     expect(source).toMatch(/const keep = target \?\? scroller\?\.scrollTop \?\? 0;\s*anchorRef\.current = [^;]*;\s*if \(keep > 0 && scroller && panels\) setReserve\(reserveFor\(keep, panelGeometry\(scroller, panels\)\)\);/);
-    expect(source).toMatch(/data-detail-tabpanels="" style=\{reserve !== null \? \{ minHeight: reserve \} : undefined\}/);
+    expect(markup).toMatch(/data-detail-tabpanels="" style=\{reserve !== null \? \{ minHeight: reserve \} : undefined\}/);
   });
 
   it("releases it on scroll, on a resize of the scroller, and on a new task", () => {
