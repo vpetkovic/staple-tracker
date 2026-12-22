@@ -22,6 +22,8 @@ import { Check, Pencil, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KindGlyph, PrioritySignal } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { parsePaths } from "@/lib/paths";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { action, assignProject, getMilestone, planWrite } from "@/lib/api";
@@ -504,6 +506,49 @@ export function PriorityValue({ priority }: { priority: IssuePriority }) {
       </span>
       {PRIORITY_WORDS[priority]}
     </span>
+  );
+}
+
+/** Declared paths predict shared files before either ticket has a branch. */
+export function InlinePaths({ issue, workspace, refresh }: EditorProps) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const { update, busy, refusal, dismiss } = useUpdate(issue, workspace, refresh);
+  const paths = issue.paths ?? [];
+  if (draft === null) {
+    return (
+      <div className="flex min-w-0 flex-wrap items-center gap-1">
+        {paths.length ? (
+          <span className="flex min-w-0 flex-wrap gap-1" data-paths="">
+            {paths.map((path) => (
+              <span key={path} className="min-w-0 rounded-sm bg-surface-sunken px-1.5 font-mono text-label wrap-anywhere" data-path={path}>
+                {path}
+              </span>
+            ))}
+          </span>
+        ) : null}
+        <Button type="button" variant="ghost" size="sm" aria-label={paths.length ? "Edit paths" : "Add paths"}
+          className="h-7 gap-1 px-2 text-label text-text-secondary pointer-coarse:h-10" onClick={() => setDraft(paths.join("\n"))}>
+          {paths.length ? <Pencil aria-hidden className="size-3.5" /> : <><Plus aria-hidden className="size-3.5" />Add paths</>}
+        </Button>
+      </div>
+    );
+  }
+  const cancel = () => { dismiss(); setDraft(null); };
+  const save = async () => {
+    if (await update({ type: "update", paths: parsePaths(draft) })) setDraft(null);
+  };
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-1.5">
+      <Textarea autoFocus aria-label="Paths" disabled={busy} className="font-mono" value={draft}
+        placeholder="Separate paths with commas or new lines"
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); cancel(); } }} />
+      <div className="flex flex-wrap gap-1">
+        <Button type="button" size="sm" disabled={busy} onClick={() => void save()}>Save</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={cancel}>Cancel</Button>
+      </div>
+      <RefusalSlot refusal={refusal} onDismiss={dismiss} />
+    </div>
   );
 }
 

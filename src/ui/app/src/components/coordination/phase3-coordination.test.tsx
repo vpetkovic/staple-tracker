@@ -6,7 +6,7 @@
  * cues, its live overlaps under Worth knowing, and the Map's speculative glyph.
  */
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SessionContext } from "@/lib/session";
 import type { AttentionRow, CoordinationNotice, MilestoneCoordination, MilestoneOverlap, OverlapNotice } from "@/lib/types";
 import { fakeSession } from "@/views/fake-session";
@@ -15,6 +15,9 @@ import { detail, issue } from "@/detail/detail-fixture";
 import { CoordinationNotices, DEFER_CAPTION, overlapDecisionInput, overlapProvenance, provenanceWords } from "@/detail/CoordinationNotices";
 import { alsoChangedBy, filesTouched } from "@/detail/overlap-files";
 import { CoordinationGuidance } from "@/detail/tabs/AgentViewTab";
+import { action } from "@/lib/api";
+import { parsePaths } from "@/lib/paths";
+import { BreakdownSection } from "@/detail/tabs/PlanSections";
 import { Properties } from "@/detail/IssueDetailPanel";
 import { memberFacts, milestoneDisclosure, lookupIn, speculativeTitles, streamCards } from "@/detail/record/milestone-model";
 import { MilestoneOverviewTab, MilestoneReadinessTab, overlapWorth } from "@/detail/record/milestone/MilestoneTabs";
@@ -147,12 +150,41 @@ describe("For agents", () => {
 });
 
 describe("Paths and Files touched", () => {
-  it("shows a Paths row in mono only when the ticket declares paths", () => {
+  it("offers to add paths or edit the declared paths in place", () => {
     const html = draw(<Properties detail={ticket({ issue: issue({ id: "id-531", identifier: "EXE-531", paths: ["src/api/**", "docs/api.md"] }) })} layout="grid" mode="workspace" refresh={noop} />);
     expect(html).toContain('data-paths=""');
     expect(html).toContain('data-path="src/api/**"');
     expect(words(html)).toContain("Paths");
-    expect(draw(<Properties detail={ticket()} layout="grid" mode="workspace" refresh={noop} />)).not.toContain("data-paths");
+    expect(html).toContain('aria-label="Edit paths"');
+    const empty = draw(<Properties detail={ticket()} layout="grid" mode="workspace" refresh={noop} />);
+    expect(empty).not.toContain("data-paths");
+    expect(words(empty)).toContain("Add paths");
+  });
+
+  it("preserves globs, directories and spaces in ticket writes and clears with an empty list", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
+    try {
+      const paths = parsePaths(" src/api/**, docs/a file.md\nlib/ , ,src/api/** ");
+      expect(paths).toEqual(["src/api/**", "docs/a file.md", "lib/"]);
+      await action({ ws: "exe" }, { type: "create", title: "API", paths });
+      await action({ ws: "exe", ref: "EXE-531" }, { type: "update", paths });
+      await action({ ws: "exe", ref: "EXE-531" }, { type: "update", paths: parsePaths(" , \n") });
+      expect(fetch.mock.calls.map(([path, init]) => [path, init?.method, JSON.parse(String(init?.body))])).toEqual([
+        ["/api/issues", "POST", expect.objectContaining({ ws: "exe", title: "API", paths })],
+        ["/api/issues/EXE-531", "PATCH", expect.objectContaining({ ws: "exe", paths })],
+        ["/api/issues/EXE-531", "PATCH", expect.objectContaining({ ws: "exe", paths: [] })],
+      ]);
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it("shows a breakdown task's paths and offers an optional paths editor for a new task", () => {
+    const row = { key: "1", title: "API", estimate: null, dependsOn: [], acceptance: null, owner: null, notes: null, paths: ["src/api/**", "docs/api.md"] };
+    const read = draw(<BreakdownSection rows={[row]} editable={false} onSave={noop} inherits warnings={[]} />);
+    expect(words(read)).toContain("src/api/**, docs/api.md");
+    const edit = draw(<BreakdownSection rows={[]} editable opened onSave={noop} inherits warnings={[]} />);
+    expect(edit).toContain('aria-label="Paths for 1"');
   });
 
   it("reads only the Files touched section of a worklog", () => {

@@ -6,7 +6,7 @@
  * workspace as evidence, and a review ticket reads as a review in the Queue.
  */
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ConnectionGroups } from "@/components/relate/ConnectionGroups";
 import { addPath, cleanPath, watchesHelp, WatchesChips, WatchesEditor } from "@/components/relate/WatchesEditor";
 import { FollowUpHint } from "@/components/coordination/follow-up";
@@ -14,7 +14,7 @@ import { detail, issue } from "@/detail/detail-fixture";
 import { CoordinationNotices } from "@/detail/CoordinationNotices";
 import { Properties } from "@/detail/IssueDetailPanel";
 import { CheckpointForm, ticketEvidence } from "@/detail/record/milestone/CheckpointPopover";
-import { VerificationList } from "@/detail/tabs/OverviewTab";
+import { VerificationList, withdrawVerdict } from "@/detail/tabs/OverviewTab";
 import type { Connections } from "@/lib/api";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import type { AttentionRow, CoordinationNotice, IssueDetail, SourceUse } from "@/lib/types";
@@ -130,7 +130,7 @@ describe("a follow-up, and withdrawing an answer", () => {
     expect(words(draw(<FollowUpHint verifiedVia="EXE-563" revision="r2" workspace="exe" />)).trim()).toBe("Verified (r2) via EXE-563");
   });
 
-  it("offers a person Withdraw on an answer that stands, and never on one withdrawn or a follow-up", () => {
+  it("offers a person Withdraw on an answer that stands, including follow-ups, and hides it once withdrawn", () => {
     const record = (over: object) => ({
       id: "v1", kind: "verify", source: "FDS equipment vocabulary", sourceRef: "FDS-41", revision: "r2", commit: "c2",
       at: "2026-12-08T10:58:00Z", actor: "claude", evidence: ["https://ci.example.org/runs/4812"], reason: null, followUpIssueId: null, withdrawn: false, ...over,
@@ -141,8 +141,28 @@ describe("a follow-up, and withdrawing an answer", () => {
     expect(html).toContain('data-withdraw="v1"');
     expect(html).toContain('data-withdraw="v2"');
     expect(html).not.toContain('data-withdraw="v3"');
-    expect(html).not.toContain('data-withdraw="v4"');
+    expect(html).toContain('data-withdraw="v4"');
+    expect(draw(<VerificationList detail={ticket({ verifications })} refresh={noop} />, { labs: { computer: {}, workspaces: {} } })).not.toContain("data-withdraw");
     expect(words(html)).toContain("Withdraw");
+  });
+
+  it("posts the verdict id and reason to the retraction registry as the person", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}));
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key === "staple:me" ? "Alex" : null });
+    try {
+      await withdrawVerdict(ticket(), { id: "v4", sourceRef: "FDS-41" }, "  Wrong scope  ");
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [path, init] = fetch.mock.calls[0]!;
+      expect(path).toBe("/api/retract");
+      expect(init?.method).toBe("POST");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        ws: "exe", actor: "Alex", kind: "source_verdict",
+        input: { source: "FDS-41", consumer: "EXE-418", workspace: "exe", supersedes: "v4", reason: "Wrong scope" },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      fetch.mockRestore();
+    }
   });
 });
 

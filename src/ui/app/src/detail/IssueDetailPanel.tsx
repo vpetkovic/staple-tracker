@@ -73,7 +73,7 @@ import {
   useIssueActions,
   type IssueActionsController,
 } from "./IssueActions";
-import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePriority, InlineProject, InlineTitle } from "./InlineProperties";
+import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePaths, InlinePriority, InlineProject, InlineTitle } from "./InlineProperties";
 import { useMembersCache, useOtherMembersRule } from "@/lib/members";
 import { EmptyValue, MoreDetails, PropertyList, PropertyRow, type PropertyLayout } from "./PropertyGrid";
 import { PersonChip, RelativeTime } from "./parts";
@@ -904,18 +904,9 @@ export function Properties({
             </span>
           </PropertyRow>
         ) : null}
-        {issue.paths?.length ? (
-          // The files the ticket declares it will change: what overlap detection predicts with before a branch exists.
-          <PropertyRow label="Paths" span>
-            <span className="flex min-w-0 flex-wrap gap-1" data-paths="">
-              {issue.paths.map((path) => (
-                <span key={path} className="min-w-0 rounded-sm bg-surface-sunken px-1.5 font-mono text-label wrap-anywhere" data-path={path}>
-                  {path}
-                </span>
-              ))}
-            </span>
-          </PropertyRow>
-        ) : null}
+        <PropertyRow label="Paths" span={Boolean(issue.paths?.length)}>
+          <InlinePaths key={issue.id} {...editor} />
+        </PropertyRow>
         {plan ? (
           <>
             <PropertyRow label="Due">

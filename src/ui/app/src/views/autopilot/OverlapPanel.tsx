@@ -1,5 +1,5 @@
 /**
- * THE OVERLAP PANEL (DESIGN-SPEC §4.12, board 9-07): under Working now, what a grouped run's
+ * THE OVERLAP PANEL (DESIGN-SPEC §4.12, board 9-07): under Working now, what a run's
  * tickets are doing to the same files. Amber, because a person may want to step in.
  *
  *   warn  two live tickets are changing a file: both keep working. Each side can be Deferred
@@ -8,7 +8,7 @@
  *   hold  a ready ticket would change a file a live claim is changing, so no run took it. Take
  *         it anyway records Proceed for the pair, so a run can take it.
  *
- * Nothing is drawn when there is neither: a group with no overlaps looks as it always did.
+ * Branches this computer could not check get a quiet note even if no overlap was found.
  */
 import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
@@ -167,21 +167,26 @@ export function HeldBeforeTakeCard({
   );
 }
 
-/** Every overlap and every held-before-the-take of a group; nothing when there are none. */
+/** Shared by a single run and a milestone group. */
 export function OverlapPanel({
   group,
   onOpenTicket,
   onDecide,
   className,
 }: {
-  group: Pick<MilestoneRunGroup, "overlaps" | "heldBeforeTake" | "workspaces">;
+  group: Pick<MilestoneRunGroup, "overlaps" | "heldBeforeTake" | "workspaces" | "uncheckedBranches">;
   onOpenTicket?: OpenTicket;
   onDecide: Decide;
   className?: string;
 }) {
-  if (group.overlaps.length === 0 && group.heldBeforeTake.length === 0) return null;
+  if (group.overlaps.length === 0 && group.heldBeforeTake.length === 0 && !group.uncheckedBranches?.length) return null;
   return (
     <div data-overlap-panel="" className={cn("flex flex-col gap-3", className)}>
+      {group.uncheckedBranches?.map(({ workspace, identifier, branch }) => (
+        <p key={`${workspace}/${identifier}/${branch}`} className="m-0 text-label text-text-secondary wrap-anywhere">
+          Not checked on this computer · {identifier} ({branch})
+        </p>
+      ))}
       {group.overlaps.map((overlap) => (
         <WarnOverlapCard key={overlap.pairKey} overlap={overlap} onOpenTicket={onOpenTicket} onDecide={onDecide} />
       ))}

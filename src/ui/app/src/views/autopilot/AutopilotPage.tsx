@@ -171,7 +171,7 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
               now={now}
             />
           ) : current ? (
-            <RunDetail key={current.run.id} entry={current} showWorkspace={showWorkspace} onOpenTicket={onOpenTicket} onBack={() => onSelectRun(null)} now={now} />
+            <RunDetail key={current.run.id} entry={current} onAuthError={props.onAuthError} showWorkspace={showWorkspace} onOpenTicket={onOpenTicket} onBack={() => onSelectRun(null)} now={now} />
           ) : pane === "loading" ? (
             <RunLoading />
           ) : pane === "error" && selectedError ? (

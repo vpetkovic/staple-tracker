@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { BreakdownRow, IdeaDetailData, PlanSections, ScaffoldPreviewData } from "@/lib/plan-types";
+import { parsePaths } from "@/lib/paths";
 import { Markdown } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import { offers } from "../plain-actions";
@@ -296,7 +297,11 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
     if (JSON.stringify(next) !== JSON.stringify(rows)) onSave(next);
   };
   const edit = (index: number, field: keyof BreakdownRow, value: string) => setDraft((current) => current.map((row, at) => (at === index ? withCell(row, field, value) : row)));
-  const save = () => commit(draft.filter((row) => row.key.trim() || row.title.trim()));
+  const save = (next = draft) => commit(next.filter((row) => row.key.trim() || row.title.trim()));
+  const savePaths = (index: number, value: string) => {
+    const paths = parsePaths(value);
+    save(draft.map((row, at) => at === index ? { ...row, paths: paths.length ? paths : undefined } : row));
+  };
   const close = () => {
     setOpen(null);
     if (rows.length === 0 && draft.every((row) => !row.key.trim() && !row.title.trim())) onClose?.();
@@ -366,6 +371,9 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
                         data-plan-row-open={row.key}
                       >
                         <span className={cn("block", !row.title && "text-text-tertiary")}>{row.title || "Untitled task"}</span>
+                        {row.paths?.length ? (
+                          <span className="block font-mono text-caption text-text-secondary wrap-anywhere">{row.paths.join(", ")}</span>
+                        ) : null}
                         {row.acceptance ? null : inherits ? (
                           <span className="block text-caption text-text-tertiary">done when: inherits the plan's acceptance</span>
                         ) : (
@@ -379,7 +387,7 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
                   {open === index ? (
                     <tr className="bg-surface-selected" data-plan-row-detail={row.key}>
                       <td colSpan={4} className="px-3 pt-0.5 pb-3">
-                        {editable ? <RowEditor row={row} inherits={inherits} onEdit={(field, value) => edit(index, field, value)} onSave={save} onDone={close} onRemove={() => remove(index)} /> : <RowRead row={row} inherits={inherits} />}
+                        {editable ? <RowEditor row={row} inherits={inherits} onEdit={(field, value) => edit(index, field, value)} onSave={() => save()} onPaths={(value) => savePaths(index, value)} onDone={close} onRemove={() => remove(index)} /> : <RowRead row={row} inherits={inherits} />}
                       </td>
                     </tr>
                   ) : null}
@@ -417,7 +425,7 @@ function RowRead({ row, inherits }: { row: BreakdownRow; inherits: boolean }) {
 }
 
 /** The row's editor: every field, saved when a field is left. */
-function RowEditor({ row, inherits, onEdit, onSave, onDone, onRemove }: { row: BreakdownRow; inherits: boolean; onEdit: (field: keyof BreakdownRow, value: string) => void; onSave: () => void; onDone: () => void; onRemove: () => void }) {
+function RowEditor({ row, inherits, onEdit, onSave, onPaths, onDone, onRemove }: { row: BreakdownRow; inherits: boolean; onEdit: (field: keyof BreakdownRow, value: string) => void; onSave: () => void; onPaths: (value: string) => void; onDone: () => void; onRemove: () => void }) {
   return (
     <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5 text-label" data-plan-row-editor={row.key}>
       {FIELDS.map((column) => (
@@ -434,6 +442,18 @@ function RowEditor({ row, inherits, onEdit, onSave, onDone, onRemove }: { row: B
           />
         </label>
       ))}
+      <label className="contents">
+        <span className="text-caption text-text-tertiary">Paths</span>
+        <Textarea
+          key={row.paths?.join("\n")}
+          defaultValue={row.paths?.join("\n") ?? ""}
+          aria-label={`Paths for ${row.key || "new task"}`}
+          placeholder="Separate paths with commas or new lines"
+          className="min-h-8 bg-card px-2 py-1.5 font-mono pointer-coarse:min-h-10"
+          rows={1}
+          onBlur={(event) => onPaths(event.currentTarget.value)}
+        />
+      </label>
       <span />
       <div className="mt-1 flex flex-wrap gap-2">
         <Button variant="outline" size="sm" className="bg-card pointer-coarse:h-10" onClick={onDone}>

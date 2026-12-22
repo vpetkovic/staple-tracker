@@ -30,6 +30,7 @@ import type {
   AttentionOverlapMeta,
   AttentionRow,
   MilestoneRunGroup,
+  WorkspaceOverlaps,
   OverlapDecision,
   OverlapDecisionInput,
   RunGroupAction,
@@ -962,22 +963,22 @@ export const getMembersCache = (params: { ws?: string } = {}, signal?: AbortSign
 
 // ---------- writes ----------
 
-/**
- * The single write endpoint. The server pins it to POST and checks Origin, so this
- * must stay a same-origin POST with a JSON body — do not "helpfully" switch it to a
- * GET with query params.
- *
- * `ref` is optional because `{ type: "create" }` has no issue to point at yet. Every
- * other action needs one, and the server's `not_found` on a missing ref is the guard
- * for that — one refusal path rather than a client-side pre-check that could disagree
- * with it.
- */
-export const action = <T = unknown>(target: { ws?: string; ref?: string; actor?: string }, payload: ActionPayload) =>
-  request<T>("/api/action", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ actor: "ui", ...target, ...payload }),
-  });
+/** Ticket paths are a whole-list write. The issue routes accept an empty array to clear. */
+export function action<T = unknown>(target: { ws?: string; ref?: string; actor?: string }, payload: ActionPayload) {
+  if ((payload.type === "create" || payload.type === "update") && payload.paths !== undefined) {
+    const { type, paths, ...fields } = payload;
+    const body = { actor: target.actor ?? "ui", ws: target.ws, ...fields, paths: paths ?? [] };
+    if (type === "create") return postJson<T>("/api/issues", body);
+    if (target.ref) {
+      return request<T>(`/api/issues/${encodeURIComponent(target.ref)}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+  }
+  return postJson<T>("/api/action", { actor: "ui", ...target, ...payload });
+}
 
 /** One action over a tree selection: `POST /api/batch` (src/ui/batch-actions.ts). */
 export type BatchOp =
@@ -1471,6 +1472,9 @@ export const pauseRunGroup = (milestoneRepositoryId: string, milestoneIssueId: s
   runGroupWrite("pause", milestoneRepositoryId, milestoneIssueId, extra);
 export const stopRunGroup = (milestoneRepositoryId: string, milestoneIssueId: string, extra?: { actor?: string; note?: string }) =>
   runGroupWrite("stop", milestoneRepositoryId, milestoneIssueId, extra);
+
+export const getOverlaps = (ws: string, signal?: AbortSignal) =>
+  request<WorkspaceOverlaps>(`/api/overlaps${qs({ ws })}`, { signal });
 
 /**
  * A person's Defer or Proceed on an overlap (`POST /api/overlaps/decide`). `ws` is the workspace

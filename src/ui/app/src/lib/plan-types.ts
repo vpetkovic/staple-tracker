@@ -263,6 +263,7 @@ export interface BreakdownRow {
   title: string;
   estimate: string | null;
   dependsOn: string[];
+  paths?: string[];
   acceptance: string | null;
   owner: string | null;
   notes: string | null;

@@ -1816,6 +1816,7 @@ export type ActionPayload =
       kind?: IssueKind;
       parent?: string;
       labels?: string[];
+      paths?: string[] | null;
       blockedBy?: string[];
       /**
        * Refs the NEW task should block — the inverse of `blockedBy`, added by R7
@@ -1852,7 +1853,7 @@ export type ActionPayload =
    * for a `null` to mean. Contrast `assignee`, which has its own action precisely
    * because clearing it IS a real and distinct fact.
    */
-  | { type: "update"; title?: string; priority?: IssuePriority; kind?: IssueKind; labels?: string[] }
+  | { type: "update"; title?: string; priority?: IssuePriority; kind?: IssueKind; labels?: string[]; paths?: string[] | null }
   /**
    * The explicit estimate write (`staple estimate`, MCP `set_estimate`): `estimateSeconds`
    * is required, and `null` is the only clear. Answers the issue plus
@@ -4246,7 +4247,17 @@ export interface RunIssue {
 
 /** Grouped milestone runs (`/api/runs` `groups`): the live runs working one milestone across workspaces. */
 type MilestoneRunsModule = typeof import("../../../../core/coordination/milestone-runs.js");
-export type MilestoneRunGroup = import("../../../../core/coordination/milestone-runs.js").MilestoneRunGroup;
+export type UncheckedBranch = import("../../../../core/coordination/overlap.js").UncheckedBranch;
+/** Older group responses omit the list when a branch could not be checked. */
+export type MilestoneRunGroup = Omit<import("../../../../core/coordination/milestone-runs.js").MilestoneRunGroup, "uncheckedBranches"> & {
+  uncheckedBranches?: UncheckedBranch[];
+};
+type OverlapPair = import("../../../../core/coordination/overlap.js").OverlapPair;
+/** GET /api/overlaps adds each workspace's policy to its observed pairs. */
+export interface WorkspaceOverlaps {
+  overlaps: Array<OverlapPair & { policy: OverlapPolicy }>;
+  uncheckedBranches: UncheckedBranch[];
+}
 export type GroupedRun = import("../../../../core/coordination/milestone-runs.js").GroupedRun;
 export type GroupedOverlap = import("../../../../core/coordination/milestone-runs.js").GroupedOverlap;
 export type HeldBeforeTake = import("../../../../core/coordination/milestone-runs.js").HeldBeforeTake;

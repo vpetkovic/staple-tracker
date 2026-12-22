@@ -15,6 +15,8 @@ import { RailTopRows } from "@/components/nav/NavRail";
 import { AutopilotLayout, shownItem, type AutopilotPageProps } from "./AutopilotPage";
 import { entry, NOW, run, workingEntry } from "./fixtures";
 import { GroupUpNext, RunGroup, stopAllCopy } from "./RunGroup";
+import * as resources from "@/lib/useStaple";
+import { RunDetail } from "./RunDetail";
 import { OverlapPanel } from "./OverlapPanel";
 import {
   deferPayload,
@@ -80,6 +82,7 @@ function group(over: Partial<MilestoneRunGroup> = {}): MilestoneRunGroup {
       },
     ],
     overlaps: [],
+    uncheckedBranches: [],
     heldBeforeTake: [],
     tiles: { done: 4, total: 12, openTotal: 8, atWork: 2, ready: 3, heldByGraph: 2, inReview: 1, inReviewRefs: ["EXE-528"], elapsedSeconds: 10800, budgetSeconds: 28800 },
     ticketsTaken: [
@@ -401,5 +404,48 @@ describe("one item per group in the run list and the rail", () => {
     expect(html).toContain(`data-nav-run="${standalone.run.id}"`);
     expect(html).toContain("run=group%3Arepo-api%3Am-1");
     expect(html).toMatch(/data-nav-run-group="repo-api:m-1"[^>]*aria-current="true"|aria-current="true"[^>]*data-nav-run-group="repo-api:m-1"/);
+  });
+});
+
+describe("overlaps on the run itself", () => {
+  const branch = { workspace: "exercises-api", identifier: "EXE-366", branch: "work/export", reason: "branch_not_on_this_computer" } as const;
+
+  it("shows an unchecked branch even without any shared files or holds", () => {
+    const html = renderGroup(group({ uncheckedBranches: [branch] }));
+    expect(html).toContain("data-overlap-panel");
+    expect(text(html)).toContain("Not checked on this computer · EXE-366 (work/export)");
+    expect(html).not.toContain("data-overlap-card");
+    expect(html).not.toContain(branch.reason);
+  });
+
+  it.each(["issue", "other"])("offers both decisions for the open %s side and omits unrelated work", async (side) => {
+    const issue = { repositoryId: FDS_REPO, workspace: "fds", issueId: "f-44", identifier: "FDS-44", title: "Schema", checkoutAgent: "sonnet" };
+    const other = { repositoryId: API_REPO, workspace: "exercises-api", issueId: "i-366", identifier: "EXE-366", title: "Rewrite", checkoutAgent: "opus" };
+    const pair = {
+      pairKey: "live", policy: "warn", issue, other, files: ["schema.json"],
+      matches: [{ issue: { path: "schema.json", source: "branch", branchName: "work/schema", at: null }, other: { path: "schema.json", source: "worklog", at: null } }],
+    };
+    const data = {
+      overlaps: [side === "other" ? pair : { ...pair, issue: other, other: issue }, { ...pair, pairKey: "done", other: { ...other, issueId: "i-298", identifier: "EXE-298" } }],
+      uncheckedBranches: [branch, { ...branch, workspace: "elsewhere", branch: "other/skip" }],
+    };
+    const read = vi.spyOn(resources, "useResource").mockReturnValue({ data, loading: false, error: undefined, reload: vi.fn() });
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(data));
+    try {
+      const html = renderToStaticMarkup(<RunDetail entry={workingEntry()} showWorkspace onOpenTicket={() => {}} onBack={() => {}} now={NOW} />);
+      expect(html).toContain('data-pair="live"');
+      expect(html).not.toContain('data-pair="done"');
+      expect(html).toContain('data-overlap-defer="EXE-366"');
+      expect(html).toContain('data-overlap-defer="FDS-44"');
+      expect(html).toContain("data-overlap-proceed");
+      expect(text(html)).toContain("branch work/schema");
+      expect(text(html)).toContain("Not checked on this computer · EXE-366 (work/export)");
+      expect(html).not.toContain("other/skip");
+      await read.mock.calls[0]![0]();
+      expect(fetch.mock.calls[0]![0]).toBe("/api/overlaps?ws=exercises-api");
+    } finally {
+      read.mockRestore();
+      fetch.mockRestore();
+    }
   });
 });

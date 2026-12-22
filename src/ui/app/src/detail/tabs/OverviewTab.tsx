@@ -40,7 +40,7 @@ import { StatusIcon, TaskList } from "@/components/task-list";
 import { AgentSessionStatus } from "@/components/AgentSessionStatus";
 import { Button } from "@/components/ui/button";
 import { childPullRequests, entriesByChild, subtreeEntries } from "@/integrations/pull-requests";
-import { answerSource, getDocument } from "@/lib/api";
+import { getDocument, retractActionApi } from "@/lib/api";
 import { Input } from "@/components/ui/input";
 import { labEnabled } from "@/lib/labs";
 import { describeRefusal } from "@/lib/refusal";
@@ -437,14 +437,13 @@ export function OverviewTab({ detail, workspace, onAuthError, refresh }: TabProp
 /**
  * Verification (DESIGN-SPEC §4.6): one line per answer the ticket has against a source, newest
  * first: the revision, the day, who, and the evidence or the reason. A withdrawn answer is
- * struck through. A person may withdraw an answer that stands (Verified, Not affected), with a
+ * struck through. A person may withdraw an answer that stands, including a follow-up, with a
  * reason; an agent cannot. The ticket is then asked about that revision again.
  */
 export function VerificationList({ detail, refresh }: { detail: TabProps["detail"]; refresh: () => void }) {
   const session = useSession();
   const records = detail.verifications ?? [];
   if (!records.length) return null;
-  const word = { verify: "Verified", not_affected: "Not affected", follow_up: "Follow-up" } as const;
   const canWithdraw = labEnabled(session.labs, "coordination", detail.workspace);
   return (
     <section aria-label="Verification" className="mt-8" data-verification-list="">
@@ -454,12 +453,12 @@ export function VerificationList({ detail, refresh }: { detail: TabProps["detail
           <li key={record.id} className="min-w-0 px-3 py-1.5 text-label" data-verification={record.kind} data-verification-id={record.id}>
             <div className={cn("flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5", record.withdrawn && "line-through opacity-60")}>
               {record.revision ? <Rev pill={{ state: "current", text: record.revision }} /> : null}
-              <span className="font-medium">{word[record.kind as keyof typeof word] ?? record.kind}</span>
+              <span className="font-medium">{verdictLabel[record.kind] ?? record.kind}</span>
               <span className="text-text-secondary">{dayLabel(record.at.slice(0, 10), false)}</span>
               <span className="text-text-secondary">{record.actor}</span>
               <span className="min-w-0 flex-1 truncate text-text-secondary">{record.evidence.length ? record.evidence.join(", ") : record.reason}</span>
               <span className="text-caption text-text-tertiary">{record.source}</span>
-              {canWithdraw && !record.withdrawn && (record.kind === "verify" || record.kind === "not_affected") ? (
+              {canWithdraw && !record.withdrawn && verdictLabel[record.kind] ? (
                 <WithdrawVerdict detail={detail} record={record} onDone={() => { refresh(); session.refresh(); }} />
               ) : null}
             </div>
@@ -470,7 +469,23 @@ export function VerificationList({ detail, refresh }: { detail: TabProps["detail
   );
 }
 
+const verdictLabel: Partial<Record<VerificationRecordRow["kind"], string>> = { verify: "Verified", not_affected: "Not affected", follow_up: "Follow-up" };
 type VerificationRecordRow = NonNullable<TabProps["detail"]["verifications"]>[number];
+
+export function withdrawVerdict(detail: TabProps["detail"], record: Pick<VerificationRecordRow, "id" | "sourceRef">, reason: string) {
+  return retractActionApi({
+    ws: detail.workspace,
+    actor: personActor(),
+    kind: "source_verdict",
+    input: {
+      source: record.sourceRef,
+      consumer: detail.issue.identifier,
+      workspace: detail.workspace,
+      supersedes: record.id,
+      reason: reason.trim(),
+    },
+  });
+}
 
 /** Withdraw, then a reason in place, then Withdraw again to record it (a person's act only). */
 function WithdrawVerdict({ detail, record, onDone }: { detail: TabProps["detail"]; record: VerificationRecordRow; onDone: () => void }) {
@@ -491,17 +506,7 @@ function WithdrawVerdict({ detail, record, onDone }: { detail: TabProps["detail"
     setBusy(true);
     setError("");
     try {
-      const actor = personActor();
-      await answerSource({
-        ws: detail.workspace,
-        source: record.sourceRef,
-        consumer: detail.issue.identifier,
-        workspace: detail.workspace,
-        kind: "withdraw",
-        supersedes: record.id,
-        reason: reason.trim(),
-        ...(actor ? { actor } : {}),
-      });
+      await withdrawVerdict(detail, record, reason);
       setOpen(false);
       onDone();
     } catch (failure) {
@@ -513,7 +518,7 @@ function WithdrawVerdict({ detail, record, onDone }: { detail: TabProps["detail"
     <form className="flex w-full basis-full flex-wrap items-center gap-1.5 pt-1 no-underline" onSubmit={save} data-withdraw-form={record.id}
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } }}>
       <span className="w-full text-caption text-text-secondary">
-        Withdraw {record.kind === "verify" ? `Verified at ${record.revision ?? "this revision"}` : "Not affected"}? The ticket is asked about {record.revision ?? "this revision"} again.
+        Withdraw {record.kind === "verify" ? `Verified at ${record.revision ?? "this revision"}` : verdictLabel[record.kind]}? The ticket is asked about {record.revision ?? "this revision"} again.
       </span>
       <Input autoFocus aria-label="Reason" placeholder="Why it no longer holds" value={reason} onChange={(event) => setReason(event.target.value)}
         className="h-7 min-h-0 min-w-48 flex-1 text-base md:text-label" />

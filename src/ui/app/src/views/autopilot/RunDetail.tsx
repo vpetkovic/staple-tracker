@@ -11,9 +11,12 @@ import { issueOf, RefText, TicketChip } from "@/components/ticket/TicketChip";
 import { AgentSessionStatus } from "@/components/AgentSessionStatus";
 import { Button } from "@/components/ui/button";
 import { CriterionRow } from "@/detail/MilestoneGoal";
+import { getOverlaps, type AuthError } from "@/lib/api";
+import { useRuns } from "@/lib/runs";
+import { useResource } from "@/lib/useStaple";
 import { attentionLabel, stopAttention } from "@/lib/run-stops";
 import { clockText, driverText, durationText, endedStateText, failureReasonText, isLiveRun, stoppedByText } from "@/lib/run-text";
-import type { RunEntry, RunTicket } from "@/lib/types";
+import type { GroupedOverlap, RunEntry, RunTicket, WorkspaceOverlaps } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import {
   endedEyebrow,
@@ -38,6 +41,8 @@ import {
   UP_NEXT_SHOWN,
   upNextRows,
 } from "./autopilot-text";
+import { decideAndRefresh } from "./group-actions";
+import { OverlapPanel } from "./OverlapPanel";
 import { BlockHeading, RunDot, WorkspacePill } from "./autopilot-parts";
 
 type Open = (ref: string) => void;
@@ -131,6 +136,44 @@ function LiveNow({ entry, open, now }: { entry: RunEntry; open: Open; now: Date 
         <DriverLine entry={entry} />
       </div>
     </section>
+  );
+}
+
+/** The workspace scan includes other runs. Preserve pair order so Defer targets the right side. */
+function RunOverlaps({ entry, onOpenTicket, onAuthError }: {
+  entry: RunEntry;
+  onOpenTicket: (workspace: string, ref: string) => void;
+  onAuthError?: (error: AuthError) => void;
+}) {
+  const runs = useRuns();
+  const { workspace, run } = entry;
+  const scan = useResource((signal) => getOverlaps(workspace, signal), [workspace, runs.now], onAuthError ?? (() => {}), workspace);
+  if (scan.error) return <p role="alert" className="m-0 text-label text-text-secondary">Could not check for overlaps.</p>;
+  if (!scan.data) return null;
+
+  const open = run.tickets.filter((ticket) => ticket.outcome === null);
+  type Side = WorkspaceOverlaps["overlaps"][number]["issue"];
+  const owns = (side: Pick<Side, "workspace" | "issueId">) => open.some((ticket) => (ticket.workspace ?? workspace) === side.workspace && ticket.issueId === side.issueId);
+  const side = ({ checkoutAgent, ...ticket }: Side) => ({ ...ticket, agent: checkoutAgent, runId: owns(ticket) ? run.id : null });
+  const overlaps = scan.data.overlaps
+    .filter((pair) => owns(pair.issue) || owns(pair.other))
+    .map(({ pairKey, policy, files, issue, other, matches }): GroupedOverlap => ({
+      pairKey, policy, files, tickets: [side(issue), side(other)],
+      provenance: matches.map((match) => ({
+        path: match.issue.path.includes("*") ? match.other.path : match.issue.path,
+        issue: { ...match.issue, branchName: match.issue.branchName ?? null },
+        other: { ...match.other, branchName: match.other.branchName ?? null },
+      })),
+    }));
+  const uncheckedBranches = scan.data.uncheckedBranches.filter((branch) => open.some((ticket) =>
+    (ticket.workspace ?? workspace) === branch.workspace && (issueOf(entry, ticket.issueId)?.identifier ?? ticket.identifier) === branch.identifier,
+  ));
+  return (
+    <OverlapPanel
+      group={{ overlaps, uncheckedBranches, heldBeforeTake: [], workspaces: [] }}
+      onOpenTicket={onOpenTicket}
+      onDecide={(payload) => decideAndRefresh(payload, () => { scan.reload(); runs.refresh(); })}
+    />
   );
 }
 
@@ -390,12 +433,14 @@ function UpNext({ entry, open }: { entry: RunEntry; open: Open }) {
 export function RunDetail({
   entry,
   showWorkspace,
+  onAuthError,
   onOpenTicket,
   onBack,
   now,
 }: {
   entry: RunEntry;
   showWorkspace: boolean;
+  onAuthError?: (error: AuthError) => void;
   onOpenTicket: (workspace: string, ref: string) => void;
   /** Back to the list: shown under the page's wide width only. */
   onBack: () => void;
@@ -409,6 +454,7 @@ export function RunDetail({
       <BackLink onBack={onBack} />
       <Header entry={entry} showWorkspace={showWorkspace} open={open} />
       {live ? <LiveNow entry={entry} open={open} now={now} /> : <EndedNow entry={entry} open={open} now={now} />}
+      {live && openTicket(entry.run) ? <RunOverlaps entry={entry} onOpenTicket={onOpenTicket} onAuthError={onAuthError} /> : null}
       {entry.agentSession ? <AgentSessionStatus session={entry.agentSession} /> : null}
       <StatTiles entry={entry} now={now} />
       <FollowUpsFact entry={entry} open={open} />
