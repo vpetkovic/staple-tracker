@@ -112,23 +112,17 @@ it("returns contract and may-affect consumers with the same standing as the prod
   ]));
 });
 
-it("round-trips declared paths through issue creation and PATCH, preserving omitted paths and rejecting invalid edits", async () => {
+it("round-trips declared paths through issue creation and update, preserving omitted paths and rejecting invalid edits", async () => {
   env.workspace("app");
-  const { get, post, patch, call } = await serve();
-  const created = ok(await post("issues?ws=app", { title: "Build app", paths: ["./src/**", "src/**"] }));
+  const { get, post } = await serve();
+  const created = ok(await post("action", { ws: "app", type: "create", title: "Build app", paths: ["./src/**", "src/**"] }));
   expect(created.paths).toEqual(["src/**"]);
-  const path = `issues/${created.identifier}`;
-  expect((await call(path, { method: "PATCH", headers: {} })).status).toBe(401);
-  expect((await call(path + "?token=" + ui!.token, {
-    method: "PATCH", headers: { origin: "https://other.example.org" }, body: JSON.stringify({ ws: "app", paths: [] }),
-  })).status).toBe(403);
-  expect((await post(path, { ws: "app", paths: [] })).status).toBe(405);
-  expect(ok(await patch(path, { ws: "app", paths: ["lib/"] })).paths).toEqual(["lib/"]);
-  expect(ok(await patch(path, { ws: "app", title: "Build library" })).paths).toEqual(["lib/"]);
-  expect(await patch(path, { ws: "app", paths: ["../bad"] })).toMatchObject({ status: 409, body: { code: "validation" } });
-  expect(await post("issues", { ws: "app", title: "Invalid", paths: "bad" })).toMatchObject({ status: 409, body: { code: "validation" } });
+  expect(ok(await post("action", { ws: "app", ref: created.identifier, type: "update", paths: ["lib/"] })).paths).toEqual(["lib/"]);
+  expect(ok(await post("issue/update", { ws: "app", ref: created.identifier, title: "Build library" })).paths).toEqual(["lib/"]);
+  expect(await post("action", { ws: "app", ref: created.identifier, type: "update", paths: ["../bad"] })).toMatchObject({ status: 409, body: { code: "validation" } });
+  expect(await post("action", { ws: "app", type: "create", title: "Invalid", paths: "bad" })).toMatchObject({ status: 409, body: { code: "validation" } });
   expect(ok(await get(`issue?ws=app&ref=${created.identifier}`)).issue.paths).toEqual(["lib/"]);
-  expect(ok(await patch(path, { ws: "app", paths: [] })).paths).toBeUndefined();
+  expect(ok(await post("issue/update", { ws: "app", ref: created.identifier, paths: [] })).paths).toBeUndefined();
 });
 
 describe("GET /api/sources/change", () => {

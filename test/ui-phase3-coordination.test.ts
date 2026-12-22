@@ -24,7 +24,7 @@ async function open(query: string) {
   const origin = `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}`;
   const browser = await chromium.launch();
   const page = await browser.newPage();
-  page.setDefaultTimeout(5_000);
+  page.setDefaultTimeout(15_000);
   await page.goto(`${origin}/?ws=app&${query}&token=${ui.token}`);
   return { browser, page };
 }

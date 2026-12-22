@@ -170,9 +170,9 @@ describe("Paths and Files touched", () => {
       await action({ ws: "exe", ref: "EXE-531" }, { type: "update", paths });
       await action({ ws: "exe", ref: "EXE-531" }, { type: "update", paths: parsePaths(" , \n") });
       expect(fetch.mock.calls.map(([path, init]) => [path, init?.method, JSON.parse(String(init?.body))])).toEqual([
-        ["/api/issues", "POST", expect.objectContaining({ ws: "exe", title: "API", paths })],
-        ["/api/issues/EXE-531", "PATCH", expect.objectContaining({ ws: "exe", paths })],
-        ["/api/issues/EXE-531", "PATCH", expect.objectContaining({ ws: "exe", paths: [] })],
+        ["/api/action", "POST", expect.objectContaining({ ws: "exe", type: "create", title: "API", paths })],
+        ["/api/action", "POST", expect.objectContaining({ ws: "exe", ref: "EXE-531", type: "update", paths })],
+        ["/api/action", "POST", expect.objectContaining({ ws: "exe", ref: "EXE-531", type: "update", paths: [] })],
       ]);
     } finally {
       fetch.mockRestore();

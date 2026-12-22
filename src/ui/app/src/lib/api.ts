@@ -963,22 +963,23 @@ export const getMembersCache = (params: { ws?: string } = {}, signal?: AbortSign
 
 // ---------- writes ----------
 
-/** Ticket paths are a whole-list write. The issue routes accept an empty array to clear. */
-export function action<T = unknown>(target: { ws?: string; ref?: string; actor?: string }, payload: ActionPayload) {
-  if ((payload.type === "create" || payload.type === "update") && payload.paths !== undefined) {
-    const { type, paths, ...fields } = payload;
-    const body = { actor: target.actor ?? "ui", ws: target.ws, ...fields, paths: paths ?? [] };
-    if (type === "create") return postJson<T>("/api/issues", body);
-    if (target.ref) {
-      return request<T>(`/api/issues/${encodeURIComponent(target.ref)}`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    }
-  }
-  return postJson<T>("/api/action", { actor: "ui", ...target, ...payload });
-}
+/**
+ * The single write endpoint. The server pins it to POST and checks Origin, so this
+ * must stay a same-origin POST with a JSON body — do not "helpfully" switch it to a
+ * GET with query params.
+ *
+ * `ref` is optional because `{ type: "create" }` has no issue to point at yet. Every
+ * other action needs one, and the server's `not_found` on a missing ref is the guard
+ * for that — one refusal path rather than a client-side pre-check that could disagree
+ * with it. Ticket paths are a whole-list write; an empty array clears them.
+ */
+export const action = <T = unknown>(target: { ws?: string; ref?: string; actor?: string }, payload: ActionPayload) => {
+  const body =
+    (payload.type === "create" || payload.type === "update") && payload.paths !== undefined
+      ? { actor: "ui", ...target, ...payload, paths: payload.paths ?? [] }
+      : { actor: "ui", ...target, ...payload };
+  return postJson<T>("/api/action", body);
+};
 
 /** One action over a tree selection: `POST /api/batch` (src/ui/batch-actions.ts). */
 export type BatchOp =

@@ -2165,7 +2165,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     const named = new Set<string>();
     const query = url.searchParams.get("ws");
     if (query) named.add(query);
-    if (req.method === "POST" || req.method === "PATCH") {
+    if (req.method === "POST") {
       try {
         const body = (await readBody(req)).ws;
         if (typeof body === "string" && body !== "") named.add(body);
@@ -2773,7 +2773,6 @@ export function startUiServer(options: UiOptions): UiHandle {
         }
       }
 
-      const issuePathRef = /^\/api\/issues\/([\w-]+)$/.exec(url.pathname)?.[1];
       // One gate in front of the whole API. Auth precedes method so an
       // unauthenticated caller cannot map the surface by telling 404 from 405.
       if (url.pathname.startsWith("/api/")) {
@@ -2787,7 +2786,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           return;
         }
         /**
-         * WHICH METHODS EACH ROUTE ACCEPTS — and therefore, since every write is
+         * WHICH METHODS EACH ROUTE ACCEPTS — and therefore, since every POST is
          * Origin-checked below, which routes can be WRITTEN at all.
          *
          * Two widenings met here and both are load-bearing. Q2 (STA-144) turned a
@@ -2998,16 +2997,21 @@ export function startUiServer(options: UiOptions): UiHandle {
           url.pathname === BUDGET_REFRESH_ROUTE ||
           url.pathname === "/api/budget/forget"
             ? ["POST"]
-            : url.pathname === "/api/issues" || url.pathname === "/api/settings" || url.pathname === "/api/analytics/cost-model" || url.pathname === "/api/labs"
+            : url.pathname === "/api/settings" || url.pathname === "/api/analytics/cost-model" || url.pathname === "/api/labs"
               ? ["GET", "POST"]
-              : issuePathRef ? ["PATCH"] : ["GET"];
+              : ["GET"];
         const allow = expected.join(", ");
         if (!expected.includes(req.method ?? "")) {
           deny(res, 405, "method_not_allowed", `${url.pathname} accepts ${allow} only`, { allow });
           return;
         }
-        const writing = req.method === "POST" || req.method === "PATCH";
-        if (writing && !writeAllowed(req) && url.pathname !== BUDGET_REFRESH_ROUTE) {
+        /**
+         * Keyed on the ACTUAL method rather than on the pinned one, which is the
+         * only change the settings route required here: a POST is Origin-checked
+         * wherever it lands, and a GET on a read/write path is not — same guard,
+         * same sentence, now stated about the request instead of about the route.
+         */
+        if (req.method === "POST" && !writeAllowed(req) && url.pathname !== BUDGET_REFRESH_ROUTE) {
           /**
            * `detail.reason` names WHY, so the page can tell this refusal from a dead token:
            * a foreign Origin without the token header (`writeAllowed`). The app's own page
@@ -3048,7 +3052,7 @@ export function startUiServer(options: UiOptions): UiHandle {
          * the time the response finishes. In single-workspace mode the default is exact.
          */
         if (
-          writing &&
+          req.method === "POST" &&
           !CLOUD_LIFECYCLE_WRITES.has(url.pathname) &&
           !BUDGET_COLLECTION_WRITES.has(url.pathname) &&
           !BUDGET_CONFIG_WRITES.has(url.pathname) &&
@@ -5350,7 +5354,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
-      if (url.pathname === "/api/issues" && req.method === "GET") {
+      if (url.pathname === "/api/issues") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const assignee = url.searchParams.get("assignee") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
@@ -6322,14 +6326,12 @@ export function startUiServer(options: UiOptions): UiHandle {
       }
 
       // Method and Origin were already enforced by the gate above.
-      const issueWrite = issuePathRef ? "update" : url.pathname === "/api/issues" ? "create" : null;
-      if (issueWrite || url.pathname === "/api/action" || url.pathname === "/api/issue/status" || url.pathname === "/api/issue/update") {
+      if (url.pathname === "/api/action" || url.pathname === "/api/issue/status" || url.pathname === "/api/issue/update") {
         const body = await readBody(req);
-        const queryWorkspace = issueWrite ? url.searchParams.get("ws") : null;
-        const handle = handleFor(queryWorkspace ?? (body.ws as string) ?? undefined);
-        const ref = issuePathRef ?? (body.ref as string);
+        const handle = handleFor((body.ws as string) ?? undefined);
+        const ref = body.ref as string;
         const actor = bodyActor(body);
-        const type = issueWrite ?? (url.pathname === "/api/action" ? body.type : url.pathname.slice("/api/issue/".length));
+        const type = url.pathname === "/api/action" ? body.type : url.pathname.slice("/api/issue/".length);
         const statusWrite = async (patch: UpdateIssueInput = {}) => {
           if (typeof body.status !== "string") throw new StapleError("validation", "Supply a status.");
           const completion = await checkCompletion(handle.store, ref, body.status, (body.behindReason ?? body.reason) as string | undefined);
@@ -6624,7 +6626,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           if (body.estimateSeconds !== undefined) {
             patch.estimatedSeconds = optionalEstimate(body.estimateSeconds) ?? null;
           }
-          const changesStatus = (issueWrite === "update" || url.pathname === "/api/issue/update") && body.status !== undefined;
+          const changesStatus = url.pathname === "/api/issue/update" && body.status !== undefined;
           if (!changesStatus && Object.keys(patch).length === 0) {
             throw new StapleError(
               "validation",
