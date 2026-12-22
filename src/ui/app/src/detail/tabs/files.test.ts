@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evidenceLabel, fileGroupId, formatFileSize, groupFiles } from "./files";
+import { evidenceLabel, fileGroupId, formatFileSize, groupFiles, splitFilename } from "./files";
 
 describe("file groups", () => {
   it("keeps images, video, pdf and text apart, and sends svg and html to Other", () => {
@@ -37,5 +37,15 @@ describe("file groups", () => {
     expect(formatFileSize(512)).toBe("512 bytes");
     expect(formatFileSize(1536)).toBe("1.5 KiB");
     expect(formatFileSize(1024 * 1024)).toBe("1.0 MiB");
+  });
+
+  it("splits filenames into stem and extension for middle truncation", () => {
+    expect(splitFilename("before-checkout-phone.png")).toEqual({ stem: "before-checkout-phone", ext: ".png" });
+    expect(splitFilename("2026-12-18-checkout-regression-v2.png")).toEqual({
+      stem: "2026-12-18-checkout-regression-v2",
+      ext: ".png",
+    });
+    expect(splitFilename("README")).toEqual({ stem: "README", ext: "" });
+    expect(splitFilename(".gitignore")).toEqual({ stem: ".gitignore", ext: "" });
   });
 });
