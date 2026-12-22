@@ -20,13 +20,13 @@ const NOW = { id: "id-ACM-1", identifier: "ACM-1", name: "Now", date: null };
 const ON_NEXT: EffectiveMilestone = { id: NEXT.id, identifier: NEXT.identifier, title: "Next", status: "in_progress", targetDate: NEXT.date, via: null };
 const SPRING: EffectiveMilestone = { id: "id-ACM-9", identifier: "ACM-9", title: "Spring launch", status: "backlog", targetDate: null, via: null };
 
-function Content({ d }: { d: IssueDetail }) {
+function Content({ d, presentation = "full" }: { d: IssueDetail; presentation?: "drawer" | "full" }) {
   const controller = useIssueActions(noop);
   return (
     <DetailContent
       detail={d}
-      presentation="drawer"
-      expanded={false}
+      presentation={presentation}
+      expanded={presentation === "full"}
       mode="workspace"
       controller={controller}
       refresh={noop}
@@ -39,10 +39,10 @@ function Content({ d }: { d: IssueDetail }) {
   );
 }
 
-function render(d: IssueDetail): string {
+function render(d: IssueDetail, presentation: "drawer" | "full" = "full"): string {
   return renderToStaticMarkup(
     <SessionContext.Provider value={fakeSession()}>
-      <Content d={d} />
+      <Content d={d} presentation={presentation} />
     </SessionContext.Provider>,
   );
 }

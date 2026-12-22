@@ -42,4 +42,20 @@ describe("drawer history", () => {
     expect(history.stack[0]?.ref).toBe("APP-1");
     expect(visitDrawer(history, { ...app, ref: "APP-50" }).stack.at(-1)?.ref).toBe("APP-51");
   });
+
+  it("opens a new ticket on the tab the caller carries, and Back restores the exact ticket and tab", () => {
+    const reading = rememberTab(visitDrawer(emptyDrawer, app), "app-id", "APP-3", "activity");
+    const next = visitDrawer(reading, { workspace: "app", ref: "APP-4" }, "activity");
+    expect(next.current?.tab).toBe("activity");
+    // The next ticket has no such tab: the panel shows its first and reports it.
+    const shown = rememberTab(next, "app-4", "APP-4", "overview");
+    expect(shown.current?.tab).toBe("overview");
+    expect(backInDrawer(shown).current).toEqual({ ...app, id: "app-id", label: "APP-3", tab: "activity" });
+  });
+
+  it("starts any other new ticket on Overview, and ignores a carried tab for the ticket already shown", () => {
+    const reading = rememberTab(visitDrawer(emptyDrawer, app), "app-id", "APP-3", "activity");
+    expect(visitDrawer(reading, { workspace: "app", ref: "APP-9" }).current?.tab).toBe("overview");
+    expect(visitDrawer(reading, app, "documents")).toBe(reading);
+  });
 });

@@ -226,14 +226,14 @@ describe.skipIf(Boolean(reason))("a feature page's tabs", () => {
     await close();
   });
 
-  it("with the experiment off, the feature's drawer has the strip it always had", async () => {
+  it("with the experiment off, the feature's drawer groups links under Connections", async () => {
     setUnified(false);
     const { page, errors, close } = await open(`/?ws=acme&view=tasks&issue=${refs.parent}&page=full&tab=work`);
     const drawer = page.locator("[data-detail-overlay]");
     await drawer.waitFor();
     expect(await page.locator(PAGE).count()).toBe(0);
     const labels = await drawer.locator('[role="tab"]').allTextContents();
-    expect(labels.map((label) => label.replace(/\d+$/, ""))).toEqual(["Details", "Plan", "External links", "Connections", "Documents", "Files", "Activity", "For agents", "Time"]);
+    expect(labels.map((label) => label.replace(/\d+$/, ""))).toEqual(["Overview", "Plan", "Activity", "Documents", "Files", "Connections", "Time", "For agents"]);
     expect(errors).toEqual([]);
     await close();
   });

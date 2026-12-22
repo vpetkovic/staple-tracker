@@ -166,7 +166,7 @@ describe.skipIf(Boolean(reason))("Tasks with the unified workflow on", () => {
     await page.keyboard.press("Enter");
     await expect.poll(() => param(page, "lens")).toBe("graph");
     await expect.poll(() => param(page, "issue")).toBe(ref.task);
-    expect(await page.getByRole("heading", { name: "Card form" }).count()).toBe(1);
+    expect(await page.getByRole("heading", { name: "Card form", exact: true }).count()).toBe(1);
     // Back closes it on the graph, then returns to the list.
     await page.goBack();
     await expect.poll(() => param(page, "issue")).toBeNull();

@@ -17,7 +17,8 @@ import { EdgeLegend, legendFacts } from "./EdgeLegend";
 import { GraphEdgeList, edgeRows } from "./GraphEdgeList";
 import { GraphCanvas, OverviewEdges, canvasSelection, homeWorkspace, overviewGeometry, type GraphScope } from "./GraphCanvas";
 import { TaskNode, plannedKey } from "./TaskNode";
-import { visibleTabs } from "@/detail/tabs/registry";
+import { hasScopedMap } from "@/detail/tabs/MapTab";
+import { resolveTabIntent, visibleTabs } from "@/detail/tabs/registry";
 
 const node = (id: string, over: Partial<GraphNode> = {}): GraphNode => ({ id, workspace: "acme", title: `title of ${id}`, status: "todo", kind: "task", parent: null, ...over });
 const task = (n: GraphNode): CanvasNode => ({ kind: "task", id: n.id, task: n });
@@ -314,7 +315,7 @@ describe("one component, four scopes", () => {
   });
 });
 
-describe("the Map tab", () => {
+describe("the drawer's Map lens", () => {
   const base = {
     workspace: "acme",
     ancestors: [],
@@ -336,18 +337,21 @@ describe("the Map tab", () => {
   const of = (kind: string, over: Record<string, unknown> = {}) => ({ ...base, issue: { id: "id", identifier: "APP-1", kind, title: "t", status: "todo" }, ...over }) as unknown as IssueDetail;
   const ids = (detail: IssueDetail, unified: boolean) => visibleTabs(detail, { unified }).map((tab) => tab.id);
 
-  it("is on a feature's and a milestone's strip only while the experiment is on", () => {
-    expect(ids(of("epic"), true)).toContain("map");
-    expect(ids(of("milestone"), true)).toContain("map");
-    expect(ids(of("epic"), false)).not.toContain("map");
-    expect(ids(of("milestone"), false)).not.toContain("map");
-    // Without a context the strip is the flag-off strip.
-    expect(visibleTabs(of("epic")).map((tab) => tab.id)).toEqual(ids(of("epic"), false));
+  it.each(["epic", "milestone"])("opens the %s map through Connections without adding a tab", kind => {
+    const detail = of(kind);
+    const tabs = visibleTabs(detail, { unified: true });
+    expect(hasScopedMap(detail)).toBe(true);
+    expect(ids(detail, true)).toEqual(ids(detail, false));
+    expect(resolveTabIntent(tabs, "map")).toEqual({ tabId: "relations", lens: "map" });
+    expect(visibleTabs(detail)).toEqual(visibleTabs(detail, { unified: false }));
   });
 
   it("is never on a task's strip, nor a horizon's", () => {
-    expect(ids(of("task"), true)).not.toContain("map");
-    expect(ids(of("milestone", { horizonPlan: { horizon: {}, ideas: [], horizons: [] } }), true)).not.toContain("map");
+    const horizon = of("milestone", { horizonPlan: { horizon: {}, ideas: [], horizons: [] } });
+    for (const detail of [of("task"), horizon]) {
+      expect(hasScopedMap(detail)).toBe(false);
+      expect(ids(detail, true)).not.toContain("map");
+    }
     // A task's strip is the same either way.
     expect(ids(of("task"), true)).toEqual(ids(of("task"), false));
   });

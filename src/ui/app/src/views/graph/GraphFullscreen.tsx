@@ -1,12 +1,10 @@
 import { Dialog } from "radix-ui";
 import { useCallback, useLayoutEffect, useState, type ReactNode, type RefObject } from "react";
-import { panelClass, type DetailMode } from "@/detail/drawer";
-import { neighbours } from "@/detail/navigation";
+import { panelClass } from "@/detail/drawer";
+import { useDetailFrame } from "@/detail/use-detail-frame";
 import { useBackToClose } from "@/lib/back-to-close";
-import { isTyping } from "@/lib/keyboard";
 import { lazyNamed } from "@/lib/lazy";
 import { pinSelection, SessionContext, useSession, type Selection } from "@/lib/session";
-import { useIsDesk } from "@/lib/use-media";
 import { LoadingState } from "../ViewChrome";
 
 const Panel = lazyNamed(() => import("@/detail/IssueDetailPanel"), "IssueDetailPanel", <LoadingState rows={6} />);
@@ -82,32 +80,40 @@ export function GraphFullscreen({ open, onClose, frame, children }: {
 
 /** On Map and Connections the shell selection already owns the underlying
  * record. Changing it would unmount the graph. Scope the real detail panel's
- * navigation and identity pin to a second dialog until the reader returns. */
+ * navigation and identity pin to a second dialog until the reader returns.
+ *
+ * The frame around the panel is the shell drawer's (detail/use-detail-frame.ts): J/K and
+ * Alt+↑/↓ over the list, the drawer's history and Alt+← Back, the remembered mode, focus
+ * returning to the ticket's row (else to the canvas), the dialog's name and the polite
+ * announcement. Its keys stop here: the shell drawer this may be nested in sees them already
+ * handled, and the graph behind ignores keys while this is open. */
 export function GraphDetail({ initial, close, restoreFocus }: { initial: Selection; close: () => void; restoreFocus: () => void }) {
   const session = useSession();
   const [selection, setSelection] = useState(initial);
-  const [mode, setMode] = useState<DetailMode>("drawer");
-  const presentation = useIsDesk() ? mode : "sheet";
   useBackToClose(true, close);
   const open = useCallback((workspace: string, ref: string) => setSelection({ workspace, ref }), []);
   const pin = useCallback((workspace: string, ref: string, id: string) =>
     setSelection((current) => pinSelection(current, { workspace, ref, id }) ?? current), []);
+  const frame = useDetailFrame({ selection, order: session.visibleOrder, rows: session.issues.data, open, pin });
+  const { presentation } = frame;
   return (
     <Dialog.Root open onOpenChange={(next) => { if (!next) close(); }}>
       <Dialog.Portal>
         <Dialog.Overlay data-mode={presentation} className="staple-detail-scrim" />
         <Dialog.Content
           data-detail-overlay="" data-mode={presentation} aria-describedby={undefined}
-          onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }}
+          onCloseAutoFocus={(event) => { event.preventDefault(); if (!frame.returnFocus()) restoreFocus(); }}
           className={`staple-detail-panel fixed z-50 flex flex-col overflow-hidden bg-card text-foreground shadow-xl outline-none ${panelClass(presentation)}`}
-          onEscapeKeyDown={(event) => { if (isTyping(event.target)) event.preventDefault(); }}
+          onEscapeKeyDown={frame.onEscapeKeyDown}
+          onKeyDown={frame.onKeyDown}
         >
-          <Dialog.Title className="sr-only">Issue detail</Dialog.Title>
+          <Dialog.Title className="sr-only">{frame.label}</Dialog.Title>
+          <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-detail-announcer="">{frame.announcement}</p>
           <SessionContext.Provider value={{ ...session, selection, open, close, pin }}>
             <Panel.Component key={`${selection.workspace}:${selection.ref}`} selection={selection}
-              mode={mode} presentation={presentation} onToggleMode={() => setMode(mode === "full" ? "drawer" : "full")}
-              nav={neighbours(session.visibleOrder, selection)}
-              onNavigate={(target) => { if (target) open(target.workspace, target.ref); }}
+              mode={frame.mode} presentation={presentation} onToggleMode={frame.toggleMode}
+              nav={frame.nav} back={frame.back} drawerTabs={frame.drawerTabs}
+              onNavigate={frame.navigate}
               onClose={close} onAuthError={() => { /* The API broadcasts to the shell. */ }} />
           </SessionContext.Provider>
         </Dialog.Content>

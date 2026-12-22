@@ -131,7 +131,7 @@ import {
   type GroupBy,
   type ViewPrefs,
 } from "@/lib/view-prefs";
-import { useDataVersion, useResource } from "@/lib/useStaple";
+import { RefreshContext, useDataVersion, useResource } from "@/lib/useStaple";
 import { useDeferredWrite } from "@/lib/deferred-write";
 import { lazyNamed, preloadLazySurfaces, whenIdle } from "@/lib/lazy";
 import { TreeView } from "@/views/TreeView";
@@ -360,7 +360,7 @@ export function App() {
     setVisibleOrder((prev) => (sameOrder(prev, next) ? prev : next));
   }, []);
 
-  const { version, bump, baseline } = useDataVersion(onAuthError);
+  const { version, bump, baseline, track } = useDataVersion(onAuthError);
   // The poll's baseline first, so a Labs flag (or anything else) changed after this read is seen by the next poll.
   const bootstrap = useResource((signal) => baseline(signal).then(() => getBootstrap(signal)), [version], onAuthError);
   const featureWorkspace = ws || (bootstrap.data?.mode === "workspace" ? bootstrap.data.workspaces[0]?.slug : "");
@@ -1303,8 +1303,10 @@ export function App() {
       <RunsContext value={runsState}>
       <AttentionContext value={attention}>
       <StartedFeaturesContext value={startedFeatures}>
-        {overlays}
-        {shell}
+        <RefreshContext value={track}>
+          {overlays}
+          {shell}
+        </RefreshContext>
       </StartedFeaturesContext>
       </AttentionContext>
       </RunsContext>

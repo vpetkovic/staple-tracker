@@ -27,3 +27,9 @@ export function isClear(box: Band, view: Band, covers: readonly Band[]): boolean
 export function shouldBringBack(wasClear: boolean, isClearNow: boolean): boolean {
   return wasClear && !isClearNow;
 }
+
+/** Both drawer and record-page strips can sit over a focused composer. */
+export function composerCovers(root: { querySelectorAll(selector: string): Iterable<{ getBoundingClientRect(): Band }> }): Band[] {
+  return Array.from(root.querySelectorAll("[data-detail-actionbar], [data-detail-tabs], [data-record-tabs]"),
+    el => el.getBoundingClientRect());
+}

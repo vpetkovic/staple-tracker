@@ -10,6 +10,7 @@ import { useSession } from "@/lib/session";
 import { statusCategory } from "@/lib/settings";
 import { cn } from "@/lib/utils";
 import { dayLabel } from "@/views/plan/plan-model";
+import { DetailCard, SectionHeading } from "../parts";
 import { AnalyticsTab } from "../tabs/AnalyticsTab";
 import { PlanTimeTab } from "../tabs/PlanTimeTab";
 import { isIdeaDetail, planRecordOf } from "../plan-record";
@@ -28,12 +29,10 @@ export function FeatureTimeline(props: TabProps) {
   const span = timelineSpan(rows, today);
   const Time = isIdeaDetail(detail) ? PlanTimeTab : AnalyticsTab;
   return (
-    <div className="flex flex-col gap-8" data-feature-timeline="">
+    <div className="flex flex-col gap-6 md:gap-7" data-feature-timeline="">
       <section aria-labelledby="timeline-heading">
         <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-          <h3 id="timeline-heading" className="m-0 text-caption font-semibold tracking-wide text-text-secondary uppercase">
-            Planned, actual and forecast
-          </h3>
+          <SectionHeading id="timeline-heading" className="mb-0">Planned, actual and forecast</SectionHeading>
           <Key />
         </div>
         {span === null ? (
@@ -41,19 +40,17 @@ export function FeatureTimeline(props: TabProps) {
             {planRecordOf(detail) ? "Nothing is planned or started yet. Plan dates on the Plan tab, or start a task." : "Nothing has started yet."}
           </p>
         ) : (
-          <div className="overflow-hidden rounded-xl border bg-surface-raised" role="list" aria-label="Timeline">
+          <DetailCard padded={false} className="overflow-hidden" role="list" aria-label="Timeline">
             <Axis span={span} today={today} />
             {rows.map((row) => (
               <Row key={row.id} row={row} span={span} today={today} />
             ))}
-          </div>
+          </DetailCard>
         )}
       </section>
       {planRecordOf(detail) || !isIdeaDetail(detail) ? (
         <section aria-labelledby="timeline-effort-heading">
-          <h3 id="timeline-effort-heading" className="m-0 mb-3 text-caption font-semibold tracking-wide text-text-secondary uppercase">
-            Estimate and actual
-          </h3>
+          <SectionHeading id="timeline-effort-heading">Estimate and actual</SectionHeading>
           <Time {...props} />
         </section>
       ) : null}
@@ -70,7 +67,7 @@ function at(day: string, span: { start: number; days: number }): number {
 
 function Axis({ span, today }: { span: { start: number; days: number; first: string; last: string }; today: string }) {
   return (
-    <div className="flex border-b text-caption text-text-tertiary" aria-hidden>
+    <div className="flex text-caption text-text-secondary" aria-hidden>
       <div className={cn(LABEL_WIDTH, "shrink-0 px-4 py-1.5")} />
       <div className="relative min-w-0 flex-1 py-1.5">
         <span className="absolute left-1">{dayLabel(span.first, false)}</span>
@@ -91,7 +88,7 @@ function Row({ row, span, today }: { row: TimelineRow; span: { start: number; da
     return { left: `${left}%`, width: `${Math.max(0.6, right - left)}%` };
   };
   return (
-    <div role="listitem" aria-label={row.sentence} className={cn("flex min-h-9 border-t first-of-type:border-t-0", row.level === "feature" && "bg-surface-sunken")} data-timeline-row={row.id} data-timeline-level={row.level}>
+    <div role="listitem" aria-label={row.sentence} className={cn("flex min-h-9 border-t", row.level === "feature" && "bg-surface-sunken")} data-timeline-row={row.id} data-timeline-level={row.level}>
       <div className={cn(LABEL_WIDTH, "flex shrink-0 items-center gap-2 px-4 py-1.5")} aria-hidden>
         {row.ref ? <span className="shrink-0 font-mono text-caption text-text-tertiary">{row.ref}</span> : null}
         <span className={cn("min-w-0 truncate text-label", row.level === "task" ? "text-text-secondary" : "font-medium")}>{row.title}</span>

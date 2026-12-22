@@ -9,6 +9,7 @@ import { updateConfig } from "../src/config/file.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+import { selectDetailTab } from "./fixtures/detail-tabs.js";
 
 const skip = browserSkipReason("ui-sources");
 it.skipIf(Boolean(skip))("agrees, edits and revokes a source on a narrow ticket, preserving the claimant", async () => {
@@ -44,7 +45,8 @@ it.skipIf(Boolean(skip))("agrees, edits and revokes a source on a narrow ticket,
     await dialog.getByText(/Detected now.*Not tracked here/).waitFor();
     await choose("Agree");
     await card.getByText("SDK schema", { exact: true }).waitFor();
-    expect(await card.textContent()).toContain("Used by 2");
+    const usage = card.locator("[data-section-heading]").filter({ hasText: "Used by" });
+    expect(await usage.locator("[data-section-count]").innerText()).toBe("2");
     expect(await card.locator("time[datetime][title]").count()).toBe(1);
     await card.getByText("Update source").click();
     expect(await dialog.getByLabel("Branch", { exact: true }).inputValue()).toBe("stable");
@@ -113,7 +115,7 @@ it.skipIf(Boolean(skip))("agrees from empty Connections and shows foreign usage 
     const open = (tail: string) => page.goto("http://127.0.0.1:" + (ui.server.address() as AddressInfo).port +
       "/?ws=sdk&issue=" + tail + "&token=" + ui.token);
     await open(producer.identifier);
-    await page.getByText("Connections", { exact: true }).click();
+    await selectDetailTab(page, "relations");
     await page.getByText("This task stands on its own").waitFor();
     expect(await page.locator("[data-source-card]").count()).toBe(0);
     await page.getByRole("button", { name: "Agree contract" }).click();

@@ -42,7 +42,7 @@ import { dayLabel } from "@/views/plan/plan-model";
 import { AddWorkForm } from "@/views/milestones/milestone-parts";
 import { useMilestoneWork } from "@/views/milestones/useMilestoneWork";
 import { WorkTree } from "@/views/milestones/WorkTree";
-import { personActor } from "../../parts/person";
+import { personActor, SectionHeading } from "../../parts";
 import { openDetailTab } from "../../tabs/open-tab";
 import type { TabProps } from "../../tabs/registry";
 import {
@@ -78,15 +78,6 @@ function useMilestoneFacts(detail: TabProps["detail"]): { view: MilestoneView; d
   }, [view, rows, detail.workspace]);
 }
 
-function SectionTitle({ children, count }: { children: ReactNode; count?: ReactNode }) {
-  return (
-    <h3 className="m-0 mb-2 flex items-baseline gap-1.5 text-caption font-medium tracking-wide text-text-tertiary uppercase">
-      {children}
-      {count !== undefined ? <span className="tabular-nums normal-case">{count}</span> : null}
-    </h3>
-  );
-}
-
 /** A 28 or 32px button's 44px reach under a finger, drawn at desk size (settings/page/blocks.tsx `TAP`). */
 const TAP = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']";
 
@@ -101,15 +92,15 @@ export function MilestoneOverviewTab({ detail }: TabProps) {
   const checkpoints = checkpointLines(view, disclosure, members, day);
   return (
     <div className="@container/overview">
-      <div className="grid grid-cols-1 gap-6 @4xl/overview:grid-cols-[minmax(0,1fr)_340px] @4xl/overview:items-start"
+      <div className="grid grid-cols-1 gap-6 md:gap-7 @4xl/overview:grid-cols-[minmax(0,1fr)_340px] @4xl/overview:items-start"
         data-milestone-overview={disclosure.shows.streams ? "coordinated" : "simple"}>
-        <div className="flex min-w-0 flex-col gap-6">
+        <div className="flex min-w-0 flex-col gap-6 md:gap-7">
           {disclosure.shows.streams ? <Streams detail={detail} disclosure={disclosure} members={members} next={view.next?.identifier ?? null} /> : <WorkInOrder detail={detail} view={view} members={members} />}
         </div>
-        <div className="flex min-w-0 flex-col gap-6">
+        <div className="flex min-w-0 flex-col gap-6 md:gap-7">
           <Checkpoints lines={checkpoints} view={view} workspace={detail.workspace} />
           <section data-milestone-pace="">
-            <SectionTitle>Pace</SectionTitle>
+            <SectionHeading>Pace</SectionHeading>
             <p className="m-0 text-body text-text-secondary">{view.goal.pace.message}</p>
           </section>
         </div>
@@ -128,9 +119,9 @@ function WorkInOrder({ detail, view, members }: { detail: TabProps["detail"]; vi
   const nextIsMember = next !== null && members.some((member) => member.identifier === next);
   return (
     <section data-milestone-work-in-order="">
-      <SectionTitle count={counted.length > 0 ? `${done} of ${counted.length} done` : undefined}>Work, in order</SectionTitle>
+      <SectionHeading count={counted.length > 0 ? `${done} of ${counted.length} done` : undefined}>Work, in order</SectionHeading>
       {members.length === 0 ? (
-        <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-tertiary" data-milestone-no-work="">
+        <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-secondary" data-milestone-no-work="">
           No work yet. Add tasks or features from any workspace on Work.
         </p>
       ) : (
@@ -170,7 +161,7 @@ function Streams({ detail, disclosure, members, next }: { detail: TabProps["deta
   const cards = streamCards(disclosure, members, next);
   return (
     <section data-milestone-streams="">
-      <SectionTitle count={cards.length}>Streams</SectionTitle>
+      <SectionHeading count={cards.length}>Streams</SectionHeading>
       <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(256px,100%),1fr))]">
         {cards.map((card) => (
           <article key={card.stream.id} className="flex min-w-0 flex-col rounded-lg border" data-milestone-stream={card.stream.id}>
@@ -256,7 +247,7 @@ function Sources({ disclosure }: { disclosure: Disclosure }) {
   const servedHere = (workspace: string | null | undefined) => !!workspace && !(session.mode === "workspace" && workspace !== session.workspaces[0]?.slug);
   return (
     <section data-milestone-sources="">
-      <SectionTitle count={disclosure.sources.length}>Sources</SectionTitle>
+      <SectionHeading count={disclosure.sources.length}>Sources</SectionHeading>
       <ul className="m-0 list-none overflow-hidden rounded-lg border p-0 @2xl/overview:grid @2xl/overview:grid-cols-[minmax(12rem,1.2fr)_minmax(6rem,auto)_minmax(9rem,auto)_minmax(0,1.6fr)_auto]">
         {disclosure.sources.map((source) => {
           const behind = behindOf(source);
@@ -338,7 +329,7 @@ function Checkpoints({ lines, view, workspace }: { lines: CheckpointLine[]; view
   const met = view.goal.counts.met;
   return (
     <section data-milestone-checkpoints="">
-      <SectionTitle count={lines.length > 0 ? `${met} of ${lines.length} met` : undefined}>Checkpoints</SectionTitle>
+      <SectionHeading count={lines.length > 0 ? `${met} of ${lines.length} met` : undefined}>Checkpoints</SectionHeading>
       {lines.length === 0 ? (
         <p className="m-0 rounded-lg border px-3 py-3 text-label text-text-tertiary" data-milestone-no-checkpoints="">
           No checkpoints. Add what must be true as the milestone's acceptance criteria.
@@ -468,11 +459,11 @@ export function MilestoneReadinessTab({ detail, refresh, onAuthError }: TabProps
       return next;
     });
   return (
-    <div className="flex flex-col gap-6" data-milestone-readiness="">
+    <div className="flex flex-col gap-6 md:gap-7" data-milestone-readiness="">
       {disclosure.shows.behind && disclosure.behind.length > 0 ? <BehindSourceCards pins={disclosure.behind} workspace={detail.workspace} refresh={refresh} /> : null}
       {worth.length + overlapItems.length > 0 ? <WorthKnowing items={worth} overlaps={overlapItems} /> : null}
       <section>
-        <SectionTitle>Readiness by stream</SectionTitle>
+        <SectionHeading>Readiness by stream</SectionHeading>
         <div className="overflow-x-auto rounded-lg border">
           <table className="w-full min-w-[880px] border-collapse text-left" data-readiness-matrix="">
             <thead>
@@ -609,7 +600,7 @@ function WorthKnowing({ items, overlaps = [] }: { items: WorthItem[]; overlaps?:
   const session = useSession();
   return (
     <section data-milestone-worth-knowing="">
-      <SectionTitle count={items.length + overlaps.length}>Worth knowing</SectionTitle>
+      <SectionHeading count={items.length + overlaps.length}>Worth knowing</SectionHeading>
       <ul className="m-0 list-none overflow-hidden rounded-lg border p-0">
         {overlaps.map((item) => (
           <li key={item.key} className="flex min-h-9 items-center gap-2.5 border-b px-3 py-1.5 text-label last:border-b-0" data-worth-knowing-overlap={item.key}>
@@ -662,7 +653,7 @@ function Contracts({ disclosure, workspace, refresh }: { disclosure: Disclosure;
   return (
     <section data-milestone-contracts="">
       <div className="mb-2 flex items-baseline justify-between gap-2">
-        <SectionTitle count={disclosure.sources.length}>Contracts</SectionTitle>
+        <SectionHeading count={disclosure.sources.length}>Contracts</SectionHeading>
         {agree ? (
           <Button variant="ghost" size="sm" className={cn("h-7 min-h-0 gap-1 px-2 text-label", TAP)} onClick={() => openRelate()} data-agree-contract="">
             <Plus aria-hidden className="size-3.5" />

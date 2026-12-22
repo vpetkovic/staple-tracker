@@ -4,10 +4,11 @@
  *
  * Skipped, saying why, when the UI bundle is missing (`npm run build:ui`) or
  * this machine has no Chromium for playwright-core. The bytes and the safe
- * content type are pinned in test/ui-file.test.ts; this one checks responsive
- * gallery grid layout, touch overflow actions, zoomable lightbox gestures and
- * wheel zoom, two-stage Escape, Compare Hold, phone PDF interstitial, and zero
- * horizontal overflow.
+ * content type are pinned in test/ui-file.test.ts; this one checks the media
+ * grid (two across on a phone), the side panel and its resize edge, touch
+ * overflow actions on rows, zoomable lightbox gestures and wheel zoom,
+ * two-stage Escape, Compare Hold, the phone PDF interstitial, the empty state,
+ * the failed Activity preview's way back to Files, and zero horizontal overflow.
  */
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -20,6 +21,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+import { selectDetailTab } from "./fixtures/detail-tabs.js";
 
 const reason = browserSkipReason("ui-files-gallery");
 
@@ -73,6 +75,7 @@ let origin: string;
 let token: string;
 let browser: Browser;
 let galleryRef = "";
+let previewRef = "";
 let emptyRef = "";
 let htmlId = "";
 
@@ -89,6 +92,8 @@ beforeAll(async () => {
   const empty = ws.store.createIssue({ title: "Nothing attached" });
   galleryRef = gallery.identifier;
   emptyRef = empty.identifier;
+  previewRef = ws.store.createIssue({ title: "Missing preview" }).identifier;
+  ws.store.attachFile(previewRef, { filename: "preview.png", bytes: png, author: "ada" });
   ws.store.attachFile(gallery.identifier, { filename: "before.png", bytes: png, caption: "before the change", author: "ada" });
   ws.store.attachFile(gallery.identifier, { filename: "after.png", bytes: pngAfter, caption: "after the change", author: "ada" });
   ws.store.attachFile(gallery.identifier, { filename: "notes.pdf", bytes: Buffer.from("%PDF-1.4\n%%EOF\n"), author: "ada" });
@@ -123,7 +128,7 @@ async function openFiles(device: typeof PHONE | typeof DESK, ref: string): Promi
   const p = await context.newPage();
   await p.goto(`${origin}/?view=tasks&token=${token}`, { waitUntil: "domcontentloaded" });
   await p.locator(`[data-testid="task-row"][data-identifier="${ref}"]`).click();
-  await p.getByRole("tab", { name: "Files" }).click();
+  await selectDetailTab(p, "files");
   await p.locator("[data-files]").waitFor();
   return { page: p, context };
 }
@@ -352,12 +357,31 @@ describe.skipIf(Boolean(reason))("the files gallery", () => {
     await context.close();
   });
 
+  it("replaces a failed Activity preview with a working link to Files", async () => {
+    const context = await browser.newContext(DESK);
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      await page.route("**/api/file?*", route => route.fulfill({ status: 404 }));
+      await page.goto(`${origin}/?issue=${previewRef}&token=${token}`);
+      await page.getByRole("tab", { name: "Activity" }).click();
+      const thumb = page.getByRole("button", { name: "preview.png. Open Files" });
+      await thumb.scrollIntoViewIfNeeded();
+      await thumb.locator("svg").waitFor();
+      expect(await thumb.locator("span").count()).toBe(0);
+      await thumb.click();
+      await page.locator("[data-files]").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
   it("says when a ticket has no files", async () => {
     const { page: p, context } = await openFiles(PHONE, emptyRef);
-    expect(await p.locator("[data-files]").innerText()).toContain("No files on this ticket");
+    expect(await p.locator("[data-files]").innerText()).toContain("No files yet");
     expect(await p.locator("[data-file-filter]").count()).toBe(0);
-    await p.getByRole("tab", { name: "Documents" }).click();
-    expect(await p.locator("[data-empty-state]").innerText()).toContain("No documents yet");
+    await selectDetailTab(p, "documents");
+    expect(await p.locator("[data-detail-empty]").innerText()).toContain("No documents yet");
     await context.close();
   });
 

@@ -172,7 +172,7 @@ export function MilestoneCrumb({ milestone, workspace }: { milestone: EffectiveM
         else session.open(workspace, milestone.identifier);
       }}
       data-breadcrumb-milestone={milestone.identifier}
-      className="focus-ring flex max-w-[18rem] min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:py-2"
+      className="focus-ring relative flex max-w-[13.75rem] min-w-0 items-center gap-1 rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-3 pointer-coarse:before:content-['']"
     >
       <MilestoneIcon aria-hidden className="size-3.5 shrink-0" />
       <span className="min-w-0 truncate">{milestone.title}</span>

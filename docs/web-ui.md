@@ -303,34 +303,57 @@ section per workspace.
 
 ## 7. Open a task
 
-![Task detail: the title, status and primary action at the top, the tabs, and the properties on the right](../site/static/img/screens/detail-light.webp)
+![An open task with its tabs and Properties](../site/static/img/screens/detail-light.webp)
 
-A task opens in a drawer on the right. The top holds its status, a sentence about
-where it stands, and one primary action: *Start work*, *Mark done*, *Reopen*, or
-*Take it over* when the holder has gone quiet for 30 minutes. An open milestone's
-is *Show in Milestones*, which lands on its section of the Milestones page, where
-its work is edited. The tabs:
+Select a task to open the drawer on the right. The first three lines give you
+the title, the status with a short explanation and the next action, then the
+key facts. Select a fact such as priority to change it. **Properties** opens
+the full list below the facts and remembers whether you left it open.
+**Expand to full screen** puts Properties in a right-hand column instead.
 
-| Tab | What it is for |
+The primary action changes with the task. You can start work, mark it done,
+reopen it or take it over after 30 minutes of inactivity. On an open milestone,
+**Show in Milestones** takes you to the list where you can edit its work.
+
+On desktop, as the title scrolls away, the 48px bar shows the status, number,
+title and primary action. The tabs stay just below it. Review requests, refused actions,
+holds and other notices appear together above the tabs. For a linked session,
+look here for the masked session code and checkpoint. **Last session** means
+the attempt has ended. Usage totals can include work on other tickets.
+
+**Overview** replaces **Details**. A task has seven tabs. An epic with a plan
+adds **Plan** after Overview. An unpromoted idea starts on Plan and skips Overview.
+
+| Tab | What you can do |
 | --- | --- |
-| **Details** | The description, the done-when criteria, the latest worklog, and what it waits on and holds up |
-| **Connections** | Its epic, sub-tasks and dependencies, with a map |
-| **Documents** | The plan, worklog and other documents agents stored, with every revision and a compare |
-| **Activity** | Comments and events by day; add a comment here |
-| **For agents** | Exactly what an agent sees when it opens this ticket, and its size in tokens |
-| **Time** | Estimate against actual work, and the forecast ([Budget and estimates](budget-and-estimates.md)) |
+| **Overview** | Read the description, criteria, latest worklog, blockers, code and latest comment. |
+| **Plan** | Check the schedule, decisions and proposed work where a plan exists. |
+| **Activity** | Write a comment at the top. Events and comments start newest first. Your preferred order is remembered. An unsent comment stays with this ticket for the browser session and clears when sent. |
+| **Documents** | Read a document, compare revisions or restore a version. |
+| **Files** | Images load as you scroll through the grid. Open an image in the lightbox or a supported file in the preview panel. Tab stays inside the viewer. Escape closes it and returns focus to the file. |
+| **Connections** | Follow parent and child tasks, dependencies, pull requests and issues. Old **External links** and **Map** links still take you to the matching section or map here. |
+| **Time** | Compare estimates with actual work and check the [forecast](budget-and-estimates.md). |
+| **For agents** | Inspect and copy the ticket context and check its estimated size in tokens. |
 
-For a [paired agent](agent-hooks.md), open **Details** to check its masked
-session code, last stop, reminders and checkpoint. **Last session** refers
-to an ended attempt. An ACP total can include work on other tickets.
+Use **J** for the next task and **K** for the previous one. The same tab stays
+open when available. Otherwise the next task opens on its first tab. On the tab
+strip, arrow keys move focus and Enter or Space opens the focused tab. The drawer
+remembers how far you scrolled in each tab during your visit. Full-screen Graph
+and a record page's Map keep their own keyboard controls.
 
-When a ticket waits on your approval, a *Review gate* block sits above the tabs:
-approve all, approve some children, or send it back with a note
-([Approval gates](approval-gates.md)).
+**On a phone**, use Back, the list position and the arrows at the top. **More**
+holds tabs that don't fit. Properties opens from the bottom. The bottom dock
+keeps the primary action, **Write a comment** and **More actions** within reach.
+The comment button opens Activity with the cursor in the box. A refused action
+appears just above the dock controls.
 
-With the [unified workflow](unified-workflow.md#a-features-or-a-milestones-page) on, a
-feature's or a milestone's drawer has **Open page** (Cmd/Ctrl+Enter): its page fills
-the content card with its track, figures and tabs, and always opens on Overview.
+When approval is pending, **Approve…** in the dock takes you to the review
+checklist. Choose which tasks to release, approve all of them or send the work
+back with a note. See [Approval gates](approval-gates.md).
+
+With the [unified workflow](unified-workflow.md#a-features-or-a-milestones-page)
+on, choose **Open page** (Cmd/Ctrl+Enter) on a feature or milestone. Its page
+opens on Overview and fills the content area with its track, figures and tabs.
 
 The open ticket is part of the address, so a link opens it directly:
 `?issue=APP-12`, or `?ws=app&issue=APP-12` to name its workspace. The ticket

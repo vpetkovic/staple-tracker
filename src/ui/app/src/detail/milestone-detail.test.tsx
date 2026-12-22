@@ -66,14 +66,17 @@ const TASK = detail({
 });
 
 describe("a member's detail", () => {
-  it("puts the milestone first in the breadcrumb, before the real parent", () => {
+  it("names the nearest parent above the title on a phone, and the milestone when there is no parent", () => {
     const crumb = crumbOf(render(TASK, "sheet"));
-    expect(crumb).toContain('data-breadcrumb-milestone="STA-190"');
-    expect(crumb.indexOf("October cut")).toBeLessThan(crumb.indexOf("Autopilot runs"));
+    expect(crumb).toContain("Autopilot runs");
+    expect(crumb).not.toContain("data-breadcrumb-milestone");
+    const loose = crumbOf(render(detail({ issue: issue({ identifier: "STA-330", title: "Loose" }), milestone: OCTOBER }), "sheet"));
+    expect(loose).toContain('data-breadcrumb-milestone="STA-190"');
+    expect(loose.indexOf("October cut")).toBeLessThan(loose.indexOf("STA-330"));
   });
 
   it("shows a Milestone property that says which ancestor it comes through", () => {
-    const html = render(TASK);
+    const html = render(TASK, "full");
     expect(html).toContain(">Milestone<");
     expect(html).toContain('data-detail-milestone="STA-190"');
     expect(html).toContain('data-milestone-via="STA-321"');

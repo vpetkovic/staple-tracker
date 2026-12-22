@@ -3,7 +3,7 @@
  * browser half is proven by /tmp/tdx/tabs/t3.mjs; this pins the decision.
  */
 import { describe, expect, it } from "vitest";
-import { isClear, shouldBringBack } from "./keep-in-view";
+import { composerCovers, isClear, shouldBringBack } from "./keep-in-view";
 
 const view = { top: 0, bottom: 420 };
 const bar = { top: 351, bottom: 420 };
@@ -42,4 +42,11 @@ describe("shouldBringBack", () => {
   it("does not snap back a reader who scrolled up to read, away from the box", () => {
     expect(shouldBringBack(false, false)).toBe(false);
   });
+});
+
+it("also measures the sticky strip on a record page", () => {
+  const covers = composerCovers({
+    querySelectorAll: (selector: string) => selector.includes("[data-record-tabs]") ? [{ getBoundingClientRect: () => tabs }] : [],
+  });
+  expect(isClear({ top: 80, bottom: 138 }, view, covers)).toBe(false);
 });

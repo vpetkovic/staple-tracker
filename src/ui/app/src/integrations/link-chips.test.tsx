@@ -10,8 +10,7 @@ import { SessionContext } from "@/lib/session";
 import type { IssueDetail } from "@/lib/types";
 import { fakeSession } from "@/views/fake-session";
 import { detail as detailFixture, issue as issueFixture } from "@/detail/detail-fixture";
-import { DetailContent } from "@/detail/IssueDetailPanel";
-import { useIssueActions } from "@/detail/IssueActions";
+import { PropertiesPanel } from "@/detail/PropertyGrid";
 import { DetailTabStrip } from "@/detail/tabs/DetailTabStrip";
 import { TABS } from "@/detail/tabs/registry";
 import { ExternalLinkAdd, ExternalPropertySummary } from "./ExternalPropertySummary";
@@ -61,29 +60,14 @@ const chips = (html: string) => [...html.matchAll(/data-link-chip="[^"]*"[^>]*>[
 
 // ─────────────────────────────────────────────────────────────────── the grid
 
-function Content({ d }: { d: IssueDetail }) {
-  const controller = useIssueActions(noop);
-  return (
-    <DetailContent
-      detail={d}
-      presentation="drawer"
-      expanded={false}
-      mode="workspace"
-      controller={controller}
-      refresh={noop}
-      onAuthError={noop}
-      requestOpen={false}
-      onRequestApproval={noop}
-      onCloseRequest={noop}
-      onReview={noop}
-    />
-  );
+function Panel({ d }: { d: IssueDetail }) {
+  return <PropertiesPanel detail={d} mode="workspace" refresh={noop} />;
 }
 
-const drawer = (d: IssueDetail) =>
+const propertiesPanel = (d: IssueDetail) =>
   renderToStaticMarkup(
     <SessionContext.Provider value={fakeSession()}>
-      <Content d={d} />
+      <Panel d={d} />
     </SessionContext.Provider>,
   );
 
@@ -91,18 +75,15 @@ const drawer = (d: IssueDetail) =>
 const rows = (html: string) => [...html.matchAll(/<div data-property="([^"]+)" class="([^"]*)"/g)].map((m) => ({ id: m[1]!, cls: m[2]! }));
 
 describe("the property grid", () => {
-  // Kind, Priority, Assignee, Project, Updated, Created: six paired facts; Started makes seven.
   const even = withLinks([link(1)]);
   const odd = withLinks([link(1)], { issue: issueFixture({ startedAt: "2026-11-20T00:00:00Z" }) });
 
   for (const [name, d] of [["an even", even], ["an odd", odd]] as const) {
-    it(`puts Linked issues, Pull requests and Labels full width after ${name} number of paired facts`, () => {
-      const list = rows(drawer(d));
+    it(`packs Pull requests and Linked issues into the two-column grid after ${name} number of paired facts`, () => {
+      const list = rows(propertiesPanel(d));
       const ids = list.map((r) => r.id);
-      const tail = ids.slice(-3);
-      expect(tail).toEqual(["linked issues", "pull requests", "labels"]);
-      for (const r of list.slice(-3)) expect(r.cls, r.id).toContain("@lg:col-span-2");
-      for (const r of list.slice(0, -3)) expect(r.cls, r.id).not.toContain("col-span");
+      expect(ids.slice(-2)).toEqual(["pull requests", "linked issues"]);
+      expect(ids).toContain("labels");
       for (const r of list) expect(r.cls, r.id).not.toMatch(/col-start/);
     });
   }
@@ -210,25 +191,25 @@ describe("the hover card", () => {
 
 // ─────────────────────────────────────────────────────────────────── the tab count
 
-describe("the External links tab", () => {
+describe("the External links target and drawer Connections count", () => {
   const tab = TABS.find((t) => t.id === "external-links")!;
 
   it("counts the links, and says nothing when there are none", () => {
     expect(tab.count?.(withLinks([link(1), link(2, { kind: "issue" })]))).toBe(2);
     expect(tab.count?.(withLinks([]))).toBeNull();
-    expect(TABS.filter((t) => t.count).map((t) => t.id)).toEqual(["external-links"]);
+    expect(TABS.filter((t) => t.count).map((t) => t.id)).toEqual(["activity", "documents", "files", "external-links", "relations", "idea-connections"]);
   });
 
   it("draws the count after the label and reads it in the tab's name", () => {
     const strip = (count: number | null) =>
       renderToStaticMarkup(
         <Tabs value="overview">
-          <DetailTabStrip sheet={false} label="Tabs" items={[{ id: "overview", label: "Details" }, { id: "external-links", label: "External links", count }]} />
+          <DetailTabStrip sheet={false} label="Tabs" items={[{ id: "overview", label: "Details" }, { id: "relations", label: "Connections", count }]} />
         </Tabs>,
       );
     const html = strip(8);
-    expect(html).toMatch(/aria-label="External links, 8"[^>]*>External links<span[^>]*text-text-tertiary[^>]*>8<\/span>/);
-    expect(strip(null)).not.toContain("External links,");
-    expect(strip(null)).not.toContain("text-text-tertiary");
+    expect(html).toMatch(/aria-label="Connections, 8"[^>]*>Connections<span[^>]*detail-tab-count[^>]*>8<\/span>/);
+    expect(strip(null)).not.toContain("Connections,");
+    expect(strip(null)).toContain(">Connections</button>");
   });
 });

@@ -29,9 +29,10 @@
  *   DESCENDANTS can reach past, so it refused to shrink and pushed the whole action strip
  *   wider than the drawer that contains it.
  *
- * The row is now a GRID, not a flex, with four tracks that cannot renegotiate:
+ * The row is now a GRID, not a flex, with four tracks that cannot renegotiate. Since STA-810
+ * the reference sits at the end, as on every other row in the detail:
  *
- *     [check 16px] [identifier max-content] [status 16px] [title minmax(0, 1fr)]
+ *     [check 16px] [status 16px] [title minmax(0, 1fr)] [identifier max-content]
  *
  * `minmax(0, 1fr)` on the title is the load-bearing half — a bare `1fr` keeps an auto
  * min-content floor and the title silently refuses to ellipsize. It is the same clause,
@@ -83,6 +84,7 @@
  * the SAME `StatusIcon` component and the same title/`title=` bargain. What is shared is
  * shared; what differs, differs on purpose.
  */
+import { ShieldCheck } from "lucide-react";
 import { useId, useState } from "react";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
 import { Button } from "@/components/ui/button";
@@ -316,15 +318,29 @@ export function GateReview({
   const roots = selectionRoots(queue, ticked);
   const count = queue.length;
 
+  // The head says what the decision is; the status line above already says who it waits for.
+  const asked = gate.requestedBy && gate.requestedBy !== gate.owner ? `${gate.requestedBy.replace(/^goal-run:/, "")} asked ${gate.owner} for a check.` : null;
+  const consequence = count > 0
+    ? `Approving releases the ${count} ${count === 1 ? "item" : "items"} queued behind it. Tick some to release only those.`
+    : null;
+
   return (
-    <section aria-label="Review gate" className="staple-gate">
+    <section aria-label="Review gate" className="staple-gate" data-gate-state={gate.state}>
       <div className="staple-gate-head">
-        <h3 className="staple-gate-eyebrow m-0">Approval</h3>
-        {showState ? <span className="staple-gate-state">{gateStateSummary(gate, now)}</span> : null}
+        <ShieldCheck aria-hidden className="staple-gate-icon" />
+        <div className="min-w-0 flex-1">
+          <h3 className="staple-gate-eyebrow m-0">Review gate</h3>
+          {showState ? <p className="staple-gate-state m-0">{gateStateSummary(gate, now)}</p> : null}
+          {asked || consequence ? (
+            <p className="staple-gate-state m-0">
+              {[asked, consequence].filter(Boolean).join(" ")}
+            </p>
+          ) : null}
+        </div>
       </div>
 
       {releases.length > 0 ? (
-        <div className="max-h-64 space-y-3 overflow-y-auto">
+        <div className="staple-gate-body staple-gate-releases">
           {(["unstarted", "claimed", "started", "completed"] as const).map(state => {
             const rows = releases.filter(row => row.state === state);
             if (!rows.length) return null;
@@ -334,14 +350,14 @@ export function GateReview({
                 <h4 className="staple-gate-legend">{heading} ({rows.length})</h4>
                 <ul className="m-0 list-none p-0">
                   {rows.map(row => (
-                    <li key={row.id} className="flex items-center justify-between gap-2 py-1 text-body">
+                    <li key={row.id} className="flex min-h-8 items-center justify-between gap-2 text-body">
                       <span className="min-w-0 wrap-anywhere">
-                        <span className="font-mono text-label text-text-secondary">{row.identifier}</span> {row.title}
+                        <span className="text-label text-text-tertiary tabular-nums">{row.identifier}</span> {row.title}
                         {row.inherited ? " · inherited" : null}
                         {row.claimedBy ? ` · ${row.claimedBy}` : null}
                       </span>
                       {state === "unstarted" && onRecall ? (
-                        <Button size="sm" variant="outline" disabled={busy} aria-label={`Recall approval for ${row.identifier}`}
+                        <Button size="xs" variant="ghost" disabled={busy} aria-label={`Recall approval for ${row.identifier}`}
                           onClick={() => onRecall(row.id)}>Recall</Button>
                       ) : null}
                     </li>
@@ -354,7 +370,7 @@ export function GateReview({
       ) : null}
 
       {count > 0 ? (
-        <fieldset className="staple-gate-fieldset">
+        <fieldset className="staple-gate-fieldset staple-gate-body">
           <legend id={listId} className="staple-gate-legend">
             {count} queued {count === 1 ? "item" : "items"} — tick the ones to release
           </legend>
@@ -374,16 +390,7 @@ export function GateReview({
                 <label
                   key={row.id}
                   className={implied ? "staple-gate-row staple-gate-row-implied" : "staple-gate-row"}
-                  /*
-                    THE INDENT. One custom property, consumed by `padding-inline-start` in
-                    detail.css, and CLAMPED there is the wrong place — a clamp belongs
-                    where the number is known, so it is applied here.
-
-                    The four-track grid is untouched: indenting is padding on the row, so
-                    the title's `minmax(0, 1fr)` still absorbs whatever is left and still
-                    ellipsizes. That is why a deep tree cannot bring back the horizontal
-                    scroll VP saw in Q2 — there is no track that can grow.
-                  */
+                  // The indent: padding, so the title's `minmax(0, 1fr)` still absorbs what is left.
                   style={{ ["--gate-depth" as string]: String(indentSteps(row.depth)) }}
                 >
                   <input
@@ -392,37 +399,20 @@ export function GateReview({
                     // NOT `.staple-row-check` — that one hides until its row is hovered and
                     // vanishes below 719px. See the note on this class in detail.css.
                     className="staple-gate-check"
-                    // The name a screen reader reads. Explicit rather than inherited from
-                    // the label's text, because the label also contains the StatusIcon's
-                    // own `role="img"` name, and "Release STA-13: … Status: Backlog" is a
-                    // worse sentence than the two facts read separately.
+                    // The name a screen reader reads, apart from the StatusIcon's own name.
                     aria-label={
                       implied
                         ? `${row.identifier}: ${row.title} — released with its parent`
                         : `Release ${row.identifier}: ${row.title}`
                     }
-                    /*
-                      An implied row is CHECKED AND DISABLED rather than merely checked.
-                      Ticking a parent releases its subtree whether the children are ticked
-                      or not, so leaving them clickable would offer a choice that does not
-                      exist — and unticking one would silently do nothing.
-                    */
+                    // Implied rows are checked AND disabled: the parent's tick releases them anyway.
                     checked={implied || ticked.has(row.identifier)}
                     disabled={busy || implied}
                     onChange={() => toggle(row.identifier)}
                   />
-                  <span className="staple-gate-row-id">{row.identifier}</span>
                   <StatusIcon status={row.status} className="staple-gate-row-status" />
-                  {/*
-                    The title cell is a flex, not a fifth grid track: a track would take
-                    its column gap on every row including the ones with no badge, and the
-                    grid template is the layout contract this block is built on. `flex: none`
-                    on the badge and `min-width: 0` on the title is what makes the TITLE
-                    give way when the row is narrow, never the count.
-                  */}
                   <span className="staple-gate-row-main">
-                    {/* Truncated with the full text in `title` — the same bargain the shared
-                        task row makes, and the price of a fixed 28px row. */}
+                    {/* Truncated with the full text in `title`, the shared task row's bargain. */}
                     <span className="staple-gate-row-title" title={row.title}>
                       {row.title}
                     </span>
@@ -435,6 +425,7 @@ export function GateReview({
                       </span>
                     ) : null}
                   </span>
+                  <span className="staple-gate-row-id">{row.identifier}</span>
                 </label>
               );
             })}
@@ -442,53 +433,26 @@ export function GateReview({
         </fieldset>
       ) : (
         /*
-          THE EMPTY STATE — rule (d) of VP's review.
-
-          Nothing is queued: everything queued has been released one by one, or the open work
-          under this parent is past the queue (in progress, in review). Approving then lifts the
-          hold, and what follows depends on that work — the store re-derives the parent and
-          closes it only when all of it has landed. So the sentence and the button say the
-          outcome (`gateOutcomeWords`): "Approve and continue" while work is open, "Approve and
-          close milestone" when none is. VP read the old "Approve and close gate" as "close this
-          unfinished milestone".
+          THE EMPTY STATE — rule (d) of VP's review. Nothing is queued, so approving lifts the
+          hold and the store re-derives the parent: the sentence and the button say the outcome
+          (`gateOutcomeWords`), never "close" while work under it is still open.
         */
-        <p className="staple-gate-empty" data-gate-outcome={outcome.open === 0 ? "closes" : "continues"}>
+        <p className="staple-gate-empty staple-gate-body" data-gate-outcome={outcome.open === 0 ? "closes" : "continues"}>
           {gateOutcomeWords(outcome).sentence}
         </p>
       )}
 
-      <div className="staple-gate-actions">
+      <div className="staple-gate-actions staple-gate-foot">
         {/*
-          "Approve all" ONLY while the list is non-empty. When it is empty the same store
-          call is still the right one, but it is a different decision — lifting the hold rather
-          than releasing a queue — so it says what it will do.
-        */}
-        {count > 0 ? (
-          <Button size="sm" disabled={busy} onClick={() => onApproveAll()}>
-            Approve all
-          </Button>
-        ) : (
-          <Button size="sm" disabled={busy} onClick={() => onApproveAll()}>
-            {gateOutcomeWords(outcome).button}
-          </Button>
-        )}
-        {/*
-          Only rendered when there is something to select. A permanently dead
-          "Approve selected (0)" beside the sentence "Nothing left to release" is furniture
-          that says nothing the sentence has not already said.
-
-          Disabled at zero ticked. Sending an empty list would mean "approve the whole
-          gate" to the store — the same thing "Approve all" does — and a button that
-          silently becomes a different, larger button is the worst way to find that out.
-
-          The count is `releasing.size`, not the number of boxes the reviewer clicked: a
-          tick on a parent releases its subtree, and a button that says "1" about five
-          tickets understates the blast radius of its own click.
+          Approve selected leads while something is ticked; Approve all leads otherwise. Only
+          drawn with something to select, and disabled at zero ticked: an empty list would mean
+          "approve the whole gate" to the store. The count is `releasing.size`, the blast radius
+          of the click, not the number of boxes clicked.
         */}
         {count > 0 ? (
           <Button
             size="sm"
-            variant="outline"
+            variant={roots.length > 0 ? "default" : "outline"}
             disabled={busy || roots.length === 0}
             title={roots.length === 0 ? "Tick at least one queued item" : undefined}
             onClick={() => onApproveSelected(roots)}
@@ -496,35 +460,30 @@ export function GateReview({
             Approve selected ({releasing.size})
           </Button>
         ) : null}
+        {/* "Approve all" only while the list is non-empty; empty, it says what it will do. */}
+        <Button size="sm" variant={count > 0 && roots.length > 0 ? "outline" : "default"} disabled={busy} onClick={() => onApproveAll()}>
+          {count > 0 ? "Approve all" : gateOutcomeWords(outcome).button}
+        </Button>
         <Button
           size="sm"
-          variant="outline"
+          variant="ghost"
           disabled={busy}
+          className="staple-gate-send-back"
           // `aria-expanded` because this button controls the disclosure below it.
           aria-expanded={objection !== null}
           aria-controls={objectionId}
-          // The contract rides on the button too, so a reviewer deciding whether to press
-          // it can read the consequences without pressing it first.
+          // The contract rides on the button too, so its consequences are readable before pressing.
           title={sendBackContract(identifier)}
           aria-description={sendBackContract(identifier)}
           onClick={() => setObjection((current) => (current === null ? "" : null))}
         >
-          Send back
+          Send back…
         </Button>
       </div>
 
       {objection !== null ? (
-        <div id={objectionId} className="staple-gate-objection">
-          {/*
-            ABOVE the field, and rendered the moment the disclosure opens — before a single
-            character is typed. That ordering is the whole fix: VP could not tell whether
-            the note was processed or "just a comment", and the answer has to arrive before
-            the decision to write one, not after.
-
-            `aria-describedby` on the textarea rather than folding this into the label, so a
-            screen reader announces the short label as the field's NAME and this as its
-            description, in that order.
-          */}
+        <div id={objectionId} className="staple-gate-objection staple-gate-foot">
+          {/* ABOVE the field, before a character is typed: what the note does is known first. */}
           <p id={`${objectionId}-help`} className="staple-gate-objection-help">
             {sendBackContract(identifier)}
           </p>
@@ -536,7 +495,7 @@ export function GateReview({
             aria-describedby={`${objectionId}-help`}
             autoFocus
             rows={3}
-            className="text-[12px]"
+            className="text-base md:text-body"
             value={objection}
             onChange={(event) => setObjection(event.target.value)}
           />

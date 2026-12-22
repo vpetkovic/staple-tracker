@@ -1,10 +1,13 @@
 /*
- * staple · the detail's secondary tabs (Activity, Connections, Documents, For agents, Time).
+ * staple · the detail's secondary tabs (Activity, Connections, Documents, Files, For agents,
+ * Time) and the strip that switches between them.
  *
  * Only what Tailwind utilities cannot say on their own lives here: the timeline rail that
- * runs behind the activity icons, the edge fade on a horizontally scrolling code panel, and
- * the reduced-motion switch. Every value is a token; nothing here introduces a hue.
- * Namespaced (`.activity-*`, `.tab-*`) so it cannot collide with the frame's detail.css.
+ * runs behind the activity icons, the edge fade on a horizontally scrolling code panel, the
+ * tab strip's underline, the file panel's container query and phone sheet, the lightbox's
+ * dark stage, and the reduced-motion switch. Every value is a token; nothing here introduces
+ * a hue. Namespaced (`.activity-*`, `.tab-*`, `.detail-tab*`, `.file-panel*`, `.lightbox-*`)
+ * so it cannot collide with the frame's detail.css.
  */
 
 /* ── Activity: the rail ───────────────────────────────────────────────────────────── */
@@ -112,125 +115,108 @@
   }
 }
 
-/* ── Files tab: container-responsive gallery, filter bar, rows ────────────────────── */
+/* ── The strip (STA-810 P3): the underlined line, and More for what does not fit ─────── */
 
-.files-root {
-  container-type: inline-size;
-  container-name: files;
-}
-
-/* 32px visual controls with a 40px touch hit area, overriding the base 44px touch floor. */
-.files-hit {
+/*
+ * One 40px line on the hairline the sticky wrapper draws. The strip is pulled out by a tab's
+ * own 8px, so the first label lines up with the content under it. Unlayered on purpose: these
+ * replace the vendored trigger's pill geometry (radius, border, the underline 5px below).
+ */
+.detail-tabstrip {
   position: relative;
-  min-height: 0;
-}
-.files-hit::after {
-  content: "";
-  position: absolute;
-  inset: -4px;
-}
-
-.files-filters {
   display: flex;
-  flex-wrap: wrap;
+  min-width: 0;
+  align-items: stretch;
+  gap: 2px;
+  margin-inline: -8px;
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.detail-tablist {
+  display: flex;
+  height: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 0;
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.detail-tab {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
   gap: 6px;
-}
-
-.files-chip {
-  height: 32px;
-  min-height: 0;
-  flex-shrink: 0;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px 6px 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
   white-space: nowrap;
+  cursor: pointer;
 }
 
-@container files (max-width: 479.98px) {
-  .files-filters {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scroll-snap-type: x proximity;
-    scrollbar-width: none;
-    margin-inline: -16px;
-    padding-inline: 16px;
-    padding-block: 4px;
-    margin-block: -4px;
-  }
-  .files-filters::-webkit-scrollbar {
-    display: none;
-  }
-  .files-filters[data-fade-end] {
-    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-  }
-  .files-filters[data-fade-start] {
-    mask-image: linear-gradient(to right, transparent, #000 24px);
-  }
-  .files-filters[data-fade-start][data-fade-end] {
-    mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
-  }
-  .files-chip {
-    scroll-snap-align: start;
-  }
-}
-
-/* Responsive image gallery grid: 2 cols on phone, 4 in drawer, 6+ on full page; tiles cap at 220px. */
-.files-gallery {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(152px, 100%), 1fr));
-  column-gap: 8px;
-  row-gap: 16px;
-}
-
-.files-tile {
-  max-width: 220px;
-}
-
-@container files (max-width: 479.98px) {
-  .files-gallery {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .files-tile {
-    max-width: none;
-  }
-}
-
-.files-thumb-img {
-  opacity: 0;
-  transition: opacity var(--motion-duration-fast, 160ms) var(--motion-ease-out-expo, ease-out);
-}
-.files-thumb-img[data-loaded="true"] {
-  opacity: 1;
-}
-
-/* Hover devices show floating action pill on hover/focus; touch devices swap to a single ⋯ menu. */
-.files-tile-actions {
-  opacity: 0;
-  transition: opacity var(--motion-duration-fast, 160ms) var(--motion-ease-standard, ease);
-}
-.files-tile:hover .files-tile-actions,
-.files-tile:focus-within .files-tile-actions {
-  opacity: 1;
-}
-
-.files-row-shortcuts {
-  color: var(--text-tertiary);
-  transition: color var(--motion-duration-fast, 160ms) var(--motion-ease-standard, ease);
-}
-.files-row-item:hover .files-row-shortcuts,
-.files-row-item:focus-within .files-row-shortcuts {
+.detail-tab:hover {
   color: var(--foreground);
 }
 
-.files-touch-more {
-  display: none;
+.detail-tab[data-state="active"] {
+  color: var(--foreground);
 }
 
-@media (hover: none), (pointer: coarse) {
-  .files-tile-actions,
-  .files-row-shortcuts {
-    display: none;
-  }
-  .files-touch-more {
-    display: inline-flex;
+/* The underline sits ON the hairline, inset to the label. */
+.detail-tablist .detail-tab::after {
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+}
+
+.detail-tab-count {
+  color: var(--text-tertiary);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+/* More: a quieter word at the end of the line, never underlined. */
+.detail-tab-more {
+  margin-left: auto;
+  font-weight: 400;
+}
+
+.detail-tab-more[data-state="open"] {
+  color: var(--foreground);
+}
+
+/* Measured, never seen: the line's natural width, tab by tab. */
+.detail-tabstrip-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  width: max-content;
+  gap: 2px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  /* Drawn at 40px, reached at 44px: the line never grows. */
+  .detail-tab::before {
+    content: "";
+    position: absolute;
+    inset: -2px 0;
   }
 }
 
@@ -338,8 +324,6 @@
   .file-panel[data-sheet="true"] {
     animation: none;
   }
-  .files-thumb-img,
-  .files-tile-actions,
   .lightbox-chrome {
     transition-duration: 80ms;
     transform: none !important;

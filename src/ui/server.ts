@@ -5605,7 +5605,8 @@ export function startUiServer(options: UiOptions): UiHandle {
           "x-content-type-options": "nosniff",
           "content-security-policy": "default-src 'none'; sandbox",
           "referrer-policy": "no-referrer",
-          "cache-control": "private, no-store",
+          "cache-control": "private, max-age=31536000, immutable",
+          vary: "X-Staple-Token, Authorization",
           "cross-origin-resource-policy": "same-origin",
         });
         res.end(file.bytes);

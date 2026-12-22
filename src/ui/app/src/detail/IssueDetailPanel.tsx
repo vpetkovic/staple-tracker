@@ -1,109 +1,87 @@
-import { SourceCard } from "./SourceCard";
-import { CoordinationNotices } from "./CoordinationNotices";
-import { ReadinessStrip } from "./ReadinessStrip";
-import { Rev, SourceKindIcon, VerdictWord } from "@/components/coordination/standing";
-import { FollowUpHint } from "@/components/coordination/follow-up";
-import { NarrowWatches } from "@/components/relate/WatchesEditor";
-import { labEnabled } from "@/lib/labs";
-import { BranchDiscoveryNote } from "@/integrations/BranchDiscoveryNote";
-import { ExternalLinkAdd, ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
-import { ideaPlanHref } from "./PlannedIdeaLinks";
-import { ProvenanceChips } from "./Provenance";
 /**
- * The detail panel's contents: the bar, the header (breadcrumb, title, status line, actions),
- * the properties, and the tab slot.
+ * The detail panel's contents: the bar, the header, Properties, the notices and the tab slot.
+ * DetailTabs renders the registered tabs; the panel loads the detail once for all of them.
  *
- * This file knows nothing about any individual tab. It reads detail/tabs/registry.ts,
- * renders whatever is in it, and passes every tab the same props. The panel owns the fetch,
- * so a tab always gets a loaded `IssueDetail`.
+ * ── THE SHAPE, AND WHY (STA-810) ────────────────────────────────────────────────────────
  *
- * ── THE SHAPE, AND WHY ──────────────────────────────────────────────────────────────────
+ * A ticket reads down the drawer once: what it is, where it stands, what it needs from you,
+ * then the work. The header answers the first three in three lines:
  *
- * Calm and typographic, one clear action, nothing that reads as a database dump:
+ *   1. THE TITLE. 24px on a desk, 18px on a phone, balanced; click to rename.
+ *   2. THE STATUS ROW. The status pill (the one status control), the sentence and a quiet time
+ *      ("handed over yesterday"), then the one primary action and ⋯ at its end.
+ *   3. THE FACTS LINE. What is read on every visit, each fact the editor for itself: kind,
+ *      priority, who has it, time against the plan, the pull request with its state, a way to
+ *      link, and Properties at the right. A fact with no value is not drawn, except the
+ *      assignee, whose absence is information.
  *
- *   1. A QUIET BAR. Where you are (the parent's title, not its id) and how to move: position
- *      in the list, previous/next, and the frame controls. Fixed height, never scrolls.
+ * Properties opens the complete list on demand (closed by default, remembered per person).
  *
- *   2. THE TITLE IS THE SUBJECT: `text-display` on a desk, `text-heading` on a phone.
- *
- *   3. ONE STATUS LINE IN PLAIN WORDS: the status pill (which is the only status control)
- *      and a sentence ("Being worked on by dux-shell · started 12 min ago"). The one primary
- *      action the state calls for sits at its end; every other verb is in ⋯.
- *
- *   4. PROPERTIES AS A QUIET LIST: people as chips, dates relative, priority as icon + word.
- *      The raw values sit behind "More details".
+ * THE BAR. 48px, outside the scroller: where you are and how to move. Once the title scrolls
+ * out, the same bar shows the status, the number, the title and the primary action in place
+ * of the breadcrumb, so the controls never leave and nothing under it moves.
  *
  * Three presentations share one DOM and one scroll container:
  *
- *   drawer — one calm column; properties in a compact two-column list under the status line.
- *   full   — a readable column (`max-w-readable`) and a sticky properties rail to its right.
- *   sheet  — the phone: a compact bar (Back, "3 of 24", previous/next, ⋯), summary chips
- *            under the status line, and the primary action in a sticky bottom bar within
- *            thumb reach, above the home indicator.
+ *   drawer — one column, 24px gutters; Properties as a sunken panel under the facts line.
+ *   full   — a readable column and Properties as the sticky rail at its right, always open;
+ *            the rail stands in for the facts line.
+ *   sheet  — the phone, 16px gutters: Back, position, previous and next in the bar; the
+ *            nearest parent and the number above the title; the facts on two compact rows;
+ *            Properties as a bottom sheet; the primary action, comment and ⋯ in the dock.
  */
-import { AutopilotNotice } from "@/components/autopilot/AutopilotBadge";
-import { MergedPullRequestNotice } from "@/integrations/MergedPullRequestNotice";
-import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Maximize2, Minimize2, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, Maximize2, Milestone as MilestoneIcon, Minimize2, Plus, RotateCw, TriangleAlert, X } from "lucide-react";
+import { useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { EmptyState, EmptyStateAction } from "@/components/plain/States";
+import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent } from "@/components/ui/tabs";
-import { getIssue, getQueue, getSettings } from "@/lib/api";
+import { Skeleton } from "@/components/ui/skeleton";
+import { requestExternalSection } from "@/integrations/external-section";
+import { detailPullRequests } from "@/integrations/ExternalPropertySummary";
+import { leadingTone } from "@/integrations/link-state";
+import { LinkGlyph } from "@/integrations/parts";
+import { ChecksMark } from "@/integrations/PullRequestParts";
+import { entryTone, entryWords, tallyOf, tallyWords, type PullRequestEntry } from "@/integrations/pull-requests";
 import type { AuthError } from "@/lib/api";
-import { readState } from "@/lib/page-state";
-import { selectionTarget, useSession, type Selection } from "@/lib/session";
-import { settingValueIn, statusCategory, subscribeWorkspaceSettings, workspaceSettingsFor } from "@/lib/settings";
-import type { IssueDetail, UiMode } from "@/lib/types";
-import { useResource } from "@/lib/useStaple";
-import { cn } from "./parts/cn";
-import { ErrorState, LoadingState } from "@/views/ViewChrome";
-import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
+import { PACE_WORDS } from "@/lib/goal-text";
 import { issueNotFoundText } from "@/lib/issue-url";
+import { useMembersCache } from "@/lib/members";
+import { hasRecordPage, openRecordPage } from "@/lib/record-page";
+import { useSession, type Selection } from "@/lib/session";
+import { openLinkExternal } from "@/lib/shell-events";
+import { statusCategory } from "@/lib/settings";
+import type { IssueDetail, UiMode } from "@/lib/types";
+import { unifiedWorkflowOn } from "@/lib/unified-workflow";
+import { ErrorState } from "@/views/ViewChrome";
+import { CoordinationNotices } from "./CoordinationNotices";
+import { ReadinessStrip } from "./ReadinessStrip";
+import { DetailTabs } from "./DetailTabs";
 import type { DetailMode, DetailPresentation } from "./drawer";
-import type { NavState, NavTarget } from "./navigation";
 import { readableDrawerRef } from "./drawer-history";
-import {
-  ActionRefusal,
-  contextOf,
-  openBlockerCount,
-  GateSection,
-  OverflowMenu,
-  PrimaryAction,
-  StatusMenu,
-  useIssueActions,
-  type IssueActionsController,
-} from "./IssueActions";
-import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePaths, InlinePriority, InlineProject, InlineTitle } from "./InlineProperties";
-import { useMembersCache, useOtherMembersRule } from "@/lib/members";
-import { EmptyValue, MoreDetails, PropertyList, PropertyRow, type PropertyLayout } from "./PropertyGrid";
-import { PersonChip, RelativeTime } from "./parts";
-import { MilestoneCrumb, MilestoneDue, MilestoneSentence, MilestoneValue, OpenPlanAction, opensPlan, planOf } from "./MilestoneParts";
-import { offers, primaryItem, queueAheadOf, statusSentence } from "./plain-actions";
+import { InlineAssignee, InlineHorizon, InlineKind, InlinePriority, InlineTitle } from "./InlineProperties";
+import { ActionRefusal, CloseBehindDialog, NoticeSlot, OverflowMenu, PrimaryAction, SheetActions, StatusMenu } from "./IssueActions";
+import { MilestoneCrumb, MilestoneDue, MilestoneSentence, OpenPlanAction, opensPlan, planOf } from "./MilestoneParts";
+import type { NavState, NavTarget } from "./navigation";
+import { FACT_CLASS, FactItem, FactSeparator, FactText, FactsLine, PersonChip, RelativeTime } from "./parts";
+import { cn } from "./parts/cn";
+import { offers, statusSentence } from "./plain-actions";
 import { HorizonSection, IdeaStatusLine, PlanOverflow, PlanPrimary } from "./PlanActions";
+import { ideaPlanHref } from "./PlannedIdeaLinks";
 import { hasNoNumber, horizonPlanOf, isIdeaDetail, planRecordOf } from "./plan-record";
-import { unifiedWorkflowOn, useUnifiedWorkflow } from "@/lib/unified-workflow";
-import { detailFacts } from "./properties";
-import {
-  anchorAfterScroll,
-  anchorTarget,
-  reserveFor,
-  restoreAfterResize,
-  scrollAfterTabSwitch,
-  shrinkReserve,
-  type PanelGeometry,
-  type ReserveAnchor,
-} from "./tab-scroll";
-import { DetailTabStrip } from "./tabs/DetailTabStrip";
-import { onOpenDetailTab, takeArrivalTab, visibleTabs } from "./tabs/registry";
-import { hasRecordPage, openPageFromDrawer, openRecordPage } from "@/lib/record-page";
+import { factsShapeOf, planTimeOf, planTimeWords } from "./properties";
+import { usePropertiesOpen } from "./properties-pref";
+import { Properties, PropertiesPanel, PropertiesRail, PropertiesSheet, planWindowWords } from "./PropertyGrid";
 import { CompactTrack } from "./record/CompactTrack";
-import { isTyping } from "@/lib/keyboard";
-import { recordKindOf } from "./record/record-model";
+import { openDetailTab } from "./tabs/open-tab";
+import { useHeaderOutOfView } from "./use-header-out-of-view";
+import { contextOf, openBlockerCount, type IssueActionsController } from "./use-issue-actions";
+import { useIssueDetail } from "./use-issue-detail";
+import type { DrawerTabs } from "./use-tab-frame";
 
-interface DrawerTabs {
-  tab: string;
-  onTab: (id: string, identifier: string, tab: string) => void;
-}
+export { useQueueAhead } from "./use-queue-ahead";
+export { useTabScroll } from "./use-tab-frame";
+/** The record page renders the same list in its rail. */
+export { Properties };
 
 interface DrawerBack {
   label: string;
@@ -143,80 +121,13 @@ export function IssueDetailPanel({
   onClose: () => void;
   onAuthError: (error: AuthError) => void;
 }) {
-  const session = useSession();
+  const { state, detail, openPage, controller, requestOpen, setRequestOpen, gateRef, reviewGate, mode: uiMode, refresh } =
+    useIssueDetail(selection, onAuthError, onRecord);
   const sheet = presentation === "sheet";
   const expanded = !sheet && mode === "full";
-
-  /**
-   * By the issue the selection was pinned to once it loaded, not by the identifier it was
-   * opened with: sync can move an open issue off its number, and the number then names
-   * another issue (`selectionTarget`).
-   */
-  const target = selectionTarget(selection);
-  const pinnedLoaded = useRef<{ workspace: string; id: string; version: number; detail: IssueDetail } | null>(null);
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      const hit = pinnedLoaded.current;
-      if (hit && hit.workspace === selection.workspace && hit.id === target && hit.version === session.version) {
-        pinnedLoaded.current = null;
-        return Promise.resolve(hit.detail);
-      }
-      return getIssue({ ws: selection.workspace, ref: target }, signal).then((loaded) => {
-        pinnedLoaded.current = { workspace: selection.workspace, id: loaded.issue.id, version: session.version, detail: loaded };
-        return loaded;
-      });
-    },
-    [selection.workspace, target, session.version],
-  );
-  const resource = useResource(load, [selection.workspace, target, session.version], onAuthError);
-  // A ticket that loaded stays when a later re-read fails, under the stale line (lib/page-state.ts).
-  const state = readState(resource);
-
-  const detail = resource.data;
-  const issue = detail?.issue;
-  const { pin } = session;
-  useEffect(() => {
-    if (issue) pin(selection.workspace, selection.ref, issue.id);
-  }, [issue, pin, selection.workspace, selection.ref]);
-
-  // The unified workflow: a feature or a milestone can be shown as its page (lib/record-page.ts).
-  const recordKind = onRecord && detail ? recordKindOf(detail) : null;
-  useEffect(() => {
-    if (onRecord && detail) onRecord(`${selection.workspace}:${selection.ref}`, recordKind !== null);
-  }, [onRecord, detail, recordKind, selection.workspace, selection.ref]);
-  const openPage = useMemo(() => {
-    if (!detail || recordKind === null) return null;
-    // Every page opens on Overview (the epic's ruling), whichever tab the drawer was on.
-    return () => openPageFromDrawer();
-  }, [detail, recordKind]);
-  // Cmd or Ctrl+Enter, anywhere in the drawer but a field: the page. The drawer holds the focus
-  // (Radix traps it), so a key on the window is a key in the drawer.
-  useEffect(() => {
-    if (!openPage) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || isTyping(event.target)) return;
-      // In the drawer, or nowhere (the page it came back from took the focus with it).
-      const target = event.target instanceof Element ? event.target : null;
-      if (target !== document.body && !target?.closest("[data-detail-overlay]")) return;
-      event.preventDefault();
-      openPage();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [openPage]);
-
-  // Strict queue: the plan row that has to be taken first, read the way the Queue view reads
-  // it. Only fetched when the workspace's policy is strict.
-  const queueAhead = useQueueAhead(selection.workspace, detail?.issue.id, onAuthError, session.version);
-  const controller = useIssueActions(session.refresh, { queueAhead, workspaces: session.workspaces.map((w) => w.slug) });
-  const [requestOpen, setRequestOpen] = useState(false);
-  const gateRef = useRef<HTMLDivElement>(null);
-  const reviewGate = useCallback(() => {
-    const element = gateRef.current;
-    if (!element) return;
-    element.scrollIntoView({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
-    element.focus({ preventScroll: true });
-  }, []);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  // The sentinel sits right under the title: once it scrolls out, the bar carries the title.
+  const { sentinelRef, outOfView } = useHeaderOutOfView(scrollerRef);
 
   return (
     // `aria-label` and the `aside` role are what the evidence scripts select on.
@@ -232,27 +143,21 @@ export function IssueDetailPanel({
         onToggleMode={onToggleMode}
         onOpenPage={openPage}
         onClose={onClose}
-        overflow={
-          sheet && detail ? (
-            isIdeaDetail(detail) ? (
-              <PlanOverflow workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} triggerClassName="size-11" />
-            ) : (
-              <OverflowMenu detail={detail} controller={controller} onRequestApproval={() => setRequestOpen(true)} triggerClassName="size-11" />
-            )
+        condensed={
+          outOfView && detail && !sheet ? (
+            <CondensedTitle detail={detail} selection={selection} controller={controller} onReview={reviewGate} />
           ) : null
         }
       />
 
+      {/* A re-read failed while the ticket is still on screen: say so under the bar, with a retry. */}
+      {state.kind === "ready" && state.stale ? <StaleBar message={state.stale.message} sheet={sheet} onRetry={refresh} /> : null}
+
       {/* ONE scroll container in every presentation. A sticky rail inside one scroll gets the
           two-column page without two scrollbars to choose between. */}
-      <div className="staple-detail-scroll scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollerRef} className="staple-detail-scroll scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
         {state.kind === "error" ? <IssueLoadFailure error={state.error} selection={selection} onClose={onClose} /> : null}
-        {state.kind === "ready" && state.stale ? <StaleLine message={state.stale.message} /> : null}
-        {state.kind === "loading" ? (
-          <div className="px-5 py-4">
-            <LoadingState rows={4} />
-          </div>
-        ) : null}
+        {state.kind === "loading" ? <HeaderSkeleton presentation={presentation} expanded={expanded} /> : null}
 
         {detail ? (
           <DetailContent
@@ -260,92 +165,43 @@ export function IssueDetailPanel({
             detail={detail}
             presentation={presentation}
             expanded={expanded}
-            mode={session.mode}
+            mode={uiMode}
             controller={controller}
-            refresh={session.refresh}
+            refresh={refresh}
             onAuthError={onAuthError}
             requestOpen={requestOpen}
             onRequestApproval={() => setRequestOpen(true)}
             onCloseRequest={() => setRequestOpen(false)}
             onReview={reviewGate}
             gateRef={gateRef}
+            titleSentinelRef={sentinelRef}
+            sheetLinks={sheet && (openPage || back) ? (
+              <>
+                {openPage ? (
+                  <Button variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label="Open page" data-detail-open-page="" onClick={openPage}>
+                    <Maximize2 aria-hidden className="size-4" />
+                  </Button>
+                ) : null}
+                {back ? (
+                  <Button variant="ghost" size="icon" className="size-9 pointer-coarse:size-11" aria-label="Close detail" onClick={onClose}>
+                    <X aria-hidden className="size-4" />
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
           />
         ) : null}
       </div>
 
-      {/* The phone's primary action: in the thumb's reach, never scrolled away. The sheet's
-          own bottom padding keeps it above the home indicator (detail.css). */}
+      {/* Outside the scroller so the dock stays reachable even at the end of a long tab. */}
       {sheet && detail ? (
-        <div data-detail-actionbar="" className="staple-detail-actionbar flex shrink-0 flex-col gap-2 border-t bg-card px-4 pt-3 pb-3">
-          {/* A refusal from the bottom bar or the top bar's ⋯ shows here, next to the thumb
-              that caused it, never at the top of a long scroll. */}
-          <ActionRefusal controller={controller} className="max-h-[40vh] overflow-y-auto" />
-          {isIdeaDetail(detail) ? (
-            <PlanPrimary workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} size="lg" className="w-full" />
-          ) : opensPlan(detail) ? (
-            <OpenPlanAction workspace={detail.workspace} identifier={detail.issue.identifier} size="lg" className="w-full" />
-          ) : (
-            <>
-              <PrimaryReason detail={detail} controller={controller} />
-              <PrimaryAction detail={detail} controller={controller} onReview={reviewGate} size="lg" className="w-full" />
-            </>
-          )}
-        </div>
+        <SheetActions detail={detail} controller={controller} onReview={reviewGate} onRequestApproval={() => setRequestOpen(true)} />
       ) : null}
     </aside>
   );
 }
 
-/**
- * Why the primary cannot run, as one short line above it on the phone: a finger has no hover,
- * so the reason the desk gets as a tooltip is said out loud here.
- */
-function PrimaryReason({ detail, controller }: { detail: IssueDetail; controller: IssueActionsController }) {
-  const reason = primaryItem(contextOf(detail, controller))?.disabledReason;
-  if (!reason) return null;
-  return (
-    <p className="m-0 text-center text-label text-text-secondary wrap-anywhere" data-primary-reason="">
-      {reason}
-    </p>
-  );
-}
-
-/** The strict queue's head for this task, or null (policy off, not loaded, or nothing ahead). */
-export function useQueueAhead(
-  ws: string | undefined,
-  issueId: string | undefined,
-  onAuthError: (error: AuthError) => void,
-  version: number,
-): { identifier: string; title: string } | null {
-  const cachedSettings = useSyncExternalStore(
-    subscribeWorkspaceSettings,
-    () => workspaceSettingsFor(ws),
-    () => undefined,
-  );
-  const needsSettings = Boolean(ws) && cachedSettings === undefined;
-  const settings = useResource(
-    useCallback((signal?: AbortSignal) => (needsSettings && ws ? getSettings({ ws }, signal) : Promise.resolve(null)), [needsSettings, ws]),
-    [needsSettings, ws, version],
-    onAuthError,
-  );
-  const effectiveSettings = cachedSettings ?? settings.data ?? undefined;
-  const strict = effectiveSettings ? settingValueIn(effectiveSettings, "queue.policy")?.value === "strict" : false;
-  const queue = useResource(
-    useCallback((signal?: AbortSignal) => (ws && strict ? getQueue({ ws }, signal) : Promise.resolve(null)), [ws, strict]),
-    [ws, strict, version],
-    onAuthError,
-  );
-  // The member rule, as the store's strict check applies it: another member's ticket is never ahead.
-  const session = useSession();
-  const isOtherMembers = useOtherMembersRule(strict ? ws : undefined, version, onAuthError as (error: Error) => void, session.issues.data);
-  return strict && queue.data && issueId ? queueAheadOf(queue.data.effective, issueId, isOtherMembers) : null;
-}
-
-function prefersReducedMotion(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-// ───────────────────────────────────────────────────────────────────── bar
+// ───────────────────────────────────────────────────────────────────── states
 
 /**
  * WHY THE DETAIL HAS NOTHING TO SHOW. A ticket that is not there — a link to a ref that was
@@ -371,6 +227,69 @@ function IssueLoadFailure({ error, selection, onClose }: { error: Error; selecti
   );
 }
 
+/**
+ * Loading keeps the bar and draws the header as three skeleton lines in the header's own
+ * geometry (title, status row, facts line), so nothing jumps when the ticket arrives.
+ */
+function HeaderSkeleton({ presentation, expanded }: { presentation: DetailPresentation; expanded: boolean }) {
+  const sheet = presentation === "sheet";
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-label="Loading"
+      data-detail-loading=""
+      className={cn("flex w-full flex-col", expanded ? "mx-auto max-w-readable px-6 pt-8" : sheet ? "px-4 pt-3" : "px-6 pt-5")}
+    >
+      {sheet ? <Skeleton className="mb-1.5 h-4 w-40" /> : null}
+      <Skeleton className={cn("w-3/4", sheet ? "h-[26px]" : "h-[30px]")} />
+      <div className={cn("flex items-center gap-3", sheet ? "mt-2.5" : "mt-3")}>
+        <Skeleton className="h-7 w-24 rounded-full" />
+        <Skeleton className="h-4 w-56" />
+      </div>
+      <div className={cn("flex items-center gap-2", sheet ? "mt-2.5" : "mt-3.5")}>
+        <Skeleton className="h-7 w-16" />
+        <Skeleton className="h-7 w-20" />
+        <Skeleton className="h-7 w-28" />
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A re-read failed while the drawer still shows what it loaded: one slim line under the bar
+ * that says so, with Try now. A live region, so it is read out when it appears.
+ */
+function StaleBar({ message, sheet, onRetry }: { message: string; sheet: boolean; onRetry: () => void }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      title={message}
+      data-slot="stale-line"
+      data-detail-stale=""
+      className={cn(
+        "flex min-h-9 shrink-0 items-center gap-2 border-b border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] py-1.5 text-label text-[var(--plain-tight-fg)] dark:border-[color-mix(in_oklab,var(--plain-tight-fg)_40%,transparent)]",
+        sheet ? "px-4" : "px-6",
+      )}
+    >
+      <TriangleAlert aria-hidden className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1">The last refresh failed. This may be out of date.</span>
+      <button
+        type="button"
+        onClick={onRetry}
+        data-stale-retry=""
+        className="focus-ring relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-medium hover:bg-surface-hover pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:content-['']"
+      >
+        <RotateCw aria-hidden className="size-3" />
+        Try now
+      </button>
+    </div>
+  );
+}
+
+// ───────────────────────────────────────────────────────────────────── bar
+
 function DetailBar({
   back,
   selection,
@@ -382,7 +301,7 @@ function DetailBar({
   onToggleMode,
   onOpenPage,
   onClose,
-  overflow,
+  condensed,
 }: {
   selection: Selection;
   detail: IssueDetail | undefined;
@@ -395,7 +314,8 @@ function DetailBar({
   onOpenPage?: (() => void) | null;
   onClose: () => void;
   back?: DrawerBack;
-  overflow: ReactNode;
+  /** The title has scrolled out: this takes the breadcrumb's place, at the same height. */
+  condensed?: ReactNode;
 }) {
   const sheet = presentation === "sheet";
   const position = nav.index >= 0 && nav.total > 0 ? `${nav.index + 1} of ${nav.total}` : null;
@@ -418,46 +338,35 @@ function DetailBar({
 
   if (sheet) {
     return (
-      <div className="staple-detail-sheet-bar flex h-14 shrink-0 items-center gap-1 border-b px-1" data-detail-bar="sheet">
+      <div className="staple-detail-sheet-bar flex h-12 shrink-0 items-center gap-0.5 border-b px-1" data-detail-bar="sheet">
         {historyBack ?? (
           <Button
             variant="ghost"
             onClick={onClose}
             aria-label="Back to the list"
             data-detail-back=""
-            className="h-11 min-w-11 gap-0.5 px-2 text-[15px] font-normal text-foreground"
+            className="h-11 min-w-11 gap-0.5 px-2 text-[15px] font-medium text-foreground"
           >
             <ChevronLeft className="size-5" aria-hidden />
             Back
           </Button>
         )}
-        <span className="min-w-0 flex-1 truncate text-center text-label text-text-tertiary tabular-nums" data-detail-position="">
+        <span className="min-w-0 flex-1 truncate text-right text-label text-text-secondary tabular-nums" data-detail-position="">
           {position}
         </span>
-        {onOpenPage ? (
-          <Button variant="ghost" size="icon" className="focus-ring size-11" aria-label="Open page" data-detail-open-page="" onClick={onOpenPage}>
-            <Maximize2 aria-hidden className="size-4" />
-          </Button>
-        ) : null}
         <NavButton direction="prev" target={nav.prev} nav={nav} onNavigate={onNavigate} icon={<ChevronUp className="size-5" />} large />
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-5" />} large />
-        {overflow}
-        {back && (
-          <Button variant="ghost" size="icon" className="size-11" aria-label="Close detail" onClick={onClose}>
-            <X aria-hidden className="size-5" />
-          </Button>
-        )}
       </div>
     );
   }
 
   return (
-    <div className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
+    <div className="staple-detail-bar flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4" data-detail-bar={condensed ? "condensed" : "full"}>
       {historyBack}
-      <Breadcrumb selection={selection} detail={detail} className="flex-1" />
+      {condensed ?? <Breadcrumb selection={selection} detail={detail} className="flex-1" />}
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
         {position ? (
-          <span className="mr-1.5 text-label text-text-tertiary tabular-nums" data-detail-position="">
+          <span className="mr-1.5 text-label whitespace-nowrap text-text-tertiary tabular-nums" data-detail-position="">
             {position}
           </span>
         ) : null}
@@ -468,7 +377,7 @@ function DetailBar({
         <NavButton direction="next" target={nav.next} nav={nav} onNavigate={onNavigate} icon={<ChevronDown className="size-4" />} />
         <span aria-hidden className="mx-1 h-4 w-px bg-border" />
         {/* A feature's or a milestone's drawer (unified workflow): its track, compact, beside Open page. */}
-        {onOpenPage && detail ? <CompactTrack detail={detail} /> : null}
+        {onOpenPage && detail && !condensed ? <CompactTrack detail={detail} /> : null}
         {onOpenPage ? (
           <Button
             variant="outline"
@@ -483,17 +392,17 @@ function DetailBar({
             Open page
           </Button>
         ) : (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={expanded ? "Collapse to drawer" : "Expand to full screen"}
-          aria-pressed={expanded}
-          title={expanded ? "Collapse to drawer" : "Expand to full screen"}
-          onClick={onToggleMode}
-          className="focus-ring text-text-secondary"
-        >
-          {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
-        </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={expanded ? "Collapse to drawer" : "Expand to full screen"}
+            aria-pressed={expanded}
+            title={expanded ? "Collapse to drawer" : "Expand to full screen"}
+            onClick={onToggleMode}
+            className="focus-ring text-text-secondary"
+          >
+            {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+          </Button>
         )}
         <Button variant="ghost" size="icon" aria-label="Close detail" title="Close (Esc)" onClick={onClose} className="focus-ring text-text-secondary">
           <X className="size-4" />
@@ -504,13 +413,65 @@ function DetailBar({
 }
 
 /**
- * Where this task sits: its parents by TITLE (they are what a person recognises), each one a
- * link, then this task's own reference in the quietest register. Truncates rather than wraps.
+ * The bar once the title has scrolled out: the status, the number, the title and the primary
+ * action, so what the header said is still on screen. The number keeps the breadcrumb's
+ * `data-detail-identifier`, so there is always exactly one.
  */
-function Breadcrumb({ selection, detail, className }: { selection: Selection; detail: IssueDetail | undefined; className?: string }) {
+function CondensedTitle({
+  detail,
+  selection,
+  controller,
+  onReview,
+}: {
+  detail: IssueDetail;
+  selection: Selection;
+  controller: IssueActionsController;
+  onReview: () => void;
+}) {
+  const idea = isIdeaDetail(detail) ? planRecordOf(detail) : null;
+  return (
+    <div className="staple-detail-bar-condensed flex min-w-0 flex-1 items-center gap-2" data-detail-condensed="">
+      {idea ? null : <StatusIcon status={detail.issue.status} className="size-4 shrink-0" />}
+      <span className="shrink-0 text-body whitespace-nowrap text-text-tertiary tabular-nums" data-detail-identifier="">
+        {referenceOf(selection, detail)}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-body font-medium text-foreground" title={detail.issue.title}>
+        {detail.issue.title}
+      </span>
+      <span className="shrink-0 [&_[data-action=primary]]:h-7 [&_[data-action=primary]]:px-2 [&_[data-action=primary]]:text-label [&_[data-plan-primary]]:h-7 [&_[data-plan-primary]]:px-2 [&_[data-plan-primary]]:text-label">
+        {idea ? (
+          <PlanPrimary workspace={detail.workspace} idea={idea.idea} controller={controller} />
+        ) : opensPlan(detail) ? (
+          <OpenPlanAction workspace={detail.workspace} identifier={detail.issue.identifier} />
+        ) : (
+          <PrimaryAction detail={detail} controller={controller} onReview={onReview} />
+        )}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Where this task sits: its parents by TITLE (they are what a person recognises), each one a
+ * link, then this task's own reference in the quietest register. Ancestor names truncate from
+ * 220px; the reference never does. `nearest` (the phone, above the title) keeps only the
+ * nearest parent.
+ */
+function Breadcrumb({
+  selection,
+  detail,
+  className,
+  nearest = false,
+}: {
+  selection: Selection;
+  detail: IssueDetail | undefined;
+  className?: string;
+  nearest?: boolean;
+}) {
   const session = useSession();
-  const ancestors = detail?.ancestors ?? [];
-  const milestone = detail?.milestone ?? null;
+  const all = detail?.ancestors ?? [];
+  const ancestors = nearest ? all.slice(-1) : all;
+  const milestone = detail?.milestone && !(nearest && all.length > 0) ? detail.milestone : null;
   return (
     <nav aria-label="Ancestry" className={cn("flex min-w-0 items-center gap-1 text-label text-text-tertiary", className)} data-detail-breadcrumb="">
       {/* Membership is not a parent, but it is where this work sits: the plan comes first. */}
@@ -530,15 +491,15 @@ function Breadcrumb({ selection, detail, className }: { selection: Selection; de
               if (unifiedWorkflowOn(session.labs) && hasRecordPage(ancestor.kind)) openRecordPage(session, detail!.workspace, ancestor.identifier);
               else session.open(detail!.workspace, ancestor.identifier);
             }}
-            className="focus-ring max-w-[18rem] min-w-0 truncate rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:py-2"
+            className="focus-ring relative max-w-[13.75rem] min-w-0 truncate rounded-md px-1 py-0.5 text-text-secondary hover:bg-surface-hover hover:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-3 pointer-coarse:before:content-['']"
           >
             {ancestor.title}
           </button>
           <ChevronRight aria-hidden className="size-3.5 shrink-0" />
         </span>
       ))}
-      {/* Never wraps: on a phone the row gives its column to the title, so this is where the
-          reference is read, and it has to read as one word. */}
+      {/* Never wraps or truncates: on a phone the row gives its column to the title, so this is
+          where the reference is read, and it has to read as one word. */}
       <span className="shrink-0 px-1 whitespace-nowrap" data-detail-identifier="">
         {referenceOf(selection, detail)}
       </span>
@@ -629,6 +590,8 @@ export function DetailContent({
   onCloseRequest,
   onReview,
   gateRef,
+  titleSentinelRef,
+  sheetLinks,
 }: {
   drawerTabs?: DrawerTabs;
   detail: IssueDetail;
@@ -643,136 +606,144 @@ export function DetailContent({
   onCloseRequest: () => void;
   onReview: () => void;
   gateRef?: RefObject<HTMLDivElement | null>;
+  /** The zero-height marker under the title that the condensed bar watches. */
+  titleSentinelRef?: Ref<HTMLDivElement>;
+  sheetLinks?: ReactNode;
 }) {
   const sheet = presentation === "sheet";
   const { issue } = detail;
-  const gate = <GateSection detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={onCloseRequest} />;
   const idea = isIdeaDetail(detail) ? planRecordOf(detail) : null;
   const horizon = horizonPlanOf(detail);
+  const layout = sheet ? "sheet" : expanded ? "page" : "drawer";
+  // Properties: the drawer's panel is remembered per person; the phone's sheet opens on demand.
+  const [panelOpen, setPanelOpen] = usePropertiesOpen();
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const propertiesId = `detail-properties-${issue.id}`;
+  const toggle = sheet ? (
+    <PropertiesToggle open={sheetOpen} sheet onToggle={() => setSheetOpen(true)} />
+  ) : (
+    <PropertiesToggle open={panelOpen} controls={propertiesId} onToggle={() => setPanelOpen(!panelOpen)} />
+  );
+
+  const header = (statusLine: ReactNode) => (
+    <header data-detail-header="" className="flex min-w-0 flex-col">
+      {sheet ? (
+        <div className="-ml-1 mb-1.5 flex items-center gap-2">
+          <Breadcrumb selection={{ workspace: detail.workspace, ref: issue.identifier }} detail={detail} nearest className="flex-1" />
+          {sheetLinks}
+        </div>
+      ) : null}
+      <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={idea ? !offers(idea.idea, "edit") : false} />
+      <div ref={titleSentinelRef} aria-hidden className="h-0" data-detail-title-sentinel="" />
+      {statusLine}
+      {/* The expanded page has the rail; everywhere else the facts line carries what is read. */}
+      {expanded ? null : (
+        <DetailFacts detail={detail} controller={controller} refresh={refresh} className={sheet ? "mt-2.5" : "mt-3.5"}>
+          {toggle}
+        </DetailFacts>
+      )}
+      {!sheet && !expanded && panelOpen ? <PropertiesPanel id={propertiesId} detail={detail} mode={mode} refresh={refresh} /> : null}
+      {sheet ? <PropertiesSheet detail={detail} mode={mode} refresh={refresh} open={sheetOpen} onOpenChange={setSheetOpen} /> : null}
+    </header>
+  );
+
+  const frame = cn(
+    "flex w-full flex-col",
+    expanded
+      ? // The column, rail, gap and both gutters fit inside the cap. At tablet widths
+        // the column gives up space first. Phones use the sheet instead.
+        "mx-auto max-w-[calc(var(--container-readable)+17.5rem+3.5rem+4rem)] flex-row items-start gap-8 px-6 pt-8 pb-12 lg:gap-14 lg:px-8"
+      : sheet
+        ? "px-4 pt-3 pb-7"
+        : "px-6 pt-5 pb-10",
+  );
+
+  const rail = expanded ? (
+    <PropertiesRail detail={detail} mode={mode} refresh={refresh} className="sticky top-8 w-[17.5rem] shrink-0 border-l pl-6" />
+  ) : null;
 
   if (idea) {
-    // An idea is a plan, not work: no status pill, no claim, no properties grid. Its state and the
-    // actions that state offers lead; the Plan tab holds the rest.
+    // An idea is a plan, not work: no status pill and no claim. Its state and the actions that
+    // state offers lead; the Plan tab holds the rest.
     return (
-      <div data-detail-layout={sheet ? "sheet" : expanded ? "page" : "drawer"} data-detail-idea={idea.idea.id} className={cn("flex w-full flex-col", expanded ? "mx-auto max-w-readable px-6 pt-8 pb-12" : sheet ? "px-4 pt-3 pb-6" : "px-6 pt-6 pb-10")}>
-        {sheet ? <Breadcrumb selection={{ workspace: detail.workspace, ref: issue.id }} detail={detail} className="-ml-1 mb-1.5" /> : null}
-        <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={!offers(idea.idea, "edit")} />
-        <IdeaStatusLine record={idea} className="mt-3">
-          {sheet ? null : (
-            <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
-              <PlanPrimary workspace={detail.workspace} idea={idea.idea} controller={controller} />
-              <PlanOverflow workspace={detail.workspace} idea={idea.idea} controller={controller} />
-            </div>
+      <div data-detail-layout={layout} data-detail-idea={idea.idea.id} className={frame}>
+        <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "max-w-readable")}>
+          {header(
+            <IdeaStatusLine record={idea} className={sheet ? "mt-2.5" : "mt-3"}>
+              {sheet ? null : (
+                <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+                  <PlanPrimary workspace={detail.workspace} idea={idea.idea} controller={controller} />
+                  <PlanOverflow workspace={detail.workspace} idea={idea.idea} controller={controller} />
+                </div>
+              )}
+            </IdeaStatusLine>,
           )}
-        </IdeaStatusLine>
-        <ProvenanceChips detail={detail} className="mt-3" />
-        {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
-        <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
+          {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
+          <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
+        </div>
+        {rail}
       </div>
     );
   }
 
   return (
-    <div
-      data-detail-layout={sheet ? "sheet" : expanded ? "page" : "drawer"}
-      className={cn(
-        "flex w-full flex-col",
-        expanded
-          ? // The page: a readable column and a rail, centred as one block so neither is
-            // stranded on a wide screen. Below `lg` the rail moves above the content.
-            "mx-auto max-w-[calc(var(--container-readable)+17.5rem+3.5rem)] gap-8 px-6 pt-8 pb-12 lg:flex-row lg:items-start lg:gap-14 lg:px-8"
-          : sheet
-            ? "px-4 pt-3 pb-6"
-            : "px-6 pt-6 pb-10",
-      )}
-    >
-      <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "lg:max-w-readable")}>
-        {sheet ? <Breadcrumb selection={{ workspace: detail.workspace, ref: issue.identifier }} detail={detail} className="-ml-1 mb-1.5" /> : null}
+    <div data-detail-layout={layout} className={frame}>
+      <div className={cn("flex min-w-0 flex-1 flex-col", expanded && "max-w-readable")}>
+        {header(
+          <StatusLine detail={detail} controller={controller} onRequestApproval={onRequestApproval} className={sheet ? "mt-2.5" : "mt-3"}>
+            {sheet ? null : (
+              <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
+                {/* A milestone is a plan, not work: nobody starts it; its plan is edited on its page. */}
+                {opensPlan(detail) ? <OpenPlanAction workspace={detail.workspace} identifier={issue.identifier} /> : <PrimaryAction detail={detail} controller={controller} onReview={onReview} />}
+                <OverflowMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} />
+              </div>
+            )}
+          </StatusLine>,
+        )}
 
-        <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} />
-
-        <StatusLine detail={detail} controller={controller} withPill={!sheet} onRequestApproval={onRequestApproval} className="mt-3">
-          {sheet ? null : (
-            <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
-              {/* A milestone is a plan, not work: nobody starts it; its plan is edited on its page. */}
-              {opensPlan(detail) ? <OpenPlanAction workspace={detail.workspace} identifier={issue.identifier} /> : <PrimaryAction detail={detail} controller={controller} onReview={onReview} />}
-              <OverflowMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} />
-            </div>
-          )}
-        </StatusLine>
-        {/* Where it stands against its sources (I-STA-9 §4.6): the strip, the notice cards, then the Source card. */}
+        {/* The one notice slot (STA-810 §4), in noticesFor's order: gate, refusal, hold, merged
+            pull request, live run, source. A phone shows the refusal in its action bar. */}
+        <NoticeSlot detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={onCloseRequest} gateRef={gateRef} refusal={!sheet} />
         {detail.readiness ? <ReadinessStrip readiness={detail.readiness} className="mt-3" /> : null}
         <CoordinationNotices detail={detail} refresh={refresh} className="mt-3" />
-        <SourceCard detail={detail} />
+        <CloseBehindDialog controller={controller} />
 
-        {/* Where it came from: the idea and row Scaffold made it from, the ticket that sparked it. */}
-        <ProvenanceChips detail={detail} className="mt-3" />
-
-        {sheet ? <SummaryChips detail={detail} controller={controller} refresh={refresh} onRequestApproval={onRequestApproval} className="mt-4" /> : null}
-
-        {/* A live autopilot run is working on this task: which one, and the way to it. */}
-        <AutopilotNotice workspace={detail.workspace} issueId={issue.id} className="mt-3" />
-
-        {/* A merged pull request offers Mark done; the status never moves on its own. */}
-        <MergedPullRequestNotice detail={detail} controller={controller} className="mt-3" />
-
-        {/* On a desk the refusal sits right under the controls that caused it. */}
-        {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
-
-        <div ref={gateRef} tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden [&:not(:empty)]:mt-5" data-detail-gate="">
-          {gate}
-        </div>
-
-        {planRecordOf(detail)?.idea.promoted ? <a data-original-idea href={ideaPlanHref(detail.workspace, issue.id)} className="focus-ring mt-3 inline-flex min-h-11 items-center text-label text-text-secondary hover:underline">Open original idea in Plan ↗</a> : null}
+        {planRecordOf(detail)?.idea.promoted ? (
+          <a
+            data-original-idea
+            href={ideaPlanHref(detail.workspace, issue.id)}
+            className="focus-ring relative mt-1.5 inline-flex h-7 items-center text-label text-text-secondary hover:text-foreground hover:underline pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']"
+          >
+            Open original idea in Plan ↗
+          </a>
+        ) : null}
         {horizon ? <HorizonSection detail={detail} horizon={horizon.horizon} ideas={horizon.ideas} horizons={horizon.horizons} controller={controller} className="mt-5" /> : null}
-
-        {!sheet && !expanded ? (
-          <section aria-label="Properties" className="mt-6 border-t pt-4">
-            <Properties detail={detail} layout="grid" mode={mode} refresh={refresh} />
-          </section>
-        ) : null}
-
-        {sheet ? (
-          <section aria-label="Properties" className="mt-3">
-            <MoreDetails facts={detailFacts(detail, mode)}>
-              <Properties detail={detail} layout="rail" mode={mode} refresh={refresh} phone />
-            </MoreDetails>
-          </section>
-        ) : null}
 
         <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
       </div>
-
-      {expanded ? (
-        <aside
-          aria-label="Properties"
-          data-detail-rail=""
-          className="w-full shrink-0 max-lg:order-first lg:sticky lg:top-8 lg:w-[17.5rem] lg:border-l lg:pl-6"
-        >
-          <Properties detail={detail} layout="rail" mode={mode} refresh={refresh} />
-        </aside>
-      ) : null}
+      {rail}
     </div>
   );
 }
 
 // ─────────────────────────────────────────────────────────────── status
 
+const STATUS_PILL_REACH =
+  "relative pointer-coarse:h-7 pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']";
+
 /**
- * The status in plain words: the pill (the one status control) and one sentence. `children`
- * is the end of the line, where the desktop puts its primary action and ⋯.
+ * The status in plain words: the pill (the one status control), one sentence and its quiet
+ * time. `children` is the end of the line, where the desk puts its primary action and ⋯.
  */
 function StatusLine({
   detail,
   controller,
-  withPill,
   onRequestApproval,
   className,
   children,
 }: {
   detail: IssueDetail;
   controller: IssueActionsController;
-  withPill: boolean;
   onRequestApproval: () => void;
   className?: string;
   children?: ReactNode;
@@ -796,12 +767,16 @@ function StatusLine({
   );
 
   return (
-    <div className={cn("flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2", className)} data-status-line="">
-      {withPill ? <StatusMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} /> : null}
+    <div className={cn("flex min-w-0 items-center gap-x-3 gap-y-2 max-md:items-start", className)} data-status-line="">
+      {/* Drawn at 28px everywhere and reached at 44px under a finger, never a 44px pill. */}
+      <StatusMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} className={STATUS_PILL_REACH} />
       <p
         data-status-sentence=""
         data-tone={sentence.tone}
-        className={cn("m-0 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-body text-text-secondary wrap-anywhere", !plan && sentence.tone === "attention" && "text-foreground")}
+        className={cn(
+          "m-0 flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-1 text-body text-text-secondary wrap-anywhere max-md:pt-1",
+          !plan && sentence.tone === "attention" && "text-foreground",
+        )}
       >
         {plan ? <MilestoneSentence plan={plan} /> : null}
         {!plan && sentence.lead ? <span>{sentence.lead}</span> : null}
@@ -824,476 +799,258 @@ function StatusLine({
   );
 }
 
-// ─────────────────────────────────────────────────────────── properties
+// ─────────────────────────────────────────────────────────────── facts
 
 /** lib/api broadcasts an auth failure on its own channel; the page handles it there. */
 const ignoreMembersAuthError = () => {};
 
 /**
- * The readable properties. Kind leads (what IS this), then priority, the people, where it is
- * filed, and when things happened. Kind, priority, project and labels are editable where they
- * are read; the rest are facts. The raw values follow behind "More details" (except on the
- * phone, where the whole list is itself inside that disclosure).
+ * The facts line (STA-810 §4). What is read on every visit, each fact the editor for itself;
+ * a fact with no value is not drawn, except the assignee. `children` is the Properties toggle,
+ * at the right on a desk and after the last fact on a phone.
  */
-export function Properties({
-  detail,
-  layout,
-  mode,
-  refresh,
-  phone = false,
-}: {
-  detail: IssueDetail;
-  layout: PropertyLayout;
-  mode: UiMode;
-  refresh: () => void;
-  /** Inside the phone's "More details": the chips already carry kind, priority and assignee. */
-  phone?: boolean;
-}) {
-  const { issue, workspace } = detail;
-  const editor = { issue, workspace, refresh };
-  const plan = planOf(detail);
-  // A shared workspace's members make the assignee a picker; without them it stays a fact.
-  const session = useSession();
-  const members = useMembersCache(workspace, session.version, ignoreMembersAuthError);
-
-  return (
-    <div className="flex flex-col gap-3">
-      <PropertyList layout={layout}>
-        {phone ? null : (
-          <>
-            <PropertyRow label="Kind">
-              <InlineKind {...editor} />
-            </PropertyRow>
-            <PropertyRow label="Priority">
-              <InlinePriority {...editor} />
-            </PropertyRow>
-            <PropertyRow label="Assignee">
-              {members ? (
-                <InlineAssignee {...editor} members={members} />
-              ) : issue.assignee ? (
-                <PersonChip name={issue.assignee} kind={issue.assignee === issue.checkoutAgent ? "agent" : "human"} />
-              ) : (
-                <EmptyValue>No one yet</EmptyValue>
-              )}
-            </PropertyRow>
-          </>
-        )}
-        <PropertyRow label="Project">
-          <InlineProject {...editor} />
-        </PropertyRow>
-        {detail.epicHorizon ? (
-          <PropertyRow label="Horizon">
-            <InlineHorizon {...editor} epic={detail.epicHorizon} />
-          </PropertyRow>
-        ) : null}
-        {/* A plain epic's Horizon row already names the horizon it sits on; the Milestone row would only repeat it. */}
-        {detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? (
-          <PropertyRow label="Milestone">
-            <MilestoneValue milestone={detail.milestone} workspace={workspace} />
-          </PropertyRow>
-        ) : null}
-        {detail.uses?.length ? (
-          <PropertyRow label="Uses" span>
-            <UsesValue uses={detail.uses} detail={detail} />
-          </PropertyRow>
-        ) : null}
-        {detail.uses?.some((use) => use.watches.length) ? (
-          <PropertyRow label="Watches" span>
-            <span className="min-w-0 font-mono text-label wrap-anywhere" data-watches="">
-              {[...new Set(detail.uses.flatMap((use) => use.watches))].join(", ")}
-            </span>
-          </PropertyRow>
-        ) : null}
-        <PropertyRow label="Paths" span={Boolean(issue.paths?.length)}>
-          <InlinePaths key={issue.id} {...editor} />
-        </PropertyRow>
-        {plan ? (
-          <>
-            <PropertyRow label="Due">
-              <MilestoneDue plan={plan} workspace={detail.workspace} />
-            </PropertyRow>
-            {plan.milestone.startDate ? (
-              <PropertyRow label="Starts">
-                <span>{plan.milestone.startDate}</span>
-              </PropertyRow>
-            ) : null}
-          </>
-        ) : null}
-        {issue.startedAt ? (
-          <PropertyRow label="Started">
-            <RelativeTime iso={issue.startedAt} inSentence />
-          </PropertyRow>
-        ) : null}
-        {issue.completedAt ? (
-          <PropertyRow label="Finished">
-            <RelativeTime iso={issue.completedAt} inSentence />
-          </PropertyRow>
-        ) : null}
-        {issue.cancelledAt ? (
-          <PropertyRow label="Cancelled">
-            <RelativeTime iso={issue.cancelledAt} inSentence />
-          </PropertyRow>
-        ) : null}
-        <PropertyRow label="Updated">
-          <RelativeTime iso={issue.updatedAt} inSentence />
-        </PropertyRow>
-        <PropertyRow label="Created">
-          <RelativeTime iso={issue.createdAt} inSentence />
-        </PropertyRow>
-        {detail.branch ? (
-          <PropertyRow label="Branch" span>
-            <span className="min-w-0 wrap-anywhere" data-branch={detail.branch.source}>
-              {detail.branch.name}
-              {detail.branch.base ? <span className="text-text-tertiary">{` · base ${detail.branch.base}`}</span> : null}
-              {detail.branch.source === "comment" ? <span className="text-text-tertiary"> · from a comment</span> : null}
-            </span>
-            {detail.pullRequestDiscovery ? <BranchDiscoveryNote notice={detail.pullRequestDiscovery} /> : null}
-          </PropertyRow>
-        ) : null}
-        {!phone ? (
-          <>
-            <PropertyRow label="Linked issues" span>
-              <ExternalPropertySummary detail={detail} kind="issue" refresh={refresh} />
-            </PropertyRow>
-            <PropertyRow label="Pull requests" span>
-              <ExternalPropertySummary detail={detail} kind="pull_request" refresh={refresh} />
-            </PropertyRow>
-          </>
-        ) : null}
-        <PropertyRow label="Labels" span>
-          <InlineLabels {...editor} />
-        </PropertyRow>
-      </PropertyList>
-      {phone ? null : <MoreDetails facts={detailFacts(detail, mode)} />}
-    </div>
-  );
-}
-
-/**
- * The Uses row (I-STA-9 §4.6): each source this ticket uses, its revision pill and its verdict,
- * `FDS equipment vocabulary  r1 → r2  ● Behind`. The name opens the source's ticket.
- */
-function UsesValue({ uses, detail }: { uses: NonNullable<IssueDetail["uses"]>; detail: IssueDetail }) {
-  const session = useSession();
-  // Narrowing an existing relation writes it, so it needs coordination on in this ticket's workspace.
-  const canNarrow = labEnabled(session.labs, "coordination", detail.workspace);
-  return (
-    <span className="flex min-w-0 flex-col gap-1" data-uses="">
-      {uses.map((use) => (
-        <span key={`${use.workspace}/${use.ref}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5" data-use={use.ref} data-state={use.state}>
-          <SourceKindIcon kind={use.kind} />
-          <button
-            type="button"
-            className="focus-ring min-w-0 truncate rounded-sm text-left enabled:hover:underline"
-            disabled={!use.workspace || (session.mode === "workspace" && use.workspace !== session.workspaces[0]?.slug)}
-            onClick={() => use.workspace && session.open(use.workspace, use.ref)}
-          >
-            {use.source}
-          </button>
-          <Rev pill={use.pill} />
-          {use.followUpRef || use.verifiedVia ? (
-            <FollowUpHint followUpRef={use.followUpRef} verifiedVia={use.verifiedVia} revision={use.revision} workspace={detail.workspace} className="text-label" />
-          ) : (
-            <VerdictWord verdict={use.compatibility} figure={false} className="text-label" />
-          )}
-          {use.speculative ? <span className="text-caption text-text-tertiary">speculative</span> : null}
-          {use.narrowed && !use.followUpRef && !use.verifiedVia ? (
-            <span className="w-full text-caption text-text-tertiary" data-use-narrowed="">
-              {use.narrowed.spared
-                ? `${use.revision ?? "The change"} changed nothing it watches`
-                : `${use.narrowed.matched} of ${use.narrowed.total} changed files match`}
-            </span>
-          ) : null}
-          {use.hint ? <span className="w-full text-caption text-text-tertiary">{use.hint}</span> : null}
-          {canNarrow && (use.kind === "paths" || use.kind === "tags") ? (
-            <NarrowWatches
-              ws={detail.workspace}
-              consumer={detail.issue.identifier}
-              producer={use.ref}
-              type={use.type}
-              paths={use.watches}
-              suggestions={use.sourceTracks}
-              ticket={detail.issue.identifier}
-              onSaved={() => session.refresh()}
-              trigger={
-                <button type="button" className="focus-ring rounded-sm text-caption text-text-tertiary hover:text-foreground hover:underline" data-narrow-use={use.ref}>
-                  Narrow what it watches
-                </button>
-              }
-            />
-          ) : null}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-/**
- * The phone's summary: status, priority, kind and the assignee as wrapping chips, each a
- * finger-sized control (the status and the two editors) or a fact (the person).
- */
-function SummaryChips({
+function DetailFacts({
   detail,
   controller,
   refresh,
-  onRequestApproval,
   className,
+  children,
 }: {
   detail: IssueDetail;
   controller: IssueActionsController;
   refresh: () => void;
-  onRequestApproval: () => void;
   className?: string;
+  children: ReactNode;
 }) {
-  const { issue, workspace } = detail;
-  // Chip editors report a refusal to the panel's one refusal slot instead of drawing it inside
-  // the chip row, where it would break the row and fall out of view on a phone.
-  const editor = { issue, workspace, refresh, variant: "chip" as const, report: controller.report };
-  const session = useSession();
-  const members = useMembersCache(workspace, session.version, ignoreMembersAuthError);
+  const shape = factsShapeOf(detail);
+  // Editors on the facts line report a refusal to the panel's one refusal slot, so the line
+  // never breaks around a notice.
+  const editor = { issue: detail.issue, workspace: detail.workspace, refresh, variant: "fact" as const, report: controller.report };
   return (
-    <div className={cn("flex flex-wrap items-center gap-2", className)} data-summary-chips="">
-      <StatusMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} className="h-9 px-3" />
-      <InlinePriority {...editor} />
-      <InlineKind {...editor} />
-      {members ? (
-        <InlineAssignee {...editor} members={members} />
+    <FactsLine className={className} data-facts-shape={shape}>
+      {shape === "idea" ? (
+        <IdeaFacts detail={detail} />
+      ) : shape === "milestone" ? (
+        <MilestoneFacts detail={detail} editor={editor} />
       ) : (
-      <span className="inline-flex h-9 max-w-full min-w-0 items-center rounded-full border border-border bg-surface-raised px-3 text-label font-medium pointer-coarse:h-11" data-summary-assignee="">
-        {issue.assignee ? (
-          <PersonChip name={issue.assignee} kind={issue.assignee === issue.checkoutAgent ? "agent" : "human"} />
-        ) : (
-          <span className="text-text-tertiary">No assignee</span>
-        )}
-      </span>
+        <WorkFacts detail={detail} editor={editor} epic={shape === "epic"} />
       )}
-      <ExternalPropertySummary detail={detail} kind="issue" compact />
-      <ExternalPropertySummary detail={detail} kind="pull_request" compact />
-      <ExternalLinkAdd detail={detail} />
-    </div>
+      {children}
+    </FactsLine>
   );
 }
 
-// ─────────────────────────────────────────────────────────────────── tabs
+type FactEditor = { issue: IssueDetail["issue"]; workspace: string; refresh: () => void; variant: "fact"; report: IssueActionsController["report"] };
 
-/**
- * The tab strip. Sticky, so it is still reachable a thousand rows into an activity feed. On
- * a desk it is an underlined strip; on the phone a scrollable segmented control that never
- * clips a label mid-word: the edges fade while there is more to scroll, and the active tab
- * is scrolled into view.
- *
- * Switching tabs never moves the strip (tab-scroll.ts): a strip in view is left alone, and a
- * strip that was stuck stays stuck with the new tab starting right under it. A switch made
- * while scrolled gives the panels just enough reserve that a loading or short tab cannot clamp
- * the scroll; it shrinks away as the reader scrolls back up.
- */
-function DetailTabs({
-  drawerTabs,
-  detail,
-  sheet,
-  refresh,
-  onAuthError,
-}: {
-  drawerTabs?: DrawerTabs;
-  detail: IssueDetail;
-  sheet: boolean;
-  refresh: () => void;
-  onAuthError: (error: AuthError) => void;
-}) {
-  // A return visit carries its own tab even when the selection ref is a UUID.
-  const [tab, setTab] = useState(() => takeArrivalTab(detail.issue.identifier) ?? drawerTabs?.tab ?? "overview");
-  const unified = useUnifiedWorkflow();
-  const tabs = visibleTabs(detail, { unified });
-  const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
-  const onTab = drawerTabs?.onTab;
-  const label = isIdeaDetail(detail) ? planRecordOf(detail)?.idea.number ?? detail.issue.ideaNumber ?? "Idea" : detail.issue.identifier;
-  useLayoutEffect(() => {
-    onTab?.(detail.issue.id, label, active);
-  }, [onTab, detail.issue.id, label, active]);
-  const { sentinelRef, panelsRef, reserve, selectTab, holdScroll } = useTabScroll(detail, active, setTab);
-  /**
-   * A tab asking to hand the reader to another tab (Details' worklog "Show all" lands on
-   * Documents). This file subscribes to a verb and sets its own state; see
-   * `onOpenDetailTab` in tabs/registry.ts for why it is an event and not a prop.
-   */
-  useEffect(() => onOpenDetailTab(selectTab), [selectTab]);
-  const stuck = useStuck(sentinelRef);
-
+function WorkFacts({ detail, editor, epic }: { detail: IssueDetail; editor: FactEditor; epic: boolean }) {
+  const time = planTimeOf(detail);
+  const pullRequests = detailPullRequests(detail);
   return (
-    <Tabs value={active} onValueChange={selectTab} className={cn("gap-0", sheet ? "mt-5" : "mt-8")}>
-      {/* Zero-height marker just above the strip: once it scrolls out, the strip is stuck
-          and content runs under it, so the strip grows a hairline to separate the two. */}
-      <div ref={sentinelRef} aria-hidden className="h-0" />
-      <div
-        className={cn("sticky top-0 z-10 bg-card transition-[border-color,box-shadow] duration-150", sheet ? "-mx-4 border-b border-transparent px-4 py-2" : "border-b")}
-        data-detail-tabs=""
-        data-stuck={stuck ? "" : undefined}
-      >
-        <DetailTabStrip sheet={sheet} label="Issue detail tabs" items={tabs.map((t) => ({ id: t.id, label: t.label, count: t.count?.(detail) ?? null }))} active={active} />
-      </div>
-      <div ref={panelsRef} data-detail-tabpanels="" style={reserve !== null ? { minHeight: reserve } : undefined}>
-        {tabs.map((definition) => {
-          const Tab = definition.component;
-          return (
-            <TabsContent key={definition.id} value={definition.id} className="pt-5">
-              <Tab detail={detail} workspace={detail.workspace} onAuthError={onAuthError} refresh={refresh} holdScroll={holdScroll} />
-            </TabsContent>
-          );
-        })}
-      </div>
-    </Tabs>
+    <>
+      <InlineKind {...editor} />
+      <InlinePriority {...editor} />
+      {epic ? <ScheduleFact detail={detail} editor={editor} /> : <AssigneeFact detail={detail} editor={editor} />}
+      {time || pullRequests.length ? <FactSeparator /> : null}
+      {time ? <TimeFact detail={detail} /> : null}
+      {pullRequests.length ? <PullRequestFact entries={pullRequests} count={epic} /> : null}
+      {epic ? null : (
+        <button
+          type="button"
+          data-link-add=""
+          aria-label="Link an issue or pull request"
+          title="Link an issue or pull request"
+          onClick={() => openLinkExternal({ workspace: detail.workspace, ref: detail.issue.id })}
+          className={cn(FACT_CLASS, "w-7 justify-center px-0 text-text-tertiary hover:text-foreground")}
+        >
+          <Plus aria-hidden className="size-4" />
+        </button>
+      )}
+    </>
   );
 }
 
-/** The drawer and the record page share one scroll reserve. Only the page remembers
- * how far into each tab the reader had scrolled beyond the sticky strip. */
-export function useTabScroll(detail: IssueDetail, active: string, setTab: (next: string) => void, remember = false) {
-  const saved = useRef<Record<string, number>>({});
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  const panelsRef = useRef<HTMLDivElement>(null);
-  /** The panels' min-height while a stuck switch needs one, else null (tab-scroll.ts). */
-  const [reserve, setReserve] = useState<number | null>(null);
-  /** Where the reserve is holding the scroll: the stuck point, or a position (tab-scroll.ts). */
-  const anchorRef = useRef<ReserveAnchor>({ kind: "at", scrollTop: 0 });
-  useReserveRelease(reserve, setReserve, sentinelRef, panelsRef, anchorRef);
-  // A new task starts without one. (The panel is also remounted per task; this does not rely on it.)
-  useEffect(() => setReserve(null), [detail.issue.id]);
-  useEffect(() => {
-    saved.current = {};
-  }, [detail.issue.id]);
-  /** Where the scroll goes once the new tab has rendered, decided when it was chosen. */
-  const pendingScroll = useRef<number | null>(null);
-  const selectTab = useCallback((next: string) => {
-    const sentinel = sentinelRef.current;
-    const panels = panelsRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    const target = sentinel && scroller ? scrollAfterTabSwitch(scroller.scrollTop, stickOffset(sentinel, scroller)) : null;
-    if (remember && scroller) saved.current[active] = scroller.scrollTop;
-    pendingScroll.current = target !== null && remember ? Math.max(target, saved.current[next] ?? 0) : target;
-    const keep = target ?? scroller?.scrollTop ?? 0;
-    anchorRef.current = target !== null ? { kind: "stuck" } : { kind: "at", scrollTop: keep };
-    if (keep > 0 && scroller && panels) setReserve(reserveFor(keep, panelGeometry(scroller, panels)));
-    setTab(next);
-  }, [active, remember, setTab]);
-  /** The same reserve, for a tab that is about to get shorter without the tab changing: the scroll stays put. */
-  const holdScroll = useCallback(() => {
-    const sentinel = sentinelRef.current;
-    const panels = panelsRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    if (!scroller || !panels || scroller.scrollTop <= 0) return;
-    anchorRef.current = { kind: "at", scrollTop: scroller.scrollTop };
-    setReserve(reserveFor(scroller.scrollTop, panelGeometry(scroller, panels)));
-  }, []);
-  // Before paint: a stuck strip stays stuck, and the new tab starts right under it.
-  useLayoutEffect(() => {
-    const target = pendingScroll.current;
-    pendingScroll.current = null;
-    const scroller = sentinelRef.current ? scrollerOf(sentinelRef.current) : null;
-    if (target !== null && scroller) scroller.scrollTop = target;
-  }, [active]);
-
-  return { sentinelRef, panelsRef, reserve, selectTab, holdScroll };
-}
-
-/** The panel's one scroll container (see IssueDetailPanel). */
-function scrollerOf(element: HTMLElement): HTMLElement | null {
-  return element.closest<HTMLElement>(".staple-detail-scroll");
-}
-
-/** The scroller's scrollTop at which the strip just sticks: where its sentinel sits in the content. */
-function stickOffset(sentinel: HTMLElement, scroller: HTMLElement): number {
-  return scroller.scrollTop + sentinel.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+/** Who has it: a picker over the members of a shared workspace, else the name as a fact. */
+function AssigneeFact({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
+  const session = useSession();
+  const members = useMembersCache(detail.workspace, session.version, ignoreMembersAuthError);
+  const { issue } = detail;
+  if (members) return <InlineAssignee {...editor} members={members} />;
+  return (
+    <FactText property="Assignee" className={issue.assignee ? undefined : "text-text-secondary"}>
+      {issue.assignee ? <PersonChip name={issue.assignee} kind={issue.assignee === issue.checkoutAgent ? "agent" : "human"} className="min-w-0" /> : "Unassigned"}
+    </FactText>
+  );
 }
 
 /**
- * Where the panels sit in the scroller's content, measured now. The tail is measured to the
- * bottom of the content's own box, not from `scrollHeight`: when the content is shorter than
- * the scroller, `scrollHeight` reports the scroller's height instead, and a tail read from it
- * would come out too long by the difference.
+ * An epic's place in the plan: its horizon when the unified workflow schedules epics, and its
+ * milestone unless that is the horizon it already names (Properties' rule).
  */
-function panelGeometry(scroller: HTMLElement, panels: HTMLElement): PanelGeometry {
-  const box = panels.getBoundingClientRect();
-  const panelsTop = scroller.scrollTop + box.top - scroller.getBoundingClientRect().top;
-  // Record panels end at the bottom of their column. The Details rail is beside it.
-  if (panels.hasAttribute("data-record-tabpanels")) return { clientHeight: scroller.clientHeight, panelsTop, tail: 0 };
-  const content = panels.closest<HTMLElement>("[data-detail-layout]");
-  const tail = content ? content.getBoundingClientRect().bottom - box.bottom : scroller.scrollHeight - (panelsTop + box.height);
-  return { clientHeight: scroller.clientHeight, panelsTop, tail };
+function ScheduleFact({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
+  const milestone = detail.milestone && detail.milestone.id !== detail.epicHorizon?.effective?.id ? detail.milestone : null;
+  const hasHorizon = Boolean(detail.epicHorizon && (detail.epicHorizon.horizon || detail.epicHorizon.effective));
+  return (
+    <>
+      {hasHorizon && detail.epicHorizon ? <InlineHorizon {...editor} epic={detail.epicHorizon} /> : null}
+      {milestone ? <MilestoneFact title={milestone.title} identifier={milestone.identifier} workspace={detail.workspace} via={milestone.via?.title ?? null} /> : null}
+    </>
+  );
+}
+
+function MilestoneFact({ title, identifier, workspace, via }: { title: string; identifier: string; workspace: string; via: string | null }) {
+  const session = useSession();
+  return (
+    <FactItem
+      property="Milestone"
+      value={via ? `${title}, via ${via}` : title}
+      verb="Open the milestone"
+      data-detail-milestone={identifier}
+      onClick={() => {
+        if (unifiedWorkflowOn(session.labs)) openRecordPage(session, workspace, identifier);
+        else session.open(workspace, identifier);
+      }}
+    >
+      <MilestoneIcon aria-hidden className="size-3.5 shrink-0 text-text-secondary" />
+      <span className="min-w-0 truncate">{title}</span>
+    </FactItem>
+  );
+}
+
+/** Time against the plan, opening Time. Drawn only when there is a plan or time spent. */
+function TimeFact({ detail }: { detail: IssueDetail }) {
+  const time = planTimeOf(detail)!;
+  const words = planTimeWords(time);
+  return (
+    <FactItem property="Time" value={words.spoken} verb="Show time" onClick={() => openDetailTab("analytics")}>
+      <Clock3 aria-hidden className="size-3.5 shrink-0 text-text-secondary" />
+      <span className="tabular-nums">{words.figure}</span>
+      {words.rest ? <span className="text-text-tertiary">{words.rest}</span> : null}
+    </FactItem>
+  );
+}
+
+const PR_STATE_WORDS: Record<PullRequestEntry["state"], string> = { open: "Open", draft: "Draft", merged: "Merged", closed: "Closed", unknown: "State unknown" };
+
+/** One pull request's state as the fact says it, and the token colour that says it. */
+function pullRequestState(entry: PullRequestEntry): { words: string; color: string } {
+  if (entry.checks === "failing") return { words: "Checks failing", color: "var(--plain-risk-fg)" };
+  if (entry.checks === "pending") return { words: "Checks pending", color: "var(--plain-tight-fg)" };
+  if (entry.checks === "passing") return { words: "Checks passed", color: "var(--plain-ok-fg)" };
+  return { words: PR_STATE_WORDS[entry.state], color: "var(--text-secondary)" };
+}
+
+const showPullRequests = () => {
+  requestExternalSection("pull_request");
+  openDetailTab("external-links");
+};
+
+/**
+ * The pull request with its state and checks, or for a parent (`count`) or several, how many
+ * with a failing mark. Opens the pull requests in External links (Connections after P5).
+ */
+function PullRequestFact({ entries, count }: { entries: PullRequestEntry[]; count: boolean }) {
+  if (entries.length === 1 && !count) {
+    const entry = entries[0]!;
+    const state = pullRequestState(entry);
+    const number = `#${entry.key.split("#").pop()}`;
+    return (
+      <FactItem property="Pull request" value={entryWords(entry)} verb="Show pull requests" data-link-pill="pull_request" onClick={showPullRequests}>
+        <LinkGlyph kind="pull_request" tone={entryTone(entry)} className="size-3.5" />
+        <span className="font-mono text-label">{number}</span>
+        <span className="text-label" style={{ color: state.color }}>
+          {state.words}
+        </span>
+      </FactItem>
+    );
+  }
+  const tally = tallyOf(entries);
+  return (
+    <FactItem property="Pull requests" value={tallyWords(tally)} verb="Show pull requests" data-link-pill="pull_request" onClick={showPullRequests}>
+      <LinkGlyph kind="pull_request" tone={leadingTone(entries.map(entryTone))} className="size-3.5" />
+      {`${entries.length} pull request${entries.length === 1 ? "" : "s"}`}
+      {tally.failing > 0 ? <ChecksMark checks="failing" className="size-3.5" /> : null}
+    </FactItem>
+  );
+}
+
+/** A milestone's facts: what it is, when it is due, its priority and its pace. */
+function MilestoneFacts({ detail, editor }: { detail: IssueDetail; editor: FactEditor }) {
+  const plan = planOf(detail)!;
+  const pace = plan.goal?.pace ?? null;
+  return (
+    <>
+      <FactText property="Kind">
+        <MilestoneIcon aria-hidden className="size-3.5 shrink-0 text-text-secondary" />
+        Milestone
+      </FactText>
+      <span className="inline-flex min-w-0 items-center px-1 text-body [&_button]:min-h-0" data-fact="due">
+        <span className="sr-only">Due: </span>
+        <MilestoneDue plan={plan} workspace={detail.workspace} />
+      </span>
+      <InlinePriority {...editor} />
+      {pace && pace.verdict !== "no_target" ? (
+        <FactItem property="Pace" value={PACE_WORDS[pace.verdict]} verb="Show the goal" onClick={() => openDetailTab("overview")}>
+          {PACE_WORDS[pace.verdict]}
+        </FactItem>
+      ) : null}
+    </>
+  );
+}
+
+/** An idea's facts: it is an idea, where it is scheduled, its planned window and its parent. Each opens Plan. */
+function IdeaFacts({ detail }: { detail: IssueDetail }) {
+  const record = planRecordOf(detail)!;
+  const { idea } = record;
+  const toPlan = () => openDetailTab("plan");
+  const window = idea.planned.start || idea.planned.target ? planWindowWords(idea.planned) : null;
+  return (
+    <>
+      <FactText property="Kind">
+        <span aria-hidden className="text-text-secondary">
+          ◇
+        </span>
+        Idea
+      </FactText>
+      {record.horizon ? (
+        <FactItem property="Horizon" value={record.horizon.name} verb="Show the plan" onClick={toPlan}>
+          <span className="min-w-0 truncate">◇ {record.horizon.name}</span>
+        </FactItem>
+      ) : null}
+      {window ? (
+        <FactItem property="Planned" value={window} verb="Show the plan" onClick={toPlan}>
+          {window}
+        </FactItem>
+      ) : null}
+      {record.parent ? (
+        <FactItem property="Part of" value={record.parent.title} verb="Show the plan" onClick={toPlan}>
+          <span className="text-text-secondary">in</span>
+          <span className="min-w-0 truncate">{record.parent.title}</span>
+        </FactItem>
+      ) : null}
+    </>
+  );
 }
 
 /**
- * While a reserve is held: give back what the scroll no longer needs on every scroll, every
- * resize of the scroller (a phone keyboard, a rotated phone, a resized window) and every change
- * in the panels' height (the new tab's data landing), and let go once the active tab's own
- * content covers it. When the scroller grows again and the browser has pulled the scroll back
- * to fit, grow the reserve before paint and put the scroll back where it was being held.
+ * Properties ▾ at the end of the facts line. On a desk it opens the panel in place (and is
+ * remembered); on a phone it opens the sheet.
  */
-function useReserveRelease(
-  reserve: number | null,
-  setReserve: (update: number | null | ((current: number | null) => number | null)) => void,
-  sentinelRef: RefObject<HTMLElement | null>,
-  panelsRef: RefObject<HTMLElement | null>,
-  anchorRef: RefObject<ReserveAnchor>,
-): void {
-  const holding = reserve !== null;
-  useEffect(() => {
-    const sentinel = sentinelRef.current;
-    const scroller = sentinel ? scrollerOf(sentinel) : null;
-    const panels = panelsRef.current;
-    if (!holding || !sentinel || !scroller || !panels) return;
-    const natural = () => panels.querySelector<HTMLElement>('[role="tabpanel"][data-state="active"]')?.offsetHeight ?? 0;
-    // The scroller's size when last looked at. A scroll event can be the browser clamping the
-    // scroll after a resize (it may arrive before or after the ResizeObserver does), so a
-    // resize is told apart by the size having changed, not by which event reported it.
-    // Only a change of HEIGHT alone (a keyboard, a window made shorter and taller again) puts
-    // the scroll back: a change of width reflows the whole task, and a pixel position from
-    // the old layout means nothing in the new one.
-    let size = { width: scroller.clientWidth, height: scroller.clientHeight };
-    const sync = () => {
-      const now = { width: scroller.clientWidth, height: scroller.clientHeight };
-      const heightOnly = Math.abs(now.width - size.width) <= 0.5 && Math.abs(now.height - size.height) > 0.5;
-      size = now;
-      const top = scroller.scrollTop;
-      const stickAt = stickOffset(sentinel, scroller);
-      if (heightOnly) {
-        const restore = restoreAfterResize(top, scroller.scrollHeight - now.height, anchorTarget(anchorRef.current, stickAt));
-        const grown = restore === null ? 0 : reserveFor(restore, panelGeometry(scroller, panels));
-        if (restore !== null && grown > natural()) {
-          // Commit the taller reserve now, inside this frame, so the restored scroll fits.
-          flushSync(() => setReserve(grown));
-          scroller.scrollTop = restore;
-          return;
-        }
-      } else {
-        // The reader scrolled (or the task reflowed): hold what is on screen now.
-        anchorRef.current = anchorAfterScroll(anchorRef.current, top, stickAt);
-      }
-      const needed = reserveFor(top, panelGeometry(scroller, panels));
-      const covered = natural();
-      setReserve((current) => shrinkReserve(current, needed, covered));
-    };
-    scroller.addEventListener("scroll", sync, { passive: true });
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
-    observer?.observe(scroller);
-    // And when the tab's content lands: once it covers the scroll, the reserve goes at once.
-    observer?.observe(panels);
-    return () => {
-      scroller.removeEventListener("scroll", sync);
-      observer?.disconnect();
-    };
-  }, [holding, sentinelRef, panelsRef, anchorRef, setReserve]);
-}
-
-/** Whether the element after `sentinel` is stuck: the sentinel has scrolled out of the panel. */
-function useStuck(sentinel: RefObject<HTMLElement | null>): boolean {
-  const [stuck, setStuck] = useState(false);
-  useEffect(() => {
-    const element = sentinel.current;
-    const root = element?.closest(".staple-detail-scroll");
-    if (!element || !root || typeof IntersectionObserver !== "function") return;
-    const observer = new IntersectionObserver(([entry]) => setStuck(!entry!.isIntersecting && entry!.boundingClientRect.top < (entry!.rootBounds?.top ?? 0) + 1), { root, threshold: 0 });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [sentinel]);
-  return stuck;
+function PropertiesToggle({ open, sheet = false, controls, onToggle }: { open: boolean; sheet?: boolean; controls?: string; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      data-properties-toggle=""
+      aria-expanded={open}
+      aria-controls={open ? controls : undefined}
+      aria-haspopup={sheet ? "dialog" : undefined}
+      onClick={onToggle}
+      className={cn(
+        "focus-ring relative inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-label whitespace-nowrap text-text-secondary hover:bg-surface-hover hover:text-foreground aria-expanded:bg-surface-hover aria-expanded:text-foreground pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']",
+        !sheet && "ml-auto",
+      )}
+    >
+      Properties
+      <ChevronDown aria-hidden className={cn("size-3.5 motion-safe:transition-transform motion-safe:duration-150", open && !sheet && "rotate-180")} />
+    </button>
+  );
 }

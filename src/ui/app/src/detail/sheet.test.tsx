@@ -8,15 +8,17 @@
  */
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SessionContext } from "@/lib/session";
+import * as resources from "@/lib/useStaple";
 import { fakeSession } from "@/views/fake-session";
+import { detail, issue } from "./detail-fixture";
 import { panelClass, presentationFor, SHEET_BELOW, type DetailPresentation } from "./drawer";
 import { IssueDetailPanel } from "./IssueDetailPanel";
 
 const noop = () => {};
 
-function panel(presentation: DetailPresentation | undefined, mode: "drawer" | "full" = "drawer"): string {
+function panel(presentation: DetailPresentation | undefined, mode: "drawer" | "full" = "drawer", history = false): string {
   return renderToStaticMarkup(
     <SessionContext.Provider value={fakeSession()}>
       <IssueDetailPanel
@@ -24,7 +26,9 @@ function panel(presentation: DetailPresentation | undefined, mode: "drawer" | "f
         mode={mode}
         presentation={presentation}
         onToggleMode={noop}
-        nav={{ prev: null, next: null, index: -1, total: 0 }}
+        nav={{ prev: { workspace: "staple", ref: "APP-1" }, next: { workspace: "staple", ref: "APP-3" }, index: 14, total: 51 }}
+        back={history ? { label: "Parent", onClick: noop } : undefined}
+        onRecord={noop}
         onNavigate={noop}
         onClose={noop}
         onAuthError={noop}
@@ -66,6 +70,40 @@ describe("the sheet's chrome", () => {
     expect(sheet).toContain('data-detail-bar="sheet"');
   });
 
+  function loadedSheet(data = detail(), history = false) {
+    const read = vi.spyOn(resources, "useResource").mockReturnValueOnce({ data, loading: false, error: undefined, reload: noop });
+    try {
+      return panel("sheet", "drawer", history);
+    } finally {
+      read.mockRestore();
+    }
+  }
+
+  it("keeps only navigation in the bar, with the primary, comment and more actions together below the scroll area", () => {
+    const sheet = loadedSheet(detail({ issue: issue({ kind: "epic" }) }), true);
+    const bar = sheet.slice(0, sheet.indexOf("staple-detail-scroll"));
+    expect(bar).toContain("data-detail-history-back");
+    expect(bar).toContain(">15 of 51<");
+    expect(bar).toContain('data-detail-nav="prev"');
+    expect(bar).toContain('data-detail-nav="next"');
+    expect(bar.match(/<button /g)).toHaveLength(3);
+    expect(sheet).toContain("data-detail-open-page");
+    expect(sheet).toContain('aria-label="Close detail"');
+    expect(sheet.match(/data-overflow-menu/g)).toHaveLength(1);
+    const dock = sheet.slice(sheet.indexOf("data-detail-actionbar"));
+    expect(dock).toMatch(/data-primary="done".*data-dock-comment="".*data-overflow-menu=""/s);
+    expect(dock).toContain('aria-label="Write a comment"');
+  });
+
+  it("offers approval at a pending gate and keeps the review checklist on the sheet", () => {
+    const sheet = loadedSheet(detail({
+      issue: issue({ kind: "epic", status: "awaiting_approval" }),
+      gate: { state: "pending", owner: "VP", requestedBy: "Ada", requestedAt: "2026-09-02T10:00:00Z", resolvedAt: null, resolvedBy: null },
+    }));
+    expect(sheet).toContain('aria-label="Review gate"');
+    expect(sheet).toMatch(/data-detail-actionbar="".*data-primary="review"[^>]*>.*?Approve…<\/button>/s);
+  });
+
   it("leaves the drawer's controls exactly as they were", () => {
     for (const markup of [panel(undefined), panel("drawer")]) {
       expect(markup).not.toContain("data-detail-back");
@@ -78,6 +116,21 @@ describe("the sheet's chrome", () => {
   it("scrolls in one marked container the sheet rules can reach", () => {
     expect(panel("sheet")).toContain("staple-detail-scroll");
   });
+});
+
+describe("while the ticket loads", () => {
+  for (const presentation of ["drawer", "sheet"] as const) {
+    it(`keeps the bar and draws the header as three skeleton lines, so nothing jumps (${presentation})`, () => {
+      const markup = panel(presentation);
+      expect(markup).toContain("data-detail-nav");
+      const loading = /<div role="status"[^>]*data-detail-loading=""[\s\S]*$/.exec(markup)?.[0] ?? "";
+      expect(loading).toContain('aria-live="polite"');
+      // A title line, a status row (pill and sentence) and a facts line.
+      expect(loading.match(/data-slot="skeleton"/g)!.length).toBeGreaterThanOrEqual(3);
+      expect(loading).toContain(presentation === "sheet" ? "h-[26px]" : "h-[30px]");
+      expect(markup.indexOf("data-detail-nav")).toBeLessThan(markup.indexOf("data-detail-loading"));
+    });
+  }
 });
 
 describe("the sheet's stylesheet — dvh, safe areas, momentum scroll", () => {
@@ -107,6 +160,13 @@ describe("the sheet's stylesheet — dvh, safe areas, momentum scroll", () => {
     const phone = /@media \(max-width: 767\.98px\)\s*{([\s\S]*?)}\s*}/.exec(CSS.slice(CSS.indexOf(".staple-map-canvas")))?.[1] ?? "";
     expect(phone).toContain(".staple-map-canvas .react-flow__controls");
     expect(phone).toMatch(/top:\s*0;\s*bottom:\s*auto/);
+  });
+
+  it("draws the Properties sheet one 40px row per property, values at 15px and fields at 16px", () => {
+    const row = rule('[data-property-list="sheet"] > .staple-property-row');
+    expect(row).toMatch(/min-height:\s*40px/);
+    expect(row).toMatch(/grid-template-columns:\s*104px/);
+    expect(rule('[data-property-list="sheet"] input')).toMatch(/font-size:\s*16px/);
   });
 
   it("scrolls the tab strip inside itself so the sheet never scrolls sideways", () => {

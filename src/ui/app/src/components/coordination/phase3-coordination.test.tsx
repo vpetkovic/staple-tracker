@@ -181,9 +181,9 @@ describe("Paths and Files touched", () => {
 
   it("shows a breakdown task's paths and offers an optional paths editor for a new task", () => {
     const row = { key: "1", title: "API", estimate: null, dependsOn: [], acceptance: null, owner: null, notes: null, paths: ["src/api/**", "docs/api.md"] };
-    const read = draw(<BreakdownSection rows={[row]} editable={false} onSave={noop} inherits warnings={[]} />);
+    const read = draw(<BreakdownSection rows={[row]} revision="r1" editable={false} onSave={noop} inherits warnings={[]} />);
     expect(words(read)).toContain("src/api/**, docs/api.md");
-    const edit = draw(<BreakdownSection rows={[]} editable opened onSave={noop} inherits warnings={[]} />);
+    const edit = draw(<BreakdownSection rows={[]} revision="r1" editable opened onSave={noop} inherits warnings={[]} />);
     expect(edit).toContain('aria-label="Paths for 1"');
   });
 

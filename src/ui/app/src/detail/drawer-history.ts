@@ -1,11 +1,11 @@
 import type { Selection } from "@/lib/session";
 
-interface DrawerEntry extends Selection {
+export interface DrawerEntry extends Selection {
   label: string;
   tab: string;
 }
 
-interface DrawerHistory {
+export interface DrawerHistory {
   current: DrawerEntry | null;
   stack: readonly DrawerEntry[];
 }
@@ -16,8 +16,15 @@ export function readableDrawerRef(ref: string): string | null {
   return ref.startsWith("~") || /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(ref) ? null : ref;
 }
 
-/** Follow the open drawer's selection. A closed drawer or a full record page ends the visit. */
-export function visitDrawer(history: DrawerHistory, selection: Selection | null): DrawerHistory {
+/**
+ * Follow the open drawer's selection. A closed drawer or a full record page ends the visit.
+ *
+ * A new ticket opens on `tab`. Previous/Next (J/K) pass the tab the reader is on, so reading the
+ * Activity of five tickets in a row stays on Activity; a ticket without that tab opens on its
+ * first (use-tab-frame.ts), and that is the tab its entry then records. Anything else, such as a
+ * chip or a breadcrumb, starts on Overview.
+ */
+export function visitDrawer(history: DrawerHistory, selection: Selection | null, tab = "overview"): DrawerHistory {
   if (!selection) return emptyDrawer;
   const { current, stack } = history;
   if (current && current.workspace === selection.workspace) {
@@ -28,7 +35,7 @@ export function visitDrawer(history: DrawerHistory, selection: Selection | null)
     }
   }
   return {
-    current: { ...selection, label: readableDrawerRef(selection.ref) ?? "previous ticket", tab: "overview" },
+    current: { ...selection, label: readableDrawerRef(selection.ref) ?? "previous ticket", tab },
     stack: current ? [...stack, current].slice(-50) : stack,
   };
 }

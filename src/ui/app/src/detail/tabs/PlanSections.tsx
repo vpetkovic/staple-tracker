@@ -6,8 +6,8 @@
  * "+ Section" chips. Each save writes that one section whole. Also the scaffold preview, which
  * "Where it stands" holds.
  */
-import { Pencil, Plus, Trash2 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,8 +15,10 @@ import type { BreakdownRow, IdeaDetailData, PlanSections, ScaffoldPreviewData } 
 import { parsePaths } from "@/lib/paths";
 import { Markdown } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
+import { SectionHeading } from "../parts";
 import { offers } from "../plain-actions";
 import type { PlanWrite } from "../plan-record";
+import { usePlanBreakdown, type PlanBreakdownProps } from "./use-plan-breakdown";
 import { estimateHours, foldsLong, planSectionsOf, type PlanSectionEntry, type PlanSectionId } from "./plan-tab-model";
 
 /** The star a section shaping requires carries, read as words by assistive technology. */
@@ -29,23 +31,27 @@ export function Star() {
 }
 
 /**
- * A section of the document: its heading (13px, sentence case, the star where shaping requires
- * it, a quiet hint), its action on the right, then its content. `data-plan-anchor` is where a
- * section chip scrolls to.
+ * A section of the document, under the drawer's one section heading (13px semibold in the text
+ * colour, STA-810 §6): its words with the star where shaping requires it, a quiet count or hint,
+ * and its action at the right of the same line. `data-plan-anchor` is where a section link
+ * scrolls to.
  */
-export function Section({ label, star, children, testId, hint, action, className }: { label: string; star?: boolean; children: ReactNode; testId?: string; hint?: ReactNode; action?: ReactNode; className?: string }) {
+export function Section({ label, star, children, testId, hint, action, className }: { label: string; star?: boolean; children: ReactNode; testId?: string; hint?: string; action?: ReactNode; className?: string }) {
   return (
-    <section data-plan-section={testId} data-plan-anchor={testId} tabIndex={-1} className={cn("group/section outline-none", className)}>
-      <div className="mb-1.5 flex min-h-7 items-center gap-2">
-        <h3 className="m-0 flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-body font-semibold text-foreground">
-          <span className="inline-flex items-baseline gap-0.5">
-            {label}
-            {star ? <Star /> : null}
-          </span>
-          {hint ? <span className="text-label font-normal text-text-tertiary">{hint}</span> : null}
-        </h3>
-        {action}
-      </div>
+    <section data-plan-section={testId} data-plan-anchor={testId} tabIndex={-1} className={cn("group/section min-w-0 outline-none", className)}>
+      <SectionHeading
+        count={hint}
+        action={action}
+        className="mb-2.5"
+      >
+        {label}
+        {star ? (
+          <>
+            {" "}
+            <Star />
+          </>
+        ) : null}
+      </SectionHeading>
       {children}
     </section>
   );
@@ -88,7 +94,7 @@ export function EditButton({ label, testId, onClick }: { label: string; testId: 
       type="button"
       variant="ghost"
       size="sm"
-      className="staple-plan-reveal -my-1 h-7 px-2 text-caption text-text-secondary"
+      className="staple-plan-reveal relative -my-1 h-7 px-2 text-caption text-text-secondary pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']"
       onClick={onClick}
       aria-label={`Edit ${label.toLowerCase()}`}
       data-plan-section-edit={testId}
@@ -102,7 +108,8 @@ export function EditButton({ label, testId, onClick }: { label: string; testId: 
 /** "Show all" and "Show less" for a folded part of a section. */
 export function FoldButton({ open, onToggle, testId, children }: { open: boolean; onToggle: () => void; testId: string; children?: ReactNode }) {
   return (
-    <Button type="button" variant="ghost" size="sm" className="mt-1 -ml-2.5 h-7 px-2.5 text-label text-text-secondary" aria-expanded={open} onClick={onToggle} data-plan-fold={testId}>
+    <Button type="button" variant="ghost" size="sm" className="relative mt-1 -ml-2 h-7 gap-1 px-2 text-label text-text-secondary pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']" aria-expanded={open} onClick={onToggle} data-plan-fold={testId}>
+      <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
       {open ? "Show less" : (children ?? "Show all")}
     </Button>
   );
@@ -192,7 +199,7 @@ function WriteBox({ onClick, testId, children }: { onClick: () => void; testId: 
 }
 
 /** A list section, one item per line while editing; `foldAfter` shows three and "Show all n" past that many. */
-export function ListSection({ label, star, items, editable, placeholder, onSave, testId, foldAfter, opened, onClose }: { label: string; star?: boolean; items: string[]; editable: boolean; placeholder: string; onSave: (items: string[]) => void; testId: string; foldAfter?: number; opened?: boolean; onClose?: () => void }) {
+export function ListSection({ label, star, items, editable, placeholder, onSave, testId, foldAfter, opened, onClose, marker = "bullet" }: { label: string; star?: boolean; items: string[]; editable: boolean; placeholder: string; onSave: (items: string[]) => void; testId: string; foldAfter?: number; opened?: boolean; onClose?: () => void; marker?: "bullet" | "ring" }) {
   const joined = items.join("\n");
   const toItems = (draft: string) => draft.split("\n").map((line) => line.replace(/^\s*[-*]\s+/, "").trim()).filter(Boolean);
   const prose = useProse({ value: joined, editable, onSave: (draft) => onSave(toItems(draft)), startEditing: opened });
@@ -225,7 +232,19 @@ export function ListSection({ label, star, items, editable, placeholder, onSave,
         ) : null
       ) : (
         <div data-plan-section-read={testId}>
-          <Markdown text={shown.map((item) => `- ${item}`).join("\n")} className="staple-detail-prose staple-plan-prose" />
+          {marker === "ring" ? (
+            // Criteria read as open rings: the tracker keeps no tick per criterion.
+            <ul className="staple-plan-prose staple-plan-criteria m-0 list-none space-y-2 p-0" data-plan-criteria="">
+              {shown.map((item, index) => (
+                <li key={`${index}-${item}`} className="flex min-w-0 items-start gap-2.5">
+                  <span aria-hidden className="mt-[3px] size-4 shrink-0 rounded-full border-[1.5px] border-border-strong" />
+                  <Markdown text={item} className="staple-detail-prose min-w-0 flex-1" />
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <Markdown text={shown.map((item) => `- ${item}`).join("\n")} className="staple-detail-prose staple-plan-prose" />
+          )}
           {folds ? (
             <FoldButton open={all} onToggle={() => setAll((value) => !value)} testId={testId}>
               Show all {items.length}
@@ -236,6 +255,9 @@ export function ListSection({ label, star, items, editable, placeholder, onSave,
     </Section>
   );
 }
+
+/** A breakdown longer than this by two or more shows this many rows, then "n more rows". */
+const BREAKDOWN_FOLD = 6;
 
 /** The fields a breakdown row has, in the order its editor lists them. */
 const FIELDS: Array<{ field: keyof BreakdownRow; label: string; placeholder: string }> = [
@@ -262,54 +284,19 @@ export function InheritedBadge() {
 
 const cellValue = (row: BreakdownRow, field: keyof BreakdownRow): string => (field === "dependsOn" ? row.dependsOn.join(", ") : ((row[field] as string | null) ?? ""));
 
-function withCell(row: BreakdownRow, field: keyof BreakdownRow, value: string): BreakdownRow {
-  if (field === "dependsOn") return { ...row, dependsOn: value.split(/\s*[,;]\s*/).map((item) => item.trim()).filter(Boolean) };
-  return { ...row, [field]: field === "key" || field === "title" ? value : value.trim() ? value : null };
-}
-
-function nextKey(rows: readonly BreakdownRow[]): string {
-  const numbers = rows.map((row) => /^(\d+)\.(\d+)$/.exec(row.key)).filter((match): match is RegExpExecArray => match !== null);
-  if (numbers.length === 0) return String(rows.length + 1);
-  const last = numbers.at(-1)!;
-  return `${last[1]}.${Number(last[2]) + 1}`;
-}
-
-const EMPTY_ROW = (rows: readonly BreakdownRow[]): BreakdownRow => ({ key: nextKey(rows), title: "", estimate: null, dependsOn: [], acceptance: null, owner: null, notes: null });
-
 /**
  * The task breakdown: a read table (#, Task, Est., After) whose row opens in place to its notes,
  * done-when and owner, and, where edits are offered, to the row's editor. Every change that
  * leaves a field saves the breakdown whole, against the revision this editor read.
  */
-export function BreakdownSection({ rows, editable, onSave, inherits, warnings, opened, onClose }: { rows: BreakdownRow[]; editable: boolean; onSave: (rows: BreakdownRow[]) => void; inherits: boolean; warnings: string[]; opened?: boolean; onClose?: () => void }) {
-  const [draft, setDraft] = useState(() => (opened && rows.length === 0 && editable ? [EMPTY_ROW(rows)] : rows));
-  /** The row open in place; one at a time. */
-  const [open, setOpen] = useState<number | null>(opened && rows.length === 0 && editable ? 0 : null);
-  // A new payload replaces the draft; the first render keeps the row a chip opened.
-  const seen = useRef(rows);
-  useEffect(() => {
-    if (seen.current === rows) return;
-    seen.current = rows;
-    setDraft(rows);
-  }, [rows]);
-  const commit = (next: BreakdownRow[]) => {
-    setDraft(next);
-    if (JSON.stringify(next) !== JSON.stringify(rows)) onSave(next);
-  };
-  const edit = (index: number, field: keyof BreakdownRow, value: string) => setDraft((current) => current.map((row, at) => (at === index ? withCell(row, field, value) : row)));
-  const save = (next = draft) => commit(next.filter((row) => row.key.trim() || row.title.trim()));
-  const savePaths = (index: number, value: string) => {
-    const paths = parsePaths(value);
-    save(draft.map((row, at) => at === index ? { ...row, paths: paths.length ? paths : undefined } : row));
-  };
-  const close = () => {
-    setOpen(null);
-    if (rows.length === 0 && draft.every((row) => !row.key.trim() && !row.title.trim())) onClose?.();
-  };
-  const remove = (index: number) => {
-    commit(draft.filter((_, at) => at !== index));
-    setOpen(null);
-  };
+export function BreakdownSection(props: PlanBreakdownProps & { inherits: boolean; warnings: string[] }) {
+  const { rows, editable, inherits, warnings } = props;
+  const { draft, open, toggle, add, edit, save, savePaths, close, remove } = usePlanBreakdown(props);
+  const [all, setAll] = useState(false);
+  if (!rows.length && !props.opened && !draft.length) return null;
+  // Long breakdowns fold past six rows, unless the row being edited is further down.
+  const folds = draft.length > BREAKDOWN_FOLD + 1 && !all && (open === null || open < BREAKDOWN_FOLD);
+  const shown = folds ? draft.slice(0, BREAKDOWN_FOLD) : draft;
   const total = estimateHours(rows);
   const missingAcceptance = draft.filter((row) => !row.acceptance).length;
   const gap = missingAcceptance === 0 || inherits ? "" : ` · ${missingAcceptance} without "done when"`;
@@ -326,10 +313,7 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
             variant="ghost"
             size="sm"
             className="-my-1 h-7 px-2 text-caption text-text-secondary"
-            onClick={() => {
-              setDraft((current) => [...current, EMPTY_ROW(current)]);
-              setOpen(draft.length);
-            }}
+            onClick={add}
             data-plan-add-row
           >
             <Plus aria-hidden className="size-3.5" />
@@ -339,34 +323,34 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
       }
     >
       {draft.length > 0 ? (
-        <div className="overflow-hidden rounded-lg border" data-plan-breakdown="read">
-          <table className="w-full table-fixed border-collapse text-body">
+        <div className="min-w-0" data-plan-breakdown="read">
+          <table className="staple-plan-breakdown w-full table-fixed border-collapse text-body">
             <thead>
-              <tr className="bg-surface-sunken text-left text-caption text-text-tertiary">
-                <th className="w-14 px-3 py-1.5 font-normal">#</th>
-                <th className="px-1.5 py-1.5 font-normal">Task</th>
-                <th className="w-14 px-1.5 py-1.5 font-normal">Est.</th>
-                <th className="staple-plan-wide w-24 px-3 py-1.5 font-normal">After</th>
+              <tr className="border-b border-border text-left text-label text-text-tertiary">
+                <th className="w-12 py-1.5 pr-2 font-normal">#</th>
+                <th className="px-2 py-1.5 font-normal">Task</th>
+                <th className="w-14 px-2 py-1.5 text-right font-normal">Est.</th>
+                <th className="staple-plan-wide w-20 py-1.5 pl-2 font-normal">After</th>
               </tr>
             </thead>
             <tbody>
-              {draft.map((row, index) => (
+              {shown.map((row, index) => (
                 <Fragment key={row.id ?? `new-${index}`}>
                   <tr
-                    className={cn("cursor-pointer border-t align-top hover:bg-surface-hover", open === index && "bg-surface-selected hover:bg-surface-selected")}
-                    onClick={() => setOpen(open === index ? null : index)}
+                    className={cn("cursor-pointer border-b border-border align-top hover:bg-surface-hover", open === index && "bg-surface-selected hover:bg-surface-selected")}
+                    onClick={() => toggle(index)}
                     data-plan-row={row.key}
                     data-plan-row-inherits={!row.acceptance && inherits ? "" : undefined}
                   >
-                    <td className="px-3 py-2 font-mono text-label text-text-secondary">{row.key}</td>
-                    <td className="min-w-0 px-1.5 py-2">
+                    <td className="py-2.5 pr-2 font-mono text-label leading-5 text-text-secondary">{row.key}</td>
+                    <td className="min-w-0 px-2 py-2.5">
                       <button
                         type="button"
                         className="focus-ring block min-h-0 w-full rounded-sm text-left"
                         aria-expanded={open === index}
                         onClick={(event) => {
                           event.stopPropagation();
-                          setOpen(open === index ? null : index);
+                          toggle(index);
                         }}
                         data-plan-row-open={row.key}
                       >
@@ -381,13 +365,13 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
                         )}
                       </button>
                     </td>
-                    <td className="px-1.5 py-2 tabular-nums">{row.estimate ?? <span className="text-text-tertiary">–</span>}</td>
-                    <td className="staple-plan-wide px-3 py-2 text-label text-text-tertiary">{row.dependsOn.join(", ") || "–"}</td>
+                    <td className="px-2 py-2.5 text-right tabular-nums">{row.estimate ?? <span className="text-text-tertiary">–</span>}</td>
+                    <td className="staple-plan-wide py-2.5 pl-2 font-mono text-label leading-5 text-text-tertiary">{row.dependsOn.join(", ") || "–"}</td>
                   </tr>
                   {open === index ? (
                     <tr className="bg-surface-selected" data-plan-row-detail={row.key}>
-                      <td colSpan={4} className="px-3 pt-0.5 pb-3">
-                        {editable ? <RowEditor row={row} inherits={inherits} onEdit={(field, value) => edit(index, field, value)} onSave={() => save()} onPaths={(value) => savePaths(index, value)} onDone={close} onRemove={() => remove(index)} /> : <RowRead row={row} inherits={inherits} />}
+                      <td colSpan={4} className="px-2 pt-0.5 pb-3">
+                        {editable ? <RowEditor row={row} inherits={inherits} onEdit={(field, value) => edit(index, field, value)} onSave={save} onPaths={(value) => savePaths(index, parsePaths(value))} onDone={close} onRemove={() => remove(index)} /> : <RowRead row={row} inherits={inherits} />}
                       </td>
                     </tr>
                   ) : null}
@@ -395,6 +379,13 @@ export function BreakdownSection({ rows, editable, onSave, inherits, warnings, o
               ))}
             </tbody>
           </table>
+          {folds ? (
+            <FoldButton open={false} onToggle={() => setAll(true)} testId="breakdown">
+              {draft.length - BREAKDOWN_FOLD} more rows
+            </FoldButton>
+          ) : all && draft.length > BREAKDOWN_FOLD + 1 ? (
+            <FoldButton open onToggle={() => setAll(false)} testId="breakdown" />
+          ) : null}
         </div>
       ) : (
         <p className="m-0 text-body text-text-secondary">No tasks yet.</p>
@@ -513,7 +504,7 @@ export function PlanSectionsView({ record, write }: { record: IdeaDetailData; wr
   const unwritten = editable ? entries.filter((entry) => entry.id !== "brief" && entry.id !== "decisions" && !entry.filled && !opened.has(entry.id)) : [];
   const text = (id: PlanSectionId, label: string, value: string | null, placeholder: string, onSave: (value: string) => void, extra: { star?: boolean; rows?: number; fold?: boolean } = {}) =>
     shown(id) ? <TextSection key={id} label={label} value={value} editable={editable} placeholder={placeholder} onSave={onSave} testId={id} opened={opened.has(id)} onClose={close(id)} {...extra} /> : null;
-  const list = (id: PlanSectionId, label: string, items: string[], placeholder: string, onSave: (items: string[]) => void, extra: { star?: boolean; foldAfter?: number } = {}) =>
+  const list = (id: PlanSectionId, label: string, items: string[], placeholder: string, onSave: (items: string[]) => void, extra: { star?: boolean; foldAfter?: number; marker?: "bullet" | "ring" } = {}) =>
     shown(id) ? <ListSection key={id} label={label} items={items} editable={editable} placeholder={placeholder} onSave={onSave} testId={id} opened={opened.has(id)} onClose={close(id)} {...extra} /> : null;
   return (
     <>
@@ -522,19 +513,17 @@ export function PlanSectionsView({ record, write }: { record: IdeaDetailData; wr
       ) : null}
       {text("goal", "Goal", plan.goal, "What done means, in one paragraph.", (goal) => save({ goal }), { star: true, rows: 3 })}
       {text("context", "Context and constraints", plan.context, "Layering, contracts, the ground rules that bind it.", (context) => save({ context }), { rows: 5, fold: true })}
-      {shown("breakdown") ? (
-        <BreakdownSection
-          rows={plan.breakdown}
-          editable={editable}
-          inherits={plan.acceptance.length > 0}
-          warnings={record.planWarnings}
-          opened={opened.has("breakdown")}
-          onClose={close("breakdown")}
-          // Saved against the breakdown this editor read: a newer edit made meanwhile refuses the save instead of being lost.
-          onSave={(breakdown) => void write("update", { ref: record.idea.id, plan: { breakdown }, breakdownBase: record.breakdownRevision })}
-        />
-      ) : null}
-      {list("acceptance", "Acceptance criteria", plan.acceptance, "How the whole is proven done.", (acceptance) => save({ acceptance }), { star: true })}
+      <BreakdownSection
+        rows={plan.breakdown}
+        revision={record.breakdownRevision}
+        editable={editable}
+        inherits={plan.acceptance.length > 0}
+        warnings={record.planWarnings}
+        opened={editable && opened.has("breakdown")}
+        onClose={close("breakdown")}
+        onSave={(breakdown, breakdownBase) => void write("update", { ref: record.idea.id, plan: { breakdown }, breakdownBase })}
+      />
+      {list("acceptance", "Acceptance criteria", plan.acceptance, "How the whole is proven done.", (acceptance) => save({ acceptance }), { star: true, marker: "ring" })}
       {list("dependencies", "Dependencies", plan.dependencies, "Other ideas or epics this waits on.", (dependencies) => save({ dependencies }))}
       {text("out-of-scope", "Out of scope", plan.outOfScope, "What this deliberately does not do.", (outOfScope) => save({ outOfScope }), { rows: 3 })}
       {text("risks", "Risks", plan.risks, "What could make it slip, and the early signal.", (risks) => save({ risks }), { rows: 3 })}
@@ -555,25 +544,29 @@ export function ScaffoldSection({ preview, open, onToggle, onConfirm, busy, wait
   const held = preview.problems.length > 0;
   return (
     <div className="mt-3" data-plan-scaffold data-plan-scaffold-held={held ? "" : undefined}>
-      <p className="m-0 text-label text-text-secondary">
-        {preview.epic.promoted ? `Already ${preview.epic.identifier}; scaffolding again adds only the tasks written since.` : "Promotes this idea into the epic and turns its task breakdown into the epic's tasks."}{" "}
-        {fresh} new task{fresh === 1 ? "" : "s"} of {count}.
-      </p>
-      {held ? (
-        <p className="m-0 mt-1.5 text-label text-flag-todo" data-plan-scaffold-problems>
-          {waiting ? "Held back" : "Held back, the plan is incomplete"}: {preview.problems.join("; ")}.
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+      <div className="min-w-0 flex-1 basis-60">
+        <p className="m-0 text-label text-pretty text-text-secondary">
+          {preview.epic.promoted ? `Already ${preview.epic.identifier}; scaffolding again adds only the tasks written since.` : "Promotes this idea into the epic and turns its task breakdown into the epic's tasks."}{" "}
+          {fresh} new task{fresh === 1 ? "" : "s"} of {count}.
         </p>
-      ) : null}
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" className="bg-card" onClick={onToggle} data-plan-scaffold-preview aria-expanded={open}>
+        {held ? (
+          <p className="m-0 mt-1.5 text-label text-flag-todo" data-plan-scaffold-problems>
+            {waiting ? "Held back" : "Held back, the plan is incomplete"}: {preview.problems.join("; ")}.
+          </p>
+        ) : null}
+      </div>
+      <div className="flex shrink-0 flex-wrap gap-2">
+        <Button size="sm" variant="outline" className="relative bg-card pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']" onClick={onToggle} data-plan-scaffold-preview aria-expanded={open}>
           {open ? "Hide the preview" : "Preview what it creates"}
         </Button>
         {open ? (
           // The confirm names this preview's fingerprint: the store refuses it if the plan changed since.
-          <Button size="sm" onClick={() => onConfirm(preview.fingerprint)} disabled={busy || held || fresh === 0} data-plan-scaffold-confirm>
+          <Button size="sm" className="relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']" onClick={() => onConfirm(preview.fingerprint)} disabled={busy || held || fresh === 0} data-plan-scaffold-confirm>
             {preview.epic.promoted ? `Create ${fresh} new task${fresh === 1 ? "" : "s"}` : `Create the epic and ${fresh} task${fresh === 1 ? "" : "s"}`}
           </Button>
         ) : null}
+      </div>
       </div>
       {open && preview.warnings.length > 0 ? (
         <ul className="m-0 mt-2 list-none space-y-0.5 p-0 text-caption text-flag-todo" data-plan-scaffold-warnings>
@@ -643,7 +636,7 @@ export function AddLine({ placeholder, onAdd, testId, icon, button, className }:
         if (text.trim() && (await onAdd(text.trim()))) setText("");
       }}
     >
-      <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-dashed border-border-strong bg-card px-2.5 text-text-tertiary focus-within:border-solid focus-within:border-ring pointer-coarse:h-10">
+      <label className="relative flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border border-dashed border-border-strong bg-card px-2.5 text-text-tertiary focus-within:border-solid focus-within:border-ring pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1 pointer-coarse:before:content-['']">
         {icon ?? <Plus aria-hidden className="size-3.5 shrink-0" />}
         <input
           value={text}
@@ -654,7 +647,7 @@ export function AddLine({ placeholder, onAdd, testId, icon, button, className }:
         />
       </label>
       {button ? (
-        <Button type="submit" size="sm" variant="outline">
+        <Button type="submit" size="sm" variant="outline" className="relative h-9 pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1 pointer-coarse:before:content-['']">
           {button}
         </Button>
       ) : null}

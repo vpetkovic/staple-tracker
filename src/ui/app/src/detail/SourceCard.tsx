@@ -1,4 +1,4 @@
-import { FileCode2, GitPullRequest, NotebookPen, Tags } from "lucide-react";
+import { FileCode2, GitPullRequest, Handshake, NotebookPen, Tags } from "lucide-react";
 import { Rev, toneOfWords, VerdictDot } from "@/components/coordination/standing";
 import { SeeWhatChanged } from "@/components/review/SeeWhatChanged";
 import { FollowUpHint } from "@/components/coordination/follow-up";
@@ -20,6 +20,7 @@ import { useSession } from "@/lib/session";
 import type { IssueDetail, ProducerStandingView, ProducerView, SourceDefinition } from "@/lib/types";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { cn } from "@/lib/utils";
+import { DetailCard, DetailNotice, SectionHeading } from "./parts/layout";
 import { RelativeTime } from "./parts/RelativeTime";
 import { personActor } from "./parts/person";
 
@@ -61,15 +62,20 @@ export function SourceCard({ detail, className }: { detail: IssueDetail; classNa
   const revokedNotice = detail.coordination?.notices?.some(notice => notice.kind === "agreement_revoked") ?? false;
   if (!show && !contractHolds.length) return null;
   return (
-    <div className={cn("mt-4 min-w-0 space-y-2 text-label break-words", className)}>
-      {/* A revoked or cancelled agreement on a claimed ticket is a notice card already (CoordinationNotices). */}
+    <div className={cn("mt-4 flex min-w-0 flex-col gap-2 break-words", className)}>
+      {/* A contract this ticket waits on: a notice in the slot, blocked once it cannot come.
+          A revoked or cancelled agreement on a claimed ticket is a notice card already (CoordinationNotices). */}
       {contractHolds.filter(hold => !revokedNotice || (hold.state !== "revoked" && hold.state !== "cancelled")).map(hold => (
-        <section key={hold.workspace + "/" + hold.producer} className="rounded-lg border bg-surface-hover p-3">
-          <strong>{hold.state === "cancelled" ? "Its source’s ticket was cancelled" :
-            hold.state === "revoked" ? "Its contract is no longer agreed" : "Contract pending"}</strong>
-          <div className="text-text-secondary">{hold.reason}{detail.issue.checkoutAgent && " · " + detail.issue.checkoutAgent + " keeps the claim"}</div>
-          {hold.workspace && <OpenTicket workspace={hold.workspace} identifier={hold.identifier} />}
-        </section>
+        <DetailNotice
+          key={hold.workspace + "/" + hold.producer}
+          tone={hold.state === "pending" ? "neutral" : "blocked"}
+          icon={<Handshake />}
+          data-contract-hold={hold.state}
+          title={hold.state === "cancelled" ? "Its source’s ticket was cancelled." :
+            hold.state === "revoked" ? "Its contract is no longer agreed." : "Contract pending."}
+          detail={<>{hold.reason}{detail.issue.checkoutAgent && " · " + detail.issue.checkoutAgent + " keeps the claim"}</>}
+          actions={hold.workspace ? <OpenTicket workspace={hold.workspace} identifier={hold.identifier} /> : null}
+        />
       ))}
       {show ? <Producer key={detail.issue.id} detail={detail} view={producer} /> : null}
     </div>
@@ -78,7 +84,7 @@ export function SourceCard({ detail, className }: { detail: IssueDetail; classNa
 
 function OpenTicket({ workspace, identifier }: { workspace: string; identifier: string }) {
   const session = useSession();
-  return <Button size="xs" variant="link" className="px-0" onClick={() => session.open(workspace, identifier)}>Open {identifier}</Button>;
+  return <Button size="sm" variant="ghost" onClick={() => session.open(workspace, identifier)}>Open {identifier}</Button>;
 }
 
 function Producer({ detail, view }: { detail: IssueDetail; view: ProducerStandingView }) {
@@ -96,12 +102,12 @@ function Producer({ detail, view }: { detail: IssueDetail; view: ProducerStandin
   const maybe = view.mayBeBehindCount ?? 0;
   const summary = [behind && `${behind} behind`, maybe && `${maybe} may be behind`, current && `${current} current`].filter(Boolean) as string[];
   return (
-    <section data-source-card="" aria-label="Source" className="min-w-0 rounded-lg border bg-card">
-      <div className="space-y-3 p-3">
-        <div className="flex flex-wrap items-center gap-2">
+    <DetailCard padded={false} data-source-card="" aria-label="Source" role="region" className="text-body">
+      <div className="flex flex-col gap-2 px-3.5 py-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Icon className="size-4 shrink-0 text-text-secondary" aria-hidden />
-          <strong className="min-w-0 font-medium">{def?.name ?? "Source"}</strong>
-          <span className="rounded-full bg-surface-hover px-2 py-0.5 text-caption">
+          <strong className="min-w-0 font-semibold text-foreground">{def?.name ?? "Source"}</strong>
+          <span className="rounded-full bg-surface-sunken px-2 py-0.5 text-caption text-text-secondary">
             {{ agreed: "Agreed", pending: "Not agreed yet", cancelled: "Cancelled", revoked: "Revoked", conflict: "Sync conflict", unknown: "Unknown source", unknown_status: "Unknown ticket status" }[state]}
           </span>
           {!locked && <div className="ml-auto flex flex-wrap gap-1">
@@ -112,7 +118,7 @@ function Producer({ detail, view }: { detail: IssueDetail; view: ProducerStandin
               : <Button size="sm" onClick={() => setDialog({ mode: "agree", view })}>Agree contract</Button>}
           </div>}
         </div>
-        {view.contested && <p>Resolve the source sync conflict before editing this agreement.</p>}
+        {view.contested && <p className="m-0 text-label text-text-secondary">Resolve the source sync conflict before editing this agreement.</p>}
         {raising && def?.kind === "manual" && <RaiseRevision detail={detail} next={nextManual(view.revision)} close={() => setRaising(false)} />}
         {def && <dl className="m-0 grid gap-x-6 gap-y-2 text-caption sm:grid-cols-[auto_auto_minmax(0,1fr)]" data-source-facts="">
           {source?.agreement && <div className="min-w-0">
@@ -140,11 +146,11 @@ function Producer({ detail, view }: { detail: IssueDetail; view: ProducerStandin
             </dd>
           </div>
         </dl>}
-        {state !== "agreed" && waits > 0 && <div>Not agreed yet. {waits === 1 ? "1 ticket waits" : waits + " tickets wait"} on this agreement.</div>}
+        {state !== "agreed" && waits > 0 && <p className="m-0 text-label text-foreground">Not agreed yet. {waits === 1 ? "1 ticket waits" : waits + " tickets wait"} on this agreement.</p>}
       </div>
-      <div className="border-t p-3" data-source-used-by="">
+      <div className="border-t px-3.5 pt-2.5 pb-2" data-source-used-by="">
         <div className="flex items-baseline gap-2">
-          <strong className="font-medium">Used by {usedBy.length}</strong>
+          <SectionHeading as="h4" count={usedBy.length} className="mb-1">Used by</SectionHeading>
           {summary.length ? <span className="text-caption text-text-secondary">
             {summary.map((part, index) => <span key={part} className={index === 0 && behind ? "text-[var(--plain-tight-fg)]" : undefined}>{index > 0 ? " · " : ""}{part}</span>)}
           </span> : null}
@@ -177,7 +183,7 @@ function Producer({ detail, view }: { detail: IssueDetail; view: ProducerStandin
         ))}
       </div>
       {!locked && dialog && <SourceDialog {...dialog} detail={detail} close={() => setDialog(null)} />}
-    </section>
+    </DetailCard>
   );
 }
 
