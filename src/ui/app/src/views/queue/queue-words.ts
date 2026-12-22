@@ -88,6 +88,8 @@ export interface RowState {
   tone: StateTone;
   /** The words, whole: what a screen reader and the title attribute say. */
   words: string;
+  /** The base words before any `tail` was appended, so the renderer never doubles `tail`. */
+  baseWords?: string;
   /** A claim: who holds it, and its initials for the tile. */
   holder?: string;
   initials?: string;
@@ -230,7 +232,7 @@ function phrase(base: RowState, parts: WordPart[], over: Partial<RowState> = {})
 
 function append(base: RowState, tail: WordPart[], cue?: StateCue): RowState {
   const with_ = [" · ", ...tail];
-  return { ...base, ...(cue ? { cue } : {}), tail: with_, words: `${base.words}${partsText(with_)}` };
+  return { ...base, ...(cue ? { cue } : {}), baseWords: base.baseWords ?? base.words, tail: with_, words: `${base.words}${partsText(with_)}` };
 }
 
 /**

@@ -169,7 +169,7 @@ export function StateCell({
             {state.quiet ? <span className="q-quiet"> · {state.quiet}</span> : null}
           </>
         ) : (
-          state.words
+          state.baseWords ?? state.words
         )}
         {state.tail ? <Phrase parts={state.tail} tabIndex={tabIndex} onJump={onJump} /> : null}
       </span>
