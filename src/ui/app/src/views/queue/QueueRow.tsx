@@ -7,7 +7,7 @@
  * menu. Under 860px of the page's own width it is two lines: the title (up to two lines), then
  * the reference and the state under the status glyph. The markup is the same.
  */
-import { ChevronRight, FastForward, GripVertical, MoreHorizontal, Plus, TriangleAlert } from "lucide-react";
+import { ChevronRight, FastForward, GripVertical, MoreHorizontal, Plus, ScanSearch, TriangleAlert } from "lucide-react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { KindGlyph } from "@/components/task-list/KindGlyph";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import type { CaptionLine, EntryBlock, StreamLine, TaskLine } from "./queue-lines";
 import type { PlanRow } from "./queue-model";
 import { PROGRESS_COLOR } from "@/views/progress-palette";
-import { countParts, countsOf, coveredWords, rollUp, rowState, streamCaption, type Counts, type RowState, type StateCue, type WordPart } from "./queue-words";
+import { countParts, countsOf, coveredWords, isReviewRow, rollUp, rowState, streamCaption, type Counts, type RowState, type StateCue, type WordPart } from "./queue-words";
 import type { EntryDrag } from "./queue-drag";
 
 /** The kinds that wear a glyph beside the reference: the containers and a bug. */
@@ -28,6 +28,15 @@ function KindMark({ kind }: { kind: IssueKind }) {
       <KindGlyph kind={kind} />
     </span>
   ) : null;
+}
+
+/** A review ticket wears `scan-search` beside its reference, where a bug wears its glyph (§3.4). */
+export function ReviewMark() {
+  return (
+    <span className="q-kind" title="A review: check a ticket against a source's new revision" data-queue-review="">
+      <ScanSearch aria-hidden className="size-3" />
+    </span>
+  );
 }
 
 /**
@@ -379,7 +388,7 @@ export function EntryRow({
         </span>
         <StatusIcon status={entry.status} className="q-glyph" />
         <span className="q-ref">{identifier}</span>
-        <KindMark kind={entry.kind} />
+        {plan.effective && isReviewRow(plan.effective) ? <ReviewMark /> : <KindMark kind={entry.kind} />}
         <span className="q-title" title={entry.title}>
           {entry.title}
         </span>
@@ -447,7 +456,7 @@ export function TaskRow({
         <StatusIcon status={row.status} className="q-glyph" />
         {foreign ? <WorkspaceTile workspace={row.workspace ?? null} /> : null}
         <span className="q-ref">{identifier}</span>
-        <KindMark kind={row.kind} />
+        {isReviewRow(row) ? <ReviewMark /> : <KindMark kind={row.kind} />}
         <span className="q-title" title={row.title}>
           {row.title}
         </span>

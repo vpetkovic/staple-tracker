@@ -138,7 +138,23 @@ export function reasonWithoutRef(row: Pick<EffectiveQueueRow, "identifier" | "re
 export function rowState(row: EffectiveQueueRow): RowState {
   const base = baseState(row);
   const coordination = row.detail?.coordination;
-  return coordination ? withCoordination(row, base, coordination) : base;
+  const state = coordination ? withCoordination(row, base, coordination) : base;
+  return isReviewRow(row) && row.eligibility !== "resolved" && !state.parts && !state.tail ? append(state, reviewParts(row)) : state;
+}
+
+/** A review ticket (§4.11): a task Staple filed to check a ticket against a source's new revision. */
+export const isReviewRow = (row: Pick<EffectiveQueueRow, "originKind">) => row.originKind === "source_review";
+
+/** How the change narrows to what the checked ticket watches, when the row carries it. */
+function narrowedOf(row: EffectiveQueueRow): { matched: number; total: number } | null {
+  const value = (row.detail as Record<string, unknown> | undefined)?.narrowed as { matched?: unknown; total?: unknown } | undefined;
+  return value && typeof value.matched === "number" && typeof value.total === "number" ? { matched: value.matched, total: value.total } : null;
+}
+
+/** "a review", and with room "a review, 2 of 9 changed files match". */
+function reviewParts(row: EffectiveQueueRow): WordPart[] {
+  const narrowed = narrowedOf(row);
+  return [narrowed ? `a review, ${narrowed.matched} of ${narrowed.total} changed files match` : "a review"];
 }
 
 function baseState(row: EffectiveQueueRow): RowState {
@@ -288,6 +304,11 @@ export function whyNext(next: EffectiveQueueRow, skipped: readonly EffectiveQueu
     return { wide: text, narrow: text };
   }
   const ahead = skipped.filter((row) => row.eligibility !== "resolved" && !row.unqueued);
+  // A review ticket says why it is safe to take: it checks a ticket, which stays as it is.
+  if (isReviewRow(next)) {
+    const at = ahead.length === 0 ? "First in the order" : `#${next.position} in the order`;
+    return { wide: `${at} · a review`, narrow: `${at} · a review` };
+  }
   if (ahead.length === 0) return { wide: "First in the order", narrow: "First in the order" };
   const counts = countsOf(ahead);
   const parts = [

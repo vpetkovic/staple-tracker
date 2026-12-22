@@ -14,6 +14,7 @@ import type { CheckpointLink, MilestoneView } from "@/lib/types";
 import { dayLabel } from "@/views/plan/plan-model";
 import { personActor } from "../../parts/person";
 import { CheckpointMarker } from "./MilestoneMarkers";
+import { SeeWhatChanged } from "@/components/review/SeeWhatChanged";
 import type { CheckpointLine } from "../milestone-model";
 
 type Props = { view: MilestoneView; workspace: string };
@@ -34,7 +35,7 @@ export function CheckpointPopover({ view, workspace, line, children }: Props & {
   );
 }
 
-function CheckpointForm({ view, workspace, line, close }: Props & { line: CheckpointLine; close: () => void }) {
+export function CheckpointForm({ view, workspace, line, close }: Props & { line: CheckpointLine; close: () => void }) {
   const session = useSession();
   const criterion = view.goal.criteria[line.position - 1]!;
   const links = view.checkpointLinks?.filter(link => link.checkpoint === line.position) ?? [];
@@ -48,15 +49,18 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const met = line.status === "met";
-  const ticket = mode === "Ticket" && links.find(link => link.identifier === value.trim().toUpperCase());
-  const valid = reopening ? !!note.trim() : mode === "Ticket" ? /^[a-z][a-z0-9]*-\d+(?:\+\d+)?$/i.test(value.trim()) : !!value.trim();
+  // A ticket from any workspace can be the evidence: `EXE-533`, or `exe:EXE-533` from another.
+  const cited = mode === "Ticket" ? ticketEvidence(value) : null;
+  const ticket = cited && links.find(link => link.identifier === cited.ref && (!cited.workspace || !link.workspace || link.workspace === cited.workspace));
+  const valid = reopening ? !!note.trim() : mode === "Ticket" ? cited !== null : !!value.trim();
+  const sourceMoved = reverify && line.source ? line.source : null;
 
   async function save() {
     if (saving || !valid) return;
     setError("");
     setSaving(true);
     try {
-      const evidence = mode === "Ticket" ? value.trim() : `${mode} · ${value.trim()}`;
+      const evidence = mode === "Ticket" && cited ? (cited.workspace ? `${cited.workspace}:${cited.ref}` : cited.ref) : `${mode} · ${value.trim()}`;
       await markCheckpoint({ ws: workspace, ref: view.milestone.id, position: line.position, criterionId: criterion.criterionId!,
         actor: personActor(), verdict: reopening ? "unknown" : "met", evidence: reopening ? [] : [evidence], note: !reopening && mode === "Note" ? "" : note.trim() });
       session.refresh();
@@ -102,10 +106,21 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
             </div>
           ))}
           {criterion.note && <div className="break-words">{criterion.note}</div>}
-          {reverify && to ? <div className="text-[var(--plain-tight-fg)]" data-checkpoint-source-at="">Source is at {to}</div> : null}
+          {reverify && to ? (
+            <div className="flex flex-wrap items-center gap-x-2 text-[var(--plain-tight-fg)]" data-checkpoint-source-at="">
+              Source is at {to}
+              {sourceMoved ? <SeeWhatChanged className="text-caption" target={{ source: sourceMoved, to, ...(line.tickets ? { for: line.tickets } : {}) }} /> : null}
+            </div>
+          ) : null}
+          {reverify && !to && line.evidence ? <div className="text-[var(--plain-tight-fg)]" data-checkpoint-why="">{line.evidence}</div> : null}
         </div>
       )}
-      {reverify && to && !criterion.marked ? <p className="m-0 text-caption text-[var(--plain-tight-fg)]" data-checkpoint-source-at="">Source is at {to}</p> : null}
+      {reverify && to && !criterion.marked ? (
+        <p className="m-0 flex flex-wrap items-center gap-x-2 text-caption text-[var(--plain-tight-fg)]" data-checkpoint-source-at="">
+          Source is at {to}
+          {sourceMoved ? <SeeWhatChanged className="text-caption" target={{ source: sourceMoved, to, ...(line.tickets ? { for: line.tickets } : {}) }} /> : null}
+        </p>
+      ) : null}
       {met && !reopening ? (
         <Button variant="outline" size="sm" onClick={() => setReopening(true)}>Reopen checkpoint</Button>
       ) : (
@@ -119,8 +134,10 @@ function CheckpointForm({ view, workspace, line, close }: Props & { line: Checkp
                 onClick={() => { if (kind !== mode) { setMode(kind); setValue(""); setError(""); } }}>{kind}</button>)}
             </div>
             <Input aria-label={mode === "Ticket" ? "Ticket number" : mode} value={value} onChange={e => setValue(e.target.value)}
-              placeholder={mode === "Ticket" ? "Ticket in any workspace" : mode === "CI run" ? "Run link or number" : "What did you verify?"} />
-            {ticket && !ticket.done && !ticket.unavailable && <p className="m-0 text-caption text-text-secondary">{ticket.identifier} is not done yet. Cited as evidence, it counts once it is done.</p>}
+              placeholder={mode === "Ticket" ? "Ticket in any workspace, such as exe:EXE-533" : mode === "CI run" ? "Run link or number" : "What did you verify?"} />
+            {ticket && !ticket.done && !ticket.unavailable && <p className="m-0 text-caption text-text-secondary" data-checkpoint-ticket-hint="open">{ticket.identifier} is not done yet. Cited as evidence, it counts once it is done.</p>}
+            {ticket && ticket.done && <p className="m-0 text-caption text-text-secondary" data-checkpoint-ticket-hint="done">{ticket.identifier} is done. It counts now.</p>}
+            {cited && !ticket && cited.workspace && <p className="m-0 text-caption text-text-secondary" data-checkpoint-ticket-hint="elsewhere">{cited.ref} is in {cited.workspace}. It counts once it is done.</p>}
           </>}
           {(reopening || mode !== "Note") && <Input aria-label={reopening ? "Reason" : "Optional note"} value={note} onChange={e => setNote(e.target.value)}
             placeholder={reopening ? "Why are you reopening it?" : "Optional note"} />}
@@ -174,4 +191,10 @@ export function ChangedCheckpoint({ view, workspace, link }: Props & { link: Che
       {error && <p role="alert" className="m-0 text-destructive">{error}</p>}
     </div>
   );
+}
+
+/** A ticket cited as evidence: `EXE-533`, `EXE-533+2`, or `exe:EXE-533` from another workspace. Null when it is not one. */
+export function ticketEvidence(raw: string): { workspace: string | null; ref: string } | null {
+  const match = /^(?:([a-z0-9][\w.-]*):)?([a-z][a-z0-9]*-\d+(?:\+\d+)?)$/i.exec(raw.trim());
+  return match ? { workspace: match[1] ?? null, ref: match[2]!.toUpperCase() } : null;
 }

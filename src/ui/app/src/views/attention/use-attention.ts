@@ -21,6 +21,7 @@
  * server took it: a refused one leaves both where they were.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openReview } from "@/components/review/SeeWhatChanged";
 import { personActor } from "@/detail/parts/person";
 import { dismissAttention, resolveCloudConflict } from "@/lib/api";
 import { scopeAttention, useAttentionRead } from "@/lib/attention";
@@ -130,6 +131,16 @@ export function useAttention(): AttentionState {
 
   const handlers: AttentionHandlers = {
     act: (row) => {
+      // Behind its source: Review opens the source review on the first ticket behind it (§4.13).
+      if (row.kind === "behind_source" && row.ref) {
+        const first = row.children?.[0];
+        openReview({
+          source: { ref: row.ref },
+          to: first?.toRevision ?? null,
+          ...(first ? { for: [{ ref: first.identifier, workspace: first.workspace ?? row.workspace }] } : {}),
+        });
+        return;
+      }
       const go = attentionGo(row);
       if (go?.to === "issue") session.open(go.workspace, go.ref);
       else if (go?.to === "run") {

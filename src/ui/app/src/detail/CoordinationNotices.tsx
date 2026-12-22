@@ -17,11 +17,12 @@
  */
 import { CircleCheck, Clock, Dot, FastForward, FileX, TriangleAlert, type LucideIcon } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { SourceAnswerForm, type AnswerKind, type AnswerTarget } from "@/components/coordination/SourceAnswerForm";
+import { portableRef, SourceAnswerForm, type AnswerKind, type AnswerTarget } from "@/components/coordination/SourceAnswerForm";
+import { SeeWhatChanged } from "@/components/review/SeeWhatChanged";
 import { VerdictDot } from "@/components/coordination/standing";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { action, decideOverlap } from "@/lib/api";
+import { answerSource, decideOverlap } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { statusCategory } from "@/lib/settings";
@@ -88,6 +89,18 @@ function NoticeCard({ detail, notice, refresh }: { detail: IssueDetail; notice: 
       <div className="flex items-center gap-2">
         {notice.kind === "may_be_behind" ? <VerdictDot tone="hollow" className="mx-[3px]" /> : Icon ? <Icon aria-hidden className={cn("size-4 shrink-0", warn ? "text-[var(--plain-tight-fg)]" : "text-text-tertiary")} /> : null}
         <h3 className="m-0 min-w-0 flex-1 text-label font-semibold">{notice.heading}</h3>
+        {notice.link?.verb === "see_changes" ? (
+          <SeeWhatChanged
+            target={{
+              source: { ref: notice.source.ref, workspace: notice.source.workspace },
+              // A draft is reviewed as the draft; a move at the revision it moved to.
+              to: notice.kind === "may_be_behind" ? null : notice.revision?.to ?? null,
+              for: [{ ref: detail.issue.identifier, workspace: detail.workspace }],
+            }}
+          >
+            {notice.link.label}
+          </SeeWhatChanged>
+        ) : null}
       </div>
       <p className="m-0 mt-1 text-text-secondary wrap-anywhere">
         {notice.kind === "speculative" ? <RefLinked text={notice.body} ref_={notice.source.ref} workspace={notice.source.workspace} /> : notice.body}
@@ -126,24 +139,37 @@ function NoticeCard({ detail, notice, refresh }: { detail: IssueDetail; notice: 
   );
 }
 
-/** File follow-up: a new ticket in this ticket's workspace, found in it, naming the source and both revisions. */
+/**
+ * File follow-up: a new ticket in this ticket's workspace, found in it, with the same relation to
+ * the source. Recorded as the answer to the revision, so trying again never makes a second one and
+ * this ticket reads `Behind · follow-up <REF>` until that ticket is done. It is not reopened.
+ */
 function FollowUpForm({ detail, notice, onCancel, onDone }: { detail: IssueDetail; notice: CoordinationNotice; onCancel: () => void; onDone: (saved: string) => void }) {
-  const from = notice.revision?.from ?? "?";
-  const to = notice.revision?.to ?? "?";
-  const [title, setTitle] = useState(`Follow up ${notice.source.name} ${to} in ${detail.issue.identifier}`);
+  const to = notice.revision?.to ?? null;
+  const ref = detail.issue.identifier;
+  const [title, setTitle] = useState(`Follow up ${notice.source.name}${to ? ` ${to}` : ""} in ${ref}`);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const done = statusCategory(detail.issue.status) === "done";
   async function save(event: FormEvent) {
     event.preventDefault();
     if (busy || !title.trim()) return;
     setBusy(true);
     setError("");
     try {
-      const created = await action<{ identifier?: string }>(
-        { ws: detail.workspace, actor: personActor() },
-        { type: "create", title: title.trim(), foundIn: detail.issue.identifier, description: `${notice.source.name} moved from ${from} to ${to} (its source is ${notice.source.ref}). Found in ${detail.issue.identifier}.` },
-      );
-      onDone(created?.identifier ? `${created.identifier} created.` : "Follow-up created.");
+      const actor = personActor();
+      const result = await answerSource({
+        ws: detail.workspace,
+        source: portableRef(notice.source.ref, notice.source.workspace),
+        ...(to ? { expected: to } : {}),
+        consumer: ref,
+        workspace: detail.workspace,
+        kind: "follow_up",
+        title: title.trim(),
+        ...(actor ? { actor } : {}),
+      });
+      const filed = "issue" in result ? result.issue?.identifier : undefined;
+      onDone(`${filed ? `${filed} created.` : "Follow-up created."}${done ? ` ${ref} stays done. It is not reopened.` : ""}`);
     } catch (failure) {
       setError(describeRefusal(failure).message);
       setBusy(false);
@@ -152,6 +178,9 @@ function FollowUpForm({ detail, notice, onCancel, onDone }: { detail: IssueDetai
   return (
     <form className="mt-2.5 flex flex-col gap-2" onSubmit={save} data-answer-form="follow_up" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onCancel(); } }}>
       <Input autoFocus aria-label="Title of the follow-up" value={title} onChange={(event) => setTitle(event.target.value)} className="h-8 min-h-0 text-base md:text-body" />
+      <p className="m-0 text-caption text-text-tertiary">
+        Found in {ref}. {done ? `${ref} stays done. It is not reopened.` : `${ref} keeps its status.`}
+      </p>
       {error ? <p role="alert" className="m-0 text-caption text-destructive">{error}</p> : null}
       <div className="flex items-center gap-1.5">
         <Button type="submit" size="sm" className="h-7 min-h-0" disabled={busy || !title.trim()}>Create follow-up</Button>

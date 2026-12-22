@@ -35,12 +35,16 @@
  * thing here, it does not get to cite this comment — it has to make its own argument.
  */
 import { ArrowUpRight, CircleAlert, CircleCheck, FileText, Hourglass, TriangleAlert } from "lucide-react";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
 import { StatusIcon, TaskList } from "@/components/task-list";
 import { AgentSessionStatus } from "@/components/AgentSessionStatus";
 import { Button } from "@/components/ui/button";
 import { childPullRequests, entriesByChild, subtreeEntries } from "@/integrations/pull-requests";
-import { getDocument } from "@/lib/api";
+import { answerSource, getDocument } from "@/lib/api";
+import { Input } from "@/components/ui/input";
+import { labEnabled } from "@/lib/labs";
+import { describeRefusal } from "@/lib/refusal";
+import { personActor } from "../parts/person";
 import type { AuthError } from "@/lib/api";
 import { blockingDescriptor, needsBorrowedDescriptor } from "@/lib/derived-blocked";
 import { Markdown } from "@/lib/markdown";
@@ -257,7 +261,7 @@ function WorklogPanel({
   );
 }
 
-export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
+export function OverviewTab({ detail, workspace, onAuthError, refresh }: TabProps) {
   const session = useSession();
   const { issue } = detail;
   // Each child's pull requests, a sub-parent's whole subtree included, for its row under "Tasks inside".
@@ -315,7 +319,7 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
       ) : null}
 
       {/* Its answers against its sources, and on a source its revisions (I-STA-9 §4.6). */}
-      <VerificationList detail={detail} />
+      <VerificationList detail={detail} refresh={refresh} />
       <SourceRevisions detail={detail} />
 
       {/* The rules an agent works this ticket under, and where each comes from. */}
@@ -431,29 +435,91 @@ export function OverviewTab({ detail, workspace, onAuthError }: TabProps) {
 }
 
 /**
- * Verification (I-STA-9 §4.6): one line per answer the ticket has against a source, newest
+ * Verification (DESIGN-SPEC §4.6): one line per answer the ticket has against a source, newest
  * first: the revision, the day, who, and the evidence or the reason. A withdrawn answer is
- * struck through.
+ * struck through. A person may withdraw an answer that stands (Verified, Not affected), with a
+ * reason; an agent cannot. The ticket is then asked about that revision again.
  */
-function VerificationList({ detail }: { detail: TabProps["detail"] }) {
+export function VerificationList({ detail, refresh }: { detail: TabProps["detail"]; refresh: () => void }) {
+  const session = useSession();
   const records = detail.verifications ?? [];
   if (!records.length) return null;
   const word = { verify: "Verified", not_affected: "Not affected", follow_up: "Follow-up" } as const;
+  const canWithdraw = labEnabled(session.labs, "coordination", detail.workspace);
   return (
     <section aria-label="Verification" className="mt-8" data-verification-list="">
       <SectionHeading action={<span className="text-text-tertiary">{records.length}</span>}>Verification</SectionHeading>
       <ul className="m-0 list-none divide-y overflow-hidden rounded-lg border p-0">
         {records.map((record) => (
-          <li key={record.id} className={cn("flex min-h-9 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1.5 text-label", record.withdrawn && "line-through opacity-60")} data-verification={record.kind}>
-            {record.revision ? <Rev pill={{ state: "current", text: record.revision }} /> : null}
-            <span className="font-medium">{word[record.kind as keyof typeof word] ?? record.kind}</span>
-            <span className="text-text-secondary">{dayLabel(record.at.slice(0, 10), false)}</span>
-            <span className="text-text-secondary">{record.actor}</span>
-            <span className="min-w-0 flex-1 truncate text-text-secondary">{record.evidence.length ? record.evidence.join(", ") : record.reason}</span>
-            <span className="text-caption text-text-tertiary">{record.source}</span>
+          <li key={record.id} className="min-w-0 px-3 py-1.5 text-label" data-verification={record.kind} data-verification-id={record.id}>
+            <div className={cn("flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5", record.withdrawn && "line-through opacity-60")}>
+              {record.revision ? <Rev pill={{ state: "current", text: record.revision }} /> : null}
+              <span className="font-medium">{word[record.kind as keyof typeof word] ?? record.kind}</span>
+              <span className="text-text-secondary">{dayLabel(record.at.slice(0, 10), false)}</span>
+              <span className="text-text-secondary">{record.actor}</span>
+              <span className="min-w-0 flex-1 truncate text-text-secondary">{record.evidence.length ? record.evidence.join(", ") : record.reason}</span>
+              <span className="text-caption text-text-tertiary">{record.source}</span>
+              {canWithdraw && !record.withdrawn && (record.kind === "verify" || record.kind === "not_affected") ? (
+                <WithdrawVerdict detail={detail} record={record} onDone={() => { refresh(); session.refresh(); }} />
+              ) : null}
+            </div>
           </li>
         ))}
       </ul>
     </section>
+  );
+}
+
+type VerificationRecordRow = NonNullable<TabProps["detail"]["verifications"]>[number];
+
+/** Withdraw, then a reason in place, then Withdraw again to record it (a person's act only). */
+function WithdrawVerdict({ detail, record, onDone }: { detail: TabProps["detail"]; record: VerificationRecordRow; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!open) {
+    return (
+      <Button variant="ghost" size="sm" className="h-6 min-h-0 px-1.5 text-caption" onClick={() => setOpen(true)} data-withdraw={record.id}>
+        Withdraw
+      </Button>
+    );
+  }
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !reason.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const actor = personActor();
+      await answerSource({
+        ws: detail.workspace,
+        source: record.sourceRef,
+        consumer: detail.issue.identifier,
+        workspace: detail.workspace,
+        kind: "withdraw",
+        supersedes: record.id,
+        reason: reason.trim(),
+        ...(actor ? { actor } : {}),
+      });
+      setOpen(false);
+      onDone();
+    } catch (failure) {
+      setError(describeRefusal(failure).message);
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="flex w-full basis-full flex-wrap items-center gap-1.5 pt-1 no-underline" onSubmit={save} data-withdraw-form={record.id}
+      onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } }}>
+      <span className="w-full text-caption text-text-secondary">
+        Withdraw {record.kind === "verify" ? `Verified at ${record.revision ?? "this revision"}` : "Not affected"}? The ticket is asked about {record.revision ?? "this revision"} again.
+      </span>
+      <Input autoFocus aria-label="Reason" placeholder="Why it no longer holds" value={reason} onChange={(event) => setReason(event.target.value)}
+        className="h-7 min-h-0 min-w-48 flex-1 text-base md:text-label" />
+      <Button type="submit" size="sm" className="h-7 min-h-0" disabled={busy || !reason.trim()} data-withdraw-confirm="">Withdraw</Button>
+      <Button type="button" variant="ghost" size="sm" className="h-7 min-h-0" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+      {error ? <p role="alert" className="m-0 w-full text-caption text-destructive">{error}</p> : null}
+    </form>
   );
 }

@@ -1,0 +1,157 @@
+/*
+ * THE SOURCE REVIEW (DESIGN-SPEC §4.10, boards 9-05 and 9-08). The dialog's frame, its two panes
+ * and the diff. Colours are the app's tokens, so light and dark read the same way: added lines on a
+ * faint green ground, removed lines on a faint red one, both at 10% of the verdict tints, and no
+ * syntax colours.
+ */
+
+.sr-dialog {
+  width: min(1120px, calc(100vw - 64px));
+  height: min(760px, calc(100dvh - 64px));
+  max-width: none;
+}
+
+.sr-body {
+  display: grid;
+  grid-template-columns: 296px minmax(0, 1fr);
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.sr-left {
+  min-height: 0;
+  overflow-y: auto;
+  border-right: 1px solid var(--border);
+}
+
+.sr-main {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.sr-files {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+}
+
+/* A file: a 32px header over its lines. */
+.sr-file + .sr-file {
+  border-top: 1px solid var(--border);
+}
+
+.sr-file-head {
+  display: flex;
+  min-height: 32px;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  text-align: left;
+  background: var(--surface-sunken, transparent);
+}
+
+.sr-file-head:hover {
+  background: var(--surface-hover);
+}
+
+.sr-lines {
+  overflow-x: auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.sr-line {
+  display: grid;
+  grid-template-columns: 40px 40px 16px minmax(0, max-content);
+  min-width: max-content;
+  white-space: pre;
+}
+
+.sr-line > .sr-no {
+  padding-right: 8px;
+  text-align: right;
+  color: var(--text-tertiary);
+  user-select: none;
+}
+
+.sr-line > .sr-sign {
+  color: var(--text-tertiary);
+  user-select: none;
+}
+
+.sr-line[data-sign="+"] {
+  background: color-mix(in oklab, var(--status-task-done) 10%, transparent);
+}
+
+.sr-line[data-sign="-"] {
+  background: color-mix(in oklab, var(--status-task-blocked) 10%, transparent);
+}
+
+.sr-line[data-sign="+"] > .sr-sign {
+  color: var(--status-task-done);
+}
+
+.sr-line[data-sign="-"] > .sr-sign {
+  color: var(--status-task-blocked);
+}
+
+.sr-hunk {
+  padding: 2px 12px;
+  color: var(--text-tertiary);
+  background: var(--surface-sunken, transparent);
+  white-space: pre;
+}
+
+.sr-add {
+  color: var(--status-task-done);
+}
+
+.sr-del {
+  color: var(--status-task-blocked);
+}
+
+/* The answer buttons: on is the same ground with a stronger border. */
+.sr-answer[aria-pressed="true"] {
+  border-color: color-mix(in oklab, var(--foreground) 55%, transparent);
+}
+
+/* A phone: one full-screen sheet, the ticket chooser above, the answers in a bottom bar. */
+@media (max-width: 767px) {
+  .sr-dialog {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+  }
+
+  .sr-body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .sr-left {
+    display: none;
+  }
+
+  /* The files take the room, so the answers sit at the bottom of the sheet. */
+  .sr-main {
+    flex: 1 1 auto;
+  }
+}
+
+/*
+ * The "Show all files" switch keeps its 16px look on a coarse pointer (the shell would draw every
+ * button 44px tall) and takes a finger-sized tap through an invisible inset instead.
+ */
+.sr-switch {
+  min-height: 0;
+}
+
+.sr-switch::before {
+  position: absolute;
+  inset: -14px -8px;
+  content: "";
+}

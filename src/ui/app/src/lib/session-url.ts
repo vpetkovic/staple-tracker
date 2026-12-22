@@ -198,3 +198,49 @@ export function isNavigation(before: ShellUrlState | null, after: ShellUrlState)
   // milestone the Milestones view is on.
   return before.ws !== after.ws || before.view !== after.view || before.run !== after.run || before.focus !== after.focus;
 }
+
+/**
+ * THE SOURCE REVIEW, IN THE ADDRESS (DESIGN-SPEC §4.10): `?review=fds:FDS-12&to=r2&for=exe:EXE-418`.
+ *
+ * `review` is the source's ticket, `<workspace>:<ref>` (a bare reference resolves by its prefix);
+ * `to` the revision under review (absent: the source's revision now); `for` the tickets that use it,
+ * each `<workspace>:<ref>`, repeated or comma-separated (absent: the first one behind). The page
+ * keeps them as it keeps every parameter it does not own, so a link opens the review over any page.
+ */
+export const REVIEW_PARAMS = { review: "review", to: "to", for: "for" } as const;
+
+export interface ReviewRequest {
+  /** The source's ticket, `<workspace>:<ref>` or a bare reference. */
+  source: string;
+  /** The revision under review: `r2`, `v1.21`. Absent: the source's revision now. */
+  to?: string | null;
+  /** The tickets that use it, chosen on arrival: `<workspace>:<ref>` each. */
+  for?: string[];
+}
+
+/** What the address asks the review to show, or `null` when no review is open. */
+export function readReviewUrl(search: string): ReviewRequest | null {
+  const params = new URLSearchParams(search);
+  const source = params.get(REVIEW_PARAMS.review)?.trim() ?? "";
+  if (!source) return null;
+  const to = params.get(REVIEW_PARAMS.to)?.trim() || null;
+  const chosen = params.getAll(REVIEW_PARAMS.for).flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
+  return { source, ...(to ? { to } : {}), ...(chosen.length ? { for: [...new Set(chosen)] } : {}) };
+}
+
+/** The href with the review's parameters set (or, given `null`, removed) and every other one kept. */
+export function withReviewRequest(href: string, request: ReviewRequest | null): string {
+  const url = new URL(href);
+  for (const key of Object.values(REVIEW_PARAMS)) url.searchParams.delete(key);
+  if (request) {
+    url.searchParams.set(REVIEW_PARAMS.review, request.source);
+    if (request.to) url.searchParams.set(REVIEW_PARAMS.to, request.to);
+    if (request.for?.length) url.searchParams.set(REVIEW_PARAMS.for, request.for.join(","));
+  }
+  return url.toString();
+}
+
+/** `<workspace>:<ref>` when the workspace is known, else the bare reference. */
+export function reviewRef(ref: string, workspace?: string | null): string {
+  return workspace && !ref.includes(":") ? `${workspace}:${ref}` : ref;
+}

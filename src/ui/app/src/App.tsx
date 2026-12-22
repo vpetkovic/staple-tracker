@@ -1,4 +1,5 @@
 import { RelateMount } from "@/components/relate/RelateMount";
+import { SourceReviewMount } from "@/components/review/SourceReviewMount";
 import { browserStorage, loadPlanMemory, savePlanMemory, withPlanLens } from "./views/plan/plan-memory";
 /**
  * The root: bootstrap, session state, and the mount points that sit above the shell.
@@ -1227,6 +1228,7 @@ export function App() {
         <MountBoundary label="Command palette" placement="overlay"><CommandPaletteMount /></MountBoundary>
         <MountBoundary label="New task" placement="overlay"><CreateIssueMount /></MountBoundary>
         <MountBoundary label="Relate" placement="overlay"><RelateMount /></MountBoundary>
+        <MountBoundary label="What changed" placement="overlay"><SourceReviewMount /></MountBoundary>
         <MountBoundary label="Link issue or PR" placement="overlay"><LinkExternalMount /></MountBoundary>
         <MountBoundary label="Task details" placement="overlay"><IssueDetailMount /></MountBoundary>
         {/*

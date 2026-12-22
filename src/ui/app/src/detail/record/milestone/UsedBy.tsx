@@ -8,6 +8,7 @@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Rev, SourceKindIcon, toneOfPill, toneOfWords, VerdictDot } from "@/components/coordination/standing";
 import { StatusIcon } from "@/components/task-list";
+import { SeeWhatChanged } from "@/components/review/SeeWhatChanged";
 import { useSession } from "@/lib/session";
 import { statusCategory, statusLabel } from "@/lib/settings";
 import type { TrackedSource } from "@/lib/types";
@@ -99,6 +100,20 @@ export function UsedBy({ source, compact = false }: { source?: TrackedSource; co
           </p>
         )}
         {source.incomplete && <p className="m-0 pt-1 text-caption text-text-secondary">and tickets in workspaces not on this computer</p>}
+        {behind > 0 && revision && (source.kind === "paths" || source.kind === "tags" || !source.kind) ? (
+          <p className="m-0 mt-1 border-t pt-2">
+            <SeeWhatChanged
+              className="text-caption"
+              target={{
+                source: { ref: source.producer.ref, workspace: source.producer.workspace || null },
+                to: revision,
+                for: source.consumers.filter((c) => c.state === "behind").map((c) => ({ ref: c.ref, workspace: c.workspace || null })),
+              }}
+            >
+              See what changed · {revision}{day ? ` · ${day}` : ""}
+            </SeeWhatChanged>
+          </p>
+        ) : null}
       </PopoverContent>
     </Popover>
   );

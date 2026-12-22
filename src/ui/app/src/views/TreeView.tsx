@@ -76,6 +76,9 @@ import { tasksState } from "./tree/tasks-state";
 import { openMilestoneMarker } from "./tree/milestone-marker";
 import { hasRecordPage, openRecordPage } from "@/lib/record-page";
 import { MineSwitch, MineToggle } from "@/components/members/MineToggle";
+import { labEnabled } from "@/lib/labs";
+import { ReviewTasksToggle, useHideReviewTasks, withoutReviewTasks } from "@/components/review/ReviewTasksToggle";
+import { isReviewTask } from "@/components/review/review-task";
 import { usePhoneChipsSlot } from "@/lib/phone-chips-slot";
 import { otherMembersRule, partitionMine, useMembersCache, useMineToggle } from "@/lib/members";
 
@@ -518,15 +521,26 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
    * many. A workspace with no member list on this machine has no toggle and loses nothing,
    * and All workspaces has none either — each workspace has its own members.
    */
+  /**
+   * REVIEW TICKETS, which Staple files to check a ticket against a source's new revision, can be
+   * left out of the list. Only where coordination is on and some are listed (progressive disclosure).
+   */
+  const [hideReview, setHideReview] = useHideReviewTasks(session.ws);
+  const reviewCount = useMemo(
+    () => (labEnabled(session.labs, "coordination", session.ws) ? filtered.filter((row) => isReviewTask(row.issue)).length : 0),
+    [filtered, session.labs, session.ws],
+  );
+  const listed = useMemo(() => withoutReviewTasks(filtered, hideReview && reviewCount > 0).rows, [filtered, hideReview, reviewCount]);
+
   const [mine, setMine] = useMineToggle(session.ws);
   // Unified workflow, phone: Mine | All joins the quick-filter strip after the lens; off, it is the list's own row.
   const chipsSlot = usePhoneChipsSlot();
   const mineSlot = unified ? chipsSlot : null;
   const mineSplit = useMemo(
-    () => (members && mine ? partitionMine(members, filtered) : null),
-    [members, mine, filtered],
+    () => (members && mine ? partitionMine(members, listed) : null),
+    [members, mine, listed],
   );
-  const rows = mineSplit ? mineSplit.mine : filtered;
+  const rows = mineSplit ? mineSplit.mine : listed;
 
   /**
    * Children whose parent a filter removed — V4's seam for V5's breadcrumb chip, and the
@@ -660,6 +674,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
         ) : (
           <MineToggle mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />
         )}
+        <ReviewTasksToggle count={reviewCount} hide={hideReview} onChange={setHideReview} />
         {queueRefusal ? (
           <div className="px-4 pt-3">
             <GuardRefusal refusal={queueRefusal} onDismiss={() => setQueueRefusal(null)} />

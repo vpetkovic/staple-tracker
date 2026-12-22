@@ -48,7 +48,8 @@ import { NO_FOLDS, revealKey, revealOf, rowKey, sectionLayout, takesPlace, withR
 import { queuePageParts, queuePageState } from "./queue-page-state";
 import { queueSummary } from "./queue-summary";
 import { issueFromEffective } from "./queue-tree";
-import { addableOptions, deferFor, hasOpenWork, moveAnnouncement, nothingPickable, whyNext } from "./queue-words";
+import { addableOptions, deferFor, hasOpenWork, isReviewRow, moveAnnouncement, nothingPickable, whyNext } from "./queue-words";
+import { openReviewTask } from "@/components/review/review-task";
 import {
   AddToQueue,
   AllStrip,
@@ -338,9 +339,13 @@ function SectionController({
   const open = useCallback(
     (identifier: string) => {
       const owner = session.workspaces.find((ref) => ref.prefix && identifier.startsWith(`${ref.prefix}-`))?.slug ?? workspace;
-      session.open(owner || workspace, identifier);
+      const openTicket = () => session.open(owner || workspace, identifier);
+      // A review ticket opens the source review on the ticket it checks (§4.11).
+      const row = view?.effective.find((each) => each.identifier === identifier && !each.foreign);
+      if (row && isReviewRow(row)) void openReviewTask(row, owner || workspace, openTicket);
+      else openTicket();
     },
-    [session, workspace],
+    [session, workspace, view],
   );
 
   // ---- showing a row: open what hides it, then scroll to it, focus it and flash it ----

@@ -31,6 +31,7 @@ import {
 import { type ReactNode, useId } from "react";
 import { ProviderMark } from "@/integrations/parts";
 import { AnswerButtons } from "@/components/coordination/SourceAnswerForm";
+import { SeeWhatChanged } from "@/components/review/SeeWhatChanged";
 import { Rev } from "@/components/coordination/standing";
 import { StatusIcon } from "@/components/task-list";
 import { statusCategory } from "@/lib/settings";
@@ -425,6 +426,21 @@ function ChildrenInPlace({ id, row, tabIndex, handlers }: { id: string; row: Att
         </div>
       ))}
       {more > 0 ? <p className="m-0 py-1 text-caption text-text-secondary">and {more} more</p> : null}
+      {behind && row.ref && shown[0] ? (
+        <p className="m-0 py-1 text-caption text-text-secondary" data-attention-see-changes="">
+          <SeeWhatChanged
+            tabIndex={tabIndex}
+            className="text-caption"
+            target={{
+              source: { ref: row.ref },
+              to: shown[0].toRevision,
+              for: [{ ref: shown[0].identifier, workspace: shown[0].workspace ?? row.workspace }],
+            }}
+          >
+            See what changed{shown[0].fromRevision && shown[0].toRevision ? ` · ${shown[0].fromRevision} → ${shown[0].toRevision}` : ""}
+          </SeeWhatChanged>
+        </p>
+      ) : null}
     </div>
   );
 }

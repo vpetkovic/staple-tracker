@@ -246,3 +246,15 @@ export function onOpenRelate(handler: (request: RelateRequest) => void) {
   window.addEventListener(RELATE, listener);
   return () => window.removeEventListener(RELATE, listener);
 }
+
+/** Open the source review ("See what changed", DESIGN-SPEC §4.10) over whatever page is showing. */
+const SOURCE_REVIEW = "staple:open-source-review";
+export type SourceReviewRequest = import("./session-url").ReviewRequest;
+export function openSourceReview(request: SourceReviewRequest): void {
+  window.dispatchEvent(new CustomEvent(SOURCE_REVIEW, { detail: request }));
+}
+export function onOpenSourceReview(handler: (request: SourceReviewRequest) => void): () => void {
+  const listener = (event: Event) => handler((event as CustomEvent<SourceReviewRequest>).detail);
+  window.addEventListener(SOURCE_REVIEW, listener);
+  return () => window.removeEventListener(SOURCE_REVIEW, listener);
+}

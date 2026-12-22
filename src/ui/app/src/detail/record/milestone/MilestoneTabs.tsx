@@ -22,6 +22,7 @@ import { ChangedCheckpoint, CheckpointPopover } from "./CheckpointPopover";
 import { AlertTriangle, ChevronDown, ChevronRight, FastForward, Plus } from "lucide-react";
 import { useCallback, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { AnswerButtons, SourceAnswerForm, type AnswerTarget } from "@/components/coordination/SourceAnswerForm";
+import { SeeWhatChanged } from "@/components/review/SeeWhatChanged";
 import { Rev, SourceKindIcon, toneOfWords, VerdictDot, VerdictWord } from "@/components/coordination/standing";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
@@ -749,6 +750,18 @@ function ContractRows({ source, open, workspace, refresh, children }: { source: 
                     <VerdictWord verdict={{ verdict: consumer.compatibility.split(" · ")[0]!, detail: null, tone: toneOfWords(consumer.compatibility), text: consumer.compatibility }} className="text-caption" />
                   ) : null}
                   {behind ? (
+                    <SeeWhatChanged
+                      className="ms-2 text-caption"
+                      target={{
+                        source: { ref: source.producer.ref, workspace: source.producer.workspace || null },
+                        to: source.revision ?? null,
+                        for: [{ ref: consumer.ref, workspace: consumer.workspace || null }],
+                      }}
+                    >
+                      Review
+                    </SeeWhatChanged>
+                  ) : null}
+                  {behind ? (
                     <AnswerButtons
                       className="mt-1"
                       target={{
@@ -807,7 +820,14 @@ function BehindSourceCards({ pins, workspace, refresh }: { pins: BehindPin[]; wo
           <section key={key} role="region" aria-label={`${source.name} moved to ${revision}`} className="flex flex-col gap-2 rounded-lg border border-[var(--warn-ground-border)] bg-[var(--warn-ground)] px-4 py-3" data-behind-source={source.id}>
             <p className="m-0 flex items-center gap-2 text-body font-semibold">
               <AlertTriangle aria-hidden className="size-4 text-[var(--plain-tight-fg)]" />
-              {source.name} moved to {revision}
+              <span className="min-w-0 flex-1">{source.name} moved to {revision}</span>
+              <SeeWhatChanged
+                target={{
+                  source: { ref: source.producer.ref, workspace: source.producer.workspace || null },
+                  to: revision ?? null,
+                  for: behind.map((pin) => ({ ref: pin.ref, workspace: pin.workspace || null })),
+                }}
+              />
             </p>
             <p className="m-0 text-label text-text-secondary">
               {behind.map((pin) => `${pin.ref} is ${statusLabel(pin.status).toLowerCase()} and was verified at ${pin.at}`).join(". ")}. {revision}
@@ -852,7 +872,8 @@ function BehindRow({ pin, workspace, refresh }: { pin: BehindPin; workspace: str
         { ws: pin.workspace || workspace, actor: personActor() },
         { type: "create", title: text.trim(), foundIn: pin.ref, description: `${pin.source.name} moved from ${pin.at} to ${revision} (its source is ${pin.source.producer.ref}). Found in ${pin.ref}.` },
       );
-      setDone(`Follow-up filed, found in ${pin.ref}`);
+      const stays = pin.isDone ?? statusCategory(pin.status) === "done";
+      setDone(`Follow-up filed, found in ${pin.ref}.${stays ? ` ${pin.ref} stays done. It is not reopened.` : ""}`);
       setAsking(null);
       refresh();
     } catch (failure) {
@@ -868,6 +889,9 @@ function BehindRow({ pin, workspace, refresh }: { pin: BehindPin; workspace: str
         <span className="font-mono text-caption text-text-tertiary">{pin.ref}</span>
         <span className="min-w-0 flex-1 truncate text-label">{pin.title}</span>
         <Rev pill={{ state: "behind", text: `${pin.at} → ${revision}` }} />
+        {pin.narrowed && !pin.narrowed.spared ? (
+          <span className="text-caption text-text-tertiary" data-pin-narrowed="">{pin.narrowed.matched} of {pin.narrowed.total} changed files match</span>
+        ) : null}
         {done ? <span role="status" className="text-caption text-text-secondary" data-answer-saved="">{done}</span> : (["verify", "follow-up", "not-affected"] as const).map((kind) => (
           <Button key={kind} variant="outline" size="sm" className={cn("h-7 min-h-0 px-2 text-label", TAP)} aria-pressed={asking === kind} onClick={() => start(kind)} data-pin-action={kind}>
             {kind === "verify" ? `Verify at ${revision}` : kind === "follow-up" ? "File follow-up" : "Not affected"}

@@ -2,6 +2,9 @@ import { SourceCard } from "./SourceCard";
 import { CoordinationNotices } from "./CoordinationNotices";
 import { ReadinessStrip } from "./ReadinessStrip";
 import { Rev, SourceKindIcon, VerdictWord } from "@/components/coordination/standing";
+import { FollowUpHint } from "@/components/coordination/follow-up";
+import { NarrowWatches } from "@/components/relate/WatchesEditor";
+import { labEnabled } from "@/lib/labs";
 import { BranchDiscoveryNote } from "@/integrations/BranchDiscoveryNote";
 import { ExternalLinkAdd, ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
 import { ideaPlanHref } from "./PlannedIdeaLinks";
@@ -891,7 +894,7 @@ export function Properties({
         ) : null}
         {detail.uses?.length ? (
           <PropertyRow label="Uses" span>
-            <UsesValue uses={detail.uses} />
+            <UsesValue uses={detail.uses} detail={detail} />
           </PropertyRow>
         ) : null}
         {detail.uses?.some((use) => use.watches.length) ? (
@@ -979,8 +982,10 @@ export function Properties({
  * The Uses row (I-STA-9 §4.6): each source this ticket uses, its revision pill and its verdict,
  * `FDS equipment vocabulary  r1 → r2  ● Behind`. The name opens the source's ticket.
  */
-function UsesValue({ uses }: { uses: NonNullable<IssueDetail["uses"]> }) {
+function UsesValue({ uses, detail }: { uses: NonNullable<IssueDetail["uses"]>; detail: IssueDetail }) {
   const session = useSession();
+  // Narrowing an existing relation writes it, so it needs coordination on in this ticket's workspace.
+  const canNarrow = labEnabled(session.labs, "coordination", detail.workspace);
   return (
     <span className="flex min-w-0 flex-col gap-1" data-uses="">
       {uses.map((use) => (
@@ -995,9 +1000,37 @@ function UsesValue({ uses }: { uses: NonNullable<IssueDetail["uses"]> }) {
             {use.source}
           </button>
           <Rev pill={use.pill} />
-          <VerdictWord verdict={use.compatibility} figure={false} className="text-label" />
+          {use.followUpRef || use.verifiedVia ? (
+            <FollowUpHint followUpRef={use.followUpRef} verifiedVia={use.verifiedVia} revision={use.revision} workspace={detail.workspace} className="text-label" />
+          ) : (
+            <VerdictWord verdict={use.compatibility} figure={false} className="text-label" />
+          )}
           {use.speculative ? <span className="text-caption text-text-tertiary">speculative</span> : null}
+          {use.narrowed && !use.followUpRef && !use.verifiedVia ? (
+            <span className="w-full text-caption text-text-tertiary" data-use-narrowed="">
+              {use.narrowed.spared
+                ? `${use.revision ?? "The change"} changed nothing it watches`
+                : `${use.narrowed.matched} of ${use.narrowed.total} changed files match`}
+            </span>
+          ) : null}
           {use.hint ? <span className="w-full text-caption text-text-tertiary">{use.hint}</span> : null}
+          {canNarrow && (use.kind === "paths" || use.kind === "tags") ? (
+            <NarrowWatches
+              ws={detail.workspace}
+              consumer={detail.issue.identifier}
+              producer={use.ref}
+              type={use.type}
+              paths={use.watches}
+              suggestions={use.sourceTracks}
+              ticket={detail.issue.identifier}
+              onSaved={() => session.refresh()}
+              trigger={
+                <button type="button" className="focus-ring rounded-sm text-caption text-text-tertiary hover:text-foreground hover:underline" data-narrow-use={use.ref}>
+                  Narrow what it watches
+                </button>
+              }
+            />
+          ) : null}
         </span>
       ))}
     </span>

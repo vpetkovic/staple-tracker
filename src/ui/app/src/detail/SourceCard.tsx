@@ -1,5 +1,7 @@
 import { FileCode2, GitPullRequest, NotebookPen, Tags } from "lucide-react";
 import { Rev, toneOfWords, VerdictDot } from "@/components/coordination/standing";
+import { SeeWhatChanged } from "@/components/review/SeeWhatChanged";
+import { FollowUpHint } from "@/components/coordination/follow-up";
 import { StatusIcon } from "@/components/task-list";
 import { statusCategory } from "@/lib/settings";
 import { dayLabel } from "@/views/plan/plan-model";
@@ -146,6 +148,18 @@ function Producer({ detail, view }: { detail: IssueDetail; view: ProducerStandin
           {summary.length ? <span className="text-caption text-text-secondary">
             {summary.map((part, index) => <span key={part} className={index === 0 && behind ? "text-[var(--plain-tight-fg)]" : undefined}>{index > 0 ? " · " : ""}{part}</span>)}
           </span> : null}
+          {behind > 0 && view.revision && (def?.kind === "paths" || def?.kind === "tags") ? (
+            <SeeWhatChanged
+              className="ms-auto text-caption"
+              target={{
+                source: { ref: detail.issue.identifier, workspace: detail.workspace },
+                to: view.revision,
+                for: usedBy.filter(item => item.state === "behind").map(item => ({ ref: item.identifier, workspace: item.workspace })),
+              }}
+            >
+              Review {view.revision}
+            </SeeWhatChanged>
+          ) : null}
         </div>
         {usedBy.map(item => (
           <button key={item.workspace + item.issueId} className="focus-ring flex min-h-9 w-full flex-wrap items-center gap-x-2 gap-y-0.5 py-1 text-left hover:underline" data-source-user={item.identifier} data-state={item.state ?? "current"}
@@ -158,6 +172,7 @@ function Producer({ detail, view }: { detail: IssueDetail; view: ProducerStandin
             {item.compatibility
               ? <span className="flex shrink-0 items-center gap-1 text-caption text-text-secondary"><VerdictDot tone={toneOfWords(item.compatibility)} />{item.compatibility.split(" · ")[0]}</span>
               : <span className="max-w-24 truncate text-caption">{item.claimedBy ?? item.status}</span>}
+            <StandingHint item={item} revision={view.revision ?? null} />
           </button>
         ))}
       </div>
@@ -222,6 +237,9 @@ function RaiseRevision({ detail, next, close }: { detail: IssueDetail; next: str
  */
 export function SourceRevisions({ detail }: { detail: IssueDetail }) {
   const history = detail.producer?.history ?? [];
+  // Only a source in a repository has files to compare.
+  const kind = detail.producer?.source?.definition.kind;
+  const comparable = kind === "paths" || kind === "tags";
   if (!history.length) return null;
   return (
     <section aria-label="Revisions" className="mt-8" data-source-revisions="">
@@ -234,6 +252,12 @@ export function SourceRevisions({ detail }: { detail: IssueDetail }) {
             {entry.at ? <span className="text-text-secondary">{day(entry.at)}</span> : null}
             <span className="text-text-secondary">{entry.prNumber ? `merged in #${entry.prNumber}` : entry.message ?? (index === history.length - 1 ? "first revision" : "")}</span>
             {entry.actor ? <span className="ms-auto text-caption text-text-tertiary">{entry.actor}</span> : null}
+            {comparable && index < history.length - 1 ? (
+              <SeeWhatChanged
+                className={cn("text-caption", !entry.actor && "ms-auto")}
+                target={{ source: { ref: detail.issue.identifier, workspace: detail.workspace }, to: entry.label }}
+              />
+            ) : null}
           </li>
         ))}
       </ul>
@@ -407,4 +431,15 @@ export function SourceDialog({ detail, view, mode, close }: Props & { mode: Mode
       </DialogContent>
     </Dialog>
   );
+}
+
+/** What a Used by row adds after its verdict: its follow-up, or how the move narrowed to it. */
+function StandingHint({ item, revision }: { item: ProducerStandingView["usedBy"][number]; revision: string | null }) {
+  if (item.followUpRef || item.verifiedVia) {
+    return <FollowUpHint followUpRef={item.followUpRef} verifiedVia={item.verifiedVia} revision={revision} workspace={item.workspace} className="basis-full pl-5" />;
+  }
+  if (item.narrowed && item.state === "behind" && !item.narrowed.spared) {
+    return <span className="basis-full pl-5 text-caption text-text-tertiary" data-source-user-narrowed="">{item.narrowed.matched} of {item.narrowed.total} changed files match</span>;
+  }
+  return null;
 }

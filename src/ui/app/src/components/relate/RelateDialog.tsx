@@ -1,4 +1,4 @@
-import { ArrowLeftRight, ArrowRight, Check, Search } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, Check, ChevronDown, ChevronRight, Search } from "lucide-react";
 import { useState } from "react";
 import { relationQuestions, type RelationChoice } from "../../../../../core/coordination/relation-questions.js";
 import { WorkspaceFilterSelect } from "@/components/filters/WorkspaceFilterSelect";
@@ -17,6 +17,7 @@ import type { IssueRow } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { checkpointState, LineSample } from "./LineSample";
+import { WatchesEditor } from "./WatchesEditor";
 
 type Target = Connections["checkpoints"][number];
 const chip = "inline-flex min-w-0 items-center gap-2 rounded-md border bg-surface-raised px-2 py-1 text-label font-medium";
@@ -71,8 +72,15 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
   const verifying = type === "verified-with";
   const option = relationQuestions.find(item => item.type === type)!;
   const contract = type === "contract" ? selected : undefined;
-  const source = useResource(signal => contract ? getIssue({ ws: contract.workspace, ref: contract.issue.id }, signal) : Promise.resolve(null),
-    [contract && keyOf(contract), session.version], () => undefined, contract && keyOf(contract));
+  // Contract and May affect can narrow what they watch to paths of the source (§4.8 step 5).
+  const scoped = type === "contract" || type === "may-affect" ? selected : undefined;
+  const [watches, setWatches] = useState<string[]>([]);
+  const [narrowOpen, setNarrowOpen] = useState(false);
+  const source = useResource(signal => scoped ? getIssue({ ws: scoped.workspace, ref: scoped.issue.id }, signal) : Promise.resolve(null),
+    [scoped && keyOf(scoped), session.version], () => undefined, scoped && keyOf(scoped));
+  const tracked = source.data?.producer?.source?.definition;
+  const narrowable = !!scoped && (tracked?.kind === "paths" || tracked?.kind === "tags");
+  const suggestions = tracked?.kind === "paths" ? tracked.paths : [];
   const producer = source.data?.producer;
   // A Labs-off producer without a declared source omits the producer field.
   const agreement = producer?.state ?? "pending";
@@ -108,7 +116,7 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
       const link = verifying && checkpoint
         ? { ws: checkpoint.workspace, consumer: checkpoint.milestoneId, checkpoint: checkpoint.criterionId,
           producer: current.issue.identifier, expectedProducerId: current.issue.id }
-        : { ...pair!, replace: existing ?? undefined };
+        : { ...pair!, replace: existing ?? undefined, ...(narrowable && watches.length ? { scope: watches } : {}) };
       await saveRelation("set", { ...link, type, actor: personActor() });
       session.refresh();
       close();
@@ -179,6 +187,15 @@ export function RelateDialog({ initial, close }: { initial: RelateRequest; close
             </div>}
           </div>
         </>}
+        {current && narrowable && <div className="space-y-2" data-relate-narrow="">
+          <button type="button" className="focus-ring flex items-center gap-1.5 rounded-sm font-medium" aria-expanded={narrowOpen}
+            onClick={() => setNarrowOpen(!narrowOpen)} data-relate-narrow-toggle="">
+            {narrowOpen ? <ChevronDown className="size-3.5" aria-hidden /> : <ChevronRight className="size-3.5" aria-hidden />}
+            Narrow what it watches
+            <span className="font-normal text-text-tertiary">{watches.length ? watches.join(", ") : "the whole source"}</span>
+          </button>
+          {narrowOpen && <WatchesEditor paths={watches} onChange={setWatches} suggestions={suggestions} ticket={current.issue.identifier} disabled={busy} />}
+        </div>}
         {(error || failure) && <p className="text-label text-destructive" role="alert">{error || failure?.message}</p>}
       </div>
       <div className="border-t bg-surface-hover px-5 py-2 text-caption text-text-secondary" aria-live="polite">

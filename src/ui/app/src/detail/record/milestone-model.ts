@@ -67,6 +67,8 @@ export interface BehindPin {
   isDone?: boolean;
   /** The server's group: one per source revision. */
   group?: string;
+  /** How the move narrows to what it watches: `2 of 9 changed files match`. */
+  narrowed?: import("@/lib/types").NarrowedMatch;
 }
 
 /** The lane of the members no named stream lists. */
@@ -164,6 +166,7 @@ function behindPins(groups: readonly BehindGroup[], sources: readonly TrackedSou
     return group.tickets.map((ticket) => ({
       source: moved, ref: ticket.ref, workspace: ticket.workspace ?? "", title: ticket.title ?? ticket.ref, status: ticket.status ?? "unknown",
       at: ticket.at ?? ticket.verifiedAt ?? "?", isDone: ticket.isDone, group: group.id,
+      ...(ticket.narrowed ? { narrowed: ticket.narrowed } : {}),
     }));
   });
 }
@@ -506,6 +509,10 @@ export interface CheckpointLine {
   /** To re-verify: the revision it was verified at, and the source's now. */
   from?: string;
   to?: string;
+  /** To re-verify: the source that moved, for "See what changed". */
+  source?: { ref: string; workspace: string | null };
+  /** To re-verify: the tickets verified with it, for the review's selection. */
+  tickets?: Array<{ ref: string; workspace: string | null }>;
 }
 
 /** An open citation waits for completion. A lapsed or reworded mark needs another judgment. */
@@ -525,6 +532,7 @@ export function checkpointLines(view: MilestoneView, disclosure: Disclosure, mem
         position: criterion.position, text: criterion.text, status: "reverify" as const,
         evidence: moved ? `Verified at ${moved[1]}. Source is at ${moved[2]}` : (served.why ?? "Its source moved after it was met"),
         ...(moved ? { from: moved[1], to: moved[2] } : {}),
+        ...(served.revisions[0] ? { source: { ref: served.revisions[0].sourceIdentifier, workspace: null } } : {}),
       };
     }
     // A checkpoint verified with a ticket that is behind its source is to verify again (§7.4).
@@ -555,7 +563,14 @@ export function checkpointLines(view: MilestoneView, disclosure: Disclosure, mem
         .map((member) => member.identifier);
       evidence = open.length > 0 ? `Waits on ${open.join(" and ")}` : criterion.marked ? (criterion.why ?? "Not met") : "Not marked yet";
     }
-    return { position: criterion.position, text: criterion.text, status, evidence };
+    return {
+      position: criterion.position, text: criterion.text, status, evidence,
+      ...(behind ? {
+        from: behind.at, ...(behind.source.revision ? { to: behind.source.revision } : {}),
+        source: { ref: behind.source.producer.ref, workspace: behind.source.producer.workspace || null },
+        tickets: [{ ref: behind.ref, workspace: behind.workspace || null }],
+      } : {}),
+    };
   });
 }
 

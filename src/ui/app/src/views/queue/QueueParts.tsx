@@ -16,9 +16,9 @@ import { filterOptions, type SelectOption } from "@/components/ui/searchable-sel
 import { Skeleton } from "@/components/ui/skeleton";
 import type { EffectiveQueueRow, OverlapPolicy, QueuePolicy } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { Meter } from "./QueueRow";
+import { Meter, ReviewMark } from "./QueueRow";
 import type { QueueSummary } from "./queue-summary";
-import { bandWords, countParts, OVERLAP_POLICY_TEXT, type Why } from "./queue-words";
+import { bandWords, countParts, isReviewRow, OVERLAP_POLICY_TEXT, type Why } from "./queue-words";
 
 // ---------- the policy tag ----------
 
@@ -381,6 +381,7 @@ export function NextRow({ state, onOpen, onShow }: { state: NextState; onOpen: (
         <span className="q-ref" data-queue-next-ref>
           {row.identifier}
         </span>
+        {isReviewRow(row) ? <ReviewMark /> : null}
         <button
           type="button"
           className="q-title q-next-title"
