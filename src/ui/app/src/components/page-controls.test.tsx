@@ -9,7 +9,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { FilterChipStrip } from "@/components/filters/FilterChips";
-import { MineSwitch } from "@/components/members/MineToggle";
+import { MineHiddenLine, MineSwitch } from "@/components/members/MineToggle";
 import { Tabs } from "@/components/ui/tabs";
 import type { HorizonData, PlanData } from "@/lib/plan-types";
 import { SessionContext, type StapleSession } from "@/lib/session";
@@ -99,11 +99,55 @@ describe("the quick-filter strip's lead", () => {
     expect(html).toMatch(/role="group" aria-label="Whose work" data-mine-toggle="mine" data-mine-switch=""/);
     expect(html).toContain("h-7");
     expect(html).toContain("before:-inset-y-[11px]");
-    expect(html).toMatch(/aria-pressed="true" data-mine-option="mine"/);
+    expect(html).toMatch(/aria-pressed="true" title="[^"]*" data-mine-option="mine"/);
     expect(html).toMatch(/aria-pressed="false" aria-label="All, 2 assigned to jo hidden" title="2 assigned to jo hidden · show all" data-mine-option="all" data-mine-hidden="2"/);
-    expect(html).toContain('<span class="text-caption tabular-nums text-text-tertiary">2</span>');
+    expect(html).toContain('All<span class="text-caption tabular-nums text-text-tertiary">+2</span>');
+    expect(html).toContain('title="Yours to take: assigned to you, unassigned, or held by an agent" data-mine-option="mine"');
+    // Two teammates: one total on All, and the name says both.
+    const two = draw(<MineSwitch mine onChange={noop} hidden={[...hidden, { memberId: "k", name: "kim", count: 1 }]} />);
+    expect(two).toContain('aria-label="All, 2 assigned to jo, 1 assigned to kim hidden"');
+    expect(two).toContain(">+3</span>");
     // Under All nothing is hidden, so nothing is said.
-    expect(draw(<MineSwitch mine={false} onChange={noop} hidden={hidden} />)).not.toContain("data-mine-hidden");
+    const all = draw(<MineSwitch mine={false} onChange={noop} hidden={hidden} />);
+    expect(all).not.toContain("data-mine-hidden");
+    expect(all).not.toContain("+2");
+  });
+
+  it("says under the list what Mine hid, in whole words, with a 44px Show all", () => {
+    const line = (hidden: Array<{ memberId: string; name: string; count: number }>) => draw(<MineHiddenLine hidden={hidden} onShowAll={noop} />);
+    const text = (html: string) => html.replace(/<[^>]+>/g, "");
+    expect(text(line([{ memberId: "m", name: "jo", count: 2 }]))).toBe("2 tasks assigned to jo are hidden·Show all");
+    expect(text(line([{ memberId: "m", name: "jo", count: 1 }]))).toBe("1 task assigned to jo is hidden·Show all");
+    expect(text(line([{ memberId: "m", name: "jo", count: 2 }, { memberId: "k", name: "kim", count: 1 }]))).toBe("3 tasks assigned to jo (2) and kim (1) are hidden·Show all");
+    expect(text(line([{ memberId: "a", name: "a", count: 1 }, { memberId: "b", name: "b", count: 1 }, { memberId: "c", name: "c", count: 2 }]))).toContain("4 tasks assigned to a (1), b (1), and c (2) are hidden");
+    const html = line([{ memberId: "m", name: "jo", count: 2 }]);
+    expect(html).toContain("data-mine-hidden-line");
+    expect(html).toContain("text-label text-text-tertiary max-md:px-4 max-md:text-body");
+    // 16px of line and 14px each way on a desk; 20px and 12px each way on a phone: 44px both.
+    expect(html).toContain("before:-inset-y-[14px]");
+    expect(html).toContain("max-md:before:-inset-y-3");
+    expect(html).toContain("focus-ring");
+    // Nothing hidden, no line.
+    expect(line([])).toBe("");
+  });
+});
+
+describe("the My tasks chip beside Mine | All", () => {
+  const strip = (context: { me: string | null; meIsMember?: boolean }) =>
+    draw(<FilterChipStrip rows={[]} state={{ ...emptyFilters(), dims: { assignee: context.me ? [context.me] : [] } }} onChange={noop} presetContext={{ statuses: [], kinds: [], ...context }} />);
+
+  it("reads Assigned to me, with no Not me, when me is this machine's member", () => {
+    const html = strip({ me: "vp", meIsMember: true });
+    expect(html).toMatch(/data-filter-preset="mine" aria-pressed="true"[^>]*>.*Assigned to me</);
+    expect(html).not.toContain("My tasks");
+    expect(html).not.toContain("data-filter-not-me");
+  });
+
+  it("stays My tasks, with Not me, when the browser chose the name", () => {
+    const html = strip({ me: "vp" });
+    expect(html).toContain("My tasks");
+    expect(html).not.toContain("Assigned to me");
+    expect(html).toContain("Not vp?");
   });
 });
 

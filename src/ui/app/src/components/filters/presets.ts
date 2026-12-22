@@ -20,7 +20,9 @@
  * workspace's CONFIGURED statuses by category (a custom `pairing` status in the `active`
  * category is "in progress" too), and "Bugs" is offered only where `bug` is a configured
  * kind. "My tasks" needs to know who "me" is — the page has no login — so it asks once
- * which assignee is you and remembers the answer in this browser.
+ * which assignee is you and remembers the answer in this browser. In a shared workspace where
+ * the list draws Mine | All, "me" is this machine's member instead, and the chip reads
+ * "Assigned to me": beside Mine, "My tasks" would read as the same control twice.
  */
 import { BLOCKED_VALUE, UNASSIGNED, withDimension, type FilterState } from "@/lib/filters";
 import type { StatusCategory } from "@/lib/types";
@@ -40,8 +42,10 @@ export interface PresetContext {
   statuses: readonly { id: string; category: StatusCategory }[];
   /** Configured kind ids. */
   kinds: readonly string[];
-  /** The assignee this browser said is "me", or null. */
+  /** The assignee this browser said is "me", or this machine's member (`meIsMember`), or null. */
   me: string | null;
+  /** "Me" is this machine's member, because the list draws Mine | All: the chip says "Assigned to me". */
+  meIsMember?: boolean;
 }
 
 function statusesIn(context: PresetContext, category: StatusCategory, fallback: string): string[] {
@@ -55,7 +59,7 @@ export function filterPresets(context: PresetContext): FilterPreset[] {
   const presets: FilterPreset[] = [
     {
       id: MY_TASKS_ID,
-      label: "My tasks",
+      label: context.meIsMember && context.me ? "Assigned to me" : "My tasks",
       description: context.me ? `Tasks assigned to ${context.me}` : "Tasks assigned to you — you will be asked which name is yours",
       dims: context.me ? { assignee: [context.me] } : {},
     },
