@@ -93,11 +93,12 @@ describe("Activity", () => {
     expect(html).toContain("picked this up");
   });
 
-  it("reads as one sentence with real spaces round the dot and a lowercase 'just now'", () => {
+  it("reads as one sentence with real spaces and a lowercase 'just now'", () => {
     const html = render(ActivityTab, detail({ comments: [comment("c1", "VP", "user", "hi")] }));
     const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
     const text = header.replace(/<[^>]+>/g, "");
-    expect(text).toMatch(/^VP commented · just now$/);
+    // "commented" is for a screen reader; the bubble shows the name and the time.
+    expect(text).toMatch(/^VP commented just now$/);
     expect(text).not.toContain("Just now");
   });
 
@@ -109,9 +110,10 @@ describe("Activity", () => {
     expect(html).not.toContain('data-initials="UI"');
   });
 
-  it("keeps the composer at the bottom, labelled for a screen reader", () => {
+  it("puts the composer on top, above the newest-first timeline, labelled for a screen reader", () => {
     const html = render(ActivityTab, detail({ comments: [comment("c1", "VP", "user", "hi")] }));
-    expect(html.indexOf("data-timeline-kind")).toBeLessThan(html.indexOf('aria-label="Add a comment"'));
+    expect(html.indexOf('aria-label="Add a comment"')).toBeLessThan(html.indexOf("data-timeline-kind"));
+    expect(html).toContain("<textarea");
     expect(html).toContain(">Comment<");
   });
 });
@@ -304,7 +306,9 @@ describe("Files", () => {
   it("says so when a ticket has no files", () => {
     const html = render(FilesTab, detail());
     expect(html).toContain('data-empty-size="pane"');
-    expect(html).toContain(">No files on this ticket<");
+    expect(html).toContain(">No files yet<");
+    expect(html).toContain("attached to this ticket appear here");
+    expect(html).toContain("staple file attach STA-50 shot.png");
     expect(html).toContain('data-files=""');
     expect(html).not.toContain("data-file-group");
   });

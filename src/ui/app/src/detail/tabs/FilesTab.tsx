@@ -1,29 +1,44 @@
 /**
- * Files on a ticket: evidence and supporting material, not the ticket's writing.
+ * Files on a ticket: evidence and supporting material, not the ticket's writing (STA-810 §5).
  *
- * A filter row names the kinds that are actually here. Images sit in one short
- * strip and open in a lightbox. A video, PDF, or note opens in its own side
- * panel, beside the ticket, and the left edge of that panel sets the width.
- * A file that only downloads is not a row you can open. Every item has
- * Download and Open, and those fetch the bytes when pressed.
+ * A filter row names the kinds that are actually here, with the total at the right. Pictures
+ * and recordings share one grid of 16:10 frames: three across on a desk, two on a phone. Each
+ * frame is reserved before its bytes arrive, so lazy loading moves nothing. Before and After
+ * sit on the picture, the caption reads in two lines beneath it, then the file name and size.
+ * A picture opens in a lightbox; a recording, PDF or note opens in its own side panel beside
+ * the ticket. Files with no picture are rows under Other files. Download and Open appear on
+ * hover and focus at a desk, and are always there for a finger; they fetch on the press.
+ *
+ * State (filter, which viewer is open, focus return, Prev/Next keys, the focus trap's props)
+ * lives in ./use-files-tab.ts and bytes in ./file-bytes.ts. This file is markup.
  */
-import { useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Dialog } from "radix-ui";
-import { ArrowUpRight, Copy, Download, File, FileText, Image as ImageIcon, Paperclip, Video, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import {
+  ArrowUpRight,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  File as FileIcon,
+  FileCode,
+  FileText,
+  Paperclip,
+  Play,
+  Video,
+  X,
+} from "lucide-react";
 import { Markdown } from "@/lib/markdown";
 import type { IssueAttachment } from "@/lib/types";
-import { EmptyState } from "@/components/plain/States";
-import { PersonChip, RelativeTime, cn } from "../parts";
+import { DetailEmptyState, DetailRows, RelativeTime, SectionHeading, cn } from "../parts";
+import { hasNoNumber, planRecordOf, recordNoun } from "../plan-record";
+import { FilterChip, REACH } from "./ActivityTab";
 import { FILE_PANEL_MIN, clampFilePanelWidth } from "./file-panel";
 import { fileError, retainFile, useFileBytes } from "./file-bytes";
-import { useFilePanelLayout, useFilesTab } from "./use-files-tab";
 import { FILE_GROUPS, evidenceLabel, fileGroupId, formatFileSize, isMarkdownFile, type FileGroupId } from "./files";
+import { useFilePanelLayout, useFilesTab } from "./use-files-tab";
 import type { TabProps } from "./registry";
-import { recordNoun } from "../plan-record";
 import "./tabs.css";
-
-const personKind = (name: string) => (/[-_]/.test(name) ? "agent" : "human");
 
 type ViewerProps = ReturnType<typeof useFilesTab>;
 
@@ -36,23 +51,35 @@ function saveFile(url: string, filename: string): void {
   link.remove();
 }
 
+/** 0:42, 12:05, 1:02:10: a recording's length as a player shows it. */
+export function formatClock(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = String(total % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+/** "8 files · 2.4 MiB" */
+export function filesSummary(files: readonly Pick<IssueAttachment, "size">[]): string {
+  const bytes = files.reduce((sum, file) => sum + (Number.isFinite(file.size) ? file.size : 0), 0);
+  return `${files.length} ${files.length === 1 ? "file" : "files"} · ${formatFileSize(bytes)}`;
+}
+
+/** A picture or a recording sits in the grid; everything else is a row. */
+const inGrid = (file: IssueAttachment) => {
+  const group = fileGroupId(file.mediaType);
+  return group === "images" || group === "videos";
+};
+
 /**
- * Download and Open beside an item. The bytes are fetched on the press, not
- * while the list is on screen. Open keeps the new tab from the click itself,
- * then points it at the file, so the browser does not treat it as a popup.
+ * Download and Open for one file. The bytes are fetched on the press, not while the list is on
+ * screen. Open keeps the new tab from the click itself, then points it at the file, so the
+ * browser does not treat it as a popup.
  */
-function FileShortcuts({
-  workspace,
-  file,
-  readyUrl = null,
-}: {
-  workspace: string;
-  file: IssueAttachment;
-  readyUrl?: string | null;
-}) {
+function useFileShortcuts(workspace: string, file: IssueAttachment, readyUrl: string | null) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-
   const act = (mode: "download" | "open") => (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -84,110 +111,202 @@ function FileShortcuts({
       })
       .finally(() => setPending(false));
   };
+  return { error, pending, download: act("download"), open: act("open") };
+}
 
-  const buttonClass = "max-md:size-10 text-text-secondary";
+type Shortcuts = ReturnType<typeof useFileShortcuts>;
+
+/**
+ * The two shortcuts. `float` draws them as small raised squares on a picture, shown on hover
+ * and focus at a desk and always under a finger; `row` draws them as quiet icons at a row's end.
+ */
+function ShortcutButtons({ file, shortcuts, float = false }: { file: IssueAttachment; shortcuts: Shortcuts; float?: boolean }) {
+  const button = cn(
+    "focus-ring inline-flex items-center justify-center text-text-secondary hover:text-foreground disabled:opacity-50 [&>svg]:size-3.5",
+    REACH,
+    float
+      ? "size-[26px] rounded-[7px] border border-border bg-card shadow-xs"
+      : "size-7 rounded-md hover:bg-surface-hover [&>svg]:size-4",
+  );
   return (
-    <span data-file-shortcuts="" className="flex shrink-0 items-center">
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        className={buttonClass}
-        disabled={pending}
-        title="Download"
-        aria-label={`Download ${file.filename}`}
-        onClick={act("download")}
-      >
+    <span
+      data-file-shortcuts=""
+      className={cn(
+        "flex shrink-0 items-center",
+        float
+          ? "absolute top-1.5 right-1.5 gap-1 opacity-0 group-focus-within/file:opacity-100 group-hover/file:opacity-100 pointer-coarse:opacity-100 motion-safe:transition-opacity motion-safe:duration-150"
+          : "gap-0.5",
+      )}
+    >
+      <button type="button" className={button} disabled={shortcuts.pending} title="Download" aria-label={`Download ${file.filename}`} onClick={shortcuts.download}>
         <Download aria-hidden />
-      </Button>
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        className={buttonClass}
-        disabled={pending}
-        title="Open"
-        aria-label={`Open ${file.filename}`}
-        onClick={act("open")}
-      >
+      </button>
+      <button type="button" className={button} disabled={shortcuts.pending} title="Open in a new tab" aria-label={`Open ${file.filename}`} onClick={shortcuts.open}>
         <ArrowUpRight aria-hidden />
-      </Button>
-      {error ? (
-        <span role="alert" className="max-w-36 truncate text-caption text-destructive" title={error}>
-          {error}
-        </span>
-      ) : null}
+      </button>
     </span>
   );
 }
 
-function FileMeta({ file }: { file: IssueAttachment }) {
+function ShortcutError({ error }: { error: string | null }) {
+  if (!error) return null;
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-caption text-text-secondary">
-      <span className="tabular-nums">{formatFileSize(file.size)}</span>
-      {file.author ? (
-        <>
-          <span aria-hidden>·</span>
-          <PersonChip name={file.author} kind={personKind(file.author)} />
-        </>
-      ) : null}
-      <span aria-hidden>·</span>
-      <RelativeTime iso={file.createdAt} />
+    <span role="alert" className="block truncate text-caption text-destructive" title={error}>
+      {error}
     </span>
   );
 }
 
-function EvidenceBadge({ file }: { file: IssueAttachment }) {
+function EvidenceBadge({ file, className }: { file: IssueAttachment; className?: string }) {
   const label = evidenceLabel(file);
   if (!label) return null;
   return (
-    <span data-evidence-label={label} className="rounded-md bg-surface-sunken px-1.5 py-0.5 text-caption font-medium text-text-secondary">
+    <span
+      data-evidence-label={label}
+      className={cn(
+        "inline-flex h-[18px] items-center rounded-[5px] border border-border bg-[color-mix(in_oklab,var(--card)_88%,transparent)] px-1.5 text-caption font-medium text-text-secondary",
+        className,
+      )}
+    >
       {label === "before" ? "Before" : "After"}
     </span>
   );
 }
 
-function FileActions({
-  filename,
-  url,
-}: {
-  filename: string;
-  url: string | null;
-}) {
+/** A frame waiting for its bytes: the same 16:10 box, breathing, so nothing moves on arrival. */
+function Skeleton() {
+  return <span aria-hidden className="absolute inset-0 bg-surface-sunken motion-safe:animate-pulse" />;
+}
+
+/**
+ * A recording's first frame and its length, read off-screen: the grid shows a still, not a
+ * player, and the only `<video>` in the page is the one the side panel plays.
+ */
+function useVideoStill(url: string | null) {
+  const [still, setStill] = useState<{ url: string; poster: string | null; duration: number | null } | null>(null);
+  useEffect(() => {
+    if (!url || typeof document === "undefined") return;
+    let cancelled = false;
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    const finish = (poster: string | null) => {
+      if (cancelled) return;
+      setStill({ url, poster, duration: Number.isFinite(video.duration) ? video.duration : null });
+    };
+    video.addEventListener("loadedmetadata", () => {
+      video.currentTime = Math.min(0.1, (video.duration || 0) / 2);
+    }, { once: true });
+    video.addEventListener("seeked", () => {
+      try {
+        const width = 480;
+        const height = video.videoWidth ? Math.round((width * video.videoHeight) / video.videoWidth) : 300;
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        canvas.getContext("2d")?.drawImage(video, 0, 0, width, height);
+        finish(canvas.toDataURL("image/jpeg", 0.8));
+      } catch {
+        finish(null);
+      }
+    }, { once: true });
+    video.addEventListener("error", () => finish(null), { once: true });
+    video.src = url;
+    return () => {
+      cancelled = true;
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, [url]);
+  return still?.url === url ? still : null;
+}
+
+/** The caption in two lines, then `filename · size` (and the length of a recording). */
+function CellText({ file, duration, error }: { file: IssueAttachment; duration?: number | null; error: string | null }) {
+  const sub = [file.caption ? file.filename : null, formatFileSize(file.size), duration ? formatClock(duration) : null].filter(Boolean).join(" · ");
   return (
-    <div className="flex shrink-0 items-center gap-1">
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        className="max-md:h-10"
-        disabled={url === null}
-        aria-label={`Download ${filename}`}
-        onClick={() => url && saveFile(url, filename)}
-      >
-        <Download aria-hidden />
-        Download
-      </Button>
-      <Button
-        type="button"
-        size="sm"
-        variant="ghost"
-        className="max-md:h-10"
-        disabled={url === null}
-        aria-label={`Open ${filename}`}
-        onClick={() => url && window.open(url, "_blank")}
-      >
-        Open
-      </Button>
-    </div>
+    <>
+      <p className="m-0 mt-1.5 line-clamp-2 text-label text-foreground [overflow-wrap:anywhere]" title={file.caption || file.filename}>
+        {file.caption || file.filename}
+      </p>
+      <p className="m-0 mt-px truncate text-caption text-text-tertiary" title={sub}>
+        <span className="tabular-nums">{sub}</span>
+      </p>
+      <ShortcutError error={error} />
+    </>
   );
 }
 
-function Missing({ message }: { message: string }) {
+const FRAME = "relative aspect-[16/10] overflow-hidden rounded-[10px] border border-border bg-surface-sunken";
+const FRAME_BUTTON = "focus-ring absolute inset-0 block size-full rounded-[10px] text-left";
+
+function ImageCell({ file, workspace, onOpen }: { file: IssueAttachment; workspace: string; onOpen: ViewerProps["open"] }) {
+  const ref = useRef<HTMLLIElement>(null);
+  const { loaded, error } = useFileBytes(workspace, file.id, { lazy: true, ref });
+  const shortcuts = useFileShortcuts(workspace, file, loaded?.url ?? null);
   return (
-    <p data-file-missing="" className="text-reading text-text-secondary">
-      {message}
-    </p>
+    <li ref={ref} className="group/file min-w-0" data-file={file.id} data-file-kind="image">
+      <div className={FRAME}>
+        <button type="button" aria-label={`View ${file.filename}`} onClick={(event) => onOpen(file.id, event.currentTarget)} className={FRAME_BUTTON}>
+          {loaded ? <img src={loaded.url} alt="" className="absolute inset-0 size-full object-cover object-top" /> : error ? null : <Skeleton />}
+        </button>
+        <EvidenceBadge file={file} className="pointer-events-none absolute top-1.5 left-1.5" />
+        <ShortcutButtons file={file} shortcuts={shortcuts} float />
+      </div>
+      <CellText file={file} error={error ?? shortcuts.error} />
+    </li>
+  );
+}
+
+function VideoCell({
+  file,
+  workspace,
+  selected,
+  panelOpen,
+  onOpen,
+}: {
+  file: IssueAttachment;
+  workspace: string;
+  selected: boolean;
+  panelOpen: boolean;
+  onOpen: ViewerProps["open"];
+}) {
+  const ref = useRef<HTMLLIElement>(null);
+  const { loaded, error } = useFileBytes(workspace, file.id, { lazy: true, ref });
+  const still = useVideoStill(loaded?.url ?? null);
+  const shortcuts = useFileShortcuts(workspace, file, loaded?.url ?? null);
+  return (
+    <li ref={ref} className="group/file min-w-0" data-file={file.id} data-file-kind="video">
+      <div className={cn(FRAME, selected && "outline-2 outline-offset-1 outline-foreground")}>
+        <button
+          type="button"
+          data-file-row=""
+          data-file-kind="video"
+          aria-label={`Play ${file.filename}`}
+          aria-pressed={selected}
+          data-selected={selected ? "" : undefined}
+          // Radix makes the page inert behind the panel; the grid stays a way to switch files.
+          style={panelOpen ? { pointerEvents: "auto" } : undefined}
+          onClick={(event) => onOpen(file.id, event.currentTarget)}
+          className={FRAME_BUTTON}
+        >
+          {still?.poster ? (
+            <img src={still.poster} alt="" className="absolute inset-0 size-full object-cover object-top" />
+          ) : still || error ? null : (
+            <Skeleton />
+          )}
+          <span aria-hidden className="absolute inset-0 flex items-center justify-center">
+            <span className="inline-flex size-9 items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--foreground)_78%,transparent)] text-card">
+              <Play className="ml-0.5 size-4 fill-current" />
+            </span>
+          </span>
+        </button>
+        <EvidenceBadge file={file} className="pointer-events-none absolute top-1.5 left-1.5" />
+        <ShortcutButtons file={file} shortcuts={shortcuts} float />
+      </div>
+      <CellText file={file} duration={still?.duration} error={error ?? shortcuts.error} />
+    </li>
   );
 }
 
@@ -198,64 +317,38 @@ function rowKind(id: FileGroupId): "video" | "pdf" | "text" | "other" {
   return "other";
 }
 
-function RowIcon({ kind }: { kind: ReturnType<typeof rowKind> }) {
-  const Icon = kind === "video" ? Video : kind === "other" ? File : FileText;
-  return <Icon aria-hidden className="size-4 shrink-0 text-text-tertiary" />;
-}
-
-function ImageThumb({
-  file,
-  workspace,
-  onOpen,
-}: {
-  file: IssueAttachment;
-  workspace: string;
-  onOpen: ViewerProps["open"];
-}) {
-  const ref = useRef<HTMLLIElement>(null);
-  const { loaded, error } = useFileBytes(workspace, file.id, { lazy: true, ref });
+function RowGlyph({ file }: { file: IssueAttachment }) {
+  const kind = rowKind(fileGroupId(file.mediaType));
+  const Icon = kind === "video" ? Video : kind === "other" ? (/html|xml|json|javascript/.test(file.mediaType) ? FileCode : FileIcon) : FileText;
   return (
-    <li ref={ref} className="flex shrink-0 flex-col items-center gap-1" data-file={file.id} data-file-kind="image">
-      <button
-        type="button"
-        aria-label={file.filename}
-        title={file.caption || file.filename}
-        onClick={event => onOpen(file.id, event.currentTarget)}
-        disabled={!loaded}
-        className="focus-ring relative block size-20 overflow-hidden rounded-lg border border-border bg-surface-sunken"
-      >
-        {loaded ? (
-          <img src={loaded.url} alt="" className="absolute inset-0 size-full object-cover" />
-        ) : (
-          <ImageIcon aria-hidden className="absolute top-1/2 left-1/2 size-5 -translate-x-1/2 -translate-y-1/2 text-text-tertiary" />
-        )}
-        <span className="absolute bottom-1 left-1">
-          <EvidenceBadge file={file} />
-        </span>
-      </button>
-      <FileShortcuts workspace={workspace} file={file} readyUrl={loaded?.url ?? null} />
-      {error ? <Missing message={error} /> : null}
-    </li>
+    <span aria-hidden className="inline-flex size-7 shrink-0 items-center justify-center rounded-[7px] border border-border bg-surface-sunken text-text-secondary">
+      <Icon className="size-3.5" />
+    </span>
   );
 }
 
-function FileIdentity({ file, kind }: { file: IssueAttachment; kind: ReturnType<typeof rowKind> }) {
+/** `12 KiB · codex-verify · yesterday`: the row's second line and the panel's. */
+function FileMeta({ file }: { file: IssueAttachment }) {
   return (
-    <>
-      <RowIcon kind={kind} />
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-body text-foreground" title={file.filename}>
-            {file.filename}
-          </span>
-          <EvidenceBadge file={file} />
-        </span>
-        <FileMeta file={file} />
-      </span>
-    </>
+    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-label text-text-secondary">
+      <span className="tabular-nums">{formatFileSize(file.size)}</span>
+      {file.author ? (
+        <>
+          <span aria-hidden>·</span>
+          <span className="min-w-0 truncate">{file.author}</span>
+        </>
+      ) : null}
+      <span aria-hidden>·</span>
+      <RelativeTime iso={file.createdAt} />
+    </span>
   );
 }
 
+/**
+ * One row under Other files, drawn as the shared DetailRow is (a hover fill, no box). Its own
+ * markup because a row that opens is a button, and Download and Open must sit beside that
+ * button, not inside it. A file that only downloads is not a row you can open.
+ */
 function FileRow({
   file,
   workspace,
@@ -270,11 +363,26 @@ function FileRow({
   onSelect: ViewerProps["open"];
 }) {
   const kind = rowKind(fileGroupId(file.mediaType));
-  const opens = kind !== "other";
-  const rowClass = "flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left max-md:min-h-10";
+  const shortcuts = useFileShortcuts(workspace, file, null);
+  const body = (
+    <>
+      <RowGlyph file={file} />
+      <span className="flex min-w-0 flex-1 flex-col gap-px">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="min-w-0 truncate text-body text-foreground" title={file.filename}>
+            {file.filename}
+          </span>
+          <EvidenceBadge file={file} />
+        </span>
+        <FileMeta file={file} />
+        <ShortcutError error={shortcuts.error} />
+      </span>
+    </>
+  );
+  const rowClass = "flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left";
   return (
-    <li className="flex min-w-0 items-center" data-file={file.id}>
-      {opens ? (
+    <li className="flex min-w-0 items-center gap-1 rounded-lg" data-file={file.id}>
+      {kind !== "other" ? (
         <button
           type="button"
           data-file-row=""
@@ -282,29 +390,63 @@ function FileRow({
           style={panelOpen ? { pointerEvents: "auto" } : undefined}
           aria-pressed={selected}
           data-selected={selected ? "" : undefined}
-          onClick={event => onSelect(file.id, event.currentTarget)}
-          className={cn("focus-ring", rowClass, selected ? "bg-surface-sunken" : "hover:bg-surface-sunken/70")}
+          onClick={(event) => onSelect(file.id, event.currentTarget)}
+          className={cn("focus-ring", rowClass, selected ? "bg-surface-selected" : "hover:bg-surface-hover")}
         >
-          <FileIdentity file={file} kind={kind} />
+          {body}
         </button>
       ) : (
         <div data-file-row="" data-file-kind={kind} className={rowClass}>
-          <FileIdentity file={file} kind={kind} />
+          {body}
         </div>
       )}
-      <FileShortcuts workspace={workspace} file={file} />
+      <span className="pr-1">
+        <ShortcutButtons file={file} shortcuts={shortcuts} />
+      </span>
     </li>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────── viewers
+
+const BAR_BUTTON = cn(
+  "focus-ring inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-body text-text-secondary hover:bg-surface-hover hover:text-foreground disabled:opacity-50 [&>svg]:size-4",
+  REACH,
+);
+const BAR_ICON = cn(
+  "focus-ring inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface-hover hover:text-foreground disabled:opacity-40 [&>svg]:size-4",
+  REACH,
+);
+
+function FileActions({ filename, url }: { filename: string; url: string | null }) {
+  return (
+    <div className="flex shrink-0 items-center gap-0.5">
+      <button type="button" className={BAR_BUTTON} disabled={url === null} aria-label={`Download ${filename}`} onClick={() => url && saveFile(url, filename)}>
+        <Download aria-hidden />
+        <span className="max-sm:sr-only">Download</span>
+      </button>
+      <button type="button" className={BAR_BUTTON} disabled={url === null} aria-label={`Open ${filename}`} onClick={() => url && window.open(url, "_blank")}>
+        <ArrowUpRight aria-hidden />
+        <span className="max-sm:sr-only">Open</span>
+      </button>
+    </div>
+  );
+}
+
+function Missing({ message }: { message: string }) {
+  return (
+    <p data-file-missing="" role="alert" className="m-0 text-reading text-text-secondary">
+      {message}
+    </p>
   );
 }
 
 function CopyButton({ text }: { text: string | null }) {
   const [copied, setCopied] = useState(false);
   return (
-    <Button
+    <button
       type="button"
-      size="sm"
-      variant="ghost"
-      className="max-md:h-10"
+      className={BAR_BUTTON}
       disabled={text === null}
       aria-live="polite"
       onClick={() => {
@@ -317,7 +459,7 @@ function CopyButton({ text }: { text: string | null }) {
     >
       <Copy aria-hidden />
       {copied ? "Copied" : "Copy"}
-    </Button>
+    </button>
   );
 }
 
@@ -373,10 +515,10 @@ function ResizeHandle({
           nudge(-step);
         }
       }}
-      className="absolute top-0 bottom-0 -left-1.5 z-10 w-3 cursor-col-resize touch-none"
+      className="group/resize focus-ring absolute top-0 bottom-0 -left-1.5 z-10 w-3 cursor-col-resize touch-none"
     >
-      <span aria-hidden className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-text-tertiary/40" />
-      <span aria-hidden className="absolute top-1/2 left-1/2 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-text-tertiary" />
+      <span aria-hidden className="absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-border" />
+      <span aria-hidden className="absolute top-1/2 left-1/2 h-8 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-border-strong group-hover/resize:bg-text-tertiary" />
     </div>
   );
 }
@@ -404,46 +546,51 @@ function FilePanel({
       data-file-panel-width={shown}
       className={cn(
         "fixed z-[60] flex flex-col bg-card text-foreground shadow-xl outline-none",
-        dock.sheet ? "inset-0" : "top-0 bottom-0 border-l",
+        dock.sheet ? "inset-0" : "top-0 bottom-0 border-l border-border",
       )}
       style={dock.sheet ? { pointerEvents: "auto" } : { pointerEvents: "auto", right: dock.right, width: shown }}
     >
       {dock.sheet ? null : <ResizeHandle width={shown} available={dock.available} onWidth={setWidthTo} />}
       <div className="flex min-w-0 items-start gap-2 border-b border-border px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <Dialog.Title className="truncate text-body font-medium text-foreground" title={file.filename}>
-            {file.filename}
-          </Dialog.Title>
-          {file.caption ? <p className="truncate text-caption text-text-secondary">{file.caption}</p> : null}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Dialog.Title className="m-0 min-w-0 truncate text-body font-semibold text-foreground" title={file.filename}>
+              {file.filename}
+            </Dialog.Title>
+            <EvidenceBadge file={file} />
+          </span>
+          {file.caption ? <p className="m-0 line-clamp-2 text-label text-text-secondary">{file.caption}</p> : null}
           <FileMeta file={file} />
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {kind === "text" ? <CopyButton text={text} /> : null}
           <FileActions filename={file.filename} url={loaded?.url ?? null} />
-          <Button type="button" size="sm" variant="ghost" className="max-md:h-10" onClick={onClose} aria-label="Close file">
+          <button type="button" className={BAR_ICON} onClick={onClose} aria-label="Close file">
             <X aria-hidden />
-          </Button>
+          </button>
         </div>
       </div>
       <div data-file-viewer="" data-file-kind={kind} className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
         {error ? (
           <Missing message={error} />
+        ) : !loaded ? (
+          <div aria-hidden className="aspect-[16/10] w-full rounded-[10px] bg-surface-sunken motion-safe:animate-pulse" />
         ) : kind === "video" ? (
-          <video controls preload="metadata" src={loaded?.url} className="max-h-full w-full rounded-lg border border-border bg-surface-sunken">
+          <video controls preload="metadata" src={loaded.url} className="max-h-full w-full rounded-[10px] border border-border bg-surface-sunken">
             {file.filename}
           </video>
         ) : kind === "pdf" ? (
-          <iframe title={file.filename} src={loaded?.url} className="min-h-96 w-full flex-1 rounded-lg border border-border bg-surface-raised" />
+          <iframe title={file.filename} src={loaded.url} className="min-h-96 w-full flex-1 rounded-[10px] border border-border bg-surface-raised" />
         ) : kind === "text" && text !== null && markdown ? (
           <div className="tab-prose text-reading">
             <Markdown text={text} />
           </div>
         ) : kind === "text" ? (
-          <pre className="max-h-full overflow-auto rounded-lg border border-border bg-surface-sunken p-3 font-mono text-label text-foreground max-md:whitespace-pre-wrap max-md:[overflow-wrap:anywhere]">
+          <pre className="m-0 max-h-full overflow-auto rounded-[10px] border border-border bg-surface-sunken p-3 font-mono text-label text-foreground max-md:whitespace-pre-wrap max-md:[overflow-wrap:anywhere]">
             {text ?? ""}
           </pre>
         ) : (
-          <p className="text-reading text-text-secondary">This file downloads. It is not shown in the page.</p>
+          <p className="m-0 text-reading text-text-secondary">This file downloads. It is not shown in the page.</p>
         )}
       </div>
     </Dialog.Content>
@@ -467,153 +614,157 @@ function Lightbox({
 }) {
   const file = images[index]!;
   const { loaded, error } = useFileBytes(workspace, file.id);
-  const label = evidenceLabel(file);
+  const step = "focus-ring inline-flex size-9 shrink-0 items-center justify-center rounded-full border border-border bg-card text-text-secondary shadow-xs hover:text-foreground disabled:opacity-30 [&>svg]:size-4";
   return (
     <Dialog.Content
       {...contentProps}
       data-file-lightbox=""
-      className="fixed inset-0 z-[70] flex flex-col bg-background/95"
+      className="fixed inset-0 z-[70] flex flex-col bg-background/95 outline-none"
       style={{ pointerEvents: "auto" }}
     >
-      <div className="flex items-center gap-2 px-3 py-2 md:px-5">
-        <Dialog.Title className="min-w-0 flex-1 truncate text-body font-medium text-foreground">
-          {label ? <span className="mr-2 text-text-secondary">{label === "before" ? "Before" : "After"}</span> : null}
-          {file.filename}
-        </Dialog.Title>
-        <span className="shrink-0 text-caption text-text-secondary tabular-nums">
-          {index + 1} / {images.length}
+      <div className="flex min-w-0 items-center gap-2 border-b border-border px-4 py-2.5 md:px-6">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <EvidenceBadge file={file} />
+          <Dialog.Title className="m-0 min-w-0 truncate text-body font-semibold text-foreground">{file.filename}</Dialog.Title>
+        </span>
+        <span className="shrink-0 text-label text-text-tertiary tabular-nums">
+          {index + 1} of {images.length}
         </span>
         <FileActions filename={file.filename} url={loaded?.url ?? null} />
-        <Button type="button" size="sm" variant="ghost" className="max-md:h-10" onClick={onClose} aria-label="Close">
+        <button type="button" className={BAR_ICON} onClick={onClose} aria-label="Close">
           <X aria-hidden />
-        </Button>
+        </button>
       </div>
-      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 px-2 pb-4 md:px-5">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="max-md:h-10"
-          disabled={index === 0}
-          onClick={() => onIndex(index - 1)}
-        >
-          Previous
-        </Button>
-        <div className="flex min-w-0 flex-1 flex-col items-center gap-2">
+      <div className="flex min-h-0 flex-1 items-center justify-center gap-3 px-3 py-4 md:px-6">
+        <button type="button" className={cn(step, REACH)} disabled={index === 0} onClick={() => onIndex(index - 1)} aria-label="Previous" title="Previous (←)">
+          <ChevronLeft aria-hidden />
+        </button>
+        <figure className="m-0 flex min-h-0 min-w-0 flex-1 flex-col items-center gap-3">
           {error ? (
             <Missing message={error} />
           ) : loaded ? (
-            <img src={loaded.url} alt={file.caption || file.filename} className="max-h-[75vh] max-w-full object-contain" />
-          ) : null}
-          {file.caption ? <p className="max-w-[48ch] text-center text-reading text-text-secondary">{file.caption}</p> : null}
-        </div>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          className="max-md:h-10"
-          disabled={index >= images.length - 1}
-          onClick={() => onIndex(index + 1)}
-        >
-          Next
-        </Button>
+            <img src={loaded.url} alt={file.caption || file.filename} className="max-h-[75vh] max-w-full rounded-[10px] border border-border object-contain" />
+          ) : (
+            <div aria-hidden className="aspect-[16/10] w-full max-w-3xl rounded-[10px] bg-surface-sunken motion-safe:animate-pulse" />
+          )}
+          {file.caption ? <figcaption className="max-w-[60ch] text-center text-reading text-pretty text-text-secondary">{file.caption}</figcaption> : null}
+        </figure>
+        <button type="button" className={cn(step, REACH)} disabled={index >= images.length - 1} onClick={() => onIndex(index + 1)} aria-label="Next" title="Next (→)">
+          <ChevronRight aria-hidden />
+        </button>
       </div>
     </Dialog.Content>
   );
 }
 
+// ─────────────────────────────────────────────────────────────── the tab
+
 export function FilesTab(props: TabProps) {
   const { detail, workspace } = props;
-  const { files, counts, filter, setFilter, images, rest, openIndex, selected, open, onIndex, close, dialogProps, contentProps } =
+  const { files, visible, counts, filter, setFilter, images, rest, openIndex, selected, open, onIndex, close, dialogProps, contentProps } =
     useFilesTab(props);
   if (files.length === 0) {
+    // An unpromoted idea has no ticket number; its idea number is the CLI's reference.
+    const cliRef = hasNoNumber(detail.issue)
+      ? (planRecordOf(detail)?.idea.number ?? detail.issue.ideaNumber ?? null)
+      : detail.issue.identifier;
     return (
       <div data-files="">
-        <EmptyState size="pane" icon={Paperclip} title={`No files on this ${recordNoun(detail)}`} />
+        <DetailEmptyState
+          form="block"
+          icon={<Paperclip />}
+          title="No files yet"
+          command={cliRef ? `staple file attach ${cliRef} shot.png --caption "After"` : undefined}
+          data-empty-size="pane"
+        >
+          Screenshots, recordings and other evidence attached to this {recordNoun(detail)} appear here.
+        </DetailEmptyState>
       </div>
     );
   }
+  const media = visible.filter(inGrid);
+  const others = rest.filter((file) => !inGrid(file));
   return (
     <div data-files="" className="flex min-w-0 flex-col gap-4">
-      <div role="group" aria-label="File kinds" className="flex flex-wrap gap-1.5">
-        <FilterChip id="all" label="All" count={files.length} pressed={filter === "all"} onClick={() => setFilter("all")} />
-        {FILE_GROUPS.flatMap((group) => {
-          const count = counts.get(group.id) ?? 0;
-          if (count === 0) return [];
-          return [
-            <FilterChip
-              key={group.id}
-              id={group.id}
-              label={group.label}
-              count={count}
-              pressed={filter === group.id}
-              onClick={() => setFilter(group.id)}
-            />,
-          ];
-        })}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div role="group" aria-label="File kinds" className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <FilterChip
+            data-file-filter="all"
+            countProps={{ "data-file-count": "" }}
+            label="All"
+            count={files.length}
+            pressed={filter === "all"}
+            onClick={() => setFilter("all")}
+          />
+          {FILE_GROUPS.flatMap((group) => {
+            const count = counts.get(group.id) ?? 0;
+            if (count === 0) return [];
+            return [
+              <FilterChip
+                key={group.id}
+                data-file-filter={group.id}
+                countProps={{ "data-file-count": "" }}
+                label={group.label}
+                count={count}
+                pressed={filter === group.id}
+                onClick={() => setFilter(group.id)}
+              />,
+            ];
+          })}
+        </div>
+        <span data-files-summary="" className="ml-auto shrink-0 text-label text-text-tertiary tabular-nums">
+          {filesSummary(files)}
+        </span>
       </div>
-      {images.length > 0 ? (
-        <ul data-file-images="" className="flex min-w-0 gap-2 overflow-x-auto pb-1">
-          {images.map((file) => (
-            <ImageThumb key={file.id} file={file} workspace={workspace} onOpen={open} />
-          ))}
-        </ul>
+
+      {media.length > 0 ? (
+        <div className="@container min-w-0">
+          <ul data-file-images="" className="m-0 grid list-none grid-cols-2 gap-x-3 gap-y-4 p-0 @md:grid-cols-3">
+            {media.map((file) =>
+              fileGroupId(file.mediaType) === "images" ? (
+                <ImageCell key={file.id} file={file} workspace={workspace} onOpen={open} />
+              ) : (
+                <VideoCell
+                  key={file.id}
+                  file={file}
+                  workspace={workspace}
+                  selected={file.id === selected?.id}
+                  panelOpen={!!selected}
+                  onOpen={open}
+                />
+              ),
+            )}
+          </ul>
+        </div>
       ) : null}
-      {rest.length > 0 ? (
-        <ul data-file-list="" className="flex min-w-0 flex-col">
-          {rest.map((file) => (
-            <FileRow
-              key={file.id}
-              file={file}
-              workspace={workspace}
-              selected={file.id === selected?.id}
-              panelOpen={!!selected}
-              onSelect={open}
-            />
-          ))}
-        </ul>
+
+      {others.length > 0 ? (
+        <section className={media.length > 0 ? "mt-3" : undefined}>
+          {media.length > 0 ? <SectionHeading count={others.length}>Other files</SectionHeading> : null}
+          <DetailRows data-file-list="">
+            {others.map((file) => (
+              <FileRow
+                key={file.id}
+                file={file}
+                workspace={workspace}
+                selected={file.id === selected?.id}
+                panelOpen={!!selected}
+                onSelect={open}
+              />
+            ))}
+          </DetailRows>
+        </section>
       ) : null}
+
       <Dialog.Root {...dialogProps}>
         <Dialog.Portal>
           {selected ? (
             <FilePanel file={selected} workspace={workspace} onClose={close} contentProps={contentProps} />
           ) : openIndex >= 0 ? (
-            <Lightbox images={images} index={openIndex} workspace={workspace} onIndex={onIndex}
-              onClose={close} contentProps={contentProps} />
+            <Lightbox images={images} index={openIndex} workspace={workspace} onIndex={onIndex} onClose={close} contentProps={contentProps} />
           ) : null}
         </Dialog.Portal>
       </Dialog.Root>
     </div>
-  );
-}
-
-function FilterChip({
-  id,
-  label,
-  count,
-  pressed,
-  onClick,
-}: {
-  id: string;
-  label: string;
-  count: number;
-  pressed: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      data-file-filter={id}
-      aria-pressed={pressed}
-      onClick={onClick}
-      className={cn(
-        "text-body focus-ring inline-flex h-8 items-center gap-1.5 rounded-full border px-3 transition-colors duration-150 max-md:h-10",
-        pressed
-          ? "border-foreground/20 bg-surface-sunken text-foreground"
-          : "border-border text-text-secondary hover:text-foreground",
-      )}
-    >
-      {label}<span data-file-count="" className="text-caption tabular-nums text-text-tertiary">{count}</span>
-    </button>
   );
 }

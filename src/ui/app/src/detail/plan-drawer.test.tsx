@@ -280,7 +280,9 @@ describe("the idea's tabs speak of an idea", () => {
     expect(docs).toContain(">No documents yet<");
     expect(docs).not.toContain("ticket");
     const files = renderToStaticMarkup(<SessionContext.Provider value={fakeSession()}><FilesTab {...tabProps(d)} /></SessionContext.Provider>);
-    expect(files).toContain(">No files on this idea<");
+    expect(files).toContain(">No files yet<");
+    expect(files).toContain("attached to this idea appear here");
+    expect(files).not.toContain("ticket");
   });
 });
 
