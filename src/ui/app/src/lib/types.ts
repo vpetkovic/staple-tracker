@@ -2342,6 +2342,21 @@ export interface EffectiveQueueRow {
    */
   originKind?: string;
   originId?: string | null;
+  /** Source review metadata on a `source_review` queue row when coordination is on. */
+  review?: {
+    consumerId: string;
+    consumerRef: string;
+    sourceRepositoryId: string;
+    sourceIssueId: string;
+    sourceRef: string;
+    sourceName: string;
+    fromLabel: string;
+    toLabel: string;
+    matched: number | null;
+    total: number | null;
+    watches: string[];
+  };
+  reviewSummary?: string;
   /** The milestone target date this row inherits. Explains urgency; never reorders. */
   dueAt: string | null;
   /**

@@ -147,6 +147,9 @@ export const isReviewRow = (row: Pick<EffectiveQueueRow, "originKind">) => row.o
 
 /** How the change narrows to what the checked ticket watches, when the row carries it. */
 function narrowedOf(row: EffectiveQueueRow): { matched: number; total: number } | null {
+  if (row.review && typeof row.review.matched === "number" && typeof row.review.total === "number") {
+    return { matched: row.review.matched, total: row.review.total };
+  }
   const value = (row.detail as Record<string, unknown> | undefined)?.narrowed as { matched?: unknown; total?: unknown } | undefined;
   return value && typeof value.matched === "number" && typeof value.total === "number" ? { matched: value.matched, total: value.total } : null;
 }
