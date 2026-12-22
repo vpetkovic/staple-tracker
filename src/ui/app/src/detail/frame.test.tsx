@@ -169,21 +169,21 @@ describe("the three presentations", () => {
 describe("the tab strip", () => {
   it("uses plain names, and keeps the ids code keys off", () => {
     expect(TABS.map((tab) => [tab.id, tab.label])).toEqual([
-      ["overview", "Details"],
+      ["overview", "Overview"],
       ["plan", "Plan"],
+      ["activity", "Activity"],
+      ["documents", "Documents"],
+      ["files", "Files"],
       ["external-links", "External links"],
       ["relations", "Connections"],
       ["idea-connections", "Connections"],
-      ["documents", "Documents"],
-      ["files", "Files"],
-      ["activity", "Activity"],
-      ["agent", "For agents"],
-      ["idea-agent", "For agents"],
       ["analytics", "Time"],
       ["plan-time", "Time"],
+      ["agent", "For agents"],
+      ["idea-agent", "For agents"],
     ]);
     // A task's strip: the plan's tabs are for plan records only.
-    expect(visibleTabs(LOADED).map((tab) => tab.id)).toEqual(["overview", "external-links", "relations", "documents", "files", "activity", "agent", "analytics"]);
+    expect(visibleTabs(LOADED).map((tab) => tab.id)).toEqual(["overview", "activity", "documents", "files", "external-links", "relations", "analytics", "agent"]);
   });
 
   it("is a scrollable segmented control on the phone and an underlined strip on a desk", () => {

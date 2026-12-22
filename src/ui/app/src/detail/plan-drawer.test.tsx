@@ -154,15 +154,15 @@ function render(d: IssueDetail, presentation: DetailPresentation = "drawer"): st
 }
 
 describe("an idea in the shared drawer", () => {
-  it("has the idea's tab strip: Plan, Connections, Documents, Files, Activity, For agents, Time", () => {
+  it("has the idea's tab strip: Plan, Activity, Documents, Files, Connections, Time, For agents", () => {
     const tabs = visibleTabs(ideaDetail(idea("raw")));
-    expect(tabs.map((tab) => tab.id)).toEqual(["plan", "idea-connections", "documents", "files", "activity", "idea-agent", "plan-time"]);
-    expect(tabs.map((tab) => tab.label)).toEqual(["Plan", "Connections", "Documents", "Files", "Activity", "For agents", "Time"]);
+    expect(tabs.map((tab) => tab.id)).toEqual(["plan", "activity", "documents", "files", "idea-connections", "plan-time", "idea-agent"]);
+    expect(tabs.map((tab) => tab.label)).toEqual(["Plan", "Activity", "Documents", "Files", "Connections", "Time", "For agents"]);
   });
 
   it("is the epic's strip once promoted, with the Plan tab kept for its plan actions", () => {
     const promoted = idea("started", { promoted: true, identifier: "LAR-90", kind: "epic" });
-    expect(visibleTabs(ideaDetail(promoted)).map((tab) => tab.id)).toEqual(["overview", "plan", "external-links", "relations", "documents", "files", "activity", "agent", "analytics"]);
+    expect(visibleTabs(ideaDetail(promoted)).map((tab) => tab.id)).toEqual(["overview", "plan", "activity", "documents", "files", "external-links", "relations", "analytics", "agent"]);
   });
 
   it("never shows a ticket number or the record's id, in any presentation", () => {

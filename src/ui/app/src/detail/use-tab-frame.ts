@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { IssueDetail } from "@/lib/types";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
@@ -13,7 +13,7 @@ import {
   type PanelGeometry,
   type ReserveAnchor,
 } from "./tab-scroll";
-import { onOpenDetailTab, takeArrivalTab, visibleTabs } from "./tabs/registry";
+import { onOpenDetailTab, resolveTabIntent, takeArrivalIntent, visibleTabs, type TabIntent, type TabOptions } from "./tabs/registry";
 
 export interface DrawerTabs {
   tab: string;
@@ -21,30 +21,47 @@ export interface DrawerTabs {
 }
 
 export function useTabFrame(detail: IssueDetail, drawerTabs?: DrawerTabs) {
-  // A return visit carries its own tab even when the selection ref is a UUID.
-  const [tab, setTab] = useState(() => takeArrivalTab(detail.issue.identifier) ?? drawerTabs?.tab ?? "overview");
   const unified = useUnifiedWorkflow();
-  const tabs = visibleTabs(detail, { unified });
-  const active = tabs.some((t) => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
+  const tabs = useMemo(() => visibleTabs(detail, { unified }), [detail, unified]);
+  // A return visit carries its own tab even when the selection ref is a UUID.
+  const [initial] = useState(() => {
+    const { tabId, ...options } = takeArrivalIntent(detail.issue.identifier) ?? { tabId: drawerTabs?.tab ?? "overview" };
+    return resolveTabIntent(tabs, tabId, options);
+  });
+  const [tab, setTab] = useState(initial?.tabId);
+  const [tabIntent, setTabIntent] = useState(() => pendingIntent(initial));
+  const clearTabIntent = useCallback(() => setTabIntent(null), []);
+  const active = tab && tabs.some(t => t.id === tab) ? tab : (tabs[0]?.id ?? "overview");
   const onTab = drawerTabs?.onTab;
   const label = isIdeaDetail(detail) ? planRecordOf(detail)?.idea.number ?? detail.issue.ideaNumber ?? "Idea" : detail.issue.identifier;
   useLayoutEffect(() => {
     onTab?.(detail.issue.id, label, active);
   }, [onTab, detail.issue.id, label, active]);
-  const { sentinelRef, panelsRef, reserve, selectTab, holdScroll } = useTabScroll(detail, active, setTab);
-  /**
-   * A tab asking to hand the reader to another tab (Details' worklog "Show all" lands on
-   * Documents). This file subscribes to a verb and sets its own state; see
-   * `onOpenDetailTab` in tabs/registry.ts for why it is an event and not a prop.
-   */
+  const { sentinelRef, panelsRef, reserve, selectTab: switchTab, holdScroll } = useTabScroll(detail, active, setTab, true);
+  const selectTab = useCallback((id: string, options?: TabOptions) => {
+    const next = resolveTabIntent(tabs, id, options);
+    if (!next) return;
+    // A second request for the active tab (e.g. focus the composer) still has work to do.
+    setTabIntent(pendingIntent(next));
+    if (next.tabId !== active) switchTab(next.tabId);
+  }, [tabs, active, switchTab]);
   useEffect(() => onOpenDetailTab(selectTab), [selectTab]);
   const stuck = useStuck(sentinelRef);
 
-  return { sentinelRef, panelsRef, reserve, selectTab, holdScroll, stuck, active, tabs };
+  return { sentinelRef, panelsRef, reserve, selectTab, holdScroll, stuck, active, tabs,
+    tabIntent: tabIntent?.tabId === active ? tabIntent : null, clearTabIntent };
 }
 
-/** The drawer and the record page share one scroll reserve. Only the page remembers
- * how far into each tab the reader had scrolled beyond the sticky strip. */
+function pendingIntent(intent: TabIntent | null): TabIntent | null {
+  return intent && (intent.anchor || intent.lens || intent.focusComment) ? intent : null;
+}
+
+/** Restore only beyond a stuck strip. A visible header stays in place on a switch. */
+function restoredPosition(stickAt: number | null, saved?: number): number | null {
+  return stickAt === null ? null : Math.max(stickAt, saved ?? 0);
+}
+
+/** The drawer and record page share one scroll reserve, scoped to the current visit. */
 export function useTabScroll(detail: IssueDetail, active: string, setTab: (next: string) => void, remember = false) {
   const saved = useRef<Record<string, number>>({});
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -65,12 +82,15 @@ export function useTabScroll(detail: IssueDetail, active: string, setTab: (next:
     const sentinel = sentinelRef.current;
     const panels = panelsRef.current;
     const scroller = sentinel ? scrollerOf(sentinel) : null;
-    const target = sentinel && scroller ? scrollAfterTabSwitch(scroller.scrollTop, stickOffset(sentinel, scroller)) : null;
+    const previous = remember ? saved.current[next] : undefined;
+    const target = sentinel && scroller ? restoredPosition(scrollAfterTabSwitch(scroller.scrollTop, stickOffset(sentinel, scroller)), previous) : null;
     if (remember && scroller) saved.current[active] = scroller.scrollTop;
-    pendingScroll.current = target !== null && remember ? Math.max(target, saved.current[next] ?? 0) : target;
+    pendingScroll.current = target;
     const keep = target ?? scroller?.scrollTop ?? 0;
     anchorRef.current = target !== null ? { kind: "stuck" } : { kind: "at", scrollTop: keep };
     if (keep > 0 && scroller && panels) setReserve(reserveFor(keep, panelGeometry(scroller, panels)));
+    // A deep return also needs its full reserve while the tab is loading.
+    if (target !== null && target === previous) anchorRef.current = { kind: "at", scrollTop: target };
     setTab(next);
   }, [active, remember, setTab]);
   /** The same reserve, for a tab that is about to get shorter without the tab changing: the scroll stays put. */

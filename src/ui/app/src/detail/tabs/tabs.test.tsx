@@ -11,6 +11,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { issue } from "@/components/task-list/fixtures";
+import { prLink } from "@/integrations/pull-request-fixture";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import type { IssueAttachment, IssueComment, IssueDetail, IssueTiming } from "@/lib/types";
 import { ActivityTab } from "./ActivityTab";
@@ -365,4 +366,36 @@ it("names the pickup hold owner and decision even when the ticket is still to do
   expect(html).toContain("Pickup on hold for");
   expect(html).toContain("Reviewer");
   expect(html).toContain("Check dates");
+});
+
+describe("drawer registry", () => {
+  it("keeps External links and the unified Map beside Connections until their sections exist", () => {
+    expect(visibleTabs(detail()).map(t => t.label)).toEqual([
+      "Overview", "Activity", "Documents", "Files", "External links", "Connections", "Time", "For agents",
+    ]);
+    const plan = (promoted: boolean) => detail({
+      issue: issue({ kind: promoted ? "epic" : "idea" }),
+      planRecord: { idea: { promoted } } as IssueDetail["planRecord"],
+    });
+    expect(visibleTabs(plan(true), { unified: true }).map(t => t.id)).toEqual([
+      "overview", "plan", "activity", "documents", "files", "external-links", "relations", "map", "analytics", "agent",
+    ]);
+    expect(visibleTabs(plan(false)).map(t => t.id)).toEqual([
+      "plan", "activity", "documents", "files", "idea-connections", "plan-time", "idea-agent",
+    ]);
+  });
+
+  it("counts all comments across pages, documents, files and relations, omitting empty badges", () => {
+    const counts = (d: IssueDetail) => Object.fromEntries(visibleTabs(d).map(t => [t.id, t.count?.(d)]));
+    expect(counts(detail())).toMatchObject({ activity: null, documents: null, files: null, relations: null });
+    const latest = comment("c", "Ada", "user", "ready");
+    expect(counts(detail({ comments: [latest] })).activity).toBe(1);
+    expect(counts(detail({
+      comments: [latest], commentPage: { total: 31, before: 30 },
+      documents: [{ issueId: "id-50", key: "plan", currentRevision: 3, title: null, updatedAt: latest.createdAt, instructions: false }],
+      attachments: [file({}), file({ id: "file-2" })],
+      blockedBy: [issue()], crossBlockers: [{ identifier: "B-1", workspace: "b", status: "todo", resolved: false, unresolvable: false }],
+      blocks: [issue()], children: [issue()], externalLinks: [prLink(3)], findings: [{ ...issue(), disposition: "blocker" }],
+    }))).toMatchObject({ activity: 31, documents: 1, files: 2, relations: 6 });
+  });
 });

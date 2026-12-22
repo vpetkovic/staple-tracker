@@ -216,7 +216,7 @@ describe("the External links tab", () => {
   it("counts the links, and says nothing when there are none", () => {
     expect(tab.count?.(withLinks([link(1), link(2, { kind: "issue" })]))).toBe(2);
     expect(tab.count?.(withLinks([]))).toBeNull();
-    expect(TABS.filter((t) => t.count).map((t) => t.id)).toEqual(["external-links"]);
+    expect(TABS.filter((t) => t.count).map((t) => t.id)).toEqual(["activity", "documents", "files", "external-links", "relations", "idea-connections"]);
   });
 
   it("draws the count after the label and reads it in the tab's name", () => {
