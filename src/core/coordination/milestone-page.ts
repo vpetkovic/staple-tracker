@@ -93,7 +93,8 @@ export function milestonePage(store: WorkspaceStore, view: MilestoneListRow | Mi
       const edge = edgeOf(c);
       return { issueId: c.id, ref: c.identifier, workspace: c.workspace, title: c.title, status: c.status,
         outside: !work.has(c), verifiedAt: edge?.verifiedAt ?? null,
-        ...(edge && { pin: edge.pin, state: edge.state, pill: edge.pill, compatibility: edge.compatibility, speculative: edge.speculative }) };
+        ...(edge && { watches: edge.watches, narrowed: edge.narrowed, followUpRef: edge.followUpRef, verifiedVia: edge.verifiedVia,
+          pin: edge.pin, state: edge.state, pill: edge.pill, compatibility: edge.compatibility, speculative: edge.speculative }) };
     });
     const count = (state: string) => rows.filter(row => "state" in row && row.state === state).length;
     sources.push({
@@ -104,7 +105,7 @@ export function milestonePage(store: WorkspaceStore, view: MilestoneListRow | Mi
       ...(standingOf && {
         kind: standingOf.kind, tracks: fact?.source?.definition ?? null, revision: standingOf.revision ?? undefined, revisedAt: standingOf.revisedAt,
         verdict: standingOf.verdict, state: standingOf.state, draft: standingOf.draft, draftCount: standingOf.draftCount,
-        lastFetchAt: standingOf.lastFetchAt, behindCount: count("behind"), mayBeBehindCount: count("may_be_behind"),
+        sparedCount: standingOf.sparedCount, lastFetchAt: standingOf.lastFetchAt, behindCount: count("behind"), mayBeBehindCount: count("may_be_behind"),
         outsideBehind: rows.filter(row => row.outside && "state" in row && row.state === "behind").length,
       }),
     });
@@ -130,7 +131,7 @@ export function milestonePage(store: WorkspaceStore, view: MilestoneListRow | Mi
   };
   const page = { ...view, ...(streams.length && { streams }), ...(references.length && { references }),
     coordination: { workspaces, shows, streams: lanes, sources, checkpointEdges, tickets,
-      ...(enriched && { readiness: enriched.readiness(lanes), behind: enriched.behind, behindLine: enriched.behindLine, criteria: enriched.criteria }) } };
+      ...(enriched && { readiness: enriched.readiness(lanes), behind: enriched.behind, sparedCount: enriched.sparedCount, behindLine: enriched.behindLine, criteria: enriched.criteria }) } };
   if (enriched && "goal" in view) {
     const criteria: Array<GoalCriterion & { toReverify?: boolean }> = view.goal.criteria.map(criterion =>
       ({ ...criterion, ...enriched.criteria.find(c => c.position === criterion.position) }));
@@ -181,8 +182,8 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
       id: key, source: { key: source.key, name: sourceName(source), ref: source.ref.identifier, workspace: source.ticket?.workspace ?? null },
       revision: now.revision?.label ?? null, revisedAt: now.revision?.at ?? null,
       tickets: edges.map(edge => ({ ref: edge.consumer.identifier, workspace: edge.consumer.workspace, title: edge.consumer.title,
-        status: edge.consumer.status, at: edge.baseline.label, verifiedAt: edge.verifiedAt, isDone: edge.consumer.category === "done" })),
-      behindCount: edges.length,
+        watches: edge.watches, narrowed: edge.narrowed, status: edge.consumer.status, at: edge.baseline.label, verifiedAt: edge.verifiedAt, isDone: edge.consumer.category === "done" })),
+      behindCount: edges.length, sparedCount: users.filter(edge => edge.narrowed?.spared && workKeys.has(ticketKey(edge.consumer))).length,
       outsideBehind: users.filter(edge => edge.state === "behind" && !workKeys.has(ticketKey(edge.consumer))).length,
       mayBeBehindCount: mayBeBehind.filter(edge => edge.source.key === source.key).length,
     };
@@ -258,12 +259,12 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
       : waiting.length ? verdictOf("Waiting", "neutral", on.length ? `${waiting.length}, on ${listWords(on)}` : `${waiting.length}, on agreement`)
       : verdictOf("Clear", "good");
     const edges = tickets.flatMap(({ t }) => edgesOf(t));
-    const behindEdges = edges.filter(edge => edge.state === "behind");
+    const behindEdges = edges.filter(edge => edge.state === "behind" || edge.state === "follow_up");
     const maybe = edges.filter(edge => edge.state === "may_be_behind");
     const current = edges.filter(edge => edge.state === "current" && edge.compatibility.verdict === "Current");
     const producers = tickets.flatMap(({ cells }) => cells.compatibility.verdict === "Source" ? [cells.compatibility.detail] : []);
     const compatibility = behindEdges.length
-      ? verdictOf("Behind", "warn", behindEdges.map(edge => `${edge.consumer.identifier} at ${edge.baseline.label}`).join(", "))
+      ? verdictOf("Behind", "warn", behindEdges.map(edge => edge.followUpRef ? `${edge.consumer.identifier} follow-up ${edge.followUpRef}` : `${edge.consumer.identifier} at ${edge.baseline.label}`).join(", "))
       : maybe.length ? verdictOf("May be behind", "hollow", maybe.map(edge => `${edge.consumer.identifier} at ${edge.baseline.label ?? edge.now.revision?.label ?? "no release"}`).join(", "))
       : current.length ? verdictOf("Current", "good",
         [...new Set(current.map(edge => edge.compatibility.detail))].join(", ") + (current.some(edge => edge.speculative) ? ", speculative" : ""))
@@ -300,7 +301,7 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
     const done = all.filter(({ t }) => t.category === "done").length;
     const waiting = all.filter(({ cells }) => cells.dependencies.verdict === "Waiting" || cells.dependencies.verdict === "Blocked").length;
     const allEdges = all.flatMap(({ t }) => edgesOf(t));
-    const behindCount = new Set(allEdges.filter(edge => edge.state === "behind").map(edge => ticketKey(edge.consumer))).size;
+    const behindCount = new Set(allEdges.filter(edge => edge.state === "behind" || edge.state === "follow_up").map(edge => ticketKey(edge.consumer))).size;
     const maybeCount = new Set(allEdges.filter(edge => edge.state === "may_be_behind").map(edge => ticketKey(edge.consumer))).size;
     const total = check.criteria.length;
     const met = check.criteria.filter(c => metAt(c.position)).length;
@@ -323,7 +324,8 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
     };
   }
 
-  return { cue, readiness, behind, behindLine, criteria };
+  const sparedCount = [...work].filter(ticket => edgesOf(ticket).some(edge => edge.narrowed?.spared)).length;
+  return { cue, readiness, behind, behindLine, criteria, sparedCount };
 }
 
 const verifiedOf = (verified: number, needed: number) => verified === needed

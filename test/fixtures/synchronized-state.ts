@@ -29,7 +29,7 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
   },
   relations: {
     key: ["blocker_id", "blocked_id", "type"],
-    sql: "SELECT blocker_id, blocked_id, type, created_by, created_at FROM relations ORDER BY blocker_id, blocked_id, type",
+    sql: "SELECT blocker_id, blocked_id, type, created_by, created_at, scope FROM relations ORDER BY blocker_id, blocked_id, type",
   },
   foreign_relations: {
     key: ["local_issue_id", "id"],

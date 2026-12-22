@@ -1,11 +1,15 @@
 import { coordinationGuidanceLines } from "./coordination/brief-lines.js";
-import { foreignTicket } from "./workspace-tickets.js";
+import { foreignTicket, readRegistered } from "./workspace-tickets.js";
 import { activeDeferralFor, detectObservedOverlaps, overlapFeedback, predictOverlap, recordOverlapDecision, releaseRequestedFor, type OverlapFeedback } from "./coordination/overlap.js";
 import { startGateSql } from "./coordination/gates.js";
 import { agentCoordination, crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
-import { blockerFacts } from "./cloud/coordination.js";
+import { pathsOverlap } from "./coordination/overlap-paths.js";
+import { producerFact } from "./sources.js";
+import { withHub } from "./hub-read.js";
+import { relationScopes } from "./cloud/apply.js";
+import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
 import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
 import { existsSync } from "node:fs";
@@ -3607,8 +3611,54 @@ export class WorkspaceStore {
 
   // ---------- relations ----------
 
-  relation(action: RelationAction, input: unknown, actor: string | null = null) {
-    return editRelation(this, action, input, actor);
+  relation(action: RelationAction | "scope", input: unknown, actor: string | null = null) {
+    const request = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    const specified = request.scope !== undefined;
+    if (action === "scope" && !specified) throw new StapleError("validation", "Supply watched paths or null to clear scope.");
+    const scope = normalizePaths(request.scope ?? undefined) ?? null;
+    if (scope && action !== "scope" && request.type !== "contract" && request.type !== "may-affect") {
+      throw new StapleError("validation", "Scope is only available on contract and may-affect relations.");
+    }
+    const edit = () => {
+      // A scope edit addresses the existing pair. Checking an advisory edge resolves
+      // both portable identities without creating a new dependency or checkout pin.
+      const pair = action === "scope" ? editRelation(this, "check", { ...request, type: "may-affect" }, actor)
+        : editRelation(this, action, input, actor);
+      if (action === "remove" || pair.type === "verified-with") return { ...pair, scope: null };
+      const type = action === "scope" ? pair.existing : pair.type;
+      if (type !== "contract" && type !== "may-affect") {
+        if (action === "scope") throw new StapleError("validation", "Scope requires an existing contract or may-affect relation.");
+        return { ...pair, scope: null };
+      }
+      const owner = this.writeTarget(pair.consumer).id;
+      const { repositoryId, issueId } = pair;
+      const table = repositoryId ? "foreign_relations" : "relations";
+      const predicate = repositoryId
+        ? "local_issue_id = ? AND other_repository_id = ? AND other_issue_id = ? AND type = ?"
+        : "blocked_id = ? AND blocker_id = ? AND type = ?";
+      const args = repositoryId ? [owner, repositoryId, issueId, type] : [owner, issueId, type];
+      const previous = this.stmt(`SELECT scope FROM ${table} WHERE ${predicate}`).get(...args)?.scope ?? null;
+      if (scope) {
+        const source = (db: DatabaseSync) => producerFact(db, issueId)?.source?.definition;
+        const definition = repositoryId ? withHub(stapleHome(), null, hub => readRegistered(hub, "repository_id", repositoryId, source)) : source(this.db);
+        if (definition?.kind === "paths") {
+          const outside = scope.find(watch => !definition.paths.some(path =>
+            pathsOverlap(watch, path) || (!/[*?]/.test(path) && pathsOverlap(watch, path + "/"))));
+          if (outside) throw new StapleError("validation", `Watched path ${outside} is outside the paths tracked by ${definition.name}.`);
+        }
+      }
+      const encoded = scope && JSON.stringify(scope);
+      if (!specified || action === "check" || encoded === previous) {
+        return { ...pair, type, scope: typeof previous === "string" ? JSON.parse(previous) as string[] : null };
+      }
+      this.assertLabFlag("coordination");
+      this.stmt(`UPDATE ${table} SET scope = ? WHERE ${predicate}`).run(encoded, ...args);
+      const payload = repositoryId ? { typed: readTypedEdges(this.db, owner), observedBlockers: blockerFacts(this.db, owner) }
+        : { scope: relationScopes(this.db, owner) };
+      this.journal.record({ entity: "relation", entityId: owner, verb: "update", payload, actor });
+      return { ...pair, type, scope, changed: true };
+    };
+    return action === "scope" || (action === "set" && specified) ? this.journaled(edit) : edit();
   }
 
   private insertEdge(blockerId: string, blockedId: string, createdBy: string | null): void {

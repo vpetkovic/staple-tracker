@@ -86,7 +86,8 @@ export function issueStandingFields(
       return {
         type: edge.type, source: sourceName(edge.source), ref: edge.source.ref.identifier, workspace: edge.source.ticket?.workspace ?? null,
         kind: definition?.kind ?? null,
-        watches: definition?.kind === "paths" ? definition.paths : definition?.kind === "tags" ? [definition.pattern] : [],
+        watches: edge.watches, sourceTracks: definition?.kind === "paths" ? definition.paths : definition?.kind === "tags" ? [definition.pattern] : [],
+        narrowed: edge.narrowed, followUpRef: edge.followUpRef, verifiedVia: edge.verifiedVia,
         pin: edge.baseline.label, verifiedAt: edge.verifiedAt, revision: edge.now.revision?.label ?? null, state: edge.state, pill: edge.pill,
         compatibility: edge.compatibility, verification: edge.verification, hint: edge.hint, speculative: edge.speculative,
       };
@@ -95,12 +96,13 @@ export function issueStandingFields(
       ...producer,
       usedBy: producer.usedBy.map(row => {
         const standingRow = source.usedBy.find(item => item.issueId === row.issueId && item.workspace === row.workspace);
-        return standingRow ? { ...row, pin: standingRow.pin, verifiedAt: standingRow.verifiedAt, state: standingRow.state,
+        return standingRow ? { ...row, watches: standingRow.watches, narrowed: standingRow.narrowed,
+          followUpRef: standingRow.followUpRef, verifiedVia: standingRow.verifiedVia, pin: standingRow.pin, verifiedAt: standingRow.verifiedAt, state: standingRow.state,
           pill: standingRow.pill, compatibility: standingRow.compatibility, speculative: standingRow.speculative } : row;
       }),
       revision: source.revision, revisedAt: source.revisedAt, commit: source.commit, verdict: source.verdict,
       draft: source.draft, lastFetchAt: source.lastFetchAt, history: source.history,
-      behindCount: source.behindCount, mayBeBehindCount: source.mayBeBehindCount, currentCount: source.currentCount,
+      sparedCount: source.sparedCount, behindCount: source.behindCount, mayBeBehindCount: source.mayBeBehindCount, currentCount: source.currentCount,
       standingIncomplete: source.incomplete,
     } } : {}),
   };

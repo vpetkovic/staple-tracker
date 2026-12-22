@@ -135,7 +135,7 @@ it("reads a coordinated milestone, its tickets, the Map and the Inbox as the sou
     integration: { text: "Open · checkpoint 1" }, verification: { text: "Re-verify · verified at r1" },
   });
   expect(ticket.coordination.notices).toEqual([expect.objectContaining({ kind: "behind", heading: "Behind its source" })]);
-  expect(ticket.uses).toEqual([expect.objectContaining({ source: "FDS equipment vocabulary", ref: producer.identifier, watches: ["schemas"], pill: { state: "behind", text: "r1 → r2" } })]);
+  expect(ticket.uses).toEqual([expect.objectContaining({ source: "FDS equipment vocabulary", ref: producer.identifier, watches: [], sourceTracks: ["schemas"], pill: { state: "behind", text: "r1 → r2" } })]);
   expect(ticket.verifications).toEqual([expect.objectContaining({ kind: "verify", revision: "r1", actor: "claude", evidence: ["CI run #4611"] })]);
   const running = await get(`issue?ws=api&ref=${models.identifier}`);
   expect(running.readiness.execution.text).toMatch(/^Running · codex, \d+m$/);
@@ -170,6 +170,21 @@ it("reads a coordinated milestone, its tickets, the Map and the Inbox as the sou
   })]);
   const everywhere = await get("attention");
   expect(everywhere.rows.filter((row: { kind: string }) => row.kind === "behind_source")).toHaveLength(1);
+
+  api.relation("scope", { consumer: conformance.id, producer: producer.identifier, scope: ["schemas/exercise/"] });
+  const narrowed = { matched: 0, total: 1, spared: true, watches: ["schemas/exercise/"] };
+  const spared = await get(`milestone?ws=api&ref=${goal.id}`);
+  expect(spared.coordination).toMatchObject({ sparedCount: 1, behind: [] });
+  expect(spared.coordination.sources).toContainEqual(expect.objectContaining({
+    name: "FDS equipment vocabulary", sparedCount: 1, behindCount: 0,
+    consumers: [expect.objectContaining({ narrowed, state: "current" })],
+  }));
+  expect((await get(`issue?ws=api&ref=${conformance.identifier}`)).uses[0]).toMatchObject({
+    narrowed, watches: ["schemas/exercise/"], sourceTracks: ["schemas"], hint: "r2 changed nothing it watches",
+  });
+  expect((await get(`issue?ws=fds&ref=${producer.identifier}`)).producer).toMatchObject({
+    sparedCount: 1, behindCount: 0, usedBy: [expect.objectContaining({ narrowed, state: "current" })],
+  });
 }, 30_000);
 
 it("keeps a warm coordinated milestone read under 150 ms p95 for 3 workspaces, 50 members and 5 sources", async () => {

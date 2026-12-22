@@ -45,7 +45,7 @@ import { newId } from "../ids.js";
 import { replayOutboxFieldWrites, type Journal, type SeedIntent, type SyncEntity } from "../journal.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
 import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, holdsLiveOrigin, normalizeTitle, nowIso } from "../types.js";
-import { COMMENT_COLUMNS, ISSUE_COLUMNS, PROJECT_COLUMNS, applyToDatabase, payloadFromRow } from "./apply.js";
+import { COMMENT_COLUMNS, ISSUE_COLUMNS, PROJECT_COLUMNS, applyToDatabase, relationScopes, payloadFromRow } from "./apply.js";
 import { settleOwedClaims } from "./claims.js";
 import { cloudError } from "./errors.js";
 import { REPOSITORY_PREFIX_SETTING, localPrefix, repositoryPrefixOf } from "./repository-prefix.js";
@@ -632,11 +632,13 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
   const typedSets = new Map(typedOwners.map(({ id }) => [id, readTypedEdges(db, id)]));
   for (const id of typedSets.keys()) if (!sets.has(id)) sets.set(id, []);
   for (const [blockedId, set] of sets) {
+    const scope = typedSets.has(blockedId) ? relationScopes(db, blockedId) : [];
     out.push({
       entity: "relation",
       entityId: blockedId,
       label: `blockers of ${identifierOf(db, blockedId)}`,
       payload: {
+        ...(scope.length ? { scope } : {}),
         ...(typedSets.has(blockedId) ? { typed: typedSets.get(blockedId) } : {}),
         blockedBy: set.map((edge) => edge.blocker_id),
         // Each edge's own author and time, so no device dates them with the seed's.
@@ -1470,7 +1472,7 @@ function replacedValues(db: DatabaseSync, index: SurveyIndex): SeedReplaced[] {
       case "relation":
       case "milestone": {
         const owner = entity.entityId;
-        const collections = entity.entity === "relation" ? { typed: readTypedEdges(db, owner) } : milestoneCoordination(db, owner);
+        const collections = entity.entity === "relation" ? { typed: readTypedEdges(db, owner), scope: relationScopes(db, owner) } : milestoneCoordination(db, owner);
         for (const [field, rows] of Object.entries(collections)) {
           if (!rows.length || !(field in entity.state)) continue;
           const repository = entity.state[field];
@@ -1897,7 +1899,7 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
         if (entity !== "relation" && entity !== "milestone" && entity !== "issue") continue;
         const held = index.get(entity, entityId);
         if (!held || held.deletedAt !== null || !isComplete(held)) continue;
-        const fields = entity === "relation" ? ["typed"] : entity === "issue" ? ["source"] : Object.keys(milestoneTables);
+        const fields = entity === "relation" ? ["typed", "scope"] : entity === "issue" ? ["source"] : Object.keys(milestoneTables);
         const missing = fields.filter((field) => field in payload && !(field in held.state));
         if (!missing.length) continue;
         const patch = Object.fromEntries(missing.map((field) => [field, payload[field]]));

@@ -38,12 +38,13 @@ import {
 } from "../source-verdicts.js";
 import { producerFact, type SourceDefinition } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
+import { changedFilesBetween, narrowFiles } from "./source-change.js";
 import { readRegistered } from "../workspace-tickets.js";
 
 // ------------------------------------------------------------------ vocabulary
 
 /** The state of one edge's revision pill (DESIGN-SPEC §3.2). */
-export type PillState = "current" | "behind" | "may_be_behind" | "not_tracked_here" | "unknown";
+export type PillState = "current" | "follow_up" | "behind" | "may_be_behind" | "not_tracked_here" | "unknown";
 /** `hollow` is the amber ring of May be behind: worth knowing, never a decision. */
 export type Tone = "good" | "warn" | "bad" | "neutral" | "hollow";
 
@@ -143,6 +144,8 @@ export interface SourceNode {
 export interface EdgeNode {
   consumer: TicketFact;
   sourceKey: string;
+  followUp?: EdgeNode;
+  watches: string[];
   type: "contract" | "may-affect";
   /** Every verdict on this edge, in log order. */
   verdicts: SourceVerdict[];
@@ -185,15 +188,17 @@ function readTickets(db: DatabaseSync, slug: string, repositoryId: string, ids: 
   return new Map(rows.map(row => [row.issueId, { ...row, workspace: slug, repositoryId }]));
 }
 
-type RawEdge = { type: EdgeNode["type"]; consumer: string; repositoryId: string | null; issueId: string; identifier: string };
+type RawEdge = { scope: string | null; type: EdgeNode["type"]; consumer: string; repositoryId: string | null; issueId: string; identifier: string };
 
 /** The pinned edges a workspace holds, for some consumers or all of them. Edges belong to consumers. */
 function readEdges(db: DatabaseSync, ids: readonly string[] | null): RawEdge[] {
   const only = (column: string) => ids ? ` AND ${column} IN (SELECT value FROM json_each(?))` : "";
   const args = ids ? [JSON.stringify(ids), JSON.stringify(ids)] : [];
-  return stmt(db, `SELECT r.type, r.blocked_id AS consumer, NULL AS repositoryId, r.blocker_id AS issueId, i.identifier
+  // A registered peer may still be read-only on the previous schema.
+  const localScope = stmt(db, "SELECT 1 FROM pragma_table_info('relations') WHERE name='scope'").get() ? "r.scope" : "NULL";
+  return stmt(db, `SELECT r.type, r.blocked_id AS consumer, NULL AS repositoryId, r.blocker_id AS issueId, i.identifier, ${localScope} AS scope
       FROM relations r JOIN issues i ON i.id = r.blocker_id WHERE r.type IN ('contract', 'may-affect')${only("r.blocked_id")}
-    UNION ALL SELECT type, local_issue_id, other_repository_id, other_issue_id, other_identifier
+    UNION ALL SELECT type, local_issue_id, other_repository_id, other_issue_id, other_identifier, scope
       FROM foreign_relations WHERE type IN ('contract', 'may-affect')${only("local_issue_id")}
     ORDER BY 2, 5`).all(...args) as RawEdge[];
 }
@@ -318,9 +323,14 @@ export function gatherStanding(store: Pick<WorkspaceStore, "db" | "slug">, reque
     const read = (repositoryId: string, ids: readonly string[] | null) => peers.read(repositoryId, (db, slug) => {
       const raw = readEdges(db, ids);
       if (!raw.length) return [];
-      const tickets = readTickets(db, slug, repositoryId, raw.map(edge => edge.consumer));
+      const consumerIds = new Set(raw.map(edge => edge.consumer));
+      const log = listVerdicts(db, { consumerIssueIds: [...consumerIds] });
+      const extra = [...new Set(log.flatMap(v => v.followUpIssueId && !consumerIds.has(v.followUpIssueId) ? [v.followUpIssueId] : []))];
+      if (extra.length) log.push(...listVerdicts(db, { consumerIssueIds: extra }));
+      const followEdges = extra.length ? [...raw, ...readEdges(db, extra)] : raw;
+      const tickets = readTickets(db, slug, repositoryId, [...consumerIds, ...extra]);
       const verdicts = new Map<string, SourceVerdict[]>();
-      for (const verdict of listVerdicts(db, { consumerIssueIds: [...new Set(raw.map(edge => edge.consumer))] })) {
+      for (const verdict of log) {
         const key = `${verdict.consumerIssueId}\n${verdict.sourceRepositoryId}/${verdict.sourceIssueId}`;
         const list = verdicts.get(key) ?? [];
         list.push(verdict);
@@ -331,7 +341,18 @@ export function gatherStanding(store: Pick<WorkspaceStore, "db" | "slug">, reque
         if (!consumer || consumer.kind === "idea") return [];
         const source = { repositoryId: edge.repositoryId ?? repositoryId, issueId: edge.issueId, identifier: edge.identifier };
         const sourceKey = ticketKey(source);
-        return [{ node: { consumer, sourceKey, type: edge.type, verdicts: verdicts.get(`${consumer.issueId}\n${sourceKey}`) ?? [] }, source }];
+        const watches: string[] = edge.scope ? JSON.parse(edge.scope) : [];
+        const onSource = (ticket: TicketFact) => verdicts.get(`${ticket.issueId}\n${sourceKey}`) ?? [];
+        const node: EdgeNode = { consumer, sourceKey, type: edge.type, watches, verdicts: onSource(consumer) };
+        const target = baselineOf(node.verdicts).followUp?.followUpIssueId;
+        const follow = target && tickets.get(target);
+        if (follow && follow !== consumer) {
+          // Read one hop only. A chain or cycle cannot manufacture verification.
+          const linked = followEdges.find(row => row.consumer === target && row.repositoryId === edge.repositoryId && row.issueId === edge.issueId);
+          node.followUp = { consumer: follow, sourceKey, type: linked?.type ?? edge.type,
+            watches: linked?.scope ? JSON.parse(linked.scope) : [], verdicts: onSource(follow) };
+        }
+        return [{ node, source }];
       });
     });
     const sources = new Map<string, VerdictSource>([
@@ -395,6 +416,7 @@ export interface SourceNow {
   state: "current" | "may_be_behind" | "not_tracked_here" | "unknown" | "none" | "unread";
   revision: RevisionPoint | null;
   /** Unreleased changes past the newest release, on a tag source. */
+  draftCommit?: string;
   draft: { count: number; label: string; newestAt: string | null } | null;
   lastFetchAt: string | null;
   message: string | null;
@@ -406,6 +428,8 @@ export interface SourceNow {
 
 /** What step 2 read: each source's revision now, and each recorded revision compared with it. */
 export interface RevisionBook {
+  repos: Map<string, SourceRepo>;
+  narrowed: Map<string, Narrowed>;
   now: Map<string, SourceNow>;
   compared: Map<string, GitReading>;
   resolved: Map<string, Revision | null>;
@@ -421,7 +445,7 @@ const bookKey = (node: SourceNode) => `${node.key}#${node.fact?.source?.version 
 const asPin = (revision: Revision) => ({ commit: revision.commit, digest: revision.digest, number: revision.number, tag: revision.tag });
 
 const MEMORY_LIMIT = 4096;
-const memory: RevisionBook = { now: new Map(), compared: new Map(), resolved: new Map() };
+const memory: RevisionBook = { repos: new Map(), narrowed: new Map(), now: new Map(), compared: new Map(), resolved: new Map() };
 function remember<T>(map: Map<string, T>, key: string, value: T) {
   map.delete(key);
   map.set(key, value);
@@ -435,6 +459,7 @@ export function memoryBook(): RevisionBook {
 
 /** Forget what this process read (tests). */
 export function forgetRevisions(): void {
+  memory.narrowed.clear();
   memory.now.clear();
   memory.compared.clear();
   memory.resolved.clear();
@@ -473,6 +498,7 @@ type Baseline = {
   /** The newest verification still standing. */
   verify: SourceVerdict | null;
   pin: SourceVerdict | null;
+  followUp: SourceVerdict | null;
 };
 
 /** The edge's verdicts with withdrawals applied. */
@@ -482,10 +508,13 @@ export function baselineOf(verdicts: readonly SourceVerdict[]): Baseline {
   const pins = live.filter(v => v.kind === "pin");
   const superseded = new Set(pins.map(pin => pin.supersedes));
   const pin = pins.filter(p => !superseded.has(p.id)).at(-1) ?? null;
-  const answer = live.filter(v => (v.kind === "verify" || v.kind === "not_affected" || v.kind === "follow_up") && hasRevision(v)).at(-1) ?? null;
+  const answer = live.filter(v => (v.kind === "verify" || v.kind === "not_affected") && hasRevision(v)).at(-1) ?? null;
   const verify = live.filter(v => v.kind === "verify").at(-1) ?? null;
   const verdict = answer && (!pin || answer.at >= pin.at) ? answer : pin;
-  return { verdict, basis: verdict ? (verdict.kind as Baseline["basis"]) : null, verify, pin };
+  // A follow-up assigns work. Only a pin or an answer advances the comparison base.
+  const last = live.at(-1);
+  const followUp = last?.kind === "follow_up" ? last : null;
+  return { verdict, basis: verdict ? (verdict.kind as Baseline["basis"]) : null, verify, pin, followUp };
 }
 
 const agreedAt = (node: SourceNode) => node.fact?.source?.agreement?.at ?? null;
@@ -509,7 +538,7 @@ function pendingRevision(node: SourceNode, pin: SourceVerdict, book: RevisionBoo
  * synchronous callers in this process.
  */
 export async function loadRevisions(input: StandingInput): Promise<RevisionBook> {
-  const book: RevisionBook = { now: new Map(), compared: new Map(), resolved: new Map() };
+  const book: RevisionBook = { repos: new Map(), narrowed: new Map(), now: new Map(), compared: new Map(), resolved: new Map() };
   const resolve = sourceResolver();
   const repos = new Map<string, Promise<SourceRepo | null>>();
   const repoOf = (definition: GitSource) => {
@@ -521,11 +550,13 @@ export async function loadRevisions(input: StandingInput): Promise<RevisionBook>
   await Promise.all(git.map(async node => {
     const definition = gitDefinition(node)!;
     const repo = await repoOf(definition);
+    if (repo) book.repos.set(node.key, repo);
     book.now.set(bookKey(node), await readNow(repo, definition));
   }));
   const tasks: Array<Promise<void>> = [];
   const asked = new Set<string>();
-  for (const edge of input.edges) {
+  const edges = input.edges.flatMap(edge => edge.followUp ? [edge, edge.followUp] : [edge]);
+  for (const edge of edges) {
     const node = input.sources.get(edge.sourceKey);
     const definition = node && gitDefinition(node);
     if (!node || !definition) continue;
@@ -558,6 +589,25 @@ export async function loadRevisions(input: StandingInput): Promise<RevisionBook>
     tasks.push((async () => compareInto(book, node, definition, await repoOf(definition), snapshot))());
   }
   await Promise.all(tasks);
+  // Do all Git work here. Synchronous attention and drawer reads only consume
+  // comparisons for the exact same source version, baseline, target and watches.
+  await Promise.all(edges.map(async edge => {
+    const node = input.sources.get(edge.sourceKey);
+    const repo = book.repos.get(edge.sourceKey);
+    const definition = node && gitDefinition(node);
+    if (!node || !repo || !definition || !edge.watches.length) return;
+    const evaluated = evaluateEdge(edge, node, book);
+    if (evaluated.state !== "behind" && evaluated.state !== "may_be_behind") return;
+    const from = evaluated.baseline.revision?.commit;
+    const to = evaluated.state === "may_be_behind" ? repo.commit : evaluated.now.revision?.commit;
+    if (!from || !to) return;
+    const files = await changedFilesBetween(repo.gitDir, from, to, definition.paths).catch(() => null);
+    if (!files?.length) return;
+    const { matchedCount, totalCount, spared } = narrowFiles(files, edge.watches);
+    const key = narrowingKey(node, from, to, edge.watches);
+    book.narrowed.set(key, { matched: matchedCount, total: totalCount, spared, watches: edge.watches });
+  }));
+  for (const [key, value] of book.narrowed) remember(memory.narrowed, key, value);
   for (const [key, value] of book.now) remember(memory.now, key, value);
   for (const [key, value] of book.compared) remember(memory.compared, key, value);
   for (const [key, value] of book.resolved) remember(memory.resolved, key, value);
@@ -590,7 +640,7 @@ async function readNow(repo: SourceRepo | null, definition: GitSource): Promise<
     state: reading.state === "may_be_behind" ? "may_be_behind" : "current", revision,
     draft: definition.kind === "tags" ? draftOf(definition, reading) : null,
     lastFetchAt: reading.lastFetchAt ?? repo.lastFetchAt ?? null, message: reading.message ?? null, history,
-    ...(definition.kind === "tags" ? { tags: history.map(entry => entry.label) } : {}),
+    ...(definition.kind === "tags" ? { tags: history.map(entry => entry.label), draftCommit: repo.commit } : {}),
   };
 }
 
@@ -602,10 +652,24 @@ export interface Pill {
   text: string;
 }
 
+export interface Narrowed {
+  matched: number;
+  total: number;
+  spared: boolean;
+  watches: string[];
+}
+
+const narrowingKey = (node: SourceNode, from: string, to: string, watches: string[]) =>
+  JSON.stringify([bookKey(node), from, to, watches]);
+
 export interface EdgeStanding {
   consumer: TicketFact;
   source: SourceNode;
   type: EdgeNode["type"];
+  watches: string[];
+  narrowed?: Narrowed;
+  followUpRef?: string;
+  verifiedVia?: string;
   state: PillState;
   /** What the edge is measured from, as a label (`r1`), and how it was recorded. */
   baseline: { basis: Baseline["basis"]; label: string | null; at: string | null; assumed: boolean; revision: Revision | null };
@@ -616,7 +680,7 @@ export interface EdgeStanding {
   pill: Pill;
   compatibility: Verdict;
   verification: Verdict;
-  /** Set when another computer recorded a newer revision than this clone has. */
+  /** Why this ticket is current despite a different recorded revision. */
   hint: string | null;
   /** Built against an agreed source whose ticket is not done. */
   speculative: boolean;
@@ -660,7 +724,9 @@ function evaluateEdge(edge: EdgeNode, node: SourceNode, book: RevisionBook): Edg
     const delta = (now.revision?.number ?? 0) - (revision?.number ?? now.revision?.number ?? 0);
     raw = !now.revision || !revision ? "current" : delta > 0 ? "behind" : delta < 0 ? "ahead" : "current";
   } else if (!revision) raw = now.state;
-  else if (definition.kind === "tags" && revision.tag && !revision.commit) {
+  else if (definition.kind === "paths" && !revision.commit && revision.number != null && now.revision?.number != null) {
+    raw = revision.number < now.revision.number ? "behind" : revision.number > now.revision.number ? "ahead" : "current";
+  } else if (definition.kind === "tags" && revision.tag && !revision.commit) {
     const index = now.tags?.indexOf(revision.tag) ?? -1;
     raw = index > 0 ? "behind" : index < 0 ? "ahead" : now.state;
   } else {
@@ -668,22 +734,29 @@ function evaluateEdge(edge: EdgeNode, node: SourceNode, book: RevisionBook): Edg
     if (!compared) { unread = true; raw = now.state; }
     else { raw = compared.state; message = compared.message ?? null; }
   }
+  // A failed or cancelled follow-up with no earlier pin still needs an answer.
+  if (!revision && base.followUp && now.revision) raw = "behind";
   const cancelled = CANCELLED(edge.consumer.category);
   let state: PillState = raw === "none" || raw === "ahead" ? "current" : raw;
   if (state === "behind" && cancelled) state = "current";
   const ahead = raw === "ahead";
-  const hint = ahead && baseLabel
+  const target = state === "may_be_behind" ? now.draftCommit : now.revision?.commit;
+  const narrowed = (state === "behind" || state === "may_be_behind") && revision?.commit && target && edge.watches.length
+    ? book.narrowed.get(narrowingKey(node, revision.commit, target, edge.watches)) : undefined;
+  const label = state === "may_be_behind" ? now.draft?.label : nowLabel;
+  if (narrowed?.spared) state = "current";
+  const hint = narrowed?.spared ? `${label} changed nothing it watches` : ahead && baseLabel
     ? `${base.basis === "pin" ? "Started" : "Verified"} at ${baseLabel} on another computer. ${repoShort(repository)} here is at ${nowLabel ?? "an older revision"}.`
     : null;
   const draft = now.draft;
-  const pill: Pill = state === "behind" ? { state, text: `${baseLabel} → ${nowLabel}` }
+  const pill: Pill = state === "behind" ? { state, text: `${baseLabel ?? "?"} → ${nowLabel}` }
     : state === "may_be_behind" ? { state, text: draft?.label === "No release yet" ? "no release yet" : `${baseLabel ?? nowLabel ?? "none"} → ${draft?.label ?? "draft"}` }
     : state === "not_tracked_here" ? { state, text: "not tracked here" }
     : state === "unknown" ? { state, text: baseLabel ? `${baseLabel} → ?` : "unknown" }
     : { state, text: (ahead ? baseLabel : nowLabel) ?? "no revision yet" };
   const unknownWhy = message && /not in /.test(message) ? `its recorded revision is not in ${repoShort(repository)}` : message ?? "Could not read this revision";
   const compatibility = raw === "none" ? verdictOf(edge.type === "contract" ? "Not agreed" : "None", "neutral")
-    : state === "behind" ? verdictOf("Behind", "warn", `at ${baseLabel}, source ${nowLabel}`)
+    : state === "behind" ? verdictOf("Behind", "warn", baseLabel ? `at ${baseLabel}, source ${nowLabel}` : `source ${nowLabel}`)
     : state === "may_be_behind" ? verdictOf("May be behind", "hollow", draft?.label ?? nowLabel)
     : state === "not_tracked_here" ? verdictOf("Not tracked here", "neutral")
     : state === "unknown" ? verdictOf("Unknown", "neutral", unknownWhy)
@@ -694,11 +767,35 @@ function evaluateEdge(edge: EdgeNode, node: SourceNode, book: RevisionBook): Edg
     : verdictOf("Verified", "good", verifyLabel);
   const agreed = node.fact?.state === "agreed";
   const speculative = edge.type === "contract" && agreed && !!node.ticket && OPEN(node.ticket.category) && OPEN(edge.consumer.category);
-  return {
-    consumer: edge.consumer, source: node, type: edge.type, state, now, pill, compatibility, verification, hint,
+  const result: EdgeStanding = {
+    consumer: edge.consumer, source: node, type: edge.type, watches: edge.watches, state, now, pill, compatibility, verification, hint,
+    ...(narrowed && { narrowed }),
     baseline: { basis: base.basis, label: baseLabel, at: base.verdict?.at ?? null, assumed: !!base.pin?.assumed, revision },
     verifiedAt: verifyLabel, verifiedOn: base.verify?.at ?? null, speculative, workspaceAbsent, unread,
   };
+  const follow = edge.followUp;
+  if (!follow || !base.followUp || cancelled || !now.revision || !nowLabel || narrowed?.spared) return result;
+  const ref = follow.consumer.identifier;
+  const assigned = base.followUp;
+  const sameTarget = !hasRevision(assigned) || (assigned.tag ? assigned.tag === now.revision.tag
+    : assigned.number != null ? assigned.number === now.revision.number : assigned.commit === now.revision.commit);
+  if (OPEN(follow.consumer.category) && sameTarget) {
+    return { ...result, state: "follow_up", followUpRef: ref, pill: { state: "follow_up", text: `follow-up ${ref}` },
+      compatibility: verdictOf("Behind", "warn", `follow-up ${ref}`) };
+  }
+  if (DONE(follow.consumer.category)) {
+    const checked = evaluateEdge(follow, node, book);
+    const at = checked.baseline.revision;
+    const stale = at?.number != null && now.revision.number != null && at.number < now.revision.number;
+    if (at && !checked.unread && (!stale || checked.narrowed?.spared) &&
+        (checked.state === "current" || checked.state === "may_be_behind")) {
+      return { ...result, state: "current", verifiedVia: ref, verifiedAt: nowLabel,
+        verifiedOn: checked.verifiedOn ?? follow.consumer.completedAt, pill: { state: "current", text: nowLabel },
+        compatibility: verdictOf("Current", "good", nowLabel),
+        verification: { ...verdictOf("Verified", "good", `(${nowLabel}) via ${ref}`), text: `Verified (${nowLabel}) via ${ref}` } };
+    }
+  }
+  return result;
 }
 
 /** The verdict of a source on its own ticket: `Source · r2, Dec 8`. */
@@ -720,6 +817,10 @@ export interface ConsumerStanding {
   status: string | null;
   category: string | null;
   type: EdgeNode["type"];
+  watches: string[];
+  narrowed?: Narrowed;
+  followUpRef?: string;
+  verifiedVia?: string;
   /** The revision it started or was last checked at (`r1`), or null. */
   pin: string | null;
   /** The revision its newest standing verification was at, or null when it never was. */
@@ -753,6 +854,7 @@ export interface ProducerStanding {
   history: Array<{ label: string; at: string | null; commit: string | null; message: string | null; actor: string | null; prNumber: number | null }>;
   usedBy: ConsumerStanding[];
   usedByCount: number;
+  sparedCount: number;
   behindCount: number;
   mayBeBehindCount: number;
   currentCount: number;
@@ -772,6 +874,7 @@ interface NoticeCard {
 }
 
 export interface Notice extends NoticeCard {
+  narrowed?: Narrowed;
   kind: "behind" | "behind_in_progress" | "agreement_revoked" | "may_be_behind" | "not_tracked_here" | "workspace_absent"
     | "verified_elsewhere" | "speculative";
   source: { key: string; ref: string; workspace: string | null; name: string };
@@ -843,7 +946,8 @@ export class Standing {
     const users = this.users(sourceKey);
     const usedBy = users.map((edge): ConsumerStanding => ({
       workspace: edge.consumer.workspace, issueId: edge.consumer.issueId, ref: edge.consumer.identifier, title: edge.consumer.title,
-      status: edge.consumer.status, category: edge.consumer.category, type: edge.type, pin: edge.baseline.label,
+      status: edge.consumer.status, category: edge.consumer.category, type: edge.type, watches: edge.watches, pin: edge.baseline.label,
+      narrowed: edge.narrowed, followUpRef: edge.followUpRef, verifiedVia: edge.verifiedVia,
       verifiedAt: edge.verifiedAt, state: edge.state, pill: edge.pill, compatibility: edge.compatibility.text,
       speculative: edge.speculative, isDone: DONE(edge.consumer.category),
       ...(work ? { outside: !work.has(ticketKey(edge.consumer)) } : {}),
@@ -858,6 +962,7 @@ export class Standing {
       state: now.state, verdict: sourceVerdict(now), draft: now.draft, draftCount: now.draft?.count ?? 0, lastFetchAt: now.lastFetchAt,
       history: now.history.map(entry => ({ label: entry.label, at: entry.at || null, commit: entry.commit ?? null,
         message: entry.message ?? null, actor: entry.actor ?? null, prNumber: entry.prNumber ?? null })),
+      sparedCount: users.filter(edge => edge.narrowed?.spared).length,
       usedBy, usedByCount: users.length, behindCount: count("behind"), mayBeBehindCount: count("may_be_behind"),
       currentCount: count("current"), incomplete: this.input.incomplete || !node.fact,
     };
@@ -870,7 +975,7 @@ export class Standing {
       const now = this.isSource(ticket) ? this.now(ticketKey(ticket)) : null;
       return now ? sourceVerdict(now) : verdictOf("None", "neutral");
     }
-    const rank: PillState[] = ["behind", "unknown", "may_be_behind", "not_tracked_here", "current"];
+    const rank: PillState[] = ["behind", "follow_up", "unknown", "may_be_behind", "not_tracked_here", "current"];
     for (const state of rank) {
       const found = edges.filter(edge => edge.state === state && edge.compatibility.verdict !== "Not agreed");
       if (found.length) return found[0]!.compatibility;
@@ -891,6 +996,7 @@ export class Standing {
     if (lapsed) return verdictOf("Re-verify", "warn", `checkpoint ${lapsed.position}`);
     if (edges.length) {
       const verified = edges.filter(edge => edge.verification.verdict === "Verified");
+      if (edges.length === 1 && verified[0]?.verifiedVia) return verified[0].verification;
       if (verified.length === edges.length) return verdictOf("Verified", "good", [...new Set(verified.map(edge => edge.verifiedAt))].join(", "));
       return verdictOf("Not verified", "neutral");
     }
@@ -949,14 +1055,18 @@ export class Standing {
       return `${sourceName(edge.source)} moved to ${edge.now.revision?.label}${day ? ` on ${day}` : ""}.`;
     };
     for (const edge of edges.filter(e => e.state === "behind")) {
+      const match = edge.narrowed;
+      const note = match ? `${match.matched} of ${match.total} changed files match what it watches: ${match.watches.join(", ")}` : null;
       const revision = { from: edge.baseline.label, to: edge.now.revision?.label ?? null };
       if (DONE(edge.consumer.category)) {
         const verified = edge.baseline.basis === "verify" || edge.baseline.basis === "not_affected";
         const day = dayOf(edge.baseline.at);
         cards.push({
           kind: "behind", tone: "warn", heading: "Behind its source",
-          body: `${moved(edge)} This ticket was ${verified ? "verified" : "built"} at ${edge.baseline.label}${day ? ` on ${day}` : ""}. Nothing was reopened.`,
-          note: null, actions: [
+          body: edge.baseline.label
+            ? `${moved(edge)} This ticket was ${verified ? "verified" : "built"} at ${edge.baseline.label}${day ? ` on ${day}` : ""}. Nothing was reopened.`
+            : `${moved(edge)} The follow-up no longer covers this change. Nothing was reopened.`,
+          note, ...(match && { narrowed: match }), actions: [
             { verb: "verify", label: `Verify at ${revision.to}` }, { verb: "follow_up", label: "File follow-up" }, { verb: "not_affected", label: "Not affected" },
           ], link: { label: "See what changed", verb: "see_changes" }, source: sourceOf(edge), revision,
         });
@@ -964,8 +1074,8 @@ export class Standing {
         const agent = edge.consumer.claimedBy;
         cards.push({
           kind: "behind_in_progress", tone: "warn", heading: "Behind its source",
-          body: `${moved(edge)} This ticket started against ${edge.baseline.label} and is still in progress.${agent ? ` ${agent} is told at its next handoff.` : ""}`,
-          note: null, actions: [{ verb: "verify", label: `Verify at ${revision.to}` }, { verb: "not_affected", label: "Not affected" }],
+          body: `${moved(edge)} ${edge.baseline.label ? `This ticket started against ${edge.baseline.label} and is still in progress.` : "This ticket is still in progress."}${agent ? ` ${agent} is told at its next handoff.` : ""}`,
+          note, ...(match && { narrowed: match }), actions: [{ verb: "verify", label: `Verify at ${revision.to}` }, { verb: "not_affected", label: "Not affected" }],
           link: { label: "See what changed", verb: "see_changes" }, source: sourceOf(edge), revision,
         });
       }
@@ -1001,7 +1111,7 @@ export class Standing {
         body: `${notHere(edge.source.ref.identifier, null)}. Staple cannot read its agreement, so this ticket waits.`,
         note: null, actions: [], link: null, source: sourceOf(edge), revision: null });
     }
-    for (const edge of edges.filter(e => e.hint)) {
+    for (const edge of edges.filter(e => e.hint && !e.narrowed?.spared)) {
       const definition = definitionOf(edge.source);
       const repository = definition && "repository" in definition ? definition.repository : null;
       cards.push({ kind: "verified_elsewhere", tone: "neutral", heading: `Verified at ${edge.baseline.label} on another computer`,
