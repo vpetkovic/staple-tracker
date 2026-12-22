@@ -4,6 +4,7 @@
  * release a person asked for. One source of words for the run brief, `get_task`,
  * `/api/agent-context` and the drawer's For agents tab. Pure: no reads, no clock.
  */
+import type { SourceReviewMeta } from "./review-tasks.js";
 import type { AgreementRevoked, SpeculativeContract } from "./resolver.js";
 
 export type SpeculativeBrief = Pick<SpeculativeContract, "producerIdentifier" | "sourceName" | "revisionLabel" | "commitSha">;
@@ -30,13 +31,15 @@ export interface CoordinationBriefContext {
   /** Carried for surfaces that title the block; the block's own words do not use them. */
   milestoneTitle?: string | null;
   streamName?: string | null;
+  reviews?: readonly SourceReviewMeta[];
+  guidanceLines?: string[];
   speculative?: readonly SpeculativeBrief[] | null;
   overlaps?: readonly OverlapBrief[] | null;
   agreementRevoked?: readonly AgreementRevokedBrief[] | null;
   releaseRequested?: ReleaseRequestedBrief | null;
 }
 
-export type CoordinationSectionKind = "release_requested" | "agreement_revoked" | "speculative" | "overlap";
+export type CoordinationSectionKind = "source_review" | "release_requested" | "agreement_revoked" | "speculative" | "overlap";
 
 export interface CoordinationSection {
   kind: CoordinationSectionKind;
@@ -80,6 +83,19 @@ function revokedSentence(item: AgreementRevokedBrief): string {
 
 const STAYS = "Your claim stays intact; check with the team before finishing or release at your next handoff.";
 
+export function matchSummary(counts: { matched: number | null; total: number | null }) {
+  return counts.matched == null || counts.total == null ? null : `${counts.matched} of ${counts.total} changed files match`;
+}
+
+export function sourceReviewLine(review: SourceReviewMeta) {
+  const { consumerRef, sourceName, sourceRef, fromLabel, toLabel, watches } = review;
+  const summary = matchSummary(review);
+  return `${consumerRef} is behind ${sourceName} (${sourceRef}), ${fromLabel} → ${toLabel}. `
+    + `Watches ${watches.length ? watches.join(", ") : "the whole source"}.${summary ? " " + summary + "." : ""} `
+    + `Inspect with source_change for ${consumerRef}. Use answer_source with expected ${toLabel}. `
+    + "Choose verify with evidence, follow_up to file a ticket, or not_affected with a reason.";
+}
+
 /** The blocks that apply, most pressing first. Empty when nothing applies. */
 export function coordinationGuidanceSections(ctx: CoordinationBriefContext): CoordinationSection[] {
   const sections: CoordinationSection[] = [];
@@ -96,6 +112,7 @@ export function coordinationGuidanceSections(ctx: CoordinationBriefContext): Coo
       ["Its contract is no longer agreed.", ...revoked.map(revokedSentence), STAYS].join(" "),
     ] });
   }
+  for (const review of ctx.reviews ?? []) sections.push({ kind: "source_review", lines: [sourceReviewLine(review)] });
   const speculative = ctx.speculative ?? [];
   if (speculative.length) {
     sections.push({ kind: "speculative", lines: ["You are working speculatively.", ...speculative.map(item => speculativeLine(ctx.ref, item))] });

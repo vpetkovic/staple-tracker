@@ -1002,13 +1002,18 @@ export class MilestoneStore {
 
   /** The leaves under a milestone's members, each once, and the open ones among them. */
   private leavesOf(rows: readonly MemberRow[]): { progress: MilestoneProgress; openIds: string[] } {
+    // A source review is pickup work only, even if explicitly added or nested under a member.
+    const reviews = this.store.inScope("milestones.reviews", () => new Set(
+      this.store.stmt("SELECT id FROM issues WHERE origin_kind = 'source_review'").all().map(row => row.id),
+    ));
+    rows = rows.filter(row => !reviews.has(row.issue_id));
     const nodes: ProgressNode[] = rows.map((row) => ({
       id: row.issue_id,
       parentId: row.parent_id,
       category: this.category(row.status),
     }));
     const index = this.treeIndex();
-    const descendantsByMember = new Map(rows.map((row) => [row.issue_id, this.descendants(row.issue_id, index)]));
+    const descendantsByMember = new Map(rows.map((row) => [row.issue_id, this.descendants(row.issue_id, index).filter(node => !reviews.has(node.id))]));
     const leaves = milestoneLeaves(nodes, descendantsByMember);
     const openIds = leaves
       .filter((node) => node.category !== "done" && node.category !== "cancelled")

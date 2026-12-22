@@ -24,7 +24,10 @@ import { z } from "zod";
 import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } from "./core/workspace.js";
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
-import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
+import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS } from "./core/coordination/flow-gates.js";
+import { primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
+import { readSourceChange } from "./core/coordination/source-change.js";
+import { answerRefs, bulkAnswerSource, checkCompletion } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
 import { CRITERION_VERDICTS, PACE_VERDICTS } from "./core/milestone-goal.js";
@@ -254,7 +257,7 @@ const PLANNING_TOOLS = new Set(["list_ideas", "get_idea", "list_horizons", "capt
  */
 function gatedBy(name: string): Array<(ws: string | undefined) => void> {
   const gates: Array<(ws: string | undefined) => void> = [];
-  const flag = featureGate("mcp", name);
+  const flag = featureGate("mcp", name === "relate" ? "link_tasks" : name);
   if (flag) gates.push((ws) => assertFeatureGate(flag, () => storeFor(ws)));
   if (PLANNING_TOOLS.has(name)) gates.push((ws) => storeFor(ws).plan().assertEnabled());
   return gates;
@@ -326,7 +329,7 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
     (...args: unknown[]) => {
       const result = cb(...args);
       const first = args[0] as { ws?: unknown; action?: unknown } | undefined;
-      if (name === "link_tasks" && first?.action === "check") return result;
+      if ((name === "link_tasks" || name === "relate") && first?.action === "check") return result;
       const ws = typeof first?.ws === "string" ? first.ws : undefined;
       const fire = (value: unknown) => {
         if ((value as { isError?: boolean } | null)?.isError !== true) autoSync.postWrite(ws);
@@ -467,7 +470,7 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
     }
     // A tool behind an experiment says so in its description: fixed text, never the flag's
     // state, which a person changes long after a host has read the list.
-    const flag = featureGate("mcp", name);
+    const flag = featureGate("mcp", name === "relate" ? "link_tasks" : name);
     if (flag) rawConfig = { ...rawConfig, description: `${labsNotice(flag)}${rawConfig.description ?? ""}` };
     // A tool that declares an MCP Apps view: checked, both meta spellings, results stamped.
     const [viewConfig, cb] = linkToolView(name, rawConfig, rawCb);
@@ -512,6 +515,11 @@ function fail(error: unknown) {
 }
 
 type ToolResult = ReturnType<typeof ok> | ReturnType<typeof fail>;
+
+async function runAsync(fn: () => Promise<unknown>): Promise<ToolResult> {
+  try { return ok(await fn()); }
+  catch (error) { return fail(error); }
+}
 
 function run(fn: () => unknown): ToolResult {
   try {
@@ -685,7 +693,13 @@ const progressFeedbackShape = {
     by: z.string(), at: z.string(), message: z.string(),
   }).nullable().optional(),
 };
+const sourceReviewShape = z.object({
+  consumerId: z.string(), consumerRef: z.string(), sourceRepositoryId: z.string(), sourceIssueId: z.string(),
+  sourceRef: z.string(), sourceName: z.string(), fromLabel: z.string(), toLabel: z.string(),
+  matched: z.number().nullable(), total: z.number().nullable(), watches: z.array(z.string()),
+});
 const guidanceShape = {
+  reviews: z.array(sourceReviewShape).optional(),
   speculative: z.array(z.object({
     producerIssueId: z.string().optional(), producerRepositoryId: z.string().nullable().optional(), producerStatus: z.string().nullable().optional(),
     producerIdentifier: z.string(), producerWorkspace: z.string().nullable(), sourceName: z.string(),
@@ -1803,8 +1817,9 @@ server.registerTool(
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   ({ ref, include_documents, run_id, ws }) =>
-    run(() => {
+    runAsync(async () => {
       const store = storeFor(ws);
+      await primeReviewContext(store, ref);
       const context = store.context(ref, {
         includeDocuments: include_documents,
         runId: run_id === undefined ? null : store.runs().get(run_id).id,
@@ -2047,6 +2062,71 @@ server.registerTool(
 );
 
 server.registerTool(
+  "source_change",
+  {
+    description: "See what changed between source revisions. Pass for to narrow to one consumer or several. Set all to include files outside their watched paths.",
+    inputSchema: {
+      source: refSchema, from: z.string().optional(), to: z.string().optional(),
+      for: z.union([refSchema, z.array(refSchema).min(1)]).optional(), all: z.boolean().optional(), ws: wsSchema,
+    },
+    annotations: { title: "See what changed", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, source, from, to, for: selection, all }) => runAsync(async () => {
+    const change = await readSourceChange(storeFor(ws), { source, from, to, includeAll: all,
+      forConsumers: typeof selection === "string" ? [selection] : selection });
+    if (change.files && !all) change.files = change.files.filter(file => file.inScope);
+    return change;
+  }),
+);
+
+const sourceAnswer = {
+  kind: z.enum(["verify", "follow_up", "not_affected"]),
+  evidence: z.array(z.string()).optional(), reason: z.string().optional(), note: z.string().optional(),
+  title: z.string().optional(), description: z.string().optional(),
+};
+server.registerTool(
+  "answer_source",
+  {
+    description: "Answer a source review on the consumer ref or refs. Verify requires evidence, follow_up files work, not_affected requires a reason. Pass expected to guard against a newer revision. Use answers for individual bulk decisions.",
+    inputSchema: {
+      ...sourceAnswer, kind: sourceAnswer.kind.optional(), source: refSchema,
+      ref: refSchema.optional(), refs: z.array(refSchema).min(1).optional(),
+      answers: z.array(z.object({ consumer: refSchema, workspace: wsSchema, ...sourceAnswer })).min(1).optional(),
+      expected: z.union([z.string(), z.number()]).optional(), actor: actorSchema, ws: wsSchema,
+    },
+    annotations: { title: "Answer source review", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, actor, source, expected, ref, refs, answers, kind, ...answer }) => runAsync(async () => {
+    if ([ref, refs, answers].filter(value => value !== undefined).length !== 1) throw new StapleError("validation", "Supply ref, refs or answers.");
+    const by = requireActor(actor);
+    const store = storeFor(ws);
+    if (answers) return bulkAnswerSource(store, { source, expected, answers }, by);
+    if (!kind) throw new StapleError("validation", "Choose verify, follow_up or not_affected.");
+    return answerRefs(store, refs ?? ref!, { source, expected }, { ...answer, kind }, by);
+  }),
+);
+
+server.registerTool(
+  "check_flow_gate",
+  {
+    description: "Check coordination gate blocks for a ticket or milestone. Defaults to all three blocks.",
+    inputSchema: { ref: refSchema, blocks: z.array(z.enum(COORDINATION_FLOW_GATE_BLOCKS)).min(1).optional(), ws: wsSchema },
+    annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ref, blocks, ws }) => runAsync(() => checkCoordinationFlowGates(storeFor(ws), ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS)),
+);
+
+server.registerTool(
+  "reconcile_reviews",
+  {
+    description: "Create or refresh queued reviews for confirmed changes in this workspace and retire stale reviews. Active claimants receive guidance directly.",
+    inputSchema: { actor: actorSchema, ws: wsSchema },
+    annotations: { title: "Reconcile source reviews", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, actor }) => runAsync(() => reconcileSourceReviewTasks(storeFor(ws), { actor: requireActor(actor) })),
+);
+
+server.registerTool(
   "update_task",
   {
     description:
@@ -2107,6 +2187,7 @@ server.registerTool(
       const actor = requireActor(input.actor);
       const store = storeFor(input.ws);
       assertHandoffStatus(store, input.ref, input.status, actor);
+      if (input.status && store.categoryOf(input.status) === "done") await primeReviewContext(store, input.ref);
       const { issue: updated, criteriaChange, parentChange } = store.updateIssueResult(
         input.ref,
         {
@@ -2343,8 +2424,10 @@ server.registerTool(
     // the view never calls back through the host (hosts such as T3 Code confirm every call).
     _meta: viewToolMeta("ticket"),
   },
-  ({ ref, actor, agent, expected_statuses, steal_if_idle_seconds, override, override_reason, thread: threadInput, ws, ...attempt }) =>
-    runTracked(() => {
+  async ({ ref, actor, agent, expected_statuses, steal_if_idle_seconds, override, override_reason, thread: threadInput, ws, ...attempt }) => {
+    try { await primeReviewContext(storeFor(ws), ref); }
+    catch (error) { return fail(error); }
+    return runTracked(() => {
       assertThreadInput(threadInput);
       const store = storeFor(ws);
       const issue = store.checkoutIssue(ref, requireActor(actor, agent), expected_statuses as IssueStatus[] | undefined, {
@@ -2362,7 +2445,8 @@ server.registerTool(
         ticket: ticketCard(store, issue.identifier),
         ...(thread ? { thread } : {}),
       };
-    }),
+    });
+  },
 );
 
 server.registerTool(
@@ -2894,13 +2978,14 @@ server.registerTool(
     }),
 );
 
-server.registerTool(
-  "link_tasks",
+for (const name of ["link_tasks", "relate"]) server.registerTool(
+  name,
   {
-    description: relationHelp + "\nUse the consumer or milestone workspace. Choose check to preview, set to save, or remove to unlink. Supply replace only when changing a ticket relation.",
+    description: relationHelp + "\nUse the consumer or milestone workspace. Choose check to preview, set to save, or remove to unlink. Supply replace only when changing a ticket relation. Use scope to edit watched paths, [] to clear.",
     inputSchema: {
-      producer: refSchema, consumer: refSchema, type: z.enum(["blocks", "contract", "verified-with", "may-affect"]),
-      action: z.enum(["check", "set", "remove"]).optional().describe("Defaults to set"),
+      producer: refSchema, consumer: refSchema, type: z.enum(["blocks", "contract", "verified-with", "may-affect"]).optional(),
+      scope: z.array(z.string()).nullable().optional(),
+      action: z.enum(["check", "set", "remove", "scope"]).optional().describe("Defaults to set"),
       checkpoint: z.union([z.number().int().positive(), z.string()]).optional().describe("One-based position or stable checkpoint ID for verified-with only"),
       replace: z.enum(["blocks", "contract", "may-affect"]).optional(), actor: actorSchema, ws: wsSchema,
     },
@@ -4418,7 +4503,11 @@ server.registerTool(
  * plan or about the order it resolves to.
  * ────────────────────────────────────────────────────────────────────────────
  */
+const reviewRowShape = {
+  originKind: z.literal("source_review").optional(), review: sourceReviewShape.optional(), reviewSummary: z.string().optional(),
+};
 const queueEntryShape = {
+  ...reviewRowShape,
   issueId: z.string(),
   identifier: z.string(),
   title: z.string(),
@@ -4434,6 +4523,7 @@ const queueEntryShape = {
 };
 
 const effectiveRowShape = {
+  ...reviewRowShape,
   ...pickupFeedbackShape,
   foreign: z.boolean().optional(),
   workspace: z.string().nullable().optional(),
@@ -4489,7 +4579,11 @@ server.registerTool(
     outputSchema: queueViewShape,
     annotations: { title: "List queue", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ all, actor, ws }) => run(() => storeFor(ws).queue().view({ all, actor })),
+  ({ all, actor, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    await primeReviewContext(store);
+    return store.queue().view({ all, actor });
+  }),
 );
 
 const overlapDecisionShape = {
@@ -4562,8 +4656,9 @@ server.registerTool(
     annotations: { title: "Next task", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   ({ actor, scope: scopeRef, anyAssignee, ws }) =>
-    run(() => {
+    runAsync(async () => {
       const store = storeFor(ws);
+      await primeReviewContext(store);
       const { revision, scope, next, skipped } = store
         .queue()
         .effectiveQueue({ actor, scope: scopeRef, pickup: anyAssignee === true ? null : store.members() });
@@ -5046,6 +5141,8 @@ server.registerTool(
       coordination: z
         .object({
           ref: z.string(),
+          reviews: z.array(sourceReviewShape).optional(),
+          guidanceLines: z.array(z.string()).optional(),
           milestoneTitle: z.string().nullable().optional(),
           streamName: z.string().nullable().optional(),
           speculative: z.array(z.object({ producerIdentifier: z.string(), sourceName: z.string(), revisionLabel: z.string().nullable(), commitSha: z.string().nullable() }).passthrough()).nullable().optional(),
@@ -5063,7 +5160,11 @@ server.registerTool(
     annotations: { title: "Continue run", ...runWriteAnnotations, idempotentHint: false },
   },
   ({ run_id, outcome, reason, actor, ws }) =>
-    run(() => storeFor(ws).runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null })),
+    runAsync(async () => {
+      const store = storeFor(ws);
+      await primeReviewContext(store);
+      return store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null });
+    }),
 );
 
 /**
@@ -5535,6 +5636,8 @@ const attentionRowShape = {
     title: z.string().nullable(),
     status: z.string().nullable(),
     category: z.string().nullable(),
+    matchSummary: z.string().optional(),
+    narrowed: z.object({ matched: z.number(), total: z.number(), spared: z.boolean(), watches: z.array(z.string()) }).optional(),
     fromRevision: z.string().nullable(),
     toRevision: z.string().nullable(),
     pillState: z.enum(["current", "behind", "may_be_behind", "not_tracked_here", "unknown"]),

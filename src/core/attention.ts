@@ -43,6 +43,7 @@
  * person dismisses it. A dismissal is an `attention_dismissed` event naming the row's key, a
  * local fact like the `cross_blockers_resolved` event it answers.
  */
+import { matchSummary } from "./coordination/brief-lines.js";
 import { listWorkspaceOverlaps, type OverlapTicket } from "./coordination/overlap.js";
 import { withHub } from "./hub-read.js";
 import { readRegistered } from "./workspace-tickets.js";
@@ -132,6 +133,8 @@ export interface AttentionChild {
   title: string | null;
   status: string | null;
   category: string | null;
+  matchSummary?: string;
+  narrowed?: EdgeStanding["narrowed"];
   fromRevision: string | null;
   toRevision: string | null;
   pillState: PillState;
@@ -718,7 +721,9 @@ function behindRows(context: AttentionContext): RowDraft[] {
   }
   return [...groups].map(([id, edges]) => {
     const { source, now } = edges[0]!;
-    const children = edges.map(childOf);
+    const children = edges.map(edge => ({
+      ...childOf(edge), ...(edge.narrowed ? { narrowed: edge.narrowed, matchSummary: matchSummary(edge.narrowed)! } : {}),
+    }));
     const where = source.ticket?.workspace ? ` --ws ${source.ticket.workspace}` : "";
     return {
       id, ref: source.ref.identifier, title: `${sourceName(source)} moved to ${now.revision?.label}`,
@@ -1021,7 +1026,7 @@ export function attentionText(list: AttentionList): string {
     lines.push(`  ${subjectOf(row).padEnd(subjectWidth)}  ${row.workspace.padEnd(wsWidth)}  ${formatAgo(row.ageSeconds).padStart(4)}  ${row.title}`);
     lines.push(`${indent}${row.detail}`);
     for (const child of row.children ?? []) {
-      lines.push(`${indent}  ${child.identifier}${child.workspace && child.workspace !== row.workspace ? ` (${child.workspace})` : ""}  ${child.fromRevision ?? "-"} → ${child.toRevision ?? "-"}  ${child.title ?? ""}`.trimEnd());
+      lines.push(`${indent}  ${child.identifier}${child.workspace && child.workspace !== row.workspace ? ` (${child.workspace})` : ""}  ${child.fromRevision ?? "-"} → ${child.toRevision ?? "-"}  ${child.title ?? ""}${child.matchSummary ? " · " + child.matchSummary : ""}`.trimEnd());
     }
     lines.push(`${indent}${row.action.label}: ${row.action.command}`);
   }

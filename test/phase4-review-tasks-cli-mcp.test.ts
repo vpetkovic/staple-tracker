@@ -1,0 +1,244 @@
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { workspaceAttention } from "../src/core/attention.js";
+import { reconcileSourceReviewTasks, sourceReviewMeta } from "../src/core/coordination/review-tasks.js";
+import { answerSource, sourceReviewOriginId } from "../src/core/coordination/verify.js";
+import { bumpSource, editSource } from "../src/core/sources.js";
+import { runCli, startMcpClient } from "./fixtures/contract-support.js";
+import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
+import { Fleet } from "./fixtures/sync-machines.js";
+import { contract, sourceOf, standingHome, verify } from "./fixtures/standing-support.js";
+
+let env: ReturnType<typeof standingHome>;
+beforeEach(() => { env = standingHome(); });
+afterEach(() => env.close());
+
+function setup() {
+  const store = env.workspace("client");
+  const producer = store.createIssue({ title: "Schema" });
+  const source = producer.identifier;
+  editSource(store, source, { action: "agree", definition: { kind: "manual", name: "API" } }, "lee");
+  const bump = () => bumpSource(store, source, "Schema change", "lee");
+  bump();
+  const ticket = store.createIssue({ title: "Build client" });
+  contract(store, producer, ticket);
+  verify(store, ticket, sourceOf(store, producer), { number: 1 });
+  return { store, producer, source, ticket, consumer: ticket.identifier, bump };
+}
+
+it("coalesces one queued review, guards done, and resolves it without reopening the consumer", async () => {
+  const { store, producer, source, ticket, consumer, bump } = setup();
+  const feature = store.createIssue({ title: "Feature" });
+  store.queue().enqueue(feature.id);
+  store.updateIssue(consumer, { status: "done" });
+  bump();
+  await Promise.all([reconcileSourceReviewTasks(store), reconcileSourceReviewTasks(store)]);
+  const row = store.queue().effectiveQueue().next!;
+  const review = store.getIssue(row.issueId);
+  expect(review).toMatchObject({ title: `Check ${consumer} against API r2`, originKind: "source_review",
+    originId: sourceReviewOriginId(ticket.id, sourceOf(store, producer)) });
+  expect(store.context(review.id).foundIn?.identifier).toBe(consumer);
+  expect(() => store.updateIssue(review.id, { status: "done" })).toThrow(/answer/i);
+  bump();
+  await reconcileSourceReviewTasks(store);
+  expect(store.queue().entries().map(r => r.issueId)).toEqual([review.id, feature.id]);
+  store.queue().enqueue(feature.id, { at: 1 });
+  expect(store.queue().effectiveQueue().next?.issueId).toBe(review.id);
+  expect(store.getIssue(review.id).description).toContain("r1 → r3");
+  expect(sourceReviewMeta(store, review)).toMatchObject({ consumerRef: consumer, sourceRef: source, toLabel: "r3" });
+  await answerSource(store, { source, consumer, kind: "follow_up" }, "lee");
+  expect(store.getIssue(review.id).status).toBe("done");
+  expect(store.getIssue(consumer).status).toBe("done");
+  await reconcileSourceReviewTasks(store);
+  expect(store.queue().entries().map(r => r.issueId)).toEqual([feature.id]);
+  expect(workspaceAttention(store).some(r => r.kind === "behind_source")).toBe(false);
+});
+
+it("routes the move to a live claimant on resume without creating another ticket", async () => {
+  const { store, consumer, bump } = setup();
+  store.queue().enqueue(consumer);
+  const run = store.runs().start({ actor: "lee", scope: "queue" });
+  const next = () => store.runs().continue({ actor: "lee", run: run.id });
+  expect(next()).toMatchObject({ action: "take", ref: consumer });
+  bump();
+  await reconcileSourceReviewTasks(store);
+  expect(store.queue().entries()).toHaveLength(1);
+  expect(next()).toMatchObject({ action: "take", resumed: true,
+    coordination: { guidanceLines: expect.arrayContaining([expect.stringMatching(/r1 → r2.*source_change.*answer_source/)]) } });
+  const expected = store.agentContextCoordination(store.getIssue(consumer)).coordination?.guidanceLines;
+  expect(expected?.join(" ")).toContain("r1 → r2");
+  const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
+  try {
+    for (const [name, input] of [["get_task", { ref: consumer }], ["continue_run", { run_id: run.id }]] as const) {
+      const result = await mcp.call(name, { ws: "client", ...input });
+      expect(result.structuredContent, JSON.stringify(result.content)).toMatchObject({ coordination: { guidanceLines: expected } });
+    }
+  } finally { await mcp.close(); }
+});
+
+it("takes reviews through a milestone without adding them to its progress", async () => {
+  const { store, consumer, bump } = setup();
+  const goal = store.createIssue({ title: "Ship", kind: "milestone", acceptanceCriteria: ["Ready"] });
+  store.milestones().addMember(goal.id, consumer, {}, "lee");
+  const run = store.runs().start({ actor: "lee", scope: goal.identifier });
+  store.updateIssue(consumer, { status: "done" });
+  const progress = store.milestones().get(goal.id).progress;
+  bump();
+  await reconcileSourceReviewTasks(store);
+  const review = store.queue().entries()[0]!;
+  expect(store.runs().continue({ actor: "lee", run: run.id })).toMatchObject({ action: "take", ref: review.identifier });
+  expect(store.milestones().get(goal.id).progress).toEqual(progress);
+  store.milestones().addMember(goal.id, review.issueId, {}, "lee");
+  expect(store.milestones().get(goal.id).progress).toEqual(progress);
+});
+
+function cli(...args: string[]) {
+  const result = runCli([...args, "--ws", "client", "--json"], { STAPLE_HOME: env.home, STAPLE_AGENT: "lee" });
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
+}
+
+it("narrows a git change over CLI and MCP, then retires the review when its scope is spared", async () => {
+  const { store, producer, source, ticket, consumer } = setup();
+  const repo = env.repository("schema");
+  env.map(repo.name, repo.dir);
+  const commit = repo.commit("schema/a", "old");
+  editSource(store, source, { action: "set", definition: { kind: "paths", repository: repo.name, name: "API", paths: ["schema"] } }, "lee");
+  verify(store, ticket, sourceOf(store, producer), { number: 1, commit });
+  repo.commit("schema/a", "new");
+  repo.commit("schema/b", "other");
+  cli("relate", consumer, source, "--type", "contract", "--watches", "schema/a", "--watches", "schema/c");
+  expect(cli("relate", "scope", consumer, source, "--clear-watches").scope).toBeNull();
+  cli("relate", "scope", consumer, source, "--watches", "schema/a,schema/c");
+  const change = cli("source", "change", source, "--for", consumer);
+  expect(change).toMatchObject({ totalFiles: 2, matchedCount: 1, files: [{ path: "schema/a" }] });
+  expect(cli("source", "change", source, "--for", consumer, "--all").files).toHaveLength(2);
+  await reconcileSourceReviewTasks(store);
+  const review = store.queue().entries()[0]!;
+  expect(review).toMatchObject({ originKind: "source_review", review: { matched: 1, total: 2 } });
+  expect(workspaceAttention(store).find(r => r.kind === "behind_source")?.children?.[0]?.matchSummary).toBe("1 of 2 changed files match");
+  const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
+  try {
+    const call = (name: string, args = {}) => mcp.call(name, { ws: "client", ...args });
+    expect((await call("source_change", { source, for: [consumer] })).structuredContent).toMatchObject({ matchedCount: 1 });
+    expect((await call("get_task", { ref: review.identifier })).structuredContent).toMatchObject({
+      coordination: { guidanceLines: [expect.stringMatching(/schema\/a.*verify.*follow_up.*not_affected/)] },
+    });
+    expect((await call("relate", { action: "scope", producer: source, consumer, scope: ["schema/c"] })).isError).toBeFalsy();
+    expect((await call("reconcile_reviews")).isError).toBeFalsy();
+    expect(store.queue().entries()).toHaveLength(0);
+    expect(store.isResolvedStatus(store.getIssue(review.issueId).status)).toBe(true);
+    cli("relate", "scope", consumer, source, "--watches", "schema/a");
+    await reconcileSourceReviewTasks(store);
+    const fresh = store.queue().entries()[0]!;
+    expect(cli("verify", consumer, "--source", source, "--evidence", "tested").status).toBe("recorded");
+    expect(store.getIssue(fresh.issueId).status).toBe("done");
+  } finally { await mcp.close(); }
+}, 30000);
+
+it("selects a review in the consumer workspace for a milestone that references it from elsewhere", async () => {
+  const { store, consumer, bump } = setup();
+  const owner = env.workspace("release");
+  const goal = owner.createIssue({ title: "Release", kind: "milestone" });
+  owner.milestones().addMember(goal.id, consumer, { reference: true }, "lee");
+  store.updateIssue(consumer, { status: "done" });
+  bump();
+  await reconcileSourceReviewTasks(store);
+  const run = store.runs().start({ actor: "lee", scope: goal.identifier });
+  expect(store.runs().continue({ actor: "lee", run: run.id })).toMatchObject({
+    action: "take", ref: store.queue().entries()[0]!.identifier,
+  });
+});
+
+it("answers in bulk, withdraws only from CLI, and checks the gates on the same standing", async () => {
+  const { store, producer, source, consumer, bump } = setup();
+  const second = store.createIssue({ title: "Also uses API" });
+  contract(store, producer, second);
+  verify(store, second, sourceOf(store, producer), { number: 1 });
+  bump();
+  expect(cli("source", "reconcile").created).toHaveLength(2);
+  expect(cli("gate", "check", consumer, "--blocks", "sources-current").passed).toBe(false);
+  const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
+  try {
+    const call = (name: string, args: object) => mcp.call(name, { ws: "client", ...args });
+    const first = store.queue().effectiveQueue().next!;
+    expect((await call("next_task", {})).structuredContent).toMatchObject({ next: { originKind: "source_review" } });
+    expect((await call("checkout_task", { ref: first.identifier })).structuredContent).toMatchObject({
+      coordination: { guidanceLines: [expect.stringContaining("answer_source")] },
+    });
+    const refs = [consumer, second.identifier];
+    const answer = await call("answer_source", { source, refs, kind: "not_affected", reason: "No client change", expected: "r2" });
+    expect(answer.structuredContent).toMatchObject({ results: [{ status: "recorded" }, { status: "recorded" }] });
+    const verdict = JSON.parse(answer.content[0]!.text!).results[0].verdict.id;
+    expect((await call("answer_source", { ref: consumer, source, kind: "withdraw", supersedes: verdict })).isError).toBe(true);
+    expect((await call("check_flow_gate", { ref: consumer, blocks: ["sources-current"] })).structuredContent).toMatchObject({ passed: true });
+    expect(store.queue().entries()).toHaveLength(0);
+    expect(cli("verdict", "withdraw", consumer, "--source", source, "--verdict", verdict).status).toBe("recorded");
+    expect(cli("source", "reconcile").created).toHaveLength(1);
+    expect(cli("verify", consumer, "--source", source, "--follow-up", "--title", "Adapt client", "--expected", "r2")).toMatchObject({
+      status: "created", issue: { title: "Adapt client" },
+    });
+    expect(store.queue().entries()).toHaveLength(0);
+  } finally { await mcp.close(); }
+}, 30000);
+
+it("converges to a single queued task when two offline machines see the same move", async () => {
+  const repositoryId = "5eed0000-0000-4000-8000-0000000001a3";
+  const fleet = new Fleet(new FakeSyncServer({ repositoryId }), repositoryId);
+  try {
+    const a = fleet.machine("a");
+    const store = a.store;
+    store.setSetting("labs.coordination", true, "lee", { via: "settings" });
+    const producer = store.createIssue({ title: "API" });
+    editSource(store, producer.id, { action: "agree", definition: { name: "API", kind: "manual" } }, "lee");
+    bumpSource(store, producer.id, "Added API", "lee");
+    const ticket = store.createIssue({ title: "Client" });
+    contract(store, producer, ticket);
+    verify(store, ticket, sourceOf(store, producer), { number: 1 });
+    bumpSource(store, producer.id, "Changed API", "lee");
+    await a.sync();
+    const b = fleet.machine("b");
+    await b.sync();
+    for (const machine of [a, b]) {
+      machine.use();
+      expect((await reconcileSourceReviewTasks(machine.store)).created).toHaveLength(1);
+    }
+    await a.sync();
+    await b.sync();
+    await a.sync();
+    for (const machine of [a, b]) {
+      machine.use();
+      expect(machine.db.prepare("SELECT id FROM issues WHERE origin_kind = 'source_review'").all()).toHaveLength(1);
+      expect(machine.store.queue().entries().map(row => row.issueId)).toEqual([store.queue().entries()[0]!.issueId]);
+    }
+  } finally { fleet.close(); }
+});
+
+it("does not prompt on an unreleased draft and cancels a stale review after unlinking", async () => {
+  const { store, producer, ticket, source, consumer } = setup();
+  const repo = env.repository("release");
+  env.map(repo.name, repo.dir);
+  const commit = repo.commit("schema", "first");
+  repo.git(["tag", "v1.0"]);
+  editSource(store, source, { action: "set", definition: { kind: "tags", name: "API", repository: repo.name, pattern: "v*" } }, "lee");
+  verify(store, ticket, sourceOf(store, producer), { tag: "v1.0", commit });
+  repo.commit("schema", "draft");
+  expect((await reconcileSourceReviewTasks(store)).created).toEqual([]);
+  repo.git(["tag", "v1.1"]);
+  const { created } = await reconcileSourceReviewTasks(store);
+  expect(created).toHaveLength(1);
+  store.relation("remove", { type: "contract", consumer, producer: source });
+  expect((await reconcileSourceReviewTasks(store)).closed).toEqual(created);
+  expect(store.queue().entries()).toEqual([]);
+});
+
+it("keeps the queue payload and ordering plain with coordination off", async () => {
+  const { store, bump } = setup();
+  bump();
+  await reconcileSourceReviewTasks(store);
+  const feature = store.createIssue({ title: "Feature" });
+  store.queue().enqueue(feature.id, { at: 1 });
+  store.setSetting("labs.coordination", false, "lee", { via: "settings" });
+  expect(store.queue().effectiveQueue().next?.issueId).toBe(feature.id);
+  expect(store.queue().entries()[1]).not.toHaveProperty("originKind");
+  await expect(reconcileSourceReviewTasks(store)).rejects.toMatchObject({ code: "feature_off" });
+});

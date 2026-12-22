@@ -100,7 +100,8 @@ import { type InstructionChange, type ResolvedInstruction, type RunInstruction, 
 import type { DatabaseSync } from "node:sqlite";
 import { readConfig } from "../config/file.js";
 import { stapleHome } from "../config/home.js";
-import type { CoordinationBriefContext, ReleaseRequestedBrief } from "./coordination/brief-lines.js";
+import { queueReviews, reviewBrief } from "./coordination/review-tasks.js";
+import { coordinationGuidanceLines, type CoordinationBriefContext, type ReleaseRequestedBrief } from "./coordination/brief-lines.js";
 import { activeDeferralFor, detectObservedOverlaps, predictOverlap, releaseRequestedFor } from "./coordination/overlap.js";
 import { resolveGates, ticketCoordination, type SpeculativeContract } from "./coordination/resolver.js";
 import { insertEvent } from "./event-log.js";
@@ -1046,7 +1047,9 @@ export class RunStore {
       return { kind: "not_here", notHere: { status: "not_here", workspace: read?.slug ?? scope.ownerWorkspace ?? scope.repositoryId, repositoryId: scope.repositoryId } };
     }
     if (read.found.kind === "gone") return read.found;
-    return { kind: "ok", ids: this.withDescendants(read.found.refs) };
+    const ids = this.withDescendants(read.found.refs);
+    for (const [id, review] of queueReviews(this.store)) if (ids.has(review.consumerId)) ids.add(id);
+    return { kind: "ok", ids };
   }
 
   /** The issues and every local descendant of them. */
@@ -1111,17 +1114,18 @@ export class RunStore {
       const releaseRequested: ReleaseRequestedBrief | null = release ? { by: release.by, otherRef: release.otherIdentifier, files: release.files } : null;
       const speculative = coordination?.speculative ?? [];
       const agreementRevoked = coordination?.agreementRevoked ?? [];
-      if (!speculative.length && !agreementRevoked.length && !overlaps.length && !releaseRequested) return {};
-      return {
-        coordination: {
-          ref: issue.identifier,
-          ...(speculative.length ? { speculative } : {}),
-          ...(overlaps.length ? { overlaps } : {}),
-          ...(agreementRevoked.length ? { agreementRevoked } : {}),
-          ...(releaseRequested ? { releaseRequested } : {}),
-        },
-        ...(release ? { releaseRequested: release } : {}),
+      const reviews = reviewBrief(this.store, issue);
+      if (!reviews.length && !speculative.length && !agreementRevoked.length && !overlaps.length && !releaseRequested) return {};
+      const context: CoordinationBriefContext = {
+        ref: issue.identifier,
+        ...(reviews.length ? { reviews } : {}),
+        ...(speculative.length ? { speculative } : {}),
+        ...(overlaps.length ? { overlaps } : {}),
+        ...(agreementRevoked.length ? { agreementRevoked } : {}),
+        ...(releaseRequested ? { releaseRequested } : {}),
       };
+      if (reviews.length) context.guidanceLines = coordinationGuidanceLines(context);
+      return { coordination: context, ...(release ? { releaseRequested: release } : {}) };
     } catch {
       return {};
     }

@@ -72,7 +72,10 @@ import {
   type QueuedBy,
   type StapleEvent,
 } from "./core/types.js";
-import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
+import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates, type CoordinationFlowGateBlock } from "./core/coordination/flow-gates.js";
+import { reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
+import { readSourceChange } from "./core/coordination/source-change.js";
+import { answerRefs, answerSource, checkCompletion } from "./core/coordination/verify.js";
 import type { UpdateIssueInput, WorkspaceStore } from "./core/store.js";
 import { requireMineLens, splitMine } from "./core/cloud/member-lens.js";
 import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
@@ -649,6 +652,7 @@ async function completeWithHub(
   behindReason?: string,
   paths?: string[],
 ) {
+  if (store.categoryOf(status) === "done") await primeReviewContext(store, ref);
   const completion = await checkCompletion(store, ref, status, behindReason);
   const updated = store.updateIssue(
     ref,
@@ -1322,6 +1326,10 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   verify <ref...> --source <producer> --evidence <url|ticket|attachment:id|note> [--note <text>]
                      [--expected <revision>] [--json]  repeat --evidence for additional items
   verify <ref...> --source <producer> --not-affected -m <reason> [--expected <revision>]
+  verify <ref...> --source <producer> --follow-up [--title <text>] [--expected <revision>]
+  verdict withdraw <ref> --source <producer> --verdict <id> [--reason <text>]  person only
+  source change <source> [--from <rev>] [--to <rev>] [--for <consumer>] [--all]
+  source reconcile                      queue reviews for confirmed changes and retire stale ones
   source set <ref> --name <name> --kind paths|tags|outcome|manual
               For paths, pass --repo <remote> and repeat --path <pattern>.
               For tags, pass --repo <remote> --pattern <pattern> [--next-release <tag>].
@@ -1332,6 +1340,9 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   contract agree <ref>                  agree the declared source, or supply source set options
   contract revoke <ref> -m <reason>     hold new work again and notify claimants
   link <blocker> <blocked>              cross-workspace dependency (identifiers, via hub)
+  relate [set] <consumer> <producer> --type contract|may-affect [--watches <paths>]
+  relate scope <consumer> <producer> --watches <paths> | --clear-watches
+              repeat --watches or separate paths with commas
   link --questions                      choose a relation by what the work needs
   link <ticket> <milestone> --type verified-with --checkpoint <position-or-id>
   link <producer> <consumer> --type blocks|contract|may-affect
@@ -1340,6 +1351,7 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   comment <ref> <text> [--author A]
 
 Approval gates
+  gate check <ref> [--blocks sources-current,verified-current,checkpoints-met]
   gate <ref> --recall R1,R2              withdraw approval for selected unstarted tickets
   gate <ref> --owner O [-m text]        park a PARENT behind a human review: it goes
               awaiting_approval, its claim is cleared, and every open descendant is
@@ -1739,6 +1751,13 @@ function workspaceFlags(args: readonly string[]): { ws?: string; db?: string } {
   return out;
 }
 
+// These command modules open their own workspace synchronously. Only share the git cache.
+async function primeCommandReviews(args: string[]) {
+  const { store } = resolveWorkspace(workspaceFlags(args));
+  try { await primeReviewContext(store); }
+  finally { store.db.close(); }
+}
+
 async function main() {
   // The global flags mean the same on either side of the command (src/cli-global-flags.ts).
   invocation = normalizeArgv(process.argv.slice(2));
@@ -1952,6 +1971,7 @@ async function main() {
         throw new StapleError("validation", "--comments-before requires a positive integer");
       }
       const { store } = getStore(values);
+      await primeReviewContext(store, ref);
       const ctx = store.context(ref, {
         runId: instructionRunId(store, ref, values.run),
         commentsBefore: raw === undefined ? undefined : Number(raw),
@@ -2258,6 +2278,7 @@ async function main() {
       });
       const ref = requireRef(positionals[0], command);
       const { store } = getStore(values);
+      await primeReviewContext(store, ref);
       const stale = values["steal-if-stale"];
       const before = stale === undefined ? null : store.claimActivity(ref);
       const issue = store.checkoutIssue(ref, agentName(values.agent), undefined, {
@@ -2456,10 +2477,21 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, owner: { type: "string" }, message: { type: "string", short: "m" }, recall: { type: "string" } },
+        options: { ...common, blocks: { type: "string" }, owner: { type: "string" }, message: { type: "string", short: "m" }, recall: { type: "string" } },
       });
       const ref = requireRef(positionals[0], "gate");
       const { store } = getStore(values);
+      if (ref === "check") {
+        if (positionals.length !== 2 || values.recall || values.owner || values.message) {
+          throw new StapleError("validation", "Use staple gate check <ref> [--blocks <names>].");
+        }
+        const blocks = values.blocks?.split(",").map(s => s.trim() as CoordinationFlowGateBlock) ?? COORDINATION_FLOW_GATE_BLOCKS;
+        const result = await checkCoordinationFlowGates(store, positionals[1]!, blocks);
+        if (values.json) outJson(result);
+        else for (const item of result.results) console.log(`${item.block} · ${item.passed ? "passed" : "blocked"} · ${item.reason}`);
+        break;
+      }
+      if (values.blocks !== undefined) throw new StapleError("validation", "--blocks requires gate check.");
       const recall = values.recall?.split(",").map(r => r.trim());
       if (recall && (recall.some(r => !r) || values.owner !== undefined || values.message !== undefined)) {
         throw new StapleError("validation", "Use gate <ref> --recall R1,R2 with only the tickets to recall.");
@@ -2818,28 +2850,48 @@ async function main() {
       break;
     }
 
+    case "verdict": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, source: { type: "string" }, verdict: { type: "string" }, reason: { type: "string", short: "m" },
+      } });
+      if (positionals[0] !== "withdraw" || positionals.length !== 2 || !values.source || !values.verdict) {
+        throw new StapleError("validation", "Use staple verdict withdraw <ref> --source <source> --verdict <id>.");
+      }
+      const result = await answerSource(getStore(values).store, {
+        consumer: positionals[1]!, source: values.source, kind: "withdraw", supersedes: values.verdict, reason: values.reason,
+      }, agentName(), { via: "cli" });
+      if (values.json) outJson(result);
+      else console.log(`${positionals[1]} · withdrawal ${result.status} for ${values.verdict}`);
+      break;
+    }
+
     case "verify": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
         ...common, source: { type: "string" }, expected: { type: "string" },
         evidence: { type: "string", multiple: true }, note: { type: "string" },
+        "follow-up": { type: "boolean" }, title: { type: "string" },
         "not-affected": { type: "boolean" }, reason: { type: "string", short: "m" },
       } });
       if (!values.source || !positionals.length) throw new StapleError("validation", "Use staple verify <ref...> --source <producer>.");
       const { store } = getStore(values);
-      const refs = positionals.length === 1 ? positionals[0]! : positionals;
+      if ((values["follow-up"] && values["not-affected"]) || (values.title !== undefined && !values["follow-up"])) {
+        throw new StapleError("validation", "Choose one answer. --title is only for --follow-up.");
+      }
+      const selected = positionals.flatMap(ref => ref.split(","));
+      const refs = selected.length === 1 ? selected[0]! : selected;
       const result = await answerRefs(store, refs, { source: values.source, expected: values.expected }, {
-        kind: values["not-affected"] ? "not_affected" : "verify", reason: values.reason, evidence: values.evidence, note: values.note,
+        kind: values["follow-up"] ? "follow_up" : values["not-affected"] ? "not_affected" : "verify", title: values.title, reason: values.reason, evidence: values.evidence, note: values.note,
       }, agentName());
       if (values.json) outJson(result);
       else if ("results" in result) {
         for (const item of result.results) {
-          const detail = item.error?.message ?? result.revision.label;
+          const detail = item.error?.message ?? item.issue?.identifier ?? result.revision.label;
           console.log(`${item.workspace}:${item.consumer} · ${item.status} · ${detail}`);
         }
       } else {
         const v = result.status === "already_decided" ? result.existing : result.verdict;
         const revision = v.tag ?? (v.number == null ? v.commit : "r" + v.number);
-        const action = v.kind === "verify" ? "Verified" : "Not affected";
+        const action = v.kind === "follow_up" ? "Follow-up " + ("issue" in result ? result.issue?.identifier : v.followUpIssueId) : v.kind === "verify" ? "Verified" : "Not affected";
         console.log(`${positionals[0]} · ${result.status} · ${action} at ${revision} by ${v.actor} at ${v.at}`);
       }
       break;
@@ -2850,11 +2902,35 @@ async function main() {
       const { bumpSource, editSource, sourceView } = await import("./core/sources.js");
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
         ...common, name: { type: "string" }, kind: { type: "string" }, repo: { type: "string" },
+        from: { type: "string" }, to: { type: "string" }, for: { type: "string", multiple: true }, all: { type: "boolean" },
         branch: { type: "string" }, prereleases: { type: "boolean" },
         path: { type: "string", multiple: true }, pattern: { type: "string" }, "next-release": { type: "string" },
         reason: { type: "string", short: "m" },
       } });
       const [action, ref] = positionals;
+      if (command === "source" && action === "reconcile" && positionals.length === 1) {
+        const result = await reconcileSourceReviewTasks(getStore(values).store, { actor: agentName() });
+        if (values.json) outJson(result);
+        else for (const [action, refs] of Object.entries(result)) console.log(`${action} ${refs.length} ${refs.join(", ")}`.trim());
+        break;
+      }
+      if (command === "source" && action === "change" && ref && positionals.length === 2) {
+        const change = await readSourceChange(getStore(values).store, { source: ref, from: values.from, to: values.to,
+          forConsumers: values.for?.flatMap(ref => ref.split(",")), includeAll: values.all });
+        if (change.files && !values.all) change.files = change.files.filter(file => file.inScope);
+        if (values.json) outJson(change);
+        else {
+          console.log(`${change.source.name} · ${change.fromLabel ?? "?"} → ${change.toLabel ?? "?"}`);
+          if (!change.files) console.log(`Change unavailable · ${change.state}`);
+          else {
+            console.log(`${change.matchedCount} of ${change.totalFiles} changed files match · ${change.commitCount} commits`);
+            for (const file of change.files) console.log(`${file.path} · ${file.status} ${file.binary ? "binary" : "+" + file.added + " -" + file.removed}${file.inScope ? "" : " · outside scope"}`);
+            if (change.truncated) console.log("File list truncated.");
+          }
+        }
+        break;
+      }
+      if (values.from || values.to || values.for || values.all) throw new StapleError("validation", "Comparison options require source change.");
       const allowed = command === "source" ? ["set", "show", "bump"] : ["agree", "revoke"];
       if (!action || !allowed.includes(action) || !ref?.trim() || positionals.length !== 2) {
         throw new StapleError("validation", `Use staple ${command} ${allowed.join("|")} <ref>.`);
@@ -2899,10 +2975,19 @@ async function main() {
       }
       break;
     }
+    case "relate":
     case "link": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
-        ...common, questions: { type: "boolean" }, checkpoint: { type: "string" }, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
+        ...common, watches: { type: "string", multiple: true }, "clear-watches": { type: "boolean" },
+        questions: { type: "boolean" }, checkpoint: { type: "string" }, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
       } });
+      const scopeOnly = command === "relate" && positionals[0] === "scope";
+      if (scopeOnly || (command === "relate" && positionals[0] === "set")) positionals.shift();
+      const scope = values["clear-watches"] ? null : values.watches?.flatMap(value => value.split(",").map(path => path.trim()));
+      if ((values["clear-watches"] && values.watches) || (scopeOnly && (scope === undefined || values.type || values.replace || values.checkpoint))
+          || (scope !== undefined && (values.remove || values.check || values.questions || scope?.some(path => !path)))) {
+        throw new StapleError("validation", "Use --watches <paths> or --clear-watches when setting a relation or editing its scope.");
+      }
       if (values.questions) {
         if (positionals.length || values.type !== undefined || values.replace !== undefined || values.checkpoint !== undefined || values.check || values.remove) {
           throw new StapleError("validation", "Use staple link --questions on its own.");
@@ -2911,12 +2996,13 @@ async function main() {
         else console.log(relationHelp + "\nUse --type <choice> and, for verified-with, --checkpoint <position-or-id>.");
         break;
       }
-      const [blocker, blocked] = positionals;
+      const [blocker, blocked] = command === "relate" ? [positionals[1], positionals[0]] : positionals;
       if (!blocker?.trim() || !blocked?.trim() || positionals.length !== 2) {
+        if (command === "relate") throw new StapleError("validation", "Use staple relate [scope] <consumer> <producer>.");
         throw new StapleError("validation", "staple link needs two issue references: staple link <blocker> <blocked>.");
       }
-      if (values.type !== undefined || values.replace !== undefined || values.checkpoint !== undefined || values.check || values.remove) {
-        if (!values.type || (values.check && values.remove)) {
+      if (command === "relate" || scope !== undefined || values.type !== undefined || values.replace !== undefined || values.checkpoint !== undefined || values.check || values.remove) {
+        if ((!scopeOnly && !values.type) || (values.check && values.remove)) {
           throw new StapleError("validation", "Supply --type and choose at most one of --check and --remove.");
         }
         // A pinned database or workspace takes precedence over hub inference.
@@ -2939,9 +3025,9 @@ async function main() {
           }
         }
         const { store } = getStore(values);
-        const action = values.check ? "check" : values.remove ? "remove" : "set";
+        const action = scopeOnly ? "scope" : values.check ? "check" : values.remove ? "remove" : "set";
         const link = store.relation(action, {
-          producer: blocker, consumer: blocked, type: values.type, replace: values.replace,
+          producer: blocker, consumer: blocked, type: values.type, replace: values.replace, scope,
           checkpoint: values.checkpoint && /^\d+$/.test(values.checkpoint) ? Number(values.checkpoint) : values.checkpoint,
         }, agentName());
         if (values.json) outJson(link);
@@ -3751,11 +3837,15 @@ async function main() {
     case "queue": {
       const { runQueueCommand } = await import("./commands/queue.js");
       const args = command === "next" ? ["next", ...rest] : rest;
-      if (args[0] !== "next" || jsonMode || asksForHelp(args)) return runQueueCommand(args);
+      if (args[0] !== "next" || jsonMode || asksForHelp(args)) {
+        if (["next", "ls"].includes(args[0] ?? "") && !asksForHelp(args)) await primeCommandReviews(args);
+        return runQueueCommand(args);
+      }
       const { values } = parseArgs({ args: args.slice(1), options: {
         ...common, actor: { type: "string" }, scope: { type: "string" }, "any-assignee": { type: "boolean" },
       } });
       const { store } = getStore(values);
+      await primeReviewContext(store);
       const result = store.queue().effectiveQueue({ actor: agentName(values.actor), scope: values.scope,
         pickup: values["any-assignee"] ? null : store.members() });
       if (result.scope) console.log(`scope    ${result.scope.identifier} (${result.scope.kind}) ${result.scope.title}`);
@@ -3767,6 +3857,7 @@ async function main() {
       const { next } = result;
       if (!next) return console.log(`next     (nothing eligible${result.scope ? " in scope" : ""})`);
       console.log(`next     ${next.identifier} (position ${next.position}) ${next.title}`);
+      if (next.reviewSummary) console.log(next.reviewSummary);
       printPickup(next);
       break;
     }
@@ -3797,6 +3888,7 @@ async function main() {
         const { runHookCommand } = await import("./commands/run-hook.js");
         runHookCommand(rest.slice(1));
       } else {
+        if (rest[0] === "continue" && !asksForHelp(rest)) await primeCommandReviews(rest);
         const { runRunCommand } = await import("./commands/run.js");
         runRunCommand(rest);
       }

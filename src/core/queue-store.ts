@@ -29,7 +29,8 @@
  * carrying `{ currentRevision }` while the server order stands untouched.
  */
 import { stapleHome } from "../config/home.js";
-import { coordinationGuidanceLines } from "./coordination/brief-lines.js";
+import { queueReviews, SOURCE_REVIEW_ORIGIN_KIND, type SourceReviewMeta } from "./coordination/review-tasks.js";
+import { coordinationGuidanceLines, matchSummary } from "./coordination/brief-lines.js";
 import { activeDeferralFor, detectObservedOverlaps, predictOverlap, type OverlapPair } from "./coordination/overlap.js";
 import { memoryBook, standingFromMemory } from "./coordination/standing.js";
 import { withHub } from "./hub-read.js";
@@ -55,6 +56,18 @@ import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, 
  */
 const EPIC_KIND: BuiltinIssueKind = "epic";
 
+interface ReviewRow {
+  originKind?: typeof SOURCE_REVIEW_ORIGIN_KIND;
+  review?: SourceReviewMeta;
+  reviewSummary?: string;
+}
+
+function reviewRow(review?: SourceReviewMeta): ReviewRow {
+  if (!review) return {};
+  const summary = matchSummary(review);
+  return { originKind: SOURCE_REVIEW_ORIGIN_KIND, review, reviewSummary: summary ? `a review, ${summary}` : "a review" };
+}
+
 /**
  * One row of the plan, as every surface prints it.
  *
@@ -63,7 +76,7 @@ const EPIC_KIND: BuiltinIssueKind = "epic";
  * row exactly where it was. `identifier` is what a human types and is resolved
  * on every read.
  */
-export interface QueueEntry {
+export interface QueueEntry extends ReviewRow {
   /** `issues.id`: what the entry actually references, and what survives a rename. */
   issueId: string;
   identifier: string;
@@ -192,6 +205,7 @@ export interface QueueRowCoordination {
 
 export interface PickupFeedback {
   coordination?: {
+    reviews?: SourceReviewMeta[];
     speculative?: QueueRowCoordination["speculative"];
     guidanceLines: string[];
     overlapWarnings?: OverlapPair[];
@@ -201,13 +215,13 @@ export interface PickupFeedback {
 }
 
 export function pickupFeedback(ref: string, speculative: QueueRowCoordination["speculative"],
-  overlapWarnings: OverlapPair[], predictionSkipped?: QueueRowCoordination["predictionSkipped"]): PickupFeedback {
-  if (!speculative?.length && !overlapWarnings.length) return predictionSkipped ? { predictionSkipped } : {};
-  const guidanceLines = coordinationGuidanceLines({ ref, speculative,
+  overlapWarnings: OverlapPair[], predictionSkipped?: QueueRowCoordination["predictionSkipped"], reviews?: SourceReviewMeta[]): PickupFeedback {
+  if (!reviews?.length && !speculative?.length && !overlapWarnings.length) return predictionSkipped ? { predictionSkipped } : {};
+  const guidanceLines = coordinationGuidanceLines({ ref, speculative, reviews,
     overlaps: overlapWarnings.map(({ other, files }) => ({ otherRef: other.identifier, otherAgent: other.checkoutAgent, files })) });
   const warnings = overlapWarnings.length ? { overlapWarnings } : {};
   return { ...warnings, ...(predictionSkipped ? { predictionSkipped } : {}),
-    coordination: { ...(speculative?.length ? { speculative } : {}), guidanceLines, ...warnings } };
+    coordination: { ...(reviews?.length ? { reviews } : {}), ...(speculative?.length ? { speculative } : {}), guidanceLines, ...warnings } };
 }
 
 function overlapDetail({ other, files, pairKey }: OverlapPair, predicted: boolean, held: boolean) {
@@ -317,6 +331,7 @@ export class QueueStore {
   private toEntry(row: EntryRow, index: number): QueueEntry {
     const parent = row.parent_identifier;
     return {
+      ...reviewRow(queueReviews(this.store).get(row.issue_id)),
       issueId: row.issue_id,
       identifier: row.identifier,
       title: row.title,
@@ -951,6 +966,15 @@ export class QueueStore {
      * are never dropped for being ineligible — the plan is shown whole, so a
      * human can see what their order is waiting on.
      */
+    const reviews = queueReviews(this.store);
+    // Stable within both bands. Keep every started or resolved row in its original slot.
+    if (reviews.size) {
+      const unstarted = ({ node }: typeof raw[number]) => !node.checkout_agent &&
+        ["ready", "unstarted"].includes(this.store.categoryOf(node.status) ?? "");
+      const pending = raw.filter(unstarted).sort((a, b) => Number(reviews.has(b.node.id)) - Number(reviews.has(a.node.id)));
+      let next = 0;
+      for (const [index, row] of raw.entries()) if (unstarted(row)) raw[index] = pending[next++]!;
+    }
     const ids = raw.map((row) => row.node.id);
     const blockers = this.store.unresolvedBlockersFor(ids);
     // Inbox supplies both maps from the same read, including items outside its page.
@@ -1127,12 +1151,13 @@ export class QueueStore {
             }
           }
           if (eligibility === "eligible") feedback = pickupFeedback(node.identifier, coordination.speculative,
-            prediction?.overlaps ?? [], coordination.predictionSkipped);
+            prediction?.overlaps ?? [], coordination.predictionSkipped, reviews.has(node.id) ? [reviews.get(node.id)!] : undefined);
         }
         if (Object.keys(coordination).length) detail = { ...detail, coordination };
       }
       return {
         ...feedback,
+        ...reviewRow(reviews.get(node.id)),
         issueId: node.id,
         identifier: node.identifier,
         title: node.title,
@@ -1198,7 +1223,7 @@ export class QueueStore {
     let answer = rows;
     if (scope !== null) {
       const scopeRank = shapeRank(scope);
-      const inside = insideScope(scope.id, nodes, seam.membersOf);
+      const inside = this.pickupScope(scope, nodes, seam.membersOf);
       const scoped = rows.filter((row) => inside(row.issueId));
       const unqueued = scoped
         .filter((row) => row.unqueued)
@@ -1240,6 +1265,21 @@ export class QueueStore {
     };
   }
 
+  private pickupScope(scope: IssueNode, nodes: ReadonlyMap<string, IssueNode>, members: ReadonlyMap<string, readonly string[]>) {
+    const inside = insideScope(scope.id, nodes, members);
+    if (scope.kind !== MILESTONE_KIND) return inside;
+    const reviews = queueReviews(this.store);
+    if (!reviews.size) return inside;
+    const own = readStoredRepositoryId(this.db);
+    const refs = this.store.stmt("SELECT issue_id FROM milestone_refs WHERE milestone_id = ? AND repository_id = ?")
+      .all(scope.id, own) as Array<{ issue_id: string }>;
+    const referenced = new Set(refs.map(row => row.issue_id));
+    return (id: string) => {
+      const review = reviews.get(id);
+      return inside(id) || !!review && (inside(review.consumerId) || referenced.has(review.consumerId));
+    };
+  }
+
   /**
    * Which issues a scope holds, for a caller that asks it of one issue at a time
    * (an autopilot run checking that a ticket is its own, or gathering the gates
@@ -1252,7 +1292,7 @@ export class QueueStore {
     const node = this.scopeOf(ref, nodes);
     return {
       scope: { issueId: node.id, identifier: node.identifier, title: node.title, kind: node.kind, status: node.status },
-      contains: insideScope(node.id, nodes, this.store.milestones().queueSeam().membersOf),
+      contains: this.pickupScope(node, nodes, this.store.milestones().queueSeam().membersOf),
     };
   }
 
@@ -1442,7 +1482,7 @@ export type QueueEligibility =
   | "eligible";
 
 /** One row of the effective order — what an agent receives. */
-export interface EffectiveQueueRow extends PickupFeedback {
+export interface EffectiveQueueRow extends PickupFeedback, ReviewRow {
   foreign?: boolean;
   workspace?: string | null;
   streamKey?: string | null;

@@ -3,6 +3,7 @@ import { foreignTicket, readRegistered } from "./workspace-tickets.js";
 import { activeDeferralFor, detectObservedOverlaps, overlapFeedback, predictOverlap, recordOverlapDecision, releaseRequestedFor, type OverlapFeedback } from "./coordination/overlap.js";
 import { startGateSql } from "./coordination/gates.js";
 import { agentCoordination, crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
+import { assertReviewAnswered, reviewBrief, SOURCE_REVIEW_ORIGIN_KIND } from "./coordination/review-tasks.js";
 import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { pathsOverlap } from "./coordination/overlap-paths.js";
@@ -3832,7 +3833,7 @@ export class WorkspaceStore {
 
   /** The ticket `row` was found in, or null for one that is not a finding (or whose origin is gone). */
   private foundInOf(row: IssueRow): FindingRef | null {
-    if (row.origin_kind !== FINDING_ORIGIN_KIND || !row.origin_id) return null;
+    if ((row.origin_kind !== FINDING_ORIGIN_KIND && row.origin_kind !== SOURCE_REVIEW_ORIGIN_KIND) || !row.origin_id) return null;
     const originId = row.origin_id.slice(0, row.origin_id.indexOf("/"));
     const origin = this.stmt("SELECT * FROM issues WHERE id = ?").get(originId) as IssueRow | undefined;
     if (!origin) return null;
@@ -4501,8 +4502,8 @@ export class WorkspaceStore {
         ? this.db
             .prepare(
               `SELECT id, identifier, status, title, kind FROM issues
-                WHERE parent_id = ?
-                   OR id IN (SELECT issue_id FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?)
+                WHERE origin_kind <> 'source_review' AND (parent_id = ?
+                   OR id IN (SELECT issue_id FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?))
                 ORDER BY created_at`,
             )
             .all(ancestor.id, ancestor.id)
@@ -4592,6 +4593,8 @@ export class WorkspaceStore {
      * with changes requested still reports that work has restarted underneath —
      * that is a report, and reports are what derivation is for.
      */
+    // Child completion is not a decision on the source.
+    if (target === "done" && ancestor.origin_kind === SOURCE_REVIEW_ORIGIN_KIND) return false;
     if ((target === "done" || target === "cancelled") && isActiveGate(ancestor.gate_state)) return false;
     // A membership edit reports, it never closes: see `rederiveMilestones`.
     if ((target === "done" || target === "cancelled") && options.mayClose === false) return false;
@@ -5531,6 +5534,7 @@ export class WorkspaceStore {
           ? this.primaryStatusFor("ready")
           : this.primaryStatusFor(derived === "workable" ? "unstarted" : derived);
       const nextCategory = this.categoryOf(next);
+      if (nextCategory === "done" && row.origin_kind === SOURCE_REVIEW_ORIGIN_KIND) assertReviewAnswered(this, row.origin_id);
 
       const updated = this.stmt(`UPDATE issues SET
              status = ?,
@@ -5972,6 +5976,7 @@ export class WorkspaceStore {
         }
         if (categoryAfter === "done") {
           if (categoryBefore !== "done") {
+            if (row.origin_kind === SOURCE_REVIEW_ORIGIN_KIND) assertReviewAnswered(this, row.origin_id);
             const closed = patch.closedBehind ?? localCloseDecision(this, row.id, patch.behindReason);
             if (closed) this.emitEvent({ kind: "closed_behind_source", issueId: row.id, actor, payload: closed });
           }
@@ -8200,13 +8205,14 @@ export class WorkspaceStore {
     const observed = detectObservedOverlaps(this, issue, options);
     const releaseRequested = releaseRequestedFor(this, issue.id, { ...options, observed });
     const overlaps = observed.overlaps;
-    if (!releaseRequested && !overlaps.length) return result;
+    const reviews = reviewBrief(this, issue, options);
+    if (!releaseRequested && !overlaps.length && !reviews.length) return result;
     const guidanceLines = coordinationGuidanceLines({
-      ref: issue.identifier, speculative: result.coordination?.speculative, agreementRevoked: result.coordination?.agreementRevoked,
+      ref: issue.identifier, reviews, speculative: result.coordination?.speculative, agreementRevoked: result.coordination?.agreementRevoked,
       overlaps: overlaps.map(({ other, files }) => ({ otherRef: other.identifier, otherAgent: other.checkoutAgent, files })),
       releaseRequested: releaseRequested && { ...releaseRequested, otherRef: releaseRequested.otherIdentifier },
     });
-    return { ...result, coordination: { ...result.coordination, ...(overlaps.length ? { overlaps } : {}),
+    return { ...result, coordination: { ...result.coordination, ...(reviews.length ? { reviews } : {}), ...(overlaps.length ? { overlaps } : {}),
       ...(releaseRequested ? { releaseRequested } : {}), guidanceLines } };
   }
 
@@ -8284,7 +8290,7 @@ export class WorkspaceStore {
         const issue = this.toIssue(row);
         const { coordination } = agentCoordination(this, issue);
         const { overlapWarnings } = overlapFeedback(this, issue.id);
-        return { ...issue, ...pickupFeedback(issue.identifier, coordination?.speculative, overlapWarnings ?? []) };
+        return { ...issue, ...pickupFeedback(issue.identifier, coordination?.speculative, overlapWarnings ?? [], undefined, reviewBrief(this, issue)) };
       }
       /**
        * A milestone is a container, a plan's horizon included: the queue expands it to its open
@@ -8379,7 +8385,7 @@ export class WorkspaceStore {
       const skipped = prediction?.predictionSkipped && (dependencies.hasTypedGates || this.labFlagState("coordination").effective
         || prediction.policy === "hold" || this.stmt("SELECT 1 FROM issues WHERE checkout_agent IS NOT NULL LIMIT 1").get())
         ? prediction.predictionSkipped : null;
-      const feedback = pickupFeedback(row.identifier, dependencies.speculative.get(row.id), prediction?.overlaps ?? [], skipped);
+      const feedback = pickupFeedback(row.identifier, dependencies.speculative.get(row.id), prediction?.overlaps ?? [], skipped, reviewBrief(this, this.toIssue(row)));
       /**
        * THE ORDER GUARD (STA-168), and its position is the whole design, exactly
        * as the gate guard's above is:
