@@ -428,8 +428,8 @@ export interface LauncherInstallResult {
   refreshed: boolean;
 }
 
-/** Which launcher this file is, or null when staple did not write it. */
-export function detectLauncherVersion(path: string): "v2" | "v1" | null {
+/** Ownership of one file, including a shim whose resolver needs repair. */
+function markerVersion(path: string): "v2" | "v1" | null {
   let source: string;
   try {
     source = readFileSync(path, "utf8");
@@ -440,7 +440,13 @@ export function detectLauncherVersion(path: string): "v2" | "v1" | null {
   return source.includes("staple-launcher/v1") ? "v1" : null;
 }
 
-/** Does this file look like a launcher we wrote, of any version? */
+/** A Windows shim delegates supervision to the adjacent module. Both must be present. */
+export function detectLauncherVersion(path: string): "v2" | "v1" | null {
+  const marker = markerVersion(path);
+  if (!marker || !path.toLowerCase().endsWith(".cmd")) return marker;
+  return markerVersion(join(dirname(path), LAUNCHER_MODULE_FILENAME));
+}
+
 export function isManagedLauncher(path: string): boolean {
   return detectLauncherVersion(path) !== null;
 }
@@ -457,21 +463,22 @@ export function installLauncher(
   const target = launcherPath(binDir, { platform });
   const existed = existsSync(target);
 
-  if (existed && !isManagedLauncher(target)) {
-    throw new StapleError(
-      "conflict",
-      `${target} already exists and was not written by staple. Move it aside, or pass --bin-dir <dir> to install elsewhere.`,
-    );
+  const modulePath = platform === "win32" ? join(binDir, LAUNCHER_MODULE_FILENAME) : null;
+  for (const file of [target, modulePath]) {
+    if (file && existsSync(file) && !markerVersion(file)) {
+      throw new StapleError(
+        "conflict",
+        `${file} already exists and was not written by staple. Move it aside, or pass --bin-dir <dir> to install elsewhere.`,
+      );
+    }
   }
 
   mkdirSync(binDir, { recursive: true, mode: 0o755 });
   const body = launcherSource();
 
-  let modulePath: string | null = null;
-  if (platform === "win32") {
+  if (modulePath) {
     // `.cmd` cannot host ESM, so the resolver lands beside it and the shim
     // forwards. `%~dp0` keeps the pair relocatable together.
-    modulePath = join(binDir, LAUNCHER_MODULE_FILENAME);
     writeFileAtomic(modulePath, body, { mode: 0o755 });
     writeFileAtomic(
       target,
@@ -559,7 +566,9 @@ export function verifyLauncherTarget(
   }
 
   const managed = isManagedLauncher(path);
-  if (!managed) problems.push(`${path}: not a staple-managed launcher (missing ${LAUNCHER_MARKER})`);
+  if (!managed) problems.push(platform === "win32"
+    ? `${path}: missing or unmanaged launcher shim or ${LAUNCHER_MODULE_FILENAME}`
+    : `${path}: not a staple-managed launcher (missing ${LAUNCHER_MARKER})`);
 
   const executable = platform === "win32" || (statSync(path).mode & 0o100) !== 0;
   if (!executable) problems.push(`${path}: not executable`);

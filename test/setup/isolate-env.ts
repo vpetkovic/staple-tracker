@@ -6,7 +6,7 @@
  * (`test/setup/scrub-env.ts`), or open any database outside the run's sandbox
  * (`STAPLE_TEST_SANDBOX`, `src/core/test-sandbox.ts`).
  */
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { inject } from "vitest";
 import { scrubInheritedStapleEnv } from "./scrub-env.js";
 
@@ -18,7 +18,7 @@ process.env.STAPLE_HOME = stapleHome;
 process.env.XDG_CONFIG_HOME = join(home, ".config");
 process.env.APPDATA = join(home, "AppData", "Roaming");
 // The fake `launchctl` first on PATH, here and in every child: see isolated-home.ts.
-if (!(process.env.PATH ?? "").split(":").includes(fakeBin)) process.env.PATH = `${fakeBin}:${process.env.PATH ?? ""}`;
+if (!(process.env.PATH ?? "").split(delimiter).includes(fakeBin)) process.env.PATH = `${fakeBin}${delimiter}${process.env.PATH ?? ""}`;
 process.env.STAPLE_TEST_LAUNCHCTL = join(fakeBin, "launchctl");
 // No database outside the run's scratch root or the temp directory opens (src/core/test-sandbox.ts).
 process.env.STAPLE_TEST_SANDBOX = sandbox;

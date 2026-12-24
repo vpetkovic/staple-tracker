@@ -55,7 +55,7 @@ export function writeFakePayload(
     ].join("\n");
     const entry = join(dir, "staple.mjs");
     writeFileSync(entry, body);
-    chmodSync(entry, options.notExecutable ? 0o644 : 0o755);
+    if (process.platform !== "win32") chmodSync(entry, options.notExecutable ? 0o644 : 0o755);
   }
 
   if (!options.withoutAssets) {
