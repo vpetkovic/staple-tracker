@@ -47,7 +47,9 @@ import {
   providerByCommand,
 } from "../core/run-hook-providers.js";
 import { assistStop, pairHook } from "../core/hook-pairing.js";
-import { clearHookHealth, hookOverview, recordDelivery, type HookFailure } from "../core/hook-health.js";
+import { clearHookHealth, hookOverview, recordDelivery, recordProbe, type HookFailure } from "../core/hook-health.js";
+import { recordAgentTurn } from "../core/telemetry/agent-turns.js";
+import { sessionRefOf } from "../core/telemetry/formats.js";
 import { shellQuote } from "../core/run-driver.js";
 import { scopeLabel } from "../core/run-store.js";
 import { editTarget } from "../core/telemetry/collection/statusline.js";
@@ -254,29 +256,65 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
   let delivered = false;
   let stage: HookFailure = "options";
   let id: string | undefined;
+  let parsedEvent: ReturnType<HookProvider["parse"]> = null;
+  let reportedModel: string | null = null;
+  const probeNonce = process.env.STAPLE_HOOK_PROBE?.trim() || null;
   try {
     const { values } = parseArgs({
       args: rest,
-      options: { observe: { type: "string" }, assist: { type: "string" }, "max-repeats": { type: "string" }, "max-blocks": { type: "string" } },
+      options: {
+        observe: { type: "string" },
+        assist: { type: "string" },
+        autopilot: { type: "string" },
+        "max-repeats": { type: "string" },
+        "max-blocks": { type: "string" },
+      },
     });
     const limits = {
       maxRepeats: positiveInteger(values["max-repeats"], "--max-repeats") ?? DEFAULT_MAX_REPEATS,
       maxBlocks: positiveInteger(values["max-blocks"], "--max-blocks") ?? DEFAULT_MAX_BLOCKS,
     };
-    id = values.observe ?? values.assist;
-    if (values.assist !== undefined && values.observe !== undefined) throw new Error("Select one mode.");
-    if (id !== undefined && !installation(provider, id, values.observe !== undefined ? "observe" : "assist")) {
+    const modeCount = [values.observe, values.assist, values.autopilot].filter((v) => v !== undefined).length;
+    if (modeCount > 1) throw new Error("Select one mode.");
+    const mode = values.observe !== undefined ? "observe" : values.assist !== undefined ? "assist" : values.autopilot !== undefined ? "autopilot" : null;
+    id = values.observe ?? values.assist ?? values.autopilot;
+    if (id !== undefined && mode !== null && !installation(provider, id, mode)) {
+      if (probeNonce) {
+        recordProbe(provider, id, { ok: false, at: nowIso(), nonce: probeNonce, errorKind: "options", message: "Installation receipt not found or mode mismatch." });
+      }
       process.stdout.write(provider.render({ action: "allow", why: "unbound", message: null }).stdout);
       return;
     }
     stage = "payload";
     const payload = readPayload();
     const event = provider.parse(payload, process.env);
+    parsedEvent = event;
+    const rawModel = typeof payload.model === "string" ? payload.model : typeof payload.modelName === "string" ? payload.modelName : null;
+    if (rawModel && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(rawModel) && (!event?.session || !rawModel.includes(event.session))) {
+      reportedModel = rawModel;
+    }
+    // Isolated local probe: verify receipt + payload parse + strict allow render with zero side effects.
+    if (probeNonce) {
+      const ok = !!event?.session;
+      recordProbe(provider, id, {
+        ok,
+        at: nowIso(),
+        nonce: probeNonce,
+        errorKind: ok ? null : "payload",
+        message: ok ? null : "Synthetic probe payload did not parse a session.",
+      });
+      const output = provider.render({ action: "allow", why: "unbound", message: null });
+      process.stdout.write(output.stdout);
+      process.exitCode = output.exitCode;
+      return;
+    }
     // Legacy parsing accepts a missing event tag. Diagnostics need evidence of a real stop.
-    const tagged = payload.hook_event_name === provider.event ||
+    const tagged =
+      payload.hook_event_name === provider.event ||
+      payload.hookEventName === provider.event ||
       (provider.name === "copilot" && (payload.hook_event_name === "Stop" ||
         (typeof payload.stopReason === "string" && typeof payload.sessionId === "string")));
-    delivered = tagged && !!event?.session && [payload.session_id, payload.sessionId, payload.conversation_id].includes(event.session);
+    delivered = tagged && !!event?.session && [payload.session_id, payload.sessionId, payload.conversation_id, payload.conversationId].includes(event.session);
     if (values.assist !== undefined) {
       const exported = provider.sessionEnv && process.env[provider.sessionEnv]?.trim();
       delivered =
@@ -292,7 +330,7 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
     if (values.assist && delivered && event) {
       stage = "pairing";
       verdict = assistStop(provider, values.assist, event, limits, payload.model);
-    } else if (event === null || id !== undefined) {
+    } else if (event === null || (id !== undefined && values.autopilot === undefined)) {
       verdict = { action: "allow", why: "unbound", message: null };
     } else {
       stage = "run";
@@ -308,13 +346,28 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
       });
     }
   } catch (error) {
+    if (probeNonce) {
+      recordProbe(provider, id, { ok: false, at: nowIso(), nonce: probeNonce, errorKind: stage, message: (error as Error).message });
+    }
     verdict = {
       action: "allow",
       why: "error",
       message: `staple run hook ${provider.command} failed, so the session may stop: ${id || stage === "payload" ? "check hook status" : (error as Error).message}`,
     };
   }
-  if (delivered || verdict.why === "error") recordDelivery(provider, id, verdict.why === "error" ? stage : undefined);
+  if (!probeNonce && (delivered || verdict.why === "error")) {
+    recordDelivery(provider, id, verdict.why === "error" ? stage : undefined);
+    if (delivered && verdict.why !== "error" && parsedEvent?.session) {
+      const harnessName = provider.name === "claude" ? "claude_code" : provider.name;
+      recordAgentTurn(stapleHome(), {
+        harness: harnessName,
+        sessionRef: sessionRefOf(harnessName, parsedEvent.session),
+        source: "hook",
+        endedAt: nowIso(),
+        model: reportedModel,
+      });
+    }
+  }
   const output = provider.render(verdict);
   process.stdout.write(output.stdout);
   process.exitCode = output.exitCode;
