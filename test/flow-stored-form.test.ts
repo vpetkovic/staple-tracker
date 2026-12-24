@@ -68,6 +68,7 @@ describe("what a newer Staple wrote", () => {
     ["stage that is not an object", "7.0"],
     ["gate", agent({ gates: ODD })],
     ["outcome", agent({ outcomes: ODD })],
+    ["kind of target", agent({ outcomes: '{"fields":{},"kind":"pass","to":["a", "b"]}' })],
     ["condition", agent({ outcomes: `{"fields":{"when":[${ODD}]},"kind":"pass","to":"x"}` })],
     ["reviewer condition", `{"fields":{"reviewers":[{"fields":{"when":[${ODD}]},"id":"r"}]},"gates":[],"id":"r","kind":"review","name":"R","outcomes":[]}`],
     ["setting of a known stage", agent({ fields: `{"__proto__":${ODD},"instructions":"x","later":${ODD}}` })],

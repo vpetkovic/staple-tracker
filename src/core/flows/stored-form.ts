@@ -161,8 +161,9 @@ function readCondition(source: string): ConditionBlock {
 
 function readOutcome(source: string): OutcomeBlock {
   const members = membersOf(source);
-  const to = members ? scalar(members, "to") ?? null : null;
+  const to = members ? scalarOf(members.get("to") ?? "null") : undefined;
   const target = typeof to === "string" ? to : null;
+  // A target that is neither a stage nor unset is a shape of outcome this build does not know.
   const block = members && to === target && readBlock("outcome", members, ["to"]);
   return block ? { ...block, to: target } satisfies Outcome : { ...unknownBlock(source), to: target };
 }
