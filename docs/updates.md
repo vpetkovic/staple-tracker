@@ -115,19 +115,24 @@ under **Settings → This computer → Updates**. This choice is local and off
 by default. Sharing a workspace with a teammate gives you no control over
 their updates.
 
-In **Settings → Sync & sharing → Your computers**, choose **Ask again** to
-refresh the list. Set **Update policy** to **Off**, **Notify** or **Auto**,
-choose the channel and target, and save. For **Auto**, enable update checks
-on each managed computer and make sure its channel matches. Each computer
-verifies the release itself and waits until idle. An offline computer catches
-up when it next connects.
+In **Settings → Sync & sharing → Your computers**, choose **Ask your sync
+service** on first open (or **Ask again** to refresh). Set **Policy** to
+**Off**, **Notify** or **Auto**, pick **Version** (**Latest** or **Pin** a
+specific release), optionally set an **Install window**, and click **Save
+policy**. Pinning a nightly version selects the nightly channel
+automatically; to change the policy channel while tracking **Latest**, run
+`staple update fleet policy set --channel stable|nightly`. For **Auto**,
+enable update checks on each managed computer and make sure its channel
+matches. Each computer verifies the release itself and waits until idle. An
+offline computer catches up when it next connects.
 
 If sync pauses with `schema_ahead`, the lagging computer needs a version
-that understands the newer workspace. Under **Auto**, choose **Update this
-one first** for that computer from another following computer. This lets it
-go ahead outside its normal installation window once idle. You can also
-update directly on the lagging computer. Refresh the list and retry sync
-after it updates.
+that understands the newer workspace. Under **Auto**, if the lagging
+computer follows your policy, choose **Update this one first** for it from
+another computer connected to the same sync service. This lets it go ahead
+outside its normal installation window once idle. You can also update
+directly on the lagging computer. Refresh the list and retry sync after it
+updates.
 
 ## Running from npx or source
 
