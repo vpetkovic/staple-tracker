@@ -4010,25 +4010,56 @@ export interface BudgetLimitReading {
   readonly pressure: LimitPressure;
 }
 
+/**
+ * How a plan-limit account is named (`PlanAccountDisplay` in src/core/telemetry/read-usage.ts):
+ * never the raw `accountRef`, never an email. Optional: an older server sends none.
+ */
+export interface PlanAccountDisplay {
+  /** `Claude #1`, the hub's own label for the sign-in, or a local account's ref. */
+  readonly label: string;
+  /** `Claude`, `Codex`, `Antigravity`, `Gemini`, else the provider in words. */
+  readonly providerLabel: string;
+  /** The hub family it was read as (`claude`, `codex`, `antigravity`, `gemini`); null when not read through a hub. */
+  readonly family: string | null;
+  readonly sourceKind: "cliproxy" | "local";
+  /** The hub's id; null for a local account. */
+  readonly sourceId: string | null;
+  /** The hub's label (`NAS`), or `This computer`. */
+  readonly sourceLabel: string;
+  /** 1-based among the hub's accounts of one provider; null when local or no longer listed. */
+  readonly ordinal: number | null;
+  /** False when the hub no longer lists the sign-in: old readings stay until their windows end, nothing new arrives. */
+  readonly listed: boolean;
+  /** The `accountRef` this account is the same subscription as (signed in twice on the hub): not a second allowance. */
+  readonly duplicateOf?: string | null;
+  /** The subscription tier in words (`Pro Lite`, `Max 20x`); null when unknown. Never a raw provider value. */
+  readonly planLabel?: string | null;
+}
+
 export interface BudgetAccountView {
   readonly provider: string | null;
   readonly accountRef: string;
   readonly bound: boolean;
   readonly limits: BudgetLimitReading[];
   readonly missing: Record<string, string>;
+  /** Present from `GET /api/usage` and `GET /api/budget` on a current server. */
+  readonly display?: PlanAccountDisplay;
+}
+
+/** One local ACP session's newest usage reading (`AcpUsage` in src/core/telemetry/acp-usage.ts). */
+export interface AcpUsage {
+  harness: string;
+  sessionRef: string;
+  observedAt: string;
+  context: { used: number | null; size: number | null } | null;
+  cost: { amount: number; currency: string } | null;
+  reportedTurns: number;
+  totalTokens: number | null;
 }
 
 export interface BudgetView {
   /** Recent local sessions, only on the unfiltered Usage page. */
-  readonly acpSessions?: readonly {
-    harness: string;
-    sessionRef: string;
-    observedAt: string;
-    context: { used: number | null; size: number | null } | null;
-    cost: { amount: number; currency: string } | null;
-    reportedTurns: number;
-    totalTokens: number | null;
-  }[];
+  readonly acpSessions?: readonly AcpUsage[];
   readonly asOf: string;
   readonly budgetCapture: boolean;
   readonly reserve: { readonly percent: number; readonly source: ReserveSource; readonly note: string | null };

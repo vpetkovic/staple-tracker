@@ -8,36 +8,58 @@ import { managedEntry, installationId, type HookMode } from "./hook-installation
 import { recentSessions } from "./hook-pairing.js";
 import { nowIso } from "./types.js";
 
-const failure = z.enum(["options", "payload", "pairing", "run"]);
+const failure = z.enum(["options", "payload", "pairing", "run", "probe"]);
 export type HookFailure = z.infer<typeof failure>;
+const probeRecord = z.object({
+  ok: z.boolean(),
+  at: z.string().datetime(),
+  nonce: z.string().optional(),
+  errorKind: failure.nullable().optional(),
+  message: z.string().nullable().optional(),
+  settingsDigest: z.string().optional(),
+});
+export type StoredProbe = z.infer<typeof probeRecord>;
+
 const delivery = z.object({
   errorKind: failure.optional(),
   lastDelivery: z.string().datetime().nullable(),
   lastError: z.string().datetime().nullable(),
+  lastProbe: probeRecord.nullable().optional(),
 });
 
-function logPath(provider: HookProvider, id?: string): string {
+function logPath(provider: HookProvider, id?: string, home = stapleHome()): string {
   const suffix = id === undefined ? "" : "-" + installationId.parse(id);
-  return join(stapleHome(), "hook-health", provider.name + suffix + ".json");
+  return join(home, "hook-health", provider.name + suffix + ".json");
 }
 
-function lastSeen(provider: HookProvider, id?: string): z.infer<typeof delivery> {
+export function readHookLog(provider: HookProvider, id?: string, home = stapleHome()): z.infer<typeof delivery> {
   try {
-    return delivery.parse(JSON.parse(readFileSync(logPath(provider, id), "utf8")));
+    return delivery.parse(JSON.parse(readFileSync(logPath(provider, id, home), "utf8")));
   } catch {
-    return { lastDelivery: null, lastError: null };
+    return { lastDelivery: null, lastError: null, lastProbe: null };
   }
 }
 
 /** Never let a diagnostics failure affect a provider's stop decision. */
-export function recordDelivery(provider: HookProvider, id: string | undefined, error?: HookFailure): void {
+export function recordDelivery(provider: HookProvider, id: string | undefined, error?: HookFailure, home = stapleHome()): void {
   try {
-    const log = lastSeen(provider, id);
+    const log = readHookLog(provider, id, home);
     if (error) {
       log.lastError = nowIso();
       log.errorKind = error;
     } else log.lastDelivery = nowIso();
-    writeFileAtomic(logPath(provider, id), JSON.stringify(log), { dirMode: 0o700 });
+    writeFileAtomic(logPath(provider, id, home), JSON.stringify(log), { dirMode: 0o700 });
+  } catch {
+    /* machine home may be read-only */
+  }
+}
+
+/** Record the outcome of an isolated local hook probe without touching live delivery timestamps. */
+export function recordProbe(provider: HookProvider, id: string | undefined, probe: StoredProbe, home = stapleHome()): void {
+  try {
+    const log = readHookLog(provider, id, home);
+    log.lastProbe = probe;
+    writeFileAtomic(logPath(provider, id, home), JSON.stringify(log), { dirMode: 0o700 });
   } catch {
     /* machine home may be read-only */
   }
@@ -51,7 +73,10 @@ export function clearHookHealth(provider: HookProvider): void {
 }
 
 function checkAdapter(provider: HookProvider): "passed" | "failed" {
-  const event = provider.parse({ hook_event_name: provider.event, session_id: "test", conversation_id: "test", sessionId: "test" }, {});
+  const event = provider.parse(
+    { hook_event_name: provider.event, hookEventName: provider.event, session_id: "test", conversation_id: "test", conversationId: "test", sessionId: "test" },
+    {},
+  );
   const result = provider.render({ action: "allow", why: "unbound", message: null });
   return event?.session === "test" && result.exitCode === 0 ? "passed" : "failed";
 }
@@ -71,7 +96,7 @@ export function hookHealth(provider: HookProvider, scope: HookInstallScope, dir:
 
       configured = managed !== null || mergeHook(provider, settings, "staple run hook " + provider.command) === null;
       if (configured) {
-        log = lastSeen(provider, managed?.id);
+        log = readHookLog(provider, managed?.id);
         if (managed?.mode === "assist") sessions = recentSessions(managed.id);
         mode = managed?.mode ?? "autopilot";
         state = !log.lastDelivery ? "unverified" : Date.now() - Date.parse(log.lastDelivery) > 86400000 ? "stale" : "observed";

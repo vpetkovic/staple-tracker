@@ -4,8 +4,8 @@
  * a provider's Retry-After, one blocked by a run in progress, and capture off.
  */
 import { describe, expect, it } from "vitest";
-import { REFRESH_RESULT_MS, accountLiveLine, idleLimits, providerFor, refreshLines, visibleRefreshLines } from "./live-usage";
-import type { PollOutcome, PollingProviderStatus, PollingStatus, RefreshResult } from "./telemetry-types";
+import { REFRESH_RESULT_MS, accountLiveLine, idleLimits, providerFor, proxyAccountFor, proxyLiveStatus, refreshLines, visibleRefreshLines } from "./live-usage";
+import type { PollOutcome, PollingProviderStatus, PollingStatus, ProxyAccountStatus, ProxySourceOutcome, ProxySourceStatus, RefreshResult } from "./telemetry-types";
 
 const NOW = Date.parse("2026-09-28T09:00:00.000Z");
 const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1000).toISOString();
@@ -26,7 +26,10 @@ const outcome = (patch: Partial<PollOutcome>): PollOutcome => ({
 });
 
 const result = (outcomes: PollOutcome[], enabled = true, skippedReason: "capture_disabled" | "live_polling_off" | null = null): RefreshResult =>
-  ({ collect: { poll: { at: at(0), enabled, skippedReason, outcomes } }, polling: { livePolling: enabled, active: enabled, budgetCapture: true, providers: [] } }) as unknown as RefreshResult;
+  ({
+    collect: { poll: { at: at(0), enabled, skippedReason, outcomes }, proxies: { at: at(0), enabled: true, skippedReason: null, outcomes: [], sources: [], refreshedCount: 0, readingsAdded: 0 } },
+    polling: { livePolling: enabled, active: enabled, budgetCapture: true, providers: [] },
+  }) as unknown as RefreshResult;
 
 const status = (patch: Partial<PollingProviderStatus>): PollingProviderStatus => ({
   poller: "codex",
@@ -107,5 +110,83 @@ describe("what an account says", () => {
     });
     expect([...idleLimits(failed)]).toEqual([]);
     expect(accountLiveLine(status({ lastSuccessAt: null, lastAttemptAt: null }), NOW)).toEqual({ tone: "info", text: "Live checks are on; Codex hasn't been checked yet." });
+  });
+});
+
+describe("what Refresh says about CLIProxyAPI hubs", () => {
+  const hub = (patch: Partial<ProxySourceOutcome> = {}): ProxySourceOutcome => ({ id: "cliproxy-nas", label: "NAS", outcome: "polled", accounts: 4, accountsFailed: 0, readingsAdded: 8, message: null, ...patch });
+  const withHubs = (outcomes: ProxySourceOutcome[], poll: RefreshResult = result([], false, "live_polling_off")): RefreshResult =>
+    ({ ...poll, collect: { ...poll.collect, proxies: { at: at(0), enabled: true, skippedReason: null, outcomes, sources: [], refreshedCount: 1, readingsAdded: 8 } } }) as RefreshResult;
+
+  it("with live checks off and every hub read, is one line, and never the 'live checks are off' hint", () => {
+    expect(refreshLines(withHubs([hub(), hub({ id: "cliproxy-lab", label: "Lab" })]), NOW)).toEqual([{ tone: "ok", text: "Updated just now." }]);
+    // Capture off: the hubs were still asked, because Refresh was pressed.
+    expect(refreshLines(withHubs([hub()], result([], false, "capture_disabled")), NOW)).toEqual([{ tone: "ok", text: "Updated just now." }]);
+  });
+
+  it("names a hub that failed, one with unreadable subscriptions, one asked too recently and one busy", () => {
+    const lines = refreshLines(
+      withHubs([
+        hub({ outcome: "failed", message: "The NAS hub turned down the management key." }),
+        hub({ label: "Lab", accountsFailed: 1 }),
+        hub({ label: "Attic", outcome: "fresh" }),
+        hub({ label: "Shed", outcome: "busy" }),
+      ]),
+      NOW,
+    );
+    expect(lines).toEqual([
+      { tone: "warn", text: "NAS: The NAS hub turned down the management key." },
+      { tone: "warn", text: "Lab: 1 of 4 subscriptions couldn't be read. The others were updated just now." },
+      { tone: "ok", text: "Attic: already checked a moment ago, so it wasn't asked again yet." },
+      { tone: "info", text: "Shed: another check is running right now; the page updates when it finishes." },
+    ]);
+  });
+
+  it("joins the local providers' lines when live checks are on too", () => {
+    expect(refreshLines(withHubs([hub()], result([outcome({})])), NOW)).toEqual([{ tone: "ok", text: "Updated just now." }]);
+    expect(refreshLines(withHubs([hub()], result([outcome({ outcome: "busy" })])), NOW).map((line) => line.text)).toEqual([
+      "Claude: another check is running right now; the page updates when it finishes.",
+      "NAS: updated just now.",
+    ]);
+  });
+});
+
+describe("a pooled account's last check", () => {
+  const account: ProxyAccountStatus = {
+    accountRef: "cliproxy-nas-claude-11111111",
+    label: "NAS · Claude #1",
+    provider: "claude",
+    status: "ok",
+    limitsCount: 2,
+    idle: ["five_hour"],
+    error: null,
+    errorCode: null,
+    unavailable: false,
+    lastAttemptAt: at(120),
+    lastSuccessAt: at(120),
+    retryAt: null,
+  };
+  const source: ProxySourceStatus = { id: "cliproxy-nas", kind: "cliproxy", label: "NAS", url: "http://nas:8317", enabled: true, hasKey: true, lastCheckedAt: at(120), lastSuccessAt: at(120), lastError: null, lastErrorCode: null, accounts: [account] };
+
+  it("is found by its ref, and reads like a live check made through the hub", () => {
+    expect(proxyAccountFor([source], "claude-max")).toBeNull();
+    const found = proxyAccountFor([source], account.accountRef)!;
+    const live = proxyLiveStatus(found)!;
+    expect(accountLiveLine(live, NOW)).toEqual({ tone: "ok", text: "Checked with the NAS hub 2 min ago." });
+    expect([...idleLimits(live)]).toEqual(["five_hour"]);
+  });
+
+  it("says the account's own failure, else the hub's; a hub turned off or never asked says nothing", () => {
+    const failed = { ...account, status: "error" as const, error: "Claude turned down the hub's sign-in for NAS · Claude #1.", errorCode: "rejected" as const, lastAttemptAt: at(30) };
+    expect(accountLiveLine(proxyLiveStatus({ source, account: failed }), NOW)!.text).toContain("Claude turned down the hub's sign-in for NAS · Claude #1.");
+    const down = { ...source, lastError: "We couldn't reach the NAS hub.", lastErrorCode: "network" as const, lastCheckedAt: at(10) };
+    const line = accountLiveLine(proxyLiveStatus({ source: down, account }), NOW)!;
+    expect(line.tone).toBe("warn");
+    expect(line.text).toContain("We couldn't reach the NAS hub.");
+    expect(line.text).toContain("from the last good check, 2 min ago");
+    // A failed check never passes an idle limit off as full.
+    expect(idleLimits(proxyLiveStatus({ source: down, account })).size).toBe(0);
+    expect(proxyLiveStatus({ source: { ...source, enabled: false }, account })).toBeNull();
+    expect(proxyLiveStatus({ source: { ...source, lastCheckedAt: null }, account })).toBeNull();
   });
 });

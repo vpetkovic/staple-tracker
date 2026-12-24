@@ -176,7 +176,6 @@ function expectOneLayout(facts: Measured, kind: string, size: Size): void {
 const CASES: Array<{ name: string; path: string; kind: string; before?: (p: Page) => Promise<void>; selector?: string }> = [
   { name: "Analytics with nothing measured", path: "?ws=alpha&view=analytics", kind: "empty" },
   { name: "Estimates with nothing to compare", path: "?ws=alpha&view=estimate-accuracy", kind: "empty" },
-  { name: "Usage with nothing collected", path: "?ws=alpha&view=budget", kind: "empty" },
   { name: "the Plan timeline with nothing to draw", path: "?ws=alpha&view=plan&plan-lens=timeline", kind: "empty" },
   { name: "the Plan filtered to nothing", path: "?ws=alpha&view=plan&plan-lens=horizons", kind: "filtered", before: filterPlan },
   { name: "Ideas filtered to nothing, under the capture field", path: "?ws=alpha&view=plan&plan-lens=ideas", kind: "filtered", before: filterPlan },
@@ -213,15 +212,18 @@ describe.skipIf(Boolean(reason))("every other page's empty state has one layout 
     });
   }
 
-  it("Usage's one action opens Settings on its Usage section", async () => {
-    const { page: p, close } = await emptyAt("?ws=alpha&view=budget", "desk");
+  it("Usage's setup action opens Settings on its Usage section", async () => {
+    const context = await browser.newContext(SIZES.desk);
+    const p = await context.newPage();
     try {
-      expect(await p.locator('[data-slot="empty-state"]').innerText()).toContain("No usage readings yet");
-      await p.locator('[data-slot="empty-state"]').getByRole("button", { name: "Open usage settings" }).click();
+      await p.goto(`${origin}/?ws=alpha&view=budget&token=${token}`);
+      const button = p.locator("[data-budget-settings]");
+      await button.waitFor({ timeout: 10_000 });
+      await button.click();
       await p.locator("[data-settings-dialog]").waitFor();
       expect(new URL(p.url()).searchParams.get("settings")).toBe("telemetry");
     } finally {
-      await close();
+      await context.close();
     }
   }, 30_000);
 
