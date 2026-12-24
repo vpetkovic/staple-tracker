@@ -879,7 +879,7 @@ onLabFlagRegistered((flag) => {
  * global, the key otherwise).
  */
 export function validateSettingValue<T>(
-  definition: SettingDefinition<T>,
+  definition: Pick<SettingDefinition<T>, "key" | "schema" | "default">,
   value: unknown,
   where: string,
   field: string = definition.key,
@@ -936,7 +936,7 @@ export function validateSettingValue<T>(
  * always did; an integer that does not parse is refused by name rather than
  * arriving as NaN.
  */
-export function coerceSettingInput<T>(definition: SettingDefinition<T>, raw: string, where: string): T {
+export function coerceSettingInput<T>(definition: Pick<SettingDefinition<T>, "key" | "schema" | "default" | "configKey">, raw: string, where: string): T {
   const schema = definition.schema;
   const field = definition.configKey ?? definition.key;
   let candidate: unknown = raw;

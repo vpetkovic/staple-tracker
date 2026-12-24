@@ -185,6 +185,8 @@ import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.j
 /** Folder browsing, inspect/add, locate and Find in a folder (`workspace-routes.ts`). */
 import { BodyError, createWorkspaceRoutes, inventoryRow, WORKSPACE_SETUP_POST_ROUTES } from "./workspace-routes.js";
 import { membersCachePath, readMembersCache } from "../core/cloud/members-cache.js";
+import { runningBuild } from "../package/version.js";
+import { startUpdateChecks } from "../core/updates/registry.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { readDriver } from "../core/run-attachment.js";
@@ -7669,6 +7671,7 @@ export function startUiServer(options: UiOptions): UiHandle {
   server.keepAliveTimeout = KEEP_ALIVE_MS;
   server.headersTimeout = KEEP_ALIVE_MS + 1_000;
 
+  let stopUpdateChecks: (() => void) | undefined;
   server.listen(options.port, "127.0.0.1", () => {
     /**
      * S10: the startup and long-running-session triggers, both of them, here.
@@ -7681,6 +7684,7 @@ export function startUiServer(options: UiOptions): UiHandle {
      */
     autoSync.startup();
     autoSync.startSession();
+    stopUpdateChecks = startUpdateChecks(stapleHome(), runningBuild());
     incoming.refresh.start(incoming.preferences().minutes);
     const mode = describeMode();
     // The token rides in the URL because that URL is the only way into the page.
@@ -7703,6 +7707,7 @@ export function startUiServer(options: UiOptions): UiHandle {
        * which a `close()` would leave a timer firing at a resolver whose stores
        * are gone.
        */
+      stopUpdateChecks?.();
       incoming.refresh.close();
       autoSync.stop();
       server.closeAllConnections();

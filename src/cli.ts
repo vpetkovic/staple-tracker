@@ -38,6 +38,7 @@ import { findMigrationRoot, planMigration, runMigration } from "./core/path-migr
 import {
   type ConfigPatch,
   SETTING_KEYS,
+  readConfig,
   assertUsableHome,
   effectiveConfig,
   homeHasData,
@@ -47,6 +48,7 @@ import {
   stapleHome,
   updateConfig,
 } from "./config/index.js";
+import { coerceUpdateInput, updateKey, UPDATE_KEYS } from "./core/updates/config.js";
 import {
   coerceSettingInput,
   requireSettingDefinition,
@@ -785,11 +787,13 @@ function configValueFor(key: string, raw: string | undefined): ConfigPatch {
   if (raw === undefined) {
     throw new StapleError("validation", `config set ${key} needs a value`);
   }
+  const field = updateKey(key);
+  if (field) return { updates: coerceUpdateInput(field, raw) };
   const definition = settingDefinitionsFor("global").find((d) => d.configKey === key);
   if (!definition) {
     throw new StapleError(
       "validation",
-      `Unknown config key "${key}". Settable keys: ${SETTING_KEYS.join(", ")}.`,
+      `Unknown config key "${key}". Settable keys: ${[...SETTING_KEYS, ...UPDATE_KEYS.map(k => "updates." + k)].join(", ")}.`,
     );
   }
   return { [key]: coerceSettingInput(definition, raw, "config set") } as ConfigPatch;
@@ -867,6 +871,20 @@ function runConfigCommand(rest: string[]): void {
     return;
   }
 
+  if (sub === "get") {
+    const key = positionals[1] ?? "";
+    const field = key === "updates.checkAnsweredAt" ? "checkAnsweredAt"
+      : key === "updates.checkConsentedAt" ? "checkConsentedAt" : updateKey(key);
+    if (!field && !SETTING_KEYS.some(k => k === key)) throw new StapleError("validation", `Unknown config key "${key}".`);
+    const loaded = readConfig(stapleHome());
+    const value = field ? loaded.config.updates[field] : Reflect.get(loaded.config, key);
+    const explicit = field ? Object.hasOwn(loaded.updatesRaw, field) : loaded.explicitKeys.includes(key);
+    const source = explicit ? "config" : "default";
+    if (values.json) outJson({ key, value, source });
+    else console.log(`${key} = ${typeof value === "string" ? value : JSON.stringify(value)}  (${source})`);
+    return;
+  }
+
   if (sub === "set") {
     const key = positionals[1];
     if (key === undefined) {
@@ -875,12 +893,13 @@ function runConfigCommand(rest: string[]): void {
     const patch = configValueFor(key, positionals[2]);
     const home = stapleHome();
     const updated = updateConfig(home, patch);
-    const value = (updated as unknown as Record<string, unknown>)[key];
+    const field = updateKey(key);
+    const value = field ? updated.updates[field] : Reflect.get(updated, key);
     if (values.json) {
       outJson({ key, value, path: join(home, "config.json") });
       return;
     }
-    console.log(`${key} = ${String(value)}  (${join(home, "config.json")})`);
+    console.log(`${key} = ${typeof value === "string" ? value : JSON.stringify(value)}  (${join(home, "config.json")})`);
     return;
   }
 
@@ -944,7 +963,7 @@ function runConfigCommand(rest: string[]): void {
 
   throw new StapleError(
     "validation",
-    `Unknown config subcommand "${sub}". Try: staple config [show|set <key> <value>|home <path> --move --yes]`,
+    `Unknown config subcommand "${sub}". Try: staple config [show|get <key>|set <key> <value>|home <path> --move --yes]`,
   );
 }
 
@@ -1133,6 +1152,7 @@ Workspace
               refused with or without --yes, and --only without --yes previews;
               a failed migration additionally needs --keep legacy|new
   config [show]                         effective machine settings and where each came from
+  config get <key>                      effective value and source for one key
   config set <key> <value>              browser | port | setupComplete | humanName (your name:
               Approve and Request changes clicked in a Staple view are recorded
               under it; empty falls back to the gate's owner) |
@@ -1145,7 +1165,8 @@ Workspace
               other devices reach, for Open in Staple on an agent's card; no
               token, query or fragment; empty by default) | openDestination
               (ask | local | tailnet; which address that card opens without
-              asking once tailnetUrl is set; ask by default)
+              asking once tailnetUrl is set; ask by default) |
+              updates.{check,channel,mode,idleWindow,followHub,retainVersions,registry,requireSignatures}
   config home <path> --move --yes       relocate ~/.staple, verify, then repoint the
               bootstrap locator; the old home is retained until you delete it
               --home <path> targets a home other than the resolved one
