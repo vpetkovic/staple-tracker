@@ -169,10 +169,16 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     if (plan.blockers.length) throw new StapleError("conflict", plan.blockers.join("\n"));
     checkCancelled();
     begin("download");
+    let reportedAt = Date.now();
     const prepared = preparedTarball(home, release);
     const download = await downloadAndVerify({
       ...options, current, requireSignatures: trigger === "policy", deferState: true, preparedTarball: prepared,
       onVerify() { checkCancelled(); begin("verify"); },
+      onProgress(receivedBytes, totalBytes) {
+        if (Date.now() - reportedAt < 250) return;
+        reportedAt = Date.now();
+        progress("running", { receivedBytes, totalBytes });
+      },
     }).catch((error: unknown) => {
       if (prepared && !cancelled && error instanceof StapleError && error.code === "validation") clearPrepared(prepared);
       throw error;

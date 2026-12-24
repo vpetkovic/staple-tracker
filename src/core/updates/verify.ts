@@ -68,12 +68,14 @@ async function verifySignatures(options: VerificationOptions, origin: string, in
   }
 }
 
-async function streamTarball(response: Response | ReturnType<typeof createReadStream>, path: string, integrity: string, onVerify?: () => void) {
+async function streamTarball(response: Response | ReturnType<typeof createReadStream>, path: string, integrity: string,
+  { onVerify, onProgress }: { onVerify?: () => void; onProgress?: (received: number, total: number | null) => void }) {
   const tooLarge = () => new StapleError("validation", "Update tarball exceeds the 50 MB download limit.");
   if (response instanceof Response && Number(response.headers.get("content-length")) > MAX_TARBALL_BYTES) {
     await response.body?.cancel();
     throw tooLarge();
   }
+  const total = (response instanceof Response && Number(response.headers.get("content-length"))) || null;
   const sha512 = createHash("sha512");
   const sha256 = createHash("sha256");
   let size = 0;
@@ -86,6 +88,7 @@ async function streamTarball(response: Response | ReturnType<typeof createReadSt
       sha512.update(chunk);
       sha256.update(chunk);
       await file.writeFile(chunk);
+      onProgress?.(size, total);
     }
   } finally {
     await file.close();
@@ -102,6 +105,8 @@ async function streamTarball(response: Response | ReturnType<typeof createReadSt
 export async function downloadAndVerify(options: VerificationOptions & {
   requireSignatures?: boolean;
   onVerify?: () => void;
+  /** Called for every chunk written. `total` is null when the registry does not say. */
+  onProgress?: (received: number, total: number | null) => void;
   /** Re-read a prepared download into a fresh file, with all the same checks. */
   preparedTarball?: string;
   /** The update engine publishes only after rehearsal. */
@@ -121,7 +126,7 @@ export async function downloadAndVerify(options: VerificationOptions & {
   const temp = target + ".part";
   try {
     const response = options.preparedTarball ? createReadStream(options.preparedTarball) : await registryRequest(options, origin, path);
-    const digests = await streamTarball(response, temp, dist.integrity, options.onVerify);
+    const digests = await streamTarball(response, temp, dist.integrity, options);
     if (required || dist.signatures?.length) await verifySignatures(options, origin, dist.integrity);
     if (required || dist.attestations) await verifyProvenance(options, origin, digests);
     renameSync(temp, target);

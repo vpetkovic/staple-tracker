@@ -18,7 +18,9 @@
  *   RECORDS  12px below: the scope's work by shape. Tasks (with the scope's projects under
  *            it, and a `+` for a new one), Graph, Milestones, Plan (planning on), Estimates.
  *   FOOT     above a hairline, at the bottom: what reads the same whichever workspace is
- *            chosen. Workspaces (this computer's list, with an amber mark when one needs
+ *            chosen. An update of this computer's Staple, only while there is one
+ *            (`components/update/UpdateRailRow.tsx`): the foot hangs from the bottom, so nothing
+ *            under it moves. Workspaces (this computer's list, with an amber mark when one needs
  *            attention; a page for every workspace only), Usage, Integrations, Analytics,
  *            Settings and the theme.
  *
@@ -80,6 +82,7 @@ import {
   AccentDot,
   AttentionMark,
   ConnectionDot,
+  CornerDot,
   FORCED_CURRENT_CLASS,
   STALE_MARKS_CLASS,
   railFocusSelector,
@@ -108,6 +111,8 @@ import {
   tabBadgeText,
 } from "./top-nav-model";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { UpdateAnnouncer, UpdateRailRow } from "@/components/update/UpdateRailRow";
+import { useUpdating } from "@/lib/update";
 import { isRecordPageOf, openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 
 /**
@@ -235,8 +240,11 @@ interface RailReads {
 
 function useRailReads(): RailReads {
   const runs = useRuns();
+  const connection = useConnection();
+  // A server restarting for an update said so: the Updating overlay has the page, and nothing is "reconnecting".
+  const updating = useUpdating();
   return {
-    connection: useConnection(),
+    connection: updating ? "live" : connection,
     badge: useInboxBadge(),
     live: runs.live,
     groups: runs.groups,
@@ -361,6 +369,7 @@ function FullRail({ reads }: { reads: RailReads }) {
       {/* ── the foot: this computer ── */}
       <div className="shrink-0 border-t border-sidebar-border/70 px-3 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col gap-px">
+          <UpdateRailRow />
           {zoneItems("machine", scope).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
           ))}
@@ -389,6 +398,7 @@ function FullRail({ reads }: { reads: RailReads }) {
             <ThemeButton />
           </li>
         </ul>
+        <UpdateAnnouncer />
       </div>
     </>
   );
@@ -841,19 +851,6 @@ function CountBadge({ text, fresh = false, ...rest }: { text: string; fresh?: bo
   );
 }
 
-/** The dot a narrow icon wears at its top right: a run is live, or a connection needs attention. */
-function CornerDot({ color, ...rest }: { color: string } & Record<`data-${string}`, string | boolean>) {
-  return (
-    <span
-      aria-hidden
-      data-nav-mark
-      className="absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-sidebar forced-color-adjust-none"
-      style={{ backgroundColor: color }}
-      {...rest}
-    />
-  );
-}
-
 /**
  * One narrow-rail control: an icon button named for its row and, when it has one, the mark in
  * words (`hint`: "Inbox, 23 waiting, 4 new"), with a tooltip on the right that says the same.
@@ -961,6 +958,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
 
       <div className="flex shrink-0 justify-center border-t border-sidebar-border/70 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
+          <UpdateRailRow narrow />
           {zoneItems("machine", scope).map(viewRow)}
           <IconRow
             icon={Plug}
@@ -983,6 +981,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
             <ThemeButton narrow />
           </li>
         </ul>
+        <UpdateAnnouncer />
       </div>
     </>
   );

@@ -898,6 +898,8 @@ export interface Poll {
   fingerprint: string;
   /** The list's digest on an all-workspaces server; the fingerprint already carries it. */
   registryVersion?: string | null;
+  /** The build that answered and where its update is (lib/update.ts). Absent from an older server. */
+  runtime?: import("./update-types.js").RuntimePoll;
 }
 
 /**

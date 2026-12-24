@@ -1,4 +1,5 @@
 export const AREAS: readonly ["CLI", "MCP", "Web UI", "Plan", "Queue", "Autopilot", "Sync", "Updates", "Integrations", "Analytics", "Core"];
+export const DOCS_ORIGIN: string;
 export interface ReleaseNotes {
   version: string;
   date: string;

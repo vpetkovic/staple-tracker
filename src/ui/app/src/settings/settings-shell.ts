@@ -42,6 +42,8 @@ import { defaultTargetWorkspace } from "@/lib/session-workspace";
 import type { SettingCategoryView, SettingScope, WorkspaceSettingsEnvelope } from "@/lib/settings";
 import { MEMBERS_CATEGORY } from "./members-settings";
 import { PROJECTS_CATEGORY } from "./projects-settings";
+import { COMPUTERS_CATEGORY } from "./computers-settings";
+import { UPDATES_CATEGORY } from "./updates-settings";
 
 /** The search parameter. `?settings` alone opens the shell; `?settings=<id>` focuses a category. */
 export const SETTINGS_PARAM = "settings";
@@ -234,8 +236,9 @@ export interface SettingsPlacement {
   /**
    * `false`: the section's header draws no scope chip. A section that spans both scopes
    * (Labs) says each scope in its own group heading instead of one chip that is half wrong.
+   * Words: whose the section is, when it is neither this computer's nor one workspace's.
    */
-  chip?: false;
+  chip?: false | string;
 }
 
 export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
@@ -281,6 +284,14 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     label: "All workspaces",
     description: "How each workspace on this computer syncs.",
   },
+  computers: {
+    group: "sync",
+    order: 35,
+    label: "Your computers",
+    description:
+      "Every computer signed in to your sync service. The ones that follow your update policy report their version here, and each checks signatures itself before it installs.",
+    chip: "Your sync service",
+  },
   "hub-registry": {
     group: "sync",
     order: 40,
@@ -292,6 +303,12 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     order: 10,
     label: "General",
     description: "Your name, notifications, and how Staple runs on this computer.",
+  },
+  updates: {
+    group: "computer",
+    order: 15,
+    label: "Updates",
+    description: "The version of Staple on this computer and how it stays current.",
   },
   integrations: { group: "computer", order: 20, label: "Integrations" },
   telemetry: {
@@ -490,11 +507,11 @@ export function withLabsFlag(href: string, flag: string | undefined): string {
   return url.toString();
 }
 
-/** The registry plus the two split-out cloud sections; untouched while the registry is empty. */
+/** The registry plus the client's own sections (the two split out of Cloud, Members, updates, Labs); untouched while the registry is empty. */
 export function withShellCategories(categories: readonly SettingCategoryView[], options: { unifiedWorkflow?: boolean } = {}): SettingCategoryView[] {
   if (categories.length === 0) return [...categories];
   // Projects is a section only while the unified workflow is on: there they left the rail.
-  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, LABS_CATEGORY, ...(options.unifiedWorkflow ? [PROJECTS_CATEGORY] : [])].filter(
+  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, UPDATES_CATEGORY, COMPUTERS_CATEGORY, LABS_CATEGORY, ...(options.unifiedWorkflow ? [PROJECTS_CATEGORY] : [])].filter(
     (added) => !categories.some((category) => category.id === added.id),
   );
   return navOrder(

@@ -44,6 +44,13 @@ it("checks integrity, signatures and attestation before returning the exact down
   expect(readUpdateState(ctx.home).downloadedRelease).toEqual({ version, integrity, path: result.path });
 });
 
+it("reports how much has arrived, and the size the registry declared", async () => {
+  const ctx = await fixture();
+  const seen: [number, number | null][] = [];
+  await downloadAndVerify({ ...ctx, onProgress: (received, total) => seen.push([received, total]) });
+  expect(seen.at(-1)).toEqual([bytes.length, bytes.length]);
+});
+
 it("caches registry keys, refreshing once on rotation", async () => {
   const ctx = await fixture();
   await downloadAndVerify(ctx);

@@ -185,3 +185,21 @@ body,
 [data-shell="phone"] button {
   -webkit-tap-highlight-color: transparent;
 }
+
+/* ── Updates (components/update) ───────────────────────────────────────────── */
+
+/* The rail's row says a new state, a dialog moves a step, the overlay covers the page. */
+@media (prefers-reduced-motion: no-preference) {
+  .staple-update-enter {
+    animation: staple-update-enter var(--motion-duration-fast) var(--motion-ease-out);
+  }
+  .staple-update-cover {
+    animation: staple-fade-in var(--motion-duration-base) var(--motion-ease-out);
+  }
+}
+@keyframes staple-update-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}

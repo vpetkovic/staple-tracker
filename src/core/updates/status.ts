@@ -4,13 +4,14 @@ import { configFileFingerprint, configPath, readConfig } from "../../config/file
 import { defaultBinDir, launcherPath } from "../../install/launcher.js";
 import { currentPath, versionDir } from "../../install/types.js";
 import type { RestartAnnouncement } from "../../ui/running-server.js";
-import type { BuildIdentity } from "./compare.js";
+import { compareBuilds, type BuildIdentity } from "./compare.js";
 import { registryOrigin, updateConsent, type UpdateChannel } from "./config.js";
-import { readUpdateHistory } from "./history.js";
+import { readUpdateHistory, type UpdateHistoryEntry } from "./history.js";
 import { readUpdateLock, staleLockReason } from "./lock.js";
 import { computeUpdatePreflight, runtimeInstallMode, runtimeRequirements, type PreflightOptions } from "./preflight.js";
 import { progressPath, readProgress } from "./progress.js";
 import { cachedUpdate } from "./registry.js";
+import { DOCS_ORIGIN } from "./release-notes.mjs";
 import { listInstalledVersions } from "./retention.js";
 import { discoverSkills } from "./skills.js";
 import { detectExternalRuntimeSwap, readUpdateState, sameBuild, selectedRuntime } from "./state.js";
@@ -66,6 +67,17 @@ function stateOf(facts: ReturnType<typeof localFacts>, blocked: boolean, now = D
   return facts.consent === "on" ? "current" : facts.consent;
 }
 
+/** What the running version brought since the one it replaced, for What's new after an update. */
+function installedReleases(home: string, running: BuildIdentity, history: readonly UpdateHistoryEntry[]) {
+  const { channel, version: installed } = running;
+  if (channel === "dev") return [];
+  const last = history.find(row => row.outcome === "installed" && row.trigger !== "rollback" && row.toVersion === installed);
+  const from = last && { version: last.fromVersion, channel: last.fromVersion.includes("-nightly.") ? "nightly" as const : "stable" as const };
+  return (readUpdateState(home).notesByChannel[channel] ?? []).filter(({ version }) => version === installed ||
+    (from && compareBuilds(from, { version, channel }, { allowChannelSwitch: true }).isUpdate &&
+      compareBuilds({ version, channel }, { version: installed, channel }).isUpdate));
+}
+
 export function buildUpdateStatus(home: string, running: BuildIdentity, options: StatusOptions = {}) {
   const facts = localFacts(home, running, options);
   const canSelfUpdate = facts.installMode === "managed";
@@ -75,14 +87,15 @@ export function buildUpdateStatus(home: string, running: BuildIdentity, options:
   const warnings = plan?.warnings ?? [];
   const preflightSummary = plan && {
     schemaRises: plan.schemaRises, requiredBytes: plan.requiredBytes, availableBytes: plan.availableBytes,
-    liveRuns: plan.liveRuns, isHostIdle: plan.isHostIdle, databases: plan.databases, servers: plan.servers,
+    liveRuns: plan.liveRuns, isHostIdle: plan.isHostIdle, databases: plan.databases, servers: plan.servers, workers: plan.workers,
     nodeEngine: plan.nodeEngine, launcherWritable: plan.launcherWritable,
   };
+  const history = readUpdateHistory(home, { limit: 10 });
   return {
-    ...facts, state: stateOf(facts, blockers.length > 0, options.now?.getTime()), hostName: hostname(), canSelfUpdate,
+    ...facts, state: stateOf(facts, blockers.length > 0, options.now?.getTime()), hostName: hostname(), nodeVersion: process.versions.node, canSelfUpdate,
     manualCommand: canSelfUpdate ? null : manualCommand(facts.config.channel), preflightSummary, blockers, warnings,
     skills: discoverSkills(options.skillOptions || {}), installedVersions: listInstalledVersions(home),
-    history: readUpdateHistory(home, { limit: 10 }),
+    history, installedReleases: installedReleases(home, running, history), docsOrigin: DOCS_ORIGIN,
   };
 }
 

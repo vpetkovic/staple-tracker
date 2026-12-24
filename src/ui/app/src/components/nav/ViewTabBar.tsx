@@ -15,9 +15,10 @@
  *
  * The fifth tab is More, a sheet in the rail's order: the scope's other views (Graph,
  * Milestones, Plan with planning on); its projects (each narrows Tasks to itself, each with its
- * settings, then New project); and This computer (Usage, Integrations, Analytics, Settings,
- * Dark mode). More is drawn as current while one of its views is on screen. The sheet closes
- * before any dialog it opens, so a dialog never stacks on it.
+ * settings, then New project); and This computer (an update while there is one, Usage,
+ * Integrations, Analytics, Settings, Dark mode). More wears a dot while any row in it is marked,
+ * and is drawn as current while one of its views is on screen. The sheet closes before any dialog
+ * it opens, so a dialog never stacks on it.
  *
  * The bar sits on the home-indicator safe area and never covers content: it is a flex item
  * below `<main>`, not an overlay, so every view's own scroll container ends above it.
@@ -35,12 +36,15 @@ import { navOwnerOf, viewLabelFor } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useLabs } from "@/lib/labs";
 import { useTheme } from "@/lib/theme";
-import { openProjectDialog, openSettings } from "@/lib/shell-events";
+import { openProjectDialog, openSettings, openUpdate } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
 import { BottomSheet } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
-import { AttentionMark, countBadgeClass, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
+import { AccentDot, AttentionMark, countBadgeClass, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
 import { openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
+import { UpdateAnnouncer, UpdateRowContent } from "@/components/update/UpdateRailRow";
+import { useUpdateState } from "@/lib/update";
+import { railRow } from "@/lib/update-text";
 import { autopilotTabLabel, inboxTabLabel, liveDotTone, moreIsCurrent, moreSheetViews, tabBadgeText } from "./top-nav-model";
 
 const TAB_CLASS = cn(
@@ -110,6 +114,7 @@ export function ViewTabs({
   moreOpen,
   onSelect,
   onMore,
+  moreMarked = false,
   unified = false,
 }: {
   view: ViewName;
@@ -123,6 +128,8 @@ export function ViewTabs({
   moreOpen: boolean;
   onSelect: (view: ViewName) => void;
   onMore: () => void;
+  /** Some row inside More wears a mark, so its tab wears a dot: a phone sees that something waits there. */
+  moreMarked?: boolean;
   /** The unified workflow is on: the Graph lens of Tasks is the Tasks tab. */
   unified?: boolean;
 }) {
@@ -177,10 +184,11 @@ export function ViewTabs({
       })}
       <Tab
         id="more"
-        label="More"
+        label={moreMarked ? "More, something needs a look" : "More"}
         name="More"
         icon={<MoreHorizontal className="size-[1.2rem]" strokeWidth={more ? 2.25 : 1.75} />}
         current={more}
+        mark={moreMarked ? <AccentDot data-more-mark="" data-nav-mark="" className="absolute top-0.5 left-[1.875rem] size-2 ring-2 ring-card" /> : null}
         onClick={onMore}
         popup={{ expanded: moreOpen }}
       />
@@ -361,7 +369,27 @@ function MoreSheetProjects({ onClose, onCloseThen }: { onClose: () => void; onCl
   );
 }
 
-/** This computer: Usage, Integrations, Analytics, Settings and the theme, the same whichever workspace is chosen. */
+/** The update's row, first under This computer while there is one: the rail's words at the sheet's size. */
+function UpdateSheetRow({ onCloseThen }: { onCloseThen: (open: () => void) => void }) {
+  const row = railRow(useUpdateState());
+  if (!row) return null;
+  return (
+    <li>
+      <button
+        type="button"
+        data-more-update={row.kind}
+        aria-label={row.name}
+        aria-haspopup="dialog"
+        onClick={() => onCloseThen(() => openUpdate(row.step))}
+        className={cn(SHEET_ROW_CLASS, row.kind === "raised" && "font-medium")}
+      >
+        <UpdateRowContent row={row} />
+      </button>
+    </li>
+  );
+}
+
+/** This computer: an update while there is one, Usage, Integrations, Analytics, Settings and the theme, the same whichever workspace is chosen. */
 function MoreSheetMachine({
   machine,
   foot,
@@ -384,6 +412,7 @@ function MoreSheetMachine({
   return (
     // "This computer" on the computer itself; its name on any other device.
     <SheetSection id="machine" label={machineName(host)}>
+      <UpdateSheetRow onCloseThen={onCloseThen} />
       {machine.map((entry) => (
         <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} />
       ))}
@@ -506,13 +535,20 @@ export function ViewTabBar() {
   };
   // A feature's or a milestone's page open over the view (unified workflow): its page is the current one.
   const recordView = unified ? recordPageView(page) : null;
+  const update = useUpdateState();
+  const pending = usePendingJoinRequests();
+  const integrations = useIntegrationsAttention();
+  const workspaces = useWorkspaceAttention();
+  const moreMarked = railRow(update)?.kind === "raised" || pending > 0 || integrations || workspaces.count > 0;
   return (
     <>
+      <UpdateAnnouncer />
       <ViewTabs
         view={recordView ?? session.view}
         waiting={waiting}
         fresh={unseen > 0}
-        stale={connection === "reconnecting"}
+        moreMarked={moreMarked}
+        stale={connection === "reconnecting" && update.restart === null}
         live={live.length}
         liveTone={liveDotTone(live)}
         moreOpen={moreOpen}

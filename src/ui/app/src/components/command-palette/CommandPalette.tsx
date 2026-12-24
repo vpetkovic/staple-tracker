@@ -66,7 +66,8 @@ import {
 import { selectionTarget, currentWorkspace, navigateTo, useSession, viewLabel, type Selection } from "@/lib/session";
 import { labEnabled, useLabs } from "@/lib/labs";
 import { publishWorkspaceSettings, settingValueIn, subscribeWorkspaceSettings, workspaceSettings } from "@/lib/settings";
-import { openAllWorkspacesDoor, openCreateIssue, openLinkExternal, openProjectDialog, openRelate, openSettings, openWorkspaceDialog } from "@/lib/shell-events";
+import { openAllWorkspacesDoor, openCreateIssue, openLinkExternal, openProjectDialog, openRelate, openSettings, openUpdate, openWorkspaceDialog } from "@/lib/shell-events";
+import { checkNow } from "@/lib/update";
 import { openFeaturesLens } from "@/lib/features-lens";
 import { openRecordPage } from "@/lib/record-page";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
@@ -432,6 +433,15 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           // leaving the palette up would trap focus between the two.
           close();
           openSettings(next.section ? { section: next.section } : {});
+          return;
+        case "update":
+          // Closed first, as for Settings: what opens owns the focus.
+          close();
+          if (next.what === "check") {
+            // Settings is where the answer is written.
+            openSettings({ section: "updates" });
+            void checkNow();
+          } else openUpdate(next.what === "whats-new" ? "whats-new" : undefined);
           return;
         case "page":
           setPage(next.page);
