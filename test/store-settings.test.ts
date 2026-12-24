@@ -569,6 +569,7 @@ describe("registered workspace settings", () => {
       { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
       { key: "labs.coordination", scope: "workspace", value: false, source: "default", version: 1 },
+      { key: "labs.retraction", scope: "workspace", value: false, source: "default", version: 1 },
     ]);
     // Nothing is written by a read — the fresh-workspace meta table stays exactly as seeded.
     expect(metaRows()).toEqual([]);
@@ -645,6 +646,7 @@ describe("registered workspace settings", () => {
       "plan.discoveryPaths",
       "filters.saved",
       "labs.coordination",
+      "labs.retraction",
     ]);
     store.setSetting("kinds.default", "bug");
     store.resetSetting("kinds.default");
@@ -760,6 +762,7 @@ describe("registered workspace settings", () => {
       { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
       { key: "labs.coordination", scope: "workspace", value: false, source: "default", version: 1 },
+      { key: "labs.retraction", scope: "workspace", value: false, source: "default", version: 1 },
     ]);
     expect(() => store.applySettingOps([{ op: "bogus", key: "kinds.default" } as never])).toThrow(
       /Unknown setting op "bogus"/,
