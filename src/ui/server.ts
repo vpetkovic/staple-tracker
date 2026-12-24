@@ -77,8 +77,20 @@ import type { CriterionVerdict, RevisionSnapshot } from "../core/milestone-goal.
 import { readStoredRepositoryId } from "../core/repo-identity.js";
 import { taskSession } from "../core/hook-pairing.js";
 import { hookOverview } from "../core/hook-health.js";
+import {
+  HookConsentStore,
+  applyHookPlan,
+  managedHookOverview,
+  managedHookRow,
+  planHookChange,
+  probeHook,
+  type HookAction,
+  type HookManagedMode,
+} from "../core/hook-manager.js";
+import { HOOK_PROVIDERS } from "../core/run-hook-providers.js";
 import { readAcpUsage } from "../core/telemetry/acp-usage.js";
 import { readBudget } from "../core/telemetry/read-budget.js";
+import { readUsage } from "../core/telemetry/read-usage.js";
 import { forgetBudgetSamples } from "../core/telemetry/budget-forget.js";
 import { SurfaceAutoSync, type SurfaceAutoSyncOptions } from "../core/cloud/auto-triggers.js";
 import { autoSyncConsented } from "../core/cloud/auto.js";
@@ -189,6 +201,7 @@ import { runningBuild } from "../package/version.js";
 import { startUpdateChecks } from "../core/updates/registry.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
+import { isKnownBinding, proxySourcesOf } from "../core/telemetry/config.js";
 import { readDriver } from "../core/run-attachment.js";
 import { LIVE_RUN_STATES, type RunStatus } from "../core/run-store.js";
 import {
@@ -212,6 +225,8 @@ import {
   type BindingHome,
 } from "../core/telemetry/budget-config.js";
 import { usagePollingStatus } from "../core/telemetry/polling/run.js";
+import { proxySourcesStatus, runProxyPollers, testProxyConnection } from "../core/telemetry/polling/cliproxy-run.js";
+import { deleteProxySource, hasProxyKey, saveProxySource } from "../core/telemetry/proxy-sources.js";
 import { PROMOTED_KIND, hideDraftIdentifiers } from "../core/plan.js";
 import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
@@ -224,7 +239,7 @@ import { unifiedWorkflowOn } from "../core/unified-workflow.js";
 import { scopeFactsOf, scopeGraph } from "../core/scoped-graph.js";
 import { computerFlagReader } from "../config/labs.js";
 
-interface UiOptions {
+export interface UiServerOptions {
   port: number;
   hub: boolean;
   db?: string;
@@ -238,6 +253,8 @@ interface UiOptions {
   token?: string;
   /** Tests only: the automatic-sync timing and transport. Production passes nothing. */
   autoSync?: Pick<SurfaceAutoSyncOptions, "sessionIntervalMs" | "sharedSessionIntervalMs" | "scheduler" | "now">;
+  /** Collect configured usage sources every five minutes by default. Nonpositive disables the timer. */
+  budgetCollectIntervalMs?: number;
   /**
    * Whether the page's poll also looks for the pull requests of each open ticket's branch
    * (`integrations discover`, at most every two minutes per workspace). On unless false.
@@ -536,18 +553,36 @@ const BUDGET_COLLECTION_WRITES = new Set([
  * keep a foreign page from doing it.
  */
 const BUDGET_CONFIG_WRITES = new Set(["/api/budget/capture", "/api/budget/live", "/api/budget/bindings/bind", "/api/budget/bindings/unbind"]);
+const HOOK_WRITES = new Set(["/api/hooks/plan", "/api/hooks/apply", "/api/hooks/verify"]);
+
+/**
+ * CLIProxyAPI hubs, the web Settings' "CLIProxyAPI hubs" group: save, delete, test and
+ * refresh. Machine-local like the capture and binding writes: `save` and `delete` write
+ * `<staple home>/config.json` and the hub's key file, `refresh` writes readings to this
+ * machine's hub.db, and none journals anything, so none arms the post-write sync trigger.
+ * `GET /api/budget/proxies` is the read.
+ *
+ * A management key goes IN through `save` and `test` and never comes out: every answer
+ * says `hasKey` and nothing else about it. All four are Origin-checked like every write
+ * (`writeAllowed`); `test` and `refresh` are the two that make this server call another
+ * host, and only the hub the operator saved or typed.
+ */
+const BUDGET_PROXY_WRITES = new Set(["/api/budget/proxies/save", "/api/budget/proxies/delete", "/api/budget/proxies/test", "/api/budget/proxies/refresh"]);
 
 /**
  * The Usage page's Refresh: one collection now (the passive scan, then the live poll when
- * it is on), the same `collectBudgetNow` `staple budget collect` runs. POST because it
- * writes readings and, with live polling on, asks the bound providers.
+ * it is on, then the saved CLIProxyAPI hubs), the same `collectBudgetNow` `staple budget
+ * collect` runs. POST because it writes readings and, with live polling on or a hub saved,
+ * asks the bound providers and those hubs.
  *
  * THE ONE WRITE EXEMPT FROM THE ORIGIN CHECK, on purpose. The operator's phone reaches
  * this server through a tailnet forwarder that sends the phone's own Origin, so every
  * other write is refused there by design. Refresh is the one the phone needs, and it is
  * safe to accept from any page that holds the token: it takes no input at all (the body is
- * never read), it can only do what the 5-minute schedule already does, and a provider is
- * asked at most once a minute per account however often it is pressed (`polling/run.ts`).
+ * never read), it can only do what the 5-minute schedule already does (plus asking a saved
+ * hub while capture is off, which names no host the operator did not save), and a provider
+ * or hub is asked at most once a minute however often it is pressed (`polling/run.ts`,
+ * `polling/cliproxy-run.ts`).
  *
  * So the TOKEN ALONE gates it. It is accepted in any of its transports, `?token=` included,
  * and a `?token=` POST is a simple request a page can send cross-origin without a
@@ -907,7 +942,7 @@ const ETAG_MIN_BYTES = 512;
 /** How long a listed database that would not open is left alone before it is tried again. */
 const UNREADABLE_RETRY_MS = 30_000;
 
-export function startUiServer(options: UiOptions): UiHandle {
+export function startUiServer(options: UiServerOptions): UiHandle {
   /** When this server started: `/api/health` reports it, so a restart reads as a new server. */
   const startedAt = new Date().toISOString();
   const stores = new Map<string, StoreHandle>();
@@ -2246,6 +2281,7 @@ export function startUiServer(options: UiOptions): UiHandle {
   });
   /** Budget collection's plan consents: the same pattern, bound to the plan shown (`plan-consent.ts`). */
   const planConsents = new PlanConsentStore();
+  const hookConsents = new HookConsentStore();
 
   /**
    * Setting workspaces up from the page. The list is read afresh for every preview and every
@@ -3036,6 +3072,10 @@ export function startUiServer(options: UiOptions): UiHandle {
           BUDGET_COLLECTION_WRITES.has(url.pathname) ||
           /** Budget capture and bindings: machine-local config writes, named in one set. */
           BUDGET_CONFIG_WRITES.has(url.pathname) ||
+          /** CLIProxyAPI hubs: machine-local writes, named in one set; `/api/budget/proxies` itself is the GET read. */
+          BUDGET_PROXY_WRITES.has(url.pathname) ||
+          /** User-level agent hook management: machine-local writes, never synced. */
+          HOOK_WRITES.has(url.pathname) ||
           /** The Usage page's Refresh: a POST, and the one write exempt from the Origin check (below). */
           url.pathname === BUDGET_REFRESH_ROUTE ||
           url.pathname === "/api/budget/forget"
@@ -3099,6 +3139,8 @@ export function startUiServer(options: UiOptions): UiHandle {
           !CLOUD_LIFECYCLE_WRITES.has(url.pathname) &&
           !BUDGET_COLLECTION_WRITES.has(url.pathname) &&
           !BUDGET_CONFIG_WRITES.has(url.pathname) &&
+          !HOOK_WRITES.has(url.pathname) &&
+          !BUDGET_PROXY_WRITES.has(url.pathname) &&
           url.pathname !== BUDGET_REFRESH_ROUTE &&
           url.pathname !== "/api/budget/forget" &&
           // Adding, locating and finding workspaces change the list and folders, never a journalled operation.
@@ -3159,6 +3201,62 @@ export function startUiServer(options: UiOptions): UiHandle {
         json(res, 200, { ...budgetCollectionStatus({ home: stapleHome() }), hooks });
         return;
       }
+      if (url.pathname === "/api/hooks") {
+        json(res, 200, { host: hostname(), hooks: managedHookOverview({ home: stapleHome(), autoProbe: true }) });
+        return;
+      }
+      if (HOOK_WRITES.has(url.pathname)) {
+        const raw = await readRawBody(req);
+        let parsed: unknown = {};
+        try {
+          parsed = raw.trim() === "" ? {} : JSON.parse(raw);
+        } catch {
+          deny(res, 400, "validation", "The request body is not valid JSON.");
+          return;
+        }
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          deny(res, 400, "validation", "The request body must be a JSON object.");
+          return;
+        }
+        const body = parsed as Record<string, unknown>;
+        const home = stapleHome();
+        if (url.pathname === "/api/hooks/plan") {
+          const provider = typeof body.provider === "string" ? body.provider : "";
+          const action = body.action;
+          if (action !== "install" && action !== "mode" && action !== "remove" && action !== "adopt") {
+            deny(res, 400, "validation", 'action must be "install", "mode", "remove", or "adopt".');
+            return;
+          }
+          const mode = body.mode;
+          if (mode !== undefined && mode !== "observe" && mode !== "assist" && mode !== "autopilot") {
+            deny(res, 400, "validation", 'mode must be "observe", "assist", or "autopilot".');
+            return;
+          }
+          const planInput = { provider, action: action as HookAction, mode: mode as HookManagedMode | undefined };
+          const plan = planHookChange({ ...planInput, home });
+          const consent = hookConsents.mint(plan, planInput);
+          const { fileDigest: _digest, ...publicPlan } = plan;
+          json(res, 200, { plan: publicPlan, consent });
+          return;
+        }
+        if (url.pathname === "/api/hooks/apply") {
+          const plan = hookConsents.redeem(body.consent, body.digest, (input) => planHookChange({ ...input, home }));
+          json(res, 200, applyHookPlan(plan, { home }));
+          return;
+        }
+        if (url.pathname === "/api/hooks/verify") {
+          const providerName = typeof body.provider === "string" ? body.provider : "";
+          const provider = HOOK_PROVIDERS[providerName];
+          if (!provider || !Object.hasOwn(HOOK_PROVIDERS, providerName)) {
+            deny(res, 400, "validation", `Unknown hook provider "${providerName}".`);
+            return;
+          }
+          const probe = probeHook({ provider: providerName, home });
+          const row = managedHookRow(provider, { home });
+          json(res, 200, { probe, row });
+          return;
+        }
+      }
       /**
        * Budget capture and source bindings (`staple budget capture|bind|unbind|bindings`),
        * one store method each. Machine-local: `<staple home>/config.json`, never a workspace.
@@ -3183,7 +3281,15 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
       let budgetBody: Record<string, unknown> | null = null;
-      if (BUDGET_CONFIG_WRITES.has(url.pathname) || BUDGET_COLLECTION_WRITES.has(url.pathname) || url.pathname === "/api/budget/forget") {
+      /**
+       * CLIProxyAPI hubs with each pooled account's last check. A read of config.json, whether
+       * each key file exists, and the poll state file; it asks nobody and returns no key.
+       */
+      if (url.pathname === "/api/budget/proxies") {
+        json(res, 200, { sources: proxySourcesStatus(stapleHome()) });
+        return;
+      }
+      if (BUDGET_CONFIG_WRITES.has(url.pathname) || BUDGET_COLLECTION_WRITES.has(url.pathname) || BUDGET_PROXY_WRITES.has(url.pathname) || url.pathname === "/api/budget/forget") {
         /**
          * These bodies are objects. Malformed JSON, `null`, an array or a scalar is the
          * caller's mistake and answers 400 `validation` with nothing changed, rather than the
@@ -3242,6 +3348,49 @@ export function startUiServer(options: UiOptions): UiHandle {
               replacing: replacing ? bindingHomeOf(replacing as Record<string, unknown>, "replacing.") : undefined,
             }),
           );
+          return;
+        }
+      }
+      if (BUDGET_PROXY_WRITES.has(url.pathname)) {
+        const body = budgetBody!;
+        const home = stapleHome();
+        const optionalText = (key: string): string | undefined => {
+          const value = body[key];
+          if (value === undefined || value === null) return undefined;
+          if (typeof value !== "string") throw new StapleError("validation", `${key} must be a string`, { reason: "invalid_body", field: key });
+          return value;
+        };
+        const id = optionalText("id");
+        const statusFor = (sourceId: string) => proxySourcesStatus(home).find((source) => source.id === sourceId) ?? null;
+        if (url.pathname === "/api/budget/proxies/save") {
+          if (body.enabled !== undefined && body.enabled !== null && typeof body.enabled !== "boolean") {
+            throw new StapleError("validation", "enabled must be true or false", { reason: "invalid_body", field: "enabled" });
+          }
+          const saved = saveProxySource(home, {
+            id,
+            label: optionalText("label"),
+            url: optionalText("url"),
+            managementKey: optionalText("managementKey"),
+            enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+          });
+          json(res, 200, statusFor(saved.id));
+          return;
+        }
+        if (url.pathname === "/api/budget/proxies/delete") {
+          if (id === undefined) throw new StapleError("validation", "id is required: the hub to remove.", { reason: "invalid_body", field: "id" });
+          json(res, 200, { ...deleteProxySource(home, id), sources: proxySourcesStatus(home) });
+          return;
+        }
+        if (url.pathname === "/api/budget/proxies/test") {
+          json(res, 200, await testProxyConnection(home, { id, url: body.url, managementKey: body.managementKey, label: body.label }));
+          return;
+        }
+        if (url.pathname === "/api/budget/proxies/refresh") {
+          if (id !== undefined && statusFor(id) === null) {
+            throw new StapleError("validation", `No CLIProxyAPI hub "${id}" is saved on this computer.`, { reason: "unknown_source", field: "id" });
+          }
+          const run = await runProxyPollers({ manual: true, id }, { home, attemptLinker: attemptLinkerFor(home) });
+          json(res, 200, run);
           return;
         }
       }
@@ -5869,6 +6018,13 @@ export function startUiServer(options: UiOptions): UiHandle {
        * provisional pressure, from the one read both call. Machine-level: it takes no `ws`
        * and reads no workspace. `account` narrows to one account, `reserve` is a percent.
        */
+      if (url.pathname === "/api/usage") {
+        const home = stapleHome();
+        const workspaces = allHandles().map((h) => ({ slug: h.slug, store: h.store }));
+        json(res, 200, readUsage(home, { workspaces, autoProbe: true }));
+        return;
+      }
+
       if (url.pathname === "/api/budget") {
         const home = stapleHome();
         const account = url.searchParams.get("account") ?? undefined;
@@ -7672,6 +7828,24 @@ export function startUiServer(options: UiOptions): UiHandle {
   server.headersTimeout = KEEP_ALIVE_MS + 1_000;
 
   let stopUpdateChecks: (() => void) | undefined;
+  const budgetCollectIntervalMs = options.budgetCollectIntervalMs ?? 5 * 60 * 1000;
+  let budgetTimer: ReturnType<typeof setInterval> | undefined;
+  let budgetCollectInFlight = false;
+  async function collectConfiguredBudget() {
+    if (budgetCollectInFlight) return;
+    budgetCollectInFlight = true;
+    try {
+      const home = stapleHome();
+      const { telemetry } = readConfig(home).config;
+      if (!telemetry.budgetCapture) return;
+      if (!telemetry.bindings.some(isKnownBinding) && !proxySourcesOf(telemetry).some((hub) => hub.enabled && hasProxyKey(home, hub.id))) return;
+      await collectBudgetNow({ manual: false }, { home, attemptLinker: attemptLinkerFor(home) });
+    } catch {
+      // Pollers record their own errors. A broken config can be repaired before the next tick.
+    } finally {
+      budgetCollectInFlight = false;
+    }
+  }
   server.listen(options.port, "127.0.0.1", () => {
     /**
      * S10: the startup and long-running-session triggers, both of them, here.
@@ -7686,6 +7860,8 @@ export function startUiServer(options: UiOptions): UiHandle {
     autoSync.startSession();
     stopUpdateChecks = startUpdateChecks(stapleHome(), runningBuild());
     incoming.refresh.start(incoming.preferences().minutes);
+    // No startup collection, even with an enabled hub.
+    if (budgetCollectIntervalMs > 0) budgetTimer = setInterval(collectConfiguredBudget, budgetCollectIntervalMs).unref();
     const mode = describeMode();
     // The token rides in the URL because that URL is the only way into the page.
     const path = options.hub && options.landing ? options.landing : "/";
@@ -7708,6 +7884,7 @@ export function startUiServer(options: UiOptions): UiHandle {
        * are gone.
        */
       stopUpdateChecks?.();
+      clearInterval(budgetTimer);
       incoming.refresh.close();
       autoSync.stop();
       server.closeAllConnections();

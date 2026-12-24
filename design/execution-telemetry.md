@@ -1336,6 +1336,61 @@ usage instead, the same way Claude Code's `/usage` and Codex's `/status` do.
   `/usr/bin/security`, the tool Claude Code itself uses, so a scheduled run in
   the user's launchd session reads it without a prompt.
 
+### CLIProxyAPI hubs
+
+A CLIProxyAPI hub pools
+subscription sign-ins (Claude, Codex, Antigravity, Gemini) behind one address.
+A hub saved under Settings → Usage is a third source of readings: staple asks
+the hub's Management API for each pooled account's limits, so no harness home
+on this machine needs binding.
+
+- **Where it is kept.** `telemetry.proxySources` in `config.json` holds
+  `{ id, kind: "cliproxy", label, url, enabled }` per hub. The management key
+  is never there: it is in `<home>/secrets/<id>.key` (mode 0600, directory
+  0700), is never returned by any read (a hub only says `hasKey`), and is
+  deleted with the hub. A saved key is only sent to the address it was entered
+  for: changing a hub's address, or testing another one, needs the key again.
+- **Its own consent.** Saving a hub with its key is the consent to ask that
+  hub, so it does not wait for `telemetry.livePolling`. `staple budget collect`
+  asks the enabled hubs while capture is on; the Usage page's Refresh and
+  `POST /api/budget/proxies/refresh` ask them either way. A hub whose last
+  check succeeded is asked at most once per 4 minutes from the schedule and
+  once a minute from Refresh; one whose last check failed is asked again at
+  once. One run at a time (`telemetry/cliproxy.lock`).
+- **What is asked.** `GET /v0/management/auth-files` lists the pooled sign-ins
+  (on a 404, `GET /v8/management/credentials`). For each one that is not
+  disabled, `POST /v0/management/api-call` has the hub call the provider's
+  usage endpoint with `$TOKEN$` where the sign-in goes, which the hub fills in:
+  no provider token reaches this machine. Claude and Codex answers go through
+  the parsers live polling uses, under the same limit keys. Antigravity and
+  Gemini answer per model (`fetchAvailableModels`); models are grouped into at
+  most five limits (`<family>.claude`, `.gemini-pro`, `.gemini-flash`,
+  `.gemini`, `.other`), each reading as its most used member, with no window
+  length reported. Readings are `source.kind: "usage_poll"`.
+- **Accounts.** Each pooled sign-in is an account named
+  `<hub id>-<provider>-<8 hex>`, the hash taken from the hub's own name for the
+  sign-in: stable, unique among accounts of one provider, and never an email.
+  The page shows the hub's label for it when that is not an email, else
+  "<provider> #n", under the hub's label. `GET /api/usage` and `GET /api/budget`
+  give every plan-limit account a `display`: `{ label, providerLabel, family,
+  sourceKind ("cliproxy" | "local"), sourceId, sourceLabel, ordinal, listed,
+  duplicateOf }`, so a page never has to show a ref. `listed: false` is a
+  sign-in the hub no longer lists (or a removed hub's): its readings stay until
+  their windows end. `duplicateOf` names the account an entry is the same
+  subscription as (one ChatGPT account id, else one sign-in email, signed in
+  twice on the hub), whose readings it repeats: not a second allowance. The
+  email and account id are compared in memory and never kept.
+- **State and failure.** `telemetry/cliproxy-state.json` keeps, per hub, when
+  it was last asked and each account's ref, label, provider and outcome: never
+  a key, a token, an email or a response body. A hub that cannot be asked
+  (wrong key, unreachable, not a hub) keeps its reason on its row; one account
+  its provider refused is that account's failure, and the others are still
+  read. An account a provider rate-limited is left alone until its
+  `Retry-After` (5 minutes when none was given).
+- **Routes.** `GET /api/budget/proxies` reads; `POST /api/budget/proxies/save`,
+  `/delete`, `/test` and `/refresh` write, are Origin-checked and never arm the
+  sync trigger. `GET /api/usage` carries the same hub list as `proxySources`.
+
 ## Missingness
 
 An unknown value is never zero, never the previous value and never an

@@ -16,7 +16,8 @@
  *     the wrapper and watcher state, and the problems among them.
  *   - {@link collectBudget}: one watcher run (`codex-collect.ts`).
  *   - {@link collectBudgetNow}: the same run, then one live poll (`polling/run.ts`) when
- *     live polling is on. What `staple budget collect` and the Usage page's Refresh run.
+ *     live polling is on, then one poll of the CLIProxyAPI hubs (`polling/cliproxy-run.ts`).
+ *     What `staple budget collect` and the Usage page's Refresh run.
  *
  * The consent is the call itself: nothing here is reached without `--yes` at the CLI or
  * `consent: true` in the request body. Everything is machine-local (the staple home, the
@@ -35,6 +36,7 @@ import { accountOf, assertHomePath, bindBudgetSource, budgetConfig, setBudgetCap
 import { SOURCE_PROVIDER, claudeConfigDir, codexHome, expandHomePath } from "../bindings.js";
 import { isKnownBinding, livePollingOn, type BindingSource, type KnownBinding, type TelemetryConfig } from "../config.js";
 import { USAGE_POLLERS } from "../polling/registry.js";
+import { proxySourcesStatus, runProxyPollers, type ProxyRun } from "../polling/cliproxy-run.js";
 import { runUsagePollers, usagePollingStatus, type PollDeps, type PollRun, type PollingStatus } from "../polling/run.js";
 import type { AttemptLinker } from "../ingest.js";
 import { lastReadingsBySource, type SourceLastReading } from "../read-budget.js";
@@ -674,7 +676,12 @@ export function budgetCollectionStatus(deps: CollectionDeps): CollectionStatus {
     problems.push({ code: "setup_record_unreadable", message: (error as Error).message });
   }
   if (!config.budgetCapture) problems.push({ code: "capture_off", message: "Budget capture is off; nothing is collected (`staple budget setup` or `staple budget capture on`)." });
-  if (config.bindings.length === 0) problems.push({ code: "no_binding", message: "No harness home is bound to an account; readings have nowhere to go." });
+  // A saved, enabled CLIProxyAPI hub is a source of its own: its accounts need no binding here.
+  const hubs = proxySourcesStatus(r.home).filter((hub) => hub.enabled && hub.hasKey);
+  if (config.bindings.length === 0 && hubs.length === 0) problems.push({ code: "no_binding", message: "No harness home is bound to an account; readings have nowhere to go." });
+  for (const hub of hubs) {
+    if (config.budgetCapture && hub.lastError !== null) problems.push({ code: "hub_failed", message: `The ${hub.label} hub's last check failed (${hub.lastCheckedAt}): ${hub.lastError}` });
+  }
   for (const invalid of config.invalidBindings) problems.push({ code: "invalid_binding", message: `telemetry.bindings[${invalid.index}] ${invalid.problem}; kept, not used.` });
 
   const readings = lastReadingsBySource(r.home);
@@ -759,7 +766,10 @@ export function budgetCollectionStatus(deps: CollectionDeps): CollectionStatus {
   if (installed && intervalMinutes !== null && lastRunAgeSeconds !== null && lastRunAgeSeconds > intervalMinutes * 60 * 3 + 60) {
     problems.push({ code: "watcher_stale", message: `The watcher last ran ${Math.round(lastRunAgeSeconds / 60)} min ago, for an interval of ${intervalMinutes} min; see ${agentLogPath(r.home)}.` });
   }
-  if (cursor.lastError !== null) problems.push({ code: "collect_error", message: `Last collect (${cursor.lastError.at}): ${cursor.lastError.message}` });
+  // A run skipped for having no Codex binding is not an error: with only Claude links or a hub
+  // nothing is missing, and with nothing at all `no_binding` already says so.
+  const noCodex = cursor.lastRun?.skippedReason === "no_codex_binding";
+  if (cursor.lastError !== null && !noCodex) problems.push({ code: "collect_error", message: `Last collect (${cursor.lastError.at}): ${cursor.lastError.message}` });
   const polling = usagePollingStatus(r.home);
   if (polling.active) {
     for (const provider of polling.providers) {
@@ -795,15 +805,19 @@ export function collectBudget(options: { maxFiles?: number }, deps: CollectionDe
 export interface CollectNowResult extends CollectResult {
   /** The live poll: `enabled: false` (and nothing asked) unless capture and live polling are on. */
   readonly poll: PollRun;
+  /** The CLIProxyAPI hubs: asked whenever capture is on (or on Refresh), whatever live polling says. */
+  readonly proxies: ProxyRun;
 }
 
 /**
  * What `staple budget collect` and the Usage page's Refresh run: {@link collectBudget}, then
- * the live poll. `manual` is Refresh, which may ask a provider sooner than the schedule does.
+ * the live poll, then the CLIProxyAPI hubs. `manual` is Refresh, which may ask sooner than
+ * the schedule does and asks the hubs with capture off too.
  */
 export async function collectBudgetNow(options: { maxFiles?: number; manual?: boolean }, deps: CollectionDeps): Promise<CollectNowResult> {
   const r = resolveDeps(deps);
   const passive = collectBudget({ maxFiles: options.maxFiles }, deps);
   const poll = await runUsagePollers({ manual: options.manual }, { ...deps.poll, home: r.home, now: r.now, attemptLinker: r.attemptLinker });
-  return { ...passive, poll };
+  const proxies = await runProxyPollers({ manual: options.manual }, { home: r.home, now: r.now, attemptLinker: r.attemptLinker, fetch: deps.poll?.fetch, timeoutMs: deps.poll?.timeoutMs });
+  return { ...passive, poll, proxies };
 }
