@@ -333,6 +333,10 @@ describe("read shapes", () => {
       // Plan detail, UI-only: CON-3 is neither a plan record nor a horizon, so both are null.
       planRecord: null,
       horizonPlan: null,
+      // STA-797, UI-only: where it stands against its sources. CON-3 has no contract, no
+      // checkpoint and no coordinated milestone, so no strip, and no verdicts on record.
+      readiness: null,
+      verifications: [],
     });
   });
 
@@ -643,6 +647,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/events",
       // The bytes of one attachment. GET-only. The type is sniffed again on the way out.
       "/api/file",
+      // The coordination gate blocks on a ticket or milestone (sources-current, verified-current, checkpoints-met). GET-only.
+      "/api/flow-gates/check",
       // `staple forecast` / MCP `forecast`: GET-only, a read.
       "/api/forecast",
       /**
@@ -860,6 +866,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/integrations",
       "/api/integrations/write",
       "/api/issue",
+      "/api/issue/status",
+      "/api/issue/update",
       "/api/issues",
       /**
        * Settings → Labs (`core/labs-report.ts`): GET reads every experiment on this computer and
@@ -881,6 +889,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/milestone/reorder",
       "/api/milestone/update",
       "/api/milestones",
+      // Phase 3: files two live tickets both change (a read) and a person's Defer or Proceed on them.
+      "/api/overlaps",
+      "/api/overlaps/decide",
       /**
        * The plan layer (design/plan.md): two reads that do not share the write family's prefix,
        * and the POST family `/api/plan/*`, the page writing as the person. Pinned in
@@ -931,6 +942,13 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/queue/reorder",
       // Every workspace's plan, one section each: the Queue page on All workspaces.
       "/api/queues",
+      /**
+       * The retraction registry: `/api/retract` withdraws a recorded action as the page's person
+       * (POST, named in the method gate); `/api/retractable` lists what can be withdrawn (GET-only).
+       * `test/phase4-http-api.test.ts` pins both.
+       */
+      "/api/retract",
+      "/api/retractable",
       "/api/revisions",
       /**
        * Autopilot runs (design/runs.md): the page watches and stops, nothing more. Two reads
@@ -944,11 +962,20 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/run/resume",
       "/api/run/stop",
       "/api/runs",
+      // A milestone group's Pause all and Stop all, across workspaces (test/phase3-milestone-runs-http.test.ts).
+      "/api/runs/group/pause",
+      "/api/runs/group/stop",
       // Full-text search: the ids whose written words match, for the toolbar.
       "/api/search",
       "/api/settings",
       "/api/source",
       "/api/source-repositories",
+      "/api/sources/answer",
+      "/api/sources/bump",
+      // The source review's narrowed change (DESIGN-SPEC §4.10). GET-only; `test/phase4-http-api.test.ts`.
+      "/api/sources/change",
+      "/api/sources/detect",
+      "/api/sources/verify",
       "/api/timing/quality",
     ]);
   });

@@ -1,7 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { milestoneReferences, milestoneStreams } from "./cloud/coordination.js";
-import { withHub } from "./hub-read.js";
+import { stmt } from "./db.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { renumberedRanks } from "./milestones.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
@@ -27,7 +28,7 @@ export type StreamMember = { issueId: string; identifier: string; rank: number }
 
 /** Ownership stays with members and refs. Resolve display names and epic ancestry
  * on the same read-only connection, once per workspace, using only portable IDs. */
-export function milestoneGroups(store: WorkspaceStore, owner: string, members: StreamMember[], rules = milestoneStreams(store.db, owner)) {
+export function milestoneGroups(store: WorkspaceStore, owner: string, members: StreamMember[], rules = milestoneStreams(store.db, owner), readers?: PeerReaders) {
   const references: MilestoneReference[] = milestoneReferences(store.db, owner).map(ref => ({
     ...ref, workspace: null, title: null, kind: null, status: null, unavailable: "Not on this computer",
   }));
@@ -63,13 +64,21 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
   }
   function resolve(repositoryId: string, group: StreamMember[], db: DatabaseSync | null, workspace: string | null) {
     const configured = named.filter(s => s.repositoryId === repositoryId);
-    const lookup = db?.prepare("SELECT id, identifier, title, kind, status, parent_id FROM issues WHERE id = ?");
+    const epics = configured.filter(s => s.kind === "epic");
     const cache = new Map<string, Ticket | undefined>();
+    if (db) {
+      const ids = group.filter((m, i) => i === 0 || epics.length || "repositoryId" in m).map(m => m.issueId);
+      for (const stream of epics) if (stream.epicIssueId) ids.push(stream.epicIssueId);
+      const rows = stmt(db, `SELECT id, identifier, title, kind, status, parent_id FROM issues
+        WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Ticket[];
+      for (const id of ids) cache.set(id, undefined);
+      for (const row of rows) cache.set(row.id, row);
+    }
     function ticket(id: string) {
-      if (!cache.has(id)) cache.set(id, lookup?.get(id) as Ticket | undefined);
+      // Only ancestors outside the membership need a separate lookup.
+      if (db && !cache.has(id)) cache.set(id, stmt(db, "SELECT id, identifier, title, kind, status, parent_id FROM issues WHERE id = ?").get(id) as Ticket | undefined);
       return cache.get(id);
     }
-    const epics = configured.filter(s => s.kind === "epic");
     for (const stream of configured) {
       stream.workspace = workspace;
       if (stream.epicIssueId) stream.epicIdentifier = ticket(stream.epicIssueId)?.identifier ?? stream.epicIdentifier;
@@ -131,10 +140,10 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
       const found = readRegistered(hub, "repository_id", id, (db, row) => {
         resolve(id, group, db, row.slug);
         return true;
-      });
+      }, readers);
       if (found) groups.delete(id);
     }
-  });
+  }, readers?.borrowedHub);
   for (const [id, group] of groups) resolve(id, group, null, null);
   // Keep saved rules addressable when an ancestor takes all their tickets
   // or an external reparent leaves them empty. They have no display position.

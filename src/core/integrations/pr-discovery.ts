@@ -20,6 +20,7 @@ import type { WorkspaceStore } from "../store.js";
 import { type SubtreePullRequest, subtreePullRequestsFor } from "../subtree-pull-requests.js";
 import { type TicketBranch, ticketBranches } from "../ticket-branch.js";
 import { StapleError } from "../types.js";
+import { decodeSource } from "../sources.js";
 import type { ConnectionHealthSnapshot, ConnectionState, ExternalItem } from "./contracts.js";
 import type { ProviderConnection } from "./connections.js";
 import { healthFromError, isConnectionFailure, ProbeCache, snapshot } from "./health.js";
@@ -98,7 +99,14 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
   // what finished descendants carry is the same before and after the branch lookup.
   const linkedBefore = links.pullRequests();
   const drawnOnParents = [...subtreePullRequestsFor(store, issues.map((issue) => issue.id), linkedBefore).values()].flat();
-  if (working.length === 0 && !issues.some((issue) => (linkedBefore.get(issue.id) ?? []).some(live)) && !drawnOnParents.some(live)) {
+  // An outcome can advance after the ticket is done, including standalone tickets.
+  // Refresh existing links only, within the same mapped repositories and read limit.
+  const outcomes = refs || !store.labFlagState("coordination").effective ? [] :
+    store.stmt("SELECT id, source FROM issues WHERE source IS NOT NULL").all().flatMap(row =>
+      decodeSource(String(row.source))?.definition.kind === "outcome" ? linkedBefore.get(String(row.id)) ?? [] : []);
+  const needsRefresh = (pr: LinkedPullRequest) => live(pr) ||
+    (pr.providerId === "github" && pr.state === "merged" && !pr.mergedAt && outcomes.includes(pr));
+  if (working.length === 0 && !outcomes.some(needsRefresh) && !issues.some((issue) => (linkedBefore.get(issue.id) ?? []).some(live)) && !drawnOnParents.some(live)) {
     report.note = refs ? "This ticket has no branch. Record one with staple branch <ref> <branch>." : null;
     return finish();
   }
@@ -202,8 +210,8 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
   // failing check is read again until it passes.
   const linkedNow = links.pullRequests();
   const once = new Set<string>();
-  const stale = [...issues.flatMap((issue) => linkedNow.get(issue.id) ?? []), ...drawnOnParents]
-    .filter((pr) => live(pr) && !once.has(pr.resourceId) && once.add(pr.resourceId))
+  const stale = [...issues.flatMap((issue) => linkedNow.get(issue.id) ?? []), ...drawnOnParents, ...outcomes]
+    .filter((pr) => needsRefresh(pr) && !once.has(pr.resourceId) && once.add(pr.resourceId))
     .map((pr) => ({ pr, resource: links.resource(pr.resourceId) }))
     .filter(({ resource }) => !seen.has(`${resource.ref.host}/${resource.ref.containerId}#${resource.ref.id}`))
     .sort((a, b) => (a.pr.fetchedAt ?? "").localeCompare(b.pr.fetchedAt ?? ""))

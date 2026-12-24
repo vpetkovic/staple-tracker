@@ -21,7 +21,7 @@
  *
  * THE KEYBOARD. The rows are one tab stop (`useRovingFocus`) across sections: Up and Down
  * (and k, j) move, Home and End jump, Enter or Space acts, e dismisses, Right and Left open
- * and close a conflict. The focused row's buttons follow it in the tab order.
+ * and close a conflict or a row that stands for several tickets (one per source revision). The focused row's buttons follow it in the tab order.
  */
 import { useIncomingPreview } from "./IncomingPreview";
 import { Inbox } from "lucide-react";
@@ -34,7 +34,7 @@ import { type Selection, useSession } from "@/lib/session";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import { ErrorState } from "@/views/ViewChrome";
 import { attentionSections } from "./attention-model";
-import { drawnRows, inboxKey, takesPlaceOf } from "./inbox-model";
+import { drawnRows, inboxKey, takesPlaceOf, unfolds } from "./inbox-model";
 import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, actOnRow } from "./InboxParts";
 import { type AttentionHandlers, useAttention } from "./use-attention";
 import "@/components/task-list/task-list.css";
@@ -147,6 +147,7 @@ export function AttentionLists({
       leaving.current = row.key;
       handlers.dismiss(row);
     },
+    answered: handlers.answered,
   };
 
 
@@ -163,7 +164,7 @@ export function AttentionLists({
       keys,
       key,
       event.key,
-      { dismissible: row.dismissible && !isBusy, resolve: row.action.verb === "resolve" && !isBusy, expanded: expanded === key },
+      { dismissible: row.dismissible && !isBusy, resolve: (row.action.verb === "resolve" || unfolds(row)) && !isBusy, expanded: expanded === key },
     );
     if (move === null) return;
     event.preventDefault();

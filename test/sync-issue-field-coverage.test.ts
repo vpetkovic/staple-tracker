@@ -104,6 +104,7 @@ function createPayload(store: WorkspaceStore): Record<string, unknown> {
     createdBy: "agent-b",
     labels: ["one", "two"],
     acceptanceCriteria: ["it converges"],
+    paths: ["src/**"],
     blockedBy: [blocker.identifier],
     estimatedSeconds: 7200,
     idempotencyKey: "idem-1",

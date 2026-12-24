@@ -283,6 +283,8 @@ export type OpenScope = (typeof OPEN_SCOPES)[number];
  * than restating it.
  */
 export const QUEUE_POLICIES = ["advisory", "strict"] as const;
+export const OVERLAP_POLICIES = ["warn", "hold"] as const;
+export type OverlapPolicy = (typeof OVERLAP_POLICIES)[number];
 
 /**
  * `machine.humanName`: empty (unset), or one line of at most 80 characters with no padding
@@ -361,6 +363,23 @@ const definitions: SettingDefinition[] = [
         "Dependencies, gates and claims stay hard constraints under both.",
       control: "select",
       order: 10
+    },
+  },
+  {
+    key: "queue.overlapPolicy",
+    category: "queue",
+    scope: "workspace",
+    schema: { type: "enum", values: OVERLAP_POLICIES },
+    default: "warn" satisfies OverlapPolicy,
+    version: 1,
+    sensitivity: "normal",
+    ui: {
+      label: "Overlap policy",
+      description:
+        "With warn, two agents can claim work on the same file. Both agents get a warning and the Inbox gets a row. " +
+        "With hold, a ticket that would change a file another live claim is changing waits until that claim ends.",
+      control: "select",
+      order: 15,
     },
   },
   {

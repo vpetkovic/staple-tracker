@@ -50,11 +50,12 @@ export interface AgentStats {
 }
 
 /** Only the reading copy is abbreviated. Copy always receives the complete wire response. */
-export function AgentPayload({ tool, stats, carries, connections, controls, note, copied, copy, holdScroll, error }: {
+export function AgentPayload({ tool, stats, carries, connections, guidance, controls, note, copied, copy, holdScroll, error }: {
   tool: "get_task" | "get_idea";
   stats?: AgentStats;
   carries?: ReactNode;
   connections?: ReactNode;
+  guidance?: ReactNode;
   controls?: ReactNode;
   note?: ReactNode;
   copied: boolean;
@@ -79,6 +80,7 @@ export function AgentPayload({ tool, stats, carries, connections, controls, note
         </StatGroup>
         <SizeBreakdown slices={stats.slices} idea={idea} />
       </>}
+      {guidance}
       <DetailCard padded={false} role="region" aria-label="Agent payload" className="overflow-hidden bg-surface-sunken">
         <header className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border bg-card px-3 py-1 text-label text-text-secondary">
           <code className="mr-auto font-mono">{tool}</code>
@@ -107,13 +109,31 @@ export function AgentPayload({ tool, stats, carries, connections, controls, note
   );
 }
 
+/**
+ * What the agent is told about coordination (board 9-07): speculative work, an overlap, a contract
+ * no longer agreed, a deferral. The same lines its run brief and `get_task` carry, word for word.
+ */
+export function CoordinationGuidance({ lines }: { lines: readonly string[] }) {
+  return (
+    <section aria-label="What the agent is told about coordination" className="rounded-xl border border-border bg-surface-sunken px-3.5 py-3" data-agent-guidance="">
+      <p className="m-0 text-label font-medium text-text-secondary">What the agent is told about coordination</p>
+      <p className="m-0 mt-0.5 text-caption text-text-tertiary">These lines reach the agent in its brief and in the task it opens, exactly as written here.</p>
+      <div className="mt-2 flex flex-col gap-1 text-body text-foreground wrap-anywhere whitespace-pre-wrap">
+        {lines.map((line, index) => <p key={index} className="m-0" data-guidance-line="">{line}</p>)}
+      </div>
+    </section>
+  );
+}
+
 export function AgentViewTab(props: TabProps) {
   const { withDocuments, setWithDocuments, copied, copy, stats, documentCost, error } = useAgentViewTab(props);
   const payload = stats?.payload;
   const waiting = (payload?.blockedBy.length ?? 0) + (payload?.crossBlockers.length ?? 0);
   const holding = payload?.blocks.length ?? 0;
+  const guidance = payload?.coordination?.guidanceLines ?? props.detail.coordination?.guidanceLines ?? [];
   return (
     <AgentPayload tool="get_task" key={props.detail.issue.id} stats={stats} error={error} copy={copy} copied={copied} holdScroll={props.holdScroll}
+      guidance={guidance.length ? <CoordinationGuidance lines={guidance} /> : null}
       carries={payload && <Stat label="Carries" value={amount(payload.comments.length, "comment")}
         note={amount(payload.documents.length, "document") + (withDocuments ? " with bodies" : " by name")} />}
       connections={<Stat label="Connections" value={amount(waiting + holding, "task")} note={`Waits on ${waiting} · holds up ${holding}`} />}

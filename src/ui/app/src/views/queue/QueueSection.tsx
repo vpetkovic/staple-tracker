@@ -9,7 +9,7 @@ import { GuardRefusal } from "@/components/GuardRefusal";
 import type { EntryDrag } from "./queue-drag";
 import type { RowPlace, SectionLayout } from "./queue-lines";
 import { BandHead, ConflictBanner, FollowUpHead, NextRow, type NextState } from "./QueueParts";
-import { CaptionRow, EntryNote, EntryRow, MoreRow, TaskRow, type RowWiring } from "./QueueRow";
+import { CaptionRow, EntryNote, EntryRow, MoreRow, StreamRow, TaskRow, type RowWiring } from "./QueueRow";
 import type { QueueWriteFailure } from "./use-workspace-queue";
 
 export interface SectionBodyProps {
@@ -106,6 +106,8 @@ export function SectionBody(props: SectionBodyProps) {
                   {block.children.map((line) =>
                     line.kind === "caption" ? (
                       <CaptionRow key={line.key} line={line} />
+                    ) : line.kind === "stream" ? (
+                      <StreamRow key={line.key} line={line} />
                     ) : (
                       <TaskRow key={line.key} line={line} place="nested" wiring={wiring(line.key, "nested")} />
                     ),

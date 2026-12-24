@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError, nowIso } from "../types.js";
-import { isExternalStatusCategory, type ExternalItem, type ExternalItemRef, type PullRequestChecks, type PullRequestDetails, type ResolvedExternalItem } from "./contracts.js";
+import { isExternalStatusCategory, type ExternalItem, type ExternalItemRef, type MergeDetails, type PullRequestChecks, type PullRequestDetails, type ResolvedExternalItem } from "./contracts.js";
 import { externalItemKey } from "./provider.js";
 
 /** The event an unlink records, so `integrations discover` never links the same pull request to the ticket again. */
 export const EXTERNAL_UNLINKED_EVENT = "external_unlinked";
 
-export interface ExternalResource extends ResolvedExternalItem {
+export interface ExternalResource extends ResolvedExternalItem, MergeDetails {
   id: string;
   title: string | null;
   body: string | null;
@@ -28,7 +28,7 @@ export interface ExternalResource extends ResolvedExternalItem {
 }
 
 /** A linked pull request as a row and the attention list read it: one per link, from the saved copy. */
-export interface LinkedPullRequest {
+export interface LinkedPullRequest extends MergeDetails {
   resourceId: string;
   providerId: string;
   /** The provider identity, as an own link's `resource.ref`: which connection reads it. */
@@ -102,10 +102,11 @@ export function resourceFromRow(row: ResourceRow): ExternalResource {
  * read (for a monday.com item, its board; for a Jira or Linear issue, its project), and for a pull request read with its head, the head branch, commit and checks. Both stay
  * with the saved copy on this machine: the wire carries only the state.
  */
-function statusJson(item: Pick<ExternalItem, "status" | "spaceId" | "listIds" | "boardId" | "projectId" | "pullRequest">): string | null {
+function statusJson(item: Pick<ExternalItem, "status" | "spaceId" | "listIds" | "boardId" | "projectId" | "pullRequest" | "mergedAt" | "mergeCommit">): string | null {
   // A monday.com item can have no status column; its board is still worth keeping.
   if (!item.status && !item.boardId && !item.projectId) return null;
   return JSON.stringify({ ...(item.status ? { id: item.status.id, name: item.status.name, ...(item.status.category ? { category: item.status.category } : {}) } : {}),
+    ...(item.mergedAt ? { mergedAt: item.mergedAt, mergeCommit: item.mergeCommit } : {}),
     ...(item.spaceId ? { spaceId: item.spaceId } : {}), ...(item.listIds?.length ? { listIds: item.listIds } : {}),
     ...(item.boardId ? { boardId: item.boardId } : {}), ...(item.projectId ? { projectId: item.projectId } : {}), ...(item.pullRequest ? { pullRequest: item.pullRequest } : {}) });
 }
@@ -115,11 +116,13 @@ function readStatus(json: string | null): ExternalItem["status"] {
   if (typeof id !== "string" || typeof name !== "string") return null;
   return { id, name, ...(isExternalStatusCategory(category) ? { category } : {}) };
 }
-function readExtras(json: string | null): Pick<ExternalResource, "spaceId" | "listIds" | "boardId" | "projectId" | "pullRequest"> {
+function readExtras(json: string | null): Pick<ExternalResource, "spaceId" | "listIds" | "boardId" | "projectId" | "pullRequest" | "mergedAt" | "mergeCommit"> {
   if (json === null) return {};
-  const { spaceId, listIds, boardId, projectId, pullRequest } = JSON.parse(json) as { spaceId?: unknown; listIds?: unknown; boardId?: unknown; projectId?: unknown; pullRequest?: unknown };
+  const { spaceId, listIds, boardId, projectId, pullRequest, mergedAt, mergeCommit } = JSON.parse(json) as Record<string, unknown>;
   return { ...(typeof spaceId === "string" ? { spaceId } : {}), ...(typeof boardId === "string" ? { boardId } : {}), ...(typeof projectId === "string" ? { projectId } : {}),
     ...(Array.isArray(listIds) && listIds.every(l => typeof l === "string") ? { listIds: listIds as string[] } : {}),
+    ...(typeof mergedAt === "string" && Number.isFinite(Date.parse(mergedAt)) ? { mergedAt } : {}),
+    ...(typeof mergeCommit === "string" && /^[0-9a-f]{7,64}$/.test(mergeCommit) ? { mergeCommit } : {}),
     ...(pullRequestDetails(pullRequest) ? { pullRequest: pullRequest as PullRequestDetails } : {}) };
 }
 const CHECK_STATES = new Set(["passing", "failing", "pending"]);
@@ -236,7 +239,8 @@ export class ExternalLinkStore {
         .run(id, input.ref.providerId, host, input.ref.scopeId, input.ref.containerId, input.ref.id, input.ref.kind,
           input.key, url.href, prior?.createdAt ?? timestamp, timestamp);
       if (full) {
-        const status = statusJson(input);
+        const status = statusJson(input.mergedAt && input.mergedAt === prior?.mergedAt && !input.mergeCommit
+          ? { ...input, mergeCommit: prior.mergeCommit } : input);
         this.store.stmt(`INSERT INTO external_private_cache (resource_id,title,body,status_json,fetched_at) VALUES (?,?,?,?,?)
           ON CONFLICT(resource_id) DO UPDATE SET title=excluded.title,body=excluded.body,status_json=excluded.status_json,fetched_at=excluded.fetched_at`)
           .run(id,input.title,input.body,status,fetchedAt!.toISOString());
@@ -365,11 +369,13 @@ export class ExternalLinkStore {
     for (const row of rows) {
       const number = Number(/#([1-9][0-9]*)$/.exec(row.display_key)?.[1]);
       const list = result.get(row.issue_id) ?? [];
+      const { mergedAt, mergeCommit, pullRequest } = readExtras(row.status_json);
       list.push({ resourceId: row.id, providerId: row.provider_id,
         ref: { providerId: row.provider_id, host: row.host, scopeId: row.scope_id, containerId: row.container_id, id: row.remote_id, kind: "pull_request" },
         key: row.display_key, url: row.url,
         number: Number.isSafeInteger(number) ? number : null, state: readStatus(row.status_json)?.id ?? null, title: row.title,
-        checks: readExtras(row.status_json).pullRequest?.checks ?? null, fetchedAt: row.fetched_at, linkedAt: row.linked_at });
+        ...(mergedAt ? { mergedAt, mergeCommit } : {}),
+        checks: pullRequest?.checks ?? null, fetchedAt: row.fetched_at, linkedAt: row.linked_at });
       result.set(row.issue_id, list);
     }
     return result;

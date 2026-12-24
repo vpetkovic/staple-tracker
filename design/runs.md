@@ -2,12 +2,11 @@
 
 The contract behind autopilot runs, for people working on staple. The user guide is [docs/runs.md](../docs/runs.md).
 
-A **run** is one agent working a scope ticket after ticket: the whole pickup
-queue, an epic (or any parent), or a milestone. It carries a budget (a ticket
-count, an end time, a rate-limit ceiling) and a state (`active`, `paused`,
-`stopped`, `completed`). The tracker decides whether the run goes on, never the
-prompt: every provider asks one question after every ticket, `run continue`,
-and does what the answer says.
+A **run** lets one agent work through the pickup queue, follow-ups, an
+epic (or any parent), or one workspace's part of a milestone. It carries
+a budget (a ticket count, an end time, a rate-limit ceiling) and a state
+(`active`, `paused`, `stopped`, `completed`). After every ticket, each
+provider calls `run continue` and follows the tracker's decision.
 
 Runs are local to the machine that started them and are never synchronized.
 The claims, statuses and attempts their tickets produce replicate as they
@@ -17,7 +16,8 @@ always did. Code: `src/core/run-store.ts`; CLI: `staple run`; MCP: `start_run`,
 ## Commands
 
 ```
-staple run start --scope <queue|follow-ups|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
+staple run start (--scope <queue|follow-ups|ref> | --milestone <ref>) [--started-by W]
+                 [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]] [--override -m why]
                  [--followups park|drain_high|drain_all] [--followup-cap N]
                  [--gate-owner W] [--goal-cap N] [--instructions <file>]...
 staple run status [<run-id>] [--all]
@@ -25,7 +25,8 @@ staple run stop [<run-id>] [-m why]
 staple run pause [<run-id>]
 staple run resume [<run-id>]
 staple run continue [--run <run-id>] [--outcome done|failed] [--reason R]
-staple run drive [--run <run-id> | --scope <queue|follow-ups|ref> [start options]] --agent <claude|codex|custom> [...]
+staple run drive [--run <run-id> | (--scope <queue|follow-ups|ref> | --milestone <ref>) [--started-by W] [start options]]
+                 --agent <claude|codex|custom> [...]
 staple run hook install|bind|unbind|<provider>-stop [...]
 ```
 
@@ -41,6 +42,43 @@ records outcomes. The store's `recordTicketTaken` and `recordTicketOutcome` are
 a low-level record for tests and hand repair, exposed by no CLI verb or MCP
 tool; an adapter must not call them, or it bypasses the claim and the stop
 rules.
+
+## Milestone runs across workspaces
+
+Start a separate session or driver in each participating workspace. For
+example, if the app milestone references SDK-3, these commands start two runs.
+
+```sh
+staple run start --ws app --milestone APP-11 --started-by Mira
+staple run start --ws sdk --milestone app:APP-11 --started-by Mira
+```
+
+`--ws` chooses the local queue. Both `run start` and a new `run drive`
+accept either `--milestone <ref>` or `--scope`. The same resolver accepts
+a foreign identifier by its registered prefix or as `<workspace>:<ID>`.
+`--started-by` names the person starting the run and defaults to the
+configured human name. The actor still owns the claims.
+
+- In `app`, the owner runs a `milestone` scope. It takes local work and
+  waits for open foreign members. Only the owner runs the goal check and
+  accepts `--gate-owner` and `--goal-cap`.
+- In `sdk`, a `milestone-ref` scope reads the owner's `milestone_refs`
+  through the hub. It filters the local queue to referenced tickets in
+  this repository, their descendants and their source reviews. It can
+  complete with `scope_empty` when its part is done. It never claims a
+  ticket in `app`.
+- An unreadable registered owner at start gives `not_found` with
+  `detail.code` of `not_here`. Losing access later makes the run wait.
+  A deleted milestone gives `scope_gone`.
+
+Migration `037-phase3-scheduling-overlap-runs` adds `runs.started_by` and
+`runs.scope_milestone_ref`. The latter stores the foreign repository ID,
+issue ID, identifier and owner workspace as JSON, leaving `scope_issue_id`
+null. The scope key is `milestone-ref:<repositoryId>:<issueId>`. Each take
+records the local slug in `run_tickets.workspace` and snapshots agreed,
+unfinished contracts in `run_tickets.speculative` (JSON, null when absent).
+**Tickets taken** keeps this history after the live label clears. All four
+columns stay local to this machine.
 
 ## `run continue`: the contract
 
@@ -157,8 +195,15 @@ ticket, or null.
   "detail": {…}, "message": "…", "recorded": {…} | null, "run": {…} | null }
 ```
 
-Every answer also carries `goal`: on a goal run (a run over a milestone, see
-[Goal mode](#goal-mode)) the goal check now, else `null`.
+When relevant, `take.coordination` briefs the session on speculative
+contracts, agreements revoked or producers cancelled mid-claim, observed
+file overlaps and source reviews. A person's Defer also adds
+`take.releaseRequested` with the other ticket, workspace, files, actor,
+time and handoff message. The holder checkpoints and releases at the next
+handoff. The decision itself leaves the claim intact.
+
+Every answer carries `goal`. The owning workspace reports the current
+goal check in [goal mode](#goal-mode). Other runs return `null`.
 
 `run` is the run as `staple run status <id> --json` prints it under `run`. Its `counts`:
 `tickets` is the distinct tickets taken, the number `--max-tickets` caps; `taken` is every
@@ -187,22 +232,31 @@ Stable: never renamed. Stop reasons, first match wins:
 `run status` never fails because of one run's scope: a gone scope reads as
 decision `scope_gone`.
 
-Wait reasons: `paused` (`detail` is empty), `out_of_order` (strict policy,
-above) and `waiting_on_others`
-(`detail.rows`: each unresolved row in scope the run cannot take, with the
-queue's `eligibility` (`claimed`, `blocked`, `gated`, `unavailable`) and
-`reason`). Work that only others can move (another agent's claim, a dependency,
-a ticket in review) is a wait, not an empty scope: the queue's own contract is
-that a null `next` with unresolved rows skipped is stuck, not empty. A wait
-lasts until somebody moves that work, or a budget or a person stops the run.
+A paused run waits with `paused` and an empty detail. Strict order can
+cause `out_of_order`. After the stop checks for gates and person-owned
+blocks, a run with no workable ticket waits with `waiting_on_others` if
+any of the following remain.
 
-"Inside the scope" has one definition, the queue's (`queue next --scope`):
-under the epic or parent, or, for a milestone, a member or anything under a
-member or under the milestone. The scope issue itself is never a ticket.
+- `detail.rows` lists local tickets by identifier, eligibility and reason.
+  These include other claims, work in review, assignment to another member,
+  cross-workspace blockers, unagreed contracts and [file overlaps](queue.md#file-overlaps).
+  The run names predicted holds `overlap_hold` and deferrals `deferred`.
+- `detail.foreign` lists the owner's open milestone members elsewhere.
+  Resolved or deleted foreign tickets no longer hold the owner.
+- `detail.notHere` lists unreadable workspaces with status `not_here`.
+  Each still counts as open, including an owner the referencing run can
+  no longer read.
+
+These waits keep the run live and precede the goal check. The run can
+still work other eligible tickets while a dependency holds one of them.
+
+Local containers use the same membership as `queue next --scope`. That
+includes descendants of the parent or milestone, milestone members and
+their descendants. The run never takes the scope issue itself.
 
 ## Detached follow-ups
 
-An issue or milestone run always takes finding blockers as primary work. They
+Local issue and milestone scopes take finding blockers as primary work. They
 consume neither the follow-up cap nor the goal-child cap. Other detached findings
 qualify when their origin chain reaches the scope, its members or its pulled
 blockers, even through a closed finding. They never add to structural progress.
@@ -271,7 +325,7 @@ headless CLI can drive. Code: `src/core/run-driver.ts` (loop, provider table),
 file); CLI: `src/commands/run-drive.ts`.
 
 ```
-staple run drive [--run <id> | --scope <queue|follow-ups|ref> [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
+staple run drive [--run <id> | (--scope <queue|follow-ups|ref> | --milestone <ref>) [--started-by W] [--max-tickets N] [--until T] [--ceiling P [--ceiling-account A]]
                  [--followups park|drain_high|drain_all] [--followup-cap N]
                  [--gate-owner W] [--goal-cap N]]
                  --agent <claude|codex|custom> [--command "<template>"] [--model M] [--full-access]
@@ -280,8 +334,9 @@ staple run drive [--run <id> | --scope <queue|follow-ups|ref> [--max-tickets N] 
                  [--dry-run] [--json]
 ```
 
-- **Which run.** `--run`, else `--scope` starts one (with `run start`'s budget
-  options, refused as `run start` refuses them), else the actor's one live run.
+- **Which run.** `--run` attaches to a run. `--scope` or `--milestone` starts
+  one and accepts `--started-by` along with the start options shown above.
+  Without any of these selectors the driver uses the actor's one live run.
 - **Parallel workers.** For a new epic or parent, each extra `--worker-cwd` adds a
   distinct actor and an existing, non-overlapping checkout directory. The driver starts
   the runs together in one transaction. Each independently asks for work in that scope.
@@ -427,7 +482,7 @@ staple run drive [--run <id> | --scope <queue|follow-ups|ref> [--max-tickets N] 
   database the session works in.
 - **`--dry-run`** starts nothing and claims nothing: it prints the next
   ticket, the environment, the exact command (the brief as
-  `"$(cat <brief_file>)"`) and the brief. With `--scope <milestone>` the brief carries
+  `"$(cat <brief_file>)"`) and the brief. For a local milestone the brief carries
   the goal section the goal run's would, and `--gate-owner` and `--goal-cap` are read
   and refused as `run start` reads them; no gate is opened.
 - **`--json`** prints one object per line: `attached`, `take`,
@@ -661,9 +716,8 @@ applies them. A run's own instructions never leave the machine.
 
 ## Goal mode
 
-A run over a milestone is a **goal run**: the milestone's own acceptance
-criteria ([milestones.md](milestones.md#goal)) are what it works toward, and the
-milestone is the goal, not a separate document. Code: `src/core/milestone-goal.ts`
+A run over a milestone in its owning workspace is a **goal run**. It works
+toward the milestone's own [acceptance criteria](milestones.md#goal). Code: `src/core/milestone-goal.ts`
 (the pure rules), `run-store.ts` (the run's half), `milestone-store.ts` (marks).
 
 ```
@@ -726,8 +780,10 @@ it adds a member, and at `goal_met`:
 A milestone a person resolved while the run worked is their decision: the run
 ends `scope_empty`.
 
-**The goal check.** When the scope empties (where a run over an epic would end
-`scope_empty`):
+**The goal check.** Only the owner checks the goal, once local work
+and open or unreadable foreign references have cleared. A checkpoint
+marked **To re-verify** counts as unknown until judged again with fresh
+evidence. Verifying a consumer alone leaves that checkpoint open.
 
 1. every criterion met: stop `goal_met` (ends `completed`), the milestone left
    gated to its owner, never closed;
@@ -830,7 +886,33 @@ the ticket, and a stated failure on a held ticket its `release`.
 
 ## In the web UI
 
-The page watches and stops runs; it never starts or continues one.
+The page watches and controls existing runs.
+
+### Grouped milestone runs and overlaps
+
+`GET /api/runs` returns `runs`, `groups` and the server clock `now`.
+`src/core/coordination/milestone-runs.ts` groups live owner runs,
+`milestone-ref` runs and runs on epics in milestone streams by the owner's
+repository and milestone issue IDs. A lone owner run without references
+or streams stays a plain run. In hub mode `?ws=` limits groups to those
+the selected workspace participates in. Groups include progress, tickets
+taken, upcoming and held work, overlaps and absent workspaces (`not_here`).
+
+- `POST /api/runs/group/pause` and `POST /api/runs/group/stop` take
+  `groupKey` or both `milestoneRepositoryId` and `milestoneIssueId`, with
+  optional `actor` and a stop `note`. They apply each run's own controls
+  once across workspaces on this machine. Pause leaves paused runs alone.
+  Stop releases claims. Both return `groupKey`, `runIds` and refreshed `groups`.
+- `GET /api/overlaps` lists observed pairs once, `uncheckedBranches`,
+  `decisions` and each workspace's policy. Select a workspace with `?ws=`
+  or omit it in hub mode for all workspaces. A single workspace also
+  returns top-level `policy`.
+- `POST /api/overlaps/decide` records a person's `decision` (`defer` or
+  `proceed`) for `issueId`, `otherRepositoryId`, `otherIssueId`,
+  `otherIdentifier` and shared `files` in the selected `ws`. It returns
+  the decision and the workspace's remaining overlaps.
+
+### Run detail
 
 - **Autopilot page.** `?view=autopilot` lists every run (*Running now*, *Earlier*) and shows
   one in full; `?view=autopilot&run=<run id>` is one run, and every place that names a run

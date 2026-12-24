@@ -3,7 +3,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
 import { milestoneCheckpointLinks } from "./cloud/coordination.js";
-import { withHub } from "./hub-read.js";
+import { stmt } from "./db.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { ticketPrefix } from "./ids.js";
 import type { TicketCitation } from "./milestone-goal.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
@@ -60,11 +61,11 @@ export function checkpointTicket(store: WorkspaceStore, ref: string, change: "li
 /** Read the ticket and status category in its own verified workspace. Never
  * fall back to a saved number when another ticket may have taken it. */
 function readFact(db: DatabaseSync, workspace: string, ticket: TicketCitation, since?: string) {
-  const row = db.prepare(`SELECT i.identifier, i.title, i.status, s.category FROM issues i
+  const row = stmt(db, `SELECT i.identifier, i.title, i.status, s.category FROM issues i
     LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ?`).get(ticket.issueId) as
     { identifier: string; title: string; status: string; category: string } | undefined;
   const done = row?.category === "done";
-  const lapsed = !!since && !done && (!row || !!db.prepare(`SELECT 1 FROM events e
+  const lapsed = !!since && !done && (!row || !!stmt(db, `SELECT 1 FROM events e
     JOIN workspace_statuses s ON s.id = json_extract(e.payload, '$.from')
     WHERE e.issue_id = ? AND e.kind = 'status_changed' AND e.created_at > ? AND s.category = 'done' LIMIT 1`).get(ticket.issueId, since));
   return { workspace, identifier: row?.identifier ?? ticket.identifier, title: row?.title ?? null,
@@ -75,7 +76,7 @@ type FactRequest = { ticket: TicketCitation; since?: string };
 
 /** Resolve a list on one connection per workspace. The same ticket can be
  * cited by different marks, each with its own time to check for a lapse. */
-export function checkpointFacts(store: WorkspaceStore, requests: FactRequest[]) {
+export function checkpointFacts(store: WorkspaceStore, requests: FactRequest[], readers?: PeerReaders) {
   const facts = new Map<TicketCitation, ReturnType<typeof readFact>>();
   const groups = new Map<string, FactRequest[]>();
   const local = requests.length ? readStoredRepositoryId(store.db) : null;
@@ -92,18 +93,18 @@ export function checkpointFacts(store: WorkspaceStore, requests: FactRequest[]) 
   if (groups.size) withHub(stapleHome(), undefined, hub => {
     for (const [id, group] of groups) {
       const rows = readRegistered(hub, "repository_id", id, (db, row) =>
-        group.map(({ ticket, since }) => readFact(db, row.slug, ticket, since)));
+        group.map(({ ticket, since }) => readFact(db, row.slug, ticket, since)), readers);
       rows?.forEach((fact, index) => facts.set(group[index]!.ticket, fact));
     }
-  });
+  }, readers?.borrowedHub);
   return (ticket: TicketCitation) => facts.get(ticket) ?? {
     workspace: null, identifier: ticket.identifier, title: null, status: null, done: false, lapsed: false, unavailable: "Not on this computer",
   };
 }
 
-export function checkpointViews(store: WorkspaceStore, owner: string, words: string[], links: Link[]) {
+export function checkpointViews(store: WorkspaceStore, owner: string, words: string[], links: Link[], readers?: PeerReaders) {
   const ids = checkpointIds(owner, words);
-  const factOf = checkpointFacts(store, links.map(ticket => ({ ticket })));
+  const factOf = checkpointFacts(store, links.map(ticket => ({ ticket })), readers);
   return links.map(link => {
     const checkpoint = checkpointPlacement(link, words, ids);
     const { lapsed, ...fact } = factOf(link);

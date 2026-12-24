@@ -15,7 +15,7 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
                  gate_requested_by, gate_requested_at, gate_resolved_by, gate_resolved_at, gate_released, started_at,
                  blocked_transition_at, completed_at, cancelled_at, checkout_agent, checkout_at, created_at, updated_at,
                  derived_status, plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start,
-                 plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, source
+                 plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, source, paths
             FROM issues ORDER BY id`,
   },
   comments: {
@@ -29,7 +29,7 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
   },
   relations: {
     key: ["blocker_id", "blocked_id", "type"],
-    sql: "SELECT blocker_id, blocked_id, type, created_by, created_at FROM relations ORDER BY blocker_id, blocked_id, type",
+    sql: "SELECT blocker_id, blocked_id, type, created_by, created_at, scope FROM relations ORDER BY blocker_id, blocked_id, type",
   },
   foreign_relations: {
     key: ["local_issue_id", "id"],
@@ -58,7 +58,7 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
   // Milestone goal mode: each criterion's mark, the milestone field `criterion<n>`.
   milestone_criterion_marks: {
     key: ["milestone_id", "position"],
-    sql: "SELECT milestone_id, position, criterion, verdict, evidence, note, marked_by, run_id, marked_at FROM milestone_criterion_marks ORDER BY milestone_id, position",
+    sql: "SELECT milestone_id, position, criterion, verdict, evidence, note, marked_by, run_id, marked_at, revisions FROM milestone_criterion_marks ORDER BY milestone_id, position",
   },
   settings: { key: ["key"], sql: "SELECT key, value FROM meta WHERE key LIKE 'setting:%' ORDER BY key" },
   queue_entries: { key: ["issue_id"], ordered: true, sql: "SELECT issue_id, added_by, added_at, note FROM queue_entries ORDER BY rank" },
@@ -87,6 +87,11 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
   external_links: {
     key: ["id"],
     sql: "SELECT id,issue_id,resource_id,parent_resource_id,position,created_by,created_at FROM external_links ORDER BY id",
+  },
+  // Source verdicts (protocol 6): immutable, so every column converges.
+  source_verdicts: {
+    key: ["id"],
+    sql: "SELECT * FROM source_verdicts ORDER BY id",
   },
   // File metadata (protocol 4). The bytes in attachment_bytes do not travel as a table.
   attachments: {

@@ -183,10 +183,10 @@ describe("a fresh repo-local `staple init`", () => {
       // 016-milestone-goals, to "17" by 017-derived-status, to "18" by
       // 018-attachments, to "19" by 019-instruction-documents, to "20" by 020-plan-fields and to
       // "21" by 021-plan-delivered, then "22" by 022-external-links, "23" by 023, "24" by
-      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold, "33" by 033-gate-recall "34" by 034-coordination and "35" by 035-stream-matches; the TEXT
+      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold, "33" by 033-gate-recall "34" by 034-coordination "35" by 035-stream-matches and "36" by 036-source-verdicts, then "37" by 037-phase3-scheduling-overlap-runs and "38" by 038-phase4-relation-scope; the TEXT
       // typing is the characterization, the number
       // just tracks the migration list.
-      { key: "schema_version", value: "35" },
+      { key: "schema_version", value: "38" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "metarepo" },
     ]);
@@ -247,6 +247,7 @@ describe("a fresh repo-local `staple init`", () => {
       // STA-172 (007-milestones): the two milestone tables, their primary keys,
       // the (milestone_id, rank) uniqueness and the member-order index.
       "index:milestone_members_milestone_idx",
+      "index:overlap_decisions_issue_idx",
       "index:plan_links_issue_idx",
       // 020-plan-fields: the membership the plan derives, read in each milestone's order.
       "index:plan_members_milestone_idx",
@@ -256,6 +257,9 @@ describe("a fresh repo-local `staple init`", () => {
       "index:runs_live_scope_uq",
       "index:runs_started_idx",
       "index:runs_state_scope_idx",
+      // 036-source-verdicts: the consumer's verdict log, by edge and by source.
+      "index:source_verdicts_edge_idx",
+      "index:source_verdicts_source_idx",
       // 018-attachments: the two tables' primary keys.
       "index:sqlite_autoindex_attachment_bytes_1",
       "index:sqlite_autoindex_attachments_1",
@@ -285,6 +289,7 @@ describe("a fresh repo-local `staple init`", () => {
       "index:sqlite_autoindex_milestone_meta_1",
       "index:sqlite_autoindex_milestone_refs_1",
       "index:sqlite_autoindex_milestone_streams_1",
+      "index:sqlite_autoindex_overlap_decisions_1",
       // 030-plan-blockers: one edge per (idea, blocker).
       "index:sqlite_autoindex_plan_blockers_1",
       // 020-plan-fields: one link per (idea, issue).
@@ -302,6 +307,7 @@ describe("a fresh repo-local `staple init`", () => {
       "index:sqlite_autoindex_relations_1",
       "index:sqlite_autoindex_run_tickets_1",
       "index:sqlite_autoindex_runs_1",
+      "index:sqlite_autoindex_source_verdicts_1",
       // 010-sync-metadata: the primary keys of the eight local sync tables, plus
       // `sync_outbox`'s `UNIQUE (client_seq)`. `sync_state` is absent from this
       // group deliberately — its `id INTEGER PRIMARY KEY` is a rowid alias and
@@ -352,6 +358,7 @@ describe("a fresh repo-local `staple init`", () => {
       "table:milestone_meta",
       "table:milestone_refs",
       "table:milestone_streams",
+      "table:overlap_decisions",
       "table:plan_blockers",
       "table:plan_links",
       // 020-plan-fields: machine-local, rebuilt from the plan after every write and pull.
@@ -363,6 +370,7 @@ describe("a fresh repo-local `staple init`", () => {
       // 015-autopilot-runs: machine-local, never synchronized.
       "table:run_tickets",
       "table:runs",
+      "table:source_verdicts",
       "table:sqlite_sequence",
       // 010-sync-metadata: this device's record of its relationship to a shared
       // log. Created empty by every `init` and read by nothing until a
@@ -573,9 +581,9 @@ describe("global workspaces", () => {
       { key: "milestone_status_rederived", value: "1" },
       { key: "next_issue_number", value: "3" },
       { key: "prefix", value: "SOL" },
-      // WORKSPACE_SCHEMA_VERSION — 35 since 035-stream-matches. The hub beside it
+      // WORKSPACE_SCHEMA_VERSION — 38 since 038-phase4-relation-scope. The hub beside it
       // is still 8; the two databases version independently.
-      { key: "schema_version", value: "35" },
+      { key: "schema_version", value: "38" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "solo" },
     ]);

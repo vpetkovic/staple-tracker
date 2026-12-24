@@ -53,11 +53,13 @@ import { statusCategory } from "@/lib/settings";
 import type { IssueDetail, UiMode } from "@/lib/types";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { ErrorState } from "@/views/ViewChrome";
+import { CoordinationNotices } from "./CoordinationNotices";
+import { ReadinessStrip } from "./ReadinessStrip";
 import { DetailTabs } from "./DetailTabs";
 import type { DetailMode, DetailPresentation } from "./drawer";
 import { readableDrawerRef } from "./drawer-history";
 import { InlineAssignee, InlineHorizon, InlineKind, InlinePriority, InlineTitle } from "./InlineProperties";
-import { ActionRefusal, NoticeSlot, OverflowMenu, PrimaryAction, SheetActions, StatusMenu } from "./IssueActions";
+import { ActionRefusal, CloseBehindDialog, NoticeSlot, OverflowMenu, PrimaryAction, SheetActions, StatusMenu } from "./IssueActions";
 import { MilestoneCrumb, MilestoneDue, MilestoneSentence, OpenPlanAction, opensPlan, planOf } from "./MilestoneParts";
 import type { NavState, NavTarget } from "./navigation";
 import { FACT_CLASS, FactItem, FactSeparator, FactText, FactsLine, PersonChip, RelativeTime } from "./parts";
@@ -702,6 +704,9 @@ export function DetailContent({
         {/* The one notice slot (STA-810 §4), in noticesFor's order: gate, refusal, hold, merged
             pull request, live run, source. A phone shows the refusal in its action bar. */}
         <NoticeSlot detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={onCloseRequest} gateRef={gateRef} refusal={!sheet} />
+        {detail.readiness ? <ReadinessStrip readiness={detail.readiness} className="mt-3" /> : null}
+        <CoordinationNotices detail={detail} refresh={refresh} className="mt-3" />
+        <CloseBehindDialog controller={controller} />
 
         {planRecordOf(detail)?.idea.promoted ? (
           <a

@@ -10,6 +10,7 @@ import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
 import { foreignTicket } from "./workspace-tickets.js";
+import { pinLinkedEdge } from "./source-verdicts.js";
 
 const kind = z.enum(["blocks", "contract", "may-affect"]);
 const request = z.object({
@@ -180,6 +181,11 @@ export function editRelation(store: WorkspaceStore, action: RelationAction, inpu
         ...(switched ? {} : { observedBlockers: blockerFacts(store.db, owner.id) }),
       };
       store.journal.record({ entity: "relation", entityId: owner.id, verb: "update", payload, actor });
+    }
+    // Work that already began pins a new source at link time, assumed (`source-verdicts.ts`).
+    const own = repositoryId ?? readStoredRepositoryId(store.db);
+    if ((next === "contract" || next === "may-affect") && own) {
+      pinLinkedEdge(store, owner.id, { repositoryId: own, issueId, identifier: target.identifier }, actor ?? "staple");
     }
     return { ...result, changed: true };
   };

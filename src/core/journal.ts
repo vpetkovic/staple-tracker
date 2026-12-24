@@ -85,6 +85,8 @@ export const SYNC_ENTITIES = [
   "externalResource",
   "externalLink",
   "externalStack",
+  // Protocol 6: the consumer's create-only source verdict log (`source-verdicts.ts`).
+  "verdict",
 ] as const;
 export type SyncEntity = (typeof SYNC_ENTITIES)[number];
 
@@ -148,10 +150,10 @@ export const JOURNAL_MAX_OP_BYTES = 512 * 1024;
 
 /**
  * The protocol this build's operations are stamped with: the workspace client's
- * (`CLIENT_PROTOCOL`, `cloud/client.ts`). 5 since external resources, links and stacks.
+ * (`CLIENT_PROTOCOL`, `cloud/client.ts`). 6 since source verdicts (`verdict`).
  * A new entity kind is a protocol change; its Worker support must be deployed first.
  */
-export const SYNC_PROTOCOL = 5;
+export const SYNC_PROTOCOL = 6;
 
 /**
  * Derive the operation id.
@@ -284,7 +286,7 @@ export interface OriginEvent {
   readonly payload: Record<string, unknown>;
 }
 
-/** The event kinds an operation carries for re-emission: every status-moving kind, and the blocker set. */
+/** The event kinds an operation carries for re-emission: status moves, blocker sets and manual source revisions. */
 export const REEMITTED_EVENT_KINDS: ReadonlySet<string> = new Set([
   "issue_created",
   "status_changed",
@@ -293,6 +295,7 @@ export const REEMITTED_EVENT_KINDS: ReadonlySet<string> = new Set([
   "release",
   "claim_released_stale",
   "blockers_changed",
+  "source_revised",
 ]);
 
 class JournalScope {

@@ -88,6 +88,10 @@ export interface CanvasLink {
   planned?: true;
   /** One edge it stands for is behind its source. */
   behind?: { at: string; source: string };
+  /** One edge it stands for may be behind: a dashed neutral pill (`v1.20 → v1.21 draft`). */
+  draft?: string;
+  /** A lone current contract line's revision (`r2`). */
+  revision?: string;
 }
 
 /** The canvas, derived once. Every field is a pure function of the same four inputs. */
@@ -114,15 +118,19 @@ export interface CanvasShape {
  * planned when all are, behind when one is. Nothing when none of them carried a kind, so the
  * whole graph's arrows stay exactly what they were.
  */
-function linkGrammar(edges: readonly CanvasEdge[]): Pick<CanvasLink, "kind" | "planned" | "behind"> {
+function linkGrammar(edges: readonly CanvasEdge[]): Pick<CanvasLink, "kind" | "planned" | "behind" | "draft" | "revision"> {
   const kinds = new Set(edges.map((edge) => edge.kind));
   if (kinds.size === 1 && kinds.has(undefined)) return {};
   const kind = kinds.size === 1 ? [...kinds][0] : "blocks";
   const behind = edges.find((edge) => edge.behind)?.behind;
+  const draft = edges.find((edge) => edge.draft)?.draft;
+  const revision = edges.length === 1 ? edges[0]!.revision : undefined;
   return {
     kind: kind ?? "blocks",
     ...(edges.every((edge) => edge.planned) ? { planned: true as const } : {}),
     ...(behind ? { behind } : {}),
+    ...(!behind && draft ? { draft } : {}),
+    ...(!behind && !draft && revision ? { revision } : {}),
   };
 }
 
@@ -323,19 +331,24 @@ export function canvasFlowEdges(links: readonly CanvasLink[], emphasis: Emphasis
   return links.map((link, i) => flowEdge(link, i, !emphasis ? "rest" : emphasis.edges.has(edgeKey(link.from, link.to)) ? "lit" : "dim", grammar));
 }
 
-/** The pill on an arrow, in the grammar: `r1 → r2` behind, `×3` several, `hidden` through hidden work. */
-export function edgePill(link: Pick<CanvasLink, "derived" | "count" | "behind">): string | undefined {
+/**
+ * The pill on an arrow, in the grammar: `r1 → r2` behind, `v1.20 → v1.21 draft` may be behind,
+ * `hidden` through hidden work, `×3` several, `r2` a current contract.
+ */
+export function edgePill(link: Pick<CanvasLink, "derived" | "count" | "behind"> & Partial<Pick<CanvasLink, "draft" | "revision">>): string | undefined {
   if (link.behind) return `${link.behind.at} → ${link.behind.source}`;
+  if (link.draft) return link.draft;
   if (link.derived) return "hidden";
-  return link.count > 1 ? `×${link.count}` : undefined;
+  if (link.count > 1) return `×${link.count}`;
+  return link.revision;
 }
 
 function flowEdge(link: CanvasLink, index: number, state: GraphEmphasisState, grammar: "legacy" | "unified"): Edge {
-  const { from, to, behind, derived, cross, kind = "blocks" } = link;
+  const { from, to, behind, draft, derived, cross, kind = "blocks" } = link;
   const unified = grammar === "unified";
   const marker = unified ? 14 : 16;
   const lit = state === "lit" || state === "origin";
-  const classes = unified ? ["grammar", `kind-${kind}`, kind === "verified" && "verified", behind && "behind", link.planned && "planned"] : [cross && "cross"];
+  const classes = unified ? ["grammar", `kind-${kind}`, kind === "verified" && "verified", behind && "behind", draft && "may-be-behind", link.planned && "planned"] : [cross && "cross"];
   const domAttributes = { "data-graph-state": state, "data-graph-index": index, "aria-hidden": false };
   return {
     id: `${from}->${to}#${index}`, source: from, target: to,
@@ -344,8 +357,16 @@ function flowEdge(link: CanvasLink, index: number, state: GraphEmphasisState, gr
     domAttributes, data: { kind, emphasis: state },
     style: !unified && derived ? { strokeDasharray: "1 4" } : undefined,
     label: edgePill(link), labelShowBg: true, labelBgPadding: [4, 1], labelBgBorderRadius: 4,
-    labelBgStyle: { fill: "var(--surface-raised, var(--card))", stroke: "var(--border)" },
-    labelStyle: { fill: behind ? "var(--plain-tight-fg)" : "var(--text-secondary, var(--muted-foreground))", fontSize: 10 },
+    labelBgStyle: {
+      fill: "var(--surface-raised, var(--card))",
+      stroke: behind ? "var(--plain-tight-fg)" : draft ? "var(--text-tertiary)" : "var(--border)",
+      ...(draft ? { strokeDasharray: "3 2" } : {}),
+    },
+    labelStyle: {
+      fill: behind ? "var(--plain-tight-fg)" : "var(--text-secondary, var(--muted-foreground))",
+      fontSize: 10,
+      ...(behind || draft || link.revision ? { fontFamily: "var(--font-mono)" } : {}),
+    },
     markerEnd: { type: MarkerType.ArrowClosed, width: marker, height: marker },
   };
 }

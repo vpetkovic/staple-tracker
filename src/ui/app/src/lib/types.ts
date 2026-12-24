@@ -328,6 +328,8 @@ export interface Issue {
   checkoutAgent: string | null;
   checkoutAt: string | null;
   blockedTransitionAt: string | null;
+  /** The files or globs the ticket declares it will change (`staple update --paths`). Absent when none. */
+  paths?: string[];
   /**
    * Plan-time estimate in seconds. STORED, unlike everything in `IssueTiming`
    * below, so it belongs on the entity — it is a fact somebody asserted, not a
@@ -1266,8 +1268,207 @@ export interface AgentSession {
 export type ProducerView = ReturnType<typeof import("../../../../core/sources.js").sourceView>;
 export type SourceDefinition = NonNullable<ProducerView["source"]>["definition"];
 
+/**
+ * WHERE WORK STANDS AGAINST ITS SOURCES (I-STA-9, STA-797): the drawer's readiness strip, notice
+ * cards, Uses rows, Verification list and the Source card's revisions. Mirrors
+ * `src/core/coordination/standing.ts` and `issue-standing.ts`; every field is additive.
+ */
+type StandingModule = typeof import("../../../../core/coordination/standing.js");
+/** One readiness cell or compatibility verdict: `Behind · at r1, source r2`. */
+export type StandingVerdict = import("../../../../core/coordination/standing.js").Verdict;
+/** `good`, `warn`, `bad`, `neutral`, and `hollow`: the amber ring of May be behind. */
+export type StandingTone = import("../../../../core/coordination/standing.js").Tone;
+export type PillState = import("../../../../core/coordination/standing.js").PillState;
+/** A revision pill: `r2`, `r1 → r2`, `v1.20 → v1.21 draft`, `not tracked here`. */
+export type RevisionPill = import("../../../../core/coordination/standing.js").Pill;
+/** The five cells of one ticket, in their fixed order. */
+export type TicketReadiness = import("../../../../core/coordination/standing.js").Readiness;
+/** A drawer notice card about a source. The server picks them and their order (at most three). */
+export type CoordinationNotice = import("../../../../core/coordination/standing.js").Notice;
+/**
+ * An Overlap notice card (Phase 3): another live ticket changing the same files. The fields past
+ * the card's own are what `/api/issue` adds so the card can record Defer or Proceed and link the run.
+ */
+export type OverlapNotice = import("../../../../core/coordination/standing.js").OverlapNotice & {
+  pairKey: string;
+  policy: OverlapPolicy;
+  otherRepositoryId: string;
+  otherIssueId: string;
+  otherIdentifier: string;
+  otherWorkspace: string;
+  otherAgent: string | null;
+  files: string[];
+  provenance: Array<{ issue: OverlapFileProvenance; other: OverlapFileProvenance }>;
+  /** The live run working the other ticket, and its milestone group, when one is. */
+  runId: string | null;
+  groupKey: string | null;
+};
+/** Every notice card the drawer may get. */
+export type AnyNotice = CoordinationNotice | OverlapNotice;
+/** Where a ticket's claim on a file comes from: its branch diff, its worklog or its declared paths. */
+export interface OverlapFileProvenance {
+  path: string;
+  source: "branch" | "worklog" | "declared";
+  branchName: string | null;
+  at: string | null;
+}
+/** `queue.overlapPolicy`: warn lets both claims run, hold keeps the second from being handed out. */
+export type OverlapPolicy = import("../../../../core/settings-registry.js").OverlapPolicy;
+/** A recorded verification, not-affected or follow-up answer on a ticket. */
+export type VerificationRecord = ReturnType<StandingModule["verificationRecords"]>[number];
+export type SourceRevisionEntry = import("../../../../core/coordination/standing.js").ProducerStanding["history"][number];
+
+/**
+ * PHASE 4: THE SOURCE REVIEW (DESIGN-SPEC §4.10). The narrowed change of a source, the answers to
+ * it, the coordination gate blocks and the retraction registry. Aliases of core's own types where
+ * core exports them; the hand-written ones are pinned in test/contract-ui-types.test.ts.
+ */
+type SourceChangeModule = typeof import("../../../../core/coordination/source-change.js");
+type VerifyModule = typeof import("../../../../core/coordination/verify.js");
+/** One diff row: old and new line numbers, the sign column and the text. */
+export type DiffLine = import("../../../../core/coordination/source-change.js").DiffLine;
+/** A hunk: its `@@` header line and its rows. */
+export type DiffHunk = import("../../../../core/coordination/source-change.js").DiffHunk;
+/** A changed file: whether it is in what the selection watches, and its hunks when drawn open. */
+export type SourceChangeFile = import("../../../../core/coordination/source-change.js").SourceChangeFile;
+/** A ticket that uses the source, with its own coalesced base and how many changed files match it. */
+export type SourceChangeConsumer = import("../../../../core/coordination/source-change.js").SourceChangeConsumer;
+/** `GET /api/sources/change`: the comparison, its consumers and its files (`files: null` when not drawable here). */
+export type SourceChange = Awaited<ReturnType<SourceChangeModule["readSourceChange"]>>;
+/** How the change narrows to what an edge watches: `2 of 9 changed files match`, or spared entirely. */
+export type NarrowedMatch = import("../../../../core/coordination/standing.js").Narrowed;
+
+/** The four answers to a source revision. `withdraw` is a person's, never an agent's. */
+export type SourceAnswerKind = "verify" | "follow_up" | "not_affected" | "withdraw";
+/** One consumer's answer, as `answers[]` carries it. */
+export interface SourceAnswerRow {
+  /** The consumer ticket, `<workspace>:<ref>` from elsewhere. */
+  consumer: string;
+  workspace?: string;
+  kind: SourceAnswerKind;
+  /** Verify: a CI run URL (https), a ticket ref in any workspace, `attachment:<uuid>` or a note. */
+  evidence?: string[];
+  /** Not affected (required) and Withdraw. */
+  reason?: string;
+  /** Verify: a note beside the evidence; File follow-up: recorded on the follow-up verdict. */
+  note?: string;
+  /** Withdraw: the verdict id withdrawn (`VerificationRecord.id`). */
+  supersedes?: string;
+  /** File follow-up: the new ticket's title (defaults to one naming the consumer and revision) and description. */
+  title?: string;
+  description?: string;
+  allowDuplicate?: boolean;
+}
+/**
+ * `POST /api/sources/answer`. `expected` is the revision reviewed (a source that moved since is
+ * refused, `revision_conflict`); `expectedFrom` the base the change was measured from (a
+ * consumer no longer at it is refused, `conflict`). One answer inline, or several in `answers`.
+ */
+export type SourceAnswerInput = {
+  ws?: string;
+  /** The source's ticket, `<workspace>:<ref>` from elsewhere. */
+  source: string;
+  expected?: string | number;
+  expectedFrom?: string | number;
+  actor?: string;
+  acknowledgeRenumber?: boolean;
+} & (SourceAnswerRow | { answers: SourceAnswerRow[] });
+/** A recorded answer (`source_verdicts` row). */
+export type SourceVerdictRecord = import("../../../../core/source-verdicts.js").SourceVerdict;
+/** The follow-up ticket a `follow_up` answer filed, in the consumer's workspace. */
+export type FollowUpIssueRef = import("../../../../core/coordination/verify.js").FollowUpIssue;
+/** One answer's outcome. `already_decided` is someone else's answer at the same revision (E10). */
+export type SourceAnswerResult =
+  | { status: "recorded" | "replayed"; verdict: SourceVerdictRecord; issue?: FollowUpIssueRef; warnings?: string[] }
+  | { status: "created"; verdict: SourceVerdictRecord; issue: FollowUpIssueRef; warnings?: string[] }
+  | { status: "already_decided"; existing: SourceVerdictRecord };
+/** One consumer's outcome in a bulk answer; `refused` carries the error and never undoes the others (E9). */
+export type BulkSourceAnswerRow = import("../../../../core/coordination/verify.js").BulkAnswerResult;
+/** The bulk answer: the source, the revision answered and each consumer's outcome. */
+export type BulkSourceAnswerResult = Awaited<ReturnType<VerifyModule["bulkAnswerSource"]>>;
+
+/** The coordination gate blocks a flow can compose. Pinned against core in test/contract-ui-types.test.ts. */
+export const FLOW_GATE_BLOCKS = ["sources-current", "verified-current", "checkpoints-met"] as const;
+export type FlowGateBlock = (typeof FLOW_GATE_BLOCKS)[number];
+export type FlowGateBlocker = import("../../../../core/coordination/flow-gates.js").FlowGateBlocker;
+export type FlowGateResult = import("../../../../core/coordination/flow-gates.js").FlowGateResult;
+/** `GET /api/flow-gates/check`: whether every block passed, and each block's blockers and notes. */
+export interface FlowGateCheckResponse {
+  ref: string;
+  passed: boolean;
+  results: FlowGateResult[];
+}
+/** `GET /api/retractable`: what can be withdrawn, and whether only a person may. */
+export type RetractableActionInfo = import("../../../../core/coordination/retract.js").RetractableActionInfo;
+
+/** A Uses row: one source this ticket uses, where it stands against it. */
+export interface SourceUse {
+  type: "contract" | "may-affect";
+  source: string;
+  ref: string;
+  workspace: string | null;
+  kind: SourceDefinition["kind"] | null;
+  /** The paths this edge watches; empty watches the whole source. */
+  watches: string[];
+  /** What the source tracks (its paths, or its tag pattern), for the scope editor. Absent from an older server. */
+  sourceTracks?: string[];
+  /** How the move narrows to what it watches. Absent when nothing moved or the repository is not here. */
+  narrowed?: NarrowedMatch;
+  /** The open follow-up filed for the move: `Behind · follow-up EXE-563`. */
+  followUpRef?: string;
+  /** The follow-up that verified it: `Verified (r2) via EXE-563`. */
+  verifiedVia?: string;
+  pin: string | null;
+  verifiedAt: string | null;
+  revision: string | null;
+  state: PillState;
+  pill: RevisionPill;
+  compatibility: StandingVerdict;
+  verification: StandingVerdict;
+  hint: string | null;
+  speculative: boolean;
+}
+
+/** A Used by row on a source's card, with where that ticket stands (absent on an older server). */
+export type ProducerUsedBy = ProducerView["usedBy"][number] & Partial<{
+  pin: string | null; verifiedAt: string | null; state: PillState; pill: RevisionPill; compatibility: string; speculative: boolean;
+  watches: string[]; narrowed: NarrowedMatch; followUpRef: string; verifiedVia: string;
+}>;
+
+/** The Source card's view: the agreement, plus the revision now, its history and who is behind. */
+export type ProducerStandingView = Omit<ProducerView, "usedBy"> & { usedBy: ProducerUsedBy[] } & Partial<{
+  revision: string | null;
+  revisedAt: string | null;
+  commit: string | null;
+  verdict: StandingVerdict;
+  draft: { count: number; label: string; newestAt: string | null } | null;
+  lastFetchAt: string | null;
+  history: SourceRevisionEntry[];
+  behindCount: number;
+  mayBeBehindCount: number;
+  currentCount: number;
+  /** Tickets the narrowing spared: what they watch did not change. */
+  sparedCount: number;
+  standingIncomplete: boolean;
+}>;
+
+/** The resolver's gates on a ticket, and the notice cards standing adds to them. */
+export type TicketCoordinationView = Partial<import("../../../../core/coordination/resolver.js").TicketCoordination> & {
+  notices?: AnyNotice[];
+};
+export type SpeculativeContract = import("../../../../core/coordination/resolver.js").SpeculativeContract;
+export type AgreementRevoked = import("../../../../core/coordination/resolver.js").AgreementRevoked;
+
 export interface IssueDetail {
-  producer?: ProducerView;
+  producer?: ProducerStandingView;
+  /** The files another live ticket is also changing (Files touched cue). Absent when none. */
+  overlapFiles?: string[];
+  /** The readiness strip's five cells; null on a ticket with nothing to coordinate. Absent from an older server. */
+  readiness?: TicketReadiness | null;
+  /** Its recorded answers against its sources, newest first. */
+  verifications?: VerificationRecord[];
+  /** The sources it uses, each with its pill and verdict. */
+  uses?: SourceUse[];
   contractHolds?: import("../../../../core/coordination/resolver.js").ContractHold[];
   agentSession?: AgentSession;
   /** First worker checkout on a finished leaf. Absent on older servers. */
@@ -1311,7 +1512,7 @@ export interface IssueDetail {
   /** The instructions that reach this issue, nearest first: its own, its parents', its milestone's. */
   instructions: ResolvedInstruction[];
   crossBlockers: CrossBlocker[];
-  coordination?: import("../../../../core/coordination/resolver.js").TicketCoordination;
+  coordination?: TicketCoordinationView;
   claim: ClaimActivity | null;
   /** Estimate vs actual for this issue. What the Analytics tab renders. */
   timing: IssueTiming;
@@ -1526,8 +1727,13 @@ export interface GraphEdge {
   kind?: GraphEdgeKind;
   /** The edge comes from a breakdown row's depends-on, not a relation (scoped graph). */
   planned?: true;
-  /** The revisions an edge is behind its source by ("r1 → r2"): drawn amber. No producer sends it yet. */
+  /** The revisions an edge is behind its source by ("r1 → r2"): drawn amber. */
   behind?: { at: string; source: string } | null;
+  /** A contract or may-affect line's standing (STA-797): the revision it is at, the source's now, the state and the pill's words. */
+  revisionAt?: string | null;
+  sourceRevision?: string | null;
+  state?: PillState;
+  pill?: string;
 }
 
 export interface Graph {
@@ -1552,7 +1758,8 @@ export interface ScopedGraph extends Graph {
  * src/ui/server.ts's /api/action handler. Keep them in step.
  */
 export type ActionPayload =
-  | { type: "status"; status: IssueStatus; comment?: string }
+  /** `behindReason`: why it is marked done while behind its source (I-STA-9 §4.6); the server refuses without one. */
+  | { type: "status"; status: IssueStatus; comment?: string; behindReason?: string }
   /**
    * Claim the issue. `stealIfIdleSeconds` (C3) turns this into an explicit TAKEOVER: the
    * store hands the claim over only if the current holder has been silent at least that
@@ -1609,6 +1816,7 @@ export type ActionPayload =
       kind?: IssueKind;
       parent?: string;
       labels?: string[];
+      paths?: string[] | null;
       blockedBy?: string[];
       /**
        * Refs the NEW task should block — the inverse of `blockedBy`, added by R7
@@ -1645,7 +1853,7 @@ export type ActionPayload =
    * for a `null` to mean. Contrast `assignee`, which has its own action precisely
    * because clearing it IS a real and distinct fact.
    */
-  | { type: "update"; title?: string; priority?: IssuePriority; kind?: IssueKind; labels?: string[] }
+  | { type: "update"; title?: string; priority?: IssuePriority; kind?: IssueKind; labels?: string[]; paths?: string[] | null }
   /**
    * The explicit estimate write (`staple estimate`, MCP `set_estimate`): `estimateSeconds`
    * is required, and `null` is the only clear. Answers the issue plus
@@ -1759,6 +1967,8 @@ export interface CheckpointLink {
 }
 
 export interface MilestoneView {
+  /** Live overlaps among its members (Readiness, Worth knowing). Absent when none. */
+  overlaps?: MilestoneOverlap[];
   references?: import("../../../../core/milestone-references.js").MilestoneReference[];
   streams?: import("../../../../core/milestone-references.js").MilestoneStream[];
   checkpointLinks?: CheckpointLink[];
@@ -1785,13 +1995,73 @@ export interface MilestoneView {
 export interface MilestoneCoordination {
   workspaces?: string[];
   shows?: Record<"workspacesLine" | "streams" | "sources" | "readiness" | "checkpointsColumn" | "behind", boolean>;
-  tickets?: Array<{ workspace: string; identifier: string; category: StatusCategory | null; waitsOn: string[]; needsAgreement: boolean }>;
+  tickets?: Array<{ workspace: string; identifier: string; category: StatusCategory | null; waitsOn: string[]; needsAgreement: boolean; cue?: MemberCue }>;
   /** Lanes a person named: a workspace or an epic each, with the members that run in it. */
   streams?: MilestoneStream[];
   /** Sources the milestone's work tracks: what moved, and the revision each consumer was verified at. */
   sources?: TrackedSource[];
   /** "Verified with" edges: a ticket checked together with a checkpoint. */
   checkpointEdges?: CheckpointEdge[];
+  /** The readiness matrix, computed by the server: a row per stream and the All row. */
+  readiness?: MilestoneReadinessView;
+  /** One item per source revision the milestone's work is behind. */
+  behind?: BehindGroup[];
+  /** The band's Behind source line: `EXE-418 at r1 · 1 may be behind`. */
+  behindLine?: string | null;
+  /** Each checkpoint's revisions and whether it is to verify again. */
+  criteria?: CriterionStanding[];
+  /** Tickets of the milestone the narrowing spared on a move. */
+  sparedCount?: number;
+}
+
+/** A member's one cue on a stream card: `behind · r1` (warn), `may be behind · v1.20` (hollow). */
+export interface MemberCue {
+  text: string;
+  tone: StandingTone;
+  /** What the cue is about (core `CueKind`); absent on an older server and on a cue the page words itself. */
+  kind?: import("../../../../core/coordination/milestone-page.js").CueKind;
+  /** The producer a speculative cue is built against, for its tooltip and the Map. */
+  producer?: { ref: string; workspace: string | null; source: string };
+}
+
+export interface MilestoneReadinessView {
+  rows: StreamReadiness[];
+  all: { count: number; cells: TicketReadiness };
+}
+
+export interface StreamReadiness {
+  id: string;
+  name: string;
+  workspace: string;
+  from: string;
+  count: number;
+  cells: TicketReadiness;
+  tickets: Array<{ identifier: string; workspace: string; title: string | null; cells: TicketReadiness }>;
+}
+
+/** The work of a milestone behind one source revision. */
+export interface BehindGroup {
+  id: string;
+  source: { key: string; name: string; ref: string; workspace: string | null };
+  revision: string | null;
+  revisedAt: string | null;
+  tickets: Array<{
+    ref: string; workspace: string | null; title: string | null; status: string | null; at: string | null; verifiedAt: string | null; isDone: boolean;
+    watches?: string[]; narrowed?: NarrowedMatch;
+  }>;
+  behindCount: number;
+  /** Its tickets the narrowing spared on this move. */
+  sparedCount?: number;
+  outsideBehind: number;
+  mayBeBehindCount: number;
+}
+
+export interface CriterionStanding {
+  position: number;
+  revisions: import("../../../../core/milestone-goal.js").RevisionSnapshot[];
+  toReverify: boolean;
+  verdict?: "unknown";
+  why?: string | null;
 }
 
 export interface MilestoneStream {
@@ -1818,6 +2088,20 @@ export interface TrackedSource {
   usedBy?: number;
   incomplete?: boolean;
   consumers: SourceConsumer[];
+  /** Where its revisions come from, and where it stands now (STA-797). */
+  kind?: SourceDefinition["kind"] | null;
+  /** What it tracks: the agreed definition (repository and paths, the tag pattern), when readable. */
+  tracks?: SourceDefinition | null;
+  state?: "current" | "may_be_behind" | "not_tracked_here" | "unknown" | "none" | "unread";
+  verdict?: StandingVerdict;
+  draft?: { count: number; label: string; newestAt: string | null } | null;
+  draftCount?: number;
+  /** Consumers the narrowing spared: what they watch did not change. */
+  sparedCount?: number;
+  lastFetchAt?: string | null;
+  behindCount?: number;
+  mayBeBehindCount?: number;
+  outsideBehind?: number;
 }
 
 export interface SourceConsumer {
@@ -1829,6 +2113,16 @@ export interface SourceConsumer {
   status: StatusId;
   /** The revision it was verified at, or null when it never was. */
   verifiedAt: string | null;
+  /** The revision it started or was last checked at, its pill and verdict (STA-797). */
+  pin?: string | null;
+  state?: PillState;
+  pill?: RevisionPill;
+  compatibility?: string;
+  speculative?: boolean;
+  watches?: string[];
+  narrowed?: NarrowedMatch;
+  followUpRef?: string;
+  verifiedVia?: string;
 }
 
 export interface CheckpointEdge {
@@ -1867,7 +2161,7 @@ export type MilestoneListRow = Omit<MilestoneView, "members" | "goal"> & {
 export const CRITERION_VERDICTS = ["met", "unmet", "unknown"] as const;
 export type CriterionVerdict = (typeof CRITERION_VERDICTS)[number];
 
-export type EvidenceKind = "ticket" | "document" | "text";
+export type EvidenceKind = "ticket" | "document" | "text" | "url" | "attachment" | "revision";
 
 export interface EvidenceItem {
   kind: EvidenceKind;
@@ -1877,9 +2171,14 @@ export interface EvidenceItem {
   ref: string | null;
   /** The document key, for a document. */
   document: string | null;
+  /** The attachment id, or `<ref>@<revision>` for a revision. Absent for the older kinds. */
+  target?: string;
   /** The cited ticket's status now, for a ticket. */
   status: string | null;
-  /** Text always holds; a ticket holds while it is done; a document while it exists. */
+  /**
+   * Text, a URL and a revision always hold; a ticket holds while it is done; a document and an
+   * attachment while they exist.
+   */
   holds: boolean;
   /** Why it does not hold; null when it does. */
   problem: string | null;
@@ -1904,6 +2203,8 @@ export interface GoalCriterion {
   runId: string | null;
   /** Why `verdict` reads `unknown`; null when the mark stands. */
   why: string | null;
+  /** True when a met checkpoint lapsed because a linked source made a confirmed move. */
+  toReverify?: boolean;
 }
 
 export interface GoalCounts {
@@ -1980,6 +2281,20 @@ export const QUEUE_ELIGIBILITIES = [
 ] as const;
 export type QueueEligibility = (typeof QUEUE_ELIGIBILITIES)[number];
 
+/** A live overlap among a milestone's members, from `/api/milestone`. */
+export interface MilestoneOverlap {
+  pairKey: string;
+  policy: OverlapPolicy;
+  files: string[];
+  tickets: Array<{
+    repositoryId: string; workspace: string; issueId: string; identifier: string; title: string;
+    agent: string | null; member: boolean; runId: string | null; groupKey: string | null;
+  }>;
+}
+
+/** What the queue knows about a row's coordination (`detail.coordination`): every part is optional. */
+export type QueueRowCoordination = import("../../../../core/queue-store.js").QueueRowCoordination;
+
 export interface QueueEntry {
   issueId: string;
   identifier: string;
@@ -2029,7 +2344,36 @@ export interface EffectiveQueueRow {
   claim: ClaimActivity | null;
   /** A sentence for a human; null when the row is eligible. */
   reason: string | null;
-  detail: Record<string, unknown> | null;
+  /** Machine-readable reasons and any coordination facts, including on eligible rows. */
+  detail: (Record<string, unknown> & { coordination?: QueueRowCoordination }) | null;
+  /** A milestone member in another workspace, shown read-only: it is taken from that workspace's queue. */
+  foreign?: boolean;
+  /** The row's workspace, on a milestone row placed in a stream. */
+  workspace?: string | null;
+  /** The milestone stream the row runs in, when the milestone names streams. */
+  streamKey?: string | null;
+  streamName?: string | null;
+  /**
+   * Where the ticket came from: `source_review` is a review Staple filed for a moved source,
+   * `finding` a ticket found in another. Absent on a foreign row and from an older server.
+   */
+  originKind?: string;
+  originId?: string | null;
+  /** Source review metadata on a `source_review` queue row when coordination is on. */
+  review?: {
+    consumerId: string;
+    consumerRef: string;
+    sourceRepositoryId: string;
+    sourceIssueId: string;
+    sourceRef: string;
+    sourceName: string;
+    fromLabel: string;
+    toLabel: string;
+    matched: number | null;
+    total: number | null;
+    watches: string[];
+  };
+  reviewSummary?: string;
   /** The milestone target date this row inherits. Explains urgency; never reorders. */
   dueAt: string | null;
   /**
@@ -2046,6 +2390,8 @@ export interface EffectiveQueueRow {
 export interface QueueView {
   /** The CAS base every mutation is checked against. */
   revision: number;
+  /** The workspace's `queue.overlapPolicy`. Absent from an older server. */
+  overlapPolicy?: OverlapPolicy;
   entries: QueueEntry[];
   effective: EffectiveQueueRow[];
   /** Only on an enqueue: the issue was already in the plan and nothing was written. */
@@ -3716,10 +4062,27 @@ export type RunStopReason = (typeof RUN_STOP_REASONS)[number];
 export const RUN_WAIT_REASONS = ["paused", "waiting_on_others", "out_of_order"] as const;
 export type RunWaitReason = (typeof RUN_WAIT_REASONS)[number];
 
+/**
+ * `milestone-ref`: this workspace's part of a milestone another workspace owns. `issueId` is the
+ * milestone's id in its owner workspace, never a local issue.
+ */
 export type RunScope =
   | { kind: "queue" }
   | { kind: "follow_ups" }
-  | { kind: "issue" | "milestone"; issueId: string; identifier: string | null };
+  | { kind: "issue" | "milestone"; issueId: string; identifier: string | null }
+  | { kind: "milestone-ref"; repositoryId: string; issueId: string; identifier: string | null; ownerWorkspace: string | null };
+
+/** A contract a ticket was built against while its producer was agreed and not done. */
+export interface RunSpeculativeContract {
+  producerIssueId: string;
+  producerRepositoryId: string | null;
+  producerWorkspace: string | null;
+  producerIdentifier: string;
+  sourceName: string;
+  revisionLabel: string | null;
+  commitSha: string | null;
+  producerStatus: string | null;
+}
 
 export interface RunTicket {
   seq: number;
@@ -3730,6 +4093,26 @@ export interface RunTicket {
   reason: string | null;
   attemptId: string | null;
   recordedAt: string | null;
+  /** The workspace the ticket was taken in; null on a ticket taken before it was recorded. */
+  workspace: string | null;
+  /** The speculative contracts when the run took it: the cue stays after the producer finishes. */
+  speculative: RunSpeculativeContract[] | null;
+}
+
+/** A workspace a milestone run needs that this computer cannot read. */
+export interface RunNotHere {
+  status: "not_here";
+  workspace: string;
+  repositoryId: string;
+}
+
+/** A milestone member in another workspace that is still open. */
+export interface RunForeignMember {
+  workspace: string;
+  repositoryId: string;
+  issueId: string;
+  identifier: string;
+  status: string | null;
 }
 
 export interface RunBudget {
@@ -3761,6 +4144,8 @@ export interface Run {
   followUps?: import("../../../../core/run-store.js").Run["followUps"];
   id: string;
   actor: string;
+  /** The person who started the run, else null. */
+  startedBy: string | null;
   scope: RunScope;
   state: RunState;
   budget: RunBudget;
@@ -3807,6 +4192,8 @@ export interface RunFacts {
   scopeGone?: string | null;
   goal?: RunGoalFacts | null;
   planSteps?: PlanStepData[];
+  foreignWaiting?: RunForeignMember[];
+  notHere?: RunNotHere[];
 }
 
 /** What the goal check reads: the criteria counts and the room left under the cap. */
@@ -3858,8 +4245,47 @@ export interface RunIssue {
   kind: string;
 }
 
+/** Grouped milestone runs (`/api/runs` `groups`): the live runs working one milestone across workspaces. */
+type MilestoneRunsModule = typeof import("../../../../core/coordination/milestone-runs.js");
+export type UncheckedBranch = import("../../../../core/coordination/overlap.js").UncheckedBranch;
+/** Older group responses omit the list when a branch could not be checked. */
+export type MilestoneRunGroup = Omit<import("../../../../core/coordination/milestone-runs.js").MilestoneRunGroup, "uncheckedBranches"> & {
+  uncheckedBranches?: UncheckedBranch[];
+};
+type OverlapPair = import("../../../../core/coordination/overlap.js").OverlapPair;
+/** GET /api/overlaps adds each workspace's policy to its observed pairs. */
+export interface WorkspaceOverlaps {
+  overlaps: Array<OverlapPair & { policy: OverlapPolicy }>;
+  uncheckedBranches: UncheckedBranch[];
+}
+export type GroupedRun = import("../../../../core/coordination/milestone-runs.js").GroupedRun;
+export type GroupedOverlap = import("../../../../core/coordination/milestone-runs.js").GroupedOverlap;
+export type HeldBeforeTake = import("../../../../core/coordination/milestone-runs.js").HeldBeforeTake;
+export type GroupedTiles = import("../../../../core/coordination/milestone-runs.js").GroupedTiles;
+export type GroupedTicketTaken = import("../../../../core/coordination/milestone-runs.js").GroupedTicketTaken;
+export type GroupedUpNext = import("../../../../core/coordination/milestone-runs.js").GroupedUpNext;
+export type GroupedHeld = import("../../../../core/coordination/milestone-runs.js").GroupedHeld;
+/** What Pause all and Stop all answer: the runs acted on, and the groups as they now stand. */
+export type RunGroupAction = ReturnType<MilestoneRunsModule["pauseMilestoneRunGroup"]> & { groups: MilestoneRunGroup[] };
+
+/** A person's Defer or Proceed on an overlap (`POST /api/overlaps/decide`). */
+export type OverlapDecision = import("../../../../core/coordination/overlap.js").OverlapDecision;
+export interface OverlapDecisionInput {
+  /** The workspace of `issueId`: the ticket being deferred or let proceed. */
+  ws?: string;
+  issueId: string;
+  otherRepositoryId: string;
+  otherIssueId: string;
+  otherIdentifier: string;
+  files: string[];
+  decision: "defer" | "proceed";
+  actor?: string;
+}
+
 export interface RunEntry {
   agentSession?: AgentSession;
+  /** The run's workspace's `queue.overlapPolicy`. */
+  overlapPolicy?: "warn" | "hold";
   scopeProgress: { total: number; done: number; active: number; review: number } | null;
   workspace: string;
   /** The run's name: its epic or milestone's title, or for a queue run the work it took ("Queue: …"). */
@@ -4043,6 +4469,8 @@ export interface CloudLinkJoinStarted extends CloudJoinStarted {
  */
 export interface AttentionRow {
   incoming?: import("../../../../core/integrations/issue-inbox.js").IncomingReport;
+  /** An Overlap row's pair: what its dismissal (Proceed anyway) records, and the run it links. */
+  meta?: AttentionOverlapMeta;
   key: string;
   workspace: string;
   kind: string;
@@ -4056,11 +4484,19 @@ export interface AttentionRow {
   detail: string;
   since: string;
   ageSeconds: number;
-  action: { verb: "review" | "open" | "unblock" | "inspect" | "resolve"; label: string; command: string };
+  action: { verb: AttentionVerb; label: string; command: string };
   dismissible: boolean;
+  /** Rows that share a group are one fact seen from several workspaces (`behind:<source>@<revision>`). */
+  group?: string;
+  /** The tickets a grouped row is about: one row per source revision unfolds into them. */
+  children?: AttentionChild[];
   /** Reserved for Flows (`AttentionStage`): the row is a ticket that reached a person's stage. */
   stage?: AttentionStage | null;
 }
+
+export type AttentionChild = import("../../../../core/attention.js").AttentionChild;
+export type AttentionVerb = import("../../../../core/attention.js").AttentionVerb;
+export type AttentionOverlapMeta = NonNullable<import("../../../../core/attention.js").AttentionRow["meta"]>;
 
 export interface AttentionList {
   rows: AttentionRow[];

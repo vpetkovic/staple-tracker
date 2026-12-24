@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { stmt } from "../db.js";
 import { milestoneFields, reconcileStreams, streamMatches, type TypedEdge } from "./coordination-fields.js";
 
 /** A blocker's original attribution travels with its UUID, including on conflict resolution. */
@@ -84,7 +85,7 @@ export function writeMilestoneCoordination(db: DatabaseSync, owner: string, payl
 }
 
 export function milestoneReferences(db: DatabaseSync, owner: string) {
-  return db.prepare(`SELECT repository_id AS repositoryId, issue_id AS issueId, identifier, stream_key AS streamKey,
+  return stmt(db, `SELECT repository_id AS repositoryId, issue_id AS issueId, identifier, stream_key AS streamKey,
     rank, added_by AS addedBy, added_at AS addedAt, note FROM milestone_refs
     WHERE milestone_id = ? ORDER BY rank, repository_id, issue_id`).all(owner) as Array<{
     repositoryId: string; issueId: string; identifier: string; streamKey: string | null;
@@ -93,7 +94,7 @@ export function milestoneReferences(db: DatabaseSync, owner: string) {
 }
 
 export function milestoneStreams(db: DatabaseSync, owner: string) {
-  const rows = db.prepare(`SELECT key, name, kind, repository_id AS repositoryId, epic_issue_id AS epicIssueId,
+  const rows = stmt(db, `SELECT key, name, kind, repository_id AS repositoryId, epic_issue_id AS epicIssueId,
     epic_identifier AS epicIdentifier, rank, matches FROM milestone_streams WHERE milestone_id = ? ORDER BY rank, key`).all(owner) as Array<{
     key: string; name: string; kind: "workspace" | "epic"; repositoryId: string;
     epicIssueId: string | null; epicIdentifier: string | null; rank: number; matches: string | null;
@@ -114,7 +115,7 @@ export function reconcileStoredStreams(db: DatabaseSync, owner: string, change: 
 }
 
 export function milestoneCheckpointLinks(db: DatabaseSync, owner: string) {
-  return db.prepare(`SELECT criterion_id AS criterionId, position, criterion_text AS criterionText,
+  return stmt(db, `SELECT criterion_id AS criterionId, position, criterion_text AS criterionText,
     repository_id AS repositoryId, issue_id AS issueId, identifier, added_by AS addedBy, added_at AS addedAt
     FROM milestone_checkpoint_links WHERE milestone_id = ? ORDER BY criterion_id, repository_id, issue_id`).all(owner) as Array<{
     criterionId: string; position: number; criterionText: string; repositoryId: string; issueId: string;

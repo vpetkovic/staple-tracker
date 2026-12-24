@@ -10,7 +10,7 @@
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { reorderQueue } from "@/lib/api";
+import { decideOverlap, reorderQueue } from "@/lib/api";
 import type { IssueRow, QueueView as QueueViewData } from "@/lib/types";
 import { row } from "@/components/task-list/fixtures";
 import { describeRefusal } from "@/lib/refusal";
@@ -18,8 +18,21 @@ import { effective, entry, followUpExample, queue, workedExample } from "./fixtu
 import { planRows, nextEligible, skippedBefore } from "./queue-model";
 import { NO_FOLDS, sectionLayout, type SectionFolds } from "./queue-lines";
 import { queueSummary } from "./queue-summary";
-import { whyNext } from "./queue-words";
-import { BandHead, ConflictBanner, NextRow, PageStrip, PolicyTag, QueueSkeleton, SectionHeader, Standing, type NextState } from "./QueueParts";
+import { deferFor, whyNext } from "./queue-words";
+import {
+  BandHead,
+  ConflictBanner,
+  NextRow,
+  OverlapPolicyCard,
+  OverlapPolicyTag,
+  PageStrip,
+  PolicyTag,
+  PolicyTags,
+  QueueSkeleton,
+  SectionHeader,
+  Standing,
+  type NextState,
+} from "./QueueParts";
 import { SectionBody, type SectionBodyProps } from "./QueueSection";
 import { Meter } from "./QueueRow";
 import { PROGRESS_COLOR } from "@/views/progress-palette";
@@ -480,6 +493,159 @@ describe("arranging STA-31, STA-66 and STA-146 in that plan order", () => {
     const expansion = html.indexOf('data-queue-expansion="STA-66"');
     expect(expansion).toBeGreaterThan(positions[1]!);
     expect(expansion).toBeLessThan(positions[2]!);
+  });
+});
+
+// ---------- Phase 3: coordination on the Queue page (DESIGN-SPEC §4.11, C8) ----------
+
+const OVERLAP = {
+  otherIdentifier: "EXE-532", otherWorkspace: "exercises-api", otherAgent: "opus-b", files: ["src/api/routes.ts"],
+  predicted: true, held: false, pairKey: "pair-1", otherRepositoryId: "repo-exe", otherIssueId: "id-EXE-532",
+};
+
+/** A milestone entry expanding to rows with coordination facts. */
+function coordinatedPlan(): QueueViewData {
+  const under = { via: "EXE-100", milestonePath: ["EXE-100"], planPosition: 1 };
+  return queue({
+    overlapPolicy: "warn",
+    entries: [entry({ identifier: "EXE-100", kind: "milestone", title: "Exercise library v2" })],
+    effective: [
+      effective({ identifier: "EXE-530", position: 1, ...under, detail: { coordination: { speculative: [{ producerIdentifier: "EXE-524", producerWorkspace: null, sourceName: "API", revisionLabel: "r1", commitSha: null }] } } }),
+      effective({ identifier: "EXE-531", position: 2, ...under, eligibility: "blocked", detail: { blockers: [], coordination: { waitsOnAgreement: [{ producerIdentifier: "EXE-524", workspace: null, state: "draft", reason: "draft" }] } } }),
+      effective({
+        identifier: "EXE-533", position: 3, ...under, eligibility: "claimed", status: "in_progress",
+        detail: { heldBy: "opus-a", idleSeconds: 30, coordination: { agreementRevoked: [{ producerIdentifier: "EXE-524", sourceName: "API", state: "revoked", by: "VP", at: null, reason: null }] } },
+      }),
+      effective({ identifier: "EXE-534", position: 4, ...under, detail: { coordination: { overlap: OVERLAP } } }),
+      effective({ identifier: "EXE-535", position: 5, ...under, eligibility: "blocked", detail: { coordination: { overlap: { ...OVERLAP, held: true } } } }),
+    ],
+  });
+}
+
+describe("the state column with coordination facts", () => {
+  const html = renderSection(coordinatedPlan());
+  const rowOf = (id: string) => {
+    const at = html.indexOf(`data-queue-tree-row="${id}"`);
+    return html.slice(at, html.indexOf('role="listitem"', at + 10) > 0 ? html.indexOf('role="listitem"', at + 10) : undefined);
+  };
+
+  it("draws speculative with the neutral fast-forward cue and its producer as a link", () => {
+    const row = rowOf("EXE-530");
+    expect(row).toContain('data-queue-cue="speculative"');
+    expect(row).toContain("q-cue-speculative");
+    expect(row).toMatch(/speculative, against <\/span><button[^>]*data-queue-jump="EXE-524"[^>]*>EXE-524<\/button><span> r1/);
+  });
+
+  it("links the producer an agreement holds a row on", () => {
+    const row = rowOf("EXE-531");
+    expect(row).toContain("Waits on agreement · ");
+    expect(row).toContain('data-queue-jump="EXE-524"');
+    expect(row).not.toContain("Blocked on a person");
+  });
+
+  it("puts agreement revoked in the warn tone after the holder", () => {
+    expect(rowOf("EXE-533")).toMatch(/Working · (<!-- -->)?opus-a[\s\S]*class="q-warn" data-queue-warn="">agreement revoked</);
+  });
+
+  it("draws an overlap with the amber triangle, the other ticket a link, held or not", () => {
+    expect(rowOf("EXE-534")).toContain('data-queue-cue="overlap"');
+    expect(rowOf("EXE-534")).toMatch(/overlaps <\/span><button[^>]*data-queue-jump="EXE-532"[\s\S]*on 1 file/);
+    expect(rowOf("EXE-535")).toMatch(/Held · overlaps <\/span><button[^>]*data-queue-jump="EXE-532"/);
+    expect(html).not.toMatch(/conflict/i);
+  });
+
+  it("says each phrase whole to a screen reader", () => {
+    expect(html).toMatch(/aria-label="#1 EXE-530 [^"]*, Ready, speculative, against EXE-524 r1, next pick"/);
+    expect(html).toMatch(/aria-label="#4 EXE-534 [^"]*, Ready, overlaps EXE-532 on 1 file"/);
+  });
+
+  it("draws no cue on a row with no coordination", () => {
+    expect(renderSection()).not.toContain("data-queue-cue");
+  });
+});
+
+describe("the overlap policy's tag", () => {
+  it("sits beside the order's tag, saying warn or hold", () => {
+    const warn = renderToStaticMarkup(
+      <PolicyTags>
+        <PolicyTag policy="advisory" workspace="staple" onOpenSettings={noop} />
+        <OverlapPolicyTag policy="warn" workspace="staple" onOpenSettings={noop} />
+      </PolicyTags>,
+    );
+    expect(warn).toMatch(/class="q-tags"[\s\S]*Advisory order[\s\S]*data-queue-overlap-policy="warn"[^>]*>Overlaps: warn</);
+    const hold = renderToStaticMarkup(<OverlapPolicyTag policy="hold" workspace="staple" onOpenSettings={noop} />);
+    expect(hold).toContain('data-queue-overlap-policy="hold"');
+    expect(hold).toContain("q-tag-strict");
+    expect(hold).toContain("Overlaps: hold");
+  });
+
+  it("opens C8's explanation of each policy and the way to Settings", () => {
+    const warn = renderToStaticMarkup(<OverlapPolicyCard policy="warn" workspace="staple" onOpenSettings={noop} />);
+    expect(warn).toContain("Two claims on one file are allowed. Both agents are told and the Inbox gets a row.");
+    expect(warn).toContain("Change in Settings");
+    const hold = renderToStaticMarkup(<OverlapPolicyCard policy="hold" workspace="staple" onOpenSettings={noop} />);
+    expect(hold).toContain("A ticket that would change a file another live claim is changing is not handed out until that claim ends.");
+    expect(hold).toContain("Change in Settings");
+  });
+});
+
+describe("a milestone's streams and another workspace's members", () => {
+  const under = { via: "EXE-100", milestonePath: ["EXE-100"], planPosition: 1 };
+  const view = queue({
+    entries: [entry({ identifier: "EXE-100", kind: "milestone" })],
+    effective: [
+      effective({ identifier: "EXE-540", position: 1, ...under, eligibility: "blocked", detail: { blockers: ["EXE-539"] }, streamKey: "api", streamName: "API", workspace: "exercises-api" }),
+      effective({ identifier: "FDS-44", position: 1, ...under, foreign: true, eligibility: "eligible", streamKey: "spec", streamName: "Spec", workspace: "fds" }),
+    ],
+  });
+  const html = renderSection(view);
+
+  it("captions each stream, another workspace's with its tile and where its work is taken", () => {
+    expect(html).toMatch(/data-queue-stream="API"[\s\S]*>API</);
+    expect(html).toMatch(/data-queue-stream="Spec" data-queue-stream-foreign=""[\s\S]*data-queue-ws-tile="fds"[^>]*>F<[\s\S]*Spec · workspace fds · taken from the fds queue/);
+  });
+
+  it("draws another workspace's member read-only: its tile before the reference, no number, no menu", () => {
+    const at = html.indexOf('data-queue-tree-row="FDS-44"');
+    const row = html.slice(at);
+    expect(row).toMatch(/^data-queue-tree-row="FDS-44"[^>]*data-queue-foreign="fds"[^>]*class="q-row q-task q-foreign"/);
+    expect(row).toMatch(/data-queue-ws-tile="fds"[^>]*>F<\/span><span class="q-ref">FDS-44/);
+    expect(row).toMatch(/class="q-ord"[^>]*><\/span>/);
+    expect(row).not.toContain('data-queue-menu="FDS-44"');
+    expect(html).toContain('data-queue-menu="EXE-540"');
+  });
+
+  it("never makes another workspace's ready member the next pick here", () => {
+    expect(nextEligible(view.effective)).toBeNull();
+    expect(queueSummary(view.effective).planned).toBe(1);
+  });
+});
+
+describe("Defer, on a row that overlaps a live claim", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is offered for the other ticket only on a row with an overlap that is not yet deferred", () => {
+    const overlapping = effective({ identifier: "EXE-534", detail: { coordination: { overlap: OVERLAP } } });
+    expect(deferFor(overlapping)).toBe("EXE-532");
+    expect(deferFor(effective({ identifier: "EXE-530" }))).toBeNull();
+    expect(deferFor({ ...overlapping, foreign: true })).toBeNull();
+    const deferred = effective({
+      identifier: "EXE-534",
+      detail: { coordination: { overlap: OVERLAP, deferred: { otherIdentifier: "EXE-532", otherWorkspace: "x", files: [], by: "VP", at: "", pairKey: "p" } } },
+    });
+    expect(deferFor(deferred)).toBeNull();
+  });
+
+  it("records the decision for the row against the other ticket and its files", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return { ok: true, status: 200, statusText: "OK", json: async () => ({ decision: {} }) } as Response;
+    });
+    await decideOverlap({ ws: "exercises-api", issueId: "id-EXE-534", otherRepositoryId: "repo-exe", otherIssueId: "id-EXE-532", otherIdentifier: "EXE-532", files: ["src/api/routes.ts"], decision: "defer" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe("/api/overlaps/decide");
+    expect(calls[0]!.body).toMatchObject({ ws: "exercises-api", issueId: "id-EXE-534", otherIssueId: "id-EXE-532", otherIdentifier: "EXE-532", files: ["src/api/routes.ts"], decision: "defer" });
   });
 });
 

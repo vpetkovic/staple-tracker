@@ -1,4 +1,4 @@
-import { MapUsage } from "./MilestoneMap";
+import { MapSpeculative, MapUsage } from "./MilestoneMap";
 /**
  * One ticket on the canvas, in the ONE card grammar both workflows share (STA-789).
  *
@@ -122,6 +122,7 @@ export const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskFlowNode>
           ) : null}
           <span className="staple-node-ready">Ready</span>
           {tile ? <NodeWorkspaceTile node={node} /> : null}
+          <MapSpeculative node={node} />
           <MapUsage node={node} />
         </span>
       </div>

@@ -36,6 +36,9 @@ import { migration as m032 } from "./032-pickup-hold.js";
 import { migration as m033 } from "./033-gate-recall.js";
 import { migration as m034 } from "./034-coordination.js";
 import { migration as m035 } from "./035-stream-matches.js";
+import { migration as m036 } from "./036-source-verdicts.js";
+import { migration as m037 } from "./037-phase3-scheduling-overlap-runs.js";
+import { migration as m038 } from "./038-phase4-relation-scope.js";
 
 /**
  * The workspace database — the per-repo (or global) task store.
@@ -90,13 +93,15 @@ import { migration as m035 } from "./035-stream-matches.js";
  * `issues` column, set once an idea is made more complete while raw, that rides the `issue` entity as a field, like 021's. 030 (idea blockers)
  * follows: `plan_blockers`, one row per edge between plan records, each a field of the blocked record's `milestone` entity, like 020's links.
  * 031 (hot-path indexes) follows: nine indexes on `events`, `issues`, `plan_links`, `external_resources` and `runs`, local to the
- * file, no table touched and nothing replicated.
+ * file, no table touched and nothing replicated. 036 (source verdicts) follows: `source_verdicts`, the consumer's append-only
+ * pin and verification log, one row per create-only `verdict` entity (protocol 6), and one nullable
+ * `milestone_criterion_marks` column, the revisions a mark was judged against, riding the mark's `criterion<n>` field.
  */
 export const WORKSPACE_TARGET: MigrationTarget = {
   label: "workspace database",
   // `issues` has existed since version 1, so its absence means an empty file.
   sentinelTable: "issues",
-  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032, m033, m034, m035],
+  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032, m033, m034, m035, m036, m037, m038],
   consolidated: CONSOLIDATED_DDL,
 };
 

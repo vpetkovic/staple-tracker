@@ -173,12 +173,12 @@ describe("review round", () => {
     expect(showsQueue(detail({ issue: issue({ kind: "epic", status: "done" }) }), "feature")).toBe(false);
     expect(showsQueue(started, "milestone")).toBe(false);
     const context = { ...actionContextOf(started, { worker: null, person: null }), order: ["todo", "in_progress", "done"], categoryOf: statusCategory, labelOf: (s: string) => s };
-    expect(primaryItem(context).id).toBe("done");
+    expect(primaryItem(context)?.id).toBe("done");
     expect(overflowItems(context).some((item) => item.id === "done")).toBe(false);
     expect(displacedDone(context).map((item) => item.id)).toEqual(["done"]);
     // Where the primary is not Mark done, nothing is added.
     const todo = { ...context, issue: { ...context.issue, status: "todo" as const } };
-    expect(primaryItem(todo).id).not.toBe("done");
+    expect(primaryItem(todo)?.id).not.toBe("done");
     expect(displacedDone(todo)).toEqual([]);
   });
 

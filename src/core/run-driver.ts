@@ -57,6 +57,11 @@
  * claim leaving the session's hands, and is skipped in silence; any other refusal is
  * reported once per session (`attempt_heartbeat_failed`) and the session goes on.
  *
+ * The heartbeat also answers what overlap detection sees: another live ticket changing the
+ * same files (`overlap_warning`), or a person's Defer asking the session to release its ticket
+ * at the next handoff (`release_requested`). Each is reported once per session and is advice
+ * only: the driver never kills or interrupts a live session over an overlap.
+ *
  * ## No git
  *
  * The driver spawns exactly one kind of process, the provider's session, and runs no
@@ -202,6 +207,13 @@ export type DriveEvent =
   | { event: "take"; ref: string; title: string; resumed: boolean; why: string; recorded: ContinueAnswer["recorded"] }
   | { event: "session_started"; ref: string; pid: number; command: string; brief: string; stdout: string; stderr: string }
   | { event: "attempt_heartbeat_failed"; ref: string; message: string }
+  /**
+   * Advisory, read off the session's heartbeat: another live ticket changes the same files. Said
+   * once per pair and file set per session; the session goes on.
+   */
+  | { event: "overlap_warning"; ref: string; overlaps: Array<{ pairKey: string; otherRef: string; otherWorkspace: string; otherAgent: string | null; files: string[] }> }
+  /** A person deferred the session's ticket for an overlap: release it at the next handoff. Said once per request; never ends the session. */
+  | { event: "release_requested"; ref: string; otherIdentifier: string; by: string; message: string }
   | { event: "session_ended"; ref: string; ended: SessionResult["ended"]; exitCode: number | null; signal: string | null; seconds: number; outcome: RunTicketOutcome | null; reason: string | null }
   | { event: "wait"; reason: string; message: string; retryAfterSeconds: number; recorded: ContinueAnswer["recorded"] }
   | { event: "stop"; reason: string; message: string; detail: Record<string, unknown>; recorded: ContinueAnswer["recorded"] };
@@ -392,6 +404,7 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
           instructionsChanged: answer.instructionsChanged,
           instructionsFile: `${stem}.instructions.json`,
           planSteps: answer.planSteps,
+          coordination: answer.coordination,
         }),
         brief_file: `${stem}.brief.md`,
         workspace: options.cwd,
@@ -513,11 +526,27 @@ function attemptHeartbeat(options: DriveOptions, ref: string, actor: string): ()
   const everyMs = options.attemptHeartbeatMs ?? ATTEMPT_HEARTBEAT_MS;
   let last = -Infinity;
   const reported = new Set<string>();
+  // Coordination feedback the heartbeat carries, each said once per session. Never a reason to end it.
+  const told = new Set<string>();
   return () => {
     if (Date.now() - last < everyMs) return;
     last = Date.now();
     try {
-      options.store.recordAttemptEvent(ref, "heartbeat", actor, { role: "worker" });
+      const beat = options.store.recordAttemptEvent(ref, "heartbeat", actor, { role: "worker" });
+      const fresh = (beat.overlapWarnings ?? []).filter((pair) => !told.has(`overlap:${pair.pairKey}`));
+      if (fresh.length > 0) {
+        for (const pair of fresh) told.add(`overlap:${pair.pairKey}`);
+        options.report({
+          event: "overlap_warning",
+          ref,
+          overlaps: fresh.map((pair) => ({ pairKey: pair.pairKey, otherRef: pair.other.identifier, otherWorkspace: pair.other.workspace, otherAgent: pair.other.checkoutAgent, files: pair.files })),
+        });
+      }
+      const release = beat.releaseRequested;
+      if (release && !told.has(`release:${release.otherWorkspace}:${release.otherIdentifier}:${release.at}`)) {
+        told.add(`release:${release.otherWorkspace}:${release.otherIdentifier}:${release.at}`);
+        options.report({ event: "release_requested", ref, otherIdentifier: release.otherIdentifier, by: release.by, message: release.message });
+      }
     } catch (error) {
       // Not the session's to keep live any more: it handed the ticket on, released it, or lost it.
       if (error instanceof StapleError && error.code === "conflict") return;

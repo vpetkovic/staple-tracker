@@ -1,6 +1,6 @@
 import "./quiet-sqlite-warning.js";
 import { relationHelp } from "./core/coordination/relation-questions.js";
-import { agentCoordination } from "./core/coordination/resolver.js";
+import { listWorkspaceOverlaps } from "./core/coordination/overlap.js";
 import { hubWorkspaces } from "./core/integrations/mapping.js";
 import { IntegrationOperations, integrationCommandSchema, INTEGRATION_READ_ACTIONS, INTEGRATION_WRITE_ACTIONS, INTEGRATION_CONFIG_ACTIONS } from "./core/integrations/operations.js";
 /**
@@ -24,9 +24,13 @@ import { z } from "zod";
 import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } from "./core/workspace.js";
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
+import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS } from "./core/coordination/flow-gates.js";
+import { primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
+import { readSourceChange } from "./core/coordination/source-change.js";
+import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
-import { CRITERION_VERDICTS, PACE_VERDICTS } from "./core/milestone-goal.js";
+import { CRITERION_VERDICTS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -326,7 +330,7 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
     (...args: unknown[]) => {
       const result = cb(...args);
       const first = args[0] as { ws?: unknown; action?: unknown } | undefined;
-      if (name === "link_tasks" && first?.action === "check") return result;
+      if ((name === "link_tasks" || name === "relate") && first?.action === "check") return result;
       const ws = typeof first?.ws === "string" ? first.ws : undefined;
       const fire = (value: unknown) => {
         if ((value as { isError?: boolean } | null)?.isError !== true) autoSync.postWrite(ws);
@@ -513,6 +517,11 @@ function fail(error: unknown) {
 
 type ToolResult = ReturnType<typeof ok> | ReturnType<typeof fail>;
 
+async function runAsync(fn: () => Promise<unknown>): Promise<ToolResult> {
+  try { return ok(await fn()); }
+  catch (error) { return fail(error); }
+}
+
 function run(fn: () => unknown): ToolResult {
   try {
     return ok(fn());
@@ -669,7 +678,44 @@ const draftSchema = z.boolean().optional().describe("True for an unpromoted idea
  * against this at call time and fails the call on mismatch, so the shape is pinned
  * to the Issue interface below — drift breaks typecheck, not a live tool call.
  */
+const pathsSchema = z.array(z.string()).optional().describe("Relative paths or patterns this ticket may change. An empty list clears them.");
+const overlapTicketSchema = z.object({
+  repositoryId: z.string(), workspace: z.string(), issueId: z.string(), identifier: z.string(),
+  title: z.string(), checkoutAgent: z.string().nullable(),
+});
+const overlapsSchema = z.array(z.object({
+  pairKey: z.string(), issue: overlapTicketSchema, other: overlapTicketSchema, files: z.array(z.string()),
+  matches: z.array(z.record(z.unknown())),
+}));
+const progressFeedbackShape = {
+  overlapWarnings: overlapsSchema.optional(),
+  releaseRequested: z.object({
+    otherIdentifier: z.string(), otherWorkspace: z.string(), files: z.array(z.string()),
+    by: z.string(), at: z.string(), message: z.string(),
+  }).nullable().optional(),
+};
+const sourceReviewShape = z.object({
+  consumerId: z.string(), consumerRef: z.string(), sourceRepositoryId: z.string(), sourceIssueId: z.string(),
+  sourceRef: z.string(), sourceName: z.string(), fromLabel: z.string(), toLabel: z.string(),
+  matched: z.number().nullable(), total: z.number().nullable(), watches: z.array(z.string()),
+});
+const guidanceShape = {
+  reviews: z.array(sourceReviewShape).optional(),
+  speculative: z.array(z.object({
+    producerIssueId: z.string().optional(), producerRepositoryId: z.string().nullable().optional(), producerStatus: z.string().nullable().optional(),
+    producerIdentifier: z.string(), producerWorkspace: z.string().nullable(), sourceName: z.string(),
+    revisionLabel: z.string().nullable(), commitSha: z.string().nullable(),
+  })).optional(),
+  guidanceLines: z.array(z.string()).optional(),
+};
+const pickupFeedbackShape = {
+  coordination: z.object({ ...guidanceShape, overlapWarnings: overlapsSchema.optional() }).optional(),
+  overlapWarnings: overlapsSchema.optional(),
+  predictionSkipped: z.literal("no_declared_paths_or_branch").optional(),
+};
+
 const issueShape = {
+  paths: pathsSchema,
   id: z.string(),
   identifier: issueIdentifierSchema,
   draft: draftSchema,
@@ -1308,6 +1354,8 @@ type _CrossBlockerShapeMatchesInterface = Expect<
 >;
 
 const linkedPullRequestShape = z.object({
+  mergedAt: z.string().optional(),
+  mergeCommit: z.string().optional(),
   resourceId: z.string(),
   providerId: z.string(),
   ref: z
@@ -1738,10 +1786,14 @@ server.registerTool(
         .array(z.object(crossBlockerShape))
         .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),
       coordination: z.object({
-        execution: z.enum(["Not started", "Running", "Done", "Stopped"]),
-        dependencies: z.enum(["Clear", "Waiting", "Blocked"]),
-        waitingOn: z.array(z.string()),
-        contracts: z.array(z.string()),
+        ...guidanceShape,
+        overlaps: overlapsSchema.optional(),
+        agreementRevoked: z.array(z.record(z.unknown())).optional(),
+        releaseRequested: progressFeedbackShape.releaseRequested,
+        execution: z.enum(["Not started", "Running", "Done", "Stopped"]).optional(),
+        dependencies: z.enum(["Clear", "Waiting", "Blocked"]).optional(),
+        waitingOn: z.array(z.string()).optional(),
+        contracts: z.array(z.string()).optional(),
       }).optional().describe("Execution and dependency verdicts, with hard blockers separate from contract holds."),
       ...claimField,
       ...gateFields,
@@ -1777,15 +1829,16 @@ server.registerTool(
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   ({ ref, include_documents, run_id, ws }) =>
-    run(() => {
+    runAsync(async () => {
       const store = storeFor(ws);
+      await primeReviewContext(store, ref);
       const context = store.context(ref, {
         includeDocuments: include_documents,
         runId: run_id === undefined ? null : store.runs().get(run_id).id,
       });
       return {
         ...context,
-        ...agentCoordination(store, context.issue),
+        ...store.agentContextCoordination(context.issue),
         claim: store.claimActivity(context.issue.id),
         /*
          * NO `kindAppearance` HERE, unlike `staple show --json` (R5e, STA-185).
@@ -1938,6 +1991,7 @@ server.registerTool(
       priority: priorityEnum.optional(),
       parent: refSchema.optional(),
       assignee: z.string().optional(),
+      paths: pathsSchema,
       labels: z.array(z.string()).optional(),
       acceptance_criteria: z.array(z.string()).max(20).optional(),
       blocked_by: z.array(refSchema).optional(),
@@ -1979,6 +2033,7 @@ server.registerTool(
         priority: input.priority,
         parent: input.parent,
         assignee: input.assignee,
+        paths: input.paths,
         labels: input.labels,
         acceptanceCriteria: input.acceptance_criteria,
         blockedBy: input.blocked_by,
@@ -1997,6 +2052,93 @@ server.registerTool(
 );
 
 server.registerTool(
+  "verify_source",
+  {
+    description: "Verify one ref or several refs against a source with evidence, or record not_affected with a reason. Pass expected from the review to refuse a moved revision. Bulk answers report refusals per ticket.",
+    inputSchema: {
+      ref: refSchema.optional(), refs: z.array(refSchema).min(1).optional(), source: refSchema,
+      kind: z.enum(["verify", "not_affected"]).optional(), evidence: z.array(z.string()).optional(),
+      reason: z.string().optional(), note: z.string().optional(), expected: z.string().optional(),
+      actor: actorSchema, ws: wsSchema,
+    },
+    annotations: { title: "Verify source", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => {
+    try {
+      if ((input.ref === undefined) === (input.refs === undefined)) throw new StapleError("validation", "Supply either ref or refs.");
+      const actor = requireActor(input.actor);
+      return ok(await answerRefs(storeFor(input.ws), input.refs ?? input.ref!, { source: input.source, expected: input.expected },
+        { kind: input.kind ?? "verify", evidence: input.evidence, reason: input.reason, note: input.note }, actor));
+    } catch (error) { return fail(error); }
+  },
+);
+
+server.registerTool(
+  "source_change",
+  {
+    description: "See what changed between source revisions. Pass for to narrow to one consumer or several. Set all to include files outside their watched paths.",
+    inputSchema: {
+      source: refSchema, from: z.string().optional(), to: z.string().optional(),
+      for: z.union([refSchema, z.array(refSchema).min(1)]).optional(), all: z.boolean().optional(), ws: wsSchema,
+    },
+    annotations: { title: "See what changed", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, source, from, to, for: selection, all }) => runAsync(async () => {
+    const change = await readSourceChange(storeFor(ws), { source, from, to, includeAll: all,
+      forConsumers: typeof selection === "string" ? [selection] : selection });
+    if (change.files && !all) change.files = change.files.filter(file => file.inScope);
+    return change;
+  }),
+);
+
+const sourceAnswer = {
+  kind: z.enum(["verify", "follow_up", "not_affected"]),
+  evidence: z.array(z.string()).optional(), reason: z.string().optional(), note: z.string().optional(),
+  title: z.string().optional(), description: z.string().optional(),
+};
+server.registerTool(
+  "answer_source",
+  {
+    description: "Answer a source review on the consumer ref or refs. Verify requires evidence, follow_up files work, not_affected requires a reason. Pass expected to guard against a newer revision. Use answers for individual bulk decisions.",
+    inputSchema: {
+      ...sourceAnswer, kind: sourceAnswer.kind.optional(), source: refSchema,
+      ref: refSchema.optional(), refs: z.array(refSchema).min(1).optional(),
+      answers: z.array(z.object({ consumer: refSchema, workspace: wsSchema, ...sourceAnswer })).min(1).optional(),
+      expected: z.union([z.string(), z.number()]).optional(), actor: actorSchema, ws: wsSchema,
+    },
+    annotations: { title: "Answer source review", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, actor, source, expected, ref, refs, answers, kind, ...answer }) => runAsync(async () => {
+    if ([ref, refs, answers].filter(value => value !== undefined).length !== 1) throw new StapleError("validation", "Supply ref, refs or answers.");
+    const by = requireActor(actor);
+    const store = storeFor(ws);
+    if (answers) return bulkAnswerSource(store, { source, expected, answers }, by);
+    if (!kind) throw new StapleError("validation", "Choose verify, follow_up or not_affected.");
+    return answerRefs(store, refs ?? ref!, { source, expected }, { ...answer, kind }, by);
+  }),
+);
+
+server.registerTool(
+  "check_flow_gate",
+  {
+    description: "Check coordination gate blocks for a ticket or milestone. Defaults to all three blocks.",
+    inputSchema: { ref: refSchema, blocks: z.array(z.enum(COORDINATION_FLOW_GATE_BLOCKS)).min(1).optional(), ws: wsSchema },
+    annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ref, blocks, ws }) => runAsync(() => checkCoordinationFlowGates(storeFor(ws), ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS)),
+);
+
+server.registerTool(
+  "reconcile_reviews",
+  {
+    description: "Create or refresh queued reviews for confirmed changes in this workspace and retire stale reviews. Active claimants receive guidance directly.",
+    inputSchema: { actor: actorSchema, ws: wsSchema },
+    annotations: { title: "Reconcile source reviews", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws, actor }) => runAsync(() => reconcileSourceReviewTasks(storeFor(ws), { actor: requireActor(actor) })),
+);
+
+server.registerTool(
   "update_task",
   {
     description:
@@ -2006,6 +2148,7 @@ server.registerTool(
       title: z.string().optional(),
       description: z.string().optional(),
       status: statusEnum.optional(),
+      behind_reason: z.string().optional().describe("Why it is safe to close while behind a source."),
       kind: kindSchema.optional().describe("Re-declare the kind. Omit to leave unchanged."),
       parent: refSchema
         .nullable()
@@ -2013,6 +2156,7 @@ server.registerTool(
         .describe("Move the ticket, with everything under it, under this parent; null makes it top-level. Omit to leave it."),
       priority: priorityEnum.optional(),
       assignee: z.string().nullable().optional(),
+      paths: pathsSchema,
       labels: z.array(z.string()).optional(),
       acceptance_criteria: z
         .array(z.string())
@@ -2050,21 +2194,24 @@ server.registerTool(
       openWorldHint: false,
     },
   },
-  (input) =>
-    run(() => {
+  async (input) => {
+    try {
       const actor = requireActor(input.actor);
       const store = storeFor(input.ws);
       assertHandoffStatus(store, input.ref, input.status, actor);
+      if (input.status && store.categoryOf(input.status) === "done") await primeReviewContext(store, input.ref);
       const { issue: updated, criteriaChange, parentChange } = store.updateIssueResult(
         input.ref,
         {
           title: input.title,
           description: input.description,
           status: input.status,
+          ...await checkCompletion(store, input.ref, input.status, input.behind_reason),
           kind: input.kind,
           parent: input.parent,
           priority: input.priority,
           assignee: input.assignee,
+          paths: input.paths,
           labels: input.labels,
           acceptanceCriteria: input.acceptance_criteria,
           addCriteria: input.add_criteria,
@@ -2080,12 +2227,13 @@ server.registerTool(
         attemptOptionsFromInput(input, server.server.getClientVersion()?.name),
       );
       notifyHubIfResolved(store, input.ref, input.status);
-      return withAttemptResult(store, {
+      return ok(withAttemptResult(store, {
         ...updated,
         ...(criteriaChange === null ? {} : { criteriaChange }),
         ...(parentChange === null ? {} : { parentChange }),
-      });
-    }),
+      }));
+    } catch (error) { return fail(error); }
+  },
 );
 
 /**
@@ -2163,6 +2311,7 @@ server.registerTool(
       ws: wsSchema,
     },
     outputSchema: {
+      ...progressFeedbackShape,
       ref: z.string(),
       branch: z
         .object({
@@ -2183,7 +2332,7 @@ server.registerTool(
       const store = storeFor(ws);
       const result = setTicketBranch(store, ref, { branch, ...(base_commit !== undefined ? { base: base_commit } : {}) }, requireActor(actor));
       const issue = store.getIssue(ref);
-      return { ref: issue.identifier, branch: result.branch, changed: result.changed, pullRequests: store.externalLinks().pullRequests().get(issue.id) ?? [] };
+      return { ref: issue.identifier, ...result, pullRequests: store.externalLinks().pullRequests().get(issue.id) ?? [] };
     }),
 );
 
@@ -2202,6 +2351,7 @@ server.registerTool(
       ws: wsSchema,
     },
     outputSchema: {
+      ...progressFeedbackShape,
       ref: z.string(),
       key: z.literal("worklog"),
       revision: z.number().int().describe("The worklog revision this checkpoint wrote"),
@@ -2229,7 +2379,7 @@ server.registerTool(
   "checkout_task",
   {
     description:
-      "Atomically claim an issue (forces in_progress). Re-claiming an issue you already hold is idempotent (crash recovery). Refused while blockers are unresolved. THREE refusals, none of them retryable, each naming what to do instead: `conflict` — somebody got there first, pick a DIFFERENT task now, never retry the same one; `gated` — a human must approve a gate above it, take something else from inbox `ready`; `out_of_order` — under queue.policy = strict, the plan puts an eligible row earlier, so take `detail.expected[0]`. Waiting clears none of them and steal_if_idle_seconds routes around none of them. Call next_task first and you will not see the third. A queued epic or milestone is not claimable work: it expands to its open leaves, which are what you take. Use steal_if_idle_seconds ONLY when a human has told you to take over a task whose holder is dead. In a host with MCP Apps the result renders as the ticket card, so do not follow it with show_ticket.",
+      "Atomically claim an issue (forces in_progress). Re-claiming an issue you already hold is idempotent (crash recovery). Refused while blockers are unresolved. Under queue.overlapPolicy = hold a predicted overlap returns conflict with detail.code overlap_hold. Only a person may override it with a reason. Read coordination.guidanceLines and overlapWarnings on success. Three refusal codes, none of them retryable, each naming what to do instead: `conflict` — somebody got there first, pick a DIFFERENT task now, never retry the same one; `gated` — a human must approve a gate above it, take something else from inbox `ready`; `out_of_order` — under queue.policy = strict, the plan puts an eligible row earlier, so take `detail.expected[0]`. Waiting clears none of them and steal_if_idle_seconds routes around none of them. Call next_task first and you will not see the third. A queued epic or milestone is not claimable work: it expands to its open leaves, which are what you take. Use steal_if_idle_seconds ONLY when a human has told you to take over a task whose holder is dead. In a host with MCP Apps the result renders as the ticket card, so do not follow it with show_ticket.",
     inputSchema: {
       ref: refSchema,
       actor: actorSchema,
@@ -2242,6 +2392,7 @@ server.registerTool(
         .describe(
           "Explicit takeover: also claim an issue held by ANOTHER agent when that holder's last activity (get_task/inbox `claim.idleSeconds`) is at least this old. Nothing expires claims on its own — this is the only path, and it exists for resuming work after an agent died mid-task. Refused if the holder is fresher than this, naming them and their last activity.",
         ),
+      override: z.boolean().optional().describe("Only on a person's instruction, with override_reason. Also applies to overlap_hold."),
       override_reason: z
         .string()
         .optional()
@@ -2253,6 +2404,7 @@ server.registerTool(
       ws: wsSchema,
     },
     outputSchema: {
+      ...pickupFeedbackShape,
       ...issueShape,
       ...attemptOutputField,
       ...instructionsField,
@@ -2284,13 +2436,15 @@ server.registerTool(
     // the view never calls back through the host (hosts such as T3 Code confirm every call).
     _meta: viewToolMeta("ticket"),
   },
-  ({ ref, actor, agent, expected_statuses, steal_if_idle_seconds, override_reason, thread: threadInput, ws, ...attempt }) =>
-    runTracked(() => {
+  async ({ ref, actor, agent, expected_statuses, steal_if_idle_seconds, override, override_reason, thread: threadInput, ws, ...attempt }) => {
+    try { await primeReviewContext(storeFor(ws), ref); }
+    catch (error) { return fail(error); }
+    return runTracked(() => {
       assertThreadInput(threadInput);
       const store = storeFor(ws);
       const issue = store.checkoutIssue(ref, requireActor(actor, agent), expected_statuses as IssueStatus[] | undefined, {
         stealIfIdleSeconds: steal_if_idle_seconds,
-        overrideReason: override_reason,
+        override, overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt, server.server.getClientVersion()?.name),
       });
       // A re-claim follows too: another conversation may be resuming the work, and a retry in
@@ -2303,7 +2457,8 @@ server.registerTool(
         ticket: ticketCard(store, issue.identifier),
         ...(thread ? { thread } : {}),
       };
-    }),
+    });
+  },
 );
 
 server.registerTool(
@@ -2835,13 +2990,14 @@ server.registerTool(
     }),
 );
 
-server.registerTool(
-  "link_tasks",
+for (const name of ["link_tasks", "relate"]) server.registerTool(
+  name,
   {
-    description: relationHelp + "\nUse the consumer or milestone workspace. Choose check to preview, set to save, or remove to unlink. Supply replace only when changing a ticket relation.",
+    description: relationHelp + "\nUse the consumer or milestone workspace. Choose check to preview, set to save, or remove to unlink. Supply replace only when changing a ticket relation. Use scope to edit watched paths, [] to clear.",
     inputSchema: {
-      producer: refSchema, consumer: refSchema, type: z.enum(["blocks", "contract", "verified-with", "may-affect"]),
-      action: z.enum(["check", "set", "remove"]).optional().describe("Defaults to set"),
+      producer: refSchema, consumer: refSchema, type: z.enum(["blocks", "contract", "verified-with", "may-affect"]).optional(),
+      scope: z.array(z.string()).nullable().optional(),
+      action: z.enum(["check", "set", "remove", "scope"]).optional().describe("Defaults to set"),
       checkpoint: z.union([z.number().int().positive(), z.string()]).optional().describe("One-based position or stable checkpoint ID for verified-with only"),
       replace: z.enum(["blocks", "contract", "may-affect"]).optional(), actor: actorSchema, ws: wsSchema,
     },
@@ -3648,6 +3804,14 @@ const milestoneGoalShape = z
   })
   .describe("The goal check: each acceptance criterion's verdict with its evidence, and the pace against the target date");
 
+/** The published goal schema expresses a lapse through marked, verdict and why. */
+function goalPayload<T extends { goal: { criteria: GoalCriterion[] } | null }>(payload: T) {
+  const { goal } = payload;
+  if (!goal?.criteria.some(criterion => criterion.toReverify)) return payload;
+  const criteria = goal.criteria.map(({ toReverify, ...criterion }) => criterion);
+  return { ...payload, goal: { ...goal, criteria } };
+}
+
 /** The open work left in a milestone, from its estimates (`MilestoneRemaining`). */
 const milestoneRemainingShape = z
   .object({
@@ -3750,7 +3914,11 @@ server.registerTool(
     },
     annotations: { title: "List milestones", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ all, ws }) => run(() => storeFor(ws).milestones().list({ all })),
+  ({ all, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    await primeReviewContext(store);
+    return store.milestones().list({ all });
+  }),
 );
 
 server.registerTool(
@@ -3762,7 +3930,11 @@ server.registerTool(
     outputSchema: milestoneViewShape,
     annotations: { title: "Get milestone", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, ws }) => run(() => storeFor(ws).milestones().get(ref)),
+  ({ ref, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    await primeReviewContext(store);
+    return goalPayload(store.milestones().get(ref));
+  }),
 );
 
 server.registerTool(
@@ -3819,9 +3991,11 @@ server.registerTool(
   },
   ({ ref, target_date, start_date, description, acceptance_criteria, actor, ws }) =>
     run(() =>
-      storeFor(ws)
-        .milestones()
-        .update(ref, { targetDate: target_date, startDate: start_date, description, acceptanceCriteria: acceptance_criteria }, requireActor(actor)),
+      goalPayload(
+        storeFor(ws)
+          .milestones()
+          .update(ref, { targetDate: target_date, startDate: start_date, description, acceptanceCriteria: acceptance_criteria }, requireActor(actor)),
+      ),
     ),
 );
 
@@ -3848,16 +4022,19 @@ server.registerTool(
     annotations: { title: "Mark milestone criterion", ...milestoneWriteAnnotations },
   },
   ({ ref, position, verdict, evidence, note, follow_up, run_id, actor, ws }) =>
-    run(() =>
-      storeFor(ws)
-        .milestones()
-        .markCriterion(
-          ref,
-          position,
-          { verdict, evidence: evidence ?? [], note: note ?? null, followUp: follow_up ?? null, run: run_id ?? null },
-          requireActor(actor),
-        ),
-    ),
+    runAsync(async () => {
+      const store = storeFor(ws);
+      const who = requireActor(actor);
+      await primeReviewContext(store);
+      const snapshot = verdict === "met" && store.labFlagState("coordination").effective
+        ? await checkpointRevisions(store, ref, position) : undefined;
+      return goalPayload(store.milestones().markCriterion(
+        ref,
+        position,
+        { ...snapshot, verdict, evidence: evidence ?? [], note: note ?? null, followUp: follow_up ?? null, run: run_id ?? null },
+        who,
+      ));
+    }),
 );
 
 server.registerTool(
@@ -3880,9 +4057,11 @@ server.registerTool(
   },
   ({ milestone, ref, reference, before, after, at, base_revision, note, actor, ws }) =>
     run(() =>
-      storeFor(ws)
-        .milestones()
-        .addMember(milestone, ref, { reference, before, after, at, baseRevision: base_revision, note }, requireActor(actor)),
+      goalPayload(
+        storeFor(ws)
+          .milestones()
+          .addMember(milestone, ref, { reference, before, after, at, baseRevision: base_revision, note }, requireActor(actor)),
+      ),
     ),
 );
 
@@ -3903,7 +4082,7 @@ server.registerTool(
     annotations: { title: "Remove milestone member", ...milestoneWriteAnnotations },
   },
   ({ milestone, ref, reference, base_revision, actor, ws }) =>
-    run(() => storeFor(ws).milestones().removeMember(milestone, ref, { reference, baseRevision: base_revision }, requireActor(actor))),
+    run(() => goalPayload(storeFor(ws).milestones().removeMember(milestone, ref, { reference, baseRevision: base_revision }, requireActor(actor)))),
 );
 
 server.registerTool(
@@ -3923,7 +4102,7 @@ server.registerTool(
     annotations: { title: "Move milestone member", ...milestoneWriteAnnotations },
   },
   ({ ref, before, after, at, to, base_revision, actor, ws }) =>
-    run(() => storeFor(ws).milestones().moveMember(ref, { before, after, at, to, baseRevision: base_revision }, requireActor(actor))),
+    run(() => goalPayload(storeFor(ws).milestones().moveMember(ref, { before, after, at, to, baseRevision: base_revision }, requireActor(actor)))),
 );
 
 server.registerTool(
@@ -3942,7 +4121,7 @@ server.registerTool(
     annotations: { title: "Reorder milestone members", ...milestoneWriteAnnotations },
   },
   ({ milestone, order, base_revision, actor, ws }) =>
-    run(() => storeFor(ws).milestones().reorderMembers(milestone, order, { baseRevision: base_revision }, requireActor(actor))),
+    run(() => goalPayload(storeFor(ws).milestones().reorderMembers(milestone, order, { baseRevision: base_revision }, requireActor(actor)))),
 );
 
 /**
@@ -4072,7 +4251,7 @@ server.registerTool(
   "update_idea",
   {
     description:
-      "Edit an idea as an agent may: title, brief, its plan sections (plan: goal, context, breakdown rows {key, title, estimate, dependsOn, acceptance, owner, notes}, acceptance, dependencies, outOfScope, risks, sources; each section given replaces that section whole), add_question, resolve_question (1-based; reopen with resolved: false), defer_question (left open on purpose, it no longer holds shaping back), add_decision, add_blockers and remove_blockers (the plan records it waits on: until each has shipped or been dropped, its Scaffold and Promote are refused and its plan step waits; refused for itself, an idea above or beneath it, or a loop; text in plan.dependencies keeps naming records it waits on, and only these edges hold Scaffold back), as its lifecycle state offers them (a shipped or dropped idea offers no edits; see the record's actions). A plan section, breakdown row, question or decision written on a raw idea moves it to exploring (so does research linked with start_idea); a capture and title or brief edits do not. propose_shaped proposes a raw or exploring idea shaped, held to the shaped gate as the plan stands after this call: the idea shows it as shapeProposal {by, at, note} under the person's Needs you until they accept it (Mark shaped) or dismiss it; it never shapes the idea. classified: true settles the classify step of an idea imported from a file (import_idea): you read the file and it stays raw on purpose; filling its plan (it moves to exploring) or proposing it shaped settles that step too. maturity, horizon, parent, planned_start and planned_target are accepted only to be refused with validation: they are the person's, set in the Plan view. So are delivered_on, delivered_note and undelivered: marking an idea delivered outside the tracker (it then reads shipped with no ticket) is the person's; to record work that landed in the tracker, adopt its ticket with start_idea. With the unifiedWorkflow experiment on, ref may be a plain epic (an epic with no idea behind it): its horizon is the person's too (set in the app or with staple idea set --horizon --person), so horizon is refused like an idea's, and any other field is refused: edit the epic with update_task. Answers the idea's detail.",
+      "Edit an idea as an agent may: title, brief, its plan sections (plan: goal, context, breakdown rows {key, title, estimate, dependsOn, acceptance, owner, notes, paths}, acceptance, dependencies, outOfScope, risks, sources; each section given replaces that section whole), add_question, resolve_question (1-based; reopen with resolved: false), defer_question (left open on purpose, it no longer holds shaping back), add_decision, add_blockers and remove_blockers (the plan records it waits on: until each has shipped or been dropped, its Scaffold and Promote are refused and its plan step waits; refused for itself, an idea above or beneath it, or a loop; text in plan.dependencies keeps naming records it waits on, and only these edges hold Scaffold back), as its lifecycle state offers them (a shipped or dropped idea offers no edits; see the record's actions). A plan section, breakdown row, question or decision written on a raw idea moves it to exploring (so does research linked with start_idea); a capture and title or brief edits do not. propose_shaped proposes a raw or exploring idea shaped, held to the shaped gate as the plan stands after this call: the idea shows it as shapeProposal {by, at, note} under the person's Needs you until they accept it (Mark shaped) or dismiss it; it never shapes the idea. classified: true settles the classify step of an idea imported from a file (import_idea): you read the file and it stays raw on purpose; filling its plan (it moves to exploring) or proposing it shaped settles that step too. maturity, horizon, parent, planned_start and planned_target are accepted only to be refused with validation: they are the person's, set in the Plan view. So are delivered_on, delivered_note and undelivered: marking an idea delivered outside the tracker (it then reads shipped with no ticket) is the person's; to record work that landed in the tracker, adopt its ticket with start_idea. With the unifiedWorkflow experiment on, ref may be a plain epic (an epic with no idea behind it): its horizon is the person's too (set in the app or with staple idea set --horizon --person), so horizon is refused like an idea's, and any other field is refused: edit the epic with update_task. Answers the idea's detail.",
     inputSchema: {
       ref: ideaRefSchema,
       title: z.string().optional(),
@@ -4099,6 +4278,7 @@ server.registerTool(
                 acceptance: z.string().nullable().optional(),
                 owner: z.string().nullable().optional(),
                 notes: z.string().nullable().optional(),
+                paths: z.array(z.string()).optional(),
               }),
             )
             .optional(),
@@ -4359,7 +4539,11 @@ server.registerTool(
  * plan or about the order it resolves to.
  * ────────────────────────────────────────────────────────────────────────────
  */
+const reviewRowShape = {
+  originKind: z.literal("source_review").optional(), review: sourceReviewShape.optional(), reviewSummary: z.string().optional(),
+};
 const queueEntryShape = {
+  ...reviewRowShape,
   issueId: z.string(),
   identifier: z.string(),
   title: z.string(),
@@ -4375,9 +4559,15 @@ const queueEntryShape = {
 };
 
 const effectiveRowShape = {
+  ...reviewRowShape,
+  ...pickupFeedbackShape,
   ...pickupFields,
   ridesBefore: z.string().nullable().optional(),
   ridesBeforeEntry: z.string().nullable().optional(),
+  foreign: z.boolean().optional(),
+  workspace: z.string().nullable().optional(),
+  streamKey: z.string().nullable().optional(),
+  streamName: z.string().nullable().optional(),
   issueId: z.string(),
   identifier: z.string(),
   title: z.string(),
@@ -4402,6 +4592,7 @@ const effectiveRowShape = {
 };
 
 const queueViewShape = {
+  overlapPolicy: z.enum(["warn", "hold"]),
   revision: z.number().describe("The `base_revision` a mutation is checked against"),
   entries: z.array(z.object(queueEntryShape)).describe("PLAN order: what a human wrote, containers included"),
   effective: z.array(z.object(effectiveRowShape)).describe("EFFECTIVE order: what an agent receives"),
@@ -4427,14 +4618,56 @@ server.registerTool(
     outputSchema: queueViewShape,
     annotations: { title: "List queue", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ all, actor, ws }) => run(() => storeFor(ws).queue().view({ all, actor })),
+  ({ all, actor, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    await primeReviewContext(store);
+    return store.queue().view({ all, actor });
+  }),
+);
+
+const overlapDecisionShape = {
+  pairKey: z.string(), repositoryId: z.string(), issueId: z.string(), otherRepositoryId: z.string(),
+  otherIssueId: z.string(), otherIdentifier: z.string(), files: z.array(z.string()),
+  decision: z.enum(["defer", "proceed"]), actor: z.string(), at: z.string(),
+};
+
+server.registerTool(
+  "overlaps",
+  {
+    description: "List live file overlaps, the pickup policy, unchecked branches and current decisions.",
+    inputSchema: { ws: wsSchema },
+    outputSchema: {
+      policy: z.enum(["warn", "hold"]), overlaps: overlapsSchema,
+      uncheckedBranches: z.array(z.record(z.unknown())),
+      decisions: z.array(z.object({ ...overlapDecisionShape, otherWorkspace: z.string() })),
+    },
+    annotations: { title: "List overlaps", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ws }) => run(() => listWorkspaceOverlaps(storeFor(ws))),
+);
+
+server.registerTool(
+  "overlap_decide",
+  {
+    description: "Record a person's decision to defer ref for the other ticket or proceed with these shared files. Never decide as an agent.",
+    inputSchema: {
+      ref: refSchema, with: refSchema, files: z.array(z.string()), decision: overlapDecisionShape.decision,
+      person: z.boolean().optional().describe("Only set after a person explicitly confirms this decision."),
+      actor: actorSchema, ws: wsSchema,
+    },
+    outputSchema: overlapDecisionShape,
+    annotations: { title: "Decide overlap", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, with: other, files, decision, person, actor, ws }) => run(() =>
+    storeFor(ws).decideOverlap(ref, other, files, decision,
+      (person && configuredHumanName()) || requireActor(actor), person ? { via: "mcp" } : undefined)),
 );
 
 server.registerTool(
   "next_task",
   {
     description:
-      "The ONE fresh leaf you should take next and everything it stepped over. `next` is the first eligible row in effective order; `skipped` lists what came before it with why (resolved, gated, blocked, claimed, unavailable, and in a shared workspace assigned_to_other_member: another member's ticket, which `anyAssignee: true` stops skipping). Each row carries full claim metadata or null. Under queue.policy = strict this is exactly what checkout_task will let you claim — call it before claiming and you will never see out_of_order. Scope follow-ups orders detached findings by priority, proximity and age without planSteps. Container scopes pull mandatory finding blockers. With a container `scope` the answer is limited to the work inside one container (an epic, a milestone, or any issue with children; a milestone means its members plus their descendants; inside means whatever queueing the scope would reach), queued or not: rows the plan reaches keep their effective order, then the scope's unqueued work in the order queueing the scope would give it, and the answer echoes `scope`. A null `next` with nothing unresolved in `skipped` means the scope has no open work left. An unknown scope is not_found; a leaf is validation. Under queue.policy = strict checkout_task still checks a scoped `next` against the WHOLE plan, so it is refused out_of_order whenever an eligible plan row outside the scope comes first — queued or not. With planning on the answer also carries planSteps: the plan steps of the scope's horizon, of the horizon of `next` and, unscoped, of every queued horizon, in plan order. `next` is still a ticket or null, never an idea; with next null and planSteps non-empty, take the first step whose who is agent and stop for the person on the rest.",
+      "The ONE fresh leaf you should take next and everything it stepped over. Read next.coordination.guidanceLines for speculative work and next.overlapWarnings for shared files. next.predictionSkipped means the candidate has no file evidence. `next` is the first eligible row in effective order; `skipped` lists what came before it with why (resolved, gated, blocked, claimed, unavailable, and in a shared workspace assigned_to_other_member: another member's ticket, which `anyAssignee: true` stops skipping). Each row carries full claim metadata or null. Under queue.policy = strict this is exactly what checkout_task will let you claim — call it before claiming and you will never see out_of_order. Scope follow-ups orders detached findings by priority, proximity and age without planSteps. Container scopes pull mandatory finding blockers. With a container `scope` the answer is limited to the work inside one container (an epic, a milestone, or any issue with children; a milestone means its members plus their descendants; inside means whatever queueing the scope would reach), queued or not: rows the plan reaches keep their effective order, then the scope's unqueued work in the order queueing the scope would give it, and the answer echoes `scope`. A null `next` with nothing unresolved in `skipped` means the scope has no open work left. An unknown scope is not_found; a leaf is validation. Under queue.policy = strict checkout_task still checks a scoped `next` against the WHOLE plan, so it is refused out_of_order whenever an eligible plan row outside the scope comes first — queued or not. With planning on the answer also carries planSteps: the plan steps of the scope's horizon, of the horizon of `next` and, unscoped, of every queued horizon, in plan order. `next` is still a ticket or null, never an idea; with next null and planSteps non-empty, take the first step whose who is agent and stop for the person on the rest.",
     inputSchema: {
       actor: z.string().optional().describe("Whose view (defaults to unattributed)"),
       scope: z
@@ -4465,8 +4698,9 @@ server.registerTool(
     annotations: { title: "Next task", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   ({ actor, scope: scopeRef, anyAssignee, ws }) =>
-    run(() => {
+    runAsync(async () => {
       const store = storeFor(ws);
+      await primeReviewContext(store);
       const { revision, scope, next, skipped } = store
         .queue()
         .effectiveQueue({ actor, scope: scopeRef, pickup: anyAssignee === true ? null : store.members() });
@@ -4587,11 +4821,25 @@ server.registerTool(
  */
 const runScopeShape = z
   .object({
-    kind: z.enum(["queue", "follow_ups", "issue", "milestone"]),
+    kind: z.enum(["queue", "follow_ups", "issue", "milestone", "milestone-ref"]),
     issueId: z.string().optional(),
     identifier: z.string().nullable().optional(),
+    repositoryId: z.string().optional().describe("milestone-ref only: the repository of the workspace that owns the milestone"),
+    ownerWorkspace: z.string().nullable().optional().describe("milestone-ref only: the owner workspace's name when the run started"),
   })
-  .describe("queue, or the epic/parent (`issue`) or milestone the run works; identifier is resolved on every read");
+  .describe("queue, or the epic/parent (`issue`) or milestone the run works, or this workspace's part of a milestone another workspace owns (`milestone-ref`, never a goal run); identifier is resolved on every read");
+
+/** A contract built against while agreed and not done (`resolver.ts` SpeculativeContract). */
+const speculativeContractShape = z.object({
+  producerIssueId: z.string(),
+  producerRepositoryId: z.string().nullable(),
+  producerWorkspace: z.string().nullable(),
+  producerIdentifier: z.string(),
+  sourceName: z.string(),
+  revisionLabel: z.string().nullable(),
+  commitSha: z.string().nullable(),
+  producerStatus: z.string().nullable(),
+});
 
 const runFollowUps = {
   policy: z.enum(FOLLOW_UP_RUN_POLICIES), cap: z.number().int().min(0).max(FOLLOW_UP_RUN_CAP_MAX), drained: z.array(z.string()), invalid: z.boolean().optional(),
@@ -4603,6 +4851,7 @@ const runShape = {
   followUps: z.object(runFollowUps).optional(),
   id: z.string(),
   actor: z.string(),
+  startedBy: z.string().nullable().describe("The person who started the run (machine.humanName), else null"),
   scope: runScopeShape,
   state: z.enum(RUN_STATES).describe("active and paused are live; stopped and completed are ended"),
   budget: z.object({
@@ -4625,6 +4874,8 @@ const runShape = {
       reason: z.string().nullable(),
       attemptId: z.string().nullable(),
       recordedAt: z.string().nullable(),
+      workspace: z.string().nullable().describe("The workspace the ticket was taken in"),
+      speculative: z.array(speculativeContractShape).nullable().describe("The contracts it was built against speculatively when taken; kept after the producer finishes"),
     }),
   ),
   counts: z.object({
@@ -4707,6 +4958,14 @@ const runFactsShape = z
       .array(z.object(planStepShape))
       .optional()
       .describe("With planning on only: the plan steps of the horizons in scope; pending steps with nothing to take stop the run planning_needed"),
+    foreignWaiting: z
+      .array(z.object({ workspace: z.string(), repositoryId: z.string(), issueId: z.string(), identifier: z.string(), status: z.string().nullable() }))
+      .optional()
+      .describe("A milestone run with nothing left here: the milestone's members still open in other workspaces; the run waits for them"),
+    notHere: z
+      .array(z.object({ status: z.literal("not_here"), workspace: z.string(), repositoryId: z.string() }))
+      .optional()
+      .describe("Workspaces the milestone needs that this computer cannot read; the run waits, never ends, on them"),
   })
   .nullable()
   .describe("The facts the decision was read from; null once the run has ended");
@@ -4765,7 +5024,9 @@ server.registerTool(
     description:
       "Start an autopilot run: you (actor) work a scope ticket after ticket until the tracker's stop rules say stop. scope is `follow-ups` (detached findings as primary work, no plan steps), `queue` (the whole pickup queue) or the ref of an epic, a parent or a milestone; a leaf or a resolved issue is refused with validation. Optional budget: max_tickets, until (ISO instant with a zone, or a duration from now: 90m, 2h, 1d), ceiling_percent (stop once a current rate-limit window on this machine reaches that % used; ceiling_account narrows it to one account). One live run per actor per scope: a second start is refused with `conflict` whose detail.runId names the existing run. A run over a milestone is a GOAL run (design/runs.md \"Goal mode\"): it gates the milestone to gate_owner (default VP) so it never closes unreviewed, may create up to goal_cap tickets itself (default 5: goal checks and follow-ups), and ends goal_met once every acceptance criterion is met. Runs are machine-local and never synchronized; the gate a goal run opens is an ordinary gate and replicates. Same payload as `staple run start --json`.",
     inputSchema: {
-      scope: z.string().describe("`queue`, `follow-ups`, or an epic / parent / milestone reference"),
+      scope: z.string().optional().describe("`queue`, `follow-ups`, or an epic / parent / milestone reference (including `<ws>:<ID>` for a cross-workspace milestone)"),
+      milestone: z.string().optional().describe("Alias for `scope` when targeting a local or cross-workspace milestone (`<ws>:<ID>` or `<ID>`)"),
+      started_by: z.string().optional().describe("The person starting the run (defaults to machine.humanName when configured)"),
       max_tickets: z.number().optional(),
       until: z.string().optional(),
       ceiling_percent: z.number().optional(),
@@ -4790,13 +5051,21 @@ server.registerTool(
     outputSchema: runShape,
     annotations: { title: "Start run", ...runWriteAnnotations, idempotentHint: false },
   },
-  ({ scope, max_tickets, until, ceiling_percent, ceiling_account, override_reason, gate_owner, goal_cap, followups, followup_cap, instructions, actor, ws }) =>
-    run(() =>
-      storeFor(ws)
+  ({ scope, milestone, started_by, max_tickets, until, ceiling_percent, ceiling_account, override_reason, gate_owner, goal_cap, followups, followup_cap, instructions, actor, ws }) =>
+    run(() => {
+      if (scope !== undefined && milestone !== undefined) {
+        throw new StapleError("validation", "Give scope or milestone, not both.");
+      }
+      const targetScope = scope ?? milestone;
+      if (targetScope === undefined) {
+        throw new StapleError("validation", "start_run needs scope (or milestone).");
+      }
+      return storeFor(ws)
         .runs()
         .start({
           actor: requireActor(actor),
-          scope,
+          scope: targetScope,
+          ...(started_by !== undefined ? { startedBy: started_by } : {}),
           maxTickets: max_tickets,
           until,
           ceilingPercent: ceiling_percent,
@@ -4807,8 +5076,8 @@ server.registerTool(
           followUpCap: followup_cap,
           override: override_reason,
           instructions,
-        }),
-    ),
+        });
+    }),
 );
 
 server.registerTool(
@@ -4826,10 +5095,13 @@ server.registerTool(
     annotations: { title: "Run status", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   ({ run_id, all, actor, ws }) =>
-    run(() => {
-      const runs = storeFor(ws).runs();
-      if (run_id !== undefined) return { runs: [runs.status(run_id)] };
-      return { runs: runs.statuses({ actor: actor?.trim() || process.env.STAPLE_AGENT?.trim() || null, all: all === true }) };
+    runAsync(async () => {
+      const store = storeFor(ws);
+      await primeReviewContext(store);
+      const runs = store.runs();
+      const statuses = run_id !== undefined ? [runs.status(run_id)]
+        : runs.statuses({ actor: actor?.trim() || process.env.STAPLE_AGENT?.trim() || null, all: all === true });
+      return { runs: statuses.map(goalPayload) };
     }),
 );
 
@@ -4926,11 +5198,33 @@ server.registerTool(
         .optional()
         .describe("take only: instruction edits and inheritance changes in the run's scope since its last take (what run_status listed as pending); `instructions` already holds the new text for this ticket"),
       planSteps: planStepsField,
+      coordination: z
+        .object({
+          ref: z.string(),
+          reviews: z.array(sourceReviewShape).optional(),
+          guidanceLines: z.array(z.string()).optional(),
+          milestoneTitle: z.string().nullable().optional(),
+          streamName: z.string().nullable().optional(),
+          speculative: z.array(z.object({ producerIdentifier: z.string(), sourceName: z.string(), revisionLabel: z.string().nullable(), commitSha: z.string().nullable() }).passthrough()).nullable().optional(),
+          overlaps: z.array(z.object({ otherRef: z.string(), otherAgent: z.string().nullable(), files: z.array(z.string()) })).nullable().optional(),
+          agreementRevoked: z.array(z.object({ producerIdentifier: z.string(), sourceName: z.string().nullable(), state: z.enum(["revoked", "cancelled"]), by: z.string().nullable(), reason: z.string().nullable() }).passthrough()).nullable().optional(),
+          releaseRequested: z.object({ by: z.string(), otherRef: z.string(), files: z.array(z.string()) }).nullable().optional(),
+        })
+        .optional()
+        .describe("take only, when any applies: working speculatively, other live tickets changing the same files, a contract revoked mid-claim, a release a person asked for"),
+      releaseRequested: z
+        .object({ otherIdentifier: z.string(), otherWorkspace: z.string(), files: z.array(z.string()), by: z.string(), at: z.string(), message: z.string() })
+        .optional()
+        .describe("take only: a person deferred this ticket for an overlap; checkpoint and release it at your next handoff, the run will not hand it back"),
     },
     annotations: { title: "Continue run", ...runWriteAnnotations, idempotentHint: false },
   },
   ({ run_id, outcome, reason, actor, ws }) =>
-    run(() => storeFor(ws).runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null })),
+    runAsync(async () => {
+      const store = storeFor(ws);
+      await primeReviewContext(store);
+      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null }));
+    }),
 );
 
 /**
@@ -5372,6 +5666,7 @@ server.registerTool(
 );
 
 const attentionRowShape = {
+  meta: z.record(z.unknown()).optional(),
   key: z.string().describe("Stable row key: <workspace>/<kind>/<id>"),
   workspace: z.string(),
   kind: z.enum(ATTENTION_KINDS.map((spec) => spec.kind) as [string, ...string[]]),
@@ -5388,11 +5683,28 @@ const attentionRowShape = {
   since: z.string().describe("When it started waiting"),
   ageSeconds: z.number(),
   action: z.object({
-    verb: z.enum(["review", "open", "unblock", "inspect", "resolve"]),
+    verb: z.enum(["review", "open", "unblock", "inspect", "resolve", "assess", "view_run"]),
     label: z.string(),
     command: z.string().describe("The CLI command that acts on it"),
   }),
   dismissible: z.boolean(),
+  group: z.string().optional(),
+  children: z.array(z.object({
+    workspace: z.string().nullable(),
+    issueId: z.string(),
+    identifier: z.string(),
+    title: z.string().nullable(),
+    status: z.string().nullable(),
+    category: z.string().nullable(),
+    matchSummary: z.string().optional(),
+    narrowed: z.object({ matched: z.number(), total: z.number(), spared: z.boolean(), watches: z.array(z.string()) }).optional(),
+    fromRevision: z.string().nullable(),
+    toRevision: z.string().nullable(),
+    pillState: z.enum(["current", "behind", "may_be_behind", "not_tracked_here", "unknown"]),
+    verifiedAt: z.string().nullable(),
+    isDone: z.boolean(),
+    claimedBy: z.string().nullable().optional(),
+  })).optional(),
 };
 
 server.registerTool(
@@ -5412,10 +5724,25 @@ server.registerTool(
     },
     annotations: { title: "Attention: waiting on a person", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ hub, ws }) => {
+  async ({ hub, ws }) => {
     try {
       if (hub && ws) throw new StapleError("validation", "hub reads every workspace; it does not combine with ws.");
-      const list = hub ? attentionList(hubAttentionSources(storeFor)) : (() => { const store = storeFor(ws); return scopedAttention(store, storeFor); })();
+      const { primeStanding } = await import("./core/coordination/standing.js");
+      let list;
+      if (hub) {
+        const opened: WorkspaceStore[] = [];
+        const sources = hubAttentionSources((slug) => {
+          const s = storeFor(slug);
+          opened.push(s);
+          return s;
+        });
+        await primeStanding(opened);
+        list = attentionList(sources);
+      } else {
+        const store = storeFor(ws);
+        await primeStanding([store]);
+        list = scopedAttention(store, storeFor);
+      }
       return { content: [{ type: "text" as const, text: attentionText(list) }], structuredContent: { ...list } };
     } catch (error) {
       return fail(error);

@@ -1,3 +1,5 @@
+import { editSource } from "../src/core/sources.js";
+import { readSourceRevision } from "../src/core/source-revisions.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -377,4 +379,32 @@ describe("a pull request whose only failure is a commit status", () => {
     ]);
     ws.store.db.close();
   });
+});
+
+it("counts done transitions and linked PRs merged after first done, even on a finished standalone producer", async () => {
+  const { store, service, details } = await setup(() => []);
+  try {
+    await service.execute({ action: "map", connectionId: "work", containerId: "42", actor: "ada" });
+    store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+    const ticket = store.createIssue({ title: "Release" });
+    editSource(store, ticket.id, { action: "set", definition: { kind: "outcome", name: "API" } }, "sam");
+    const read = () => readSourceRevision(store, ticket.id);
+    expect(await read()).toMatchObject({ state: "current", message: "no revision yet" });
+    store.externalLinks().link(ticket.id, { ...pr(1, "merged"), mergedAt: "2020-01-01T00:00:00Z" }, "ada");
+    store.externalLinks().link(ticket.id, pr(2, "open"), "ada");
+    store.updateIssue(ticket.id, { status: "done" });
+    expect(await read()).toMatchObject({ number: 1 });
+    store.updateIssue(ticket.id, { status: "backlog" });
+    store.updateIssue(ticket.id, { status: "done" });
+    expect(await read()).toMatchObject({ number: 2 });
+    const mergedAt = new Date(Date.now() + 5000).toISOString();
+    const mergeCommit = "e".repeat(40);
+    details.mockResolvedValue({ ...pr(2, "merged"), mergedAt, mergeCommit, fetchedAt: mergedAt });
+    await service.execute({ action: "discover" });
+    await service.execute({ action: "discover" });
+    expect(details).toHaveBeenCalledTimes(1);
+    const revision = await readSourceRevision(store, ticket.id, { number: 2 });
+    expect(revision).toMatchObject({ number: 3, state: "behind", delta: 1 });
+    expect(revision.history?.at(-1)).toMatchObject({ number: 3, prNumber: 2, commit: mergeCommit, at: mergedAt });
+  } finally { store.db.close(); }
 });

@@ -19,20 +19,25 @@
  * still may not show history, a feed or a diff. Latest is one comment, the newest, pointing at
  * Activity for the rest, never a feed.
  */
-import { ArrowRight, Check, ChevronDown, CircleAlert, CircleCheck, Copy, CornerDownRight, FileText, GitBranch, MessageSquare, Plus } from "lucide-react";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { ArrowRight, Check, ChevronDown, CircleAlert, CircleCheck, Copy, CornerDownRight, FileText, GitBranch, MessageSquare, Plus, TriangleAlert } from "lucide-react";
+import { useCallback, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { detailPullRequests } from "@/integrations/ExternalPropertySummary";
 import { LinkGlyph } from "@/integrations/parts";
 import { checksWords, entryTone, tallyOf, tallyWords, type PullRequestEntry } from "@/integrations/pull-requests";
-import { getDocument } from "@/lib/api";
+import { getDocument, retractActionApi } from "@/lib/api";
+import { labEnabled } from "@/lib/labs";
+import { describeRefusal } from "@/lib/refusal";
+import { personActor } from "../parts/person";
 import type { AuthError } from "@/lib/api";
 import { Markdown } from "@/lib/markdown";
 import { useSession } from "@/lib/session";
 import { openLinkExternal } from "@/lib/shell-events";
 import { isResolvedStatus, statusCategory, statusLabel } from "@/lib/settings";
 import type { CrossBlocker, Issue, IssueComment, IssueDetail, IssueDocumentMeta, IssueRef, StatusCategory } from "@/lib/types";
+import { alsoChangedBy, filesTouched } from "../overlap-files";
 import { useResource } from "@/lib/useStaple";
 import { displayExcerptLine, excerptWorklog, WORKLOG_KEY } from "@/lib/worklog";
 import { ProgressStrip, type ProgressSegment } from "@/views/ProgressStrip";
@@ -44,6 +49,9 @@ import { MilestoneMembers } from "../MilestoneParts";
 import { DetailEmptyState, DetailQuote, DetailRow, DetailRows, PersonChip, RelativeTime, SectionHeading } from "../parts";
 import { cn } from "../parts/cn";
 import { SparkedIdeas } from "../Provenance";
+import { SourceRevisions } from "../SourceCard";
+import { Rev } from "@/components/coordination/standing";
+import { dayLabel } from "@/views/plan/plan-model";
 import { findingNote, unreachableWords } from "../relation-stats";
 import { openActivityComment, openDetailTab, type TabProps } from "./registry";
 
@@ -116,7 +124,20 @@ function DoneWhen({ criteria, finished }: { criteria: readonly string[]; finishe
  * detail lists a worklog, so a ticket without one fires no request; revision and time ride in
  * on `/api/issue`, only the body costs a request.
  */
-function WorklogPanel({ meta, workspace, issueRef, onAuthError }: { meta: IssueDocumentMeta; workspace: string; issueRef: string; onAuthError: (error: AuthError) => void }) {
+function WorklogPanel({
+  meta,
+  workspace,
+  issueRef,
+  overlaps,
+  onAuthError,
+}: {
+  meta: IssueDocumentMeta;
+  workspace: string;
+  issueRef: string;
+  /** Files another live ticket is also changing, with those tickets; empty when none. */
+  overlaps: ReadonlyMap<string, string[]>;
+  onAuthError: (error: AuthError) => void;
+}) {
   // `currentRevision` in the deps: a new checkpoint is the change this panel exists to show.
   const body = useResource(
     useCallback(() => getDocument({ ws: workspace, ref: issueRef, key: WORKLOG_KEY }), [workspace, issueRef]),
@@ -124,6 +145,8 @@ function WorklogPanel({ meta, workspace, issueRef, onAuthError }: { meta: IssueD
     onAuthError,
   );
   const excerpt = useMemo(() => (body.data ? excerptWorklog(body.data.body) : null), [body.data]);
+  // Only when another ticket is changing one of them: a ticket with no overlap reads as before.
+  const touched = useMemo(() => (body.data && overlaps.size ? filesTouched(body.data.body) : []), [body.data, overlaps]);
 
   return (
     <section aria-label="Worklog" className={SECTION}>
@@ -175,6 +198,25 @@ function WorklogPanel({ meta, workspace, issueRef, onAuthError }: { meta: IssueD
           </>
         ) : null}
         {body.data && !excerpt ? <p className="m-0 text-text-tertiary">This worklog is empty.</p> : null}
+        {touched.length ? (
+          <div className="mt-2 flex flex-col gap-0.5" data-files-touched="">
+            <p className="m-0 text-label font-medium text-text-secondary">Files touched</p>
+            {touched.map((path) => {
+              const others = overlaps.get(path);
+              return (
+                <div key={path} className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-label" data-file-touched={path}>
+                  <span className="min-w-0 font-mono wrap-anywhere text-foreground">{path}</span>
+                  {others ? (
+                    <span className="inline-flex items-center gap-1 text-caption text-[var(--plain-tight-fg)]" data-also-changed-by={others.join(" ")}>
+                      <TriangleAlert aria-hidden className="size-3" />
+                      {`also changed by ${others.length ? others.join(" and ") : "another ticket"}`}
+                    </span>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
       </DetailQuote>
     </section>
   );
@@ -541,11 +583,12 @@ function Latest({ detail }: { detail: IssueDetail }) {
 
 // ──────────────────────────────────────────────────────────────────── tab
 
-export function OverviewTab({ detail, workspace, onAuthError, holdScroll }: TabProps) {
+export function OverviewTab({ detail, workspace, onAuthError, holdScroll, refresh }: TabProps) {
   const session = useSession();
   const { issue } = detail;
   const plan = detail.milestonePlan;
   const parent = !plan && (issue.kind === "epic" || detail.children.length > 0);
+  const overlaps = useMemo(() => alsoChangedBy(detail.overlapFiles, detail.coordination?.notices), [detail.overlapFiles, detail.coordination?.notices]);
   const openRef = (identifier: string) => session.open(workspace, identifier);
   const finished = statusCategory(issue.status) === "done";
   /** Absent means no worklog: the panel is not mounted, so nothing is fetched. */
@@ -564,7 +607,11 @@ export function OverviewTab({ detail, workspace, onAuthError, holdScroll }: TabP
         <DoneWhen criteria={issue.acceptanceCriteria ?? []} finished={finished} />
       )}
 
-      {worklog ? <WorklogPanel meta={worklog} workspace={workspace} issueRef={issue.identifier} onAuthError={onAuthError} /> : null}
+      {/* Its answers against its sources, and on a source its revisions (I-STA-9 §4.6). */}
+      <VerificationList detail={detail} refresh={refresh} />
+      <SourceRevisions detail={detail} />
+
+      {worklog ? <WorklogPanel meta={worklog} workspace={workspace} issueRef={issue.identifier} overlaps={overlaps} onAuthError={onAuthError} /> : null}
 
       {plan ? (
         <MilestoneMembers plan={plan} workspace={workspace} />
@@ -584,5 +631,100 @@ export function OverviewTab({ detail, workspace, onAuthError, holdScroll }: TabP
       {plan ? null : <Code detail={detail} parent={parent} />}
       <Latest detail={detail} />
     </div>
+  );
+}
+
+/**
+ * Verification (DESIGN-SPEC §4.6): one line per answer the ticket has against a source, newest
+ * first: the revision, the day, who, and the evidence or the reason. A withdrawn answer is
+ * struck through. A person may withdraw an answer that stands, including a follow-up, with a
+ * reason; an agent cannot. The ticket is then asked about that revision again.
+ */
+export function VerificationList({ detail, refresh }: { detail: TabProps["detail"]; refresh: () => void }) {
+  const session = useSession();
+  const records = detail.verifications ?? [];
+  if (!records.length) return null;
+  const canWithdraw = labEnabled(session.labs, "coordination", detail.workspace);
+  return (
+    <section aria-label="Verification" className="mt-8" data-verification-list="">
+      <SectionHeading action={<span className="text-text-tertiary">{records.length}</span>}>Verification</SectionHeading>
+      <ul className="m-0 list-none divide-y overflow-hidden rounded-lg border p-0">
+        {records.map((record) => (
+          <li key={record.id} className="min-w-0 px-3 py-1.5 text-label" data-verification={record.kind} data-verification-id={record.id}>
+            <div className={cn("flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5", record.withdrawn && "line-through opacity-60")}>
+              {record.revision ? <Rev pill={{ state: "current", text: record.revision }} /> : null}
+              <span className="font-medium">{verdictLabel[record.kind] ?? record.kind}</span>
+              <span className="text-text-secondary">{dayLabel(record.at.slice(0, 10), false)}</span>
+              <span className="text-text-secondary">{record.actor}</span>
+              <span className="min-w-0 flex-1 truncate text-text-secondary">{record.evidence.length ? record.evidence.join(", ") : record.reason}</span>
+              <span className="text-caption text-text-tertiary">{record.source}</span>
+              {canWithdraw && !record.withdrawn && verdictLabel[record.kind] ? (
+                <WithdrawVerdict detail={detail} record={record} onDone={() => { refresh(); session.refresh(); }} />
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+const verdictLabel: Partial<Record<VerificationRecordRow["kind"], string>> = { verify: "Verified", not_affected: "Not affected", follow_up: "Follow-up" };
+type VerificationRecordRow = NonNullable<TabProps["detail"]["verifications"]>[number];
+
+export function withdrawVerdict(detail: TabProps["detail"], record: Pick<VerificationRecordRow, "id" | "sourceRef">, reason: string) {
+  return retractActionApi({
+    ws: detail.workspace,
+    actor: personActor(),
+    kind: "source_verdict",
+    input: {
+      source: record.sourceRef,
+      consumer: detail.issue.identifier,
+      workspace: detail.workspace,
+      supersedes: record.id,
+      reason: reason.trim(),
+    },
+  });
+}
+
+/** Withdraw, then a reason in place, then Withdraw again to record it (a person's act only). */
+function WithdrawVerdict({ detail, record, onDone }: { detail: TabProps["detail"]; record: VerificationRecordRow; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!open) {
+    return (
+      <Button variant="ghost" size="sm" className="h-6 min-h-0 px-1.5 text-caption" onClick={() => setOpen(true)} data-withdraw={record.id}>
+        Withdraw
+      </Button>
+    );
+  }
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !reason.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await withdrawVerdict(detail, record, reason);
+      setOpen(false);
+      onDone();
+    } catch (failure) {
+      setError(describeRefusal(failure).message);
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="flex w-full basis-full flex-wrap items-center gap-1.5 pt-1 no-underline" onSubmit={save} data-withdraw-form={record.id}
+      onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } }}>
+      <span className="w-full text-caption text-text-secondary">
+        Withdraw {record.kind === "verify" ? `Verified at ${record.revision ?? "this revision"}` : verdictLabel[record.kind]}? The ticket is asked about {record.revision ?? "this revision"} again.
+      </span>
+      <Input autoFocus aria-label="Reason" placeholder="Why it no longer holds" value={reason} onChange={(event) => setReason(event.target.value)}
+        className="h-7 min-h-0 min-w-48 flex-1 text-base md:text-label" />
+      <Button type="submit" size="sm" className="h-7 min-h-0" disabled={busy || !reason.trim()} data-withdraw-confirm="">Withdraw</Button>
+      <Button type="button" variant="ghost" size="sm" className="h-7 min-h-0" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+      {error ? <p role="alert" className="m-0 w-full text-caption text-destructive">{error}</p> : null}
+    </form>
   );
 }

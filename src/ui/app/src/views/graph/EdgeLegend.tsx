@@ -3,7 +3,7 @@
  * canvas frame, folded behind `⋯ › Key` until there is more than Blocks to explain.
  *
  * It lists only what is on the canvas: the edge kinds present, Behind its source when an edge
- * is, then Done, Planned and Outside this feature (or milestone, or task) when such nodes are,
+ * is, May be behind (a dashed pill) when a source has a draft past a line, then Done, Planned and Outside this feature (or milestone, or task) when such nodes are,
  * and one sentence on what pointing does. `EdgeLegend` keeps its old inline shape for callers
  * that have not moved to the Key; `GraphKey` is the panel.
  *
@@ -37,6 +37,8 @@ export const EDGE_KIND_VERBS: Readonly<Record<GraphEdgeKind, string>> = {
 export interface LegendFacts {
   kinds: ReadonlySet<GraphEdgeKind>;
   behind: boolean;
+  /** A line whose source has a draft past it: May be behind, a dashed neutral pill. */
+  mayBeBehind?: boolean;
   planned: boolean;
   outside: boolean;
   /** Finished work drawn settled. Optional for callers that predate it. */
@@ -49,6 +51,7 @@ export function legendFacts(nodes: readonly CanvasNode[], links: readonly Canvas
   return {
     kinds,
     behind: links.some((link) => link.behind),
+    mayBeBehind: links.some((link) => link.draft),
     planned: tasks.some((task) => task.planned),
     outside: tasks.some((task) => task.outside),
     done: tasks.some((task) => isResolvedStatus(task.status)),
@@ -84,6 +87,13 @@ function KeyRows({ facts, outsideOf }: { facts: LegendFacts; outsideOf: string }
         <li className="text-[var(--plain-tight-fg)]" data-legend-kind="behind">
           <Swatch kind="blocks" behind />
           Behind its source
+        </li>
+      ) : null}
+      {facts.mayBeBehind ? (
+        <li data-legend-kind="may-be-behind">
+          <span aria-hidden className="rev" data-state="may_be_behind">draft</span>
+          May be behind
+          <span className="text-text-tertiary">a draft, not released</span>
         </li>
       ) : null}
       {facts.done ? (

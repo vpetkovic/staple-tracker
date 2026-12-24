@@ -21,6 +21,7 @@ READS.add('/api/cloud/shared-workspaces');
 READS.add('/api/queue');
 // Settings → Labs shows the unified workflow this demo turns on; switching it stays a write, refused.
 READS.add('/api/labs');
+for (const path of ['/api/overlaps', '/api/sources/detect', '/api/sources/change', '/api/source-repositories', '/api/flow-gates/check', '/api/retractable']) READS.add(path);
 for (const path of ['/api/analytics', '/api/analytics/roi', '/api/analytics/roi/tickets', '/api/analytics/cost-model']) READS.add(path);
 
 interface Session {scenario: DemoScenario; store: WorkspaceStore; ui: UiHandle; port: number; dir: string; seen: number; busy: boolean; actions: string[]}
@@ -120,7 +121,7 @@ export function startDemoGateway(options: {root: string; assets: string; port: n
             // Rebuild only this visitor’s scratch workspace to the prior step.
             // Keep revisions increasing so stale tabs and lost responses reconcile.
             fresh = await createSession(options.root, revision + 1 - actions.length);
-            for (const id of actions) fresh.scenario.act(id, fresh.scenario.snapshot().revision);
+            for (const id of actions) await fresh.scenario.act(id, fresh.scenario.snapshot().revision);
             fresh.actions = actions;
             sessions.set(sid!, fresh);
             dispose(session);
@@ -131,9 +132,13 @@ export function startDemoGateway(options: {root: string; assets: string; port: n
         const body = await bodyOf(req);
         if (session.busy || sessions.get(sid!) !== session) { json(res, 409, {message: 'The demo is changing. Reload its latest state.'}); return; }
         if (typeof body.id !== 'string' || !Number.isInteger(body.revision)) { json(res, 400, {message: 'A reply and conversation revision are required.'}); return; }
-        const snapshot = session.scenario.act(body.id, body.revision as number);
-        session.actions.push(body.id);
-        json(res, 200, snapshot); return;
+        if (session.busy || sessions.get(sid!) !== session) { json(res, 409, {message: 'The demo is changing. Reload its latest state.'}); return; }
+        session.busy = true;
+        try {
+          const snapshot = await session.scenario.act(body.id, body.revision as number);
+          session.actions.push(body.id);
+          json(res, 200, snapshot); return;
+        } finally { session.busy = false; }
       }
       if (url.pathname.startsWith('/api/') && !demoReadAllowed(req.method ?? '', url.pathname)) {
         json(res, 409, {code: 'demo_read_only', message: 'This demo is read-only in the app. Use the conversation to advance it, or reset to try other answers.'}); return;

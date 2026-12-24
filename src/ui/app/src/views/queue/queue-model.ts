@@ -236,7 +236,8 @@ export function nextEligible(
    */
   isOtherMembers?: (identifier: string) => boolean,
 ): EffectiveQueueRow | null {
-  return rows.find((row) => row.eligibility === "eligible" && !(isOtherMembers?.(row.identifier) ?? false)) ?? null;
+  // Another workspace's milestone member is shown for context and taken from its own queue, never here.
+  return rows.find((row) => row.eligibility === "eligible" && !row.foreign && !(isOtherMembers?.(row.identifier) ?? false)) ?? null;
 }
 
 /**

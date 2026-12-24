@@ -481,6 +481,8 @@ export interface Issue {
   acceptanceCriteria: string[] | null;
   blockParentUntilDone: boolean;
   pickupHold?: { owner: string; action: string };
+  /** Declared repository-relative files and globs for pickup prediction. */
+  paths?: string[];
   unblockOwner: string | null;
   unblockAction: string | null;
   originKind: string;

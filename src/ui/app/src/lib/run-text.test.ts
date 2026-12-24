@@ -37,12 +37,15 @@ const ticket = (over: Partial<RunTicket> = {}): RunTicket => ({
   reason: null,
   attemptId: null,
   recordedAt: null,
+  workspace: null,
+  speculative: null,
   ...over,
 });
 
 const run = (over: Partial<Run> = {}): Run => ({
   id: "run-1",
   actor: "opus",
+  startedBy: null,
   scope: { kind: "issue", issueId: "e-1", identifier: "ABC-10" },
   state: "active",
   budget: { maxTickets: null, until: null, ceilingPercent: null, ceilingAccount: null },

@@ -78,6 +78,14 @@ export function usePlanBreakdown({ rows, revision, editable, onSave, opened, onC
   };
   const edit = (index: number, field: keyof BreakdownRow, value: string) =>
     setState(current => ({ ...current, draft: current.draft.map((row, at) => at === index ? withCell(row, field, value) : row) }));
+  const savePaths = (index: number, paths: string[]) => {
+    const nextRows = draft.map((row, at) => {
+      if (at !== index) return row;
+      const { paths: _ignored, ...rest } = row;
+      return paths.length ? { ...rest, paths } : rest;
+    });
+    commit(nextRows.filter(row => row.key.trim() || row.title.trim()));
+  };
   const save = () => commit(draft.filter(row => row.key.trim() || row.title.trim()));
   const close = () => {
     setState(current => ({ ...current, open: null }));
@@ -88,5 +96,5 @@ export function usePlanBreakdown({ rows, revision, editable, onSave, opened, onC
     commit(draft.filter((_, at) => at !== index));
     setState(current => ({ ...current, open: null }));
   };
-  return { draft, open, toggle, add, edit, save, close, remove };
+  return { draft, open, toggle, add, edit, save, savePaths, close, remove };
 }

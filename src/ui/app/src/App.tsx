@@ -1,4 +1,5 @@
 import { RelateMount } from "@/components/relate/RelateMount";
+import { SourceReviewMount } from "@/components/review/SourceReviewMount";
 import { browserStorage, loadPlanMemory, savePlanMemory, withPlanLens } from "./views/plan/plan-memory";
 /**
  * The root: bootstrap, session state, and the mount points that sit above the shell.
@@ -589,9 +590,10 @@ export function App() {
   const runsNow = runs.data?.now ?? null;
   const runsLoading = runs.loading;
   const runsError = runs.error;
+  const runGroups = runs.data?.groups;
   const runsState = useMemo(
-    () => buildRunsState(runEntries ?? [], bump, runsNow, { loading: runsLoading, error: runsError }),
-    [runEntries, bump, runsNow, runsLoading, runsError],
+    () => buildRunsState(runEntries ?? [], bump, runsNow, { loading: runsLoading, error: runsError }, runGroups ?? []),
+    [runEntries, bump, runsNow, runsLoading, runsError, runGroups],
   );
 
   /**
@@ -1226,6 +1228,7 @@ export function App() {
         <MountBoundary label="Command palette" placement="overlay"><CommandPaletteMount /></MountBoundary>
         <MountBoundary label="New task" placement="overlay"><CreateIssueMount /></MountBoundary>
         <MountBoundary label="Relate" placement="overlay"><RelateMount /></MountBoundary>
+        <MountBoundary label="What changed" placement="overlay"><SourceReviewMount /></MountBoundary>
         <MountBoundary label="Link issue or PR" placement="overlay"><LinkExternalMount /></MountBoundary>
         <MountBoundary label="Task details" placement="overlay"><IssueDetailMount /></MountBoundary>
         {/*

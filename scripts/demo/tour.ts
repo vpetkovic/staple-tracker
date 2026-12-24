@@ -103,11 +103,13 @@ export const TOUR_REPLIES: Record<TourStage, Reply[]> = {
   'tour-work': [{id: 'tour-tasks', text: 'Show every task in Tasks.'}],
   'tour-tasks': [{id: 'tour-graph', text: 'Switch Tasks to the Graph lens.'}],
   'tour-graph': [{id: 'tour-milestones', text: 'What ships together in the next release?'}],
-  'tour-milestones': [{id: 'tour-milestone', text: 'Open the Spring release.'}],
+  'tour-milestones': [{id: 'tour-review', text: 'Open the Spring release and see what changed in billing.'}],
+  'tour-review': [{id: 'tour-answers', text: 'Verify invoices, file a receipt follow-up and explain why email is unaffected.'}],
+  'tour-answers': [{id: 'tour-milestone', text: 'Finish the follow-up and re-verify the billing checkpoint.'}],
   'tour-milestone': [{id: 'tour-milestone-map', text: 'Show how the release’s work connects.'}],
   'tour-milestone-map': [],
 };
-export const TOUR_STEPS = 10;
+export const TOUR_STEPS = 12;
 
 /** The mission a stage belongs to, as the conversation's step counter names it. */
 export function tourProgress(stage: TourStage): string {
@@ -129,6 +131,8 @@ export function tourLocation(stage: TourStage, refs: TourRefs & {idea: string}, 
     case 'tour-tasks': return new URLSearchParams({view: 'tasks'});
     case 'tour-graph': return new URLSearchParams({view: 'tasks', lens: 'graph'});
     case 'tour-milestones': return new URLSearchParams({view: 'milestones'});
+    case 'tour-review':
+    case 'tour-answers': return page('milestones', refs.milestone, 'readiness');
     case 'tour-milestone': return page('milestones', refs.milestone, 'overview');
     case 'tour-milestone-map': return page('milestones', refs.milestone, 'map');
   }
@@ -136,7 +140,7 @@ export function tourLocation(stage: TourStage, refs: TourRefs & {idea: string}, 
 
 type TourResult = {stage: TourStage; changed: string; messages: Message[]; tour?: TourRefs & {idea: string}};
 
-/** One mission step. Only the first writes: it seeds the workspace and captures the idea. */
+/** One mission step. The scenario handles the Git-backed review before opening each release page. */
 export function tourStep(id: string, store: WorkspaceStore, refs: (TourRefs & {idea: string}) | null): TourResult {
   if (id === 'tour') {
     const seeded = seedTour(store);
@@ -169,12 +173,20 @@ export function tourStep(id: string, store: WorkspaceStore, refs: (TourRefs & {i
     'tour-milestones': {stage: 'tour-milestones', changed: 'Milestones lists the release milestones. Horizons stay on Features › Roadmap.', messages: [
       {role: 'agent', text: 'Mission 4: Milestones. A milestone is a promise: a date, work from anywhere and what must be true. The Spring release gathers work from two features without moving it. Horizons are not listed here; they say when, on the roadmap.'},
     ]},
-    'tour-milestone': {stage: 'tour-milestone', changed: `${milestone.identifier} opens on its page: target, progress and goal.`, messages: [
-      {role: 'staple', text: `open → ${milestone.identifier} · ${milestone.title}\npage → Overview`},
-      {role: 'agent', text: 'The milestone page shares the feature page’s layout. Overview has the target date, progress across its members and the checkpoints a person judges with evidence. This milestone is simple, so there is no stream, source or readiness chrome: those appear only when a milestone spans streams or workspaces, tracks a source or targets a checkpoint.'},
+    'tour-review': {stage: 'tour-review', changed: `${milestone.title} · Billing schema moved from r1 to r3. Three tickets are Behind. The usage meter stays Current.`, messages: [
+      {role: 'staple', text: 'See what changed · Billing schema · r1 → r3\nschema/invoice.json + currency\nschema/receipt.json + currency'},
+      {role: 'agent', text: 'In Relate, we chose Contract for invoices and May affect for email. Both watch invoice.json. The meter watches usage.json, so it needs no review. Two revisions became one review. The invoice agent gets a Behind notice at handoff. The other two checks go to Queue. The billing checkpoint now says To re-verify.'},
+    ]},
+    'tour-answers': {stage: 'tour-answers', changed: 'The review tasks closed. A follow-up tracks the receipt change while the billing page stays done.', messages: [
+      {role: 'staple', text: 'Verify at r3 · USD and EUR totals passed\nFile follow-up · Show receipt currency\nNot affected · Email uses only the invoice ID'},
+      {role: 'agent', text: 'The invoice totals passed, and the email link still uses the same ID. The billing page needs a change. I filed it separately so the shipped ticket stays done. The checkpoint still needs fresh evidence.'},
+    ]},
+    'tour-milestone': {stage: 'tour-milestone', changed: 'The follow-up passed. Overview shows the billing checkpoint met again at r3.', messages: [
+      {role: 'staple', text: 'Receipt currency verified at r3 · follow-up done\nBilling checkpoint · met again at r3'},
+      {role: 'agent', text: 'The completed follow-up supplies verification for the billing page. We checked invoice and receipt totals together and marked the checkpoint met again. It now records r3. The separate onboarding checkpoint is still open.'},
     ]},
     'tour-milestone-map': {stage: 'tour-milestone-map', changed: 'Map draws the release’s work from both features and what it waits on.', messages: [
-      {role: 'agent', text: 'Map draws everything the release coordinates: the billing feature’s tasks and its planned sub-feature, and the onboarding task, each with what it waits on. That is the tour: an idea, a feature’s page, Tasks in List and Graph, and a milestone. Inspect anything behind me, or start over to try another path.'},
+      {role: 'agent', text: 'Follow the Contract from the billing schema to invoices. The agreement lets invoice work start while the producer is still open. This is speculative work. Both agents plan to edit src/billing.ts. Open Inbox to inspect the Overlap before either changes the file. Inspect anything behind me, or start over to try another path.'},
     ]},
   };
   const step = steps[id];

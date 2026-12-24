@@ -61,7 +61,7 @@ describe("GitHub pull requests by branch", () => {
     const { reader, run } = fixture([
       pull(4, { draft: true }),
       pull(3),
-      pull(2, { state: "closed", merged_at: "2026-11-24T10:00:00Z" }),
+      pull(2, { state: "closed", merged_at: "2026-11-24T10:00:00Z", merge_commit_sha: sha(7) }),
       pull(1, { state: "closed" }),
       pull(9, { head: { ref: "feat/other", sha: sha(9), repo: { id: 42 } } }),
       pull(8, { head: { ref: "feat/x", sha: sha(8), repo: { id: 77 } } }),
@@ -71,6 +71,7 @@ describe("GitHub pull requests by branch", () => {
       ["team/project#4", "draft"], ["team/project#3", "open"], ["team/project#2", "merged"], ["team/project#1", "closed"],
     ]);
     expect(items[0]).toMatchObject({ ref: { kind: "pull_request", containerId: "42", id: "4" }, pullRequest: { headBranch: "feat/x", headSha: sha(4) } });
+    expect(items[2]).toMatchObject({ mergedAt: "2026-11-24T10:00:00Z", mergeCommit: sha(7) });
     // One list read for the repository, check runs only for pull requests that can still change.
     const endpoints = run.mock.calls.map(([c]) => (c.kind === "get" ? c.endpoint.split("?")[0] : c.kind));
     expect(endpoints.filter((e) => e === "repos/team/project/pulls")).toHaveLength(1);

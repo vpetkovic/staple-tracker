@@ -48,11 +48,10 @@ What this page promises holds for a fleet inside these three lines, and is not p
 outside them:
 
 - **The Worker is deployed before any client that needs it** (`worker/README.md`). The
-  client speaks protocol 4 (`CLIENT_PROTOCOL`) and the Worker accepts protocols 1 to 4
-  (`PROTOCOL_MIN`, `PROTOCOL_MAX`); a client against a Worker that does not advertise
-  protocol 4 is refused before anything is sent, and a client against a Worker that lacks a
-  later server-side rule degrades where this page says so. Nothing else is supported.
-- **Every device runs a build that understands workspace schema 18.** The rules on this page
+  workspace client speaks protocol 6 (`CLIENT_PROTOCOL`). The Worker accepts protocols
+  1 to 6 (`PROTOCOL_MIN`, `PROTOCOL_MAX`). If the Worker does not advertise 6, the client
+  stops at the handshake before sending operations. See [Protocol evolution](#protocol-evolution).
+- **Every device runs a build that understands workspace schema 36.** The rules on this page
   that name an older build describe what the current build does when it meets data one
   wrote, and are kept and tested as they stand; nothing further is promised for a fleet that
   still runs one.
@@ -393,7 +392,7 @@ entity's own primary key.
 
 | Table | Key | Fields that travel |
 |---|---|---|
-| `issues` | `id` | `identifier`, `title`, `normalized_title`, `description`, `status`, `status_version`, `priority`, `parent_id`, `depth`, `assignee`, `created_by`, `labels`, `acceptance_criteria`, `block_parent_until_done`, `unblock_owner`, `unblock_action`, `origin_kind`, `origin_id`, `idempotency_key`, `estimated_seconds`, `kind`, `project_id`, `gate_state`, `gate_owner`, `gate_requested_by`, `gate_requested_at`, `gate_resolved_by`, `gate_resolved_at`, `gate_released`, `started_at`, `blocked_transition_at`, `completed_at`, `cancelled_at`, `created_at`, `updated_at`, `derived_status`, and the plan fields `plan_maturity`, `plan_horizon_id`, `plan_start`, `plan_target`, `plan_baseline_start`, `plan_baseline_target`, `plan_rank` (workspace migration 020; left out of a create while null, so a task's create is unchanged; new fields on an existing entity, so no protocol change, see [plan](plan.md#storage-seven-columns-on-issues-two-tables-no-new-entity)) |
+| `issues` | `id` | `identifier`, `title`, `normalized_title`, `description`, `status`, `status_version`, `priority`, `parent_id`, `depth`, `assignee`, `created_by`, `labels`, `acceptance_criteria`, `block_parent_until_done`, `unblock_owner`, `unblock_action`, `origin_kind`, `origin_id`, `idempotency_key`, `estimated_seconds`, `kind`, `project_id`, `source`, `gate_state`, `gate_owner`, `gate_requested_by`, `gate_requested_at`, `gate_resolved_by`, `gate_resolved_at`, `gate_released`, `started_at`, `blocked_transition_at`, `completed_at`, `cancelled_at`, `created_at`, `updated_at`, `derived_status`, and the plan fields `plan_maturity`, `plan_horizon_id`, `plan_start`, `plan_target`, `plan_baseline_start`, `plan_baseline_target`, `plan_rank` (workspace migration 020; left out of a create while null, so a task's create is unchanged; new fields on an existing entity, so no protocol change, see [plan](plan.md#storage-twelve-columns-on-issues-three-tables-no-new-entity)) |
 | `comments` | `id` | `issue_id`, `author`, `author_type`, `body`, `idempotency_key`, `deleted_at`, `created_at` |
 | `documents` | `(issue_id, key)` | `current_revision`, `title`, `updated_at` |
 | `document_revisions` | `(issue_id, key, revision)` | `body`, `author`, `change_summary`, `created_at` — immutable once written, except that its number is where the log places it ([below](#conflicts-are-preserved-never-resolved-silently)) |
@@ -402,10 +401,11 @@ entity's own primary key.
 | `workspace_statuses` | `id` | `label`, `category`, `sort_order`, `is_builtin` (as `isBuiltin` on a create, below) |
 | `workspace_kinds` | `id` | `label`, `sort_order`, `is_builtin` (as `isBuiltin` on a create, below) |
 | `milestone_meta` | `issue_id` | `target_date`, `start_date`, `updated_at` — `members_revision` is derived, see below |
-| `milestone_criterion_marks` | `(milestone_id, position)` | `criterion`, `verdict`, `evidence`, `note`, `marked_by`, `run_id`, `marked_at` — as the milestone's field `criterion<position>` (a JSON object; null clears it), one field per criterion, so concurrent marks of one criterion are a field conflict and of two criteria are not. No new entity and no protocol change: the service folds a milestone's keys one by one, as it always has ([milestones](milestones.md#goal)) |
-| `plan_links` | `(idea_id, issue_id)` | `linked_by`, `linked_at` — as the idea's `milestone` entity field `planLink.<issue id>` (`{ linkedBy, linkedAt }`; null unlinks), one field per link, the criterion-mark shape: two devices linking different work to one idea both arrive, and linking and unlinking one issue is a field conflict. No new entity and no protocol change ([plan](plan.md#links-one-row-and-one-synced-field-per-link)) |
+| `milestone_criterion_marks` | `(milestone_id, position)` | `criterion`, `verdict`, `evidence`, `revisions`, `note`, `marked_by`, `run_id`, `marked_at` — as the milestone's field `criterion<position>` (a JSON object; null clears it), one field per criterion, so concurrent marks of one criterion are a field conflict and of two criteria are not. No new entity and no protocol change: the service folds a milestone's keys one by one, as it always has ([milestones](milestones.md#goal)) |
+| `plan_links` | `(idea_id, issue_id)` | `linked_by`, `linked_at` — as the idea's `milestone` entity field `planLink.<issue id>` (`{ linkedBy, linkedAt }`; null unlinks), one field per link, the criterion-mark shape: two devices linking different work to one idea both arrive, and linking and unlinking one issue is a field conflict. No new entity and no protocol change ([plan](plan.md#links-and-breakdown-rows-one-synced-field-each)) |
 | `attempts` | `id` | `issue_id`, `agent`, `role` (workspace migration 014; a create without it is a `worker` attempt), `opened_by`, `resumes_attempt_id`, `started_at`, `device_id`, `claim_scope`, `claim_fencing_token`, `harness`, `provider_binding`, `estimate_at_start`, `idempotency_key`, `provenance`, `missing` on the create; then only the end: `state`, `outcome`, `end_reason`, `end_detection`, `ended_by`, `ended_at`, `ended_at_source`, always all seven together — protocol 3, see [execution telemetry](execution-telemetry.md#where-it-lives-and-what-synchronizes) |
 | `attempt_transitions` | `id` | `attempt_id`, `kind`, `at`, `actor`, `detection`, `reason`, `detail`, `concurrency` — immutable once written, like a document revision; protocol 3 |
+| `source_verdicts` | `id` | One immutable [source verdict](#source-verdicts-and-revision-snapshots) per UUID, replicated as a `verdict` create (protocol 6) |
 | `attachments` | `id` | `issue_id`, `filename`, `media_type`, `size`, `sha256`, `author`, `caption`, `byte_sync`, `created_at` — protocol 4. `create` and `delete` only. When `byte_sync` is `inline` the bytes travel inside the create as base64 `bytes`. `attachment_bytes` is not an entity: a `local` file's bytes stay on the device that attached it, and another device can say they are not here |
 | `meta` | `key` | **only** rows matching `setting:*` — the repository's prefix travels as one of them, `setting:repository.prefix` ([above](#the-prefix-is-the-repositorys-the-slug-is-the-machines)); `slug` and `prefix` themselves are this workspace's own |
 
@@ -987,8 +987,8 @@ One shape, for every mutation, on the wire and in the outbox.
 {
   "opId":      "sha256-hex-32",
   "repoId":    "0e77fa01-…",
-  "protocol":  3,
-  "schema":    16,
+  "protocol":  6,
+  "schema":    36,
   "entity":    "issue",
   "entityId":  "3f2b…",
   "verb":      "update",
@@ -1005,7 +1005,8 @@ One shape, for every mutation, on the wire and in the outbox.
 `project`, `status`, `kind`, `setting`, `milestone`, `queue`, `lease`, `conflict` at
 protocol 1, plus `registration` and `crossLink` at protocol 2 — the hub registry, and
 the reason the vocabulary is version-scoped rather than merely growing — and
-`attempt` and `attemptTransition` at protocol 3, the execution attempts. See
+`attempt` and `attemptTransition` at protocol 3. Protocol 4 adds `attachment`,
+5 adds `externalResource`, `externalLink` and `externalStack`, and 6 adds `verdict`. See
 [The hub is a repository](#the-hub-is-a-repository-and-that-is-the-whole-mechanism)
 and [Protocol evolution](#protocol-evolution). `verb` is `create`, `update`,
 `delete`, `replace` (ordered collections only), or `renumber` (issues only).
@@ -1147,7 +1148,7 @@ status, never a bare accepted/rejected split:
 
 ```jsonc
 {
-  "protocol":            3,
+  "protocol":            6,
   "epoch":               7,
   "serverHighWatermark": 1042,
   "results": [
@@ -1369,8 +1370,9 @@ millisecond among them): the server never had it, and cannot know better. A devi
 hydrating the restored epoch cannot learn what the backup never kept, and is not told the
 restore wrote it (`test/cloud-old-build-times.test.ts`, worker `backups.test.ts`).
 
-**The service keeps its fold, and folds it a request at a time.** An older Worker folded
-the whole log inside each snapshot, backup and restore request, and refused past 20,000
+#### The service keeps its fold, and folds it a request at a time
+
+An older Worker folded the whole log inside each snapshot, backup and restore request, and refused past 20,000
 operations. Even under that limit, a request cost more CPU and more D1 queries than the free
 plan allows. This Worker keeps the fold in D1 as a checkpoint (`worker/src/fold-store.ts`).
 On the free plan a request folds what fits 6 ms of isolate time, estimated from what the
@@ -2828,21 +2830,61 @@ request server-side, without disturbing other devices. Requests are bounded by
 documented batch, payload and rate limits, and exceeding one is a stable typed
 error rather than a truncation.
 
+## Source verdicts and revision snapshots
+
+A consumer records its pin and later decisions in `source_verdicts` (workspace
+migration 036). Each row produces one protocol 6 `verdict` operation. Its
+`entityId` is the row's UUID. The Worker accepts only `create`. The payload
+includes every field below, with explicit `null` for unused nullable values.
+
+| Wire fields | Meaning |
+|---|---|
+| `consumerIssueId` | Local ticket UUID. Apply waits for this issue if it has yet to arrive. |
+| `sourceRepositoryId`, `sourceIssueId`, `sourceIdentifier` | Portable repository and ticket IDs plus the display number. The producer can live in another workspace. |
+| `kind` | `pin`, `verify`, `not_affected`, `follow_up`, `withdraw` or `assessing` |
+| `commit`, `digest`, `number`, `tag` | Nullable Git SHA (stored as `commit_sha`), content digest, integer revision and release tag. All four can be null on a pending pin. |
+| `evidence`, `reason` | Nullable array of strings and nullable text. Verification requires evidence. A not-affected answer requires a reason. |
+| `followUpIssueId`, `supersedes` | Nullable IDs of the follow-up ticket and the earlier verdict being replaced or withdrawn |
+| `actor`, `at`, `expiresAt`, `assumed` | Actor, timestamp, optional expiry (null if absent) and a boolean marking an assumed pin |
+
+The journal records the row, event and operation together. A retried `opId`
+gets the original sequence. On replay or snapshot hydration an existing verdict
+UUID is a no-op, and the timeline event is keyed by that same UUID. Two devices
+judging the same consumer and source offline create distinct UUIDs. Both rows
+and both events survive in either delivery order, without a field conflict.
+Readers order the log by `at`, then `id`, exclude withdrawn answers and
+superseded pins, and use the latest applicable answer at or after the current
+pin. Resolving a pending pin appends a pin naming the old one in `supersedes`.
+If two devices resolve it, the same ordering selects the current pin on both.
+
+Two related records travel on existing entities.
+
+- `milestone_criterion_marks.revisions` travels as the optional `revisions`
+  array inside the milestone's `criterion<n>` field. Each snapshot has
+  `sourceRepositoryId`, `sourceIssueId`, `sourceIdentifier`, `commit`, `digest`,
+  `number` and `tag`. Empty snapshots are omitted. The mark and its snapshots
+  move and conflict together, so readers can flag a met checkpoint for
+  re-verification against the same baseline.
+- A manual revision appends `{ number, note, actor, at }` to `issues.source.bumps`.
+  The producer journals the whole `source` field in an `issue` update. Concurrent
+  edits follow the usual field conflict rules. Git clones, fetch times and
+  the local `sources.repositories` map stay on each computer.
+
 ## Protocol evolution
 
 Two version numbers, deliberately separate.
 
 **`protocol`** is the wire contract — the envelope, the verbs, the routes. It is
-an integer, currently `4`, sent in every envelope and as a request header. The
-server advertises `{ min, max }`, presently `{ min: 1, max: 4 }`. A client outside
+an integer, currently `6`, sent in every envelope and as a request header. The
+server advertises `{ min, max }`, presently `{ min: 1, max: 6 }`. A client outside
 that range is refused with `protocol_unsupported`, carrying the supported range,
 **before any write** — no partial batch, no half-applied page. The server supports
 the current version and the one before it for at least one release cycle, so a
-fleet upgrades one machine at a time.
+fleet can upgrade in stages only while every reader understands the data it receives.
 
 Protocol 2 adds the two hub registry entities and nothing else. `min` stays at 1,
-so every protocol-1 client keeps working unchanged, and the client's own floor
-stays at 1 too: `CLIENT_PROTOCOL` is 1 and only the hub registry leg declares 2.
+so at that release the workspace client kept `CLIENT_PROTOCOL` at 1 and only
+the hub registry leg declared 2.
 A client that declared 2 for everything would be refused outright by any Worker
 not yet redeployed, which would turn a hub feature into a total sync outage on
 every repository on the machine.
@@ -2870,15 +2912,28 @@ never updated. Bytes at or under 256 KiB travel inside the create when that payl
 stays under the 512 KiB operation cap (`byteSync: inline`, base64). A larger file, up
 to 32 MiB, syncs its metadata only (`byteSync: local`); the bytes stay on the device
 that attached it. Past 32 MiB nothing is written. `attachment_bytes` is not an entity.
-`CLIENT_PROTOCOL` is 4. **The Worker is deployed before any client that speaks 4.** A
-client at 4 talking to a Worker still at `{ min: 1, max: 3 }` is refused at the
+That release raised `CLIENT_PROTOCOL` to 4 and required a Worker upgrade first.
+A client at 4 talking to a Worker still at `{ min: 1, max: 3 }` is refused at the
 handshake, before anything is sent. An older client is refused a page or a fold that
 holds an attachment with `protocol_unsupported` and `requiredProtocol: 4`. The same
 release stamps operations `schema: 18`. The Worker admits `create` and `delete` only.
 
-**`schema`** is the workspace migration number, currently 18
-(`WORKSPACE_LATEST_VERSION`). A
-device receiving operations stamped with a schema newer than it understands
+Protocol 5 adds `externalResource`, `externalLink` and `externalStack` for provider integrations.
+
+Protocol 6 adds the create-only [`verdict` entity](#source-verdicts-and-revision-snapshots).
+**Deploy the protocol 6 Worker before any protocol 6 client emits verdicts.**
+Upgrade all devices sharing the workspace. An older client can still push its
+own supported entities and read compatible pages. If it declares a protocol
+below 6 and pushes a `verdict`, requests an operations page containing one, or
+requests a snapshot whose fold contains one, the Worker refuses the operation
+with HTTP 426 `protocol_unsupported` and `requiredProtocol: 6`. It never filters
+verdicts out of the log. Upgrade the client before retrying. Even a page
+without verdicts can stop an older client with `schema_ahead`.
+
+**`schema`** is the workspace migration number, currently 38
+(`WORKSPACE_LATEST_VERSION`). The latest migrations are `036-source-verdicts`,
+`037-phase3-scheduling-overlap-runs` and `038-phase4-relation-scope`.
+A device receiving operations stamped with a schema newer than it understands
 refuses with `schema_ahead` and says which version to upgrade to. It never applies
 part of a page and never guesses at a column it does not have. This mirrors the
 refusal the migration runner already performs on a database written by a newer
@@ -2913,10 +2968,9 @@ admissible pages and failed on a later one would be left holding a partial
 hydration.
 
 `backups.protocol` records **the lowest protocol that can replay that backup**, not
-the ceiling of the Worker that took it. A workspace backup is therefore still
-protocol 1 after this change, and a Worker rolled back one version can still
-restore it. A restore is also refused when the backup needs a protocol the
-*request* cannot read — otherwise the epoch moves, the pre-restore capture is
+the ceiling of the Worker that took it. A backup containing a verdict requires 6.
+A backup containing only protocol 1 entities still requires just 1. A restore is
+also refused when the backup needs a protocol the *request* cannot read — otherwise the epoch moves, the pre-restore capture is
 spent, and the device that asked is left on a timeline it cannot hydrate.
 
 ### Error taxonomy
@@ -2937,7 +2991,7 @@ inventing a parallel one.
 | `cursor_invalid` | 400 | no | Cursor is unparseable or from another repository |
 | `payload_too_large` | 413 | no | Batch or single payload exceeds the documented cap |
 | `schema_ahead` | 422 | no | Operation stamped with a schema this device cannot apply |
-| `protocol_unsupported` | 426 | no | Client protocol outside the server's supported range |
+| `protocol_unsupported` | 426 | no | Client protocol outside the supported range or too old for the requested entities |
 | `rate_limited` | 429 | **yes** | Bounded backoff, honour `Retry-After` |
 | `unavailable` | 503 | **yes** | Transient server or transport failure |
 | `offline` | — | **yes** | Client-side: no connectivity. Local work continues. |

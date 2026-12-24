@@ -10,7 +10,9 @@ import { configuredHumanName } from "./mcp-view-actions.js";
  * Ships as the `staple` bin of the `staple-cli` npm package (`npx staple-cli`);
  * contributors run it from source with `npm run staple -- <command> [...args]`.
  */
-import { agentCoordination, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./core/coordination/resolver.js";
+import { listWorkspaceOverlaps, overlapFeedback, type OverlapFeedback } from "./core/coordination/overlap.js";
+import type { PickupFeedback } from "./core/queue-store.js";
+import { describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./core/coordination/resolver.js";
 import { parseArgs } from "node:util";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readStdinToEnd } from "./onboarding/prompts.js";
@@ -27,7 +29,7 @@ import { attemptLine } from "./commands/attempts.js";
 import { planLines } from "./commands/compare.js";
 import type { AttemptOptions } from "./core/telemetry/attempts.js";
 import { checksPhrase, subtreePullRequests, subtreePullRequestsField } from "./core/subtree-pull-requests.js";
-import { ticketBranch } from "./core/ticket-branch.js";
+import { setTicketBranch, ticketBranch } from "./core/ticket-branch.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
 import { assertFeatureGate, featureGate } from "./core/labs-gates.js";
 import { CLI_COMMAND_TRIGGERS, runCommandTrigger } from "./core/cloud/auto-triggers.js";
@@ -70,6 +72,11 @@ import {
   type QueuedBy,
   type StapleEvent,
 } from "./core/types.js";
+import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates, type CoordinationFlowGateBlock } from "./core/coordination/flow-gates.js";
+import { reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
+import { readSourceChange } from "./core/coordination/source-change.js";
+import { retractAction } from "./core/coordination/retract.js";
+import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
 import type { UpdateIssueInput, WorkspaceStore } from "./core/store.js";
 import { requireMineLens, splitMine } from "./core/cloud/member-lens.js";
 import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
@@ -635,7 +642,7 @@ function persistentUiToken(): string {
   return token;
 }
 
-function completeWithHub(
+async function completeWithHub(
   store: WorkspaceStore,
   ref: string,
   status: IssueStatus,
@@ -643,15 +650,56 @@ function completeWithHub(
   estimatedSeconds?: number | null,
   actor: string = agentName(),
   attempt?: AttemptOptions,
+  behindReason?: string,
+  paths?: string[],
 ) {
+  if (store.categoryOf(status) === "done") await primeReviewContext(store, ref);
+  const completion = await checkCompletion(store, ref, status, behindReason);
   const updated = store.updateIssue(
     ref,
-    { status, comment, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
+    { status, comment, paths, ...completion, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
     actor,
     attempt,
   );
   notifyHubResolvedSafe(store.slug, updated.identifier);
   return updated;
+}
+
+function pathList(values: string[] | undefined): string[] | undefined {
+  return values?.flatMap(value => value.split(",")).map(path => path.trim()).filter(Boolean);
+}
+
+function printPickup(feedback: PickupFeedback): void {
+  for (const line of feedback.coordination?.guidanceLines ?? []) console.log(line);
+  if (feedback.predictionSkipped) console.log("Overlap prediction skipped. No declared paths, branch or worklog files.");
+}
+
+function printOverlapFeedback(feedback: Partial<OverlapFeedback>): void {
+  for (const { other, files } of feedback.overlapWarnings ?? []) {
+    console.log("Overlap with " + other.identifier + " in " + other.workspace + " · " + files.join(", "));
+  }
+  if (feedback.releaseRequested) console.log(feedback.releaseRequested.message);
+}
+
+// Checkpoint and attempt already emit the store's complete JSON response. For
+// their text-only summaries add the advisory after the command has succeeded.
+function progressAdvisory(rest: string[], attempt = false): void {
+  if (jsonMode || asksForHelp(rest)) return;
+  try {
+    // Also accept flags before the reference, including --ws and --db.
+    const positionals: string[] = [];
+    for (let index = 0; index < rest.length; index++) {
+      const arg = rest[index]!;
+      if (arg === "--") { positionals.push(...rest.slice(index + 1)); break; }
+      if (!arg.startsWith("-")) positionals.push(arg);
+      else if (!arg.includes("=") && arg !== "--ack-renumber") index++;
+    }
+    if (attempt && positionals[0] !== "heartbeat") return;
+    const ref = positionals[attempt ? 1 : 0];
+    if (!ref) return;
+    const { store } = getStore(workspaceFlags(rest));
+    printOverlapFeedback(overlapFeedback(store, ref));
+  } catch { /* Reporting must never turn a completed write into a failure. */ }
 }
 
 /** A holder's worklog reminder, for a progress write that printed prose: on stderr, beside the answer. */
@@ -1150,7 +1198,7 @@ Cloud (optional, off until you turn it on — see staple cloud --help)
               the confirmation, and never touches your local database
 
 Tasks
-  new <title> [-d text] [-p prio] [--parent REF] [--assignee A]
+  create|new <title> [--paths p1,p2] [-d text] [-p prio] [--parent REF] [--assignee A]
               [--blocked-by R1,R2] [--status S] [--criteria "a;b"]
               [--found-in REF [--blocks [SCOPE]]]  file a review finding: record the
               ticket it was found in; --blocks makes it a blocker of that ticket, or of
@@ -1211,8 +1259,13 @@ Flow
               --override takes a row out of turn under queue.policy = strict, or
               steps over a cross-repository blocker (staple link), and records
               who did it and why (the reason is mandatory). It never bypasses a
-              local blocker, a gate or a live claim
-  done <ref> [--agent A] [-m comment]   complete (+ cross-workspace fan-out)
+              local blocker, a gate or a live claim. A predicted overlap under
+              queue.overlapPolicy = hold also exits 10 (detail.code overlap_hold)
+              and needs a person to authorize --override -m <why>
+  done <ref> [--agent A] [-m comment] [--behind-reason <why>]
+              complete and notify dependents. When behind a source, explain why
+              with --behind-reason or use the -m comment as the reason
+  update <ref> [--paths p1,p2] [--status <status>] [--behind-reason <why>]
   cancel <ref> [--agent A] [-m comment]
   status <ref> <status> [--agent A] [--estimate <dur>|--no-estimate]
               any status, guards enforced; --estimate/--no-estimate re-record
@@ -1271,14 +1324,27 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   wait <ref> [--timeout S] [--interval MS]
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
+  verify <ref...> --source <producer> --evidence <url|ticket|attachment:id|note> [--note <text>]
+                     [--expected <revision>] [--json]  repeat --evidence for additional items
+  verify <ref...> --source <producer> --not-affected -m <reason> [--expected <revision>]
+  verify <ref...> --source <producer> --follow-up [--title <text>] [--expected <revision>]
+  verdict withdraw <ref> --source <producer> --verdict <id> --person [<name>] [--reason <text>]
+              Only a person can withdraw a verdict. Omit the name to use your configured humanName.
+  source change <source> [--from <rev>] [--to <rev>] [--for <consumer>] [--all]
+  source reconcile                      queue reviews for confirmed changes and retire stale ones
   source set <ref> --name <name> --kind paths|tags|outcome|manual
               For paths, pass --repo <remote> and repeat --path <pattern>.
               For tags, pass --repo <remote> --pattern <pattern> [--next-release <tag>].
               Updates preserve the existing agreement or revocation.
-  source show <ref>                     show the agreement and who uses it
+              Both accept --branch <name>. Tags also accept --path and --prereleases.
+  source show <ref>                     show the agreement, revision and who uses it
+  source bump <ref> -m <why>            record a manual revision with a note
   contract agree <ref>                  agree the declared source, or supply source set options
   contract revoke <ref> -m <reason>     hold new work again and notify claimants
   link <blocker> <blocked>              cross-workspace dependency (identifiers, via hub)
+  relate [set] <consumer> <producer> --type contract|may-affect [--watches <paths>]
+  relate scope <consumer> <producer> --watches <paths> | --clear-watches
+              repeat --watches or separate paths with commas
   link --questions                      choose a relation by what the work needs
   link <ticket> <milestone> --type verified-with --checkpoint <position-or-id>
   link <producer> <consumer> --type blocks|contract|may-affect
@@ -1287,6 +1353,7 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   comment <ref> <text> [--author A]
 
 Approval gates
+  gate check <ref> [--blocks sources-current,verified-current,checkpoints-met]
   gate <ref> --recall R1,R2              withdraw approval for selected unstarted tickets
   gate <ref> --owner O [-m text]        park a PARENT behind a human review: it goes
               awaiting_approval, its claim is cleared, and every open descendant is
@@ -1458,6 +1525,9 @@ The pickup queue
               queued container's expansion indented under it and a "-> n" cue giving
               each leaf's EFFECTIVE position; --effective prints effective order with
               its eligibility column; --all keeps resolved entries visible
+  overlaps [--json]                     live shared files, decisions and unchecked branches
+  overlap defer|proceed <ref> --with <otherRef> --files p1,p2 --person
+  next [--scope <ref|follow-ups>]       same as queue next
   queue next [--actor A] [--scope <ref|follow-ups>]
               the one row an agent should take, and every row it stepped over
               with why (resolved, gated, blocked, claimed); --scope limits both to
@@ -1684,6 +1754,13 @@ function workspaceFlags(args: readonly string[]): { ws?: string; db?: string } {
   return out;
 }
 
+// These command modules open their own workspace synchronously. Only share the git cache.
+async function primeCommandReviews(args: string[]) {
+  const { store } = resolveWorkspace(workspaceFlags(args));
+  try { await primeReviewContext(store); }
+  finally { store.db.close(); }
+}
+
 async function main() {
   // The global flags mean the same on either side of the command (src/cli-global-flags.ts).
   invocation = normalizeArgv(process.argv.slice(2));
@@ -1771,6 +1848,7 @@ async function main() {
       break;
     }
 
+    case "create":
     case "new": {
       const { values, positionals } = parseArgs({
         args: findingBlocksArgs(rest),
@@ -1788,6 +1866,7 @@ async function main() {
           estimate: { type: "string" },
           "no-estimate": { type: "boolean" },
           "allow-duplicate": { type: "boolean" },
+          paths: { type: "string", multiple: true },
           "found-in": { type: "string" },
           blocks: { type: "string" },
         },
@@ -1795,6 +1874,7 @@ async function main() {
       const title = positionals.join(" ");
       const { store } = getStore(values);
       const issue = store.createIssue({
+        paths: pathList(values.paths),
         foundIn: values["found-in"],
         // A bare `--blocks` arrives as "" (findingBlocksArgs): the found-in ticket itself.
         blocks: values.blocks === undefined ? undefined : values.blocks === "" ? true : values.blocks,
@@ -1894,11 +1974,12 @@ async function main() {
         throw new StapleError("validation", "--comments-before requires a positive integer");
       }
       const { store } = getStore(values);
+      await primeReviewContext(store, ref);
       const ctx = store.context(ref, {
         runId: instructionRunId(store, ref, values.run),
         commentsBefore: raw === undefined ? undefined : Number(raw),
       });
-      const dependencies = agentCoordination(store, ctx.issue);
+      const dependencies = store.agentContextCoordination(ctx.issue);
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -1950,6 +2031,7 @@ async function main() {
         // And a converted idea's kept ticket number beside its idea number.
         (i.ticketNumber !== undefined ? ` · was ${i.ticketNumber}` : "");
       console.log(`${kindGlyph(i.kind)} ${i.identifier}${kept} · ${i.title}`);
+      if (i.paths?.length) console.log("paths " + i.paths.join(", "));
       // `kind` is unconditional here — unlike `line()`, which suppresses the
       // default. This is the detail surface: "it is a task" is a fact somebody
       // asked for by name, and leaving it out would make its absence ambiguous
@@ -2084,6 +2166,7 @@ async function main() {
         console.log(`\nblocked by: ${ctx.blockedBy.map((b) => `${b.identifier}(${b.status})`).join(", ")}`);
       }
       const { crossBlockers, coordination } = dependencies;
+      for (const guidance of coordination?.guidanceLines ?? []) console.log(guidance);
       for (const reason of coordination?.contracts ?? []) console.log(reason);
       if (crossBlockers.length) {
         const holding = holdingCrossBlockers(crossBlockers);
@@ -2148,6 +2231,7 @@ async function main() {
     case "attempt": {
       const { runAttemptCommand } = await import("./commands/attempt.js");
       runAttemptCommand(rest);
+      progressAdvisory(rest, true);
       break;
     }
 
@@ -2197,6 +2281,7 @@ async function main() {
       });
       const ref = requireRef(positionals[0], command);
       const { store } = getStore(values);
+      await primeReviewContext(store, ref);
       const stale = values["steal-if-stale"];
       const before = stale === undefined ? null : store.claimActivity(ref);
       const issue = store.checkoutIssue(ref, agentName(values.agent), undefined, {
@@ -2218,6 +2303,7 @@ async function main() {
         break;
       }
       printWorklogNudge(nudge);
+      printPickup(issue);
       // Name whose work was taken: a silent "claimed" would hide the takeover.
       const stolen = before && before.heldBy !== issue.checkoutAgent;
       console.log(
@@ -2237,12 +2323,12 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, agent: { type: "string" }, message: { type: "string", short: "m" }, ...ATTEMPT_OPEN_OPTIONS, ...ATTEMPT_END_OPTIONS },
+        options: { ...common, "behind-reason": { type: "string" }, agent: { type: "string" }, message: { type: "string", short: "m" }, ...ATTEMPT_OPEN_OPTIONS, ...ATTEMPT_END_OPTIONS },
       });
       const ref = requireRef(positionals[0], command);
       const { store } = getStore(values);
       if (command === "done") assertHandoffWorklog(store, ref, agentName(values.agent), "done");
-      const issue = completeWithHub(
+      const issue = await completeWithHub(
         store,
         ref,
         command === "done" ? "done" : "cancelled",
@@ -2250,6 +2336,7 @@ async function main() {
         undefined,
         agentName(values.agent),
         attemptOptionsFrom(values),
+        values["behind-reason"] ?? values.message,
       );
       if (values.json) {
         outJson(withAttempt(store, issue));
@@ -2259,6 +2346,7 @@ async function main() {
       break;
     }
 
+    case "update":
     case "status": {
       const { values, positionals } = parseArgs({
         args: rest,
@@ -2266,12 +2354,29 @@ async function main() {
         options: {
           ...common,
           agent: { type: "string" },
+          status: { type: "string" },
+          paths: { type: "string", multiple: true },
+          "behind-reason": { type: "string" },
+          message: { type: "string", short: "m" },
           estimate: { type: "string" },
           "no-estimate": { type: "boolean" },
           ...ATTEMPT_OPEN_OPTIONS,
           ...ATTEMPT_END_OPTIONS,
         },
       });
+      const paths = pathList(values.paths);
+      if (command === "update") {
+        if (positionals.length !== 1 || (!values.status && !paths)) throw new StapleError("validation", "usage: staple update <ref> --status <status> or --paths <p1,p2>");
+        if (!values.status) {
+          const { store } = getStore(values);
+          const issue = store.updateIssue(positionals[0]!, { paths, comment: values.message,
+            estimatedSeconds: estimateOption(values.estimate, values["no-estimate"]) }, agentName(values.agent));
+          if (values.json) outJson(withAttempt(store, issue));
+          else console.log(line(issue));
+          break;
+        }
+        positionals.push(values.status);
+      }
       if (positionals.length < 2 || !positionals[0]!.trim() || !positionals[1]!.trim()) {
         throw new StapleError("validation", "usage: staple status <ref> <status>");
       }
@@ -2292,10 +2397,11 @@ async function main() {
       const issue =
         // By category, as MCP does: a workspace's own finished status wakes its dependents too.
         store.isResolvedStatus(target)
-          ? completeWithHub(store, positionals[0]!, target, undefined, estimatedSeconds, agentName(values.agent), attempt)
+          ? await completeWithHub(store, positionals[0]!, target, values.message, estimatedSeconds, agentName(values.agent), attempt,
+              values["behind-reason"] ?? values.message, paths)
           : store.updateIssue(
               positionals[0]!,
-              { status: target, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
+              { status: target, paths, comment: values.message, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
               agentName(values.agent),
               attempt,
             );
@@ -2374,10 +2480,21 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, owner: { type: "string" }, message: { type: "string", short: "m" }, recall: { type: "string" } },
+        options: { ...common, blocks: { type: "string" }, owner: { type: "string" }, message: { type: "string", short: "m" }, recall: { type: "string" } },
       });
       const ref = requireRef(positionals[0], "gate");
       const { store } = getStore(values);
+      if (ref === "check") {
+        if (positionals.length !== 2 || values.recall || values.owner || values.message) {
+          throw new StapleError("validation", "Use staple gate check <ref> [--blocks <names>].");
+        }
+        const blocks = values.blocks?.split(",").map(s => s.trim() as CoordinationFlowGateBlock) ?? COORDINATION_FLOW_GATE_BLOCKS;
+        const result = await checkCoordinationFlowGates(store, positionals[1]!, blocks);
+        if (values.json) outJson(result);
+        else for (const item of result.results) console.log(`${item.block} · ${item.passed ? "passed" : "blocked"} · ${item.reason}`);
+        break;
+      }
+      if (values.blocks !== undefined) throw new StapleError("validation", "--blocks requires gate check.");
       const recall = values.recall?.split(",").map(r => r.trim());
       if (recall && (recall.some(r => !r) || values.owner !== undefined || values.message !== undefined)) {
         throw new StapleError("validation", "Use gate <ref> --recall R1,R2 with only the tickets to recall.");
@@ -2736,37 +2853,135 @@ async function main() {
       break;
     }
 
+    case "verdict": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, source: { type: "string" }, verdict: { type: "string" }, reason: { type: "string", short: "m" },
+        person: { type: "boolean" },
+      } });
+      if (positionals[0] !== "withdraw" || !positionals[1] || positionals.length > 3 || !values.source || !values.verdict) {
+        throw new StapleError("validation", "Use staple verdict withdraw <ref> --source <source> --verdict <id> --person [<name>].");
+      }
+      if (process.env.STAPLE_AGENT?.trim()) {
+        throw new StapleError("forbidden", "Only a person can withdraw a verdict. Unset STAPLE_AGENT and omit --agent, or withdraw in the web UI.");
+      }
+      if (!values.person) throw new StapleError("forbidden", "Only a person can withdraw a verdict. Supply --person.");
+      const explicitName = positionals[2];
+      if (explicitName !== undefined && rest[rest.indexOf("--person") + 1] !== explicitName) {
+        throw new StapleError("validation", "Put the name immediately after --person.");
+      }
+      const name = explicitName?.trim() ?? configuredHumanName();
+      if (!name) throw new StapleError("validation", '--person needs your name. Supply --person <name> or run `staple config set humanName "Your Name"` first.');
+      assertNotReservedActor(name);
+      const result = await retractAction(getStore(values).store, "source_verdict", {
+        consumer: positionals[1]!, source: values.source, supersedes: values.verdict, reason: values.reason,
+      }, name, { via: "cli" }) as { status: string };
+      if (values.json) outJson(result);
+      else console.log(`${positionals[1]} · withdrawal ${result.status} for ${values.verdict}`);
+      break;
+    }
+
+    case "verify": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, source: { type: "string" }, expected: { type: "string" },
+        evidence: { type: "string", multiple: true }, note: { type: "string" },
+        "follow-up": { type: "boolean" }, title: { type: "string" },
+        "not-affected": { type: "boolean" }, reason: { type: "string", short: "m" },
+      } });
+      if (!values.source || !positionals.length) throw new StapleError("validation", "Use staple verify <ref...> --source <producer>.");
+      const { store } = getStore(values);
+      if ((values["follow-up"] && values["not-affected"]) || (values.title !== undefined && !values["follow-up"])) {
+        throw new StapleError("validation", "Choose one answer. --title is only for --follow-up.");
+      }
+      const selected = positionals.flatMap(ref => ref.split(","));
+      const refs = selected.length === 1 ? selected[0]! : selected;
+      const result = await answerRefs(store, refs, { source: values.source, expected: values.expected }, {
+        kind: values["follow-up"] ? "follow_up" : values["not-affected"] ? "not_affected" : "verify", title: values.title, reason: values.reason, evidence: values.evidence, note: values.note,
+      }, agentName());
+      if (values.json) outJson(result);
+      else if ("results" in result) {
+        for (const item of result.results) {
+          const detail = item.error?.message ?? item.issue?.identifier ?? result.revision.label;
+          console.log(`${item.workspace}:${item.consumer} · ${item.status} · ${detail}`);
+        }
+      } else {
+        const v = result.status === "already_decided" ? result.existing : result.verdict;
+        const revision = v.tag ?? (v.number == null ? v.commit : "r" + v.number);
+        const action = v.kind === "follow_up" ? "Follow-up " + ("issue" in result ? result.issue?.identifier : v.followUpIssueId) : v.kind === "verify" ? "Verified" : "Not affected";
+        console.log(`${positionals[0]} · ${result.status} · ${action} at ${revision} by ${v.actor} at ${v.at}`);
+      }
+      break;
+    }
+
     case "source":
     case "contract": {
-      const { editSource, sourceView } = await import("./core/sources.js");
+      const { bumpSource, editSource, sourceView } = await import("./core/sources.js");
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
         ...common, name: { type: "string" }, kind: { type: "string" }, repo: { type: "string" },
+        from: { type: "string" }, to: { type: "string" }, for: { type: "string", multiple: true }, all: { type: "boolean" },
+        branch: { type: "string" }, prereleases: { type: "boolean" },
         path: { type: "string", multiple: true }, pattern: { type: "string" }, "next-release": { type: "string" },
         reason: { type: "string", short: "m" },
       } });
       const [action, ref] = positionals;
-      const allowed = command === "source" ? ["set", "show"] : ["agree", "revoke"];
+      if (command === "source" && action === "reconcile" && positionals.length === 1) {
+        const result = await reconcileSourceReviewTasks(getStore(values).store, { actor: agentName() });
+        if (values.json) outJson(result);
+        else for (const [action, refs] of Object.entries(result)) console.log(`${action} ${refs.length} ${refs.join(", ")}`.trim());
+        break;
+      }
+      if (command === "source" && action === "change" && ref && positionals.length === 2) {
+        const change = await readSourceChange(getStore(values).store, { source: ref, from: values.from, to: values.to,
+          forConsumers: values.for?.flatMap(ref => ref.split(",")), includeAll: values.all });
+        if (change.files && !values.all) change.files = change.files.filter(file => file.inScope);
+        if (values.json) outJson(change);
+        else {
+          console.log(`${change.source.name} · ${change.fromLabel ?? "?"} → ${change.toLabel ?? "?"}`);
+          if (!change.files) console.log(`Change unavailable · ${change.state}`);
+          else {
+            console.log(`${change.matchedCount} of ${change.totalFiles} changed files match · ${change.commitCount} commits`);
+            for (const file of change.files) console.log(`${file.path} · ${file.status} ${file.binary ? "binary" : "+" + file.added + " -" + file.removed}${file.inScope ? "" : " · outside scope"}`);
+            if (change.truncated) console.log("File list truncated.");
+          }
+        }
+        break;
+      }
+      if (values.from || values.to || values.for || values.all) throw new StapleError("validation", "Comparison options require source change.");
+      const allowed = command === "source" ? ["set", "show", "bump"] : ["agree", "revoke"];
       if (!action || !allowed.includes(action) || !ref?.trim() || positionals.length !== 2) {
         throw new StapleError("validation", `Use staple ${command} ${allowed.join("|")} <ref>.`);
       }
       const fields = { name: values.name, kind: values.kind, repository: values.repo, paths: values.path,
-        pattern: values.pattern, nextRelease: values["next-release"] };
+        branch: values.branch, prereleases: values.prereleases, pattern: values.pattern, nextRelease: values["next-release"] };
       const definition = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
       const supplied = Object.keys(definition).length > 0;
-      if ((supplied && (action === "show" || action === "revoke")) || (values.reason !== undefined && action !== "revoke")) {
-        throw new StapleError("validation", "Source options apply to set and agree. Only revoke accepts a reason.");
+      if ((supplied && (action === "show" || action === "revoke" || action === "bump")) || (values.reason !== undefined && action !== "revoke" && action !== "bump")) {
+        throw new StapleError("validation", "Source options apply to set and agree. Use -m for revoke or bump.");
       }
       const { store } = getStore(values);
+      if (action === "bump") {
+        const bump = bumpSource(store, ref, values.reason, agentName());
+        if (values.json) outJson(bump);
+        else console.log(`${bump.identifier} · r${bump.number} · ${bump.message}`);
+        break;
+      }
       const result = action === "show" ? sourceView(store, ref) : editSource(store, ref, {
         action, ...(supplied ? { definition } : {}), ...(action === "revoke" ? { reason: values.reason } : {}),
       }, agentName());
-      if (values.json) outJson(result);
+      const revision = action === "show" && result.source
+        ? await (await import("./core/source-revisions.js")).readSourceRevision(store, ref) : null;
+      if (values.json) outJson(revision ? { ...result, revision } : result);
       else {
         const source = result.source;
         console.log(`${result.identifier} · ${source?.definition.name ?? result.title} · ${result.state[0]!.toUpperCase() + result.state.slice(1).replaceAll("_", " ")}`);
         if (source) {
           const def = source.definition;
           console.log([def.kind, ...("repository" in def ? [def.repository, ...(def.kind === "paths" ? def.paths : [def.pattern, def.nextRelease])] : [])].filter(Boolean).join(" · "));
+          if (revision) {
+            console.log([revision.label, revision.message, revision.ref, revision.lastFetchAt && "as of last fetch " + revision.lastFetchAt].filter(Boolean).join(" · "));
+            if (revision.draftCount) console.log(`${revision.draftCount} draft commits · newest ${revision.newestDraftAt}`);
+            for (const warning of revision.warnings ?? []) console.log(warning);
+            for (const item of revision.history ?? []) console.log(`r${item.number} · ${item.at} · ${item.message}`);
+          }
           if (source.agreement) console.log(`Agreed by ${source.agreement.by} · ${source.agreement.at}`);
           if (source.revocation) console.log(`Revoked by ${source.revocation.by} · ${source.revocation.at} · ${source.revocation.reason}`);
         }
@@ -2775,10 +2990,19 @@ async function main() {
       }
       break;
     }
+    case "relate":
     case "link": {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
-        ...common, questions: { type: "boolean" }, checkpoint: { type: "string" }, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
+        ...common, watches: { type: "string", multiple: true }, "clear-watches": { type: "boolean" },
+        questions: { type: "boolean" }, checkpoint: { type: "string" }, type: { type: "string" }, replace: { type: "string" }, check: { type: "boolean" }, remove: { type: "boolean" },
       } });
+      const scopeOnly = command === "relate" && positionals[0] === "scope";
+      if (scopeOnly || (command === "relate" && positionals[0] === "set")) positionals.shift();
+      const scope = values["clear-watches"] ? null : values.watches?.flatMap(value => value.split(",").map(path => path.trim()));
+      if ((values["clear-watches"] && values.watches) || (scopeOnly && (scope === undefined || values.type || values.replace || values.checkpoint))
+          || (scope !== undefined && (values.remove || values.check || values.questions || scope?.some(path => !path)))) {
+        throw new StapleError("validation", "Use --watches <paths> or --clear-watches when setting a relation or editing its scope.");
+      }
       if (values.questions) {
         if (positionals.length || values.type !== undefined || values.replace !== undefined || values.checkpoint !== undefined || values.check || values.remove) {
           throw new StapleError("validation", "Use staple link --questions on its own.");
@@ -2787,12 +3011,13 @@ async function main() {
         else console.log(relationHelp + "\nUse --type <choice> and, for verified-with, --checkpoint <position-or-id>.");
         break;
       }
-      const [blocker, blocked] = positionals;
+      const [blocker, blocked] = command === "relate" ? [positionals[1], positionals[0]] : positionals;
       if (!blocker?.trim() || !blocked?.trim() || positionals.length !== 2) {
+        if (command === "relate") throw new StapleError("validation", "Use staple relate [scope] <consumer> <producer>.");
         throw new StapleError("validation", "staple link needs two issue references: staple link <blocker> <blocked>.");
       }
-      if (values.type !== undefined || values.replace !== undefined || values.checkpoint !== undefined || values.check || values.remove) {
-        if (!values.type || (values.check && values.remove)) {
+      if (command === "relate" || scope !== undefined || values.type !== undefined || values.replace !== undefined || values.checkpoint !== undefined || values.check || values.remove) {
+        if ((!scopeOnly && !values.type) || (values.check && values.remove)) {
           throw new StapleError("validation", "Supply --type and choose at most one of --check and --remove.");
         }
         // A pinned database or workspace takes precedence over hub inference.
@@ -2815,9 +3040,9 @@ async function main() {
           }
         }
         const { store } = getStore(values);
-        const action = values.check ? "check" : values.remove ? "remove" : "set";
+        const action = scopeOnly ? "scope" : values.check ? "check" : values.remove ? "remove" : "set";
         const link = store.relation(action, {
-          producer: blocker, consumer: blocked, type: values.type, replace: values.replace,
+          producer: blocker, consumer: blocked, type: values.type, replace: values.replace, scope,
           checkpoint: values.checkpoint && /^\d+$/.test(values.checkpoint) ? Number(values.checkpoint) : values.checkpoint,
         }, agentName());
         if (values.json) outJson(link);
@@ -3146,13 +3371,46 @@ async function main() {
     }
 
     case "branch": {
-      const { runBranchCommand } = await import("./commands/branch.js");
-      return runBranchCommand(rest);
+      const { runBranchCommand, branchText } = await import("./commands/branch.js");
+      if (asksForHelp(rest)) return runBranchCommand(rest);
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, base: { type: "string" }, clear: { type: "boolean" }, discover: { type: "boolean" },
+      } });
+      const [ref, name, ...extra] = positionals;
+      // Reads and usage errors stay with the branch command. Retain the complete
+      // write result here, including advisory fields that are absent on reads.
+      if (!ref || extra.length || (values.clear ? name !== undefined || values.base !== undefined : name === undefined)) {
+        return runBranchCommand(rest);
+      }
+      const { store } = getStore(values);
+      const result = setTicketBranch(store, ref, { branch: values.clear ? null : name!, base: values.base }, agentName());
+      let discovery = null;
+      if (values.discover) {
+        const { IntegrationOperations } = await import("./core/integrations/operations.js");
+        const { hubWorkspaces } = await import("./core/integrations/mapping.js");
+        const opened = new Map([[store.slug, store]]);
+        const workspaces = () => {
+          try {
+            return hubWorkspaces(slug => opened.get(slug) ?? opened.set(slug, resolveWorkspace({ ws: slug }).store).get(slug)!);
+          } catch { return [{ slug: store.slug, store }]; }
+        };
+        const { linked, refreshed, failures, note } = await new IntegrationOperations(store, { workspaces }).discover({ ref, actor: agentName() });
+        discovery = { linked, refreshed, failures, note };
+      }
+      const issue = store.getIssue(ref);
+      const answer = { ref: issue.identifier, ...result, pullRequests: store.externalLinks().pullRequests().get(issue.id) ?? [], discovery };
+      if (values.json) outJson(answer);
+      else {
+        console.log(branchText(answer, store.categoryOf(issue.status)));
+        printOverlapFeedback(result);
+      }
+      break;
     }
 
     case "checkpoint": {
       const { runCheckpointCommand } = await import("./commands/checkpoint.js");
-      return runCheckpointCommand(rest);
+      await runCheckpointCommand(rest);
+      return progressAdvisory(rest);
     }
 
     case "file": {
@@ -3532,7 +3790,7 @@ async function main() {
 
     case "milestone": {
       const { runMilestoneCommand } = await import("./commands/milestone.js");
-      runMilestoneCommand(rest);
+      await runMilestoneCommand(rest);
       break;
     }
 
@@ -3553,21 +3811,76 @@ async function main() {
       break;
     }
 
+    case "overlaps": {
+      const { values } = parseArgs({ args: rest, options: common });
+      const { store } = getStore(values);
+      const scan = listWorkspaceOverlaps(store);
+      if (values.json) outJson(scan);
+      else {
+        console.log("Overlaps · " + scan.policy);
+        for (const { issue, other, files } of scan.overlaps) console.log(issue.identifier + " and " + other.identifier + " · " + files.join(", "));
+        for (const branch of scan.uncheckedBranches) console.log("Unchecked " + branch.identifier + " · " + branch.branch + " is not on this computer.");
+        const names = store.issuesById(scan.decisions.map(d => d.issueId));
+        for (const d of scan.decisions) {
+          const target = names.get(d.issueId)?.identifier ?? d.issueId;
+          console.log(d.decision + " " + target + " with " + d.otherIdentifier + " · " + d.files.join(", ") + " · " + d.actor);
+        }
+      }
+      break;
+    }
+    case "overlap": {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
+        ...common, person: { type: "boolean" }, with: { type: "string" }, files: { type: "string", multiple: true },
+      } });
+      const [decision, ref] = positionals;
+      if ((decision !== "defer" && decision !== "proceed") || !ref || positionals.length !== 2 || !values.with || !values.files) {
+        throw new StapleError("validation", "usage: staple overlap defer|proceed <ref> --with <otherRef> --files p1,p2 --person");
+      }
+      const { store } = getStore(values);
+      const result = store.decideOverlap(ref, values.with, pathList(values.files)!, decision,
+        configuredHumanName() ?? agentName(), values.person ? { via: "cli" } : undefined);
+      if (values.json) outJson(result);
+      else console.log("Overlap · " + result.decision + " " + ref + " with " + result.otherIdentifier + " · " + result.files.join(", "));
+      break;
+    }
     /**
      * `staple queue` — R2c (STA-168). One dispatcher token over the plan and the
      * resolver; every mutation goes through the same `QueueStore.mutate` MCP and
      * HTTP call, so the three surfaces cannot drift.
      */
+    case "next":
     case "queue": {
       const { runQueueCommand } = await import("./commands/queue.js");
-      runQueueCommand(rest);
+      const args = command === "next" ? ["next", ...rest] : rest;
+      if (args[0] !== "next" || jsonMode || asksForHelp(args)) {
+        if (["next", "ls"].includes(args[0] ?? "") && !asksForHelp(args)) await primeCommandReviews(args);
+        return runQueueCommand(args);
+      }
+      const { values } = parseArgs({ args: args.slice(1), options: {
+        ...common, actor: { type: "string" }, scope: { type: "string" }, "any-assignee": { type: "boolean" },
+      } });
+      const { store } = getStore(values);
+      await primeReviewContext(store);
+      const result = store.queue().effectiveQueue({ actor: agentName(values.actor), scope: values.scope,
+        pickup: values["any-assignee"] ? null : store.members() });
+      if (result.scope) console.log(`scope    ${result.scope.identifier} (${result.scope.kind}) ${result.scope.title}`);
+      for (const row of result.skipped) {
+        const reason = row.eligibility === "assigned_to_other_member" ? "(assigned to " + row.detail?.assignee + ")"
+          : row.eligibility.padEnd(9) + " " + (row.reason ?? "");
+        console.log("skipped  " + row.identifier.padEnd(9) + " " + reason);
+      }
+      const { next } = result;
+      if (!next) return console.log(`next     (nothing eligible${result.scope ? " in scope" : ""})`);
+      console.log(`next     ${next.identifier} (position ${next.position}) ${next.title}`);
+      if (next.reviewSummary) console.log(next.reviewSummary);
+      printPickup(next);
       break;
     }
 
     /** `staple attention` — the work waiting on a person (src/commands/attention.ts). */
     case "attention": {
       const { runAttentionCommand } = await import("./commands/attention.js");
-      runAttentionCommand(rest);
+      await runAttentionCommand(rest);
       break;
     }
 
@@ -3590,6 +3903,7 @@ async function main() {
         const { runHookCommand } = await import("./commands/run-hook.js");
         runHookCommand(rest.slice(1));
       } else {
+        if (["continue", "status"].includes(rest[0] ?? "") && !asksForHelp(rest)) await primeCommandReviews(rest);
         const { runRunCommand } = await import("./commands/run.js");
         runRunCommand(rest);
       }
@@ -3735,7 +4049,8 @@ try {
   } else {
     console.error(error);
   }
-  process.exitCode = exitCodeFor(envelope.code);
+  process.exitCode = normalized instanceof StapleError && normalized.detail?.code === "overlap_hold"
+    ? EXIT_CODES.out_of_order : exitCodeFor(envelope.code);
 }
 
 /**

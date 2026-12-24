@@ -83,6 +83,15 @@ const ENTITIES_BY_PROTOCOL: ReadonlyArray<readonly [number, ReadonlySet<string>]
    */
   [4, new Set(["attachment"])],
   [5, new Set(["externalResource", "externalLink", "externalStack"])],
+  /**
+   * The consumer's source verdict log (I-STA-12 Phase 2): pins, verifications and the
+   * other judgements a consumer ticket records about a source it depends on. `verdict` is
+   * keyed by the verdict's UUID, `create` only and immutable once written, like
+   * `attemptTransition`: a correction is a new verdict naming the old one in `supersedes`,
+   * so two devices judging different sources, or the same one, only ever add rows. A client
+   * below 6 is refused a page or a fold that holds one.
+   */
+  [6, new Set(["verdict"])],
 ];
 
 /** The registry entities, named once so three files can ask about them. */
@@ -299,6 +308,10 @@ export function validateEnvelope(
   }
   if (entity === "attemptTransition" && verb !== "create") {
     throw new SyncError("validation", `${at}.verb '${verb}' is never valid for an attempt transition: it is immutable once written`, { index });
+  }
+  // A verdict is an append-only log entry. A correction is a new verdict that supersedes it.
+  if (entity === "verdict" && verb !== "create") {
+    throw new SyncError("validation", `${at}.verb '${verb}' is never valid for a verdict: it is immutable once written`, { index });
   }
   /**
    * An attachment is created and deleted. There is no edit: a changed file is a new

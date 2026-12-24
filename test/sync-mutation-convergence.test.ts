@@ -86,7 +86,7 @@ const READS: Record<StoreName, readonly string[]> = {
     // The orchestrator lane's read summary (`orchestration` on show/get_task).
     "orchestrationSummary",
     // The certified plan reads (`planSummary` on show/get_task, `staple compare`).
-    "planSummary", "comparePlans", "timingQuality", "calibration", "remainingForecasts", "forecast",
+    "planSummary", "planSummariesFor", "comparePlans", "timingQuality", "calibration", "remainingForecasts", "forecast",
     // File metadata and bytes. Writes are attachFile and removeFile below.
     "listFiles", "readFile",
     // A base64 evidence document, checked. Its write is adoptDocumentFile below.
@@ -101,13 +101,17 @@ const READS: Record<StoreName, readonly string[]> = {
     "owesPlanHolds",
     // This machine's hub links into the workspace (`hub-cross-blockers.ts`), read-only.
     "crossBlockers", "queueOrderCheck",
+    // Read-only coordination guidance for `get_task` and `/api/agent-context`.
+    "agentContextCoordination",
+    // Overlap Defer/Proceed decisions write only `overlap_decisions`, machine-local like `runs`.
+    "decideOverlap",
   ],
   // `criteriaCheck`: the goal check's criteria half, read by a goal run's stop rules.
   // `leafProgress`: the ticket leaves a horizon's accounting starts from.
   // `milestonesOf`: the task list's milestone axis, beside the horizon.
-  MilestoneStore: ["queueSeam", "get", "list", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf", "streamMembers"],
+  MilestoneStore: ["queueSeam", "get", "list", "listedIds", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf", "streamMembers"],
   // `scopeMembership`: which issues a scope holds, the same resolution a scoped `effectiveQueue` reads.
-  QueueStore: ["revision", "entries", "effectiveQueue", "view", "scopeMembership", "resolveScopeWork", "pickupSteps", "scopeProgress"],
+  QueueStore: ["revision", "entries", "effectiveQueue", "milestoneNext", "view", "scopeMembership", "scopeContains", "resolveScopeWork", "pickupSteps", "scopeProgress"],
   ProjectStore: ["list", "get", "issueCounts"],
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
   PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "plainEpicState", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices"],

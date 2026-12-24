@@ -56,6 +56,32 @@ destination   ask  (default)
 The label after each value says where it came from: `default` until you set it,
 `config` after.
 
+### Local clones for tracked sources
+
+For [tracked Git sources](milestones.md#track-source-revisions), Staple first
+checks `sources.repositories` in this computer's `config.json`, then the Git
+remotes of registered checkouts. A global workspace such as `sdk` has no
+checkout of its own. If its repository is missing here, run `staple config`
+to find the file (normally `~/.staple/config.json`). Merge the following
+mapping into it, keeping your other settings.
+
+```json
+{
+  "schemaVersion": 1,
+  "sources": {
+    "repositories": {
+      "github.com/example/reset": "/home/me/code/reset"
+    }
+  }
+}
+```
+
+Use the remote name as the key and an absolute path to your clone as the
+value. `git@github.com:example/reset.git` and `https://github.com/example/reset`
+resolve to the same key. Each computer keeps its own map. Check the selected
+ref and last fetch with `staple source show SDK-3 --ws sdk`. Staple never
+fetches on your behalf.
+
 ### Your name in the views
 
 When you click Approve or Request changes on the ticket card, Approve on the queue
@@ -122,6 +148,7 @@ syncs it sees the same value.
 | Key | Values | Default | What it does |
 |---|---|---|---|
 | `queue.policy` | `advisory`, `strict` | `advisory` | Whether the [pickup queue](queue.md) only orders work, or refuses an agent that takes a ticket out of turn |
+| `queue.overlapPolicy` | `warn`, `hold` | `warn` | [File overlaps](queue.md#file-overlaps) at pickup. Warn includes unmerged branches in review. Hold skips work that overlaps a live claim and excludes work in review. Both warn during work and let the write through. |
 | `queue.silentClaimMinutes` | 1 to 10080 | `30` | How long a claim's holder may write nothing and send no attempt heartbeat before `staple attention` lists the claim. It never releases or takes over the claim |
 | `queue.preserveAssignee` | `true`, `false` | `false` | Keep an assigned team or person on checkout and takeover. The worker appears in `checkoutAgent`. An explicit reassignment during work survives release. An unassigned ticket still takes its first worker's name. Existing shared member rules continue to apply. This setting does not restrict who may claim work. |
 | `queue.requireEstimate` | `true`, `false` | `false` | When on, `staple queue add` refuses work with no estimate and names it: a ticket by its own estimate, an epic or milestone by the open tickets it would hand to agents. A person queues it anyway with `--override -m "<why>"` (MCP `override_reason`), which is recorded. The check runs when work is added: entries already queued, and work added later under a queued epic, are not checked |
@@ -138,6 +165,7 @@ staple settings
 kinds.default = task  (default)
 kinds.appearance = {}  (default)
 queue.policy = strict  (workspace)
+queue.overlapPolicy = warn  (default)
 ```
 
 A value outside the list is refused with exit 2 and names the key. Every change is
@@ -148,6 +176,12 @@ are workspace settings too (`labs.<id>`), and only a person changes them.
 Statuses and kinds are workspace settings too, with their own commands:
 `staple statuses` and `staple kinds` ([CLI reference](cli.md#set-up-and-diagnose)).
 
+Run `staple settings set queue.overlapPolicy hold` to hold new starts even
+when queue order is advisory. Declare likely files with `--paths` on
+`staple new` or `staple update`. Scaffold copies `paths` from the breakdown
+row and the list syncs with the ticket. The check uses the branches this
+computer can read, so two machines can see different overlaps.
+
 ## Labs: experiments
 
 Labs holds features you can try before they are part of staple for everybody. Each
@@ -157,7 +191,7 @@ the data it created.
 | Experiment | Id | Where | What it does |
 |---|---|---|---|
 | Unified workflow | `unifiedWorkflow` | This computer | Organises the web UI as Tasks, Features and Milestones, with Graph, Roadmap and Timeline as lenses and a page for each feature and milestone ([Tasks, Features and Milestones](unified-workflow.md)). The CLI and MCP are unchanged, except that a person can schedule an epic with no plan on a horizon (`staple idea set <epic> --horizon H --person`) |
-| Cross-workspace coordination | `coordination` | Workspace | Enables [milestone references](milestones.md#reference-work-across-workspaces), streams, checkpoint links, [typed dependencies](epics-and-dependencies.md#choose-a-dependency) and producer agreements. Web editing also needs Unified workflow. Saved blockers and contracts still govern pickup when editing is off. |
+| Cross-workspace coordination | `coordination` | Workspace | Enables [milestone references](milestones.md#reference-work-across-workspaces), streams, checkpoint links, [typed dependencies](epics-and-dependencies.md#choose-a-dependency) and producer agreements, including [revision tracking and verification](milestones.md#track-source-revisions). Web editing also needs Unified workflow. Saved blockers and contracts still govern pickup when editing is off. |
 
 When an experiment graduates it becomes part of staple for everybody: Labs lists it
 under *No longer experiments*, its switch goes away and a value stored for it is no

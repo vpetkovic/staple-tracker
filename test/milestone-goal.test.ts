@@ -9,6 +9,7 @@ import {
   isGoalMet,
   judgeCriterion,
   parseEvidence,
+  criterionMarkFromValue,
   type CriterionMark,
   type EvidenceItem,
   type MemberPlan,
@@ -17,6 +18,7 @@ import { takeReason } from "../src/core/run-hook.js";
 import { buildBrief } from "../src/core/run-brief.js";
 import { RunStore, type ContinueAnswer } from "../src/core/run-store.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { criterionMarkFields } from "../src/core/milestone-marks.js";
 import { StapleError, setClock } from "../src/core/types.js";
 
 /**
@@ -220,6 +222,55 @@ describe("gating a milestone", () => {
     expect(refused(() => store.gateIssue(created.milestone.identifier, { owner: "VP" }, "vp"), "validation").message).toContain("no members and no children");
     // A leaf is still refused as before.
     expect(refused(() => store.gateIssue(issue("Leaf"), { owner: "VP" }, "vp"), "validation").message).toContain("no children, so there is nothing to queue");
+  });
+});
+
+describe("Phase 2 evidence kinds", () => {
+  const FILE = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  it("reads a CI run URL, a file and a source revision, and leaves every older shape as it was", () => {
+    expect(parseEvidence(" https://ci.example.com/runs/42?attempt=2 ")).toEqual({ kind: "url", value: "https://ci.example.com/runs/42?attempt=2", ref: null, document: null });
+    expect(parseEvidence(`attachment:${FILE.toUpperCase()}`)).toEqual({ kind: "attachment", value: `attachment:${FILE.toUpperCase()}`, ref: null, document: null, target: FILE });
+    expect(parseEvidence("revision:fds-41@r2")).toEqual({ kind: "revision", value: "revision:fds-41@r2", ref: null, document: null, target: "FDS-41@r2" });
+    expect(parseEvidence("revision:FDS-41@v1.21")).toMatchObject({ kind: "revision", target: "FDS-41@v1.21" });
+    // Older evidence keeps its kind and its exact shape: no `target` key appears on it.
+    expect(parseEvidence("TST-12")).toEqual({ kind: "ticket", value: "TST-12", ref: "TST-12", document: null });
+    expect(parseEvidence("TST-12:plan")).toEqual({ kind: "document", value: "TST-12:plan", ref: "TST-12", document: "plan" });
+    for (const note of ["see https://x.example.com", "attachment:not-a-uuid", "revision:FDS-41", "ftp://files.example.com/a", "https://"]) {
+      expect(parseEvidence(note)).toMatchObject({ kind: "text", ref: null });
+    }
+  });
+
+  it("a URL and a revision always hold; a file holds while it exists; a missing file is refused when marking", () => {
+    const { m, a } = goalMilestone();
+    const file = store.attachFile(a, { filename: "ci.log", bytes: Buffer.from("ok\n"), author: "vp" });
+    const evidence = ["https://ci.example.com/runs/42", `attachment:${file.id}`, "revision:FDS-41@r2"];
+    let view = store.milestones().markCriterion(m, 1, { verdict: "met", evidence }, BOT);
+    expect(view.goal.criteria[0]).toMatchObject({ verdict: "met", why: null });
+    expect(view.goal.criteria[0]!.evidence.map(item => [item.kind, item.holds])).toEqual([["url", true], ["attachment", true], ["revision", true]]);
+    expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "met", evidence: [`attachment:${FILE}`] }, BOT), "not_found").message).toContain(FILE);
+
+    store.removeFile(file.id, "vp");
+    view = store.milestones().get(m);
+    expect(view.goal.criteria[0]).toMatchObject({ verdict: "unknown", why: expect.stringContaining("no longer holds") });
+    expect(view.goal.criteria[0]!.evidence[1]).toMatchObject({ kind: "attachment", holds: false, lapsed: true, problem: `attachment ${file.id} is gone` });
+  });
+
+  it("stores the source revisions a mark was judged against, and carries them in its criterion field", () => {
+    const { m } = goalMilestone();
+    const revisions = [{ sourceRepositoryId: "repo-fds", sourceIssueId: "issue-41", sourceIdentifier: "FDS-41", commit: "a".repeat(40), digest: null, number: 2, tag: "v1.21" }];
+    store.milestones().markCriterion(m, 1, { verdict: "met", evidence: ["revision:FDS-41@r2"], revisions }, BOT);
+    const id = store.getIssue(m).id;
+    const field = criterionMarkFields(store.db, id).criterion1!;
+    expect(field.revisions).toEqual(revisions);
+    expect(criterionMarkFromValue(1, JSON.parse(JSON.stringify(field)))?.revisions).toEqual(revisions);
+    expect(store.db.prepare("SELECT revisions FROM milestone_criterion_marks WHERE milestone_id = ?").get(id)).toEqual({ revisions: JSON.stringify(revisions) });
+
+    // A mark without revisions keeps the shape it always had: no key, and a null column.
+    store.milestones().markCriterion(m, 2, { verdict: "unmet", evidence: ["not yet"] }, BOT);
+    expect(criterionMarkFields(store.db, id).criterion2).not.toHaveProperty("revisions");
+    // A list this build cannot read whole is refused, as a partial ticket identity list is.
+    expect(refused(() => store.milestones().markCriterion(m, 2, { verdict: "unmet", revisions: [{ ...revisions[0]!, commit: null, number: null, tag: null }] }, BOT), "validation").message).toContain("revision");
+    expect(criterionMarkFromValue(1, { ...field, revisions: [{ sourceIdentifier: "FDS-41" }] })).toBeNull();
   });
 });
 

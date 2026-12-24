@@ -74,6 +74,7 @@ describe("reading", () => {
       // Open in Staple stays on the local port until a tailnet address is set, and asks once both are.
       tailnetUrl: "",
       openDestination: "ask",
+      sources: { repositories: {} },
       connectors: {},
       // Budget capture is opt-in: off, and nothing bound, until the operator says so.
       telemetry: { budgetCapture: false, bindings: [] },

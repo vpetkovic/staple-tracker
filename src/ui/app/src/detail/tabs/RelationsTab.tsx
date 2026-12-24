@@ -142,7 +142,7 @@ function Summary({ detail, graph, links }: { detail: IssueDetail; links?: Connec
   }, [detail, context, links]);
 
   const primary = stats.rows[0]!;
-  const waiting = detail.coordination?.dependencies === "Waiting" && detail.coordination.contracts.length && !detail.issue.checkoutAgent;
+  const waiting = detail.coordination?.dependencies === "Waiting" && detail.coordination.contracts?.length && !detail.issue.checkoutAgent;
   const lead = waiting ? (primary.blocked ? primary.text + " and a contract agreement" : "Waiting for a contract agreement") : primary.text;
   const prs = (detail.externalLinks?.filter(link => link.resource.ref.kind === "pull_request").length ?? 0)
     + (detail.subtreePullRequests?.filter(pr => !pr.own).length ?? 0);

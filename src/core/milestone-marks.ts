@@ -15,7 +15,9 @@ import {
   criterionMarkPosition,
   criterionMarkValue,
   followCriterionMarks,
+  parseRevisionSnapshots,
   placeCriterionMarks,
+  type RevisionSnapshot,
 } from "./milestone-goal.js";
 
 /**
@@ -28,11 +30,13 @@ export function writeCriterionMark(db: DatabaseSync, milestoneId: string, positi
     return;
   }
   const evidence = mark.tickets?.length ? { evidence: mark.evidence, tickets: mark.tickets } : mark.evidence;
-  stmt(db, `INSERT INTO milestone_criterion_marks (milestone_id, position, criterion, verdict, evidence, note, marked_by, run_id, marked_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  const revisions = mark.revisions?.length ? JSON.stringify(mark.revisions) : null;
+  stmt(db, `INSERT INTO milestone_criterion_marks (milestone_id, position, criterion, verdict, evidence, note, marked_by, run_id, marked_at, revisions)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (milestone_id, position) DO UPDATE SET
        criterion = excluded.criterion, verdict = excluded.verdict, evidence = excluded.evidence,
-       note = excluded.note, marked_by = excluded.marked_by, run_id = excluded.run_id, marked_at = excluded.marked_at`).run(milestoneId, position, mark.criterion, mark.verdict, JSON.stringify(evidence), mark.note, mark.markedBy, mark.runId, mark.markedAt);
+       note = excluded.note, marked_by = excluded.marked_by, run_id = excluded.run_id, marked_at = excluded.marked_at,
+       revisions = excluded.revisions`).run(milestoneId, position, mark.criterion, mark.verdict, JSON.stringify(evidence), mark.note, mark.markedBy, mark.runId, mark.markedAt, revisions);
 }
 
 // Older rows contain the strings alone. Keep that shape until a ticket
@@ -45,7 +49,7 @@ function storedEvidence(value: string): Pick<CriterionMarkValue, "evidence" | "t
 /** Every mark a milestone holds, as wire values keyed by field (`criterion<n>`). */
 export function criterionMarkFields(db: DatabaseSync, milestoneId: string): Record<string, CriterionMarkValue> {
   const rows = stmt(db, "SELECT * FROM milestone_criterion_marks WHERE milestone_id = ? ORDER BY position")
-    .all(milestoneId) as Array<{ position: number; criterion: string; verdict: string; evidence: string; note: string | null; marked_by: string; run_id: string | null; marked_at: string }>;
+    .all(milestoneId) as Array<{ position: number; criterion: string; verdict: string; evidence: string; note: string | null; marked_by: string; run_id: string | null; marked_at: string; revisions: string | null }>;
   return Object.fromEntries(
     rows.map((row) => [
       criterionMarkField(row.position),
@@ -53,6 +57,8 @@ export function criterionMarkFields(db: DatabaseSync, milestoneId: string): Reco
         criterion: row.criterion,
         verdict: row.verdict as CriterionVerdict,
         ...storedEvidence(row.evidence),
+        // Written only through `parseRevisionSnapshots`; a row from before 036 has none.
+        ...(row.revisions === null ? {} : { revisions: JSON.parse(row.revisions) as RevisionSnapshot[] }),
         note: row.note,
         markedBy: row.marked_by,
         runId: row.run_id,
@@ -68,6 +74,19 @@ export function heldMarks(db: DatabaseSync, issueId: string): Map<number, Criter
   return new Map(
     Object.entries(criterionMarkFields(db, issueId)).map(([field, value]) => [criterionMarkPosition(field)!, value] as const),
   );
+}
+
+/** Revisions to compare before a synchronous goal check, including sources no longer linked. */
+export function metCheckpointRevisions(db: DatabaseSync): RevisionSnapshot[] {
+  const rows = stmt(db, "SELECT revisions FROM milestone_criterion_marks WHERE verdict = 'met' AND revisions IS NOT NULL")
+    .all() as Array<{ revisions: string }>;
+  return rows.flatMap(row => {
+    try {
+      return parseRevisionSnapshots(JSON.parse(row.revisions)) ?? [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /** Rewrite the stored marks as `next`, returning the fields that changed (null where a position lost its mark). */

@@ -45,7 +45,7 @@ import { newId } from "../ids.js";
 import { replayOutboxFieldWrites, type Journal, type SeedIntent, type SyncEntity } from "../journal.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
 import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, holdsLiveOrigin, normalizeTitle, nowIso } from "../types.js";
-import { COMMENT_COLUMNS, ISSUE_COLUMNS, PROJECT_COLUMNS, applyToDatabase, payloadFromRow } from "./apply.js";
+import { COMMENT_COLUMNS, ISSUE_COLUMNS, PROJECT_COLUMNS, applyToDatabase, relationScopes, payloadFromRow } from "./apply.js";
 import { settleOwedClaims } from "./claims.js";
 import { cloudError } from "./errors.js";
 import { REPOSITORY_PREFIX_SETTING, localPrefix, repositoryPrefixOf } from "./repository-prefix.js";
@@ -53,6 +53,7 @@ import { VOCABULARY_ORDER_ID, hydrate } from "./hydrate.js";
 import { completeSnapshot, recordReconciledEpoch } from "./sync-state.js";
 import { attemptPayload, noteAttemptsSeededHere, readAttempt, readTransition, transitionPayload } from "../telemetry/attempt-records.js";
 import type { SnapshotEntity } from "./wire.js";
+import { listVerdicts, verdictPayload } from "../source-verdict-records.js";
 import { criterionMarkPosition } from "../milestone-goal.js";
 import { criterionMarkFields } from "../milestone-marks.js";
 import { planLinkFields, planLinkIssue } from "../plan-links.js";
@@ -202,6 +203,7 @@ const NOUNS: Record<string, [string, string]> = {
   attachment: ["file", "files"],
   externalResource: ["external resource", "external resources"],
   externalLink: ["external link", "external links"],
+  verdict: ["source verdict", "source verdicts"],
 };
 
 function counted(n: number, entity: string): string {
@@ -309,6 +311,7 @@ export function workspaceHoldings(db: DatabaseSync): { total: number; summary: s
     externalResource: count("SELECT COUNT(*) AS n FROM external_resources"),
     externalLink: count("SELECT COUNT(*) AS n FROM external_links"),
     attachment: count("SELECT COUNT(*) AS n FROM attachments"),
+    verdict: count("SELECT COUNT(*) AS n FROM source_verdicts"),
   };
   const total = Object.values(byEntity).reduce((sum, n) => sum + n, 0);
   return { total, summary: breakdown(byEntity) };
@@ -352,6 +355,8 @@ function isComplete(entity: SnapshotEntity): boolean {
       return typeof state.attemptId === "string";
     case "attachment":
       return typeof state.issueId === "string" && typeof state.filename === "string";
+    case "verdict":
+      return typeof state.consumerIssueId === "string";
     default:
       return true;
   }
@@ -627,11 +632,13 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
   const typedSets = new Map(typedOwners.map(({ id }) => [id, readTypedEdges(db, id)]));
   for (const id of typedSets.keys()) if (!sets.has(id)) sets.set(id, []);
   for (const [blockedId, set] of sets) {
+    const scope = typedSets.has(blockedId) ? relationScopes(db, blockedId) : [];
     out.push({
       entity: "relation",
       entityId: blockedId,
       label: `blockers of ${identifierOf(db, blockedId)}`,
       payload: {
+        ...(scope.length ? { scope } : {}),
         ...(typedSets.has(blockedId) ? { typed: typedSets.get(blockedId) } : {}),
         blockedBy: set.map((edge) => edge.blocker_id),
         // Each edge's own author and time, so no device dates them with the seed's.
@@ -758,6 +765,21 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
       payload: attachmentPayload(seeded, held !== null && byteSyncFor(meta.size) === "inline" ? held : null),
       actor: meta.author,
       at: meta.createdAt,
+    });
+  }
+
+  /**
+   * Source verdicts, in log order, each after the issue it names. A verdict is immutable, so
+   * the seed sends the record as it stands.
+   */
+  for (const verdict of listVerdicts(db)) {
+    out.push({
+      entity: "verdict",
+      entityId: verdict.id,
+      label: `${verdict.kind} of ${verdict.sourceIdentifier} on ${identifierOf(db, verdict.consumerIssueId)}`,
+      payload: verdictPayload(verdict),
+      actor: verdict.actor,
+      at: verdict.at,
     });
   }
 
@@ -1450,7 +1472,7 @@ function replacedValues(db: DatabaseSync, index: SurveyIndex): SeedReplaced[] {
       case "relation":
       case "milestone": {
         const owner = entity.entityId;
-        const collections = entity.entity === "relation" ? { typed: readTypedEdges(db, owner) } : milestoneCoordination(db, owner);
+        const collections = entity.entity === "relation" ? { typed: readTypedEdges(db, owner), scope: relationScopes(db, owner) } : milestoneCoordination(db, owner);
         for (const [field, rows] of Object.entries(collections)) {
           if (!rows.length || !(field in entity.state)) continue;
           const repository = entity.state[field];
@@ -1877,7 +1899,7 @@ export function seedRepository(db: DatabaseSync, journal: Journal, args: SeedArg
         if (entity !== "relation" && entity !== "milestone" && entity !== "issue") continue;
         const held = index.get(entity, entityId);
         if (!held || held.deletedAt !== null || !isComplete(held)) continue;
-        const fields = entity === "relation" ? ["typed"] : entity === "issue" ? ["source"] : Object.keys(milestoneTables);
+        const fields = entity === "relation" ? ["typed", "scope"] : entity === "issue" ? ["source"] : Object.keys(milestoneTables);
         const missing = fields.filter((field) => field in payload && !(field in held.state));
         if (!missing.length) continue;
         const patch = Object.fromEntries(missing.map((field) => [field, payload[field]]));

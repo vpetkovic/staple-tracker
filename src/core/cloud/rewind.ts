@@ -559,6 +559,9 @@ function operationReferents(entity: string, entityId: string, payload: Record<st
     case "attachment":
       issue(payload.issueId);
       break;
+    case "verdict":
+      issue(payload.consumerIssueId);
+      break;
     default:
       break;
   }
@@ -631,6 +634,9 @@ function foldNeeds(entities: readonly SnapshotEntity[]): Set<Key> {
       case "attachment":
         need("issue", field(state, "issueId", "issue_id"));
         break;
+      case "verdict":
+        need("issue", state.consumerIssueId);
+        break;
       default:
         break;
     }
@@ -660,6 +666,7 @@ function heldEntities(db: DatabaseSync): Array<readonly [SyncEntity, string]> {
   for (const id of ids("SELECT id FROM external_resources")) out.push(["externalResource", id]);
   for (const id of ids("SELECT id FROM external_links")) out.push(["externalLink", id]);
   for (const id of ids("SELECT id FROM attachments")) out.push(["attachment", id]);
+  for (const id of ids("SELECT id FROM source_verdicts")) out.push(["verdict", id]);
   return out;
 }
 
@@ -696,6 +703,8 @@ function holds(db: DatabaseSync, entity: string, id: string): boolean {
       return hit("SELECT 1 FROM external_links WHERE id = ?", id);
     case "attachment":
       return hit("SELECT 1 FROM attachments WHERE id = ?", id);
+    case "verdict":
+      return hit("SELECT 1 FROM source_verdicts WHERE id = ?", id);
     default:
       return false;
   }
@@ -737,6 +746,8 @@ function referents(db: DatabaseSync, entity: string, id: string): Array<readonly
         ...column("SELECT resource_id AS id FROM external_links WHERE id = ? UNION SELECT parent_resource_id AS id FROM external_links WHERE id = ?", id, id).map((v) => ["externalResource", v] as const)];
     case "attachment":
       return column("SELECT issue_id AS id FROM attachments WHERE id = ?", id).map((issue) => ["issue", issue] as const);
+    case "verdict":
+      return column("SELECT consumer_issue_id AS id FROM source_verdicts WHERE id = ?", id).map((issue) => ["issue", issue] as const);
     default:
       return [];
   }
@@ -815,6 +826,8 @@ function remove(db: DatabaseSync, entity: SyncEntity, id: string): number {
       return gone(db.prepare("DELETE FROM external_resources WHERE id=?").run(id).changes);
     case "attachment":
       return gone(db.prepare("DELETE FROM attachments WHERE id = ?").run(id).changes);
+    case "verdict":
+      return gone(db.prepare("DELETE FROM source_verdicts WHERE id = ?").run(id).changes);
     default:
       return 0;
   }

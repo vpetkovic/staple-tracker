@@ -88,6 +88,122 @@ remain available. If the SDK workspace is unavailable, the reference reads
 from `references` with `staple milestone rm APP-11 <issueId> --reference --ws app`
 while coordination is on.
 
+### Track source revisions
+
+Suppose APP-4 uses the reset library from SDK-3. You want to know when a
+release needs another compatibility check, even after APP-4 ships. Enable
+**Cross-workspace coordination** in both workspaces. Declare the source in
+`sdk` and link the consumer in `app`.
+
+```bash
+staple source set SDK-3 --ws sdk --name "Reset library" --kind tags \
+  --repo github.com/example/reset --pattern 'v*' --next-release v1.21
+staple link SDK-3 APP-4 --type may-affect --ws app
+staple source show SDK-3 --ws sdk --json
+```
+
+Use **May affect** for an advisory link. Choose a
+[contract](cli.md#producer-contracts) instead if pickup must wait for agreement.
+Both links pin the revision the consumer started against. Checkout records
+the time immediately, and Staple resolves the pin when it can read the source.
+A link added after work started gets an assumed pin at link time. It supplies
+no proof that anyone checked the work.
+
+Choose what counts as a revision with `staple source set`.
+
+| Kind | What advances the source |
+|---|---|
+| Repository paths (`paths`) | Use `--repo` and repeat `--path` for files, directories or patterns. `rN` counts first-parent commits touching those paths. A merge counts once. Staple compares a SHA-256 digest of matching `git ls-tree -r` entries, so a revert to identical content reads **Current** again. |
+| Release tags (`tags`) | The latest matching tag reachable from the tracked branch defines the release. Prereleases are excluded unless you pass `--prereleases`. Optional `--path` filters changes. `--next-release` names the draft. Only a tag publishes it. |
+| Ticket outcome (`outcome`) | Each transition into a done status counts, including completion after a reopen. A linked pull request with a recorded merge time after the first completion also adds a revision. |
+| Manual (`manual`) | For a policy or specification outside Git, record each change on its producer, for example `staple source bump SDK-8 --ws sdk -m "Tokens expire after 30 minutes"`. The first bump is `r1`. |
+
+**What this computer can see.** Staple reads local Git refs and never fetches.
+For a global workspace, map the remote to a clone in
+[`sources.repositories` in config.json](configuration.md#local-clones-for-tracked-sources).
+Staple tries `--branch` first, then the remote's default branch, remote
+`main` or `master`, then local `main` or `master`. Checking out a feature
+branch or editing files leaves the tracked ref unchanged. With no usable
+clone or ref, the source reads **Not tracked here**.
+
+`source show` reports the last fetch from the modification time of `FETCH_HEAD`
+when available. A shallow clone shows a short commit ID in place of a path
+revision number. If the recorded commit is missing, **Ahead of this computer**
+means you need to fetch to compare. The ticket can show **Current** with a
+hint about the other computer. Fetch the branch and tags yourself, deepen
+the clone if needed, then check again. Inconclusive ancestry reads **Unknown**.
+
+### Review watched paths
+
+Suppose API-4 tracks `schemas/`. The invoice page uses `schemas/invoice/`
+and the meter uses `schemas/usage/`. In **Relate**, give each **Contract**
+or **May affect** link the paths that consumer watches. An empty scope
+watches the whole source. Paths must fit inside the source's tracked paths.
+
+If r2 and r3 change only invoices, the meter stays **Current** without a
+verdict. The page gets one **Behind** review from r1 to r3. An answer
+already recorded at r2 leaves only r2 to r3 to check. Matching a path says
+where to look. Only a person or agent can judge compatibility.
+
+Open **See what changed** from the ticket, Inbox or milestone. The Source
+Review dialog shows the revision range, affected tickets and matching files.
+Expand files outside the watched paths for context. A comparison lists up
+to 300 files and opens up to 20, with a limit of 2,000 lines or 256 KB per
+file. Inspect larger files in the repository. If the clone is missing,
+**Not tracked here** means the comparison is unavailable.
+
+Select tickets with the same starting revision for a bulk answer. Review
+other starting revisions separately. If the source moves while the dialog
+is open, refresh and check the new revision. If another reviewer answered
+first, inspect their decision. Retry only the tickets that were refused.
+
+| Decision | What happens |
+|---|---|
+| **Verify at rN** | Record evidence such as a CI run, ticket, attachment or test note at the revision checked. |
+| **File follow-up** | Create a linked task in the consumer's workspace. It inherits the relation and watched paths and joins coordinated milestones that hold the consumer. The original stays done. |
+| **Not affected** | Record who decided and why. This clears the review without claiming a test ran. |
+
+A follow-up takes its own pin at checkout. The consumer stays behind with a
+link to the follow-up and leaves the decision count. Once the follow-up is
+done and verified at that revision or later, the consumer shows **Verified
+via** the linked ticket. Cancellation or completion without verification
+brings the review back. A person can [withdraw a mistaken answer](cli.md#verify-consumers).
+See [review tasks](queue.md#source-review-tasks) for agent pickup.
+
+### Verify a source change
+
+Read **Compatibility** and **Verification** separately in Readiness. A ticket
+can be **Current** and **Not verified**. A pin records where work started,
+whereas verification records what someone checked.
+
+1. APP-4 shipped against v1.20. New commits on the tracked branch make it
+   **May be behind**. A draft raises no Inbox row. Before the first release,
+   the source reads **No release yet** and verification must wait.
+2. Once v1.21 is tagged and visible here, APP-4 reads **Behind**. A previous
+   verification now reads **Re-verify**. The Inbox groups affected tickets by
+   source revision. Inspect the changes and run the relevant checks.
+3. Record the result on the consumer. **Done tickets stay done.** Staple
+   never reopens them automatically when a source moves.
+
+```bash
+staple verify APP-4 --ws app --source SDK-3 --expected v1.21 \
+  --evidence https://ci.example.org/runs/42
+```
+
+This records the actor, revision and evidence, clears **Behind** for this
+source and shows **Verified**. If the change cannot affect the ticket,
+explain why instead.
+
+```bash
+staple verify APP-4 --ws app --source SDK-3 --expected v1.21 \
+  --not-affected -m "Only the desktop client uses the changed method"
+```
+
+This clears the warning without adding a verification. If closing a ticket
+while it is still behind, explain why with `--behind-reason`.
+See [single and bulk verification](cli.md#verify-consumers) and
+[MCP verification](mcp-tools.md#verify-a-source).
+
 ## 4. Put it in the queue
 
 ```bash
@@ -96,6 +212,16 @@ staple queue add APP-11 --at 1
 
 A milestone in the [pickup queue](queue.md) takes one place and expands to its members
 in the order you gave them. Reorder the members and agents feel it on their next ask.
+
+A foreign stream says *taken from the sdk queue* when `sdk` owns the work.
+Its tickets stay there. To work both parts of APP-11, start a
+[run in each workspace](runs.md#run-a-milestone-across-workspaces).
+
+Within each stream, `blocks` waits for the producer to finish or be cancelled.
+`contract` waits for agreement. If the producer workspace cannot be read,
+either link holds pickup. `verified-with` and `may-affect` never hold a start.
+A stream card marked **Speculative** means work can proceed against an
+agreed contract while the producer finishes. See [the pickup rules](queue.md#when-dependencies-hold-pickup).
 
 ## 5. Mark each criterion with evidence
 
@@ -115,10 +241,48 @@ If that ticket is reopened, the criterion reads `unknown` until it is done again
 the criterion is reworded, mark it again. Use `--unmet` with a note to record what is
 missing.
 
+With coordination on, marking a checkpoint met in the web UI saves the
+readable source revisions of its **Verified with** tickets. A confirmed
+change since that snapshot can put the checkpoint under **To re-verify**
+in Readiness. A draft alone cannot. Check the evidence and mark the
+checkpoint again. Verifying a consumer and judging the checkpoint are
+separate decisions.
+
+For example, a checkpoint met at r1 reads **To re-verify** after a confirmed
+move to r3. Its verdict is `unknown`, which prevents a goal run from reaching
+`goal_met`. Check the linked work and mark it met again with fresh evidence
+to replace the snapshot. To reopen it explicitly, give a reason.
+
+```bash
+staple milestone criterion APP-11 2 --unmet -m "The receipt omits the new currency"
+staple milestone criterion APP-11 2 --met --evidence sdk:SDK-3
+```
+
+A ticket from another workspace counts when done. An open ticket waits,
+and a workspace missing on this computer leaves the evidence unknown.
+
 Two devices can disagree while they are apart. A criterion marked on one device and
 removed on another, or marked on both at once, leaves a mark that counts for nothing:
 the removed one's, or the earlier of the two. The goal lists it under the criteria as
 cleared (`goal.cleared`), and the next edit of the criteria drops it.
+
+### Coordination flow gates
+
+Use `staple gate check APP-11 --json` on a milestone or a ticket. Read
+`passed` and each result's `blocking` and `notes` before continuing. The
+command checks all three blocks by default. Select a subset with
+`--blocks sources-current,verified-current`.
+
+| Block | What it checks |
+|---|---|
+| `sources-current` | No confirmed **Behind** change or outstanding follow-up. A draft alone can pass. |
+| `verified-current` | Tracked work has a current verification, verified follow-up or **Not affected** answer. A pin alone is insufficient. |
+| `checkpoints-met` | All linked checkpoints on the ticket, or every criterion on the milestone, are met. **To re-verify** blocks this gate. |
+
+Sources unavailable here are noted. With coordination off the blocks pass
+with an explanation. Existing pickup dependencies still apply. MCP
+`check_flow_gate` and `GET /api/flow-gates/check?ref=APP-11&blocks=checkpoints-met`
+return the same assessment.
 
 ## 6. See where it stands
 

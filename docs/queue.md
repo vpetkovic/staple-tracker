@@ -81,6 +81,103 @@ next     APP-10 (position 1) Login test is flaky on CI
 This is what agents ask before they claim anything. When the answer passes over
 tickets, it says why: held by another agent, blocked, or waiting on a gate.
 
+### When dependencies hold pickup
+
+The queue, checkout and [autopilot runs](runs.md) check the same links.
+Suppose the reset form needs a library from SDK-3. Choose the link by
+what the form needs before work can start.
+
+| Link | When the form can start |
+|---|---|
+| `blocks` | Once SDK-3 is done. Cancelling the blocker also clears this hold. |
+| `contract` | Once the SDK team agrees to the contract. Finishing SDK-3 alone does not count as agreement. |
+| `verified-with` | This link never holds a start. It names work to check at a milestone checkpoint. |
+| `may-affect` | This link never holds a start. It flags changes to check. |
+
+If this computer cannot read the producer workspace for a `blocks` or
+`contract` link, pickup waits. Saved gates still apply with coordination off.
+A [milestone stream](milestones.md#reference-work-across-workspaces) from
+another workspace says *taken from the sdk queue*. Only that queue hands
+out its tickets.
+
+### Speculative work
+
+**Waits on agreement** becomes **Ready · speculative, against SDK-3** when
+the SDK team agrees and the other holds have cleared. The agent can build
+against the agreed revision while SDK-3 is still open. Staple derives this
+label on each read from all agreed, unfinished producers. There is no ticket
+flag to set or clear.
+
+If the team revokes agreement or cancels SDK-3 during a claim, the row reads
+**Working · alex · agreement revoked**. The agent keeps the claim and sees
+[what changed](working-a-ticket.md#when-something-gets-in-the-way). An
+**Agreement revoked** row appears in Inbox. A fresh start waits again.
+
+### Source review tasks
+
+After a confirmed source change, run `staple source reconcile --ws app`
+or call MCP `reconcile_reviews` in the consumer workspace. Repeating it
+updates the same open task for each affected consumer and source. It also
+retires checks that no longer apply. [Watched paths](milestones.md#review-watched-paths)
+can spare a consumer entirely.
+
+- For done or unclaimed work, Queue puts a review ahead of unstarted work.
+  This is a real task with `origin_kind = 'source_review'` (`originKind` in
+  JSON). It links back to the consumer and adds nothing to milestone progress.
+- For work in flight, the claimant sees **Behind** in the next handoff or
+  resumed run. Keep the claim and inspect the named revision. No second
+  worker needs to pick it up.
+
+Answer on the **consumer** using [`staple verify`](cli.md#verify-consumers) or
+MCP `answer_source`. Recording the verdict closes the review automatically.
+Trying to mark the review done first is refused. To close the consumer
+itself while still behind, explain why with `--behind-reason` or MCP
+`behind_reason`. The explanation leaves the source review unresolved.
+
+### File overlaps
+
+Two tickets can be ready and still change the same file. To give the queue
+an early warning, name the paths you expect to change.
+
+```bash
+staple update APP-4 --paths src/reset.ts,test/reset.test.ts
+staple overlaps --json
+```
+
+Staple compares tickets in the same repository, including sibling worktrees
+and nested workspaces. It recognises a shared Git directory or a matching
+normalised remote URL. It reads the recorded branch first
+(`git diff --name-only <base>...<branch>`), then adds paths from **Files
+touched** in the latest worklog and the ticket's declared `paths`. A branch
+on another machine that has not been fetched here appears in
+`uncheckedBranches`. Staple never fetches it for this check.
+
+**Before pickup.** `queue next` and `checkout` predict overlaps when the
+candidate has declared paths, a recorded branch or files in its worklog.
+Otherwise `predictionSkipped` reads `no_declared_paths_or_branch`. A skipped
+check tells you nothing about which files the agent will change.
+
+The Queue tag shows the workspace's [overlap policy](configuration.md#workspace-settings).
+
+- **Overlaps: warn** is the default. **Ready · overlaps APP-3** can be
+  taken. The warning includes unmerged branches still in `in_review`.
+- **Overlaps: hold** skips **Held · overlaps APP-3** while the other claim
+  is live. Work in review does not hold pickup. Checkout exits 10 with
+  `detail.code` set to `overlap_hold`. A person can authorise
+  `staple start APP-4 --override -m "We agreed to edit separate functions"`.
+
+**During work.** A checkpoint, a branch update or an attempt heartbeat
+checks for observed overlaps. Both policies let the write through and keep
+the work running. `overlapWarnings` names the other ticket and shared files.
+Open the **Overlap** row in Inbox or the **Overlap** panel in Autopilot.
+Only a person can [decide what to do](cli.md#file-overlaps).
+
+- **Defer** asks one agent to checkpoint and release at the next handoff
+  (`releaseRequested`). **Held · deferred for APP-3** keeps that ticket
+  out of pickup while APP-3 holds the files.
+- **Proceed anyway** clears the warning for this pair of tickets and this
+  set of files. If the shared files change, check the new overlap.
+
 ## 4. Change the order
 
 ```bash
@@ -98,7 +195,7 @@ edit it.
 
 ## 5. Choose advisory or strict
 
-The queue has two policies:
+Choose how closely agents must follow the order you set.
 
 - **Advisory** (the default): the queue orders the ready list and answers
   `queue next`, but an agent can still claim any ready ticket. Use it while you are
@@ -119,7 +216,8 @@ take instead:
 error(out_of_order): APP-3 is later in the queue than APP-10, which is ready. Take APP-10, or ask a human to reorder or override.
 ```
 
-A queue with nothing in it refuses nothing, even under strict.
+An empty plan never refuses a ticket for order. The overlap policy applies
+even to work outside the plan.
 
 ## 6. Take something out of turn
 
@@ -131,8 +229,8 @@ staple start APP-3 --override -m "The email provider trial ends Friday"
 ```
 
 The claim goes through, the reason is recorded on the ticket, and the plan is
-unchanged: the next agent still gets APP-10 first. An override never gets past a
-blocker, a gate or another agent's claim.
+unchanged. The next agent still gets APP-10 first. An override never gets past
+a local blocker, an approval gate or another agent's claim.
 
 ## 7. Queue only estimated work
 

@@ -15,8 +15,25 @@
  */
 import { replaceUrl } from "./back-to-close";
 import type {
+  BulkSourceAnswerResult,
+  FlowGateBlock,
+  FlowGateCheckResponse,
+  RetractableActionInfo,
+  SourceAnswerInput,
+  SourceAnswerResult,
+  SourceAnswerRow,
+  SourceChange,
+  SourceVerdictRecord,
+} from "./types";
+import type {
   AttentionList,
+  AttentionOverlapMeta,
   AttentionRow,
+  MilestoneRunGroup,
+  WorkspaceOverlaps,
+  OverlapDecision,
+  OverlapDecisionInput,
+  RunGroupAction,
   DiscoverJobView,
   DiscoverRegisterResult,
   FolderListing,
@@ -954,14 +971,15 @@ export const getMembersCache = (params: { ws?: string } = {}, signal?: AbortSign
  * `ref` is optional because `{ type: "create" }` has no issue to point at yet. Every
  * other action needs one, and the server's `not_found` on a missing ref is the guard
  * for that — one refusal path rather than a client-side pre-check that could disagree
- * with it.
+ * with it. Ticket paths are a whole-list write; an empty array clears them.
  */
-export const action = <T = unknown>(target: { ws?: string; ref?: string; actor?: string }, payload: ActionPayload) =>
-  request<T>("/api/action", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ actor: "ui", ...target, ...payload }),
-  });
+export const action = <T = unknown>(target: { ws?: string; ref?: string; actor?: string }, payload: ActionPayload) => {
+  const body =
+    (payload.type === "create" || payload.type === "update") && payload.paths !== undefined
+      ? { actor: "ui", ...target, ...payload, paths: payload.paths ?? [] }
+      : { actor: "ui", ...target, ...payload };
+  return postJson<T>("/api/action", body);
+};
 
 /** One action over a tree selection: `POST /api/batch` (src/ui/batch-actions.ts). */
 export type BatchOp =
@@ -1130,12 +1148,68 @@ const milestoneWrite = (route: string, body: Record<string, unknown>) =>
 export const getSourceRepositories = (ws: string) =>
   request<string[]>("/api/source-repositories?ws=" + encodeURIComponent(ws));
 
+export const detectSource = (query: string) =>
+  request<import("../../../../core/source-revisions.js").SourceRevision | { state: "slow" }>("/api/sources/detect?" + query);
+
 export const saveSource = (target: {
   ws: string; ref: string; actor?: string;
   edit: { action: "agree" | "set" | "revoke"; expected: string | null; definition?: import("./types").SourceDefinition; reason?: string };
 }) => request<import("./types").ProducerView>("/api/source", {
   method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(target),
 });
+
+/**
+ * The narrowed change of a source for the review dialog (DESIGN-SPEC §4.10): each consumer's own
+ * coalesced base and match counts, and the files of the selected comparison. `for` names the
+ * selected consumers; `all` draws the files outside what they watch too. A repository not on this
+ * computer answers `state: "not_here"` and `files: null`.
+ */
+export const getSourceChange = (
+  params: { ws?: string; source: string; from?: string; to?: string; for?: string | string[]; all?: boolean },
+  signal?: AbortSignal,
+) => {
+  const consumers = params.for === undefined ? undefined : ([] as string[]).concat(params.for).join(",");
+  const query = qs({ ws: params.ws, source: params.source, from: params.from, to: params.to, for: consumers, all: params.all ? "1" : undefined });
+  return request<SourceChange>(`/api/sources/change${query}`, signal ? { signal } : undefined);
+};
+
+/**
+ * An answer to a source revision (DESIGN-SPEC §4.10): Verify at rN with evidence, File follow-up,
+ * Not affected with a reason, or a person's Withdraw. `expected` is the revision the person
+ * reviewed: a source that moved since is refused (`revision_conflict`, "… moved to r3 while you
+ * were reviewing. Nothing was recorded."). A done ticket stays done. `source` is the source's
+ * ticket, `<workspace>:<ref>` from elsewhere. Several at once go in `answers` and answer with
+ * each consumer's outcome, a refusal included.
+ */
+export type SourceAnswer = SourceAnswerInput;
+export type { SourceAnswerResult, SourceVerdictRecord };
+
+export function answerSource(answer: SourceAnswerInput & { answers: SourceAnswerRow[] }): Promise<BulkSourceAnswerResult>;
+export function answerSource(answer: SourceAnswerInput & SourceAnswerRow): Promise<SourceAnswerResult>;
+export function answerSource(answer: SourceAnswerInput) {
+  return postJson<SourceAnswerResult | BulkSourceAnswerResult>("/api/sources/answer", answer);
+}
+
+export const verifySource = (answer: Omit<SourceAnswerInput & SourceAnswerRow, "kind" | "reason">) =>
+  postJson<SourceAnswerResult>("/api/sources/verify", { ...answer, kind: "verify" });
+
+/** The coordination gate blocks on a ticket, or on every ticket a milestone holds. All blocks by default. */
+export const checkFlowGates = (params: { ws?: string; ref: string; blocks?: FlowGateBlock[] }, signal?: AbortSignal) =>
+  request<FlowGateCheckResponse>(
+    `/api/flow-gates/check${qs({ ws: params.ws, ref: params.ref, blocks: params.blocks?.join(",") })}`,
+    signal ? { signal } : undefined,
+  );
+
+/** What a person may withdraw through the retraction registry. */
+export const getRetractableActions = () => request<{ actions: RetractableActionInfo[] }>("/api/retractable");
+
+/** Withdraw a recorded action, e.g. `{ kind: "source_verdict", input: { source, consumer, supersedes, reason } }`. */
+export const retractActionApi = (body: { ws?: string; kind: string; input: Record<string, unknown>; actor?: string }) =>
+  postJson<unknown>("/api/retract", body);
+
+/** Raise a manual source's revision by hand, with a note (`staple source bump`). */
+export const bumpSource = (target: { ws: string; ref: string; message: string; actor?: string }) =>
+  postJson<{ identifier: string; number: number; at: string; actor: string; message: string }>("/api/sources/bump", target);
 
 export const markCheckpoint = (target: {
   ws: string; ref: string; actor?: string; position: number; criterionId: string;
@@ -1333,8 +1407,8 @@ export const getAttention = (params: { ws?: string } = {}, signal?: AbortSignal)
   request<AttentionList>(`/api/attention${qs(params)}`, signal ? { signal } : undefined);
 
 /** Take a dismissible attention row off the list: a ticket made ready by closed cross-workspace blockers, or a stopped run. */
-export const dismissAttention = (body: { ws: string; target: string; actor?: string }) =>
-  request<{ dismissed: AttentionRow }>("/api/attention/dismiss", {
+export const dismissAttention = (body: { ws: string; target: string; actor?: string; kind?: "overlap"; overlap?: AttentionOverlapMeta }) =>
+  request<{ dismissed: AttentionRow | null; decision?: OverlapDecision }>("/api/attention/dismiss", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -1356,7 +1430,7 @@ export const resolveCloudConflict = (body: { ws: string; id: string; take: "loca
  * prints plus its workspace. With no `ws` in hub mode, every workspace's.
  */
 export const getRuns = (params: { ws?: string; limit?: number; scopeId?: string } = {}, signal?: AbortSignal) =>
-  request<{ runs: RunEntry[]; now: string }>(`/api/runs${qs(params)}`, signal ? { signal } : undefined);
+  request<{ runs: RunEntry[]; groups?: MilestoneRunGroup[]; now: string }>(`/api/runs${qs(params)}`, signal ? { signal } : undefined);
 
 /**
  * One run by id, ended runs past `/api/runs`'s limit included: what a link to a run opens.
@@ -1384,6 +1458,35 @@ export const controlRunGroup = (body: { ws: string; scopeId: string; ids: string
   });
 
 export const stopRun = (target: { ws?: string; id: string; actor?: string; note?: string }) => runWrite("stop", target);
+
+/**
+ * A milestone group's Pause all and Stop all (DESIGN-SPEC §4.12): every live run working the
+ * milestone, in every workspace on this computer, through each run's own pause or stop.
+ */
+const runGroupWrite = (route: "pause" | "stop", milestoneRepositoryId: string, milestoneIssueId: string, extra: { actor?: string; note?: string } = {}) =>
+  request<RunGroupAction>(`/api/runs/group/${route}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ milestoneRepositoryId, milestoneIssueId, ...extra }),
+  });
+export const pauseRunGroup = (milestoneRepositoryId: string, milestoneIssueId: string, extra?: { actor?: string }) =>
+  runGroupWrite("pause", milestoneRepositoryId, milestoneIssueId, extra);
+export const stopRunGroup = (milestoneRepositoryId: string, milestoneIssueId: string, extra?: { actor?: string; note?: string }) =>
+  runGroupWrite("stop", milestoneRepositoryId, milestoneIssueId, extra);
+
+export const getOverlaps = (ws: string, signal?: AbortSignal) =>
+  request<WorkspaceOverlaps>(`/api/overlaps${qs({ ws })}`, { signal });
+
+/**
+ * A person's Defer or Proceed on an overlap (`POST /api/overlaps/decide`). `ws` is the workspace
+ * of `issueId`, the ticket deferred or let proceed; `other*` is the ticket it overlaps.
+ */
+export const decideOverlap = (payload: OverlapDecisionInput) =>
+  request<{ decision: OverlapDecision }>("/api/overlaps/decide", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 export const pauseRun = (target: { ws?: string; id: string; actor?: string }) => runWrite("pause", target);
 export const resumeRun = (target: { ws?: string; id: string; actor?: string }) => runWrite("resume", target);
 
@@ -1643,8 +1746,16 @@ type RelationInput = {
   ws: string; producer: string; consumer: string; actor?: string;
   type: import("../../../../core/coordination/relation-questions.js").RelationChoice;
   checkpoint?: string; replace?: string; expectedProducerId?: string;
+  /** Contract and may-affect only: the paths of the source the edge watches. `null` or `[]` clears. */
+  scope?: string[] | null;
 };
 export const saveRelation = (action: "set" | "remove", input: RelationInput) =>
   postJson("/api/relations/" + action, input);
+export const setRelation = (input: RelationInput) => saveRelation("set", input);
+
+/** Set or clear the paths an existing contract or may-affect edge watches (`[]` watches the whole source). */
+export const setRelationScope = (body: {
+  ws?: string; consumer: string; producer: string; scope: string[] | null; type?: "contract" | "may-affect"; actor?: string;
+}) => postJson<{ type: "contract" | "may-affect"; scope: string[] | null; changed?: boolean }>("/api/relations/scope", body);
 export const checkRelation = (input: RelationInput) =>
   postJson<{ existing: RelationInput["type"] | null }>("/api/relations/check", input);

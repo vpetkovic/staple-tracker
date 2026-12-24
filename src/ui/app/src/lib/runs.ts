@@ -15,7 +15,7 @@ import { createContext, useCallback, useContext } from "react";
 import { AuthError, getRun } from "./api";
 import { isLiveRun } from "./run-text";
 import { useSession } from "./session";
-import type { RunEntry } from "./types";
+import type { MilestoneRunGroup, RunEntry } from "./types";
 import { useResource } from "./useStaple";
 
 type RunGroup = [RunEntry, ...RunEntry[]];
@@ -35,6 +35,13 @@ export interface RunsState {
   claimed: ReadonlyMap<string, RunEntry>;
   /** `claimKey(workspace, scopeIssueId)` → all live workers on that epic or milestone. */
   scopes: ReadonlyMap<string, Readonly<RunGroup>>;
+  /**
+   * The live runs working one milestone across workspaces, each read as one group (`/api/runs`
+   * `groups`, DESIGN-SPEC §4.12). A run in a group is listed under the group, never on its own.
+   */
+  groups: readonly MilestoneRunGroup[];
+  /** Every run id some group holds: what the list and the rail leave out of their standalone items. */
+  groupedRunIds: ReadonlySet<string>;
   /** Refetch everything now: after a Stop, so the banner does not wait for the poll. */
   refresh: () => void;
   /** The server's clock at the last read (`/api/runs` `now`); null before the first. */
@@ -73,6 +80,7 @@ export function buildRunsState(
   refresh: () => void = () => {},
   now: string | null = null,
   read: Pick<RunsState, "loading" | "error"> = { loading: false, error: undefined },
+  groups: readonly MilestoneRunGroup[] = [],
 ): RunsState {
   const live = entries.filter((entry) => isLiveRun(entry.run));
   const claimed = new Map<string, RunEntry>();
@@ -82,7 +90,31 @@ export function buildRunsState(
     }
   }
   const { scopes } = groupRuns(live);
-  return { entries, live, claimed, scopes, refresh, now, loading: read.loading, error: read.error };
+  return { entries, live, claimed, scopes, groups, groupedRunIds: groupedRunIds(groups), refresh, now, loading: read.loading, error: read.error };
+}
+
+/** Every run id the groups hold. */
+export function groupedRunIds(groups: readonly MilestoneRunGroup[]): Set<string> {
+  return new Set(groups.flatMap((group) => group.runs.map((run) => run.runId)));
+}
+
+/** One live item of the run list or the rail: a milestone group, or a scope's runs as before. */
+export type LiveRunItem =
+  | { kind: "group"; key: string; group: MilestoneRunGroup }
+  | { kind: "runs"; key: string; workers: readonly [RunEntry, ...RunEntry[]] };
+
+/**
+ * THE LIVE ITEMS, as the list's Running now and the rail's sub-rows show them: each milestone
+ * group once, newest first, then every live run no group holds, grouped by scope as before.
+ * A run in a group never appears on its own as well.
+ */
+export function liveRunItems(live: readonly RunEntry[], groups: readonly MilestoneRunGroup[]): LiveRunItem[] {
+  const grouped = groupedRunIds(groups);
+  const standalone = groupRuns(live.filter((entry) => !grouped.has(entry.run.id))).groups;
+  return [
+    ...groups.map((group): LiveRunItem => ({ kind: "group", key: `group/${group.groupKey}`, group })),
+    ...standalone.map(({ key, workers }): LiveRunItem => ({ kind: "runs", key, workers })),
+  ];
 }
 
 /**

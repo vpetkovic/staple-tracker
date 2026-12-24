@@ -25,6 +25,7 @@ const at = "2026-09-28T11:30:00.000Z";
 const run = (over: Partial<Run> = {}): Run => ({
   id: "run-1",
   actor: "opus",
+  startedBy: null,
   scope: { kind: "milestone", issueId: "m-1", identifier: "ABC-332" },
   state: "stopped",
   budget: { maxTickets: null, until: null, ceilingPercent: null, ceilingAccount: null },

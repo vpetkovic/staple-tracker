@@ -13,7 +13,9 @@ A workspace that was never connected makes no network request at all.
 
 **What travels:** tickets, comments, documents, statuses and kinds, dependencies,
 gates, the pickup queue, milestones, workspace settings, and the record of agent
-work that estimates are measured against.
+work that estimates are measured against. For [tracked sources](milestones.md#track-source-revisions),
+sync carries source definitions, manual revisions, pins, verdicts with their
+evidence and checkpoint revision snapshots.
 **What stays on the machine:** your credential and consents, provider budget
 readings, autopilot runs, and file paths.
 
@@ -22,6 +24,12 @@ readings, autopilot runs, and file paths.
 > it. Run it on an account you trust.
 
 ## Before you start
+
+Deploy the sync Worker with protocol 6 support first, then upgrade the
+clients that share the workspace. Older clients get HTTP 426
+(`protocol_unsupported`) when they need to read a verdict. Upgrade the
+client and sync again. Each computer still needs its own
+[local clone](configuration.md#local-clones-for-tracked-sources) to compare Git revisions.
 
 The first machine needs the service's address (the endpoint) and the repository's
 enrollment secret from whoever set the service up. Every machine after that joins by

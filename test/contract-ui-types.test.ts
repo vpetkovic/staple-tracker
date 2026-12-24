@@ -78,6 +78,16 @@ import {
 import type { CalibrationReport as UiCalibrationReport, ForecastReport as UiForecastReport } from "../src/ui/app/src/lib/types.js";
 import type { TimingQuality as UiTimingQuality, TimingQualityReport as UiTimingQualityReport } from "../src/ui/app/src/lib/types.js";
 import type { CloudSurfaceReport } from "../src/core/cloud/surface.js";
+import type { Answer, answerSource } from "../src/core/coordination/verify.js";
+import { COORDINATION_FLOW_GATE_BLOCKS, type CoordinationFlowGateBlock, type checkCoordinationFlowGates } from "../src/core/coordination/flow-gates.js";
+import {
+  FLOW_GATE_BLOCKS as UI_FLOW_GATE_BLOCKS,
+  type FlowGateBlock as UiFlowGateBlock,
+  type FlowGateCheckResponse as UiFlowGateCheckResponse,
+  type SourceAnswerKind as UiSourceAnswerKind,
+  type SourceAnswerResult as UiSourceAnswerResult,
+  type SourceAnswerRow as UiSourceAnswerRow,
+} from "../src/ui/app/src/lib/types.js";
 import type { HubCloudReport, HubWorkspaceOutcome } from "../src/core/cloud/hub-surface.js";
 import type { HubConnectPreview } from "../src/core/cloud/hub-preview.js";
 import type { ConnectPreview } from "../src/core/cloud/preview.js";
@@ -254,7 +264,7 @@ type _ForecastReportMatches = Expect<Equals<Omit<ForecastReport, "method">, Omit
  * those codes are a public contract that is never renamed; a mirror that drifted would put
  * a reason on screen the server can never send, or miss one it does.
  */
-type _RunEntryMatches = Expect<Equals<RunStatus, Omit<UiRunEntry, "workspace" | "title" | "issues" | "scopeProgress" | "agentSession">>>;
+type _RunEntryMatches = Expect<Equals<RunStatus, Omit<UiRunEntry, "workspace" | "title" | "issues" | "scopeProgress" | "agentSession" | "overlapPolicy">>>;
 type _HookSessionMatches = Expect<Equals<ReturnType<typeof import("../src/core/hook-pairing.js").taskSession>, UiRunEntry["agentSession"]>>;
 type _ScopeProgressMatches = Expect<Equals<ScopeProgress | null, UiRunEntry["scopeProgress"]>>;
 /** The run's name and the issues it names (core/run-references.ts), which the page draws as ticket chips. */
@@ -302,6 +312,18 @@ type _PlainEpicStateMatches = Expect<Equals<PlainEpicState, UiPlainEpicState>>;
 type _StartedFeatureMatches = Expect<Equals<StartedFeature, UiStartedFeatureData>>;
 type _StartedFeaturesMatches = Expect<Equals<StartedFeatures, UiStartedFeaturesData>>;
 
+/**
+ * The source review's answers and the coordination gate blocks (Phase 4). The answer row is what
+ * the dialog sends for each ticket and the result is what it words afterwards: a dropped `issue`
+ * would lose the follow-up it filed, a widened kind would offer an answer the store refuses. The
+ * gate check is what a flow reads to decide whether to stop.
+ */
+type _SourceAnswerKindMatches = Expect<Equals<Answer["kind"], UiSourceAnswerKind>>;
+type _SourceAnswerRowMatches = Expect<Equals<Answer, UiSourceAnswerRow>>;
+type _SourceAnswerResultMatches = Expect<Equals<Awaited<ReturnType<typeof answerSource>>, UiSourceAnswerResult>>;
+type _FlowGateBlockMatches = Expect<Equals<CoordinationFlowGateBlock, UiFlowGateBlock>>;
+type _FlowGateCheckMatches = Expect<Equals<Awaited<ReturnType<typeof checkCoordinationFlowGates>>, Omit<UiFlowGateCheckResponse, "ref">>>;
+
 describe("the browser app's mirror of the wire vocabulary", () => {
   /**
    * The assertions above are types, and types are erased — so `vitest` would
@@ -346,6 +368,11 @@ describe("the browser app's mirror of the wire vocabulary", () => {
       true satisfies _PlainEpicStateMatches,
       true satisfies _StartedFeatureMatches,
       true satisfies _StartedFeaturesMatches,
+      true satisfies _SourceAnswerKindMatches,
+      true satisfies _SourceAnswerRowMatches,
+      true satisfies _SourceAnswerResultMatches,
+      true satisfies _FlowGateBlockMatches,
+      true satisfies _FlowGateCheckMatches,
     ];
     // GOLDEN, moved by S13 (STA-258): 4 -> 6. The two additions are the connect
     // preview and the device row; see the comment above them.
@@ -375,7 +402,8 @@ describe("the browser app's mirror of the wire vocabulary", () => {
     // GOLDEN, moved by the Add workspace dialog: 21 -> 24. The folder listing, the verdict and the Find job; see the comment above them.
     // GOLDEN, moved by the unified workflow's feature reads: 24 -> 27. A plain epic as a feature, a rail row and the rail's read; see the comment above them.
     // 29 proofs, including the task and run session projection.
-    expect(proofs).toHaveLength(29);
+    // GOLDEN, moved by the source review: 29 -> 34. The answer kind, row and result, and the gate blocks and check.
+    expect(proofs).toHaveLength(34);
   });
 
   it("names the same seventeen workspace verdicts as core, in the same order", () => {
@@ -385,6 +413,10 @@ describe("the browser app's mirror of the wire vocabulary", () => {
   it("words the same stop and wait reasons as core, in the same order", () => {
     expect([...UI_RUN_STOP_REASONS]).toEqual([...RUN_STOP_REASONS]);
     expect([...UI_RUN_WAIT_REASONS]).toEqual([...RUN_WAIT_REASONS]);
+  });
+
+  it("names the same coordination gate blocks as core, in the same order", () => {
+    expect([...UI_FLOW_GATE_BLOCKS]).toEqual([...COORDINATION_FLOW_GATE_BLOCKS]);
   });
 
   it("names the same criterion and pace verdicts as core, in the same order", () => {

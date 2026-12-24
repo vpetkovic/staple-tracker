@@ -50,7 +50,8 @@ import { NO_FOLDS, revealKey, revealOf, rowKey, sectionLayout, takesPlace, withR
 import { queuePageParts, queuePageState } from "./queue-page-state";
 import { queueSummary } from "./queue-summary";
 import { issueFromEffective } from "./queue-tree";
-import { addableOptions, hasOpenWork, moveAnnouncement, nothingPickable, whyNext } from "./queue-words";
+import { addableOptions, deferFor, hasOpenWork, isReviewRow, moveAnnouncement, nothingPickable, whyNext } from "./queue-words";
+import { openReviewTask } from "@/components/review/review-task";
 import {
   AddToQueue,
   AllStrip,
@@ -58,8 +59,10 @@ import {
   EmptyPlan,
   FoldAllButton,
   KeyHint,
+  OverlapPolicyTag,
   PageStrip,
   PolicyTag,
+  PolicyTags,
   QueueSkeleton,
   SectionHeader,
   Standing,
@@ -346,9 +349,13 @@ function SectionController({
   const open = useCallback(
     (identifier: string) => {
       const owner = session.workspaces.find((ref) => ref.prefix && identifier.startsWith(`${ref.prefix}-`))?.slug ?? workspace;
-      session.open(owner || workspace, identifier);
+      const openTicket = () => session.open(owner || workspace, identifier);
+      // A review ticket opens the source review on the ticket it checks (§4.11).
+      const row = view?.effective.find((each) => each.identifier === identifier && !each.foreign);
+      if (row && isReviewRow(row)) void openReviewTask(row, owner || workspace, openTicket);
+      else openTicket();
     },
-    [session, workspace],
+    [session, workspace, view],
   );
 
   // ---- showing a row: open what hides it, then scroll to it, focus it and flash it ----
@@ -472,9 +479,14 @@ function SectionController({
   const menu = (place: RowPlace, identifier: string, trigger: ReactNode) => {
     const at = place === "entry" ? queue.indexOf(identifier) : -1;
     const last = (view?.entries.length ?? 0) - 1;
+    // Defer, on a row that overlaps another live claim: the first row the order names it by.
+    const wire = firstOf(view?.effective, identifier, (row) => row.identifier);
+    const deferOther = deferFor(wire);
     return (
       <QueueRowMenu
         plan
+        deferFor={deferOther ?? undefined}
+        onDefer={deferOther && wire ? () => queue.defer(wire) : undefined}
         trigger={trigger}
         identifier={identifier}
         state={menuState(queue, identifier, place === "entry" ? queue.queuedIds : NOTHING)}
@@ -493,7 +505,18 @@ function SectionController({
 
   const addable = useMemo(() => addableOptions(queue.candidates, isResolvedStatus), [queue.candidates]);
   const policy = queue.policy ?? "advisory";
-  const policyTag = view === null ? null : <PolicyTag policy={policy} workspace={workspace} onOpenSettings={() => openSettings({ section: "queue", workspace })} />;
+  const toSettings = () => openSettings({ section: "queue", workspace });
+  const orderTag = <PolicyTag policy={policy} workspace={workspace} onOpenSettings={toSettings} />;
+  // The overlap policy's tag beside the order's, once the server names it (C8).
+  const policyTag =
+    view === null ? null : view.overlapPolicy ? (
+      <PolicyTags>
+        {orderTag}
+        <OverlapPolicyTag policy={view.overlapPolicy} workspace={workspace} onOpenSettings={toSettings} />
+      </PolicyTags>
+    ) : (
+      orderTag
+    );
   const summary = useMemo(() => queueSummary(view?.effective ?? []), [view]);
   const finished = view ? view.entries.filter((entry) => entry.resolved).length : 0;
   // A workspace page draws what its state calls for (queue-page-state.ts); a section on All workspaces draws everything.

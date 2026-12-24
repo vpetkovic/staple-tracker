@@ -171,7 +171,8 @@ A milestone's page starts small: **Overview** (its work in order and its checkpo
 **Files** (and **External links** when it has any). More appears only when the milestone needs it. When its work spans streams
 or workspaces, tracks a source or has a checkpoint edge, the page adds stream cards,
 its sources, a **Readiness** tab with contracts inside it, and lanes with a Checkpoints
-column on its Map.
+column on its Map. Use [Compatibility and Verification](milestones.md#verify-a-source-change)
+to see which work is behind a release and which checks still need evidence.
 
 ![A milestone's page: the Milestones crumb, its numbered checkpoints and target day, its figures, and the Overview tab with its work in order beside its checkpoints](../site/static/img/screens/milestone-page-light.webp)
 

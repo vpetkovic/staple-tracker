@@ -88,6 +88,8 @@ export function hydrationRank(entity: { entity: string; entityId: string }): num
     case "externalStack":
     case "queue":
       return 3;
+    // A verdict names its consumer issue, and only by id, so it applies with the other issue-bound entities.
+    case "verdict":
     default:
       return 2;
   }

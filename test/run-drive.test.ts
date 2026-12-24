@@ -756,6 +756,42 @@ describe("a driven session keeps its claim live", () => {
       store.db.close();
     }
   }, 60_000);
+
+  it("reports an overlap and a release request from the heartbeat once each, and never ends the session", async () => {
+    let calls = 0;
+    const other = { repositoryId: "r", workspace: "web", issueId: "o", identifier: "WEB-7", title: "Other", checkoutAgent: "ada" };
+    const { store, events, controller, driving } = await driveSleeper(100, (store) =>
+      Object.assign(Object.create(store) as typeof store, {
+        recordAttemptEvent: (...args: Parameters<typeof store.recordAttemptEvent>) => {
+          calls += 1;
+          const beat = store.recordAttemptEvent(...args);
+          return {
+            ...beat,
+            overlapWarnings: [{ pairKey: "pair-1", issue: { ...other, identifier: args[0] }, other, files: ["src/a.ts"], matches: [] }],
+            releaseRequested: { otherIdentifier: "WEB-7", otherWorkspace: "web", files: ["src/a.ts"], by: "vp", at: "2026-12-20T00:00:00.000Z",
+              message: "Overlap with WEB-7 in web. vp asks you to release this ticket at the next handoff." },
+          };
+        },
+      }),
+    );
+    try {
+      await pause(1000);
+      expect(calls).toBeGreaterThan(2);
+      expect(events.filter((e) => e.event === "overlap_warning")).toEqual([
+        { event: "overlap_warning", ref: expect.any(String), overlaps: [{ pairKey: "pair-1", otherRef: "WEB-7", otherWorkspace: "web", otherAgent: "ada", files: ["src/a.ts"] }] },
+      ]);
+      expect(events.filter((e) => e.event === "release_requested")).toEqual([
+        { event: "release_requested", ref: expect.any(String), otherIdentifier: "WEB-7", by: "vp", message: expect.stringContaining("release this ticket") },
+      ]);
+      expect(events.some((e) => e.event === "session_ended")).toBe(false);
+      controller.abort();
+      expect((await driving).interrupted).toBe(true);
+    } finally {
+      controller.abort();
+      await driving.catch(() => undefined);
+      store.db.close();
+    }
+  }, 60_000);
 });
 
 describe("run drive options", () => {

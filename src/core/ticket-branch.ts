@@ -13,6 +13,7 @@
  * integrations link store, found for this branch by `integrations discover`
  * (`integrations/pr-discovery.ts`).
  */
+import { overlapFeedback, type OverlapFeedback } from "./coordination/overlap.js";
 import { insertEvent } from "./event-log.js";
 import type { WorkspaceStore } from "./store.js";
 import { type IssueComment, StapleError } from "./types.js";
@@ -117,7 +118,7 @@ interface BranchRow {
 }
 
 /** Every given ticket's branch: the field, else its newest branch-pointer comment. Three queries for the lot. */
-export function ticketBranches(store: WorkspaceStore, issueIds: readonly string[]): Map<string, TicketBranch> {
+export function ticketBranches(store: Pick<WorkspaceStore, "db">, issueIds: readonly string[]): Map<string, TicketBranch> {
   const result = new Map<string, TicketBranch>();
   if (issueIds.length === 0) return result;
   const ids = [...new Set(issueIds)];
@@ -185,6 +186,17 @@ export function ticketBranch(store: WorkspaceStore, ref: string): TicketBranch |
  * values writes nothing and answers `changed: false`. Never touches status or claim.
  */
 export function setTicketBranch(
+  store: WorkspaceStore,
+  ref: string,
+  input: { branch: string | null; base?: string | null },
+  actor: string | null,
+): { branch: TicketBranch | null; changed: boolean } & Partial<OverlapFeedback> {
+  const result = writeTicketBranch(store, ref, input, actor);
+  return { ...result, ...overlapFeedback(store, ref) };
+}
+
+/** The checkpoint transaction also writes the worklog before collecting feedback once. */
+export function writeTicketBranch(
   store: WorkspaceStore,
   ref: string,
   input: { branch: string | null; base?: string | null },

@@ -17,14 +17,18 @@
  */
 import { Check, Copy } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { FollowUpHint } from "@/components/coordination/follow-up";
+import { Rev, SourceKindIcon, VerdictWord } from "@/components/coordination/standing";
 import { BottomSheet } from "@/components/nav/BottomSheet";
+import { NarrowWatches } from "@/components/relate/WatchesEditor";
 import { useBackToClose } from "@/lib/back-to-close";
+import { labEnabled } from "@/lib/labs";
 import { useMembersCache } from "@/lib/members";
 import { useSession } from "@/lib/session";
 import type { IssueDetail, UiMode } from "@/lib/types";
 import { ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
 import { spokenDuration } from "./analytics";
-import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePriority, InlineProject } from "./InlineProperties";
+import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePaths, InlinePriority, InlineProject } from "./InlineProperties";
 import { MilestoneDue, MilestoneValue, planOf } from "./MilestoneParts";
 import { PersonChip, RelativeTime } from "./parts";
 import { cn } from "./parts/cn";
@@ -172,6 +176,21 @@ function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: Proper
           <MilestoneValue milestone={detail.milestone} workspace={workspace} />
         </PropertyRow>
       ) : null}
+      {detail.uses?.length ? (
+        <PropertyRow label="Uses" span>
+          <UsesValue uses={detail.uses} detail={detail} />
+        </PropertyRow>
+      ) : null}
+      {detail.uses?.some((use) => use.watches.length) ? (
+        <PropertyRow label="Watches" span>
+          <span className="min-w-0 font-mono text-label wrap-anywhere" data-watches="">
+            {[...new Set(detail.uses.flatMap((use) => use.watches))].join(", ")}
+          </span>
+        </PropertyRow>
+      ) : null}
+      <PropertyRow label="Paths" span={Boolean(issue.paths?.length)}>
+        <InlinePaths key={issue.id} {...editor} />
+      </PropertyRow>
       {plan ? (
         <>
           <PropertyRow label="Due">
@@ -235,6 +254,65 @@ function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: Proper
  * An idea's properties: its plan, read here and edited on the Plan tab where the lifecycle
  * offers it, then when it was made and where it came from.
  */
+/**
+ * The Uses row (I-STA-9 §4.6): each source this ticket uses, its revision pill and its verdict,
+ * `FDS equipment vocabulary  r1 → r2  ● Behind`. The name opens the source's ticket.
+ */
+function UsesValue({ uses, detail }: { uses: NonNullable<IssueDetail["uses"]>; detail: IssueDetail }) {
+  const session = useSession();
+  // Narrowing an existing relation writes it, so it needs coordination on in this ticket's workspace.
+  const canNarrow = labEnabled(session.labs, "coordination", detail.workspace);
+  return (
+    <span className="flex min-w-0 flex-col gap-1" data-uses="">
+      {uses.map((use) => (
+        <span key={`${use.workspace}/${use.ref}`} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5" data-use={use.ref} data-state={use.state}>
+          <SourceKindIcon kind={use.kind} />
+          <button
+            type="button"
+            className="focus-ring min-w-0 truncate rounded-sm text-left enabled:hover:underline"
+            disabled={!use.workspace || (session.mode === "workspace" && use.workspace !== session.workspaces[0]?.slug)}
+            onClick={() => use.workspace && session.open(use.workspace, use.ref)}
+          >
+            {use.source}
+          </button>
+          <Rev pill={use.pill} />
+          {use.followUpRef || use.verifiedVia ? (
+            <FollowUpHint followUpRef={use.followUpRef} verifiedVia={use.verifiedVia} revision={use.revision} workspace={detail.workspace} className="text-label" />
+          ) : (
+            <VerdictWord verdict={use.compatibility} figure={false} className="text-label" />
+          )}
+          {use.speculative ? <span className="text-caption text-text-tertiary">speculative</span> : null}
+          {use.narrowed && !use.followUpRef && !use.verifiedVia ? (
+            <span className="w-full text-caption text-text-tertiary" data-use-narrowed="">
+              {use.narrowed.spared
+                ? `${use.revision ?? "The change"} changed nothing it watches`
+                : `${use.narrowed.matched} of ${use.narrowed.total} changed files match`}
+            </span>
+          ) : null}
+          {use.hint ? <span className="w-full text-caption text-text-tertiary">{use.hint}</span> : null}
+          {canNarrow && (use.kind === "paths" || use.kind === "tags") ? (
+            <NarrowWatches
+              ws={detail.workspace}
+              consumer={detail.issue.identifier}
+              producer={use.ref}
+              type={use.type}
+              paths={use.watches}
+              suggestions={use.sourceTracks}
+              ticket={detail.issue.identifier}
+              onSaved={() => session.refresh()}
+              trigger={
+                <button type="button" className="focus-ring rounded-sm text-caption text-text-tertiary hover:text-foreground hover:underline" data-narrow-use={use.ref}>
+                  Narrow what it watches
+                </button>
+              }
+            />
+          ) : null}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function IdeaRows({ detail }: { detail: IssueDetail }) {
   const record = planRecordOf(detail)!;
   const { idea } = record;

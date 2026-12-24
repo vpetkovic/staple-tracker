@@ -28,7 +28,17 @@
  * caller that passes a stale `baseRevision` is refused with `revision_conflict`
  * carrying `{ currentRevision }` while the server order stands untouched.
  */
-import { describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
+import { stapleHome } from "../config/home.js";
+import { queueReviews, SOURCE_REVIEW_ORIGIN_KIND, type SourceReviewMeta } from "./coordination/review-tasks.js";
+import { coordinationGuidanceLines, matchSummary } from "./coordination/brief-lines.js";
+import { activeDeferralFor, detectObservedOverlaps, predictOverlap, type OverlapPair } from "./coordination/overlap.js";
+import { memoryBook, standingFromMemory } from "./coordination/standing.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
+import { milestoneGroups } from "./milestone-references.js";
+import { readStoredRepositoryId } from "./repo-identity.js";
+import type { OverlapPolicy } from "./settings-registry.js";
+import { readRegistered } from "./workspace-tickets.js";
+import { type AgreementRevoked, type SpeculativeContract, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "./event-log.js";
 import type { Journal } from "./journal.js";
@@ -37,7 +47,7 @@ import { compareFollowUps, FOLLOW_UPS_SCOPE, isFollowUpsScope, type FollowUpKey,
 import { ticketPrefix } from "./ids.js";
 import { milestoneProgress, milestoneDateBounds, MILESTONE_KIND, nearestMilestone, rankBetween, renumberedRanks } from "./milestones.js";
 import { isPlanKind, planKindRefusal } from "./plan.js";
-import type { WorkspaceStore } from "./store.js";
+import { WorkspaceStore } from "./store.js";
 import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, StapleError, nowIso } from "./types.js";
 
 /**
@@ -47,6 +57,18 @@ import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, 
  */
 const EPIC_KIND: BuiltinIssueKind = "epic";
 
+interface ReviewRow {
+  originKind?: typeof SOURCE_REVIEW_ORIGIN_KIND;
+  review?: SourceReviewMeta;
+  reviewSummary?: string;
+}
+
+function reviewRow(review?: SourceReviewMeta): ReviewRow {
+  if (!review) return {};
+  const summary = matchSummary(review);
+  return { originKind: SOURCE_REVIEW_ORIGIN_KIND, review, reviewSummary: summary ? `a review, ${summary}` : "a review" };
+}
+
 /**
  * One row of the plan, as every surface prints it.
  *
@@ -55,7 +77,7 @@ const EPIC_KIND: BuiltinIssueKind = "epic";
  * row exactly where it was. `identifier` is what a human types and is resolved
  * on every read.
  */
-export interface QueueEntry {
+export interface QueueEntry extends ReviewRow {
   /** `issues.id`: what the entry actually references, and what survives a rename. */
   issueId: string;
   identifier: string;
@@ -167,6 +189,47 @@ function insideScope(
 
 export type ScopeProgress = { total: number; done: number; active: number; review: number };
 
+export interface QueueRowCoordination {
+  speculative?: Array<Pick<SpeculativeContract, "producerIdentifier" | "producerWorkspace" | "sourceName" | "revisionLabel" | "commitSha">>;
+  waitsOnAgreement?: Array<{
+    producerIdentifier: string; workspace: string | null; missingWorkspace?: string | null; state: string; reason: string;
+  }>;
+  agreementRevoked?: AgreementRevoked[];
+  overlap?: {
+    otherIdentifier: string; otherWorkspace: string; otherAgent: string | null; files: string[];
+    predicted: boolean; held: boolean; pairKey: string; otherRepositoryId: string; otherIssueId: string;
+  };
+  deferred?: { otherIdentifier: string; otherWorkspace: string; files: string[]; by: string; at: string; pairKey: string };
+  mayBeBehind?: { sourceName: string; fromLabel: string; draftLabel: string };
+  predictionSkipped?: "no_declared_paths_or_branch" | null;
+}
+
+export interface PickupFeedback {
+  coordination?: {
+    reviews?: SourceReviewMeta[];
+    speculative?: QueueRowCoordination["speculative"];
+    guidanceLines: string[];
+    overlapWarnings?: OverlapPair[];
+  };
+  overlapWarnings?: OverlapPair[];
+  predictionSkipped?: "no_declared_paths_or_branch";
+}
+
+export function pickupFeedback(ref: string, speculative: QueueRowCoordination["speculative"],
+  overlapWarnings: OverlapPair[], predictionSkipped?: QueueRowCoordination["predictionSkipped"], reviews?: SourceReviewMeta[]): PickupFeedback {
+  if (!reviews?.length && !speculative?.length && !overlapWarnings.length) return predictionSkipped ? { predictionSkipped } : {};
+  const guidanceLines = coordinationGuidanceLines({ ref, speculative, reviews,
+    overlaps: overlapWarnings.map(({ other, files }) => ({ otherRef: other.identifier, otherAgent: other.checkoutAgent, files })) });
+  const warnings = overlapWarnings.length ? { overlapWarnings } : {};
+  return { ...warnings, ...(predictionSkipped ? { predictionSkipped } : {}),
+    coordination: { ...(reviews?.length ? { reviews } : {}), ...(speculative?.length ? { speculative } : {}), guidanceLines, ...warnings } };
+}
+
+function overlapDetail({ other, files, pairKey }: OverlapPair, predicted: boolean, held: boolean) {
+  return { otherIdentifier: other.identifier, otherWorkspace: other.workspace, otherAgent: other.checkoutAgent,
+    files, predicted, held, pairKey, otherRepositoryId: other.repositoryId, otherIssueId: other.issueId };
+}
+
 export class QueueStore {
   constructor(private readonly store: WorkspaceStore) {}
 
@@ -266,9 +329,10 @@ export class QueueStore {
     return this.rows().findIndex((row) => row.issue_id === issueId) + 1;
   }
 
-  private toEntry(row: EntryRow, index: number): QueueEntry {
+  private toEntry(row: EntryRow, index: number, reviews: ReadonlyMap<string, SourceReviewMeta>): QueueEntry {
     const parent = row.parent_identifier;
     return {
+      ...reviewRow(reviews.get(row.issue_id)),
       issueId: row.issue_id,
       identifier: row.identifier,
       title: row.title,
@@ -296,7 +360,8 @@ export class QueueStore {
    */
   entries(options: { all?: boolean } = {}): QueueEntry[] {
     return this.store.readScope(() => {
-      const all = this.rows().map((row, index) => this.toEntry(row, index));
+      const reviews = queueReviews(this.store);
+      const all = this.rows().map((row, index) => this.toEntry(row, index, reviews));
       return options.all === true ? all : all.filter((entry) => !entry.resolved);
     });
   }
@@ -753,7 +818,13 @@ export class QueueStore {
     return this.store.readScope(() => this.effectiveQueueInScope(options));
   }
 
-  private effectiveQueueInScope(options: EffectiveQueueOptions | string | null, capture?: (work: ScopeWork) => void): EffectiveQueue {
+  /** Use the pickup ladder and ordering, without computing display-only feedback for every row. */
+  milestoneNext(readers: PeerReaders = {}, milestoneId?: string) {
+    return this.store.readScope(() => this.effectiveQueueInScope({ memberOrder: true }, undefined, { readers, milestoneId }).memberNext!);
+  }
+
+  private effectiveQueueInScope(options: EffectiveQueueOptions | string | null, capture?: (work: ScopeWork) => void,
+    milestones?: { readers: PeerReaders; milestoneId?: string }): EffectiveQueue {
     const opts: EffectiveQueueOptions =
       typeof options === "string" || options === null ? { actor: options } : options;
     const nodes = this.nodes();
@@ -905,6 +976,15 @@ export class QueueStore {
      * are never dropped for being ineligible — the plan is shown whole, so a
      * human can see what their order is waiting on.
      */
+    const reviews = queueReviews(this.store);
+    // Stable within both bands. Keep every started or resolved row in its original slot.
+    if (reviews.size) {
+      const unstarted = ({ node }: typeof raw[number]) => !node.checkout_agent &&
+        ["ready", "unstarted"].includes(this.store.categoryOf(node.status) ?? "");
+      const pending = raw.filter(unstarted).sort((a, b) => Number(reviews.has(b.node.id)) - Number(reviews.has(a.node.id)));
+      let next = 0;
+      for (const [index, row] of raw.entries()) if (unstarted(row)) raw[index] = pending[next++]!;
+    }
     const ids = raw.map((row) => row.node.id);
     const blockers = this.store.unresolvedBlockersFor([...nodes.keys()]);
     const findings = new Map<string, IssueNode>();
@@ -930,9 +1010,27 @@ export class QueueStore {
     }
     const band = this.store.getSetting("queue.followUps") === "band";
     // Inbox supplies both maps from the same read, including items outside its page.
-    const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids });
+    const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids, ...milestones?.readers, holdsOnly: !!milestones });
     const contracts = opts.contracts ?? dependencies!.contracts;
     const crossBlockers = opts.crossBlockers ?? dependencies!.crossBlockers;
+    const overlapPolicy = this.store.getSetting("queue.overlapPolicy") as OverlapPolicy;
+    const reportPredictionSkipped = this.store.labFlagState("coordination").effective
+      || overlapPolicy === "hold"
+      || raw.some(({ node }) => Boolean(node.checkout_agent) || this.store.categoryOf(node.status) === "active");
+    const speculative = opts.speculative ?? dependencies?.speculative;
+    // A warm standing book can fill an unpinned repository revision without invoking git.
+    const standing = !milestones && memoryBook().now.size ? standingFromMemory(this.store, { consumers: "local" }) : null;
+    const own = standing && readStoredRepositoryId(this.db);
+    // Most unstarted leaves have no file evidence. Avoid opening a branch reader and
+    // scanning worklogs for every such leaf (legacy branch pointers live in comments).
+    const checkPaths = !milestones || overlapPolicy === "hold";
+    const evidence = new Set(checkPaths ? this.store.stmt(`SELECT id FROM issues WHERE paths IS NOT NULL OR branch IS NOT NULL
+      UNION SELECT issue_id FROM documents WHERE key='worklog'
+      UNION SELECT issue_id FROM comments WHERE deleted_at IS NULL AND lower(body) LIKE '%branch%'`).all().map(row => row.id) : []);
+    const deferredIds = new Set(this.store.stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL")
+      .all().map(row => row.issue_id));
+    const issues = this.store.issuesById(checkPaths ? raw.filter(({ node }) => evidence.has(node.id) || node.checkout_agent ||
+      this.store.categoryOf(node.status) === "active").map(({ node }) => node.id) : []);
     const gates = this.store.queuedByFor(ids);
     const claims = this.store.claimActivityFor(ids);
     const checkoutStatuses = new Set(this.store.checkoutExpectedStatuses());
@@ -991,7 +1089,7 @@ export class QueueStore {
       const claim = claims.get(node.id) ?? null;
       let eligibility: QueueEligibility = "eligible";
       let reason: string | null = null;
-      let detail: Record<string, unknown> | null = null;
+      let detail: EffectiveQueueRow["detail"] = null;
       if (this.store.isResolvedStatus(node.status)) {
         eligibility = "resolved";
         reason = `${node.identifier} is ${node.status}.`;
@@ -1053,7 +1151,63 @@ export class QueueStore {
           detail = { assignee: node.assignee, memberId: other.memberId };
         }
       }
+      const coordination: QueueRowCoordination = {};
+      let feedback: PickupFeedback = {};
+      if (eligibility !== "resolved") {
+        const edges = own ? standing!.uses({ repositoryId: own, issueId: node.id }) : [];
+        const draft = edges.find(edge => edge.state === "may_be_behind" && edge.now.draft && edge.baseline.label);
+        if (draft) coordination.mayBeBehind = { sourceName: draft.source.fact?.source?.definition.name ?? draft.source.ref.identifier,
+          fromLabel: draft.baseline.label!, draftLabel: draft.now.draft!.label };
+        const agreed = speculative?.get(node.id);
+        if (agreed?.length) coordination.speculative = agreed.map(item => {
+          const cached = edges.find(edge => edge.source.ref.issueId === item.producerIssueId
+            && edge.source.ref.repositoryId === (item.producerRepositoryId ?? own))?.now.revision;
+          return { producerIdentifier: item.producerIdentifier, producerWorkspace: item.producerWorkspace, sourceName: item.sourceName,
+            revisionLabel: item.revisionLabel ?? cached?.label ?? null,
+            commitSha: item.revisionLabel ? item.commitSha : cached?.commit ?? null };
+        });
+        const holds = contracts.get(node.id);
+        if (holds && !node.checkout_agent) {
+          coordination.waitsOnAgreement = holds.map(({ identifier, workspace, missingWorkspace, state, reason }) =>
+            ({ producerIdentifier: identifier, workspace, ...(missingWorkspace ? { missingWorkspace } : {}), state, reason }));
+        } else if (holds) {
+          const revoked = holds.flatMap<AgreementRevoked>(hold => hold.state === "revoked" || hold.state === "cancelled"
+            ? [{ producerIdentifier: hold.identifier, state: hold.state, sourceName: hold.sourceName ?? null,
+                by: hold.revokedBy ?? null, reason: hold.revokedReason ?? null, at: hold.since }] : []);
+          if (revoked.length) coordination.agreementRevoked = revoked;
+        }
+        const deferral = deferredIds.has(node.id) && activeDeferralFor(this.store, node.id);
+        if (deferral) {
+          const { otherIdentifier, otherWorkspace, files, actor: by, at, pairKey } = deferral;
+          coordination.deferred = { otherIdentifier, otherWorkspace, files, by, at, pairKey };
+          if (eligibility === "eligible") {
+            eligibility = "blocked";
+            reason = "Held · deferred for " + otherIdentifier;
+          }
+        }
+        const issue = issues.get(node.id);
+        if (issue && (node.checkout_agent || category === "active")) {
+          const pair = !milestones && detectObservedOverlaps(this.store, issue, { policy: overlapPolicy }).overlaps[0];
+          if (pair) coordination.overlap = overlapDetail(pair, false, false);
+        } else if (checkPaths && eligibility === "eligible") {
+          const prediction = issue ? predictOverlap(this.store, issue, { policy: overlapPolicy }) : null;
+          const first = prediction?.overlaps[0];
+          if (reportPredictionSkipped && (!prediction || prediction.predictionSkipped)) coordination.predictionSkipped = "no_declared_paths_or_branch";
+          if (first && prediction) {
+            coordination.overlap = overlapDetail(first, true, prediction.held);
+            if (prediction.held) {
+              eligibility = "blocked";
+              reason = "Held · overlaps " + first.other.identifier;
+            }
+          }
+          if (eligibility === "eligible") feedback = pickupFeedback(node.identifier, coordination.speculative,
+            prediction?.overlaps ?? [], coordination.predictionSkipped, reviews.has(node.id) ? [reviews.get(node.id)!] : undefined);
+        }
+        if (Object.keys(coordination).length) detail = { ...detail, coordination };
+      }
       return {
+        ...feedback,
+        ...reviewRow(reviews.get(node.id)),
         issueId: node.id,
         identifier: node.identifier,
         title: node.title,
@@ -1175,7 +1329,7 @@ export class QueueStore {
     // Structural membership alone determines progress. Mandatory blockers are
     // primary work. Provenance can cross closed findings and never creates membership.
     const scopedRows = (root: IssueNode, ranks: Map<string, number>, report?: (work: ScopeWork) => void) => {
-      const contains = insideScope(root.id, nodes, seam.membersOf);
+      const contains = this.pickupScope(root, nodes, seam.membersOf);
       const pulledBlockers = new Set<string>();
       const roots = [root.id, ...Array.from(reverse.keys()).filter(contains)];
       closure(roots, id => { if (id !== root.id && !contains(id)) pulledBlockers.add(id); });
@@ -1230,7 +1384,7 @@ export class QueueStore {
     const memberNext = new Map<string, { identifier: string; position: number }>();
     if (opts.memberOrder) {
       for (const node of nodes.values()) {
-        if (node.kind !== MILESTONE_KIND) continue;
+        if (node.kind !== MILESTONE_KIND || (milestones?.milestoneId && node.id !== milestones.milestoneId)) continue;
         const ranks = shapeRank(node);
         memberOrder.set(node.identifier, ranks);
         const next = scopedRows(node, ranks).find(row => row.eligibility === "eligible");
@@ -1241,6 +1395,7 @@ export class QueueStore {
     const nextIndex = answer.findIndex((row) => row.eligibility === "eligible");
     return {
       revision: this.revision(),
+      overlapPolicy,
       rows: answer,
       next: nextIndex < 0 ? null : answer[nextIndex]!,
       skipped: nextIndex < 0 ? answer : answer.slice(0, nextIndex),
@@ -1258,6 +1413,30 @@ export class QueueStore {
             },
           }),
     };
+  }
+
+  private pickupScope(scope: IssueNode, nodes: ReadonlyMap<string, IssueNode>, members: ReadonlyMap<string, readonly string[]>) {
+    const inside = insideScope(scope.id, nodes, members);
+    if (scope.kind !== MILESTONE_KIND) return inside;
+    const reviews = queueReviews(this.store);
+    if (!reviews.size) return inside;
+    const own = readStoredRepositoryId(this.db);
+    const refs = this.store.stmt("SELECT issue_id FROM milestone_refs WHERE milestone_id = ? AND repository_id = ?")
+      .all(scope.id, own) as Array<{ issue_id: string }>;
+    const referenced = new Set(refs.map(row => row.issue_id));
+    return (id: string) => {
+      const review = reviews.get(id);
+      return inside(id) || !!review && (inside(review.consumerId) || referenced.has(review.consumerId));
+    };
+  }
+
+  /** Structural pickup membership, including source reviews, without resolving queue eligibility. */
+  scopeContains(ref: string) {
+    return this.store.readScope(() => {
+      const nodes = this.nodes();
+      const contains = this.pickupScope(this.scopeOf(ref, nodes), nodes, this.store.milestones().queueSeam().membersOf);
+      return (id: string) => nodes.has(id) && contains(id);
+    });
   }
 
   /**
@@ -1283,8 +1462,8 @@ export class QueueStore {
     });
   }
 
-  pickupSteps(scope: QueueScope | { kind: "queue" | "follow_ups" } | { kind: "issue" | "milestone"; issueId: string } | undefined, next: string | null) {
-    if (scope?.kind === "follow_ups" && (!("issueId" in scope) || scope.issueId === null)) return {};
+  pickupSteps(scope: QueueScope | { kind: "queue" | "follow_ups" | "milestone-ref" } | { kind: "issue" | "milestone"; issueId: string } | undefined, next: string | null) {
+    if (scope?.kind === "milestone-ref" || (scope?.kind === "follow_ups" && (!("issueId" in scope) || scope.issueId === null))) return {};
     const planSteps = this.store.plan().pickupPlanSteps({ scope: scope && "issueId" in scope ? scope.issueId : null, next });
     return planSteps === undefined ? {} : { planSteps };
   }
@@ -1334,6 +1513,60 @@ export class QueueStore {
     return node;
   }
 
+  /** Display only. Never put foreign work in the resolver, even when it is ready at home. */
+  private displayRows(entries: QueueEntry[], effective: EffectiveQueue): EffectiveQueueRow[] {
+    const milestones = entries.filter(entry => entry.kind === MILESTONE_KIND &&
+      (!effective.scope || effective.scope.issueId === entry.issueId));
+    if (!milestones.length) return effective.rows;
+    const own = readStoredRepositoryId(this.db);
+    const peers = new Map<string, Map<string, EffectiveQueueRow> | null>();
+    const nodes = this.nodes();
+    const rows = [...effective.rows];
+    for (const owner of milestones) {
+      const { streams, references } = milestoneGroups(this.store, owner.issueId, this.store.milestones().streamMembers(owner.issueId));
+      if (!streams.length) continue;
+      const local = new Map(streams.filter(stream => stream.repositoryId === own)
+        .flatMap(stream => stream.members.map(ref => [ref, stream] as const)));
+      for (const row of rows) {
+        if (row.foreign || !row.milestonePath.includes(owner.identifier)) continue;
+        let node = nodes.get(row.issueId);
+        for (let depth = 0; node && depth <= MAX_TREE_DEPTH; depth++) {
+          const stream = local.get(node.identifier);
+          if (stream) {
+            row.streamKey = stream.key;
+            row.streamName = stream.name;
+            row.workspace = this.store.slug;
+            break;
+          }
+          node = node.parent_id ? nodes.get(node.parent_id) : undefined;
+        }
+      }
+      const foreign: EffectiveQueueRow[] = [];
+      for (const ref of references) {
+        if (ref.repositoryId === own) continue;
+        if (!peers.has(ref.repositoryId)) {
+          peers.set(ref.repositoryId, withHub(stapleHome(), null, hub =>
+            readRegistered(hub, "repository_id", ref.repositoryId, (db, registration) => {
+              const store = new WorkspaceStore(db, registration.slug, ref.identifier.split("-")[0]!);
+              return new Map(store.queue().effectiveQueue().rows.map(row => [row.issueId, row]));
+            })));
+        }
+        const source = peers.get(ref.repositoryId)?.get(ref.issueId);
+        foreign.push({
+          issueId: ref.issueId, identifier: ref.identifier, title: ref.title ?? ref.identifier, kind: ref.kind ?? "task",
+          status: ref.status ?? "not_here", eligibility: "unavailable", reason: ref.unavailable, claim: null, detail: null,
+          position: owner.planPosition, dueAt: null, epicPath: [], parent: null, band: "plan", followUp: null, ridesWith: null, ...source,
+          foreign: true, workspace: ref.workspace, streamKey: ref.streamKey,
+          streamName: streams.find(stream => stream.key === ref.streamKey)?.name ?? null,
+          via: owner.identifier, planPosition: owner.planPosition, unqueued: false, milestonePath: [owner.identifier],
+        });
+      }
+      const after = rows.findIndex(row => (row.planPosition ?? Infinity) > owner.planPosition);
+      rows.splice(after < 0 ? rows.length : after, 0, ...foreign);
+    }
+    return rows;
+  }
+
   /**
    * THE listing every surface answers — `{revision, entries, effective}` — so a
    * script reading the CLI's `--json`, a tool call and an HTTP GET parse the
@@ -1343,10 +1576,12 @@ export class QueueStore {
   view(options: { all?: boolean } & EffectiveQueueOptions = {}): QueueView {
     return this.store.readScope(() => {
       const effective = this.effectiveQueue(options);
+      const entries = this.entries({ all: options.all });
       return {
         revision: effective.revision,
-        entries: this.entries({ all: options.all }),
-        effective: effective.rows,
+        overlapPolicy: effective.overlapPolicy,
+        entries,
+        effective: this.displayRows(entries, effective),
       };
     });
   }
@@ -1419,12 +1654,16 @@ export type QueueEligibility =
   | "eligible";
 
 /** One row of the effective order — what an agent receives. */
-export interface EffectiveQueueRow {
+export interface EffectiveQueueRow extends PickupFeedback, ReviewRow {
   band: "plan" | "follow_up" | "unqueued";
   followUp: { foundIn: string; priority: FollowUpKey["priority"]; proximity: FollowUpProximity; createdAt: string } | null;
   ridesWith: string | null;
   ridesBefore?: string | null;
   ridesBeforeEntry?: string | null;
+  foreign?: boolean;
+  workspace?: string | null;
+  streamKey?: string | null;
+  streamName?: string | null;
   issueId: string;
   identifier: string;
   title: string;
@@ -1447,8 +1686,8 @@ export interface EffectiveQueueRow {
   claim: ClaimActivity | null;
   /** A sentence for a human; null when the row is eligible. */
   reason: string | null;
-  /** The machine-readable half of `reason`; null when the row is eligible. */
-  detail: Record<string, unknown> | null;
+  /** Machine-readable reasons and any coordination guidance, including on eligible rows. */
+  detail: (Record<string, unknown> & { coordination?: QueueRowCoordination }) | null;
   /**
    * The target date of the milestone this row was reached through, as the
    * inclusive END of that day (`2026-10-31T23:59:59.999Z`). It explains urgency
@@ -1470,6 +1709,7 @@ export interface EffectiveQueueRow {
 
 /** What `effectiveQueue` answers: the whole order, plus the pickup decision. */
 export interface EffectiveQueue {
+  overlapPolicy: OverlapPolicy;
   revision: number;
   rows: EffectiveQueueRow[];
   /** The first `eligible` row for the actor, or null when nothing is takeable. */
@@ -1520,6 +1760,7 @@ export interface IssueQueueScope {
  * the plan, the effective order, and the revision both were computed at.
  */
 export interface QueueView {
+  overlapPolicy: OverlapPolicy;
   revision: number;
   entries: QueueEntry[];
   effective: EffectiveQueueRow[];
@@ -1569,6 +1810,7 @@ export interface EffectiveQueueOptions {
   crossBlockers?: ReadonlyMap<string, readonly CrossBlockerLite[]>;
   /** All workspace contract holds, including rows outside the caller's page. */
   contracts?: ReturnType<typeof resolveGates>["contracts"];
+  speculative?: ReturnType<typeof resolveGates>["speculative"];
   /**
    * Limit the answer to one container's work: an epic, a milestone, or any issue
    * with children (`queue next --scope`). Absent or null is the whole queue.

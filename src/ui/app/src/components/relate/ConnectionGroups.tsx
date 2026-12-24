@@ -1,5 +1,5 @@
 import { Ellipsis, Plus } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SectionHeading } from "@/detail/parts";
@@ -10,11 +10,15 @@ import { labEnabled } from "@/lib/labs";
 import { describeRefusal } from "@/lib/refusal";
 import { useSession } from "@/lib/session";
 import { openRelate } from "@/lib/shell-events";
-import type { IssueDetail } from "@/lib/types";
+import type { IssueDetail, PillState, RevisionPill } from "@/lib/types";
+import { Rev, toneOfWords, VerdictDot } from "@/components/coordination/standing";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { checkpointState, LineSample } from "./LineSample";
+import { NarrowWatches, WatchesChips } from "./WatchesEditor";
 
-type Link = Connections["incoming"][number];
+/** A contract or may-affect row carries where it stands (STA-797): its pill and verdict. Absent from an older server. */
+type Standing = Partial<{ pill: RevisionPill; state: PillState; compatibility: string; speculative: boolean }>;
+type Link = Connections["incoming"][number] & Standing;
 type Props = { detail: IssueDetail; links: Connections };
 const states = { agreed: "Agreed", pending: "Not agreed yet", revoked: "Revoked", cancelled: "Cancelled",
   unknown: "Unknown source", unknown_status: "Unknown status", conflict: "Sync conflict" };
@@ -30,9 +34,11 @@ export function RelationActions({ detail }: { detail: IssueDetail }) {
   </div>;
 }
 
-export function LinkMenu({ detail, link, reverse = false }: { detail: IssueDetail; link: Link; reverse?: boolean }) {
+export function LinkMenu({ detail, link, reverse = false, onNarrow }: { detail: IssueDetail; link: Link; reverse?: boolean; onNarrow?: () => void }) {
   const session = useSession();
   const [error, setError] = useState("");
+  // The menu gives focus back to its trigger as it closes; Narrow keeps it in its popover instead.
+  const narrowing = useRef(false);
   const owner = reverse ? link.workspace : detail.workspace;
   if (!owner || !labEnabled(session.labs, "coordination", owner)) return null;
   const served = !!link.workspace && session.workspaces.some(ws => ws.slug === link.workspace);
@@ -49,16 +55,35 @@ export function LinkMenu({ detail, link, reverse = false }: { detail: IssueDetai
   return <div>
     <DropdownMenu>
       <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={"Actions for " + link.identifier}><Ellipsis aria-hidden /></Button></DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (narrowing.current) { event.preventDefault(); narrowing.current = false; } }}>
         {served && <DropdownMenuItem onSelect={() => session.open(link.workspace!, link.issueId)}>Open</DropdownMenuItem>}
         {served && workspace && <DropdownMenuItem onSelect={() => openRelate({ workspace: owner, ref: consumer, change: {
           producer: workspace + "/" + (reverse ? detail.issue.id : link.issueId), type: link.type,
         } })}>Change relation</DropdownMenuItem>}
+        {onNarrow && <DropdownMenuItem onSelect={() => { narrowing.current = true; onNarrow(); }} data-narrow-item="">Narrow what it watches</DropdownMenuItem>}
         <DropdownMenuItem onSelect={remove}>Remove relation</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
     {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
   </div>;
+}
+
+/**
+ * What a contract or may-affect row watches, and the editor behind it. From the ticket that uses
+ * the source (Uses) the edge is this ticket's; from the source (Used by) it is the other ticket's.
+ */
+function scopeOf(detail: IssueDetail, link: Link, reverse: boolean) {
+  if (link.type !== "contract" && link.type !== "may-affect") return null;
+  if (!reverse) {
+    const use = detail.uses?.find(item => item.ref === link.identifier && (!link.workspace || !item.workspace || item.workspace === link.workspace));
+    if (!use || (use.kind !== "paths" && use.kind !== "tags")) return null;
+    return { ws: detail.workspace, consumer: detail.issue.identifier, producer: link.identifier, paths: use.watches, suggestions: use.sourceTracks ?? [] };
+  }
+  const definition = detail.producer?.source?.definition;
+  if (!link.workspace || !definition || (definition.kind !== "paths" && definition.kind !== "tags")) return null;
+  const user = detail.producer?.usedBy.find(item => item.identifier === link.identifier) as { watches?: string[] } | undefined;
+  return { ws: link.workspace, consumer: link.identifier, producer: detail.issue.identifier, paths: user?.watches ?? [],
+    suggestions: definition.kind === "paths" ? definition.paths : [] };
 }
 
 function CheckpointMenu({ detail, cp }: { detail: IssueDetail; cp: Connections["checkpoints"][number] }) {
@@ -88,10 +113,11 @@ function CheckpointMenu({ detail, cp }: { detail: IssueDetail; cp: Connections["
 export function ConnectionGroups({ detail, links }: Props) {
   const session = useSession();
   const [update, setUpdate] = useState(false);
+  const [narrowing, setNarrowing] = useState<string | null>(null);
   const source = detail.producer;
   const verified = links.checkpoints.filter(item => item.linked);
   function group(title: string, type: Link["type"], reverse: boolean) {
-    const rows = (reverse ? links.outgoing : links.incoming).filter(row => row.type === type);
+    const rows: Link[] = (reverse ? links.outgoing : links.incoming).filter(row => row.type === type);
     if (!rows.length) return null;
     const usedBy = type === "contract" && reverse && source;
     return <section aria-label={title}>
@@ -112,7 +138,30 @@ export function ConnectionGroups({ detail, links }: Props) {
               {link.workspace ? [link.identifier, link.source && link.title, link.workspace, link.agreement ? states[link.agreement] : link.status, link.watches].filter(Boolean).join(" · ") : "Not on this computer"}
             </span>
           </button>
-          <LinkMenu detail={detail} link={link} reverse={reverse} />
+          {link.pill ? <Rev pill={link.pill} /> : null}
+          {link.compatibility ? (
+            <span className="flex shrink-0 items-center gap-1 text-caption text-text-secondary" data-connection-verdict={link.state}>
+              <VerdictDot tone={toneOfWords(link.compatibility)} />
+              {link.compatibility.split(" · ")[0]}
+              {link.speculative ? <span className="text-text-tertiary"> · speculative</span> : null}
+            </span>
+          ) : null}
+          {(() => {
+            const scope = scopeOf(detail, link, reverse);
+            const key = (reverse ? "by:" : "uses:") + link.workspace + "/" + link.issueId;
+            if (!scope) return <LinkMenu detail={detail} link={link} reverse={reverse} />;
+            const editable = labEnabled(session.labs, "coordination", scope.ws);
+            return <>
+              <NarrowWatches ws={scope.ws} consumer={scope.consumer} producer={scope.producer} type={link.type as "contract" | "may-affect"}
+                paths={scope.paths} suggestions={scope.suggestions} ticket={scope.consumer} onSaved={() => session.refresh()}
+                open={narrowing === key} onOpenChange={open => setNarrowing(open && editable ? key : null)}
+                trigger={<button type="button" className="focus-ring max-w-28 shrink-0 rounded-sm text-left sm:max-w-40" aria-label={`What ${scope.consumer} watches`}
+                  disabled={!editable} data-connection-watches={link.identifier}>
+                  <WatchesChips paths={scope.paths} />
+                </button>} />
+              <LinkMenu detail={detail} link={link} reverse={reverse} onNarrow={editable ? () => setNarrowing(key) : undefined} />
+            </>;
+          })()}
         </li>)}
       </ul>
     </section>;

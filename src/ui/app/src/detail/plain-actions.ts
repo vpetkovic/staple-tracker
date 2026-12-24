@@ -122,6 +122,12 @@ export interface ActionContext {
   /** An agreement can hold a new claim without holding the current claimant. */
   contractHold?: string;
   /**
+   * The sources this ticket is behind (I-STA-9 §4.6), by name: a moved source never reopens it.
+   * Done and behind, the status line has no filled button and Reopen leads the ⋯ menu; marking
+   * it done while behind asks for a reason. Empty or absent when nothing is behind.
+   */
+  behindSource?: readonly string[];
+  /**
    * Blockers this computer cannot see at all: the task is missing from its workspace, or the
    * workspace is not on this computer. They can never finish from here, so they get their own
    * wording rather than "waiting for it to finish".
@@ -175,7 +181,11 @@ export interface UnreachableBlocker {
 }
 
 export type WriteCall =
-  | { route: "action"; ws: string; ref: string; payload: ActionPayload; actor: ActorSource }
+  /**
+   * `confirmBehind`: a status write into done on a ticket behind these sources. The page asks
+   * `Mark done while behind its source?` with a required reason, sent as `behindReason`.
+   */
+  | { route: "action"; ws: string; ref: string; payload: ActionPayload; actor: ActorSource; confirmBehind?: readonly string[] }
   /** A plan write (`/api/plan/<verb>`). The page is the person, so it is sent under the person's name. */
   | { route: "plan"; ws: string; verb: string; body: Record<string, unknown>; actor: ActorSource }
   | { route: "gate-request"; ws: string; ref: string; owner: string; actor: ActorSource }
@@ -217,7 +227,17 @@ const PERSON: ActorSource = { from: "person" };
 const WORKER: ActorSource = { from: "worker" };
 
 function statusCall(ctx: ActionContext, status: string): WriteCall {
-  return { route: "action", ws: ctx.ws, ref: ctx.issue.id, payload: { type: "status", status: status as IssueStatus }, actor: PERSON };
+  const behind = ctx.behindSource ?? [];
+  const closing = behind.length > 0 && ctx.categoryOf(status) === "done" && ctx.categoryOf(ctx.issue.status) !== "done";
+  return {
+    route: "action", ws: ctx.ws, ref: ctx.issue.id, payload: { type: "status", status: status as IssueStatus }, actor: PERSON,
+    ...(closing ? { confirmBehind: behind } : {}),
+  };
+}
+
+/** The ticket is done and behind a source it uses: the answers are the actions, not Reopen. */
+export function doneAndBehind(ctx: ActionContext): boolean {
+  return ctx.categoryOf(ctx.issue.status) === "done" && (ctx.behindSource?.length ?? 0) > 0;
 }
 
 /** The confirmation each decision asks for, in words that fit what is being signed. */
@@ -318,26 +338,31 @@ export function doneItem(ctx: ActionContext): ActionItem | null {
   return status ? { id: "done", label: ACTION_WORDS.done, call: statusCall(ctx, status) } : null;
 }
 
+function reopenItem(ctx: ActionContext): ActionItem {
+  const status = firstStatusIn(ctx.order, ctx.categoryOf, ["ready", "unstarted"]);
+  return status
+    ? { id: "reopen", label: ACTION_WORDS.reopen, call: statusCall(ctx, status) }
+    : { id: "reopen", label: ACTION_WORDS.reopen, disabledReason: "This workspace has no status to reopen into." };
+}
+
 /**
  * THE ONE PRIMARY ACTION, chosen by state:
  *
  *   parked behind a review             → Review
+ *   done and behind its source         → none: the Behind card's answers are the actions,
+ *                                        and Reopen leads the ⋯ menu (I-STA-9 §4.6)
  *   finished or cancelled              → Reopen (to the first ready status)
  *   queued behind a parent's gate      → Start work, disabled, saying who must approve
  *   held by a silent holder            → Take it over (disabled while blockers are open)
  *   held, or active / in review        → Mark done
  *   claimable                          → Start work (disabled while blockers are open)
  */
-export function primaryItem(ctx: ActionContext): ActionItem {
+export function primaryItem(ctx: ActionContext): ActionItem | null {
   const category = ctx.categoryOf(ctx.issue.status);
   if (ctx.parked) return { id: "review", label: ACTION_WORDS.review };
   if (category === "gated") return { id: "review", label: ACTION_WORDS.review, disabledReason: "Waiting for approval." };
-  if (category === "done" || category === "cancelled") {
-    const status = firstStatusIn(ctx.order, ctx.categoryOf, ["ready", "unstarted"]);
-    return status
-      ? { id: "reopen", label: ACTION_WORDS.reopen, call: statusCall(ctx, status) }
-      : { id: "reopen", label: ACTION_WORDS.reopen, disabledReason: "This workspace has no status to reopen into." };
-  }
+  if (doneAndBehind(ctx)) return null;
+  if (category === "done" || category === "cancelled") return reopenItem(ctx);
   if (ctx.queuedBy || ctx.issue.pickupHold) return startItem(ctx);
   if (ctx.stale && ctx.claim) return takeOverItem(ctx, ctx.claim.heldBy);
   if (ctx.issue.checkoutAgent || category === "active" || category === "review") {
@@ -353,7 +378,7 @@ export function primaryItem(ctx: ActionContext): ActionItem {
  */
 export function displacedDone(ctx: ActionContext): ActionItem[] {
   const primary = primaryItem(ctx);
-  return primary.id === "done" ? [primary] : [];
+  return primary?.id === "done" ? [primary] : [];
 }
 
 /** Every other verb that applies right now, for the ⋯ menu. Never repeats the primary. */
@@ -363,7 +388,10 @@ export function overflowItems(ctx: ActionContext): ActionItem[] {
   const resolved = category === "done" || category === "cancelled";
   const items: ActionItem[] = [];
 
-  if (!ctx.issue.pickupHold && primary.id !== "done" && !resolved && category !== "gated") {
+  // Done and behind its source: Reopen is the first item here, never the filled button.
+  if (primary === null && doneAndBehind(ctx)) items.push(reopenItem(ctx));
+
+  if (!ctx.issue.pickupHold && primary?.id !== "done" && !resolved && category !== "gated") {
     const done = doneItem(ctx);
     if (done) items.push(done);
   }
@@ -371,7 +399,7 @@ export function overflowItems(ctx: ActionContext): ActionItem[] {
   const holder = ctx.issue.checkoutAgent;
   if (holder && category === "active") {
     if (ctx.stale && ctx.claim) {
-      if (primary.id !== "take-over") items.push(takeOverItem(ctx, ctx.claim.heldBy));
+      if (primary?.id !== "take-over") items.push(takeOverItem(ctx, ctx.claim.heldBy));
       // No prompt: freeing hands the task back to the pool rather than to a person. The store
       // still refuses if the holder has come back to life since this rendered.
       items.push({

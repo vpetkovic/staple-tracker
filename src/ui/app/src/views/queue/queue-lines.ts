@@ -61,6 +61,15 @@ export interface CaptionLine {
   issueKind: IssueKind;
 }
 
+/** A milestone stream's caption: its name, and for another workspace's stream where its work is taken. */
+export interface StreamLine {
+  kind: "stream";
+  key: string;
+  name: string;
+  workspace: string | null;
+  foreign: boolean;
+}
+
 export interface MoreLine {
   /** Every row there is, the page size, and whether every row is shown. */
   total: number;
@@ -86,7 +95,7 @@ export interface EntryBlock {
   holdsNext: boolean;
   /** Findings blocking this entry's work, drawn above it: always shown, never dragged. */
   riders: TaskLine[];
-  children: Array<TaskLine | CaptionLine>;
+  children: Array<TaskLine | CaptionLine | StreamLine>;
   more: MoreLine | null;
 }
 
@@ -150,7 +159,7 @@ export function sectionLayout(input: SectionInput, folds: SectionFolds, workspac
           return { kind: "task", key: riderKey, row, isNext: row.issueId === nextId };
         });
     keys.push(key);
-    const children: Array<TaskLine | CaptionLine> = [];
+    const children: Array<TaskLine | CaptionLine | StreamLine> = [];
     let more: MoreLine | null = null;
     if (open) {
       const whole = folds.whole.has(identifier);
@@ -158,6 +167,8 @@ export function sectionLayout(input: SectionInput, folds: SectionFolds, workspac
       for (const line of expansionLines(shown, identifier, input.known)) {
         if (line.kind === "caption") {
           children.push({ kind: "caption", key: `${key}|${line.identifier}|${children.length}`, identifier: line.identifier, title: line.title, issueKind: line.issueKind });
+        } else if (line.kind === "stream") {
+          children.push({ kind: "stream", key: `${key}|stream|${line.key}|${children.length}`, name: line.name, workspace: line.workspace, foreign: line.foreign });
         } else {
           const taskKey = rowKey(workspace, "nested", line.row.identifier);
           keys.push(taskKey);

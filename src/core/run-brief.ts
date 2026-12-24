@@ -9,6 +9,7 @@
  * at all (`run-driver.ts`; a test holds both halves).
  */
 
+import { type CoordinationBriefContext, renderCoordinationBrief } from "./coordination/brief-lines.js";
 import { COORDINATION_GUIDANCE, type InstructionChange, type ResolvedInstruction, renderInstructions, summarizeInstructionChanges } from "./instructions.js";
 import type { PlanStep } from "./plan-steps.js";
 import type { RunGoalReport } from "./run-store.js";
@@ -47,6 +48,18 @@ export interface BriefInput {
   goalCheck?: boolean;
   /** The take's `planSteps`, with planning on: its horizon's planned work that is not tickets yet. */
   planSteps?: readonly PlanStep[];
+  /** Where this ticket stands with other work: speculative contracts, overlaps, a revoked agreement, a requested release. */
+  coordination?: CoordinationBriefContext | null;
+}
+
+/** The coordination blocks (DESIGN-SPEC C8), only when one applies. */
+function coordinationSection(input: BriefInput): string {
+  const text = renderCoordinationBrief(input.coordination);
+  return text ? `
+## Coordination
+
+${text}
+` : "";
 }
 
 /**
@@ -172,7 +185,7 @@ Run:       ${input.runId} (actor ${input.actor})
 - ${COORDINATION_GUIDANCE}
 - Before handing on, store a worklog written during THIS session with Done, Next, and Files touched sections, each with content (say "none" when appropriate). A missing, old or incomplete worklog fails the session as no_worklog, even for a goal check. Comments alone do not count.
 - Do not call \`staple run continue\`, \`run stop\` or any other \`staple run\` command: the driver that started you does that when you exit.
-
+${coordinationSection(input)}
 ## Steps
 
 1. Branch. Other workers may have used different checkouts. Verify the intended base and that it contains the prerequisite commits using the dependency tickets and their recorded work. If you cannot verify the base or a prerequisite is missing, comment why on ${input.ref} and end the session without making changes. From the verified base, put the work on its own branch: \`git switch -c ${branch}\` (or \`git switch ${branch}\` if it exists). Record it: \`staple comment ${input.ref} "working on branch ${branch}"\`.

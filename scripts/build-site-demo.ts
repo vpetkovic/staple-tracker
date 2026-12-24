@@ -15,6 +15,7 @@ for (const key of Object.keys(process.env)) if (key.startsWith('STAPLE_')) delet
 process.env.STAPLE_HOME = join(scratch, 'home');
 // The demo shows the unified workflow: its Labs flag is on in this scratch home only.
 (await import('./demo/labs.js')).enableDemoLabs();
+const {billingSource} = await import('./demo/coordination.js');
 const {createSession, dispose} = await import('./demo/gateway.js');
 const {DEMO_GITHUB_CONNECTION, DEMO_GITHUB_TARGET} = await import('./demo/fixtures.js');
 const {ExternalLinkStore} = await import('../src/core/integrations/link-store.js');
@@ -27,7 +28,7 @@ function data(value: DemoRead): string {
   return hash;
 }
 const finished = new Set<string>();
-const tour = ['tour-roadmap', 'tour-feature', 'tour-work', 'tour-tasks', 'tour-graph', 'tour-milestones', 'tour-milestone', 'tour-milestone-map'];
+const tour = ['tour-roadmap', 'tour-feature', 'tour-work', 'tour-tasks', 'tour-graph', 'tour-milestones', 'tour-review', 'tour-answers', 'tour-milestone', 'tour-milestone-map'];
 const suffix = ['shape', 'scaffold', 'github', 'link', 'estimate', 'queue', 'continue', 'inbox', 'approve-inbox', 'milestone', 'autopilot', 'finish-run', 'close', 'analytics', 'history', 'analytics-return'];
 try {
   execFileSync(process.execPath, [join(repo, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'src/ui/app/vite.config.ts'], {cwd: repo, stdio: 'inherit'});
@@ -66,7 +67,31 @@ try {
             node.reads[demoReadKey(path)] = data({status: response.status, body});
             return body;
           };
-          for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started']) await capture(route);
+          for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/overlaps', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started']) await capture(route);
+          if (snapshot.coordination) {
+            await capture('/api/source-repositories');
+            await capture('/api/retractable');
+            const {source, invoice, page, email, meter, followUp} = snapshot.coordination;
+            const producer = session.store.getIssue(source);
+            const detect = new URLSearchParams({ref: producer.id, type: billingSource.kind, repo: billingSource.repository});
+            for (const path of billingSource.paths) detect.append('path', path);
+            await capture(`/api/sources/detect?${detect}`);
+            // Every selection in the small review, with and without folded files.
+            const selections: string[][] = [[]];
+            for (const ref of [invoice, page, email, meter, ...(followUp ? [followUp] : [])]) {
+              selections.push(...selections.map(group => [...group, ref]));
+            }
+            for (const group of selections) for (const all of ['', '&all=1']) {
+              const path = `/api/sources/change?source=${source}${group.length ? '&for=' + group.join(',') : ''}${all}`;
+              const change = await capture(path) as {state: string; fromLabel: string; toLabel: string};
+              if (change.state !== 'ready') throw new Error(`Billing comparison unavailable for ${path}`);
+              // The dialog can name the same range explicitly when it reopens a review.
+              const hash = node.reads[demoReadKey(path)]!;
+              for (const suffix of [`&from=${change.fromLabel}`, `&to=${change.toLabel}`, `&from=${change.fromLabel}&to=${change.toLabel}`]) {
+                node.reads[demoReadKey(path + suffix)] = hash;
+              }
+            }
+          }
           // Include every fictional record, including the rows opened from Analytics.
           const records = session.store.listIssues({includeResolved: true});
           const refs = new Set(records.flatMap(issue => [issue.id, ...(issue.identifier ? [issue.identifier] : [])]));
@@ -93,6 +118,11 @@ try {
               const response = await fetch(`http://127.0.0.1:${session.port}/api/file?id=${file.id}`, {headers: {'x-staple-token': session.ui.token}});
               node.reads[demoReadKey(`/api/file?id=${file.id}`)] = data({status: response.status, body: Buffer.from(await response.arrayBuffer()).toString('base64'), encoding: 'base64', contentType: response.headers.get('content-type') ?? 'application/octet-stream'});
             }
+            if (snapshot.coordination && session.store.getIssue(ref).kind !== 'idea') {
+              for (const blocks of ['', 'sources-current', 'verified-current', 'checkpoints-met', 'sources-current,verified-current,checkpoints-met']) {
+                await capture(`/api/flow-gates/check?${query}${blocks ? '&blocks=' + blocks : ''}`);
+              }
+            }
             if (session.store.getIssue(ref).kind === 'milestone') await capture(`/api/milestone?${query}`);
             node.reads[demoReadKey('/api/integrations/read', {action: 'list', ref})] = data({status: 200, body: new ExternalLinkStore(session.store).list(ref)});
           }
@@ -116,7 +146,7 @@ try {
           writeFileSync(join(output, 'nodes', `${id}.json`), JSON.stringify(node));
           finished.add(id);
         }
-        if (action) { session.scenario.act(action, session.scenario.snapshot().revision); prefix.push(action); }
+        if (action) { await session.scenario.act(action, session.scenario.snapshot().revision); prefix.push(action); }
       }
     } finally { dispose(session); }
   }

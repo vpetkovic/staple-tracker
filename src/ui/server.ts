@@ -1,11 +1,22 @@
 import { referenceCandidate } from "../core/workspace-tickets.js";
-import { milestonePage } from "../core/coordination/milestone-page.js";
+import { milestonePage, milestoneSnapshots, milestoneStandingRequest } from "../core/coordination/milestone-page.js";
+import { issueStandingFields, issueStandingOf, primeIssueStanding } from "../core/coordination/issue-standing.js";
+import { gatherStanding, loadRevisions, primeStanding, readStanding, standingFromMemory, ticketKey, type Standing } from "../core/coordination/standing.js";
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
-import { editSource, sourceView } from "../core/sources.js";
-import { dataVersion } from "../core/db.js";
+import { SourceRefScanner } from "../core/ref-scanner.js";
+import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
+import { readSourceChange } from "../core/coordination/source-change.js";
+import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
+import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
+import { primeReviewContext } from "../core/coordination/review-tasks.js";
+import { bumpSource, editSource, sourceView } from "../core/sources.js";
+import { dataVersion, stmt } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
-import { agentCoordination, ticketCoordination } from "../core/coordination/resolver.js";
+import { ticketCoordination } from "../core/coordination/resolver.js";
+import { listGroupedMilestoneRuns, pauseMilestoneRunGroup, repositoryOf, stopMilestoneRunGroup, type MilestoneRunGroup } from "../core/coordination/milestone-runs.js";
+import { detectObservedOverlaps, listWorkspaceOverlaps, recordOverlapDecision, type OverlapPair, type OverlapScan } from "../core/coordination/overlap.js";
+import type { OverlapNotice } from "../core/coordination/standing.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
@@ -46,7 +57,6 @@ import {
   errorEnvelope,
   nowIso,
   type IssuePriority,
-  type IssueStatus,
   type ProjectKind,
   type ProjectSourceKind,
 } from "../core/types.js";
@@ -63,7 +73,7 @@ import { contentDisposition, servedFileHeaders, sniffMediaType } from "../core/a
 import { evidenceFilename, parseEvidenceDocument, summarizeEvidence } from "../core/legacy-evidence.js";
 import { sanitizeSvg } from "../core/svg-sanitize.js";
 import { MILESTONE_KIND, assertNotReservedActor } from "../core/milestones.js";
-import type { CriterionVerdict } from "../core/milestone-goal.js";
+import type { CriterionVerdict, RevisionSnapshot } from "../core/milestone-goal.js";
 import { readStoredRepositoryId } from "../core/repo-identity.js";
 import { taskSession } from "../core/hook-pairing.js";
 import { hookOverview } from "../core/hook-health.js";
@@ -750,6 +760,57 @@ function bodyActor(body: Record<string, unknown>): string {
   return actor;
 }
 
+/**
+ * One answer read back from a one-row bulk answer, in `answerSource`'s shape: a refusal is
+ * thrown again as the error it was, so the page reads the same envelope either way.
+ */
+function singleAnswer(result: BulkAnswerResult) {
+  if (result.status === "refused") {
+    const error = result.error!;
+    if (error.code === "unknown") throw new Error(error.message);
+    throw new StapleError(error.code, error.message, error.detail);
+  }
+  if (result.status === "already_decided") return { status: result.status, existing: result.existing! };
+  return {
+    status: result.status,
+    verdict: result.verdict!,
+    ...(result.issue ? { issue: result.issue } : {}),
+    ...(result.warnings?.length ? { warnings: result.warnings } : {}),
+  };
+}
+
+/**
+ * The person a page decision is recorded under: the body's `actor`, else this machine's
+ * `humanName`, else VP. Reserved names are refused as everywhere else.
+ */
+function personActor(body: Record<string, unknown>): string {
+  const named = typeof body.actor === "string" ? body.actor.trim() : "";
+  const actor = named || readConfig(stapleHome()).config.humanName?.trim() || "VP";
+  assertNotReservedActor(actor);
+  return actor;
+}
+
+/** A required string field of a POST body, refused as `validation` when it is missing. */
+function bodyText(body: Record<string, unknown>, field: string): string {
+  const value = body[field];
+  if (typeof value !== "string" || value.trim() === "") throw new StapleError("validation", `${field} is required.`, { field });
+  return value.trim();
+}
+
+/** The overlap a decision names, from a POST body: two tickets and their shared files. */
+function overlapInput(body: Record<string, unknown>) {
+  if (!Array.isArray(body.files) || !body.files.every((file) => typeof file === "string")) {
+    throw new StapleError("validation", "files is the list of shared file paths.", { field: "files" });
+  }
+  return {
+    issueId: bodyText(body, "issueId"),
+    otherRepositoryId: bodyText(body, "otherRepositoryId"),
+    otherIssueId: bodyText(body, "otherIssueId"),
+    otherIdentifier: bodyText(body, "otherIdentifier"),
+    files: body.files as string[],
+  };
+}
+
 /** An `actor` query parameter, refused like {@link bodyActor} when it is reserved. */
 function queryActor(value: string | null): string | undefined {
   assertNotReservedActor(value);
@@ -866,7 +927,18 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   const labsRunning = new LabsRunningValues();
   labsReport({ home: stapleHome(), workspaces: [], running: labsRunning });
+  // An open SQLite handle survives a rename or unlink. Only lend it for the file it opened.
+  const openedFiles = new WeakMap<WorkspaceStore, string>();
+  function fileIdentity(path: string) {
+    try {
+      const file = statSync(path, { bigint: true });
+      return `${file.dev}:${file.ino}`;
+    } catch { return null; }
+  }
+
   function opened(handle: StoreHandle): StoreHandle {
+    const identity = fileIdentity(handle.dbPath);
+    if (identity) openedFiles.set(handle.store, identity);
     noteLabsServed(labsRunning, stapleHome(), handle.store);
     return handle;
   }
@@ -912,8 +984,8 @@ export function startUiServer(options: UiOptions): UiHandle {
 
   function hubEntries(freshAvailability = false): WorkspaceEntry[] {
     const hub = sharedHub();
-    const dv = (hub.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
-    const changes = (hub.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const dv = (stmt(hub.db, "PRAGMA data_version").get() as { data_version: number }).data_version;
+    const changes = (stmt(hub.db, "SELECT total_changes() AS n").get() as { n: number }).n;
     const now = Date.now();
     if (
       !freshAvailability &&
@@ -993,9 +1065,50 @@ export function startUiServer(options: UiOptions): UiHandle {
     return new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]));
   }
 
+  function milestoneReaders() {
+    const openByPath = coordinationReaders();
+    for (const peer of stores.values()) {
+      if (openedFiles.get(peer.store) !== fileIdentity(peer.dbPath)) openByPath.delete(peer.dbPath);
+    }
+    return { openByPath, borrowedHub: options.hub ? sharedHub().db : undefined };
+  }
+
+  function milestoneRequest(store: WorkspaceStore, id: string, readers: ReturnType<typeof milestoneReaders>) {
+    const work = milestoneWork([store], id);
+    const index = pageRelations(store, readers.openByPath, work, readers.borrowedHub);
+    return { index, request: milestoneStandingRequest(index, work, milestoneSnapshots(store, [id])) };
+  }
+
+  /**
+   * A milestone's page read. Where it stands against its sources (STA-797) needs the revisions
+   * read first: `milestoneDetailRead` reads them; a synchronous caller (the drawer's milestone
+   * plan) uses what this process last read.
+   */
   function milestoneDetail(handle: StoreHandle, ref: string) {
-    const view = handle.store.milestones().get(ref);
-    return unifiedWorkflowOn() ? milestonePage(handle.store, view, pageRelations(handle.store, coordinationReaders(), milestoneWork([handle.store], view.milestone.id))) : view;
+    const readers = milestoneReaders();
+    const view = handle.store.milestones().get(ref, readers);
+    if (!unifiedWorkflowOn()) return view;
+    const { index, request } = milestoneRequest(handle.store, view.milestone.id, readers);
+    return milestonePage(handle.store, view, index, standingFromMemory(handle.store, request, readers));
+  }
+
+  /** Async milestone page read: gather once, read git revisions once, assemble the page once. */
+  async function milestoneDetailRead(handle: StoreHandle, ref: string) {
+    const readers = milestoneReaders();
+    const view = handle.store.milestones().get(ref, readers);
+    if (!unifiedWorkflowOn()) return view;
+    const { index, request } = milestoneRequest(handle.store, view.milestone.id, readers);
+    const standing = await readStanding(handle.store, request, readers)
+      .catch(() => standingFromMemory(handle.store, request, readers));
+    return milestonePage(handle.store, view, index, standing);
+  }
+
+  /** Read a milestone's source revisions off the database, so its synchronous page read sees them. */
+  async function primeMilestoneStanding(handle: StoreHandle, id: string): Promise<void> {
+    if (!unifiedWorkflowOn()) return;
+    const readers = milestoneReaders();
+    const { request } = milestoneRequest(handle.store, id, readers);
+    await loadRevisions(gatherStanding(handle.store, request, readers));
   }
 
   function openStoreMap(): Map<string, WorkspaceStore> {
@@ -1267,13 +1380,34 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   function queueListing(handle: StoreHandle, params: URLSearchParams) {
     return {
-      ...handle.store.queue().view({
+      ...withOrigins(handle.store, handle.store.queue().view({
         all: params.get("all") === "1",
         actor: queryActor(params.get("actor")),
         pickup: params.get("pickup") === "1" ? handle.store.members() : null,
-      }),
+      })),
       policy: queuePolicyOf(handle),
       followUps: handle.store.getSetting("queue.followUps"),
+    };
+  }
+
+  /**
+   * Where each local row came from (`origin_kind`, `origin_id`), so the Queue can word a
+   * `source_review` row as a review rather than as work. A foreign row is another workspace's
+   * and is left as it is; a field core already set wins.
+   */
+  function withOrigins<View extends { effective: Array<{ issueId: string; foreign?: boolean }> }>(store: WorkspaceStore, view: View): View {
+    const ids = view.effective.filter((row) => !row.foreign).map((row) => row.issueId);
+    if (!ids.length) return view;
+    const rows = store
+      .stmt("SELECT id, origin_kind, origin_id FROM issues WHERE id IN (SELECT value FROM json_each(?))")
+      .all(JSON.stringify(ids)) as Array<{ id: string; origin_kind: string; origin_id: string | null }>;
+    const origins = new Map(rows.map((row) => [row.id, { originKind: row.origin_kind, originId: row.origin_id }]));
+    return {
+      ...view,
+      effective: view.effective.map((row) => {
+        const origin = row.foreign ? undefined : origins.get(row.issueId);
+        return origin ? { ...origin, ...row } : row;
+      }),
     };
   }
 
@@ -1626,6 +1760,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     }
   }
 
+  const sourceRefs = new SourceRefScanner(!!options.hub);
   function fingerprint(handles: StoreHandle[] = allHandles()): string {
     return (
       handles
@@ -1656,7 +1791,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           return `${h.slug}:${entry.dbPart}${driverPart}${clockPart}${membersPart}:d${lastDiscovery.get(h.dbPath)?.revision ?? 0}`;
         })
         .join("|") +
-      configFingerprint() + incoming.preferences().position + hubFingerprint(handles[0]) +
+      configFingerprint() + incoming.preferences().position + hubFingerprint(handles[0]) + `|sources${sourceRefs.revision}` +
       // The list itself: a workspace gone missing or moved changes no served database.
       (options.hub ? `|r${registryVersion ?? ""}` : "")
     );
@@ -1684,10 +1819,126 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   function runEntry(h: StoreHandle, status: RunStatus): Record<string, unknown> {
     const { scope } = status.run;
-    const scopeProgress = "issueId" in scope ? h.store.queue().scopeProgress(scope.issueId) : null;
+    const scopeProgress = scope.kind === "issue" || scope.kind === "milestone" ? h.store.queue().scopeProgress(scope.issueId) : null;
     const ticket = status.run.tickets.find(t => t.outcome === null);
     const agentSession = ticket ? taskSession(h.store, ticket.issueId, status.run.id) : undefined;
-    return { workspace: h.slug, ...status, ...runReferences(h.store, status), scopeProgress, agentSession };
+    const overlapPolicy = h.store.getSetting("queue.overlapPolicy") as "warn" | "hold";
+    return { workspace: h.slug, ...status, ...runReferences(h.store, status), scopeProgress, agentSession, overlapPolicy };
+  }
+
+  /**
+   * The workspaces a milestone group can span: every listed one in hub mode; a single-workspace
+   * server reads its peers as integrations do, so a group still shows the other workspaces' runs.
+   */
+  function groupStores(): Array<{ slug: string; store: WorkspaceStore }> {
+    return options.hub ? allHandles().map((h) => ({ slug: h.slug, store: h.store })) : integrationWorkspaces();
+  }
+
+  /** Every grouped milestone run on this computer (core/coordination/milestone-runs.ts). */
+  function milestoneRunGroups(): MilestoneRunGroup[] {
+    return listGroupedMilestoneRuns(null, groupStores(), { openByPath: coordinationReaders() });
+  }
+
+  /** The live run working each ticket now, by `<repository>:<issue>`, with its milestone group: a `View run` target. */
+  function liveTicketRuns(groups: readonly MilestoneRunGroup[]): Map<string, { runId: string; workspace: string; groupKey: string | null }> {
+    const groupOf = new Map(groups.flatMap((group) => group.runs.map((run) => [run.runId, group.groupKey] as const)));
+    const out = new Map<string, { runId: string; workspace: string; groupKey: string | null }>();
+    for (const { slug, store } of groupStores()) {
+      const repositoryId = repositoryOf(store);
+      for (const run of store.runs().list({ live: true })) {
+        const open = run.tickets.filter((ticket) => ticket.outcome === null).at(-1);
+        if (open) out.set(`${repositoryId}:${open.issueId}`, { runId: run.id, workspace: slug, groupKey: groupOf.get(run.id) ?? null });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * One ticket's observed overlaps as the drawer's notice cards (`OverlapNotice`), each naming the
+   * other ticket, its workspace and agent, the shared files and where each claim on them comes
+   * from, and the live run working the other ticket when one is.
+   */
+  function overlapNotices(scan: OverlapScan, live: ReadonlyMap<string, { runId: string; groupKey: string | null }>) {
+    return scan.overlaps.map((pair: OverlapPair) => {
+      const other = pair.other;
+      const at = live.get(`${other.repositoryId}:${other.issueId}`) ?? null;
+      const files = pair.files.length === 1 ? pair.files[0]! : `${pair.files.slice(0, -1).join(", ")} and ${pair.files.at(-1)}`;
+      const notice: OverlapNotice & Record<string, unknown> = {
+        kind: "overlap",
+        tone: "warn",
+        heading: "Overlap",
+        body: `${other.identifier}${other.checkoutAgent ? ` (${other.checkoutAgent})` : ""} in ${other.workspace} is changing ${files} too.`,
+        note: scan.policy === "hold" ? "This workspace holds new overlapping work until the other ticket is done." : null,
+        actions: [{ verb: "open", label: `Open ${other.identifier}` }],
+        link: null,
+        revision: null,
+        source: null,
+        overlap: { ref: other.identifier, workspace: other.workspace, agent: other.checkoutAgent, files: pair.files },
+        pairKey: pair.pairKey,
+        policy: scan.policy,
+        otherRepositoryId: other.repositoryId,
+        otherIssueId: other.issueId,
+        otherIdentifier: other.identifier,
+        otherWorkspace: other.workspace,
+        otherAgent: other.checkoutAgent,
+        files: pair.files,
+        provenance: pair.matches.map((match) => ({
+          issue: { path: match.issue.path, source: match.issue.source, branchName: match.issue.branchName ?? null, at: match.issue.at },
+          other: { path: match.other.path, source: match.other.source, branchName: match.other.branchName ?? null, at: match.other.at },
+        })),
+        runId: at?.runId ?? null,
+        groupKey: at?.groupKey ?? null,
+      };
+      return notice;
+    });
+  }
+
+  /**
+   * A milestone's live overlaps among its members (Readiness, Worth knowing): the owner's members
+   * and every open referenced workspace's part, scanned where each lives, each with its `View run`.
+   */
+  function milestoneOverlaps(handle: StoreHandle, milestoneId: string) {
+    const readers = milestoneReaders();
+    const own = repositoryOf(handle.store);
+    const refs = handle.store.stmt("SELECT repository_id, issue_id FROM milestone_refs WHERE milestone_id = ?").all(milestoneId) as Array<{ repository_id: string; issue_id: string }>;
+    const repositories = new Set(refs.map(ref => ref.repository_id));
+    const referenced = new Set(refs.map(ref => `${ref.repository_id}:${ref.issue_id}`));
+    const scanned = new Set([handle.store]);
+    if (repositories.size) {
+      const available = new Set(readers.openByPath.values());
+      for (const { store } of groupStores()) {
+        if ((!options.hub || available.has(store.db)) && repositories.has(repositoryOf(store))) scanned.add(store);
+      }
+    }
+    // An empty scan needs no membership walk. Test only the endpoints of actual pairs.
+    let contains: ((id: string) => boolean) | undefined;
+    function member(side: { repositoryId: string; issueId: string }) {
+      if (referenced.has(`${side.repositoryId}:${side.issueId}`)) return true;
+      if (side.repositoryId !== own || side.issueId === milestoneId) return false;
+      contains ??= handle.store.queue().scopeContains(milestoneId);
+      return contains(side.issueId);
+    }
+    let live: Map<string, { runId: string; workspace: string; groupKey: string | null }> | null = null;
+    const seen = new Set<string>();
+    const out: Array<Record<string, unknown>> = [];
+    for (const store of scanned) {
+      const scan = listWorkspaceOverlaps(store, readers);
+      for (const pair of scan.overlaps) {
+        const sides = [pair.issue, pair.other];
+        if (seen.has(pair.pairKey) || !sides.some(member)) continue;
+        seen.add(pair.pairKey);
+        live ??= liveTicketRuns(milestoneRunGroups());
+        out.push({
+          pairKey: pair.pairKey, policy: scan.policy, files: pair.files,
+          tickets: sides.map((side) => {
+            const run = live!.get(`${side.repositoryId}:${side.issueId}`) ?? null;
+            return { repositoryId: side.repositoryId, workspace: side.workspace, issueId: side.issueId, identifier: side.identifier, title: side.title,
+              agent: side.checkoutAgent, member: member(side), runId: run?.runId ?? null, groupKey: run?.groupKey ?? null };
+          }),
+        });
+      }
+    }
+    return out;
   }
 
   /**
@@ -1761,12 +2012,21 @@ export function startUiServer(options: UiOptions): UiHandle {
     const ticket = context.issue.kind !== "idea";
     const producer = ticket ? sourceView(handle.store, context.issue.id, openByPath) : null;
     const editing = ticket && handle.store.labFlagState("coordination").effective;
+    const shownProducer = producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested) ? producer : null;
+    const gates = ticketCoordination(handle.store, context.issue, { openByPath, includeRelationIds: true });
+    // Another live ticket changing the same files: notice cards in their rank, and the files for Files touched.
+    const observed = ticket ? orNull(() => detectObservedOverlaps(handle.store, context.issue, { openByPath })) : null;
+    const overlaps = observed?.overlaps.length ? overlapNotices(observed, liveTicketRuns(milestoneRunGroups())) : [];
+    // Additive (STA-797): the readiness strip, notice cards, Uses rows, Verification list and Source standing.
+    const standing = ticket ? orNull(() => issueStandingFields(handle.store, context.issue, gates, shownProducer,
+      milestones.effectiveMilestone(context.issue.id)?.id ?? null, { openByPath, overlaps })) : null;
     return {
       workspace: handle.slug,
       ...context,
-      ...(producer && (editing || producer.source || producer.usedBy.length || producer.unsupported || producer.contested)
-        ? { producer } : {}),
-      ...ticketCoordination(handle.store, context.issue, { openByPath, includeRelationIds: true }),
+      ...(shownProducer ? { producer: shownProducer } : {}),
+      ...gates,
+      ...(standing ?? {}),
+      ...(overlaps.length ? { overlapFiles: [...new Set(overlaps.flatMap((notice) => notice.files as string[]))].sort() } : {}),
       claim: handle.store.claimActivity(context.issue.id),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
@@ -2588,12 +2848,19 @@ export function startUiServer(options: UiOptions): UiHandle {
          */
         const expected =
           url.pathname === "/api/action" ||
+          url.pathname === "/api/issue/status" ||
+          url.pathname === "/api/issue/update" ||
+          url.pathname === "/api/sources/verify" ||
+          url.pathname === "/api/sources/answer" ||
+          /** Withdrawing a recorded decision through the retraction registry. `/api/retractable` is its read. */
+          url.pathname === "/api/retract" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
           url.pathname.startsWith("/api/gate/") ||
           url.pathname.startsWith("/api/milestone/") ||
           url.pathname === "/api/source" ||
+          url.pathname === "/api/sources/bump" ||
           url.pathname.startsWith("/api/relations/") ||
           /**
            * The plan writes. The reads are `/api/plan` and `/api/plan-idea`, which do not
@@ -2611,6 +2878,13 @@ export function startUiServer(options: UiOptions): UiHandle {
            * does not share it, so the family admits no read.
            */
           url.pathname.startsWith("/api/run/") ||
+          /**
+           * A milestone group's Pause all and Stop all, and a person's Defer or Proceed on an
+           * overlap. Named: `/api/runs` and `/api/overlaps` are the reads beside them.
+           */
+          url.pathname === "/api/runs/group/pause" ||
+          url.pathname === "/api/runs/group/stop" ||
+          url.pathname === "/api/overlaps/decide" ||
           /** Dismissing an attention row. `/api/attention` is the read and is not this path. */
           url.pathname === "/api/attention/dismiss" ||
           /**
@@ -2829,6 +3103,9 @@ export function startUiServer(options: UiOptions): UiHandle {
           !WORKSPACE_SETUP_POST_ROUTES.includes(url.pathname) &&
           // A run is machine-local and never synchronized (core/run-store.ts): nothing to send.
           !url.pathname.startsWith("/api/run/") &&
+          !url.pathname.startsWith("/api/runs/group/") &&
+          // Overlap decisions belong to this computer and never travel (migration 037).
+          url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
@@ -5102,6 +5379,7 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/poll") {
         const handles = allHandles();
+        sourceRefs.schedule(handles.map(h => h.store));
         if (options.discoverPullRequests !== false) for (const h of handles) schedulePullRequestDiscovery(h);
         json(res, 200, { fingerprint: fingerprint(handles), ...(options.hub ? { registryVersion } : {}) });
         return;
@@ -5254,13 +5532,34 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/connections") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, ticketConnections(handle.store, url.searchParams.get("ref")!, allHandles()));
+        const ref = url.searchParams.get("ref")!;
+        const connections = ticketConnections(handle.store, ref, allHandles());
+        await primeIssueStanding(handle.store, ref, { openByPath: coordinationReaders() }).catch(() => undefined);
+        const issue = handle.store.getIssue(ref);
+        const standing = issue.kind === "idea" ? null : issueStandingOf(handle.store, issue, { openByPath: coordinationReaders() });
+        // Uses and Used by rows carry their revision pill and verdict (DESIGN-SPEC §4.7).
+        const own = standing?.input.own;
+        const pillOf = (edge: { pill: unknown; state: string; compatibility: { text: string }; speculative: boolean } | undefined) =>
+          edge ? { pill: edge.pill, state: edge.state, compatibility: edge.compatibility.text, speculative: edge.speculative } : {};
+        json(res, 200, !standing || !own ? connections : {
+          ...connections,
+          incoming: connections.incoming.map(row => row.type === "contract" || row.type === "may-affect"
+            ? { ...row, ...pillOf(standing.uses({ repositoryId: own, issueId: issue.id }).find(edge => edge.source.ref.issueId === row.issueId)) } : row),
+          outgoing: connections.outgoing.map(row => row.type === "contract" || row.type === "may-affect"
+            ? { ...row, ...pillOf(standing.users(ticketKey({ repositoryId: own, issueId: issue.id }))
+              .find(edge => edge.consumer.issueId === row.issueId && edge.consumer.workspace === row.workspace)) } : row),
+        });
         return;
       }
 
       if (url.pathname === "/api/issue") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, issueDetail(handle, url.searchParams.get("ref")!));
+        // Read where its sources stand before the detail's one synchronous read; a failed read is the detail without it.
+        const ref = url.searchParams.get("ref")!;
+        await primeIssueStanding(handle.store, ref, { openByPath: coordinationReaders() }).catch(() => undefined);
+        const issue = handle.store.getIssue(ref);
+        if (issue.kind === MILESTONE_KIND) await primeMilestoneStanding(handle, issue.id).catch(() => undefined);
+        json(res, 200, issueDetail(handle, ref));
         return;
       }
 
@@ -5373,8 +5672,10 @@ export function startUiServer(options: UiOptions): UiHandle {
        */
       if (url.pathname === "/api/agent-context") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
+        const ref = url.searchParams.get("ref")!;
+        await primeReviewContext(handle.store, ref).catch(() => undefined);
         const payload = handle.store.readScope(() => {
-          const context = handle.store.context(url.searchParams.get("ref")!, {
+          const context = handle.store.context(ref, {
             includeDocuments: url.searchParams.get("documents") === "1",
           });
           const openByPath = coordinationReaders();
@@ -5383,7 +5684,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           // by exactly nothing.
           return {
             ...context,
-            ...agentCoordination(handle.store, context.issue, { openByPath }),
+            ...handle.store.agentContextCoordination(context.issue, { openByPath }),
             claim: handle.store.claimActivity(context.issue.id),
             // Added here and in the get_task handler in src/mcp.ts in the same
             // change, deliberately: ui-agent-context.test.ts asserts deep equality
@@ -5606,6 +5907,13 @@ export function startUiServer(options: UiOptions): UiHandle {
           // legacy hub links live outside it. Keep the older graph as a
           // fallback for workspaces without a readable portable identity.
           const index = pageRelations(handle.store, coordinationReaders());
+          // Contract and may-affect lines carry where their pin stands (DESIGN-SPEC §4.4).
+          const consumers = index.links.filter(link => link.type !== "blocks").flatMap(link => {
+            const repositoryId = index.repositoryOf.get(link.consumer);
+            return repositoryId ? [{ repositoryId, issueId: link.consumer.id }] : [];
+          });
+          const standing = consumers.length
+            ? await readStanding(handle.store, { consumers }, { openByPath: coordinationReaders() }).catch(() => null) : null;
           const legacy = options.hub && (index.incomplete || index.repos.size < openListed().length);
           const full = legacy ? sharedHub().graph(openStoreMap()) : {
             nodes: [],
@@ -5613,7 +5921,16 @@ export function startUiServer(options: UiOptions): UiHandle {
               from: link.blockerIdentifier, to: link.blockedIdentifier, cross: true,
             })) : [],
           };
-          json(res, 200, scopeGraph(full, facts, index));
+          const graph = scopeGraph(full, facts, index);
+          if (standing) {
+            const byLine = new Map(standing.edges.map(edge => [`${edge.source.ref.identifier}>${edge.consumer.identifier}`, edge]));
+            graph.edges = graph.edges.map(edge => {
+              if (edge.kind !== "contract" && edge.kind !== "affects") return edge;
+              const at = byLine.get(`${edge.from}>${edge.to}`);
+              return at ? { ...edge, revisionAt: at.baseline.label, sourceRevision: at.now.revision?.label ?? null, state: at.state, pill: at.pill.text } : edge;
+            });
+          }
+          json(res, 200, graph);
           return;
         }
         if (options.hub) {
@@ -6052,16 +6369,20 @@ export function startUiServer(options: UiOptions): UiHandle {
       }
 
       // Method and Origin were already enforced by the gate above.
-      if (url.pathname === "/api/action") {
+      if (url.pathname === "/api/action" || url.pathname === "/api/issue/status" || url.pathname === "/api/issue/update") {
         const body = await readBody(req);
         const handle = handleFor((body.ws as string) ?? undefined);
         const ref = body.ref as string;
         const actor = bodyActor(body);
-        const type = body.type as string;
+        const type = url.pathname === "/api/action" ? body.type : url.pathname.slice("/api/issue/".length);
+        const statusWrite = async (patch: UpdateIssueInput = {}) => {
+          if (typeof body.status !== "string") throw new StapleError("validation", "Supply a status.");
+          const completion = await checkCompletion(handle.store, ref, body.status, (body.behindReason ?? body.reason) as string | undefined);
+          return writeRowStatus(handle, ref, body.status, body.comment as string | undefined, actor, undefined, { ...patch, ...completion });
+        };
         let result: unknown;
         if (type === "status") {
-          // The same write a selection's Cancel makes (batch-actions.ts), hub notice included.
-          const updated = writeRowStatus(handle, ref, body.status as IssueStatus, body.comment as string | undefined, actor);
+          const updated = await statusWrite();
           // The attempt this write opened, ended or kept, as the CLI and MCP return it: same store, same handle.
           result = { ...updated, attempt: handle.store.attempts().result() };
         } else if (type === "checkout") {
@@ -6220,6 +6541,7 @@ export function startUiServer(options: UiOptions): UiHandle {
               kind: (body.kind as string) || undefined,
               parent: body.parent ? local(body.parent as string) : null,
               labels: stringList(body.labels),
+              paths: body.paths as string[] | undefined,
               blockedBy: blockedBy.local,
               /**
                * A review finding: the ticket it was found in, and with `blocks` (true, or a scope
@@ -6315,9 +6637,8 @@ export function startUiServer(options: UiOptions): UiHandle {
            * and anything else as "set to this", so blindly copying the body would let
            * a title edit blank out the label set.
            *
-           * Status is deliberately not routable here. It has its own branch, its own
-           * hub fan-out on done/cancelled, and letting a second path set it would mean
-           * two places that must remember to call notifyHubResolvedSafe().
+           * The dedicated update route can include a status in the same mutation,
+           * through the same close check and hub notification as a status write.
            */
           const patch: UpdateIssueInput = {};
           if (body.title !== undefined) patch.title = body.title as string;
@@ -6331,6 +6652,7 @@ export function startUiServer(options: UiOptions): UiHandle {
            */
           if (body.kind !== undefined) patch.kind = body.kind as string;
           if (body.parent !== undefined) patch.parent = body.parent as string | null;
+          if (body.paths !== undefined) patch.paths = body.paths as string[];
           if (body.labels !== undefined) {
             const labels = stringList(body.labels);
             // A present-but-malformed labels value must not collapse to "delete all".
@@ -6347,13 +6669,14 @@ export function startUiServer(options: UiOptions): UiHandle {
           if (body.estimateSeconds !== undefined) {
             patch.estimatedSeconds = optionalEstimate(body.estimateSeconds) ?? null;
           }
-          if (Object.keys(patch).length === 0) {
+          const changesStatus = url.pathname === "/api/issue/update" && body.status !== undefined;
+          if (!changesStatus && Object.keys(patch).length === 0) {
             throw new StapleError(
               "validation",
               "update requires one of title, priority, labels, estimateSeconds",
             );
           }
-          result = handle.store.updateIssue(ref, patch, actor);
+          result = changesStatus ? await statusWrite(patch) : handle.store.updateIssue(ref, patch, actor);
         } else {
           throw new StapleError("validation", `Unknown action "${type}"`);
         }
@@ -6399,9 +6722,87 @@ export function startUiServer(options: UiOptions): UiHandle {
             .map((status) => runEntry(h, status)));
         });
         out.sort((a, b) => String((b.run as { startedAt: string }).startedAt).localeCompare(String((a.run as { startedAt: string }).startedAt)));
+        // Additive: the live runs working one milestone across workspaces, read as one group.
+        // A read of one workspace lists the groups it takes part in; hub mode without `ws`, every group.
+        const slugs = new Set(targets.map((h) => h.slug));
+        const scoped = wanted !== undefined || !options.hub;
+        const groups = milestoneRunGroups().filter((group) => !scoped || group.workspaces.some((ws) => slugs.has(ws.slug)));
         // `now`: the server's clock, so a page counts "stopped since I first looked" against
         // the same clock that wrote `endedAt`, not against a phone's skewed one.
-        json(res, 200, { runs: out, now: new Date().toISOString() });
+        json(res, 200, { runs: out, groups, now: new Date().toISOString() });
+        return;
+      }
+
+      /**
+       * A milestone group's Pause all and Stop all: every live run working the milestone, in every
+       * workspace on this computer, through each run's own pause or stop. Body: `groupKey`, or
+       * `milestoneRepositoryId` and `milestoneIssueId`; `actor`; `note` for a stop. Answers the
+       * runs it acted on and the groups as they now stand.
+       */
+      if (url.pathname === "/api/runs/group/pause" || url.pathname === "/api/runs/group/stop") {
+        const body = await readBody(req);
+        let repositoryId: string;
+        let issueId: string;
+        if (typeof body.groupKey === "string" && body.groupKey.lastIndexOf(":") > 0) {
+          const at = body.groupKey.lastIndexOf(":");
+          repositoryId = body.groupKey.slice(0, at);
+          issueId = body.groupKey.slice(at + 1);
+        } else {
+          repositoryId = bodyText(body, "milestoneRepositoryId");
+          issueId = bodyText(body, "milestoneIssueId");
+        }
+        const by = (typeof body.actor === "string" && body.actor.trim()) || "ui";
+        assertNotReservedActor(by);
+        const note = typeof body.note === "string" ? body.note : null;
+        const acted = url.pathname === "/api/runs/group/pause"
+          ? pauseMilestoneRunGroup(groupStores(), repositoryId, issueId, by, note)
+          : stopMilestoneRunGroup(groupStores(), repositoryId, issueId, by, note);
+        json(res, 200, { ...acted, groups: milestoneRunGroups() });
+        return;
+      }
+
+      /**
+       * Files two live tickets are both changing (core/coordination/overlap.ts): one workspace
+       * (`ws`), or in hub mode without it every workspace, each pair once. `workspaces` names each
+       * workspace read with its `queue.overlapPolicy`; `policy` is that one workspace's.
+       */
+      if (url.pathname === "/api/overlaps") {
+        const wanted = url.searchParams.get("ws") ?? undefined;
+        const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        const openByPath = coordinationReaders();
+        const seenPairs = new Set<string>();
+        const seenBranches = new Set<string>();
+        const seenDecisions = new Set<string>();
+        const overlaps: Array<OverlapPair & { policy: string }> = [];
+        const uncheckedBranches: OverlapScan["uncheckedBranches"] = [];
+        const decisions: OverlapScan["decisions"] = [];
+        const workspaces = targets.map((h) => {
+          const scan = listWorkspaceOverlaps(h.store, { openByPath });
+          for (const pair of scan.overlaps) if (!seenPairs.has(pair.pairKey) && seenPairs.add(pair.pairKey)) overlaps.push({ ...pair, policy: scan.policy });
+          for (const branch of scan.uncheckedBranches) {
+            const key = `${branch.workspace}\n${branch.identifier}\n${branch.branch}`;
+            if (!seenBranches.has(key) && seenBranches.add(key)) uncheckedBranches.push(branch);
+          }
+          for (const decision of scan.decisions) if (!seenDecisions.has(decision.pairKey) && seenDecisions.add(decision.pairKey)) decisions.push(decision);
+          return { slug: h.slug, policy: scan.policy };
+        });
+        json(res, 200, { ...(targets.length === 1 ? { policy: workspaces[0]!.policy } : {}), workspaces, overlaps, uncheckedBranches, decisions });
+        return;
+      }
+
+      /**
+       * A person's Defer or Proceed on an overlap (`recordOverlapDecision`), recorded under the
+       * page's person (`actor`, else humanName, else VP) and kept on this computer. Answers the
+       * decision and the workspace's overlaps as they now stand.
+       */
+      if (url.pathname === "/api/overlaps/decide") {
+        const body = await readBody(req);
+        const handle = handleFor((body.ws as string) || undefined);
+        if (body.decision !== "defer" && body.decision !== "proceed") {
+          throw new StapleError("validation", "decision is defer or proceed.", { field: "decision" });
+        }
+        const decision = recordOverlapDecision(handle.store, { ...overlapInput(body), decision: body.decision, actor: personActor(body), person: { via: "web" } });
+        json(res, 200, { decision, overlaps: listWorkspaceOverlaps(handle.store, { openByPath: coordinationReaders() }).overlaps });
         return;
       }
 
@@ -6441,6 +6842,8 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (url.pathname === "/api/attention") {
         const wanted = url.searchParams.get("ws") ?? undefined;
         const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        // The list is synchronous: read where the sources stand first, so Behind its source is current.
+        await primeStanding(targets.map((h) => h.store), { openByPath: coordinationReaders() });
         json(res, 200, attentionList(targets.map((h) => ({ slug: h.slug, store: h.store })), { ...incoming.preferences(), peers: integrationWorkspaces() }));
         return;
       }
@@ -6450,7 +6853,26 @@ export function startUiServer(options: UiOptions): UiHandle {
         const body = await readBody(req);
         const handle = handleFor((body.ws as string) || undefined);
         const target = typeof body.target === "string" ? body.target : "";
-        json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug }) });
+        /**
+         * Dismissing an Overlap Inbox row is Proceed anyway (DESIGN-SPEC §4.13): the pair and its
+         * exact files are recorded as a person's decision, so the row does not come back.
+         */
+        const overlap = body.overlap && typeof body.overlap === "object" ? (body.overlap as Record<string, unknown>) : body.kind === "overlap" ? body : null;
+        if (overlap === null) {
+          json(res, 200, { dismissed: dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug }) });
+          return;
+        }
+        const decision = recordOverlapDecision(handle.store, { ...overlapInput(overlap), decision: "proceed", actor: personActor(body), person: { via: "web" } });
+        let dismissed: ReturnType<typeof dismissAttention> | null = null;
+        if (target.trim()) {
+          try {
+            dismissed = dismissAttention(handle.store, target, bodyActor(body), { slug: handle.slug });
+          } catch (error) {
+            // The decision already took the row off: an overlap row is not one the list dismisses itself.
+            if (!(error instanceof StapleError) || (error.code !== "not_found" && error.code !== "validation")) throw error;
+          }
+        }
+        json(res, 200, { dismissed, decision });
         return;
       }
 
@@ -6702,12 +7124,25 @@ export function startUiServer(options: UiOptions): UiHandle {
          */
         const unified = unifiedWorkflowOn();
         let index: ReturnType<typeof pageRelations> | undefined;
+        let standing: Standing | undefined;
+        const owners = (options.hub && !wanted ? allHandles() : [handleFor(wanted)])
+          .filter((h) => h.store.getKinds().some((kind) => kind.id === MILESTONE_KIND));
+        if (unified && owners.length) {
+          // One index and one read of where the sources stand, for every milestone listed.
+          const work = milestoneWork(owners.map(handle => handle.store));
+          if (work.size) {
+            const readers = milestoneReaders();
+            index = pageRelations(owners[0]!.store, readers.openByPath, work, readers.borrowedHub);
+            const snapshots = owners.flatMap(h => milestoneSnapshots(h.store, h.store.milestones().listedIds({ all })));
+            standing = await readStanding(owners[0]!.store, milestoneStandingRequest(index, work, snapshots), readers).catch(() => undefined);
+          }
+        }
         const listed = (h: StoreHandle) => {
           const rows = h.store.milestones().list({ all, ...(unified ? { horizons: false } : {}) });
           if (!unified || !rows.length) return rows;
           const facts = index ??= pageRelations(h.store, coordinationReaders(),
             milestoneWork(options.hub && !wanted ? allHandles().map(handle => handle.store) : [h.store]));
-          return rows.map(row => milestonePage(h.store, row, facts));
+          return rows.map(row => milestonePage(h.store, row, facts, standing));
         };
         if (options.hub && !wanted) {
           // Every workspace, as /api/issues and /api/projects read them. One without the
@@ -6727,7 +7162,18 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/milestone") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, milestoneDetail(handle, url.searchParams.get("ref") ?? ""));
+        const ref = url.searchParams.get("ref") ?? "";
+        const detail = await milestoneDetailRead(handle, ref);
+        // Additive, and only when there are some: live overlaps among its members, for Worth
+        // knowing, each with its `View run`. Absent otherwise, so the read stays the CLI's.
+        const overlaps = milestoneOverlaps(handle, detail.milestone.id);
+        json(res, 200, overlaps.length ? { ...detail, overlaps } : detail);
+        return;
+      }
+
+      if (url.pathname === "/api/sources/detect") {
+        const { detectSource } = await import("./source-detect.js");
+        json(res, 200, await detectSource(handleFor(url.searchParams.get("ws") ?? undefined).store, url.searchParams));
         return;
       }
 
@@ -6738,19 +7184,126 @@ export function startUiServer(options: UiOptions): UiHandle {
         return;
       }
 
-      if (url.pathname === "/api/source") {
+      /**
+       * `GET /api/sources/change?source=&from=&to=&for=&all=`: the narrowed change of one source
+       * for the review dialog (DESIGN-SPEC §4.10), with every consumer's own coalesced base.
+       * `for` repeats or is comma-separated; `all=1` draws the files outside what they watch too.
+       * A repository not on this computer answers `state: "not_here"` with no files.
+       */
+      if (url.pathname === "/api/sources/change") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        store.assertLabFlag("coordination");
+        const source = url.searchParams.get("source")?.trim();
+        if (!source) throw new StapleError("validation", "Supply a source ticket.", { field: "source" });
+        const forConsumers = url.searchParams.getAll("for").flatMap((value) => value.split(",")).map((value) => value.trim()).filter(Boolean);
+        const all = url.searchParams.get("all");
+        json(res, 200, await readSourceChange(store, {
+          source,
+          from: url.searchParams.get("from")?.trim() || undefined,
+          to: url.searchParams.get("to")?.trim() || undefined,
+          ...(forConsumers.length ? { forConsumers } : {}),
+          includeAll: all === "1" || all === "true",
+          openByPath: coordinationReaders(),
+        }));
+        return;
+      }
+
+      /**
+       * `POST /api/sources/answer` (and `/api/sources/verify`, whose kind defaults to verify): Verify
+       * at rN, File follow-up, Not affected, or a person's Withdraw. `expected` (or `to`) is the
+       * revision the person reviewed; a source that moved since is refused. `expectedFrom` is the
+       * base the change was measured from; a consumer no longer standing there is refused. `answers`
+       * or `refs` answer several at once and report each one, a refusal included, with 200.
+       */
+      if (url.pathname === "/api/sources/verify" || url.pathname === "/api/sources/answer") {
+        const body = await readBody(req);
+        const { store } = handleFor(body.ws as string | undefined);
+        const revisionRef = (value: unknown) => (value ?? undefined) as string | number | undefined;
+        const expectedFrom = revisionRef(body.expectedFrom);
+        const target = {
+          source: body.source as string,
+          expected: revisionRef(body.expected ?? body.to),
+          ...(expectedFrom !== undefined ? { expectedFrom } : {}),
+        };
+        const actor = bodyActor(body);
+        // The page is a person's: only a person may withdraw a verdict.
+        const person = { via: "ui" };
+        const answer = (item: Record<string, unknown>) => ({
+          ...item, consumer: item?.consumer ?? item?.ref,
+          kind: item?.kind ?? item?.verdict ?? (url.pathname === "/api/sources/verify" ? "verify" : undefined),
+        }) as Answer;
+        const result = await withRenumberAcknowledged(body.acknowledgeRenumber === true, async () => {
+          if (body.answers !== undefined) {
+            if (!Array.isArray(body.answers)) throw new StapleError("validation", "Supply a list of answers.");
+            return bulkAnswerSource(store, { ...target, answers: body.answers.map(answer) }, actor, person);
+          }
+          if (body.refs !== undefined) {
+            if (!Array.isArray(body.refs)) throw new StapleError("validation", "Supply a list of tickets.");
+            return bulkAnswerSource(store, { ...target, answers: body.refs.map(consumer => answer({ ...body, consumer })) }, actor, person);
+          }
+          // Only the bulk path checks the base; one answer checked against it reads as one answer.
+          if (expectedFrom !== undefined) {
+            const { results } = await bulkAnswerSource(store, { ...target, answers: [answer(body)] }, actor, person);
+            return singleAnswer(results[0]!);
+          }
+          return answerSource(store, { ...answer(body), ...target }, actor, person);
+        });
+        json(res, 200, result);
+        return;
+      }
+
+      /**
+       * `GET /api/flow-gates/check?ref=&blocks=`: the coordination gate blocks a flow can compose
+       * (sources-current, verified-current, checkpoints-met), on a ticket or on every ticket a
+       * milestone holds, with the revisions read first. `blocks` is comma-separated; all by default.
+       */
+      if (url.pathname === "/api/flow-gates/check") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        const ref = url.searchParams.get("ref")?.trim();
+        if (!ref) throw new StapleError("validation", "Supply a ticket or milestone.", { field: "ref" });
+        const named = (url.searchParams.get("blocks") ?? "").split(",").map((block) => block.trim()).filter(Boolean);
+        const blocks = named.length ? named : [...COORDINATION_FLOW_GATE_BLOCKS];
+        const checked = await checkCoordinationFlowGates(store, ref, blocks as typeof COORDINATION_FLOW_GATE_BLOCKS[number][], {
+          openByPath: coordinationReaders(),
+        });
+        json(res, 200, { ref, ...checked });
+        return;
+      }
+
+      /** `GET /api/retractable`: what a person may withdraw, and whether only a person may. */
+      if (url.pathname === "/api/retractable") {
+        json(res, 200, { actions: listRetractableActions() });
+        return;
+      }
+
+      /**
+       * `POST /api/retract { kind, input }`: withdraw a recorded action through the retraction
+       * registry. The page is a person, so a person-only action is allowed here.
+       */
+      if (url.pathname === "/api/retract") {
+        const body = await readBody(req);
+        const { store } = handleFor(body.ws as string | undefined);
+        if (typeof body.kind !== "string" || !body.kind.trim()) throw new StapleError("validation", "Name what to withdraw.", { field: "kind" });
+        const result = await retractAction(store, body.kind.trim(), body.input, bodyActor(body), { via: "ui" });
+        json(res, 200, result);
+        return;
+      }
+
+      if (url.pathname === "/api/source" || url.pathname === "/api/sources/bump") {
         const body = await readBody(req);
         if (typeof body.ref !== "string" || !body.ref.trim()) throw new StapleError("validation", "Supply a source ticket.");
         const { store } = handleFor(body.ws as string | undefined);
         const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>
-          editSource(store, body.ref as string, body.edit, bodyActor(body)));
+          url.pathname === "/api/sources/bump" ? bumpSource(store, body.ref as string, body.message, bodyActor(body)) :
+            editSource(store, body.ref as string, body.edit, bodyActor(body)));
         json(res, 200, result);
         return;
       }
 
       if (url.pathname.startsWith("/api/relations/")) {
         const action = url.pathname.slice("/api/relations/".length);
-        if (action !== "check" && action !== "set" && action !== "remove") {
+        // `scope` sets or clears the paths a contract or may-affect edge watches (null or [] clears).
+        if (action !== "check" && action !== "set" && action !== "remove" && action !== "scope") {
           json(res, 404, { error: "not found" });
           return;
         }
@@ -6832,12 +7385,16 @@ export function startUiServer(options: UiOptions): UiHandle {
               action: body.action, ticket: body.ticket, checkpoint: body.checkpoint, from: body.from, repositoryId: body.repositoryId, baseRevision,
             }, actor));
             break;
-          case "/api/milestone/criterion":
+          case "/api/milestone/criterion": {
+            const snapshot = body.verdict === "met" && body.revisions === undefined && handle.store.labFlagState("coordination").effective
+              ? await withRenumberAcknowledged(body.acknowledgeRenumber === true, () => checkpointRevisions(handle.store, ref, body.position as number))
+              : undefined;
             payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => milestones.markCriterion(
               ref,
               body.position as number,
               {
-                criterionId: body.criterionId as string | undefined,
+                criterionId: (body.criterionId as string | undefined) ?? snapshot?.criterionId,
+                revisions: snapshot?.revisions ?? (body.revisions as RevisionSnapshot[] | undefined),
                 verdict: body.verdict as CriterionVerdict,
                 evidence: (body.evidence as string[] | undefined) ?? [],
                 note: (body.note as string | undefined) ?? null,
@@ -6847,6 +7404,7 @@ export function startUiServer(options: UiOptions): UiHandle {
               actor,
             ));
             break;
+          }
           case "/api/milestone/add":
             if (body.picks !== undefined) {
               payload = withRenumberAcknowledged(body.acknowledgeRenumber === true, () =>
@@ -7023,7 +7581,7 @@ export function startUiServer(options: UiOptions): UiHandle {
         const handle = handleFor((body.ws as string) ?? undefined);
         const verb = QUEUE_VERBS[url.pathname]!;
         json(res, 200, {
-          ...handle.store.queue().mutate(
+          ...withOrigins(handle.store, handle.store.queue().mutate(
             verb,
             {
               ref: body.ref as string | undefined,
@@ -7040,7 +7598,7 @@ export function startUiServer(options: UiOptions): UiHandle {
               pickup: body.pickup === true ? handle.store.members() : null,
             },
             bodyActor(body),
-          ),
+          )),
           policy: queuePolicyOf(handle),
           followUps: handle.store.getSetting("queue.followUps"),
         });

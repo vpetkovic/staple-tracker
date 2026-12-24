@@ -32,7 +32,8 @@ export function queueSummary(effective: readonly EffectiveQueueRow[]): QueueSumm
   const counts: Record<QueueBucket, number> = { done: 0, active: 0, ready: 0, waiting: 0 };
   let planned = 0;
   for (const row of effective) {
-    if (row.unqueued) continue;
+    // Another workspace's milestone member is shown for context; its own queue counts it.
+    if (row.unqueued || row.foreign) continue;
     planned += 1;
     counts[BUCKET_OF[row.eligibility]] += 1;
   }

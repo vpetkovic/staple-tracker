@@ -32,10 +32,20 @@ import type { WorkspaceStore } from "./store.js";
 
 /** Shared by agents reading a ticket over MCP and sessions driven through the CLI. */
 export const COORDINATION_GUIDANCE =
-  "When coordination is present, read execution and dependencies separately. " +
-  "The waitingOn list names hard blockers. The contracts list explains agreement holds. " +
-  "Stored gates still apply with coordination off. Follow the queue and checkout decision. " +
-  "Never enable the experiment or override a hold on your own.";
+  "Read execution and dependencies separately. Check waitingOn for blockers and contracts for agreement holds. " +
+  "Follow pickup and checkout even with coordination off. " +
+  "Never enable the experiment or override a hold on your own. " +
+  "Speculative means agreed but unfinished. Recheck changes. On agreementRevoked (including cancellation), keep your claim and consult the team. " +
+  "Declare paths and update Files touched. On overlapWarnings, limit shared edits and log them. " +
+  "Only a person decides an overlap. A releaseRequested notice overrides the usual rule to keep your claim. Save a handoff and release the ticket. " +
+  "Check Compatibility and Verification before handoff. Review “Behind” changes. For “May be behind”, wait for a tag. " +
+  "Use relate with scope for watched paths. Refresh queued source_review tasks with reconcile_reviews. " +
+  "Answer on the consumer to close its review. Assess in-flight notices on your claim. " +
+  "Inspect source_change for the consumer. Use answer_source with expected set to the reviewed revision and verify with evidence, follow_up or not_affected with a reason. " +
+  "Only a person can withdraw a verdict. Read check_flow_gate blockers and notes before advancing. " +
+  "Use staple verify <ref> --source <source> --expected <revision> --evidence <proof> or verify_source. " +
+  "For unaffected work use --not-affected -m <why>. To close while behind, supply --behind-reason or behind_reason on update_task. " +
+  "Record manual changes with staple source bump <source> -m <change>. Never reopen done tickets just because a source moved.";
 
 export const INSTRUCTION_SOURCE_KINDS = ["self", "parent", "milestone", "run"] as const;
 export type InstructionSourceKind = (typeof INSTRUCTION_SOURCE_KINDS)[number];

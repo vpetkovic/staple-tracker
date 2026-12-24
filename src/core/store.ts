@@ -1,6 +1,16 @@
+import { coordinationGuidanceLines } from "./coordination/brief-lines.js";
+import { foreignTicket, readRegistered } from "./workspace-tickets.js";
+import { activeDeferralFor, detectObservedOverlaps, overlapFeedback, predictOverlap, recordOverlapDecision, releaseRequestedFor, type OverlapFeedback } from "./coordination/overlap.js";
 import { startGateSql } from "./coordination/gates.js";
-import { crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
-import { blockerFacts } from "./cloud/coordination.js";
+import { agentCoordination, crossBlockerSummary, describeCrossBlocker, holdingCrossBlockers, resolveGates } from "./coordination/resolver.js";
+import { assertReviewAnswered, reviewBrief, SOURCE_REVIEW_ORIGIN_KIND } from "./coordination/review-tasks.js";
+import { localCloseDecision } from "./coordination/verify.js";
+import { pinAtCheckout } from "./source-verdicts.js";
+import { pathsOverlap } from "./coordination/overlap-paths.js";
+import { producerFact } from "./sources.js";
+import { withHub } from "./hub-read.js";
+import { relationScopes } from "./cloud/apply.js";
+import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
 import { type ResolvedInstruction, resolveInstructions, trackInstructionMoves } from "./instructions.js";
 import { existsSync } from "node:fs";
@@ -35,6 +45,7 @@ import {
   childrenCompleteDedupKey,
   newId,
   parseIdentifier,
+  ticketPrefix,
 } from "./ids.js";
 import {
   CHECKOUT_EXPECTED_CATEGORY_ORDER,
@@ -128,7 +139,8 @@ import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
 import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
-import { QueueStore, type EffectiveQueueRow } from "./queue-store.js";
+import { QueueStore, pickupFeedback, type EffectiveQueueRow, type PickupFeedback } from "./queue-store.js";
+import { normalizePaths } from "./ticket-paths.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import { RunStore } from "./run-store.js";
@@ -229,6 +241,7 @@ export interface CreateIssueInput {
   createdBy?: string | null;
   labels?: string[];
   acceptanceCriteria?: string[];
+  paths?: string[];
   blockedBy?: string[];
   blockParentUntilDone?: boolean;
   unblockOwner?: string | null;
@@ -255,6 +268,9 @@ export interface CreateIssueInput {
 }
 
 export interface UpdateIssueInput {
+  behindReason?: string;
+  /** Foreign and git sources checked before opening the status transaction. */
+  closedBehind?: { reason: string; sources: string[] };
   /**
    * A person's edit from a view (`via` names it): a title or description it changes is recorded
    * as an `issue_edited` event under the person, as a gate event carries the view a person decided in.
@@ -281,6 +297,7 @@ export interface UpdateIssueInput {
   labels?: string[];
   /** Replace the acceptance criteria whole (trimmed, blanks dropped; [] clears them). */
   acceptanceCriteria?: string[];
+  paths?: string[];
   /** Append criteria, after any removals in the same write. Not with `acceptanceCriteria`. */
   addCriteria?: string[];
   /** Remove criteria by 1-based position in the list as it stands. Not with `acceptanceCriteria`. */
@@ -460,6 +477,7 @@ interface IssueRow {
   acceptance_criteria: string | null;
   block_parent_until_done: number;
   pickup_hold: string | null;
+  paths: string | null;
   unblock_owner: string | null;
   unblock_action: string | null;
   origin_kind: string;
@@ -518,6 +536,7 @@ function rowToIssue(row: IssueRow): Issue {
       ? (JSON.parse(row.acceptance_criteria) as string[])
       : null,
     blockParentUntilDone: row.block_parent_until_done === 1,
+    ...(row.paths ? { paths: JSON.parse(row.paths) as string[] } : {}),
     ...(row.pickup_hold ? { pickupHold: JSON.parse(row.pickup_hold) as Issue["pickupHold"] } : {}),
     unblockOwner: row.unblock_owner,
     unblockAction: row.unblock_action,
@@ -1498,13 +1517,14 @@ export class WorkspaceStore {
       /** The attempt to act on, by id: the other way to say which lane. */
       attemptId?: string;
     } = {},
-  ): QualifiedAttempt {
+  ): QualifiedAttempt & Partial<OverlapFeedback> {
     if (!actor?.trim()) throw new StapleError("validation", "An attempt event needs an actor: pass --agent, or set STAPLE_AGENT.");
-    return this.journaled(() => {
+    const result = this.journaled(() => {
       const row = this.requireTarget(ref);
       const attempt = this.attempts().record(row, event, actor, input);
       return qualifyAttempt(this.db, viewAttempt(this.db, attempt.id)!);
     });
+    return event === "heartbeat" ? { ...result, ...overlapFeedback(this, ref) } : result;
   }
 
   /**
@@ -3403,13 +3423,14 @@ export class WorkspaceStore {
        */
       const identifier = kind === IDEA_KIND ? nextIdeaNumber(this.db, this.prefix) : `${this.prefix}-${this.nextIssueNumber()}`;
       const now = this.journal.mutationAt();
+      const paths = normalizePaths(input.paths);
       const row = this.stmt(`INSERT INTO issues (
              id, identifier, title, normalized_title, description, status, kind, priority,
              parent_id, depth, assignee, created_by, labels, acceptance_criteria,
              block_parent_until_done, unblock_owner, unblock_action, origin_kind, origin_id,
              idempotency_key, blocked_transition_at, estimated_seconds, started_at,
-             project_id, created_at, updated_at
-           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             project_id, created_at, updated_at, paths
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            RETURNING *`)
         .get(
           id,
@@ -3438,6 +3459,7 @@ export class WorkspaceStore {
           project?.id ?? null,
           now,
           now,
+          paths ? JSON.stringify(paths) : null,
         ) as unknown as IssueRow;
 
       for (const blocker of blockerRows) {
@@ -3529,6 +3551,7 @@ export class WorkspaceStore {
           createdBy: input.createdBy ?? null,
           labels: input.labels ?? [],
           acceptanceCriteria: input.acceptanceCriteria ?? null,
+          ...(paths ? { paths } : {}),
           blockParentUntilDone: input.blockParentUntilDone ?? false,
           unblockOwner: row.unblock_owner,
           unblockAction: row.unblock_action,
@@ -3592,8 +3615,55 @@ export class WorkspaceStore {
 
   // ---------- relations ----------
 
-  relation(action: RelationAction, input: unknown, actor: string | null = null) {
-    return editRelation(this, action, input, actor);
+  relation(action: RelationAction | "scope", input: unknown, actor: string | null = null) {
+    const request = input && typeof input === "object" ? input as Record<string, unknown> : {};
+    const specified = request.scope !== undefined;
+    if (action === "scope" && !specified) throw new StapleError("validation", "Supply watched paths or null to clear scope.");
+    const scope = normalizePaths(request.scope ?? undefined) ?? null;
+    if (scope && action !== "scope" && request.type !== "contract" && request.type !== "may-affect") {
+      throw new StapleError("validation", "Scope is only available on contract and may-affect relations.");
+    }
+    const edit = () => {
+      // A scope edit addresses the existing pair. Checking an advisory edge resolves
+      // both portable identities without creating a new dependency or checkout pin.
+      const pair = action === "scope" ? editRelation(this, "check", { ...request, type: "may-affect" }, actor)
+        : editRelation(this, action, input, actor);
+      if (action === "remove" || pair.type === "verified-with") return { ...pair, scope: null };
+      const type = action === "scope" ? pair.existing : pair.type;
+      if (type !== "contract" && type !== "may-affect") {
+        if (action === "scope") throw new StapleError("validation", "Scope requires an existing contract or may-affect relation.");
+        return { ...pair, scope: null };
+      }
+      const owner = this.writeTarget(pair.consumer).id;
+      const { repositoryId, issueId } = pair;
+      const table = repositoryId ? "foreign_relations" : "relations";
+      const predicate = repositoryId
+        ? "local_issue_id = ? AND other_repository_id = ? AND other_issue_id = ? AND type = ?"
+        : "blocked_id = ? AND blocker_id = ? AND type = ?";
+      const args = repositoryId ? [owner, repositoryId, issueId, type] : [owner, issueId, type];
+      const previous = this.stmt(`SELECT scope FROM ${table} WHERE ${predicate}`).get(...args)?.scope ?? null;
+      if (scope) {
+        const source = (db: DatabaseSync) => producerFact(db, issueId)?.source?.definition;
+        const definition = repositoryId ? withHub(stapleHome(), null, hub => readRegistered(hub, "repository_id", repositoryId, source)) : source(this.db);
+        if (definition && "paths" in definition && definition.paths?.length) {
+          const tracked = definition.paths;
+          const outside = scope.find(watch => !tracked.some(path =>
+            pathsOverlap(watch, path) || (!/[*?]/.test(path) && pathsOverlap(watch, path + "/"))));
+          if (outside) throw new StapleError("validation", `Watched path ${outside} is outside the paths tracked by ${definition.name}.`);
+        }
+      }
+      const encoded = scope && JSON.stringify(scope);
+      if (!specified || action === "check" || encoded === previous) {
+        return { ...pair, type, scope: typeof previous === "string" ? JSON.parse(previous) as string[] : null };
+      }
+      this.assertLabFlag("coordination");
+      this.stmt(`UPDATE ${table} SET scope = ? WHERE ${predicate}`).run(encoded, ...args);
+      const payload = repositoryId ? { typed: readTypedEdges(this.db, owner), observedBlockers: blockerFacts(this.db, owner) }
+        : { scope: relationScopes(this.db, owner) };
+      this.journal.record({ entity: "relation", entityId: owner, verb: "update", payload, actor });
+      return { ...pair, type, scope, changed: true };
+    };
+    return action === "scope" || (action === "set" && specified) ? this.journaled(edit) : edit();
   }
 
   private insertEdge(blockerId: string, blockedId: string, createdBy: string | null): void {
@@ -3772,7 +3842,7 @@ export class WorkspaceStore {
 
   /** The ticket `row` was found in, or null for one that is not a finding (or whose origin is gone). */
   private foundInOf(row: IssueRow): FindingRef | null {
-    if (row.origin_kind !== FINDING_ORIGIN_KIND || !row.origin_id) return null;
+    if ((row.origin_kind !== FINDING_ORIGIN_KIND && row.origin_kind !== SOURCE_REVIEW_ORIGIN_KIND) || !row.origin_id) return null;
     const originId = row.origin_id.slice(0, row.origin_id.indexOf("/"));
     const origin = this.stmt("SELECT * FROM issues WHERE id = ?").get(originId) as IssueRow | undefined;
     if (!origin) return null;
@@ -4448,8 +4518,8 @@ export class WorkspaceStore {
         ? this.db
             .prepare(
               `SELECT id, identifier, status, title, kind FROM issues
-                WHERE parent_id = ?
-                   OR id IN (SELECT issue_id FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?)
+                WHERE origin_kind <> 'source_review' AND (parent_id = ?
+                   OR id IN (SELECT issue_id FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?))
                 ORDER BY created_at`,
             )
             .all(ancestor.id, ancestor.id)
@@ -4539,6 +4609,8 @@ export class WorkspaceStore {
      * with changes requested still reports that work has restarted underneath —
      * that is a report, and reports are what derivation is for.
      */
+    // Child completion is not a decision on the source.
+    if (target === "done" && ancestor.origin_kind === SOURCE_REVIEW_ORIGIN_KIND) return false;
     if ((target === "done" || target === "cancelled") && isActiveGate(ancestor.gate_state)) return false;
     // An external blocker holds the close without contributing to child progress.
     // Parent edges generated for children are already represented in the ladder.
@@ -5485,6 +5557,7 @@ export class WorkspaceStore {
           ? this.primaryStatusFor("ready")
           : this.primaryStatusFor(derived === "workable" ? "unstarted" : derived);
       const nextCategory = this.categoryOf(next);
+      if (nextCategory === "done" && row.origin_kind === SOURCE_REVIEW_ORIGIN_KIND) assertReviewAnswered(this, row.origin_id);
 
       const updated = this.stmt(`UPDATE issues SET
              status = ?,
@@ -5789,6 +5862,10 @@ export class WorkspaceStore {
       if (patch.priority !== undefined) next.priority = patch.priority;
       if (patch.assignee !== undefined) next.assignee = patch.assignee;
       if (patch.labels !== undefined) next.labels = JSON.stringify(patch.labels);
+      if (patch.paths !== undefined) {
+        const paths = normalizePaths(patch.paths);
+        next.paths = paths ? JSON.stringify(paths) : null;
+      }
       if (criteria?.changed) next.acceptance_criteria = JSON.stringify(criteria.to);
       if (move?.changed) next.parent_id = move.to?.id ?? null;
       // Three-state, exactly like assignee above: absent -> untouched,
@@ -5920,7 +5997,14 @@ export class WorkspaceStore {
           }
           next.started_at = row.started_at ?? now;
         }
-        if (categoryAfter === "done") next.completed_at = now;
+        if (categoryAfter === "done") {
+          if (categoryBefore !== "done") {
+            if (row.origin_kind === SOURCE_REVIEW_ORIGIN_KIND) assertReviewAnswered(this, row.origin_id);
+            const closed = patch.closedBehind ?? localCloseDecision(this, row.id, patch.behindReason);
+            if (closed) this.emitEvent({ kind: "closed_behind_source", issueId: row.id, actor, payload: closed });
+          }
+          next.completed_at = now;
+        }
         if (categoryAfter === "cancelled") next.cancelled_at = now;
         if (categoryAfter === "blocked") {
           next.blocked_transition_at = now;
@@ -6042,6 +6126,10 @@ export class WorkspaceStore {
           payload: { identifier: row.identifier, from: row.status, to: patch.status },
         });
         this.attempts().statusMoved(updated, this.factsOf(row), categoryBefore, categoryAfter, actor ?? null, attempt);
+        // Work started by a status move pins its sources as a checkout does (`source-verdicts.ts`).
+        if (categoryAfter === "active" && categoryBefore !== "active") {
+          pinAtCheckout(this, row.id, actor ?? updated.assignee ?? "staple", now);
+        }
         /**
          * The wake goes FIRST, and the order is load-bearing since STA-153.
          * `afterResolution` asks "is the parent still open?" before it wakes it,
@@ -7408,9 +7496,11 @@ export class WorkspaceStore {
       throw new StapleError("validation", `compare takes at most ${COMPARE_MAX_REFS} issues, got ${refs.length}`);
     }
     const rows = [...new Map(refs.map((ref) => this.requireRow(ref)).map((row) => [row.id, row])).values()];
-    const summaries = this.planSummariesFor(rows.map((row) => row.id));
+    const ids = rows.map(row => row.id);
+    const trees = this.subtrees(ids);
+    const summaries = this.summariesOf(ids, trees);
     const overlaps: PlanComparison["overlaps"] = [];
-    const within = new Map(rows.map((row) => [row.id, new Set(this.subtreeRows(row.id).map((node) => node.id))]));
+    const within = new Map(rows.map((row) => [row.id, new Set(trees.get(row.id)?.map((node) => node.id))]));
     for (const row of rows) {
       for (const other of rows) {
         if (other.id !== row.id && within.get(other.id)!.has(row.id)) {
@@ -8009,70 +8099,77 @@ export class WorkspaceStore {
 
   /** The issue and every descendant, capped at MAX_TREE_DEPTH like `timingFor`'s closure. */
   private subtreeRows(rootId: string): PlanNode[] {
-    const rows = this.stmt(`WITH RECURSIVE closure(id, depth) AS (
-             SELECT id, 0 FROM issues WHERE id = ?
+    return this.subtrees([rootId]).get(rootId) ?? [];
+  }
+
+  /** Keep each root's depth bound and membership independent, even for overlapping trees. */
+  private subtrees(rootIds: string[]) {
+    const rows = this.stmt(`WITH RECURSIVE closure(root, id, depth) AS (
+             SELECT id, id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?))
              UNION
-             SELECT i.id, closure.depth + 1
+             SELECT closure.root, i.id, closure.depth + 1
                FROM issues i JOIN closure ON i.parent_id = closure.id
               WHERE closure.depth < ?
            )
-           SELECT DISTINCT i.id AS id, i.identifier AS identifier, i.parent_id AS parent_id,
-                  i.estimated_seconds AS estimated_seconds, i.status AS status
+           SELECT DISTINCT closure.root, i.id, i.identifier, i.parent_id, i.estimated_seconds, i.status
              FROM closure JOIN issues i ON i.id = closure.id`)
-      .all(rootId, MAX_TREE_DEPTH) as Array<{
-      id: string;
-      identifier: string;
-      parent_id: string | null;
-      estimated_seconds: number | null;
-      status: string;
-    }>;
+      .all(JSON.stringify(rootIds), MAX_TREE_DEPTH) as Array<{
+        root: string; id: string; identifier: string; parent_id: string | null; estimated_seconds: number | null; status: string;
+      }>;
     const byStatus = this.settings().byId;
-    return rows.map((row) => ({
-      id: row.id,
-      identifier: row.identifier,
-      parentId: row.parent_id,
-      estimatedSeconds: row.estimated_seconds ?? null,
-      status: row.status,
-      cancelled: byStatus.get(row.status)?.category === "cancelled",
-      done: byStatus.get(row.status)?.category === "done",
-    }));
+    const trees = new Map<string, PlanNode[]>();
+    for (const row of rows) {
+      const tree = trees.get(row.root) ?? [];
+      tree.push({
+        id: row.id, identifier: row.identifier, parentId: row.parent_id, estimatedSeconds: row.estimated_seconds ?? null,
+        status: row.status, cancelled: byStatus.get(row.status)?.category === "cancelled", done: byStatus.get(row.status)?.category === "done",
+      });
+      trees.set(row.root, tree);
+    }
+    return trees;
   }
 
-  /**
-   * One certified plan per issue. The labor is `timing.subtreePlan`, read through `timingFor` and
-   * never recomputed; the units, coverage and path are `planStructureOf` over the same subtree.
-   */
-  private planSummariesFor(rootIds: string[]): Map<string, PlanSummary> {
+  /** One certified plan per issue, without resolving display references or computing pairwise overlaps. */
+  planSummariesFor(rootIds: string[]): Map<string, PlanSummary> {
+    return this.summariesOf(rootIds, this.subtrees(rootIds));
+  }
+
+  private summariesOf(rootIds: string[], trees: Map<string, PlanNode[]>): Map<string, PlanSummary> {
     const timings = this.timingFor(rootIds, undefined, { telemetry: false });
+    const relations = this.planRelations([...trees.values()].flat());
     const out = new Map<string, PlanSummary>();
     for (const rootId of rootIds) {
-      const { nodes, edges, outside, labor } = this.planInputsOf(rootId, timings.get(rootId) ?? this.emptyTiming());
+      const { nodes, edges, outside, labor } = this.planInputsOf(rootId, timings.get(rootId) ?? this.emptyTiming(), trees.get(rootId), relations);
       out.set(rootId, { labor, ...planStructureOf(rootId, nodes, edges, outside, labor) });
     }
     return out;
   }
 
-  /**
-   * What a certified plan is computed over: the subtree's nodes, its in-subtree `blocks` edges,
-   * the blockers outside it, and the labor (`timing.subtreePlan`, never recomputed). Read by
-   * `planSummariesFor` and by `forecast`, which walks the same unit graph with other weights.
-   */
+  private planRelations(subtree: PlanNode[]) {
+    const rows = this.stmt(`SELECT r.blocker_id, r.blocked_id, b.identifier AS blocker_identifier, b.status AS blocker_status
+      FROM relations r JOIN issues b ON b.id = r.blocker_id
+      WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(subtree.map(node => node.id))) as Array<{
+        blocker_id: string; blocked_id: string; blocker_identifier: string; blocker_status: string;
+      }>;
+    const byBlocked = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const group = byBlocked.get(row.blocked_id) ?? [];
+      group.push(row);
+      byBlocked.set(row.blocked_id, group);
+    }
+    return byBlocked;
+  }
+
+  /** The same subtree, blockers and labor feed the certified plan and the forecast. */
   private planInputsOf(
     rootId: string,
     timing: IssueTiming,
+    subtree = this.subtreeRows(rootId),
+    relations = this.planRelations(subtree),
   ): { nodes: Map<string, PlanNode>; edges: PlanEdge[]; outside: CrossSubtreeBlocker[]; labor: PlanLabor } {
-    const subtree = this.subtreeRows(rootId);
     const nodes = new Map(subtree.map((node) => [node.id, node]));
-    const ids = subtree.map((node) => node.id);
-    const placeholders = ids.map(() => "?").join(",");
-    const relationRows = this.db
-      .prepare(
-        `SELECT r.blocker_id AS blocker_id, r.blocked_id AS blocked_id, b.identifier AS blocker_identifier,
-                b.status AS blocker_status
-           FROM relations r JOIN issues b ON b.id = r.blocker_id
-          WHERE r.type = 'blocks' AND r.blocked_id IN (${placeholders})`,
-      )
-      .all(...(ids as never[])) as Array<{ blocker_id: string; blocked_id: string; blocker_identifier: string; blocker_status: string }>;
+    const relationRows = subtree.flatMap(node => relations.get(node.id) ?? []);
     const edges: PlanEdge[] = [];
     const outside: CrossSubtreeBlocker[] = [];
     for (const relation of relationRows) {
@@ -8134,6 +8231,34 @@ export class WorkspaceStore {
     };
   }
 
+  /** The agent sees the same coordination messages on the CLI and in get_task. */
+  agentContextCoordination(issue: Issue, options?: { openByPath?: ReadonlyMap<string, DatabaseSync> }) {
+    const result = agentCoordination(this, issue, options);
+    const observed = detectObservedOverlaps(this, issue, options);
+    const releaseRequested = releaseRequestedFor(this, issue.id, { ...options, observed });
+    const overlaps = observed.overlaps;
+    const reviews = reviewBrief(this, issue, options);
+    if (!releaseRequested && !overlaps.length && !reviews.length) return result;
+    const guidanceLines = coordinationGuidanceLines({
+      ref: issue.identifier, reviews, speculative: result.coordination?.speculative, agreementRevoked: result.coordination?.agreementRevoked,
+      overlaps: overlaps.map(({ other, files }) => ({ otherRef: other.identifier, otherAgent: other.checkoutAgent, files })),
+      releaseRequested: releaseRequested && { ...releaseRequested, otherRef: releaseRequested.otherIdentifier },
+    });
+    return { ...result, coordination: { ...result.coordination, ...(reviews.length ? { reviews } : {}), ...(overlaps.length ? { overlaps } : {}),
+      ...(releaseRequested ? { releaseRequested } : {}), guidanceLines } };
+  }
+
+  decideOverlap(ref: string, otherRef: string, files: string[], decision: "defer" | "proceed",
+    actor: string, person?: PersonDecision) {
+    const prefix = ticketPrefix(otherRef);
+    const other = prefix && prefix !== this.prefix ? foreignTicket(prefix, otherRef, "link") : null;
+    const issueId = this.requireTarget(ref).id;
+    const ticket = other ?? this.requireTarget(otherRef);
+    return recordOverlapDecision(this, { issueId, files, decision, actor, person,
+      otherRepositoryId: other?.repositoryId ?? readStoredRepositoryId(this.db) ?? "local:" + this.slug,
+      otherIssueId: "issueId" in ticket ? ticket.issueId : ticket.id, otherIdentifier: ticket.identifier });
+  }
+
   /**
    * Atomic claim: wins iff status is in expectedStatuses
    * AND no unresolved blockers — otherwise a conflict that callers must treat
@@ -8156,8 +8281,8 @@ export class WorkspaceStore {
      * explicit list are validated against the workspace's own vocabulary.
      */
     expectedStatuses?: readonly IssueStatus[],
-    opts: { stealIfIdleSeconds?: number; overrideReason?: string; attempt?: AttemptOptions } = {},
-  ): Issue {
+    opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions } = {},
+  ): Issue & PickupFeedback {
     if (!agent?.trim()) throw new StapleError("validation", "agent is required for checkout");
     assertAttemptOptions(opts.attempt);
     if (opts.attempt?.outcome !== undefined) {
@@ -8169,7 +8294,8 @@ export class WorkspaceStore {
      * the reason is mandatory exactly as it is for `request-changes`, so an
      * override can never be triggered by adding one boolean to a script.
      */
-    const overrideReason = opts.overrideReason === undefined ? undefined : opts.overrideReason.trim();
+    const overrideReason = opts.override === false ? undefined
+      : opts.overrideReason?.trim() ?? (opts.override ? "" : undefined);
     if (overrideReason !== undefined && overrideReason.length === 0) {
       throw new StapleError(
         "validation",
@@ -8193,7 +8319,10 @@ export class WorkspaceStore {
       if (this.isActiveStatus(row.status) && row.checkout_agent === agent) {
         // crash-recovery re-claim: the open attempt stays open, or a new one resumes an ended one
         this.attempts().reclaimed(row, agent, opts.attempt);
-        return this.toIssue(row);
+        const issue = this.toIssue(row);
+        const { coordination } = agentCoordination(this, issue);
+        const { overlapWarnings } = overlapFeedback(this, issue.id);
+        return { ...issue, ...pickupFeedback(issue.identifier, coordination?.speculative, overlapWarnings ?? [], undefined, reviewBrief(this, issue)) };
       }
       /**
        * A milestone is a container, a plan's horizon included: the queue expands it to its open
@@ -8269,6 +8398,26 @@ export class WorkspaceStore {
           },
         );
       }
+      // Check inside the claiming transaction. A stale takeover is also a new start,
+      // while resuming one's own claim above remains possible after a late overlap.
+      const starting = freshClaim || (row.checkout_agent !== null && stealIfIdleSeconds !== undefined);
+      const deferral = starting ? activeDeferralFor(this, row.id) : null;
+      if (deferral && overrideReason === undefined) {
+        throw new StapleError("conflict", row.identifier + " is deferred for " + deferral.otherIdentifier + ".",
+          { reason: "overlap_deferred", deferral });
+      }
+      const prediction = starting ? predictOverlap(this, this.toIssue(row)) : null;
+      if (prediction?.held && overrideReason === undefined) {
+        throw new StapleError("conflict", row.identifier + " overlaps " + prediction.overlaps.map(pair => pair.other.identifier).join(", ")
+          + '. Ask a person before taking it with --override -m "<why>".',
+          { code: "overlap_hold", reason: "overlap_hold", overlaps: prediction.overlaps, policy: "hold" });
+      }
+      // An ordinary first claim in a workspace without coordination retains its
+      // historical payload. Once there is work to compare, say when we could not.
+      const skipped = prediction?.predictionSkipped && (dependencies.hasTypedGates || this.labFlagState("coordination").effective
+        || prediction.policy === "hold" || this.stmt("SELECT 1 FROM issues WHERE checkout_agent IS NOT NULL LIMIT 1").get())
+        ? prediction.predictionSkipped : null;
+      const feedback = pickupFeedback(row.identifier, dependencies.speculative.get(row.id), prediction?.overlaps ?? [], skipped, reviewBrief(this, this.toIssue(row)));
       /**
        * THE ORDER GUARD (STA-168), and its position is the whole design, exactly
        * as the gate guard's above is:
@@ -8314,6 +8463,11 @@ export class WorkspaceStore {
        */
       const emitOverride = (): void => {
         if (overrideReason === undefined) return;
+        if (deferral || prediction?.held) {
+          this.emitEvent({ kind: "overlap_overridden", actor: agent, issueId: row.id,
+            payload: { identifier: row.identifier, reason: overrideReason, deferral, overlaps: prediction?.overlaps ?? [] } });
+          if (!contracts && !crossHeld.length && !order?.expected.length) return;
+        }
         if (contracts) {
           this.emitEvent({ kind: "contract_overridden", actor: agent, issueId: row.id,
             payload: { identifier: row.identifier, contracts, reason: overrideReason } });
@@ -8348,6 +8502,8 @@ export class WorkspaceStore {
         });
       };
       const now = this.journal.mutationAt();
+      // Contracts this checkout steps over with an override: their pins wait for the agreement.
+      const awaitingAgreement = new Set(overrideReason !== undefined ? (contracts ?? []).map(hold => hold.producer) : []);
       const placeholders = expected.map(() => "?").join(",");
       const claimed = this.db
         .prepare(
@@ -8452,12 +8608,13 @@ export class WorkspaceStore {
                   actor: agent,
                 });
                 emitOverride();
+                pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
                 this.attempts().stolen(stolen, agent, this.factsOf(row), opts.attempt);
                 // Transition site 4 of 5. A takeover is a fresh start by a new
                 // agent; if the epic went quiet in the meantime it must light up
                 // again, attributed to whoever took over.
                 this.recomputeAncestorStatuses(stolen, agent);
-                return this.toIssue(stolen);
+                return { ...this.toIssue(stolen), ...feedback };
               }
             }
             // Too fresh to steal, or we lost the race — refuse against whatever
@@ -8509,13 +8666,19 @@ export class WorkspaceStore {
         actor: agent,
       });
       emitOverride();
+      /**
+       * One pin per contract or may-affect edge that has none yet (`source-verdicts.ts`): two
+       * indexed reads in this transaction and never git, so pickup stays fast. A pin resolves to
+       * a revision later, on a machine that can read the source.
+       */
+      pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have
       // missed the common case entirely.
       this.recomputeAncestorStatuses(claimed, agent);
-      return this.toIssue(claimed);
+      return { ...this.toIssue(claimed), ...feedback };
     });
   }
 
@@ -9357,7 +9520,7 @@ export class WorkspaceStore {
       : { items: this.listIssues(filters), hasMore: false };
     const ids = items.map((i) => i.id);
     const blockersByIssue = this.unresolvedBlockersFor(ids);
-    const { contracts, crossBlockers } = resolveGates(this);
+    const { contracts, crossBlockers, speculative } = resolveGates(this);
     const queuedByIssue = this.queuedByFor(ids);
     const gatesByIssue = this.gateFor(ids);
     /**
@@ -9379,7 +9542,7 @@ export class WorkspaceStore {
      * instead of the parent sinking to the bottom.
      */
     // Read once and handed to the resolver, so the BLOCKED bucket and the effective order agree.
-    const effective = this.queue().effectiveQueue({ actor: assignee ?? null, crossBlockers, contracts });
+    const effective = this.queue().effectiveQueue({ actor: assignee ?? null, crossBlockers, contracts, speculative });
     const effectiveByIssue = new Map(effective.rows.map((row) => [row.issueId, row]));
     const planPositions = new Map(
       this.queue().entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition]),
@@ -9434,7 +9597,7 @@ export class WorkspaceStore {
        */
       const category = this.categoryOf(issue.status);
       if (entry.queuedBy || category === "gated") queued.push(entry);
-      else if (issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
+      else if (row?.eligibility === "blocked" || issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
       else ready.push(entry);
     }
     // Stable by construction: equal ranks fall back to the index `issuesQuery`

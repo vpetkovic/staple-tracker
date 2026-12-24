@@ -61,7 +61,10 @@ export const PROTOCOL_MIN = 1;
  */
 // Protocol 5 adds externalResource, externalLink and externalStack. Older readers
 // refuse pages containing those entities rather than silently discarding them.
-export const PROTOCOL_MAX = 5;
+// Protocol 6 adds `verdict`, the consumer's create-only source verdict log. Same terms: this
+// Worker is deployed first, and a page or fold holding a verdict is refused to a client below 6
+// with `protocol_unsupported` and `requiredProtocol: 6`.
+export const PROTOCOL_MAX = 6;
 
 /**
  * The binding constraint on batch size is D1's queries-per-Worker-invocation limit:

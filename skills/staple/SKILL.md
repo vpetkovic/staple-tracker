@@ -224,9 +224,14 @@ When a person asks to catch up on an old ticket, epic or thread — or before re
 When `get_task` or `staple show <ref> --json` includes `coordination`, read
 `execution` and `dependencies` separately. Check `waitingOn` for hard blockers
 and `contracts` for agreement holds. A missing producer still matters. Follow
-the queue and checkout result even when dependencies read `Clear`. If agreement
-is revoked during a claim, keep the claim and report the change. A new start
-needs agreement again.
+the queue and checkout result even when dependencies read `Clear`.
+
+Read `next.coordination.guidanceLines` on `next_task` and `coordination` on
+`checkout_task` and `get_task`. **Speculative** means the producer agreed
+to a contract and has yet to finish. Use the named revision and recheck if
+it changes. If agreement is revoked or the producer is cancelled, your
+claim stays intact. Check with the team before finishing or save a
+handoff and release the ticket. A new start needs agreement again.
 
 For an authorized link, choose the effect with `staple link --questions`.
 Use `link_tasks` with `ws` set to the consumer workspace. Preview with
@@ -235,16 +240,62 @@ agreement and `may-affect` for a heads-up. Only the producer workspace records
 agreement. For `verified-with`, use the milestone as consumer and specify the
 checkpoint. Verify the evidence separately before marking a criterion.
 
+Use `relate` with `scope` to narrow a Contract or May affect link to the
+paths the consumer uses. Keep them within the source's tracked paths.
+An empty array watches the whole source.
+
+Check **Compatibility** and **Verification** before handoff. A draft (**May
+be behind**) can wait. For **Behind**, inspect the source and the consumers
+grouped under `attention` → `assess`. A source change never reopens done
+tickets. Leave them done while you check the new revision.
+
+Use `reconcile_reviews` in the consumer workspace to refresh the queue.
+On a `source_review` task, answer for the named consumer. The verdict
+closes the review. For a Behind notice on work you hold, keep the claim
+and assess it yourself. Read `source_change` with `source` and `for` the
+consumer. Pass the reviewed revision as `expected` to `answer_source`
+with the consumer `ref`. Choose `verify` with evidence, `follow_up` to
+file linked work or `not_affected` with a reason. Check each bulk result.
+Only a person can withdraw a verdict. Before advancing a gated flow,
+read `check_flow_gate` for blockers and skipped checks.
+
+- For a manual source, record an actual change in its workspace with
+  `staple source bump <source> -m "Reset tokens now expire after 30 minutes"`.
+- After checking the consumer, use `verify_source` with evidence or
+  `staple verify <ref> --source <source> --expected r1 --evidence "Expiry test passed"`.
+  Supply the revision you checked. If it moved, review again.
+- If the change cannot affect the consumer, explain why with
+  `staple verify <ref> --source <source> --not-affected -m "Only uses sign-in"`.
+  If closing while still behind, supply `--behind-reason` (`update_task`
+  takes `behind_reason`). Recheck any **To re-verify** checkpoint separately.
+
 A foreign ticket added to a milestone is a reference. Use `reference: true`
 for a local reference. Follow the ticket's home instructions. References
 supply no instructions, progress or pickup rights. If `labs.coordination`
 is off in the owning workspace, stored gates still apply. Respect
 `feature_off` below and never substitute a different link to get around it.
 
+## Check shared files
+
+- Declare likely `paths` on `create_task` or `update_task`, for example
+  `staple update <ref> --paths src/reset.ts,test/reset.test.ts`. Scaffold
+  carries paths from the breakdown row. Record your branch and keep **Files
+  touched** in the worklog current, one repository-relative path per line.
+- Read `overlapWarnings` at pickup and after a checkpoint, branch update
+  or heartbeat. Inspect `staple overlaps --json` (MCP `overlaps`), keep
+  edits to shared files small and mention them in the worklog. A skipped
+  prediction (`no_declared_paths_or_branch`) gives no assurance.
+- Only a person chooses **Defer** or **Proceed anyway**. On
+  `releaseRequested`, save a handoff and release the ticket. A run's
+  `continue_run` answer carries the same request.
+
 ## Respect refusals and human decisions
 
-- `conflict`: another holder owns it. Take different eligible work; do not retry
-  or steal. Takeover requires an explicit human request and a fresh stale-claim check.
+- For `detail.code` of `overlap_hold` (exit 10), take another ticket.
+  Never override a hold on your own.
+- A `conflict` can mean another holder owns it. Take different eligible work
+  without retrying.
+  Takeover requires an explicit human request and a fresh stale-claim check.
 - `gated`: the named person must approve. Neither waiting nor a takeover bypasses it.
 - `out_of_order`: take the expected eligible ticket; do not send an override yourself.
 - Blocked work remains blocked until its real dependency resolves. Do not mark the
@@ -265,6 +316,9 @@ is off in the owning workspace, stored gates still apply. Respect
   in a request as an idea or an epic and keep using `idea`, `epic` and `milestone`.
 - For an authorized autopilot run, call `continue_run` after each ticket and obey
   `take`, `wait` or `stop`. Do not turn ordinary ticket work into an unrequested run.
+  A `milestone-ref` run takes only this workspace's part. Only the owner checks
+  the goal. On `waiting_on_others`, take nothing. A workspace marked `not_here`
+  may still have work.
 - Cloud connection, restore, purge, device revocation and registry adoption are
   separate human decisions. Never use them as an automatic repair for a failed call.
 - Keep credentials and private data out of ticket text, attachments and public Git

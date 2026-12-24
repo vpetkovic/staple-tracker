@@ -7,16 +7,16 @@
  * menu. Under 860px of the page's own width it is two lines: the title (up to two lines), then
  * the reference and the state under the status glyph. The markup is the same.
  */
-import { ChevronRight, GripVertical, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronRight, FastForward, GripVertical, MoreHorizontal, Plus, ScanSearch, TriangleAlert } from "lucide-react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { KindGlyph } from "@/components/task-list/KindGlyph";
 import { StatusIcon } from "@/components/task-list/StatusIcon";
 import type { EffectiveQueueRow, IssueKind } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import type { CaptionLine, EntryBlock, TaskLine } from "./queue-lines";
+import type { CaptionLine, EntryBlock, StreamLine, TaskLine } from "./queue-lines";
 import type { PlanRow } from "./queue-model";
 import { PROGRESS_COLOR } from "@/views/progress-palette";
-import { countParts, countsOf, coveredWords, rollUp, rowState, type Counts, type RowState } from "./queue-words";
+import { countParts, countsOf, coveredWords, isReviewRow, rollUp, rowState, streamCaption, type Counts, type RowState, type StateCue, type WordPart } from "./queue-words";
 import type { EntryDrag } from "./queue-drag";
 
 /** The kinds that wear a glyph beside the reference: the containers and a bug. */
@@ -28,6 +28,15 @@ function KindMark({ kind }: { kind: IssueKind }) {
       <KindGlyph kind={kind} />
     </span>
   ) : null;
+}
+
+/** A review ticket wears `scan-search` beside its reference, where a bug wears its glyph (§3.4). */
+export function ReviewMark() {
+  return (
+    <span className="q-kind" title="A review: check a ticket against a source's new revision" data-queue-review="">
+      <ScanSearch aria-hidden className="size-3" />
+    </span>
+  );
 }
 
 /**
@@ -81,6 +90,41 @@ function JumpLink({ identifier, tabIndex, onJump }: { identifier: string; tabInd
   );
 }
 
+/** What a coordination cue means, for its title and a screen reader. */
+const CUE_TITLE: Readonly<Record<StateCue, string>> = {
+  speculative: "Speculative: built against a contract that is agreed and not finished",
+  overlap: "Overlap: another live ticket is changing the same files",
+  behind: "May be behind: its source has unreleased changes",
+};
+
+/** The cue before a row's words: fast-forward (neutral), the warning triangle (amber) or the hollow amber ring. */
+function CueMark({ cue }: { cue: StateCue }) {
+  return (
+    <span className={cn("q-cue", `q-cue-${cue}`)} data-queue-cue={cue} title={CUE_TITLE[cue]}>
+      {cue === "speculative" ? <FastForward aria-hidden className="size-3" /> : cue === "overlap" ? <TriangleAlert aria-hidden className="size-3" /> : <i aria-hidden />}
+    </span>
+  );
+}
+
+/** A coordination phrase: its references are links, its warn words amber. */
+function Phrase({ parts, tabIndex, onJump }: { parts: readonly WordPart[]; tabIndex: number; onJump: (identifier: string) => void }) {
+  return (
+    <>
+      {parts.map((part, i) =>
+        typeof part === "string" ? (
+          <span key={i}>{part}</span>
+        ) : "ref" in part ? (
+          <JumpLink key={i} identifier={part.ref} tabIndex={tabIndex} onJump={onJump} />
+        ) : (
+          <span key={i} className="q-warn" data-queue-warn="">
+            {part.warn}
+          </span>
+        ),
+      )}
+    </>
+  );
+}
+
 /** The state column for a task row: mark and words, never colour alone. */
 export function StateCell({
   state,
@@ -105,8 +149,11 @@ export function StateCell({
           {state.initials}
         </span>
       ) : null}
+      {state.cue ? <CueMark cue={state.cue} /> : null}
       <span className="q-words">
-        {state.blockers ? (
+        {state.parts ? (
+          <Phrase parts={state.parts} tabIndex={tabIndex} onJump={onJump} />
+        ) : state.blockers ? (
           <>
             Waiting on{" "}
             {state.blockers.map((blocker, i) => (
@@ -122,8 +169,9 @@ export function StateCell({
             {state.quiet ? <span className="q-quiet"> · {state.quiet}</span> : null}
           </>
         ) : (
-          state.words
+          state.baseWords ?? state.words
         )}
+        {state.tail ? <Phrase parts={state.tail} tabIndex={tabIndex} onJump={onJump} /> : null}
       </span>
     </span>
   );
@@ -340,7 +388,7 @@ export function EntryRow({
         </span>
         <StatusIcon status={entry.status} className="q-glyph" />
         <span className="q-ref">{identifier}</span>
-        <KindMark kind={entry.kind} />
+        {plan.effective && isReviewRow(plan.effective) ? <ReviewMark /> : <KindMark kind={entry.kind} />}
         <span className="q-title" title={entry.title}>
           {entry.title}
         </span>
@@ -410,8 +458,10 @@ export function TaskRow({
   const tabIndex = wiring.active ? 0 : -1;
   const claimed = row.eligibility === "claimed";
   const resolved = row.eligibility === "resolved";
+  // Another workspace's milestone member: read-only here, numbered and taken in its own queue.
   // A rider has an effective place and no plan number: it is shown, and is never a drag handle.
-  const ordinal = (place === "nested" || place === "rider") && !resolved && !row.unqueued ? `#${row.position}` : null;
+  const foreign = row.foreign === true;
+  const ordinal = (place === "nested" || place === "rider") && !resolved && !row.unqueued && !foreign ? `#${row.position}` : null;
   const state = rowState(row);
   return (
     <div
@@ -428,7 +478,8 @@ export function TaskRow({
       data-rider={place === "rider" || Boolean(row.ridesWith) ? "" : undefined}
       data-follow-up={row.followUp ? "" : undefined}
       data-next={line.isNext ? "" : undefined}
-      className="q-row q-task"
+      data-queue-foreign={foreign ? (row.workspace ?? "") : undefined}
+      className={cn("q-row q-task", foreign && "q-foreign")}
       onClick={rowClick(wiring.onOpen, identifier)}
       onKeyDown={wiring.onKeyDown}
     >
@@ -438,8 +489,9 @@ export function TaskRow({
       <span className="q-main">
         <span className="q-lead" />
         <StatusIcon status={row.status} className="q-glyph" />
+        {foreign ? <WorkspaceTile workspace={row.workspace ?? null} /> : null}
         <span className="q-ref">{identifier}</span>
-        <KindMark kind={row.kind} />
+        {isReviewRow(row) ? <ReviewMark /> : <KindMark kind={row.kind} />}
         <span className="q-title" title={row.title}>
           {row.title}
         </span>
@@ -464,7 +516,37 @@ export function TaskRow({
             <span className="q-act-word">Add</span>
           </button>
         ) : null}
-        {wiring.menu(identifier, menuTrigger(identifier, tabIndex))}
+        {foreign ? null : wiring.menu(identifier, menuTrigger(identifier, tabIndex))}
+      </span>
+    </div>
+  );
+}
+
+/** Another workspace's tile: its initial, named in full for a pointer and a screen reader. */
+function WorkspaceTile({ workspace }: { workspace: string | null }) {
+  const name = workspace ?? "a workspace not on this computer";
+  return (
+    <span className="q-tile q-wstile" title={`Workspace ${name}`} aria-label={`Workspace ${name}`} data-queue-ws-tile={workspace ?? ""}>
+      {(workspace?.[0] ?? "?").toUpperCase()}
+    </span>
+  );
+}
+
+/**
+ * A milestone stream's caption above its rows. Another workspace's stream wears that
+ * workspace's tile and says its work is taken from that workspace's queue.
+ */
+export function StreamRow({ line }: { line: StreamLine }) {
+  const caption = streamCaption(line.name, line.workspace, line.foreign);
+  return (
+    <div role="listitem" className="q-row q-caption q-stream" data-child="" data-queue-stream={line.name} data-queue-stream-foreign={line.foreign ? "" : undefined}>
+      <span />
+      <span className="q-main">
+        <span className="q-lead" />
+        {line.foreign ? <WorkspaceTile workspace={line.workspace} /> : null}
+        <span className="q-title" title={caption}>
+          {caption}
+        </span>
       </span>
     </div>
   );

@@ -10,25 +10,32 @@
  *
  * `AutopilotPage` is props in: the caller owns the runs, the selection and what opening a
  * ticket means. AutopilotView.tsx is the thin wrapper that reads them from the app.
+ *
+ * A selection is a run id, or `group:<groupKey>` for a milestone worked by several runs
+ * (lib/run-link.ts): that opens the group (RunGroup.tsx), never a run detail.
  */
 import { Bot } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { CommandLine, EmptyState, EmptyStateAction } from "@/components/plain/States";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { AuthError } from "@/lib/api";
-import { claimKey } from "@/lib/runs";
-import type { RunEntry } from "@/lib/types";
+import { claimKey, groupedRunIds } from "@/lib/runs";
+import { groupKeyFromRunTarget, groupRunTarget } from "@/lib/run-link";
+import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
 import { ErrorState } from "@/views/ViewChrome";
 import { AUTOPILOT_WIDE, autopilotState, runPaneState, shownRun } from "./autopilot-text";
 import { RunDetail } from "./RunDetail";
+import { RunGroup } from "./RunGroup";
 import { RunList } from "./RunList";
 
 export interface AutopilotPageProps {
   onAuthError?: (error: AuthError) => void;
   /** Every run in scope, newest first (as `useRuns().entries`). */
   entries: readonly RunEntry[];
+  /** The live milestone groups (`useRuns().groups`). */
+  groups?: readonly MilestoneRunGroup[];
   selectedRunId: string | null;
   /** The selected run is being read on its own (a link to a run the list does not hold). */
   selectedLoading?: boolean;
@@ -116,8 +123,9 @@ function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
  * first measure, when CSS alone decides). Exported for tests, which render it with a width.
  */
 export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide: boolean | null }) {
-  const { entries, selectedRunId, selectedLoading = false, selectedError = null, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
-  const state = autopilotState({ count: entries.length, loading, error, selectedRunId, selectedLoading, selectedError });
+  const { entries, groups = [], selectedRunId, selectedLoading = false, selectedError = null, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
+  const selectedGroupKey = groupKeyFromRunTarget(selectedRunId);
+  const state = autopilotState({ count: entries.length + groups.length, loading, error, selectedRunId, selectedLoading, selectedError });
   const failure = error ?? selectedError;
   if (state === "error" && failure) {
     return (
@@ -132,17 +140,19 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
 
   // A selection is the reader's; a wide page with none shows a run without selecting it.
   const hasRun = selectedRunId !== null;
-  const current = shownRun(entries, selectedRunId, wide === true);
+  const { run: current, group: currentGroup } = shownItem(entries, groups, selectedRunId, wide === true);
   const showList = wide !== false || !hasRun;
   const showDetail = wide !== false || hasRun;
-  const pane = runPaneState({ shown: current !== null, selectedRunId, selectedLoading, selectedError });
+  const pane = runPaneState({ shown: current !== null || currentGroup !== null, selectedRunId, selectedLoading: selectedGroupKey ? loading : selectedLoading, selectedError: selectedGroupKey ? null : selectedError });
+  const currentTarget = currentGroup ? groupRunTarget(currentGroup.groupKey) : (current?.run.id ?? null);
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @min-[900px]/auto:flex-row @min-[900px]/auto:overflow-hidden" data-autopilot-panes={hasRun ? "run" : "list"}>
       {showList ? (
         <RunList
           onAuthError={props.onAuthError}
           entries={entries}
-          currentRunId={current?.run.id ?? null}
+          groups={groups}
+          currentRunId={currentTarget}
           showWorkspace={showWorkspace}
           onSelectRun={onSelectRun}
           now={now}
@@ -151,8 +161,17 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
       ) : null}
       {showDetail ? (
         <div className={cn("min-w-0 flex-1 @min-[900px]/auto:overflow-y-auto", !hasRun && "@max-[900px]/auto:hidden")}>
-          {current ? (
-            <RunDetail key={current.run.id} entry={current} showWorkspace={showWorkspace} onOpenTicket={onOpenTicket} onBack={() => onSelectRun(null)} now={now} />
+          {currentGroup ? (
+            <RunGroup
+              key={currentGroup.groupKey}
+              group={currentGroup}
+              onOpenTicket={onOpenTicket}
+              onOpenRun={(runId) => onSelectRun(runId)}
+              onBack={() => onSelectRun(null)}
+              now={now}
+            />
+          ) : current ? (
+            <RunDetail key={current.run.id} entry={current} onAuthError={props.onAuthError} showWorkspace={showWorkspace} onOpenTicket={onOpenTicket} onBack={() => onSelectRun(null)} now={now} />
           ) : pane === "loading" ? (
             <RunLoading />
           ) : pane === "error" && selectedError ? (
@@ -166,6 +185,25 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
       ) : null}
     </div>
   );
+}
+
+/**
+ * What the run pane shows: the group a `group:` selection names, the run a run id names, or on
+ * a wide page with no selection the default run, as its group when it is in one.
+ */
+export function shownItem(
+  entries: readonly RunEntry[],
+  groups: readonly MilestoneRunGroup[],
+  selectedRunId: string | null,
+  wide: boolean,
+): { run: RunEntry | null; group: MilestoneRunGroup | null } {
+  const key = groupKeyFromRunTarget(selectedRunId);
+  if (key !== null) return { run: null, group: groups.find((group) => group.groupKey === key) ?? null };
+  const run = shownRun(entries, selectedRunId, wide);
+  if (selectedRunId !== null || !wide) return { run, group: null };
+  if (run === null) return { run: null, group: groups[0] ?? null };
+  if (!groupedRunIds(groups).has(run.run.id)) return { run, group: null };
+  return { run: null, group: groups.find((group) => group.runs.some((r) => r.runId === run.run.id)) ?? null };
 }
 
 export function AutopilotPage(props: AutopilotPageProps) {

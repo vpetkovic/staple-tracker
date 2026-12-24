@@ -19,8 +19,11 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { autopilotSentence } from "@/components/autopilot/AutopilotBadge";
 import { StatusIcon } from "@/components/task-list";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { useOptionalSession, type StapleSession } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { isActiveGate } from "@/lib/derived-queued";
@@ -48,11 +51,14 @@ import {
   primaryItem,
   statusItems,
   type ActionId,
+  type WriteCall,
 } from "./plain-actions";
 import { contextOf, type Feedback, type IssueActionsController } from "./use-issue-actions";
 
 export {
   actionContextOf,
+  behindRefusal,
+  behindSources,
   contextOf,
   openBlockerCount,
   unreachableBlockers,
@@ -61,6 +67,55 @@ export {
   type Feedback,
   type IssueActionsController,
 } from "./use-issue-actions";
+
+/**
+ * `Mark done while behind its source?` (I-STA-9 §4.6): a small confirmation with a required
+ * reason, recorded with the status write as `behindReason`. The ticket is not reopened later by
+ * the source moving; the reason is what the record keeps.
+ */
+export function CloseBehindDialog({ controller }: { controller: IssueActionsController }) {
+  const call = controller.closingBehind;
+  const [reason, setReason] = useState("");
+  const id = useId();
+  if (!call || call.route !== "action") return null;
+  const sources = call.confirmBehind ?? [];
+  const close = () => {
+    setReason("");
+    controller.cancelClosingBehind();
+  };
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !controller.busy) close(); }}>
+      <DialogContent data-close-behind="" className="sm:max-w-[440px]">
+        <DialogHeader>
+          <DialogTitle>Mark done while behind its source?</DialogTitle>
+          <DialogDescription>
+            {sources.length === 1 ? `It is behind ${sources[0]}.` : `It is behind ${sources.join(", ")}.`} The reason is recorded with the change.
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          className="grid gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!reason.trim() || call.route !== "action" || call.payload.type !== "status") return;
+            const sent: WriteCall = { ...call, confirmBehind: undefined, payload: { ...call.payload, behindReason: reason.trim() } };
+            controller.cancelClosingBehind();
+            setReason("");
+            void controller.run(sent);
+          }}
+        >
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${id}-reason`}>Reason</Label>
+            <Textarea id={`${id}-reason`} autoFocus required value={reason} onChange={(event) => setReason(event.target.value)} className="text-base md:text-body" placeholder="Why it is done although its source moved" />
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={close}>Cancel</Button>
+            <Button type="submit" disabled={!reason.trim() || controller.busy} data-close-behind-confirm="">Mark done</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
 /** Touch-sized rows for every menu the detail renders. */
 const MENU_ITEM = "pointer-coarse:min-h-11";
@@ -183,6 +238,7 @@ export function PrimaryAction({
   reviewLabel?: string;
 }) {
   const chosen = primaryItem(contextOf(detail, controller));
+  if (!chosen) return null;
   const item = primaryEntry(chosen, controller.run, onReview);
   const label = item.id === "review" ? reviewLabel : item.id === "reopen" ? reopenLabel : undefined;
   const Icon = ICON[item.id];
@@ -224,7 +280,7 @@ export function SheetActions({
 }) {
   const idea = isIdeaDetail(detail) ? planRecordOf(detail)!.idea : null;
   const plan = opensPlan(detail) && !isActiveGate(detail.gate);
-  const reason = !idea && !plan ? primaryItem(contextOf(detail, controller)).disabledReason : null;
+  const reason = !idea && !plan ? primaryItem(contextOf(detail, controller))?.disabledReason ?? null : null;
   return (
     <div data-detail-actionbar="" className="staple-detail-actionbar flex shrink-0 flex-col gap-2 border-t bg-card px-4 pt-2.5">
       <ActionRefusal controller={controller} className="max-h-[40dvh] overflow-y-auto" />
@@ -704,7 +760,7 @@ function SlotItem({ notice, detail, controller }: { notice: SlotNotice; detail: 
 function MergedNotice({ offer, detail, controller }: { offer: Extract<SlotNotice, { kind: "merged-pr" }>["offer"]; detail: IssueDetail; controller: IssueActionsController }) {
   const keys = offer.merged.map((link) => link.resource.key.slice(link.resource.key.lastIndexOf("#")));
   // When the primary already is Mark done, the line points at it instead of drawing a second one.
-  const primaryIsDone = primaryItem(contextOf(detail, controller)).id === "done";
+  const primaryIsDone = primaryItem(contextOf(detail, controller))?.id === "done";
   return (
     <DetailNotice
       tone="ok"

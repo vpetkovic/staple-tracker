@@ -1,5 +1,6 @@
 /**
- * THE AUTOPILOT VIEW: `?view=autopilot`, and `?view=autopilot&run=<run id>` for one run.
+ * THE AUTOPILOT VIEW: `?view=autopilot`, `?view=autopilot&run=<run id>` for one run, and
+ * `?view=autopilot&run=group:<groupKey>` for a milestone several runs work (lib/run-link.ts).
  *
  * The page (AutopilotPage.tsx) is props in; this is where the app's state meets it. The runs
  * are the root's one read (`useRuns`), the selected run is the address's (`session.run`, set
@@ -13,6 +14,7 @@
 import { useMemo } from "react";
 import { useNow } from "@/detail/parts";
 import type { AuthError } from "@/lib/api";
+import { groupKeyFromRunTarget } from "@/lib/run-link";
 import { useRunEntry, useRuns } from "@/lib/runs";
 import { isAllWorkspaces, useSession } from "@/lib/session";
 import { AutopilotPage } from "./AutopilotPage";
@@ -21,7 +23,8 @@ export function AutopilotView({ onAuthError }: { onAuthError: (error: AuthError)
   const runs = useRuns();
   const session = useSession();
   const now = useNow();
-  const read = useRunEntry(session.run, onAuthError);
+  // A group is in the runs read already; only a run id is ever read on its own.
+  const read = useRunEntry(groupKeyFromRunTarget(session.run) === null ? session.run : null, onAuthError);
   const linked = read.entry;
   const entries = useMemo(
     () => (linked && !runs.entries.some((entry) => entry.run.id === linked.run.id) ? [...runs.entries, linked] : runs.entries),
@@ -31,6 +34,7 @@ export function AutopilotView({ onAuthError }: { onAuthError: (error: AuthError)
     <AutopilotPage
       onAuthError={onAuthError}
       entries={entries}
+      groups={runs.groups}
       selectedRunId={session.run}
       selectedLoading={read.loading}
       selectedError={read.error ?? null}

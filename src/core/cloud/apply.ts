@@ -44,6 +44,7 @@
  * dropped"*: this build does not resurrect a newer build's field, but it also
  * cannot delete one, because it never writes a full row.
  */
+import { normalizePaths } from "../ticket-paths.js";
 import { coordinationPayload, typedEdges } from "./coordination-fields.js";
 import { milestoneStreams, milestoneTables, reconcileStoredStreams, writeMilestoneCoordination, writeTypedEdges } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -68,6 +69,7 @@ import { ORIGIN_RELEASING_STATUSES, StapleError, holdsLiveOrigin, normalizeTitle
 import { type OwnRevision, holderYields, oweSettlement, ownClaimSeq, ownOriginClaimSeq, ownRevisionOf, ownRevisions, ownValueClaimSeq } from "./claims.js";
 import { applyAttempt, applyAttemptTransition } from "./apply-attempts.js";
 import { applyExternal } from "./apply-external.js";
+import { applyVerdict } from "./apply-verdicts.js";
 import { applyAttachment } from "./apply-attachments.js";
 import { writeEventRow } from "../event-row.js";
 import { placeRevision, sameRevision, summaryAt } from "./revision-placement.js";
@@ -146,6 +148,7 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   gateResolvedBy: col("gate_resolved_by"),
   gateResolvedAt: col("gate_resolved_at"),
   pickupHold: col("pickup_hold", "json"),
+  paths: col("paths", "json"),
   source: col("source", "json"),
   gateRecalledBy: col("gate_recalled_by", "json"),
   gateReleased: col("gate_released", "bool"),
@@ -206,6 +209,7 @@ export const SPARSE_ISSUE_FIELDS: ReadonlySet<string> = new Set([
   "planTicketNumber",
   "planExplored",
   "pickupHold",
+  "paths",
   "gateRecalledBy",
   "source",
 ]);
@@ -670,6 +674,8 @@ export function applyToDatabase(db: DatabaseSync, input: ApplyInput): boolean {
       return applyExternal(db, input);
     case "attachment":
       return applyAttachment(db, input);
+    case "verdict":
+      return applyVerdict(db, input);
     case "conflict":
       /**
        * Not applied by this build, and not an error either.
@@ -2172,6 +2178,24 @@ export function splitDocumentKey(entityId: string): [string, string] {
   return [entityId.slice(0, slash), entityId.slice(slash + 1)];
 }
 
+// Protocol 6 rejects a scope on a local item in "typed". A sibling field keeps
+// that list readable by older clients. Bind watches to the original link so a
+// stale snapshot cannot narrow a replacement link between the same tickets.
+export function relationScopes(db: DatabaseSync, owner: string) {
+  const rows = db.prepare(`SELECT blocker_id AS issueId, type, created_at AS createdAt, scope
+    FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect') AND scope IS NOT NULL
+    ORDER BY blocker_id, type`).all(owner) as Array<{ issueId: string; type: string; createdAt: string; scope: string }>;
+  return rows.map(row => ({ ...row, scope: JSON.parse(row.scope) as string[] }));
+}
+
+export function validRelationScopes(value: unknown): value is ReturnType<typeof relationScopes> {
+  if (!Array.isArray(value)) return false;
+  try {
+    return value.every(row => row && typeof row.issueId === "string" && typeof row.createdAt === "string"
+      && (row.type === "contract" || row.type === "may-affect") && normalizePaths(row.scope)?.length);
+  } catch { return false; }
+}
+
 /**
  * The whole blocker set for one blocked issue.
  *
@@ -2185,14 +2209,22 @@ function applyRelation(db: DatabaseSync, input: ApplyInput): boolean {
   const blockedBy = input.payload.blockedBy;
   const typed = typedEdges(input.entityId, input.payload.typed);
   if ("typed" in input.payload && !typed) return false;
-  if (!Array.isArray(blockedBy) && !typed) return false;
+  const scope = input.payload.scope;
+  if (scope !== undefined && !validRelationScopes(scope)) return false;
+  if (!Array.isArray(blockedBy) && !typed && !scope) return false;
   if (!issueExists(db, input.entityId)) throw new ReferentMissing(`issue ${input.entityId}`);
   // Defer the operation as a unit. A foreign endpoint need not be present here.
   for (const edge of typed ?? []) {
     if (!edge.repositoryId && !issueExists(db, edge.issueId)) throw new ReferentMissing(`issue ${edge.issueId} (producer of ${input.entityId})`);
   }
   if (Array.isArray(blockedBy)) writeBlockers(db, input.entityId, blockedBy, input);
+  const watches = scope ?? (typed ? relationScopes(db, input.entityId) : undefined);
   if (typed) writeTypedEdges(db, input.entityId, typed);
+  if (watches) {
+    if (!typed) db.prepare("UPDATE relations SET scope = NULL WHERE blocked_id = ? AND scope IS NOT NULL").run(input.entityId);
+    const set = db.prepare("UPDATE relations SET scope = ? WHERE blocked_id = ? AND blocker_id = ? AND type = ? AND created_at = ?");
+    for (const row of watches) set.run(JSON.stringify(normalizePaths(row.scope)), input.entityId, row.issueId, row.type, row.createdAt);
+  }
   // A folded snapshot can combine two offline choices before either writer
   // has settled their conflict. Keep the stricter gate active until the
   // resolution replaces both sets. Never suppress advisory edges.

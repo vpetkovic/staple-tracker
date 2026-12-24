@@ -343,7 +343,7 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 111 tools with these annotations and output schemas", async () => {
+  it("exposes exactly these 119 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -404,6 +404,15 @@ describe("tool inventory", () => {
         },
         hasOutputSchema: true,
       },
+      {
+        name: "verify_source",
+        annotations: { title: "Verify source", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: false,
+      },
+      { name: "source_change", annotations: { title: "See what changed", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "answer_source", annotations: { title: "Answer source review", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "check_flow_gate", annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "reconcile_reviews", annotations: { title: "Reconcile source reviews", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       {
         name: "update_task",
         annotations: {
@@ -633,6 +642,7 @@ describe("tool inventory", () => {
         annotations: { title: "Relate tickets", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
         hasOutputSchema: false,
       },
+      { name: "relate", annotations: { title: "Relate tickets", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
       {
         name: "set_blocked_by",
         annotations: {
@@ -963,6 +973,16 @@ describe("tool inventory", () => {
         hasOutputSchema: true,
       },
       {
+        name: "overlaps",
+        annotations: { title: "List overlaps", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "overlap_decide",
+        annotations: { title: "Decide overlap", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
         name: "next_task",
         annotations: { title: "Next task", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
@@ -1283,7 +1303,7 @@ describe("tool inventory", () => {
     ]);
   });
 
-  it("marks exactly the forty-three read tools readOnlyHint: true", async () => {
+  it("marks exactly the read tools readOnlyHint: true", async () => {
     const tools = await harness.listTools();
     const readOnly = tools.filter((t) => t.annotations?.readOnlyHint === true).map((t) => t.name);
     expect(readOnly).toEqual([
@@ -1299,6 +1319,8 @@ describe("tool inventory", () => {
       "calibration_cohorts",
       // Forecasts: a read.
       "forecast",
+      "source_change",
+      "check_flow_gate",
       "list_comments",
       "get_document",
       "list_document_revisions",
@@ -1323,6 +1345,7 @@ describe("tool inventory", () => {
       // R2c (STA-168): reading the plan, and asking what to take next, write
       // nothing — `next_task` resolves the order, it does not claim anything.
       "list_queue",
+      "overlaps",
       "next_task",
       // Autopilot runs: reading a run and its stop decision ends nothing.
       "run_status",
@@ -2173,6 +2196,10 @@ describe("tool response shapes (31/31)", () => {
       // `staple forecast --json` and `/api/forecast`.
       "forecast",
       "create_task",
+      // Verified against CLI and HTTP in verify-source.test.ts.
+      "verify_source",
+      // Exercised over stdio in phase4-review-tasks-cli-mcp.test.ts.
+      "source_change", "answer_source", "check_flow_gate", "reconcile_reviews", "relate",
       "update_task",
       "set_estimate",
       // Pinned in test/ticket-pull-requests-surfaces.test.ts, against `staple branch --json`.
@@ -2268,6 +2295,8 @@ describe("tool response shapes (31/31)", () => {
       // STA-168: the seven queue tools are pinned in test/queue-surfaces.test.ts,
       // against the CLI and HTTP projections of the same shape.
       "list_queue",
+      "overlaps",
+      "overlap_decide",
       "next_task",
       "enqueue_task",
       "dequeue_task",

@@ -11,6 +11,7 @@
  */
 import { parseArgs } from "node:util";
 import { attentionKindLabel, attentionList, scopedAttention, attentionText, dismissAttention, hubAttentionSources, type AttentionList } from "../core/attention.js";
+import { primeStanding } from "../core/coordination/standing.js";
 import { hideDraftIdentifiers } from "../core/plan.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
@@ -33,7 +34,7 @@ staple attention dismiss <ref|run-id|key>
   run notice or a cross-workspace unblock. A gate, a review, a blocker, a pull
   request row, a silent claim and a conflict leave the list when someone acts on them.`;
 
-export function runAttentionCommand(rest: string[]): void {
+export async function runAttentionCommand(rest: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -65,13 +66,13 @@ export function runAttentionCommand(rest: string[]): void {
   if (values.hub) {
     const opened = new Map<string, WorkspaceStore>();
     try {
-      list = attentionList(
-        hubAttentionSources((slug) => {
-          const store = resolveWorkspace({ ws: slug }).store;
-          opened.set(slug, store);
-          return store;
-        }),
-      );
+      const sources = hubAttentionSources((slug) => {
+        const store = resolveWorkspace({ ws: slug }).store;
+        opened.set(slug, store);
+        return store;
+      });
+      await primeStanding([...opened.values()]);
+      list = attentionList(sources);
     } finally {
       for (const store of opened.values()) if (store.db.isOpen) store.db.close();
     }
@@ -79,6 +80,7 @@ export function runAttentionCommand(rest: string[]): void {
     const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
     const peers: WorkspaceStore[] = [];
     try {
+      await primeStanding([store]);
       list = scopedAttention(store, slug => {
         const peer = resolveWorkspace({ ws: slug }).store;
         peers.push(peer);

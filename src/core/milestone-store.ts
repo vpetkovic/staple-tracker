@@ -26,7 +26,10 @@
  * here, and it builds no view.
  */
 import { z } from "zod";
-import { checkpointEdit, checkpointFacts, checkpointIds, checkpointTicket, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
+import { checkpointEdit, checkpointFacts, checkpointIds, checkpointPlacement, checkpointTicket, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
+import { standingFromMemory } from "./coordination/standing.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
+import { stapleHome } from "../config/home.js";
 import { milestoneCheckpointLinks, milestoneReferences, milestoneStreams, reconcileStoredStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
 import { foreignTicket, referenceCandidate } from "./workspace-tickets.js";
 import { editedStreams, parseStreamEdit } from "./milestone-streams.js";
@@ -71,7 +74,10 @@ import {
   isGoalMet,
   judgeCriterion,
   parseEvidence,
+  parseRevisionSnapshots,
+  type RevisionSnapshot,
   placeCriterionMarks,
+  type CriterionMark,
 } from "./milestone-goal.js";
 import { COMPARE_MAX_REFS } from "./plan-rollup.js";
 import type { PlanStep } from "./plan-steps.js";
@@ -218,8 +224,13 @@ export type MilestoneCriteriaCheck = Omit<MilestoneGoal, "pace">;
 export interface MarkCriterionInput {
   criterionId?: string;
   verdict: CriterionVerdict;
-  /** An issue reference, `<ref>:<document key>`, or free text; a `met` mark needs at least one. */
+  /**
+   * An issue reference, `<ref>:<document key>`, an `https://` URL, `attachment:<id>`,
+   * `revision:<ref>@<revision>`, or free text; a `met` mark needs at least one.
+   */
   evidence?: readonly string[];
+  /** The source revisions the mark was judged against (`milestone-goal.ts`). */
+  revisions?: readonly RevisionSnapshot[] | null;
   note?: string | null;
   /**
    * A follow-up ticket for an `unmet` criterion. Created by the marker's live goal run over
@@ -493,7 +504,7 @@ export class MilestoneStore {
   // ---------- meta + revision ----------
 
   private meta(id: string): MetaRow | undefined {
-    return this.db.prepare(`SELECT ${META_COLUMNS} FROM milestone_meta WHERE issue_id = ?`).get(id) as
+    return this.store.stmt(`SELECT ${META_COLUMNS} FROM milestone_meta WHERE issue_id = ?`).get(id) as
       | MetaRow
       | undefined;
   }
@@ -531,8 +542,8 @@ export class MilestoneStore {
   // ---------- members ----------
 
   private memberRows(milestoneId: string): MemberRow[] {
-    return this.db
-      .prepare(`${MEMBER_SELECT} WHERE m.milestone_id = ? ORDER BY m.rank`)
+    return this.store
+      .stmt(`${MEMBER_SELECT} WHERE m.milestone_id = ? ORDER BY m.rank`)
       .all(milestoneId) as unknown as MemberRow[];
   }
 
@@ -716,16 +727,14 @@ export class MilestoneStore {
   }
 
   /** The identifier of an issue by id, or null when there is none. */
-  private identifierOf(id: string): string | null {
-    const index = this.treeIndex();
+  private identifierOf(id: string, index = this.treeIndex()): string | null {
     if (index !== null) return index.byId.get(id)?.identifier ?? null;
     return (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? null;
   }
 
-  private ancestorIds(id: string): string[] {
+  private ancestorIds(id: string, index = this.treeIndex()): string[] {
     const out: string[] = [];
     let current = id;
-    const index = this.treeIndex();
     for (let depth = 0; depth < MAX_TREE_DEPTH; depth += 1) {
       const row =
         index !== null
@@ -843,9 +852,8 @@ export class MilestoneStore {
    * numbers for every milestone at once, which is why `list` builds it once and
    * hands it to each row rather than resolving the queue per milestone.
    */
-  private queueFacts(): QueueFacts {
+  private queueFacts(readers?: PeerReaders, milestoneId?: string): QueueFacts {
     const queue = this.store.queue();
-    const effective = queue.effectiveQueue({ memberOrder: true });
     /**
      * `next` is the row a pickup scoped to the milestone takes (`queue next --scope`,
      * `run continue`): the plan's rows in effective order first, then its unqueued work
@@ -854,20 +862,20 @@ export class MilestoneStore {
      */
     return {
       planPositionOf: new Map(queue.entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition])),
-      nextOf: effective.memberNext!,
+      nextOf: queue.milestoneNext(readers, milestoneId),
     };
   }
 
-  private view(id: string, facts: QueueFacts = this.queueFacts()): MilestoneView {
-    const { base, openIds } = this.baseView(id, facts);
+  private view(id: string, readers?: PeerReaders): MilestoneView {
+    const { base, openIds } = this.baseView(id, this.queueFacts(readers, id));
     const view = { ...base, remaining: this.remainingOf(openIds, this.store.remainingForecasts(openIds)) };
     // A horizon its plan holds open says so in both flag states: protection, never hidden (design/plan.md, "Feature flag").
     const horizon = this.store.isHorizon(id);
     const held = horizon ? this.store.plan().holdOf(id) : 0;
     const steps = horizon && this.store.planningOn() ? { planSteps: this.store.plan().planStepsOf(id) } : {};
-    const { references, streams, inactiveStreams } = milestoneGroups(this.store, id, view.members);
+    const { references, streams, inactiveStreams } = milestoneGroups(this.store, id, view.members, undefined, readers);
     const links = milestoneCheckpointLinks(this.db, id);
-    const checkpointLinks = links.length ? checkpointViews(this.store, id, view.milestone.acceptanceCriteria, links) : [];
+    const checkpointLinks = links.length ? checkpointViews(this.store, id, view.milestone.acceptanceCriteria, links, readers) : [];
     const checkpointEdges = checkpointLinks.flatMap(link => link.checkpoint === null ? [] : [{ from: link.identifier, checkpoint: link.checkpoint }]);
     return {
       ...view,
@@ -876,7 +884,7 @@ export class MilestoneStore {
       ...(references.length ? { references } : {}),
       ...(checkpointLinks.length ? { checkpointLinks } : {}),
       ...(checkpointEdges.length ? { coordination: { checkpointEdges } } : {}),
-      goal: this.goalOf(id, view),
+      goal: this.goalOf(id, view, readers),
       ...(held > 0 ? { heldByPlan: held } : {}),
       ...steps,
     };
@@ -926,9 +934,10 @@ export class MilestoneStore {
     const identifierOf = new Map(rows.map((row) => [row.issue_id, row.identifier]));
 
     // A list shows only the count, so it skips each member's ancestor walk.
+    const tree = options.members === false ? null : this.treeIndex();
     const members: MilestoneMemberRow[] = options.members === false ? [] : rows.map((row, index) => {
-      const nestedUnder = this.ancestorIds(row.issue_id).find((ancestor) => memberIds.has(ancestor)) ?? null;
-      const parent = row.parent_id === null ? null : this.identifierOf(row.parent_id);
+      const nestedUnder = this.ancestorIds(row.issue_id, tree).find((ancestor) => memberIds.has(ancestor)) ?? null;
+      const parent = row.parent_id === null ? null : this.identifierOf(row.parent_id, tree);
       return {
         issueId: row.issue_id,
         identifier: row.identifier,
@@ -980,13 +989,18 @@ export class MilestoneStore {
 
   /** The leaves under a milestone's members, each once, and the open ones among them. */
   private leavesOf(rows: readonly MemberRow[]): { progress: MilestoneProgress; openIds: string[] } {
+    // A source review is pickup work only, even if explicitly added or nested under a member.
+    const reviews = this.store.inScope("milestones.reviews", () => new Set(
+      this.store.stmt("SELECT id FROM issues WHERE origin_kind = 'source_review'").all().map(row => row.id),
+    ));
+    rows = rows.filter(row => !reviews.has(row.issue_id));
     const nodes: ProgressNode[] = rows.map((row) => ({
       id: row.issue_id,
       parentId: row.parent_id,
       category: this.category(row.status),
     }));
     const index = this.treeIndex();
-    const descendantsByMember = new Map(rows.map((row) => [row.issue_id, this.descendants(row.issue_id, index)]));
+    const descendantsByMember = new Map(rows.map((row) => [row.issue_id, this.descendants(row.issue_id, index).filter(node => !reviews.has(node.id))]));
     const leaves = milestoneLeaves(nodes, descendantsByMember);
     const openIds = leaves
       .filter((node) => node.category !== "done" && node.category !== "cancelled")
@@ -1000,9 +1014,9 @@ export class MilestoneStore {
   }
 
   /** One milestone, one shape. `validation` for a non-milestone, `not_found` for nothing. */
-  get(ref: string): MilestoneView {
+  get(ref: string, readers?: PeerReaders): MilestoneView {
     this.assertKindConfigured();
-    return this.store.readScope(() => this.view(this.requireMilestone(ref, false).id));
+    return this.store.readScope(() => this.view(this.requireMilestone(ref, false).id, readers));
   }
 
   /**
@@ -1016,15 +1030,24 @@ export class MilestoneStore {
     return this.store.readScope(() => this.listInScope(options));
   }
 
-  private listInScope(options: { all?: boolean; horizons?: boolean }): MilestoneListRow[] {
+  /** Select snapshot owners without constructing a queue and forecast before the Git read. */
+  listedIds(options: { all?: boolean; horizons?: boolean }): string[] {
+    return this.store.readScope(() => this.listedRows(options).map(row => row.id));
+  }
+
+  private listedRows(options: { all?: boolean; horizons?: boolean }) {
     const planningOn = this.store.planningOn();
     const rows = this.store.stmt(`SELECT id, status FROM issues WHERE kind = ? AND
         (? = 0 OR plan_rank IS NULL OR EXISTS (SELECT 1 FROM milestone_meta m WHERE m.issue_id = issues.id AND m.target_date IS NOT NULL))`)
       .all(MILESTONE_KIND, planningOn ? 1 : 0) as Array<{ id: string; status: string }>;
+    const horizonIds = options.horizons === false && planningOn ? this.store.plan().horizonIds() : null;
+    return rows.filter((row) => (options.all === true || !this.store.isResolvedStatus(row.status)) && !horizonIds?.has(row.id));
+  }
+
+  private listInScope(options: { all?: boolean; horizons?: boolean }): MilestoneListRow[] {
+    const listed = this.listedRows(options);
     // One resolver read for the whole list, not one per milestone.
     const facts = this.queueFacts();
-    const horizonIds = options.horizons === false && planningOn ? this.store.plan().horizonIds() : null;
-    const listed = rows.filter((row) => (options.all === true || !this.store.isResolvedStatus(row.status)) && !horizonIds?.has(row.id));
     // Each milestone's walk once, then one forecast read for every open leaf of every one.
     const bases = listed.map((row) => this.baseView(row.id, facts, { members: false }));
     const forecasts = this.store.remainingForecasts([...new Set(bases.flatMap((b) => b.openIds))]);
@@ -1101,14 +1124,27 @@ export class MilestoneStore {
    * Whether one piece of evidence holds: a ticket while it is done, a document while it
    * exists. `markedAt` is when it was cited, for `lapsed`.
    */
-  private evidenceItem(value: string, markedAt: string, factOf: ReturnType<typeof checkpointFacts>, tickets?: TicketCitation[]): EvidenceItem {
+  private evidenceItem(value: string, markedAt: string, factOf: ReturnType<typeof checkpointFacts>, tickets?: TicketCitation[], local: string | null = null): EvidenceItem {
     const parsed = parseEvidence(value, !!tickets);
-    if (parsed.kind === "text") return { ...parsed, status: null, holds: true, problem: null, lapsed: false };
+    // A note, a CI run's URL and a revision snapshot are what they say, and always hold.
+    if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") {
+      return { ...parsed, status: null, holds: true, problem: null, lapsed: false };
+    }
+    if (parsed.kind === "attachment") {
+      // A mark cites only a file that exists, so a cited file that is gone was there and has lapsed.
+      const exists = this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!);
+      return exists
+        ? { ...parsed, status: null, holds: true, problem: null, lapsed: false }
+        : { ...parsed, status: null, holds: false, problem: `attachment ${parsed.target} is gone`, lapsed: true };
+    }
     const ticket = parsed.kind === "ticket" && tickets?.find(item => item.identifier === parsed.ref);
     if (ticket) {
       const fact = factOf(ticket);
-      const problem = fact.unavailable ? `${fact.identifier} · ${fact.unavailable}`
-        : fact.done ? null : `${fact.identifier} is ${fact.status}, not done`;
+      // Another workspace's ticket: open, the checkpoint waits on it; not here, it is unknown here.
+      const foreign = ticket.repositoryId !== local;
+      const problem = fact.unavailable === "Not on this computer" ? `${fact.identifier} · ${fact.unavailable}, unknown here`
+        : fact.unavailable ? `${fact.identifier} · ${fact.unavailable}`
+        : fact.done ? null : foreign ? `waits on ${fact.identifier} (${fact.status})` : `${fact.identifier} is ${fact.status}, not done`;
       return { ...parsed, ref: fact.identifier, status: fact.status, holds: fact.done, problem, lapsed: fact.lapsed };
     }
     if (parsed.kind === "ticket" && tickets) {
@@ -1155,7 +1191,7 @@ export class MilestoneStore {
    * Each criterion of the milestone as a check reads it now: the stop rules of a goal run
    * read this (`run-store.ts`), and it is the criteria half of every view's `goal`.
    */
-  criteriaCheck(ref: string): MilestoneCriteriaCheck {
+  criteriaCheck(ref: string, readers?: PeerReaders): MilestoneCriteriaCheck {
     this.assertKindConfigured();
     const issue = this.requireMilestone(ref, false);
     const texts = issue.acceptanceCriteria ?? [];
@@ -1167,16 +1203,18 @@ export class MilestoneStore {
       ...superseded.map((mark) => ({ mark, reason: "superseded" as const })),
     ].sort((a, b) => a.mark.position - b.mark.position);
     const factOf = checkpointFacts(this.store, [...placed.values()].flatMap(mark =>
-      (mark.tickets ?? []).map(ticket => ({ ticket, since: mark.markedAt }))));
-    const criteria = texts.map((text, index) => {
+      (mark.tickets ?? []).map(ticket => ({ ticket, since: mark.markedAt }))), readers);
+    const local = readStoredRepositoryId(this.db);
+    const judgedAll = texts.map((text, index) => {
       const mark = placed.get(index + 1) ?? null;
-      const judged = judgeCriterion(index + 1, text, mark, (mark?.evidence ?? []).map(value => this.evidenceItem(value, mark!.markedAt, factOf, mark!.tickets)));
+      const judged = judgeCriterion(index + 1, text, mark, (mark?.evidence ?? []).map(value => this.evidenceItem(value, mark!.markedAt, factOf, mark!.tickets, local)));
       if (!ids[index]) return judged;
       const waitingOn = mark?.criterion === text && mark.verdict === "met" && !judged.evidence.some(item => item.lapsed)
         ? judged.evidence.flatMap(item => item.kind === "ticket" && item.status !== null && !item.holds && item.ref ? [item.ref] : [])
         : [];
       return { ...judged, criterionId: ids[index], ...(waitingOn.length ? { waitingOn } : {}) };
     });
+    const criteria = ids.length ? this.checkpointLapses(issue.id, texts, ids, judgedAll, placed, readers) : judgedAll;
     const counts = goalCounts(criteria);
     return {
       criteria,
@@ -1190,6 +1228,79 @@ export class MilestoneStore {
     };
   }
 
+  /** The tickets Verified with each checkpoint position, by portable identity. */
+  private checkpointTickets(milestoneId: string, words: readonly string[], ids: string[]) {
+    const linked = new Map<number, Array<{ repositoryId: string; issueId: string }>>();
+    for (const link of milestoneCheckpointLinks(this.db, milestoneId)) {
+      const position = checkpointPlacement(link, words, ids);
+      if (position === null) continue;
+      linked.set(position, [...linked.get(position) ?? [], { repositoryId: link.repositoryId, issueId: link.issueId }]);
+    }
+    return linked;
+  }
+
+  /**
+   * A met checkpoint lapses to To re-verify when a source it was judged against moved,
+   * confirmed, after the mark: a revision in its snapshot, or a source a ticket Verified with it
+   * uses. A draft (May be behind) never lapses one. Git revisions are read from what this
+   * process last loaded (`standingFromMemory`), never by running git here. A lapsed checkpoint
+   * reads `unknown`, so the goal is not met until it is verified again.
+   */
+  private checkpointLapses(milestoneId: string, words: readonly string[], ids: string[], criteria: GoalCriterion[],
+    placed: ReadonlyMap<number, CriterionMark>, readers?: PeerReaders): Array<GoalCriterion & { toReverify?: boolean }> {
+    const met = criteria.filter(criterion => criterion.verdict === "met");
+    if (!met.length) return criteria;
+    const linked = this.checkpointTickets(milestoneId, words, ids);
+    const snapshots = met.flatMap(criterion => placed.get(criterion.position)?.revisions ?? []);
+    const consumers = met.flatMap(criterion => linked.get(criterion.position) ?? []);
+    if (!snapshots.length && !consumers.length) return criteria;
+    const standing = standingFromMemory(this.store, { snapshots, consumers }, readers);
+    return criteria.map(criterion => {
+      if (criterion.verdict !== "met") return criterion;
+      const mark = placed.get(criterion.position);
+      const edges = (linked.get(criterion.position) ?? []).flatMap(ticket => standing.uses(ticket));
+      const lapse = standing.lapse({ met: true, markedAt: mark?.markedAt ?? null, revisions: mark?.revisions ?? [] }, edges);
+      return lapse.toReverify ? { ...criterion, verdict: "unknown" as const, why: lapse.why, toReverify: true } : criterion;
+    });
+  }
+
+  /**
+   * The revisions a checkpoint is judged against when it is marked met without any given: each
+   * source the tickets Verified with it use, as this process last read it. A git source not
+   * read yet is left out; the web surface reads them first (`checkpointRevisions`).
+   */
+  private memoryCheckpointRevisions(milestoneId: string, words: readonly string[], position: number): RevisionSnapshot[] {
+    const tickets = this.checkpointTickets(milestoneId, words, checkpointIds(milestoneId, words)).get(position) ?? [];
+    if (!tickets.length) return [];
+    const standing = standingFromMemory(this.store, { consumers: tickets });
+    const out = new Map<string, RevisionSnapshot>();
+    for (const ticket of tickets) {
+      for (const edge of standing.uses(ticket)) {
+        const now = edge.now.revision;
+        if (!now || out.has(edge.source.key)) continue;
+        const read = parseRevisionSnapshots([{ sourceRepositoryId: edge.source.ref.repositoryId, sourceIssueId: edge.source.ref.issueId,
+          sourceIdentifier: edge.source.ref.identifier, commit: now.commit, digest: now.digest, number: now.number, tag: now.tag }]);
+        if (read?.[0]) out.set(edge.source.key, read[0]);
+      }
+    }
+    return [...out.values()];
+  }
+
+  /** `<workspace>:<ticket>` names a ticket in a workspace; null when the text is not that form. */
+  private qualifiedTicket(value: string): { identifier: string } | null {
+    const match = /^([A-Za-z0-9][A-Za-z0-9_-]*):([A-Za-z][A-Za-z0-9]*-\d+)$/.exec(value);
+    if (!match) return null;
+    const workspace = match[1]!.toLowerCase();
+    const ticket = checkpointTicket(this.store, match[2]!.toUpperCase());
+    const names = ticket.repositoryId === readStoredRepositoryId(this.db) ? [this.store.slug, this.store.prefix]
+      : withHub(stapleHome(), [] as string[], hub => (hub.prepare("SELECT slug, prefix FROM workspaces WHERE repository_id = ?")
+        .all(ticket.repositoryId) as Array<{ slug: string; prefix: string }>).flatMap(row => [row.slug, row.prefix]));
+    if (!names.some(name => name.toLowerCase() === workspace)) {
+      throw new StapleError("validation", `Evidence ${value}: ${ticket.identifier} is not in ${match[1]}.`, { evidence: value });
+    }
+    return { identifier: ticket.identifier };
+  }
+
   /**
    * Pace against the target date, from the certified plans `compare` reads: one per member
    * that is not nested under another member (a nested one is inside that member's plan).
@@ -1198,8 +1309,11 @@ export class MilestoneStore {
     const top = view.members.filter((member) => member.nestedUnder === null);
     const plans: MemberPlan[] = [];
     for (let index = 0; index < top.length; index += COMPARE_MAX_REFS) {
-      const chunk = top.slice(index, index + COMPARE_MAX_REFS).map((member) => member.issueId);
-      const plansOfChunk = this.store.comparePlans(chunk).plans;
+      const chunk = top.slice(index, index + COMPARE_MAX_REFS);
+      const summaries = this.store.planSummariesFor(chunk.map(member => member.issueId));
+      const plansOfChunk = chunk.map(member => ({
+        ref: member.identifier, status: member.status, ...summaries.get(member.issueId)!,
+      }));
       // Every unplanned ref of the chunk's plans in one read, not one lookup per ref.
       const unplanned = [...new Set(plansOfChunk.flatMap((plan) => plan.coverage.unplannedRefs))];
       const statusOf = new Map<string, string>();
@@ -1232,8 +1346,8 @@ export class MilestoneStore {
     return goalPace({ targetDate: view.milestone.targetDate, now: nowIso(), progress: view.progress, plans });
   }
 
-  private goalOf(id: string, view: Omit<MilestoneView, "goal" | "remaining">): MilestoneGoal {
-    return { ...this.criteriaCheck(id), pace: this.paceOf(view) };
+  private goalOf(id: string, view: Omit<MilestoneView, "goal" | "remaining">, readers?: PeerReaders): MilestoneGoal {
+    return { ...this.criteriaCheck(id, readers), pace: this.paceOf(view) };
   }
 
   /**
@@ -1277,10 +1391,22 @@ export class MilestoneStore {
       throw new StapleError("validation", "Evidence must be a list of tickets, documents or notes.");
     }
     if (input.note != null && typeof input.note !== "string") throw new StapleError("validation", "Supply a text note.");
+    const coordinated = this.store.labFlagState("coordination").effective;
+    // Marked met with nothing given, a checkpoint snapshots what its sources hold now.
+    const revisions = input.revisions == null
+      ? (input.revisions === undefined && input.verdict === "met" && coordinated ? this.memoryCheckpointRevisions(milestone.id, criteria, position) : [])
+      : parseRevisionSnapshots(input.revisions);
+    if (revisions === null) {
+      throw new StapleError("validation", "Each revision names its source (repository, issue and identifier) and a commit, digest, number or tag.");
+    }
     const tickets: TicketCitation[] = [];
     const portable = this.store.labFlagState("coordination").effective && readStoredRepositoryId(this.db);
     const evidence = (input.evidence ?? []).map((value) => value.trim()).filter(Boolean);
-    for (const value of evidence) {
+    for (const [index, given] of evidence.entries()) {
+      // A ticket named with its workspace (`fds:FDS-43`) is stored by its number, like any other.
+      const qualified = portable ? this.qualifiedTicket(given) : null;
+      if (qualified) evidence[index] = qualified.identifier;
+      const value = evidence[index]!;
       // Check foreign numbers before the legacy parser can accept SDK-3+1 as a note.
       // Saved notes and local provisional numbers keep their original interpretation.
       if (!portable && this.isReference(value)) {
@@ -1288,7 +1414,13 @@ export class MilestoneStore {
         throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
       }
       const parsed = parseEvidence(value, !!portable);
-      if (parsed.kind === "text") continue;
+      if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") continue;
+      if (parsed.kind === "attachment") {
+        if (!this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!)) {
+          throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
+        }
+        continue;
+      }
       if (parsed.kind === "ticket" && portable) {
         const { repositoryId, issueId, identifier } = checkpointTicket(this.store, parsed.ref!);
         if (identifier !== parsed.ref) {
@@ -1311,10 +1443,17 @@ export class MilestoneStore {
     if (input.verdict === "met" && evidence.length === 0) {
       throw new StapleError(
         "validation",
-        `A met criterion needs evidence: --evidence <ticket, ticket:document, or text> (${milestone.identifier} criterion ${position}).`,
+        `A met criterion needs evidence: --evidence <ticket, ticket:document, URL, attachment:<id>, revision:<ticket>@<revision>, or text> (${milestone.identifier} criterion ${position}).`,
       );
     }
     const text = criteria[position - 1]!;
+    if (coordinated && input.verdict === "unmet" && !input.note?.trim()) {
+      // Reopening a met checkpoint says why, so whoever met it can see what changed.
+      const held = Array.from(heldMarks(this.db, milestone.id), ([at, mark]) => ({ position: at, ...mark }));
+      if (placeCriterionMarks(criteria, held).placed.get(position)?.verdict === "met") {
+        throw new StapleError("validation", `Say why checkpoint ${position} of ${milestone.identifier} is reopened (--note).`);
+      }
+    }
     return this.journaled(() => {
       const runs = this.store.runs();
       const run = input.run != null ? runs.get(input.run) : actor === null ? null : runs.liveGoalRunOf(actor, milestone.id);
@@ -1342,6 +1481,7 @@ export class MilestoneStore {
         verdict: input.verdict,
         evidence,
         tickets,
+        revisions,
         note: input.note?.trim() ? input.note.trim() : null,
         markedBy: actor ?? "user",
         runId: run?.id ?? null,

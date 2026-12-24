@@ -5,11 +5,12 @@
  * Next and Files touched, as one new revision through `putDocument`, so history, events and
  * sync are a document write's. A section left out is written as its heading with nothing
  * under it: a thin handoff stays visible, and a run's handoff check (`checkpointedSince`)
- * still refuses it. A branch, when given, is set through `setTicketBranch`, the write
+ * still refuses it. A branch, when given, is set through `writeTicketBranch`, the write
  * `staple branch` makes, in the same transaction as the worklog: both land or neither does.
  */
+import { overlapFeedback, type OverlapFeedback } from "./coordination/overlap.js";
 import type { WorkspaceStore } from "./store.js";
-import { checkBranchName, setTicketBranch, ticketBranch, type TicketBranch } from "./ticket-branch.js";
+import { checkBranchName, writeTicketBranch, ticketBranch, type TicketBranch } from "./ticket-branch.js";
 import { StapleError, WORKLOG_KEY } from "./types.js";
 
 export interface CheckpointSections {
@@ -23,7 +24,7 @@ export interface CheckpointInput extends CheckpointSections {
   branch?: string;
 }
 
-export interface CheckpointResult {
+export interface CheckpointResult extends Partial<OverlapFeedback> {
   ref: string;
   key: typeof WORKLOG_KEY;
   revision: number;
@@ -65,10 +66,11 @@ export function writeCheckpoint(store: WorkspaceStore, ref: string, input: Check
     checkBranchName(input.branch);
   }
   const body = checkpointBody(input);
-  return store.journaled(() => {
+  const result = store.journaled(() => {
     const issue = store.getIssue(ref);
-    const branchChanged = input.branch !== undefined && setTicketBranch(store, issue.id, { branch: input.branch }, actor).changed;
+    const branchChanged = input.branch !== undefined && writeTicketBranch(store, issue.id, { branch: input.branch }, actor).changed;
     const { revision } = store.putDocument(issue.id, WORKLOG_KEY, body, { author: actor });
-    return { ref: issue.identifier, key: WORKLOG_KEY, revision, body, branch: ticketBranch(store, issue.id), branchChanged };
+    return { ref: issue.identifier, key: WORKLOG_KEY, revision, body, branch: ticketBranch(store, issue.id), branchChanged } as const;
   });
+  return { ...result, ...overlapFeedback(store, ref) };
 }

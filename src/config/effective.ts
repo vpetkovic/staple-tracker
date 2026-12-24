@@ -36,6 +36,7 @@ export interface EffectiveConfig {
     tailnetUrl: SettingView<string>;
     openDestination: SettingView<StapleConfig["openDestination"]>;
   };
+  sources: StapleConfig["sources"];
   connectors: Record<string, ConnectorReceipt>;
   /**
    * This computer's experiments as `config.json` stores them: the values chosen for this build's
@@ -72,6 +73,7 @@ export function effectiveConfig(): EffectiveConfig {
       tailnetUrl: { value: loaded.config.tailnetUrl, source: sourceOf("tailnetUrl") },
       openDestination: { value: loaded.config.openDestination, source: sourceOf("openDestination") },
     },
+    sources: loaded.config.sources,
     connectors: loaded.config.connectors,
     labs: { values: loaded.config.labs, unknownIds: loaded.unknownLabIds },
     unknownKeys: loaded.unknownKeys,

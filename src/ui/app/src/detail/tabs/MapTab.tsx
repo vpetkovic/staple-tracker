@@ -27,7 +27,7 @@ import { GraphCanvas, GraphPending, type GraphScope } from "@/views/graph/GraphC
 import { StaleLine } from "@/components/plain/States";
 import { useSession } from "@/lib/session";
 import { hasNoNumber, isIdeaDetail, planRecordOf } from "../plan-record";
-import { checkpointLines, memberFacts, milestoneDisclosure, lookupIn } from "../record/milestone-model";
+import { checkpointLines, memberFacts, milestoneDisclosure, lookupIn, speculativeTitles } from "../record/milestone-model";
 import { statusCategory } from "@/lib/settings";
 import { dayLabel } from "@/views/plan/plan-model";
 import { cn } from "@/lib/utils";
@@ -139,6 +139,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
   const view = detail.milestonePlan;
   const spec = useMemo(() => milestoneLanes(detail, session.issues.data), [detail, session.issues.data]);
   const usage = useMemo(() => mapSources(resource.data, view?.coordination?.sources), [resource.data, view]);
+  const speculative = useMemo(() => speculativeTitles(view?.coordination?.tickets), [view]);
   const laned = useMemo(() => {
     const graph = resource.data;
     if (!spec || !graph?.checkpoints || !graph.checkpointEdges) return spec;
@@ -188,8 +189,9 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
           },
           usedBy: (ws, id) => {
             const source = usage.get(id);
-            return source?.producer.workspace === ws && <UsedBy source={source} />;
+            return source?.producer.workspace === ws && <UsedBy source={source} compact />;
           },
+          speculative: (ws, id) => speculative.get(`${ws}/${id}`) ?? null,
         } : null}>
           {resource.data ? (
             <GraphCanvas graph={resource.data} hiddenByFilter={NO_HIDDEN} scope={{ ...scope, root: resource.data.scope.root }}

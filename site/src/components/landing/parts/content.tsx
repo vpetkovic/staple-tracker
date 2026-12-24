@@ -85,7 +85,7 @@ export const CHAPTERS: ChapterSpec[] = [
         accent: 'One page',
         points: [
           'Tasks are the work, in a list or as a graph of what waits on what.',
-          'A feature follows an idea to shipped on one page; a milestone gathers work from anywhere for a date.',
+          'Follow a feature from idea to shipment. Group work across workspaces in one milestone.',
           'A Labs experiment for the web UI, off until you turn it on. The CLI and MCP tools stay as they are.',
         ],
         link: {to: '/docs/unified-workflow', label: 'Tasks, Features and Milestones (Labs)'},
@@ -105,8 +105,8 @@ export const CHAPTERS: ChapterSpec[] = [
         accent: 'next',
         body: (
           <>
-            The pickup queue is the order agents take work in. An agent that asks what to take next gets the first
-            ticket in that order it can actually work. Rank never lifts a blocker or a live claim.
+            Agents take the first ready ticket in order. Once the SDK team agrees to a contract, the app agent can
+            start speculative work. If two tickets touch the same file, the queue can warn the agent or hold pickup.
           </>
         ),
         link: {to: '/docs/queue', label: 'The pickup queue'},
@@ -128,16 +128,15 @@ export const CHAPTERS: ChapterSpec[] = [
       {
         id: 'autopilot-runs',
         pill: 'Autopilot runs',
-        title: ['Ticket after ticket,', 'then stop.'],
-        accent: 'stop',
+        title: ['One milestone.', 'A run per workspace.'],
+        accent: 'workspace',
         body: (
           <>
-            A run lets one agent work an epic, a milestone or the whole queue, one ticket after another, until the work
-            is done, a budget runs out or something needs you. A run never merges: it leaves branches and draft pull
-            requests for you.
+            Each agent works its own queue within a budget. Watch the app and SDK runs together, pause them all
+            or stop them. Only the workspace that owns the milestone checks the goal.
           </>
         ),
-        link: {to: '/docs/runs', label: 'Autopilot runs'},
+        link: {to: '/docs/runs#run-a-milestone-across-workspaces', label: 'Run a shared milestone'},
         scene: <AutopilotRun fade="none" />,
       },
       {
@@ -182,9 +181,8 @@ export const CHAPTERS: ChapterSpec[] = [
         accent: 'done',
         body: (
           <>
-            A milestone gathers epics and tickets from anywhere in the tree without moving them, and gives them an
-            order, a target date and a goal. The goal is a list of criteria, and each one is judged with evidence: met,
-            unmet or unknown.
+            Set a target date and judge each checkpoint with evidence. With coordination enabled in Labs, a change
+            to a watched path shows which tickets need review. Verify the work, then check the milestone evidence again.
           </>
         ),
         link: {to: '/docs/milestones', label: 'Milestones and goals'},
@@ -215,7 +213,7 @@ export const COMPARE: {term: string; tracker: string; staple: string}[] = [
 
 export const FACTS: {value: string; label: string}[] = [
   {value: '1', label: 'SQLite file per repository: no account, no server to run'},
-  {value: '65', label: 'MCP tools, each calling the same store method as the CLI'},
+  {value: '119', label: 'MCP tools, each calling the same store method as the CLI'},
   {value: '6', label: 'views in the web UI, from Tasks to Analytics'},
   {value: '0', label: 'network calls until you opt in to sync or live usage checks'},
 ];
@@ -259,12 +257,23 @@ export const FAQ: {question: string; answer: ReactNode; link: {to: string; label
     question: 'Can two agents take the same ticket?',
     answer: (
       <>
-        No. The claim is atomic: when two agents race for one ticket, exactly one gets it, and the other is told to
-        pick a different one. A ticket with{' '}
-        <Link to="/docs/epics-and-dependencies">open blockers</Link> cannot be claimed at all.
+        No. Only one agent gets the claim. If two different tickets touch the same file, staple checks for{' '}
+        <Link to="/docs/queue#file-overlaps">file overlaps</Link> using branches, worklogs and declared paths.
+        You can ask one agent to hand off or let both proceed.
       </>
     ),
     link: {to: '/docs/working-a-ticket', label: 'How an agent works a ticket'},
+  },
+  {
+    question: 'How do I know if an SDK change affects a shipped app?',
+    answer: (
+      <>
+        Enable cross-workspace coordination in Labs and choose the paths the app watches. When a release changes
+        those files, open <strong>See what changed</strong> to review the impact. Verify the app, file a follow-up
+        or explain why it’s unaffected. The shipped ticket stays done.
+      </>
+    ),
+    link: {to: '/docs/milestones#review-watched-paths', label: 'Review changes to watched paths'},
   },
   {
     question: 'Where do my tickets live? Do I need an account?',

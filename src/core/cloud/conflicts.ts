@@ -133,7 +133,7 @@ import {
   COMMENT_COLUMNS,
   ISSUE_COLUMNS,
   PROJECT_COLUMNS,
-  applyToDatabase,
+  applyToDatabase, relationScopes, validRelationScopes,
   operationToInput,
   splitDocumentKey,
   type ApplyInput,
@@ -257,7 +257,7 @@ function policy(entity: string, key: string): FieldPolicy | null {
       if (key === "updatedAt" || key === "updated_at") return named("updated_at");
       return null;
     case "relation":
-      return key === "typed" ? named("typed") : null;
+      return key === "typed" || key === "scope" ? named(key) : null;
     case "milestone":
       // Home membership, references and stream order are independent collections.
       if (key === "members" || key === "refs" || key === "streams" || key === "checkpointLinks") return { name: key };
@@ -294,7 +294,8 @@ function policy(entity: string, key: string): FieldPolicy | null {
       return (ATTEMPT_END_FIELDS as readonly string[]).includes(key) ? { name: "end" } : null;
     /**
      * Not screened, and each for its own reason. `documentRevision` rows are
-     * *"immutable once written"*; a `lease` is arbitrated by the server's fencing token, not by this
+     * *"immutable once written"*, and so are `verdict` rows (`source-verdicts.ts`): a second
+     * verdict is another id, never a second value of the same field; a `lease` is arbitrated by the server's fencing token, not by this
      * device; and a `conflict` operation is itself the resolution machinery.
      */
     default:
@@ -359,6 +360,7 @@ function readField(
       return row === undefined ? { present: false, value: null } : { present: true, value: row.v };
     }
     case "relation":
+      if (name === "scope") return { present: true, value: relationScopes(db, entityId) };
       return { present: true, value: name === "gates" ? relationGates(db, entityId) : readTypedEdges(db, entityId) };
     case "milestone":
       if (name === "checkpointLinks") return { present: true, value: milestoneCheckpointLinks(db, entityId) };
@@ -984,7 +986,7 @@ function contest(
     if (horizonDerived && DERIVATION_COMPANIONS.includes(named.name)) continue;
     const endUnit = op.entity === "attempt" && named.name === "end";
     const remoteValue = endUnit ? attemptEndValue({ ...(local.value as Record<string, unknown>), ...op.payload }) : carried;
-    if ((op.entity === "milestone" && (named.name === "refs" || named.name === "streams" || named.name === "checkpointLinks")) || (op.entity === "relation" && named.name === "typed")) {
+    if ((op.entity === "milestone" && (named.name === "refs" || named.name === "streams" || named.name === "checkpointLinks")) || (op.entity === "relation" && (named.name === "typed" || named.name === "scope"))) {
       if (sameValue(coordinationRows(local.value), coordinationRows(remoteValue))) continue;
     } else if (sameValue(local.value, remoteValue)) continue;
     // An orphan end and a real end, or an end and a state that is not one, are settled by the
@@ -1491,6 +1493,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     }
     if (conflict.entity === "relation" && conflict.field === "gates" && request.choice === "custom") {
       throw new StapleError("validation", "Choose the local or remote dependency set, then edit individual relations.");
+    }
+    if (conflict.entity === "relation" && conflict.field === "scope" && !validRelationScopes(chosen)) {
+      throw new StapleError("validation", "Choose a valid list of watched paths.");
     }
     if (conflict.entity === "relation" && conflict.field === "typed" && !typedEdges(conflict.entityId, chosen)) {
       throw new StapleError("validation", "Choose a valid list of typed relations.");

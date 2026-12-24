@@ -21,6 +21,8 @@
  * formatted by the top-level catch in cli.ts like every other command's.
  */
 import { parseArgs } from "node:util";
+import { primeReviewContext } from "../core/coordination/review-tasks.js";
+import { checkpointRevisions } from "../core/coordination/verify.js";
 import { acknowledgeRenumbers } from "../core/identifier-moves.js";
 import type { MilestoneListRow, MilestoneView } from "../core/milestone-store.js";
 import type { CriterionVerdict } from "../core/milestone-goal.js";
@@ -143,7 +145,7 @@ function printGoal(view: MilestoneView): void {
   }
 }
 
-export function runMilestoneCommand(rest: string[]): void {
+export async function runMilestoneCommand(rest: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -202,7 +204,9 @@ export function runMilestoneCommand(rest: string[]): void {
     at: integerOption(values.at, "--at"),
   };
   const baseRevision = integerOption(values.base, "--base");
-  const milestones = resolveWorkspace({ db: values.db, ws: values.ws }).store.milestones();
+  const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
+  const milestones = store.milestones();
+  if (sub === "ls" || sub === "show" || sub === "criterion") await primeReviewContext(store);
 
   let view: MilestoneView;
   switch (sub) {
@@ -296,10 +300,14 @@ export function runMilestoneCommand(rest: string[]): void {
       if (values["follow-up-description"] !== undefined && values["follow-up"] === undefined) {
         throw new StapleError("validation", "--follow-up-description describes a --follow-up; give its title with --follow-up.");
       }
+      const ref = need(first, "a milestone reference");
+      const snapshot = verdicts[0] === "met" && store.labFlagState("coordination").effective
+        ? await checkpointRevisions(store, ref, position) : undefined;
       view = milestones.markCriterion(
-        need(first, "a milestone reference"),
+        ref,
         position,
         {
+          ...snapshot,
           verdict: verdicts[0] as CriterionVerdict,
           evidence: values.evidence ?? [],
           note: values.note ?? null,

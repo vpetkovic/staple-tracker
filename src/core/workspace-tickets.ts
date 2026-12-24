@@ -1,3 +1,4 @@
+import { stmt } from "./db.js";
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { openReadOnly, withHub } from "./hub-read.js";
@@ -16,7 +17,7 @@ export function readRegistered<T>(hub: DatabaseSync, by: "prefix" | "repository_
   read: (db: DatabaseSync, row: Registration) => T,
   options: { openByPath?: ReadonlyMap<string, DatabaseSync>; home?: string } = {}): T | null {
   // Prefixes are unique, but a moved or deleted clone can still share a repository ID.
-  const rows = hub.prepare(`SELECT slug, path, repository_id AS repositoryId FROM workspaces
+  const rows = stmt(hub, `SELECT slug, path, repository_id AS repositoryId FROM workspaces
     WHERE ${by} = ? AND repository_id IS NOT NULL AND path <> ''
     ORDER BY last_seen_at DESC, slug`).all(key) as Registration[];
   for (const row of rows) {

@@ -36,7 +36,7 @@ ${plan.goal}
 - ${complete ? `Invitation links expire after ${expiry}.` : 'Invitation expiry is still open.'}
 - Copyable links only. Email delivery and bulk invitations are out of scope.
 
-${complete ? `## Implementation steps\n\n${steps}\n\n## Acceptance criteria\n\n${plan.acceptance.map(item => `- ${item}`).join('\n')}\n\n## Verification\n\n- Test expired and reused links, permissions and concurrent acceptance.\n- Check a successful invitation adds the intended teammate once.\n\n## Handoff\n\nNo implementation has started. No task has an owner yet. Start with the token model, then API, then screens. Update the checklist and leave a checkpoint when pausing.\n\n## Risks\n\n${plan.risks}` : '## Open questions\n\n- Who can invite teammates?\n- How long should a link remain valid?'}
+${complete ? `## Implementation steps\n\n${steps}\n\n## Acceptance criteria\n\n${plan.acceptance.map(item => `- ${item}`).join('\n')}\n\n## Verification\n\n- Test expired and reused links, permissions and concurrent acceptance.\n- Check a successful invitation adds the intended teammate once.\n\n## Handoff\n\nNo implementation has started. No task has an owner yet. Start with the token model, then API, then screens. Update the checklist and leave a handoff when pausing.\n\n## Risks\n\n${plan.risks}` : '## Open questions\n\n- Who can invite teammates?\n- How long should a link remain valid?'}
 
 Demo plan only. No source code has been changed.
 `;

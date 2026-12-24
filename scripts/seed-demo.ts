@@ -9,6 +9,7 @@
 import { initWorkspace } from "../src/core/workspace.js";
 import { Hub } from "../src/core/hub.js";
 import { enableDemoLabs } from "./demo/labs.js";
+import { seedBillingReview } from "./demo/coordination.js";
 import { seedTour } from "./demo/tour.js";
 
 if (!process.env.STAPLE_HOME) {
@@ -156,7 +157,8 @@ w.setBlockedBy(migrate.id, [adopt.id]);
 const launchpad = initWorkspace({ global: true, slug: "launchpad" });
 const l = launchpad.store;
 l.plan().upgradeRecords();
-l.journaled(() => seedTour(l));
+const tour = l.journaled(() => seedTour(l));
+const billing = await seedBillingReview(l, tour);
 enableDemoLabs(process.env.STAPLE_HOME);
 
 const hub = Hub.open();
@@ -168,7 +170,8 @@ console.log(`Seeded:
   workshop (${w.prefix})  — ${w.listIssues({ includeResolved: true }).length} issues
   launchpad (${l.prefix}) — ${l.listIssues({ includeResolved: true }).length} issues, ${l.plan().view().ideas.length} ideas
   cross-link: ${ui.identifier} blocks ${adopt.identifier}
-Labs: unified workflow on in this home
+  billing: ${billing.source} r1 → r3, review ${billing.invoice} and re-verify the Spring release
+Labs: unified workflow on in this home, coordination on in launchpad
 Hub home: ${process.env.STAPLE_HOME}`);
 
 s.db.close();

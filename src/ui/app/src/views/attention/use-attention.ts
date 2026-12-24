@@ -21,12 +21,15 @@
  * server took it: a refused one leaves both where they were.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openReview } from "@/components/review/SeeWhatChanged";
 import { personActor } from "@/detail/parts/person";
 import { dismissAttention, resolveCloudConflict } from "@/lib/api";
 import { scopeAttention, useAttentionRead } from "@/lib/attention";
 import { unseenKeys } from "@/lib/inbox-seen";
 import { markInboxSeen, useInboxSeen } from "@/lib/inbox-seen-store";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
+import { groupKeyOfRun, viewRunTarget } from "@/lib/run-link";
+import { useRuns } from "@/lib/runs";
 import { useSession } from "@/lib/session";
 import { markStopsSeen } from "@/lib/stop-seen-store";
 import type { AttentionList, AttentionRow } from "@/lib/types";
@@ -38,6 +41,8 @@ export interface AttentionHandlers {
   link?: (row: AttentionRow) => void;
   resolve: (row: AttentionRow, take: "local" | "remote") => void;
   dismiss: (row: AttentionRow) => void;
+  /** An answer was recorded under a grouped row: the list re-reads. */
+  answered?: () => void;
 }
 
 export interface AttentionState {
@@ -55,6 +60,16 @@ export interface AttentionState {
   handlers: AttentionHandlers;
 }
 
+/**
+ * What dismissing a row sends. Dismissing an Overlap row is Proceed anyway (DESIGN-SPEC §4.13):
+ * the pair and its exact files go with it, so the decision is recorded and the row stays off.
+ */
+export function dismissBody(row: AttentionRow, actor?: string): Parameters<typeof dismissAttention>[0] {
+  const who = actor ? { actor } : {};
+  if (row.kind === "overlap" && row.meta) return { ws: row.workspace, target: row.key, kind: "overlap", overlap: row.meta, ...who };
+  return { ws: row.workspace, target: dismissTarget(row), ...who };
+}
+
 const seenFor = (row: AttentionRow): void => {
   const key = rowStopKey(row);
   if (key) markStopsSeen([key]);
@@ -62,6 +77,7 @@ const seenFor = (row: AttentionRow): void => {
 
 export function useAttention(): AttentionState {
   const session = useSession();
+  const runs = useRuns();
   const read = useAttentionRead();
   const scoped = useMemo(() => (read.data ? scopeAttention(read.data, session.ws) : null), [read.data, session.ws]);
   const resource: Resource<AttentionList> = { ...read, data: scoped?.list };
@@ -115,19 +131,32 @@ export function useAttention(): AttentionState {
 
   const handlers: AttentionHandlers = {
     act: (row) => {
+      // Behind its source: Review opens the source review on the first ticket behind it (§4.13).
+      if (row.kind === "behind_source" && row.ref) {
+        const first = row.children?.[0];
+        openReview({
+          source: { ref: row.ref },
+          to: first?.toRevision ?? null,
+          ...(first ? { for: [{ ref: first.identifier, workspace: first.workspace ?? row.workspace }] } : {}),
+        });
+        return;
+      }
       const go = attentionGo(row);
       if (go?.to === "issue") session.open(go.workspace, go.ref);
       else if (go?.to === "run") {
         seenFor(row);
-        session.openRun(go.runId);
+        // An overlap's `View run` names a run; when that run works a milestone group, the group is the page.
+        const groupKey = row.action.verb === "view_run" ? groupKeyOfRun(runs.groups, go.runId) : null;
+        session.openRun(viewRunTarget({ runId: go.runId, groupKey }));
       }
     },
+    answered: () => session.refresh(),
     resolve: (row, take) =>
       void write(row.key, () => resolveCloudConflict({ ws: row.workspace, id: row.conflictId!, take, actor: personActor() })),
     dismiss: (row) =>
       void write(
         row.key,
-        () => dismissAttention({ ws: row.workspace, target: dismissTarget(row), actor: personActor() }),
+        () => dismissAttention(dismissBody(row, personActor())),
         () => seenFor(row),
       ),
   };
