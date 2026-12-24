@@ -56,21 +56,36 @@ export function shouldRunAutomaticCheck(config: UpdateConfig, state: UpdateState
   return true;
 }
 
-export function detectExternalRuntimeSwap(home: string, running: BuildIdentity) {
+/** The runtime `current.json` selects, or null when none is installed or the pointer is malformed. */
+export function selectedRuntime(home: string): BuildIdentity | null {
   const pointer = readCurrent(home);
   if (!pointer || !/^[\w][\w.+-]*$/.test(pointer.version) || pointer.entrypoint !== relativeEntrypoint(pointer.version)) return null;
   const selected: BuildIdentity = { version: pointer.version, channel: "dev" };
   try {
     const pkg = JSON.parse(readFileSync(join(versionDir(home, pointer.version), "package.json"), "utf8"));
     if (pkg.version === pointer.version) {
-      const { commit, channel } = pkg.staple ?? {};
+      const { commit, channel, workspaceSchema, hubSchema } = pkg.staple ?? {};
       if (typeof commit === "string" && /^[a-f0-9]{40}$/i.test(commit)) selected.commit = commit;
       if (channel === "nightly" || channel === "stable") selected.channel = channel;
+      if (Number.isInteger(workspaceSchema)) selected.workspaceSchema = workspaceSchema;
+      if (Number.isInteger(hubSchema)) selected.hubSchema = hubSchema;
     }
   } catch {
     // A legacy install can still report a version change without build metadata.
   }
+  return selected;
+}
+
+export function detectExternalRuntimeSwap(home: string, running: BuildIdentity) {
+  const selected = selectedRuntime(home);
+  if (!selected) return null;
   const differentCommit = selected.commit && running.commit && selected.commit.toLowerCase() !== running.commit.toLowerCase();
   if (selected.version === running.version && !differentCommit) return null;
   return { state: "ready", label: "Restart to load", running, selected } as const;
+}
+
+/** `v1.2.0`, with a short commit when `other` carries the same version. */
+export function buildLabel(build: BuildIdentity, other: BuildIdentity): string {
+  const commit = build.version === other.version && build.commit ? ` (${build.commit.slice(0, 7)})` : "";
+  return `v${build.version}${commit}`;
 }

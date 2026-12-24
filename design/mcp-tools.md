@@ -503,10 +503,13 @@ and `next_task` answers the agent. `test/agents-guide.test.ts` pins the guide's 
 the moments each description names, and the view declarations they rely on. The user-facing page is
 [docs/mcp-apps.md](../docs/mcp-apps.md).
 
-`show_about {ws?}` answers `{server: {name, version}, workspace: {slug, prefix, total,
+`show_about {ws?}` answers `{server: {name, version}, update: {running, selected | null,
+restartRequired, available?}, workspace: {slug, prefix, total,
 statuses: [{id, label, category, count}]} | null, views: [{name, uri, title}]}`. The
 workspace is null when none resolves and no `ws` was given; an explicit `ws` that does not
-resolve is a `not_found` error.
+resolve is a `not_found` error. `update` is read from files in the staple home, never the
+network ([updates.md](updates.md#long-lived-process-safety-and-mcp-boundaries)). While
+`restartRequired` is true, every tool's answer ends with a text block saying so.
 
 `show_ticket {ref, ws?}` answers `{ticket}`, built by `ticketCard` in
 `src/mcp-ticket-card.ts`: `{workspace, identifier, title, status: {id, label, category},

@@ -581,6 +581,9 @@ describe("what identity does NOT do", () => {
      * `endpoint` a manifest may carry. That module is parsing only (`new URL`, no lookup),
      * and `test/network-silence.test.ts` asserts it resolves nothing even on a valid address.
      * It is NOT `./cloud/client.js`, and identity must never import that.
+     *
+     * `./db.js` is here for `tx`: a fork changes its rows and its manifest together or not at
+     * all. That module opens local SQLite files and imports only the opener and the test sandbox.
      */
     const source = readFileSync(new URL("../src/core/repo-identity.ts", import.meta.url), "utf8");
     const imports = [...source.matchAll(/from "([^"]+)"/g)].map((m) => m[1]!);
@@ -588,6 +591,7 @@ describe("what identity does NOT do", () => {
       "../config/home.js",
       "./checkout.js",
       "./cloud/endpoint.js",
+      "./db.js",
       "./host-id.js",
       "./types.js",
       "node:crypto",

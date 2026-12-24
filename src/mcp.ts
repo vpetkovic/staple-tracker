@@ -62,6 +62,7 @@ import {
 import { FOLLOW_UP_PROXIMITIES, FOLLOW_UP_RUN_CAP_MAX, FOLLOW_UP_RUN_POLICIES } from "./core/follow-ups.js";
 import { ATTENTION_KINDS, attentionList, scopedAttention, attentionText, dismissAttention, hubAttentionSources } from "./core/attention.js";
 import { CATCHUP_POSTURES, CATCHUP_SIGNAL_CODES, catchupReport, catchupText } from "./core/catchup.js";
+import { restartNotice, updateStanding, updateStandingSchema } from "./mcp-update-notice.js";
 import { progressText, ticketProgress, type TicketProgress } from "./mcp-progress.js";
 import {
   attemptEndFields,
@@ -387,6 +388,26 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
     };
 
   /**
+   * Once an update has replaced the installed runtime, every answer ends with one line saying
+   * this session must restart to load it. A text block only: a new key on every structured
+   * answer would have to be declared in every output schema. While nothing has changed the
+   * answer is returned as it was.
+   */
+  const withRestartNotice =
+    (cb: ToolCallback): ToolCallback =>
+    (...args: unknown[]) => {
+      const attach = (value: unknown) => {
+        const text = restartNotice();
+        if (text === null || value === null || typeof value !== "object") return value;
+        const result = value as { content?: Array<{ type: string; text?: string }> };
+        return { ...result, content: [...(result.content ?? []), { type: "text" as const, text }] };
+      };
+      const result = cb(...args);
+      return result instanceof Promise ? result.then(attach) : attach(result);
+    };
+  const answering = (cb: ToolCallback): ToolCallback => withRestartNotice(published(withNotices(cb)));
+
+  /**
    * Every write takes `acknowledgeRenumber`: the caller knows a number it uses may have moved
    * on this device, and means the issue that holds it now. Without it a write through a
    * number this device's issue moved off is refused while that issue may be the one meant
@@ -480,12 +501,12 @@ const MACHINE_LOCAL_WRITES = new Set(["configure_integration","record_budget_sam
     // synchronizes and writes through no issue number, so it gets neither the renumber flag
     // nor a post-write sync.
     return config.annotations?.readOnlyHint === true || MACHINE_LOCAL_WRITES.has(name)
-      ? direct(name, config, published(withNotices(cb)))
+      ? direct(name, config, answering(cb))
       : direct(
           name,
           // A tool that takes no arguments names no issue, and keeps the signature it has.
           config.inputSchema === undefined ? config : { ...config, inputSchema: { ...config.inputSchema, acknowledgeRenumber: ACKNOWLEDGE } },
-          published(withNotices(afterWrite(name, acknowledging(cb)))),
+          answering(afterWrite(name, acknowledging(cb))),
         );
   };
 }
@@ -5512,10 +5533,11 @@ server.registerTool(
   "show_about",
   {
     description:
-      "Show what this staple server is: its version, the workspace this call resolves to with its tickets by status, the Labs experiments in effect (labs: this computer's and that workspace's, each with its effective value and where it came from), and the views staple can render. In a host with MCP Apps it renders as a card in the thread (the about view); any other host gets the same facts as text. Call it when the user asks which staple this is, or to check that staple's views render in this host. Only a person turns an experiment on or off: read labs, never set it, and never set STAPLE_LABS.",
+      "Show what this staple server is: its version (update: the build running, the one installed, and whether this session must restart to load it), the workspace this call resolves to with its tickets by status, the Labs experiments in effect (labs: this computer's and that workspace's, each with its effective value and where it came from), and the views staple can render. In a host with MCP Apps it renders as a card in the thread (the about view); any other host gets the same facts as text. Call it when the user asks which staple this is, or to check that staple's views render in this host. Only a person turns an experiment on or off: read labs, never set it, and never set STAPLE_LABS.",
     inputSchema: { ws: wsSchema },
     outputSchema: {
       server: z.object({ name: z.string(), version: z.string() }),
+      update: updateStandingSchema.describe("This server's version against the installed one, from local files. No tool checks for, installs or loads an update"),
       features: z.object({ planning: z.boolean() }).nullable().describe("Whether planning is set up in the workspace; not an experiment. Experiments are in labs"),
       labs: z
         .array(z.object(aboutLabShape))
@@ -5555,10 +5577,12 @@ server.registerTool(
     const views = VIEWS.map((view) => ({ name: view.name, uri: viewUri(view.name), title: view.title }));
     const features = workspace === null ? null : { planning: storeFor(ws).planningOn() };
     const labs = aboutLabs(workspace === null ? null : storeFor(ws));
-    const payload = { server: { name: "staple", version: STAPLE_VERSION }, workspace, views, features, labs };
+    const update = updateStanding();
+    const payload = { server: { name: "staple", version: STAPLE_VERSION }, update, workspace, views, features, labs };
     // The text is the whole answer for a host without MCP Apps, so it is prose, not JSON.
     const lines = [
       `staple ${STAPLE_VERSION}`,
+      update.available ? `Update available: v${update.available.version} (${update.available.channel}). Only a person installs it.` : null,
       workspace === null
         ? "No workspace resolves for this server. Call init to create one, or pass ws."
         : `Workspace ${workspace.slug} (${workspace.prefix}): ${workspace.total} ticket${workspace.total === 1 ? "" : "s"}` +

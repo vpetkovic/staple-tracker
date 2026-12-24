@@ -139,6 +139,44 @@ export class StatementCache {
  */
 let savepointSeq = 0;
 
+type WriteGuard = (db: DatabaseSync) => void;
+
+const writeGuards = new WeakMap<DatabaseSync, WriteGuard>();
+
+/** A statement that changes rows. A `WITH` counts only when it ends in one. */
+const WRITES_ROWS = /^\s*(?:(?:INSERT|UPDATE|DELETE|REPLACE)\b|WITH\b[\s\S]*\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE\s+\S+\s+SET|DELETE\s+FROM)\b)/i;
+
+/** A write to this connection's own temp tables: no other process sees it, and it needs no lock. */
+const WRITES_TEMP = /^\s*(?:(?:INSERT|REPLACE)\s+(?:OR\s+\w+\s+)?INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+temp\./i;
+
+/**
+ * Run `guard` before every write on this connection; a throw writes nothing.
+ *
+ * `tx()` asks it once it holds the write lock. A single statement run outside any transaction
+ * is a write too (the sync engine and the hub registry have several), so on a guarded
+ * connection each of those runs in a `tx()` of its own. That is done here, at `prepare`,
+ * because a rule each call site had to remember would miss the next one written.
+ *
+ * Not covered: statements compiled before this call, so guard a connection as it is opened, and
+ * rows changed through `db.exec`, which has to run inside a `tx()`.
+ */
+export function guardWrites(db: DatabaseSync, guard: WriteGuard): void {
+  const already = writeGuards.has(db);
+  writeGuards.set(db, guard);
+  if (already) return;
+  const prepare = db.prepare.bind(db);
+  db.prepare = (...input) => {
+    const statement = prepare(...input);
+    if (!WRITES_ROWS.test(input[0]) || WRITES_TEMP.test(input[0])) return statement;
+    for (const method of ["run", "get", "all"] as const) {
+      const execute = statement[method].bind(statement) as (...args: unknown[]) => unknown;
+      const guarded = (...args: unknown[]) => (db.isTransaction ? execute(...args) : tx(db, () => execute(...args)));
+      Object.assign(statement, { [method]: guarded });
+    }
+    return statement;
+  };
+}
+
 /** True while this connection has an open transaction, opened by anyone. */
 export function inTransaction(db: DatabaseSync): boolean {
   return db.isTransaction;
@@ -175,6 +213,11 @@ export function inTransaction(db: DatabaseSync): boolean {
  * `ROLLBACK TO` undoes the inner work and leaves the outer transaction open, so
  * a caller that swallowed the error would commit a mutation that half happened.
  * The error is always rethrown; the outer frame decides.
+ *
+ * ## Where the write guard runs
+ *
+ * After `BEGIN IMMEDIATE` and before `fn` ({@link guardWrites}). Holding the write lock is
+ * what makes its answer final: no other process can migrate the file until this one ends.
  */
 export function tx<T>(db: DatabaseSync, fn: () => T): T {
   if (db.isTransaction) {
@@ -197,6 +240,7 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
 
   db.exec("BEGIN IMMEDIATE");
   try {
+    writeGuards.get(db)?.(db);
     const result = fn();
     db.exec("COMMIT");
     return result;
@@ -232,6 +276,6 @@ export function stmt(db: DatabaseSync, sql: string): StatementSync {
 
 /** Cheap cross-process change signal: bumps whenever another connection commits. */
 export function dataVersion(db: DatabaseSync): number {
-  const row = db.prepare("PRAGMA data_version").get() as { data_version: number };
+  const row = stmt(db, "PRAGMA data_version").get() as { data_version: number };
   return row.data_version;
 }
