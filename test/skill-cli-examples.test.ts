@@ -23,6 +23,7 @@ const PACKAGE_ENTRY = join(REPO_ROOT, "src", "package", "staple.ts");
 const NOT_RUN: Record<string, string> = {
   "branch <ref> --discover": "asks the local gh for the branch's pull requests at GitHub",
   "attempt heartbeat <ref>": "needs the session's open attempt, which only its checkout opens; test/claim-heartbeat.test.ts runs it",
+  "run hook pair <ref> --provider codex --remind": "needs a session whose assist hook has just reported a turn; test/hook-pairing.test.ts pairs one",
   "idea scaffold <idea>": "needs an idea the person marked shaped, and the scratch idea is only exploring; test/plan-scaffold-surfaces.test.ts scaffolds one",
   "labs on <id> --person": "is the person's enable path an agent relays and never runs itself; test/labs-surfaces.test.ts turns a fixture one on",
 };

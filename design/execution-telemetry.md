@@ -136,8 +136,9 @@ The schema rejects unknown fields. Only hashes of the two identifiers persist.
   `staple attempts <ref>` (MCP `list_attempts`) and `staple attempt <id>`
   (MCP `get_attempt`). The web UI's task detail shows them on its Analytics tab.
 - **Limit windows and budget samples** are machine-local, in the staple home's
-  `hub.db`, and never replicate. Capture is off until `staple budget capture on`
-  with an explicit account or binding, or the single consent `staple budget setup --yes`.
+  `hub.db`, and never replicate. They need capture (`staple budget capture on`, or
+  `staple install --yes` where `telemetry` was never set) and an explicit account or
+  binding. `staple budget setup --yes` is the single consent for both.
 - Readings arrive through `staple budget ingest` (the Claude Code status line, a
   Codex rollout file, a provider report or a typed reading; MCP `record_budget_sample`), through
   `staple budget collect` (the local watcher), and, with its own consent, through
@@ -1709,6 +1710,7 @@ and the attempt a write returns.
 | `staple forecast <ref> [--reserve P] [--account A] [--model M]` (HTTP `GET /api/forecast?ref=&reserve=&account=&model=`) | `forecast` | `{asOf, subject, filter, snapshot, method, completion, budget}`: remaining work from calibrated durations and, apart from it, what that work costs each provider limit on this machine ([timing semantics](timing-semantics.md#budget)) |
 | `staple timing quality [--kind K] [--parent REF] [--since T] [--include S] [--exclude S] [--exclude-reason R]` | `timing_quality` | Counts and coverage of the timing quality states over the eligible population, the ratio aggregates, and the eligible records, bounded ([timing semantics](timing-semantics.md#cohort-coverage)). HTTP `GET /api/timing/quality` |
 | `staple calibrate [--kind K] [--priority P] [--parent REF] [--since T] [--include reconstructed] [--samples] [--for REF [--model M]]` | `calibration_cohorts` | Calibration cohorts over exact samples (reconstructed as its own set on request), each with its fallback level, coverage, medians, quantiles, intervals and bounds, heavy-tail test, timing floors, warnings and a snapshot id; or the samples, bounded; `--for` adds per-issue duration forecasts ([timing semantics](timing-semantics.md#calibration-cohorts), [confidence ranges](timing-semantics.md#confidence-ranges)). HTTP `GET /api/calibration` |
+| `staple budget ingest --source host-usage` (stdin) | none | `{source: "host", storedCount: 1}` ([host usage](#host-usage-on-stdin)) |
 | `staple budget ingest --source claude-statusline [--tee] [--account A] [--config-dir D]` (stdin), `--source codex-rollout <file> [--account A]`, `--source manual --account A --limit-key K --used P [--resets-at T] [--provider P]` | `record_budget_sample` | The stored sample, or `{stored: false, reason: "unchanged" \| "forgotten" \| "fork_copied"}` |
 
 `--tee` passes the status-line input through to stdout unchanged, so staple can

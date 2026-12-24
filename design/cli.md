@@ -69,6 +69,7 @@ staple run hook install|bind|unbind                 keep an interactive session 
 staple budget ingest --source claude-statusline [--tee] [--account A]   a status-line reading (stdin)
 staple budget ingest --source codex-rollout <file> [--account A]        a Codex rollout's readings
 staple budget ingest --source manual --account A --limit-key K --used P [--resets-at T]
+staple budget ingest --source host-usage                                one request's tokens and cost (stdin)
 staple budget capture on|off | bind --source S --account A | unbind | bindings
 staple budget setup [--claude-account A] [--codex-account B] [--live] [--yes]   one consent: capture, bindings, wrapper, watcher
 staple budget live [on|off] [--yes]                                     live polling: ask each bound provider (opt-in, network)
@@ -583,7 +584,7 @@ staple run hook bind
   brief and claims nothing; `staple run drive --help` lists every option
   ([runs.md](runs.md#run-drive-the-headless-driver)).
 - **`run hook`** installs a stop hook (`claude`, `codex`, `gemini`, `cursor`,
-  `copilot`, `droid`, `qwen`) that hands an interactive session the run's next
+  `copilot`, `droid`, `qwen`, `antigravity`) that hands an interactive session the run's next
   ticket whenever it would end its turn; `run hook bind` ties the session to a
   live run ([runs.md](runs.md#interactive-sessions-stop-hooks)).
 
@@ -1413,9 +1414,12 @@ staple budget live                                                              
   edited and the link stays a link. A read-only file or directory is refused.
   A status line that already runs `staple budget ingest` is not wrapped twice.
   With no status line at all, the wrapper records readings and prints nothing.
-- **`collect`** ingests the rollouts under each bound Codex home's `sessions/`
-  that are new or have grown since the last run, newest first, at most
-  `--max-files` (default 100) per run. A grown file is read from where the
+- **`collect`** reads the Claude transcripts and Codex rollouts (`sessions/` and
+  `archived_sessions/`) that are new or have grown since the last run, newest first,
+  at most `--max-files` (default 100) per agent and run, into the
+  [usage ledger](execution-telemetry.md#local-request-usage). That needs no binding. Limit
+  readings come only from a bound Codex home; without one the result says
+  `skippedReason: "no_codex_binding"` and still counts tokens. A grown file is read from where the
   last read stopped when its first bytes are unchanged and any leading run of
   fork copies has ended; otherwise it is read whole. One run at a time: a
   second run while one holds `~/.staple/telemetry/collect.lock` returns

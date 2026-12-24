@@ -1,15 +1,16 @@
 ---
 title: Budget and estimates
-description: Estimate work when you plan it, compare it with what it took, forecast what is left, and keep an eye on your provider usage limits.
+description: Estimate work when you plan it, compare it with what it took, forecast what is left, watch your provider limits, and see the tokens and cost each agent session used.
 ---
 
 # Budget and estimates
 
-Use this page to answer two questions: *how long will this take?* and *will my
-subscription last?* You estimate tickets when you plan them, staple measures the
+Use this page to answer three questions: *how long will this take?*, *will my
+subscription last?* and *what did the agents use?* You estimate tickets when you plan them, staple measures the
 agent work that actually went into them, and over time it learns how far off your
 estimates run. On the budget side, it records your provider's usage limits on
-this machine and warns when your pace eats into a reserve.
+this machine and warns when your pace eats into a reserve. Beside that it keeps the
+tokens and cost each agent session reported.
 
 The examples continue the password reset epic (APP-1) from
 [Plans become tickets](plans-to-tickets.md).
@@ -136,8 +137,8 @@ machine. The ticket's **Time** tab shows the same forecast.
 ## 6. Watch your provider budget
 
 Staple records account limits from provider reports. Claude Code and Codex also
-have built-in collectors. The readings stay on this machine. It is off until you set it
-up, and setup shows its plan first:
+have built-in collectors. The readings stay on this machine. No limit is read until
+you name an account, and setup shows its plan first:
 
 ```bash
 staple budget setup --claude-account work
@@ -182,43 +183,6 @@ the web UI shows the same per limit, with a gauge and a plain verdict.
 [Autopilot runs](runs.md) can stop themselves at a ceiling with
 `run start --ceiling`.
 
-### Usage from ACP agents
-
-Once you [connect an ACP agent](connect-your-agent.md#use-an-installed-acp-agent),
-turn on capture on the machine running it. Skip this step if you only need
-attempt timing and model-based estimates.
-
-```bash
-staple budget capture on
-staple acp usage --json
-staple attempt <attempt-id> --json
-```
-
-The **Usage** page shows the ten most recent ACP sessions separately from
-account limits. `acp usage` lists the latest 100 sessions with measurements. The attempt
-read and MCP `get_attempt` include matching `acpSessions` on this machine.
-Several tickets can share a session, so adding those sessions across tickets
-can count the same work twice.
-
-[Pairing a session](agent-hooks.md) can connect an existing attempt to
-its readings without restarting its timer or changing its saved forecast.
-The **ACP session total** in task and run details belongs to the whole
-session. Never subtract it from an account limit. Pairing leaves capture
-and polling settings unchanged. For native readings, the account binding
-and consent must match when the hook observes the session and when you pair it.
-
-| Reading | What it measures |
-|---|---|
-| Context | Latest tokens held in the context window and its capacity. Compaction can lower this value. ACP v2 can report or clear either figure independently. |
-| Cost | Last reported cumulative session cost and currency. Repeated updates replace the previous amount. |
-| Tokens | Sum of reported turn totals during capture, with a count of those turns and the last breakdown. Missing turns leave gaps. |
-| Account budget | Percentage of a provider limit used and its reset, supplied separately by a collector or adapter. |
-
-ACP usage fields are optional. Missing measurements stay unknown. Staple stores
-the readings locally, with a hashed session id. It discards prompts, tool
-content and arbitrary metadata. `staple budget capture off` stops collection
-and leaves existing readings in place.
-
 ### Report a provider limit
 
 An adapter with an actual account percentage can call MCP
@@ -244,9 +208,126 @@ use the selected model when there are enough samples. Account forecasts need
 a measured rate of spending against that limit. A session with a half-full
 context window gives no evidence that half the subscription has been spent.
 
+## 7. See what agents used
+
+With capture on, Staple also keeps the tokens and cost each agent session reports.
+It needs no account name and works without section 6.
+
+`staple install --yes` turns capture on unless you have already set it or pass
+`--no-telemetry`. Turn it on or off yourself with:
+
+```bash
+staple budget capture on        # or off
+```
+
+| Agent | Where the figures come from | Tokens | Cost |
+|---|---|---|---|
+| Claude Code | Its session transcripts, subagents included | Per request, with cache reads and writes | Claude Code's own running total for the session, at API prices |
+| Codex CLI | Its session files, current and archived | Per request where Codex logs it, otherwise from its running counter | Not reported |
+| [ACP agents](#usage-from-acp-agents) | What the agent reports to its host | Per turn | When the agent reports it |
+| Antigravity and other agents | [Usage reported by the host](#usage-reported-by-a-host) | Per request | When the host reports it |
+
+Claude Code and Codex need nothing more. When a turn ends, their
+[stop hook](agent-hooks.md) starts a short read of the newest session files in the
+background. `staple budget collect` reads whatever changed since the last time, up
+to 100 files for each agent, including sessions from before you turned capture on.
+
+You see the result in two places.
+
+- **Usage** in the web UI adds up the last 7 days for each agent. It shows tokens,
+  the split between fresh input, cache reads and output, and cost.
+- The session line in **Task → Details** and on an active **Autopilot** run shows
+  what the current attempt used. **Shared across tickets** means the session held
+  another ticket at the same time, so do not add the two together. Staple never
+  splits one request between tickets.
+
+Each cost says where it came from.
+
+| Label | Meaning |
+|---|---|
+| **Reported** | The agent or its host stated this amount. |
+| **API-equivalent** | What the tokens would cost at API prices. On a subscription this is not a bill. |
+| **Estimated** | The host priced the tokens from the model's rates. |
+
+**Session cost** covers the whole session, including other tickets it worked.
+Staple keeps currencies apart and converts nothing. A dash means nobody measured
+the figure. It never means zero.
+
+When several sources describe the same work, Staple counts it once and prefers what
+the host reported. Reading a file twice adds nothing. Tokens never tell you how much
+of an account limit is left. Only the readings in section 6 do.
+
+Staple keeps counts, costs, times, model names and hashed ids. It discards prompts,
+replies and paths as it reads, and none of this leaves the machine.
+`staple budget capture off` stops all of it, turn counts included. The earlier
+figures stay on disk and are hidden until you turn capture back on.
+
+### Usage from ACP agents
+
+Once you [connect an ACP agent](connect-your-agent.md#use-an-installed-acp-agent),
+turn on capture on the machine running it. Skip this step if you only need
+attempt timing and model-based estimates.
+
+```bash
+staple budget capture on
+staple acp usage --json
+staple attempt <attempt-id> --json
+```
+
+The **Usage** page lists recent ACP sessions separately from account limits.
+`acp usage` lists the latest 100 sessions with measurements. The attempt
+read and MCP `get_attempt` include matching `acpSessions` on this machine.
+Several tickets can share a session, so adding those sessions across tickets
+can count the same work twice.
+
+| Reading | What it measures |
+|---|---|
+| Context | Latest tokens held in the context window and its capacity. Compaction can lower this value. ACP v2 can report or clear either figure independently. |
+| Cost | Last reported cumulative session cost and currency. Repeated updates replace the previous amount. |
+| Tokens | Sum of reported turn totals during capture, with a count of those turns and the last breakdown. Missing turns leave gaps. |
+| Account budget | Percentage of a provider limit used and its reset, supplied separately by a collector or adapter. |
+
+ACP usage fields are optional. Missing measurements stay unknown. Staple stores
+the readings locally, with a hashed session id. It discards prompts, tool
+content and arbitrary metadata. `staple budget capture off` stops collection
+and leaves existing readings in place.
+
+### Usage reported by a host
+
+An app that runs an agent can report each request itself. This is how tokens and
+cost reach Staple for Antigravity, and for any agent Staple cannot read. Send one
+JSON object for each request on stdin, with capture on.
+
+```bash
+staple budget ingest --source host-usage <<'JSON'
+{
+  "schemaVersion": 1,
+  "harness": "antigravity",
+  "sessionId": "<conversation id>",
+  "requestId": "<request id>",
+  "observedAt": "2026-12-24T12:00:00Z",
+  "model": "gemini-4",
+  "inputTokens": 25,
+  "cacheReadTokens": 40,
+  "outputTokens": 10,
+  "costAmount": 0.02,
+  "costCurrency": "USD",
+  "costProvenance": "model_priced"
+}
+JSON
+```
+
+Use the session id the agent checked out with, so the usage lands on its ticket.
+Sending the same `requestId` again adds nothing. `inputTokens` leaves out cached
+tokens. `costProvenance` is `reported`, `api_equivalent` or `model_priced`, the
+three labels above in that order. Send token counts, a complete cost, or both.
+[Host usage on stdin](../design/execution-telemetry.md#host-usage-on-stdin) defines
+every field.
+
 ## Next
 
 - [Analytics](analytics.md): the Estimates lens, and what the work delivered and cost.
+- [Agent hooks](agent-hooks.md): connect sessions to the tickets they work.
 - [Web UI tour](web-ui.md): the Usage view and the Time tab.
 - [CLI reference](cli.md#budget-and-estimates): every estimate, timing and budget
   command.

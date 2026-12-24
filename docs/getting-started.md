@@ -70,6 +70,11 @@ runtime under your home directory (no `sudo`, with rollback):
 npx staple-cli install --yes --update-path
 ```
 
+Installing also turns on [usage capture](budget-and-estimates.md#7-see-what-agents-used),
+which stays on this machine, and adds a [stop hook](agent-hooks.md) to the settings of
+each agent CLI it finds. Run it without `--yes` to see the plan first. `--no-telemetry`
+and `--no-hooks` leave those out, and settings you already have are kept.
+
 The rest of the docs write `staple`. Without the install, read it as `npx staple-cli`.
 
 ### Release channels (`latest` vs `nightly`)

@@ -450,10 +450,12 @@ Every claim you hold is an **attempt**, recorded for you: checkout opens one, an
   told apart, so a crashed session's successor re-claims in silence. Staple still
   accepts a shared name.
 - **Session attribution.** Staple reads the harness and session from Claude
-  Code, Codex and Antigravity shells by itself. With \`staple acp\`, the
-  injected MCP server also supplies the model. Keep your writer
-  identity. Leave existing servers and usage capture settings alone. Supply
-  only known details on checkout. Never infer the billing provider or account
+  Code, Codex and Antigravity shells by itself. Where an assist stop hook is
+  installed, your session connects to the ticket when your turn ends, with nothing
+  to pair. With \`staple acp\`, the injected MCP server also supplies the model.
+  Keep your writer identity. Leave existing servers, hooks and usage capture settings
+  alone. Staple reads token use from the harness, so never estimate it on a ticket.
+  Supply only known details on checkout. Never infer the billing provider or account
   from a model. For example, to identify a session explicitly, use
   \`staple checkout ${ref} --harness claude_code --harness-session <session id>\`
   (Codex: the rollout's \`session_meta\` id). It is stored hashed.
@@ -855,11 +857,11 @@ A run is worked in one of three ways:
 3. **C: these instructions.** No driver and no hook: call
    \`staple run continue --json\` yourself after every ticket you hand on.
 
-If the person enabled an assist hook, check \`staple run hook status\` for
-verified sessions. Pair only a known session to your existing checkout.
-Use \`--remind\` for checkpoint prompts when requested. Never guess a session
-from its directory or check out the task again to attach it. Observation and
-assist hooks leave continuation to the run's usual driver or manual commands.
+An assist hook also works a session bound with \`staple run hook bind\`. For an
+unbound session, observation and assist hooks leave continuation to the run's usual
+driver or manual commands. Pair a session only to turn on \`--remind\` when a person
+asks, or to attach one Staple could not identify. Never guess a session from its
+directory, or check out the task again to attach it.
 
 The rules, whichever way the run is worked:
 

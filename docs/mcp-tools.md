@@ -268,7 +268,9 @@ tool. They are a person's decisions.
 | `forget_budget_samples` | Remove wrong readings; previews unless `confirm: true` | `staple budget forget` | yes |
 
 Turning budget capture on is a person's decision and has no tool
-([Budget and estimates](budget-and-estimates.md)).
+([Budget and estimates](budget-and-estimates.md)). Neither has reporting a request's
+tokens and cost, which is the CLI's
+[`budget ingest --source host-usage`](budget-and-estimates.md#usage-reported-by-a-host).
 
 ## Setup and settings
 

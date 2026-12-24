@@ -464,8 +464,10 @@ review and confirm), and its tabs read *Folder*, *No folder*, *Find* and *Link*.
 workspace, the return on your AI spend against hiring, and, under its *Estimates*
 lens, how long work really takes against its estimate. See [Analytics](analytics.md).
 
-**Usage** shows this computer's provider limits and whether your pace keeps a
-reserve. It is covered in [Budget and estimates](budget-and-estimates.md).
+**Usage** is about this computer. It shows each agent's turns, tokens and cost over
+the last 7 days, the tickets each one is working, and your provider limits with
+whether your pace keeps a reserve. [Budget and estimates](budget-and-estimates.md)
+covers the limits and [where the token and cost figures come from](budget-and-estimates.md#7-see-what-agents-used).
 
 ## 11. Settings
 
@@ -485,8 +487,8 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   *All workspaces* or a specific workspace — and *Your name*, which Approve and
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
   recorded under), *Integrations* and *Usage*. Open **Usage → Agent hooks**
-  to check delivery on this computer and expand a client for setup and
-  recovery. [Budget capture](budget-and-estimates.md) has separate controls.
+  to check delivery on this computer, change a client between Observe, Assist and
+  Autopilot, and expand it for setup and recovery. [Budget capture](budget-and-estimates.md) has separate controls.
 - **Experimental → Labs:** features you can try before they are part of staple for
   everybody ([Labs experiments](configuration.md#labs-experiments)). The page has two
   groups. *This computer* holds experiments stored on this computer only. *Workspace*

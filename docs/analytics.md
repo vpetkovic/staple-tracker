@@ -133,8 +133,9 @@ In both you set the directing person's hourly rate and hours a day, and what eac
 role costs an hour. A figure nobody has changed yet wears an **assumed** mark, and
 the page counts them, so a default is never read as your own number.
 
-An **API bill** is the monthly figure on your provider's invoice. staple does not
-record token use, so it cannot price API usage itself.
+An **API bill** is the monthly figure on your provider's invoice. The tokens and cost
+on the [Usage](budget-and-estimates.md#7-see-what-agents-used) page cover this
+computer only and are often estimates, so the Return lens does not read them.
 
 Changes are saved as you make them. The setup is kept in one workspace, named at
 the foot of the dialog, and covers every workspace on this computer. If that
@@ -175,7 +176,7 @@ average, weighted by how many tickets each rests on. The same report is
   change.
 - **Your time is your figure.** staple does not record a person's hours: directing
   time is the days agents ran, times the hours a day you enter.
-- **AI spend is what you enter.** staple reads no invoices and prices no tokens.
+- **AI spend is what you enter.** staple reads no invoices, and this page prices no tokens.
 - **The model is often not logged.** Work is grouped by the model each session
   reported. A session that reported only its tool is shown under the tool
   (*Claude, model not logged*), and one that reported neither as *No model

@@ -93,7 +93,9 @@ handles permissions and cancellation.
   writer with `actor` or `STAPLE_AGENT`.
 
 The injected server reads the active model and hashed session identity when
-opening an attempt. Direct MCP clients with recognizable names can supply
+opening an attempt. Claude Code, Codex and Antigravity need no wrapper for this.
+Staple reads their [session variable](agent-hooks.md#see-which-session-holds-a-task)
+when the agent checks out a ticket. Direct MCP clients with recognizable names can supply
 the harness automatically. A generic client name leaves the harness open.
 You can always give `checkout_task` the fields `harness`, `harness_session`,
 `model`, `provider` and `account`. The equivalent CLI call is
@@ -103,8 +105,9 @@ staple checkout APP-4 --harness opencode --harness-session "$SESSION_ID" \
   --model "$MODEL_ID" --provider google --account studio
 ```
 
-See [Budget and estimates](budget-and-estimates.md#usage-from-acp-agents)
-for opt-in usage capture and the limits of each reading.
+See [Budget and estimates](budget-and-estimates.md#7-see-what-agents-used) for
+usage capture. It works for ACP agents, for Claude Code and Codex without ACP, and for
+any app that reports usage itself.
 
 ## 3. Point the agent at the protocol
 
@@ -168,8 +171,9 @@ contains no Workshop paths or machine-specific configuration.
 ### When to use hooks
 
 Keep repository instructions and skills for decisions about the work.
-If your client can report the end of a turn, an optional hook can also
-check for a missing checkpoint or drive a bound [Autopilot run](runs.md).
+If your client can report the end of a turn, an optional hook can also connect
+the session to the ticket it checked out, ask for a missing checkpoint when you
+request reminders, or drive a bound [Autopilot run](runs.md).
 A crash can bypass the hook, so keep writing checkpoints as you work.
 
 ### Check hook delivery and connected sessions
