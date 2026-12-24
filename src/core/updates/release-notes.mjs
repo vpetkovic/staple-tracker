@@ -5,11 +5,18 @@ export const AREAS = [
   "CLI", "MCP", "Web UI", "Plan", "Queue", "Autopilot", "Sync", "Updates", "Integrations", "Analytics", "Core",
 ];
 
-function plain(value, field, limit) {
-  if (!value || [...value].length > limit || /[<>\p{Cc}`]|\[.*\]\s*[(\[]|\*\*|__|~~/u.test(value)) {
+export function plain(value, field, limit) {
+  if (typeof value !== "string" || !value || [...value].length > limit || /[<>\p{Cc}`]|\[.*\]\s*[(\[]|\*\*|__|~~/u.test(value)) {
     throw new Error(`Expected plain text for ${field} (1–${limit} characters)`);
   }
   return value;
+}
+
+export function validateDocsPath(path) {
+  if (typeof path !== "string" || path.length > 2048 || !/^\/(?!\/)[\w./#?=&~-]*$/.test(path) || path.includes("..")) {
+    throw new Error("Invalid site-relative docsPath");
+  }
+  return path;
 }
 
 export function parseReleaseNotes(source, expectedVersion) {
@@ -41,7 +48,7 @@ export function parseReleaseNotes(source, expectedVersion) {
     const highlight = { area: match[1], title, summary: prose("summary", 160) };
     if (lines[i]?.startsWith("Docs: ")) {
       const path = lines[i++].slice(6);
-      if (!/^\/(?!\/)[\w./#?=&~-]*$/.test(path) || path.includes("..")) throw new Error("Invalid site-relative docsPath");
+      validateDocsPath(path);
       highlight.docsPath = path;
     }
     highlights.push(highlight);

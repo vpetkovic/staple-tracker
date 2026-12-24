@@ -32,6 +32,7 @@ import {
 } from "../core/settings-registry.js";
 import { isActiveLabFlag, labFlag, labFlagKey, LAB_ID_PATTERN } from "../core/labs-registry.js";
 import { writeFileAtomic } from "./atomic.js";
+import { DEFAULT_UPDATES, validateUpdates, type UpdateConfig, type UpdatePatch } from "../core/updates/config.js";
 import { DEFAULT_TELEMETRY, validateTelemetryConfig, type TelemetryConfig } from "../core/telemetry/config.js";
 import type { OpenDestinationPreference } from "../core/ui-destinations.js";
 
@@ -80,6 +81,7 @@ export interface StapleConfig {
    * bindings is not a shape the settings registry has. Off, with no bindings, by default.
    */
   telemetry: TelemetryConfig;
+  updates: UpdateConfig;
   /**
    * This computer's experiments (`labs-registry.ts`, scope `computer`): flag id to the value a
    * person chose. Only this build's active computer flags appear here, and only once chosen; every other
@@ -117,7 +119,7 @@ export const SETTING_KEYS = GLOBAL_SETTINGS.map((definition) => definition.confi
 ];
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
-const KNOWN_KEYS = new Set(["schemaVersion", "connectors", "telemetry", "labs", "sources", ...SETTING_KEYS]);
+const KNOWN_KEYS = new Set(["schemaVersion", "connectors", "telemetry", "labs", "sources", "updates", ...SETTING_KEYS]);
 
 /** The plan's Quick setup defaults table — each default read off its registry definition. */
 export const DEFAULT_CONFIG: StapleConfig = Object.freeze({
@@ -126,6 +128,7 @@ export const DEFAULT_CONFIG: StapleConfig = Object.freeze({
   sources: { repositories: {} },
   connectors: {},
   telemetry: DEFAULT_TELEMETRY,
+  updates: DEFAULT_UPDATES,
   labs: {},
 } as StapleConfig);
 
@@ -139,6 +142,7 @@ export interface LoadedConfig {
   /** Keys this binary does not understand, preserved verbatim on the next write. */
   unknownKeys: string[];
   unknown: Record<string, unknown>;
+  updatesRaw: Record<string, unknown>;
   /**
    * The file's whole `labs` map as it was read, in file order, ids this build does not read
    * included; empty when the file has none. A write rebuilds the map from this, so an id from
@@ -269,6 +273,7 @@ export function readConfig(home: string): LoadedConfig {
         explicitKeys: [],
         unknownKeys: [],
         unknown: {},
+        updatesRaw: {},
         labsRaw: {},
         unknownLabIds: [],
       };
@@ -331,6 +336,12 @@ export function readConfig(home: string): LoadedConfig {
     config.telemetry = validateTelemetryConfig(record.telemetry, path);
     explicitKeys.push("telemetry");
   }
+  let updatesRaw: Record<string, unknown> = {};
+  if (record.updates !== undefined) {
+    config.updates = validateUpdates(record.updates, path);
+    updatesRaw = record.updates as Record<string, unknown>;
+    explicitKeys.push("updates");
+  }
   let labsRaw: Record<string, unknown> = {};
   let unknownLabIds: string[] = [];
   if (record.labs !== undefined) {
@@ -353,6 +364,7 @@ export function readConfig(home: string): LoadedConfig {
     explicitKeys,
     unknownKeys: Object.keys(unknown),
     unknown,
+    updatesRaw,
     labsRaw,
     unknownLabIds,
   };
@@ -373,6 +385,7 @@ export interface ConfigPatch {
   connectors?: Record<string, ConnectorReceipt>;
   /** Replaces the whole `telemetry` value; callers read, change and write it back. */
   telemetry?: TelemetryConfig;
+  updates?: UpdatePatch;
   /**
    * Merged id by id into this computer's experiments: true or false sets one, null clears it
    * back to its default. Ids this build does not read are left exactly as they were.
@@ -421,6 +434,16 @@ export function updateConfig(home: string, patch: ConfigPatch): StapleConfig {
     next.telemetry = validateTelemetryConfig(patch.telemetry, where);
     chosen.add("telemetry");
   }
+  let updates = loaded.updatesRaw;
+  if (patch.updates !== undefined) {
+    updates = { ...updates, ...patch.updates };
+    if (patch.updates.check !== undefined) {
+      updates.checkAnsweredAt = new Date().toISOString();
+      updates.checkConsentedAt = patch.updates.check ? updates.checkAnsweredAt : null;
+    }
+    next.updates = validateUpdates(updates, where);
+    chosen.add("updates");
+  }
   // Rebuilt from the map as read, in its order: an id this build does not read keeps its
   // value and its place, and only the ids patched change.
   let labsBody: Record<string, unknown> = loaded.labsRaw;
@@ -443,6 +466,7 @@ export function updateConfig(home: string, patch: ConfigPatch): StapleConfig {
   for (const key of [...SETTING_KEYS, "connectors", "telemetry", "sources"] as const) {
     if (chosen.has(key)) body[key] = next[key];
   }
+  if (chosen.has("updates")) body.updates = updates;
   // Sparse: a map with nothing left in it is not written.
   if (Object.keys(labsBody).length > 0) body.labs = labsBody;
   writeFileAtomic(where, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600, dirMode: 0o700 });

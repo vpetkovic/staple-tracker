@@ -197,6 +197,8 @@ import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.j
 /** Folder browsing, inspect/add, locate and Find in a folder (`workspace-routes.ts`). */
 import { BodyError, createWorkspaceRoutes, inventoryRow, WORKSPACE_SETUP_POST_ROUTES } from "./workspace-routes.js";
 import { membersCachePath, readMembersCache } from "../core/cloud/members-cache.js";
+import { runningBuild } from "../package/version.js";
+import { startUpdateChecks } from "../core/updates/registry.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { isKnownBinding, proxySourcesOf } from "../core/telemetry/config.js";
@@ -7825,6 +7827,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
   server.keepAliveTimeout = KEEP_ALIVE_MS;
   server.headersTimeout = KEEP_ALIVE_MS + 1_000;
 
+  let stopUpdateChecks: (() => void) | undefined;
   const budgetCollectIntervalMs = options.budgetCollectIntervalMs ?? 5 * 60 * 1000;
   let budgetTimer: ReturnType<typeof setInterval> | undefined;
   let budgetCollectInFlight = false;
@@ -7843,7 +7846,6 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       budgetCollectInFlight = false;
     }
   }
-
   server.listen(options.port, "127.0.0.1", () => {
     /**
      * S10: the startup and long-running-session triggers, both of them, here.
@@ -7856,6 +7858,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
      */
     autoSync.startup();
     autoSync.startSession();
+    stopUpdateChecks = startUpdateChecks(stapleHome(), runningBuild());
     incoming.refresh.start(incoming.preferences().minutes);
     // No startup collection, even with an enabled hub.
     if (budgetCollectIntervalMs > 0) budgetTimer = setInterval(collectConfiguredBudget, budgetCollectIntervalMs).unref();
@@ -7880,6 +7883,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
        * which a `close()` would leave a timer firing at a resolver whose stores
        * are gone.
        */
+      stopUpdateChecks?.();
       clearInterval(budgetTimer);
       incoming.refresh.close();
       autoSync.stop();

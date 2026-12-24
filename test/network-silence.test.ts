@@ -1748,3 +1748,60 @@ describe("budget collect with live polling on", () => {
     }
   }, 60_000);
 });
+
+describe("machine-local update checks", () => {
+  it.each([
+    { check: false, disabled: false, expected: [] },
+    { check: true, disabled: true, expected: [] },
+    { check: true, disabled: false, expected: ["registry.npmjs.org"] },
+    { check: true, disabled: false, registry: "https://npm.example.invalid", expected: ["npm.example.invalid"] },
+  ])("UI startup only contacts the configured registry with consent %#", async ({ check, disabled, registry, expected }) => {
+    const uiHome = mkdtempSync(join(tmpdir(), "staple-update-home-"));
+    const previousHome = process.env.STAPLE_HOME;
+    const previousSwitch = process.env.STAPLE_NO_UPDATE_CHECK;
+    const spy = installNetworkSpy();
+    let ui: import("../src/ui/server.js").UiHandle | undefined;
+    try {
+      spy.selfCheck();
+      process.env.STAPLE_HOME = uiHome;
+      if (disabled) process.env.STAPLE_NO_UPDATE_CHECK = "1";
+      else delete process.env.STAPLE_NO_UPDATE_CHECK;
+      const { updateConfig } = await import("../src/config/index.js");
+      if (check) updateConfig(uiHome, { updates: { check, ...(registry ? { registry } : {}) } });
+      const { startUiServer } = await import("../src/ui/server.js");
+      ui = startUiServer({ port: 0, hub: false, db: dbPath });
+      await once(ui.server, "listening");
+      const { checkForUpdates } = await import("../src/core/updates/registry.js");
+      const repeat = await checkForUpdates({ home: uiHome, current: { version: "1.0.0", channel: "stable" } });
+      expect(repeat).toBeNull();
+      expect(spy.violations.map(v => v.destination)).toEqual(expected);
+    } finally {
+      ui?.close();
+      spy.restore();
+      process.env.STAPLE_HOME = previousHome;
+      if (previousSwitch === undefined) delete process.env.STAPLE_NO_UPDATE_CHECK;
+      else process.env.STAPLE_NO_UPDATE_CHECK = previousSwitch;
+      rmSync(uiHome, { recursive: true, force: true });
+    }
+  });
+
+  it("CLI and MCP startup stay silent even with consent", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "staple-update-silent-"));
+    try {
+      const env = { STAPLE_HOME: scratch };
+      const { updateConfig } = await import("../src/config/index.js");
+      updateConfig(scratch, { updates: { check: true } });
+      const cli = await staple(["config", "get", "updates.check"], env);
+      expect(cli.status, cli.stderr).toBe(0);
+      expect(cli.violations).toEqual([]);
+      const session = await mcp([
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: INITIALIZE_PARAMS },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      ], env);
+      expect(session.stdout).toContain("cloud_status");
+      expect(session.violations).toEqual([]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});

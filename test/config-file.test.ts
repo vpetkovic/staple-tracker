@@ -78,6 +78,11 @@ describe("reading", () => {
       connectors: {},
       // Budget capture is opt-in: off, and nothing bound, until the operator says so.
       telemetry: { budgetCapture: false, bindings: [] },
+      updates: {
+        check: false, checkAnsweredAt: null, checkConsentedAt: null, mode: "download_then_ask",
+        channel: "stable", idleWindow: null, retainVersions: 5, followHub: false,
+        registry: "https://registry.npmjs.org", requireSignatures: true,
+      },
       // No experiment is chosen on a fresh computer.
       labs: {},
     });

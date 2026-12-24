@@ -9,8 +9,13 @@ export function isVersionRequest(argv: readonly string[]): boolean {
   return command === "--version" || command === "-v";
 }
 
-export async function printVersion(argv: readonly string[]): Promise<void> {
+export function runningBuild(): BuildIdentity {
   const version = typeof __STAPLE_VERSION__ === "string" ? __STAPLE_VERSION__ : "0.0.0-dev";
+  return typeof __STAPLE_BUILD__ === "undefined" ? { version, channel: "dev" } : { version, ...__STAPLE_BUILD__ };
+}
+
+export async function printVersion(argv: readonly string[]): Promise<void> {
+  const { version } = runningBuild();
   if (!argv.includes("--json")) {
     console.log(version);
     return;
