@@ -21,7 +21,7 @@ import { relative, sep } from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 const BROWSER_OR_PACKAGE_RE =
-  /\b(?:playwright-core|browser-support|mcp-apps-harness|testPackageDir|uiBundleExists|startDemoGateway)\b/;
+  /\b(?:playwright-core|browser-support|updates-browser|mcp-apps-harness|testPackageDir|uiBundleExists|startDemoGateway)\b/;
 const PACKAGE_BUILDER_TEST_RE = /(?:^|[/\\])build-package\.test\.ts$/;
 const laneCache = new Map<string, boolean>();
 
