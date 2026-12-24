@@ -13,7 +13,7 @@ import { FeatureOverview } from "./record/FeatureOverview";
 import { OverviewTab } from "./tabs/OverviewTab";
 
 const noop = () => {};
-const TICKET = issue({ identifier: "STA-12", title: "Receipts", acceptanceCriteria: ["Tests pass", "Docs written"] });
+const TICKET = issue({ identifier: "APP-12", title: "Receipts", acceptanceCriteria: ["Tests pass", "Docs written"] });
 
 function doneWhen(over: Partial<IssueDetail>): string {
   const html = renderToStaticMarkup(
@@ -57,7 +57,7 @@ describe("a feature's goal and acceptance", () => {
     renderToStaticMarkup(
       <SessionContext.Provider value={fakeSession()}>
         <FeatureOverview
-          detail={detail({ issue: { ...TICKET, kind: "epic", status: "in_progress" }, children: [issue({ identifier: "STA-13", title: "Part", status: "in_progress" })], ...over })}
+          detail={detail({ issue: { ...TICKET, kind: "epic", status: "in_progress" }, children: [issue({ identifier: "APP-13", title: "Part", status: "in_progress" })], ...over })}
           workspace="staple" onAuthError={noop} refresh={noop}
         />
       </SessionContext.Provider>,
