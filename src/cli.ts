@@ -84,6 +84,7 @@ import { readConnection } from "./core/cloud/connection.js";
 import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
+import { attachHolderSession } from "./core/session-identity.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 
 /**
@@ -3078,6 +3079,7 @@ async function main() {
       const ref = requireRef(rawRef, "comment");
       const { store } = getStore(values);
       const comment = store.addComment(ref, body.join(" "), agentName(values.author), "user");
+      attachHolderSession(store, ref, agentName(values.author));
       const nudge = worklogNudge(store, ref, comment.author);
       if (values.json) {
         outJson({ ...comment, ...nudge });

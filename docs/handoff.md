@@ -47,7 +47,7 @@ Staple holds the holder to it, through the CLI and MCP alike:
 
 ### Get a reminder before the session stops
 
-With Claude Code or Codex, [pair the session with the ticket](agent-hooks.md#pair-a-task-and-request-reminders)
+With Claude Code, Codex or Antigravity, [pair the session with the ticket](agent-hooks.md#request-reminders-or-pair-a-session-by-hand)
 and add `--remind` when pairing. A stop can then prompt the holder for
 a missing, incomplete or behind worklog. The agent still writes the
 checkpoint. If a session dies before the hook runs, use the steps below.

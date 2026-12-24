@@ -172,13 +172,13 @@ If your client can report the end of a turn, an optional hook can also
 check for a missing checkpoint or drive a bound [Autopilot run](runs.md).
 A crash can bypass the hook, so keep writing checkpoints as you work.
 
-### Check hook delivery and pair a task
+### Check hook delivery and connected sessions
 
 Open **Settings → Usage → Agent hooks** to see the last delivery.
 Run `staple run hook status --check` to test the adapters offline.
 End a real turn to verify delivery.
-Follow [Agent hooks](agent-hooks.md) to choose a mode, pair Claude Code
-or Codex with a ticket you already hold, or remove an installation.
+Follow [Agent hooks](agent-hooks.md) to choose a mode, see which session
+holds a ticket, request reminders, or remove an installation.
 
 ## 4. Check it works
 

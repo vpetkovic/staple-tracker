@@ -89,6 +89,13 @@ export function sessionHasOtherWorker(home: string, sessionRef: string, attemptI
   );
 }
 
+/** The open worker attempts on this machine that report this session, in every workspace, by id. */
+export function openWorkersOfSession(home: string, sessionRef: string): string[] {
+  return sessionCandidates(home, sessionRef)
+    .filter((candidate) => candidate.role === "worker" && readAttemptAt(candidate.path, candidate.attemptId)?.open === true)
+    .map((candidate) => candidate.attemptId);
+}
+
 /** A linker for one ingestion call against the staple home `home`. */
 export function attemptLinkerFor(home: string): AttemptLinker {
   const candidatesByKey = new Map<string, Candidate[]>();

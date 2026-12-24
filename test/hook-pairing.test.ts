@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { rememberInstall } from "../src/core/hook-installation.js";
@@ -22,6 +22,8 @@ beforeEach(() => {
   root = tempDir("pairing");
   vi.stubEnv("STAPLE_HOME", join(root, "home"));
   vi.stubEnv("STAPLE_RUN_TICKET", "");
+  // Hook settings are read from the user's own home as well.
+  vi.stubEnv("HOME", join(root, "user"));
   store = initWorkspace({ dir: root }).store;
 });
 afterEach(() => {
@@ -31,7 +33,7 @@ afterEach(() => {
   removeDir(root);
 });
 
-describe.each(["claude", "codex"])("%s assistance", (name) => {
+describe.each(["claude", "codex", "antigravity"])("%s assistance", (name) => {
   const provider = HOOK_PROVIDERS[name]!;
   const stop = () =>
     assistStop(
@@ -68,7 +70,7 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     const answer = stop();
     expect(holderWorklog(store, ref, actor)).toEqual(before);
     const summary = taskSession(store, issue.id);
-    expect(summary).toMatchObject({ checkpoint: state, state: "paired", model: "fixture-model", usage: null });
+    expect(summary).toMatchObject({ checkpoint: state, state: "connected", model: "fixture-model", usage: null });
     expect(JSON.stringify(summary)).not.toContain(root);
     expect(readFileSync(join(root, "home", "hook-pairings.json"), "utf8")).not.toContain(session);
     if (state === "current") expect(answer.action).toBe("allow");
@@ -82,7 +84,7 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     expect(store.attemptSummary(ref).count).toBe(1);
   });
 
-  it("uses only a consented binding from the Stop environment, even when the pairing shell differs", () => {
+  it.skipIf(name === "antigravity")("uses only a consented binding from the Stop environment, even when the pairing shell differs", () => {
     const home = join(root, "home");
     const variable = name === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
     setBudgetCapture(home, true);
@@ -155,7 +157,7 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
       const task = store.createIssue({ title: "Target" });
       store.checkoutIssue(task.id, actor);
       const first = second.createIssue({ title: "Other workspace" });
-      second.checkoutIssue(first.id, "other", undefined, { attempt: { harness: name === "claude" ? "claude_code" : "codex", harnessSession: session } });
+      second.checkoutIssue(first.id, "other", undefined, { attempt: { harness: provider.harness, harnessSession: session } });
       stop();
       expect(() => pair(task.identifier)).toThrow(/another active worker/);
       second.releaseIssue(first.id);
@@ -171,7 +173,7 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     const second = initWorkspace({ dir, slug: "offline" }).store;
     try {
       const first = second.createIssue({ title: "Unavailable workspace" });
-      second.checkoutIssue(first.id, "other", undefined, { attempt: { harness: name === "claude" ? "claude_code" : "codex", harnessSession: session } });
+      second.checkoutIssue(first.id, "other", undefined, { attempt: { harness: provider.harness, harnessSession: session } });
     } finally {
       second.db.close();
     }
@@ -194,6 +196,75 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     stop();
     pairHook(provider, { session }, { store, actor: "other", ref: task.identifier, remind: true });
     expect(taskSession(store, task.id, run.id)).toBeUndefined();
+  });
+
+  it("connects a session that checked out to its ticket on the first stop, without a pairing and without blocking", () => {
+    const task = store.createIssue({ title: "One turn" });
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: session } });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "identified", provider: provider.label, code: expect.stringMatching(/^[a-f0-9]{8}$/), seen: null });
+    // The worklog is missing: only a pairing made with --remind would ask for it.
+    expect(stop()).toEqual({ action: "allow", why: "unbound", message: null });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", model: "fixture-model", checkpoint: "missing", reminders: false, seen: expect.any(String) });
+    expect(recentSessions(installation)).toEqual([expect.objectContaining({ connected: true, paired: false })]);
+    // A turn far longer than the pairing window is still the same connected session.
+    vi.setSystemTime(Date.now() + 26 * 3600_000);
+    expect(taskSession(store, task.id)?.state).toBe("connected");
+    store.recordAttemptEvent(task.id, "pause", actor, { reason: "operator" });
+    expect(taskSession(store, task.id)?.state).toBe("paused");
+    store.recordAttemptEvent(task.id, "resume", actor);
+    store.releaseIssue(task.id);
+    expect(taskSession(store, task.id)?.state).toBe("ended");
+    stop();
+    expect(recentSessions(installation)).toEqual([expect.objectContaining({ connected: false })]);
+  });
+
+  it("connects one session's tickets across workspaces, and only the open ones", () => {
+    const dir = join(root, "second");
+    mkdirSync(dir);
+    const second = initWorkspace({ dir, slug: "second" }).store;
+    try {
+      const attempt = { harness: provider.harness, harnessSession: session };
+      const here = store.createIssue({ title: "Here" });
+      const there = second.createIssue({ title: "There" });
+      const other = second.createIssue({ title: "Another session" });
+      store.checkoutIssue(here.id, actor, undefined, { attempt });
+      second.checkoutIssue(there.id, "other", undefined, { attempt });
+      second.checkoutIssue(other.id, "third", undefined, { attempt: { ...attempt, harnessSession: "someone-else" } });
+      stop();
+      expect(taskSession(store, here.id)?.state).toBe("connected");
+      expect(taskSession(second, there.id)?.state).toBe("connected");
+      expect(taskSession(second, other.id)?.state).toBe("identified");
+    } finally {
+      second.db.close();
+    }
+  });
+
+  it("keeps a pairing's reminders a choice on a connected session, and unpair returns to the plain connection", () => {
+    const task = store.createIssue({ title: "Override" });
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: session } });
+    stop();
+    pair(task.identifier);
+    expect(taskSession(store, task.id)?.reminders).toBe(true);
+    expect(stop().action).toBe("block");
+    pairHook(provider, { session });
+    expect(stop().action).toBe("allow");
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", reminders: false });
+  });
+
+  it("says when nobody reported a session, and when the installed hook only observes", () => {
+    const human = store.createIssue({ title: "By hand" });
+    store.checkoutIssue(human.id, actor);
+    expect(taskSession(store, human.id)).toMatchObject({ state: "unreported", provider: null, code: null });
+
+    const path = provider.settingsPath("project", root, process.env)!;
+    const id = "c".repeat(32);
+    const entry = provider.entry(`staple run hook ${provider.command} --observe ${id}`);
+    rememberInstall(provider, id, "observe", path, entry);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, JSON.stringify(provider.eventPath.reduceRight<unknown>((inner, key) => ({ [key]: inner }), [entry])));
+    const task = store.createIssue({ title: "Observed" });
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: session } });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "observe_only", provider: provider.label });
   });
 
   it("refuses stale observations, expires live pairings and ignores late events", () => {

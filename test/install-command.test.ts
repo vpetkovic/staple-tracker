@@ -22,6 +22,7 @@ import { join } from "node:path";
 import { runInstallCommand } from "../src/install/index.js";
 import { clearHomeOverride, readConfig } from "../src/config/index.js";
 import { hookOverview } from "../src/core/hook-health.js";
+import { managedHookOverview } from "../src/core/hook-manager.js";
 import { setBudgetCapture, setLivePolling } from "../src/core/telemetry/budget-config.js";
 import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
 import { StapleError } from "../src/core/types.js";
@@ -88,6 +89,14 @@ function lastJson(): Record<string, unknown> {
   const last = stdout.at(-1);
   if (last === undefined) throw new Error("expected a line of JSON on stdout, got nothing");
   return JSON.parse(last);
+}
+
+/** An executable called `name` in a scratch directory that is first on PATH. */
+function putOnPath(name: string): void {
+  const tools = join(scratch, "tools");
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(join(tools, name), "#!/bin/sh\n", { mode: 0o755 });
+  vi.stubEnv("PATH", `${tools}:${process.env.PATH ?? ""}`);
 }
 
 describe("consent: nothing mutates without --yes", () => {
@@ -363,13 +372,14 @@ describe("default usage tracking, live checks, and agent hooks", () => {
     expect(after.livePolling).toBeUndefined();
   });
 
-  it("installs user hooks for detected CLIs only (assist for Claude/Codex, observe for others) and is idempotent", () => {
+  it("installs user hooks for detected CLIs only (assist where supported, observe for others) and is idempotent", () => {
     const claudeDir = join(userHome, ".claude");
     const codexDir = join(userHome, ".codex");
     const geminiDir = join(userHome, ".gemini");
     mkdirSync(claudeDir, { recursive: true });
     mkdirSync(codexDir, { recursive: true });
     mkdirSync(geminiDir, { recursive: true });
+    putOnPath("gemini");
     writeFileSync(join(claudeDir, "settings.json"), `${JSON.stringify({ idleCompaction: false }, null, 2)}\n`);
 
     install("1.0.0", ["--json"]);
@@ -390,9 +400,9 @@ describe("default usage tracking, live checks, and agent hooks", () => {
 
     // hookOverview recognizes every installed hook against this home.
     const overview = hookOverview(scratch, "user");
-    expect(overview.find((row) => row.provider === "claude")).toMatchObject({ configured: true, mode: "assist", state: "unverified" });
-    expect(overview.find((row) => row.provider === "codex")).toMatchObject({ configured: true, mode: "assist", state: "unverified" });
-    expect(overview.find((row) => row.provider === "gemini")).toMatchObject({ configured: true, mode: "observe", state: "unverified" });
+    expect(overview.find((row) => row.provider === "claude")).toMatchObject({ configured: true, mode: "assist", state: "ready" });
+    expect(overview.find((row) => row.provider === "codex")).toMatchObject({ configured: true, mode: "assist", state: "needs_trust" });
+    expect(overview.find((row) => row.provider === "gemini")).toMatchObject({ configured: true, mode: "observe", state: "ready" });
     expect(overview.find((row) => row.provider === "cursor")).toMatchObject({ configured: false, state: "absent" });
 
     // Re-running install is idempotent: no duplicate entries.
@@ -455,7 +465,7 @@ describe("default usage tracking, live checks, and agent hooks", () => {
     expect(firstJson.hooks).toEqual([
       expect.objectContaining({
         provider: "antigravity",
-        mode: "observe",
+        mode: "assist",
         action: "installed",
         path: join(t3ConfigDir, "hooks.json"),
       }),
@@ -465,14 +475,38 @@ describe("default usage tracking, live checks, and agent hooks", () => {
     expect(written.staple.Stop[0]).toMatchObject({
       type: "command",
       timeout: 60,
-      command: expect.stringContaining(`${join(binDir, "staple")} run hook antigravity-stop --observe `),
+      command: expect.stringContaining(`${join(binDir, "staple")} run hook antigravity-stop --assist `),
     });
     const overview = hookOverview(scratch, "user");
     expect(overview.find((row) => row.provider === "antigravity")).toMatchObject({
       configured: true,
-      mode: "observe",
-      state: "unverified",
+      mode: "assist",
+      state: "ready",
     });
+  });
+
+  it("does not take a ~/.gemini other tools share for an installed Gemini CLI", () => {
+    mkdirSync(join(userHome, ".gemini", "config"), { recursive: true });
+    mkdirSync(join(userHome, ".claude"), { recursive: true });
+    vi.stubEnv("PATH", binDir);
+
+    install("1.0.0", ["--json"]);
+
+    expect(lastJson().hooks).toEqual([expect.objectContaining({ provider: "claude" }), expect.objectContaining({ provider: "antigravity" })]);
+    expect(existsSync(join(userHome, ".gemini", "settings.json"))).toBe(false);
+
+    putOnPath("gemini");
+    stdout.length = 0;
+    install("2.0.0", ["--json"]);
+    expect(lastJson().hooks).toContainEqual(expect.objectContaining({ provider: "gemini", action: "installed" }));
+  });
+
+  it("reads the same state for every installed hook on the command line and in the web UI", () => {
+    for (const dir of [".claude", ".codex", ".gemini"]) mkdirSync(join(userHome, dir), { recursive: true });
+    putOnPath("gemini");
+    install("1.0.0");
+    const read = (rows: ReadonlyArray<{ provider: string; state: string }>) => rows.map((row) => [row.provider, row.state]);
+    expect(read(hookOverview(scratch, "user"))).toEqual(read(managedHookOverview({ home })));
   });
 
   it("supports --no-telemetry and --no-hooks opt-outs", () => {

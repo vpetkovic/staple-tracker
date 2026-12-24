@@ -248,7 +248,7 @@ describe("read shapes", () => {
     const body = normalize(await (await get("/api/issue?ref=CON-3")).json(), [home]);
     expect(body).toEqual({
       workspace: WS,
-      agentSession: { ref: "CON-3", state: "unpaired", checkpoint: "missing", provider: null, model: null, code: null, reminders: false, seen: null, usage: null },
+      agentSession: { ref: "CON-3", state: "unreported", checkpoint: "missing", provider: null, model: null, code: null, reminders: false, seen: null, usage: null },
       externalLinks: [],
       // The branch the work lives on (`staple branch`); none recorded and no pointer comment.
       branch: null,

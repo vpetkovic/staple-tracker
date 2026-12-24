@@ -5,10 +5,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { recordDelivery } from "../src/core/hook-health.js";
-import { applyHookPlan, managedHookRow, planHookChange } from "../src/core/hook-manager.js";
+import { hookHealth, recordDelivery } from "../src/core/hook-health.js";
+import { applyHookPlan, managedHookRow, planHookChange, probeHook } from "../src/core/hook-manager.js";
 import { HOOK_PROVIDERS } from "../src/core/run-hook-providers.js";
 import { removeDir, tempDir } from "./fixtures/characterize-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let root: string;
 let userHome: string;
@@ -118,6 +119,8 @@ describe("several recent Assist sessions", () => {
     expect(row.sessionCount).toBe(3);
     expect(row.next).toContain("3 recent sessions");
     expect(row.next).toContain("--code");
+    // `staple run hook status` answers from the same reading.
+    expect(hookHealth(HOOK_PROVIDERS.claude!, "user", root)).toMatchObject({ state: "active", next: row.next });
   });
 
   it("still read as bound when one of them is paired", () => {
@@ -126,5 +129,17 @@ describe("several recent Assist sessions", () => {
     seeSessions(id, 3, true);
 
     expect(managedHookRow(HOOK_PROVIDERS.claude!, { home, env: { ...process.env, HOME: userHome } }).state).toBe("bound");
+  });
+});
+
+describe("the local probe", () => {
+  it.each(["claude", "gemini", "antigravity", "copilot"])("runs the command %s's settings entry holds, not another of its strings", (name) => {
+    const env = { ...process.env, HOME: userHome };
+    const staple = join(root, "staple");
+    writeFileSync(staple, `#!/bin/sh\nexec '${process.execPath}' ${cliNodeArgs([]).map((arg) => `'${arg}'`).join(" ")} "$@"\n`, { mode: 0o755 });
+    applyHookPlan(planHookChange({ provider: name, action: "install", mode: "observe", home, env, staple }), { home, env, staple, runProbe: false });
+
+    expect(probeHook({ provider: name, home, env })).toMatchObject({ ok: true, message: null });
+    expect(managedHookRow(HOOK_PROVIDERS[name]!, { home, env })).toMatchObject({ state: "ready", next: "Installed and verified locally. Waiting for the first live turn." });
   });
 });

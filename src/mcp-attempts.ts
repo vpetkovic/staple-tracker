@@ -4,9 +4,9 @@
  * `record_attempt_event` tool. Each calls the same store method the CLI does
  * (`src/commands/attempt.ts`), so the two cannot disagree.
  */
-import { agentName, bridgeIdentity } from "./core/acp.js";
-import { HARNESS_PATTERN, sessionRefOf } from "./core/telemetry/formats.js";
+import { HARNESS_PATTERN } from "./core/telemetry/formats.js";
 import { z } from "zod";
+import { identityOptions } from "./core/session-identity.js";
 import type { WorkspaceStore } from "./core/store.js";
 import type { AttemptOptions } from "./core/telemetry/attempts.js";
 import { refuseRole } from "./commands/attempt.js";
@@ -60,20 +60,17 @@ export function attemptOptionsFromInput(input: {
   reason?: string;
 }, clientName?: string): AttemptOptions | undefined {
   refuseRole(input.role);
-  const bridge = clientName === undefined ? undefined : bridgeIdentity(process.env);
-  const harness = input.harness ?? bridge?.harness ?? agentName(clientName);
-  const same = bridge && bridge.harness === harness &&
-    (input.harness_session === undefined || sessionRefOf(bridge.harness, input.harness_session) === bridge.sessionRef) ? bridge : undefined;
-  const billing = same && (input.account === undefined || input.account === same.account) &&
-    (input.provider === undefined || input.provider === same.provider) ? same : undefined;
   const options: AttemptOptions = {
-    ...(billing ? { account: billing.account, provider: billing.provider } : {}),
-    ...(same ? { sessionRef: same.sessionRef, model: same.model } : {}),
-    ...(input.harness_session !== undefined ? { harnessSession: input.harness_session } : {}),
-    ...(harness !== undefined ? { harness } : {}),
-    ...(input.model !== undefined ? { model: input.model } : {}),
-    ...(input.provider !== undefined ? { provider: input.provider } : {}),
-    ...(input.account !== undefined ? { account: input.account } : {}),
+    ...identityOptions(
+      {
+        ...(input.harness_session !== undefined ? { harnessSession: input.harness_session } : {}),
+        ...(input.harness !== undefined ? { harness: input.harness } : {}),
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.provider !== undefined ? { provider: input.provider } : {}),
+        ...(input.account !== undefined ? { account: input.account } : {}),
+      },
+      { clientName },
+    ),
     ...(input.attempt_idempotency_key !== undefined ? { idempotencyKey: input.attempt_idempotency_key } : {}),
     ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
     ...(input.reason !== undefined ? { reason: input.reason } : {}),

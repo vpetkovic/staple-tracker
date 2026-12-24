@@ -33,12 +33,26 @@ export interface HookProvider {
   name: string;
   /** The CLI, as the docs name it. */
   label: string;
+  /** The agent's id on attempts and in `sessionRef` hashes: `claude_code` for Claude Code, `name` for the rest. */
+  harness: string;
   /** The hook verb: `staple run hook <command>`. */
   command: string;
   /** The event the hook is installed on, in the settings file. */
   event: string;
-  /** The variable the CLI exports to the agent's shell commands with the session id; null when none is documented. */
+  /** The variable the CLI exports to the agent's shell commands with the session id; null when none is known. */
   sessionEnv: string | null;
+  /** Other names the CLI has exported the same id under. Two that disagree name no session. */
+  sessionEnvAliases?: readonly string[];
+  /**
+   * Set where {@link userRoot} existing does not prove the CLI is installed: the executable
+   * that does. Other tools write to `~/.gemini` (Antigravity, shared agent profiles).
+   */
+  executable?: string;
+  /**
+   * Assist support (`hook-pairing.ts`): whether a payload {@link parse} accepted is evidence
+   * that the session a person is in ended a turn. Null for a CLI that only observes and drives.
+   */
+  assistDelivery: ((payload: Record<string, unknown>, event: StopEvent, env: NodeJS.ProcessEnv) => boolean) | null;
   /** The payload as the decision reads it; null when it is not a turn-ending event of the main agent. */
   parse(payload: Record<string, unknown>, env: NodeJS.ProcessEnv): StopEvent | null;
   render(verdict: HookVerdict): HookOutput;
@@ -63,6 +77,18 @@ function envValue(env: NodeJS.ProcessEnv, key: string | null): string | null {
   if (key === null) return null;
   const value = (env[key] ?? "").trim();
   return value === "" ? null : value;
+}
+
+/** The distinct session ids `env` carries for a provider: none, one, or several that disagree. */
+export function sessionIdsFromEnv(provider: Pick<HookProvider, "sessionEnv" | "sessionEnvAliases">, env: NodeJS.ProcessEnv): string[] {
+  const names = [provider.sessionEnv, ...(provider.sessionEnvAliases ?? [])];
+  return [...new Set(names.map((name) => envValue(env, name)).filter((id): id is string => id !== null))];
+}
+
+/** The one session id `env` carries for a provider, or null. */
+export function sessionFromEnv(provider: Pick<HookProvider, "sessionEnv" | "sessionEnvAliases">, env: NodeJS.ProcessEnv): string | null {
+  const ids = sessionIdsFromEnv(provider, env);
+  return ids.length === 1 ? ids[0]! : null;
 }
 
 function envHome(env: NodeJS.ProcessEnv): string {
@@ -139,17 +165,22 @@ function claudeShapedRender(withMessage: boolean): (verdict: HookVerdict) => Hoo
 }
 
 /** A Stop payload with Claude Code's field names; `event` is the `hook_event_name` it must carry. */
-function claudeShapedParse(event: string, sessionEnv: string | null): HookProvider["parse"] {
+function claudeShapedParse(event: string, sessionEnv: string | null, sessionEnvAliases: readonly string[] = []): HookProvider["parse"] {
   return (payload, env) => {
     const name = stringField(payload, "hook_event_name");
     if (name !== null && name !== event) return null;
     return {
-      session: stringField(payload, "session_id") ?? envValue(env, sessionEnv),
+      session: stringField(payload, "session_id") ?? sessionFromEnv({ sessionEnv, sessionEnvAliases }, env),
       cwd: stringField(payload, "cwd"),
       continuing: payload.stop_hook_active === true,
       subagent: stringField(payload, "agent_id") !== null,
     };
   };
+}
+
+/** A Stop payload with Claude Code's field names, sent by the main session, complete enough to act on. */
+function claudeShapedDelivery(payload: Record<string, unknown>, event: StopEvent): boolean {
+  return payload.hook_event_name === "Stop" && payload.session_id === event.session && typeof payload.stop_hook_active === "boolean" && payload.agent_id == null;
 }
 
 const commandEntry = (timeout: number) => (command: string) => ({ hooks: [{ type: "command", command, timeout }] });
@@ -166,9 +197,13 @@ const commandEntry = (timeout: number) => (command: string) => ({ hooks: [{ type
 const claude: HookProvider = {
   name: "claude",
   label: "Claude Code",
+  harness: "claude_code",
   command: "claude-stop",
   event: "Stop",
   sessionEnv: "CLAUDE_CODE_SESSION_ID",
+  // Claude Code exports its id to hooks as well, so one that differs is another session's.
+  assistDelivery: (payload, event, env) =>
+    claudeShapedDelivery(payload, event) && [null, event.session].includes(envValue(env, "CLAUDE_CODE_SESSION_ID")),
   parse: claudeShapedParse("Stop", "CLAUDE_CODE_SESSION_ID"),
   render: claudeShapedRender(true),
   userRoot(env) {
@@ -189,15 +224,19 @@ const claude: HookProvider = {
  * …}", which "creates a new continuation prompt"; `stop_hook_active` is "whether this
  * turn was already continued by Stop"; `systemMessage` is "surfaced as a warning". Files:
  * `~/.codex/hooks.json` and `<repo>/.codex/hooks.json`; a new or changed hook runs only
- * after it is trusted in `/hooks`. No session variable is documented for tool shells.
+ * after it is trusted in `/hooks`. Tool shells carry the session id in `CODEX_THREAD_ID`
+ * (`CODEX_SESSION_ID` in some builds).
  */
 const codex: HookProvider = {
   name: "codex",
   label: "Codex CLI",
+  harness: "codex",
   command: "codex-stop",
   event: "Stop",
-  sessionEnv: null,
-  parse: claudeShapedParse("Stop", null),
+  sessionEnv: "CODEX_THREAD_ID",
+  sessionEnvAliases: ["CODEX_SESSION_ID"],
+  assistDelivery: claudeShapedDelivery,
+  parse: claudeShapedParse("Stop", "CODEX_THREAD_ID", ["CODEX_SESSION_ID"]),
   render: claudeShapedRender(true),
   userRoot(env) {
     return home(env, "CODEX_HOME", ".codex");
@@ -222,9 +261,12 @@ const codex: HookProvider = {
 const gemini: HookProvider = {
   name: "gemini",
   label: "Gemini CLI",
+  harness: "gemini",
   command: "gemini-stop",
   event: "AfterAgent",
   sessionEnv: "GEMINI_SESSION_ID",
+  executable: "gemini",
+  assistDelivery: null,
   parse: claudeShapedParse("AfterAgent", "GEMINI_SESSION_ID"),
   render(verdict) {
     if (verdict.action === "block") return { stdout: `${JSON.stringify({ decision: "deny", reason: verdict.reason })}\n`, exitCode: 0 };
@@ -254,9 +296,11 @@ const gemini: HookProvider = {
 const cursor: HookProvider = {
   name: "cursor",
   label: "Cursor",
+  harness: "cursor",
   command: "cursor-stop",
   event: "stop",
   sessionEnv: null,
+  assistDelivery: null,
   parse(payload) {
     const name = stringField(payload, "hook_event_name");
     if (name !== null && name !== "stop") return null;
@@ -297,9 +341,11 @@ const cursor: HookProvider = {
 const copilot: HookProvider = {
   name: "copilot",
   label: "GitHub Copilot CLI",
+  harness: "copilot",
   command: "copilot-stop",
   event: "agentStop",
   sessionEnv: null,
+  assistDelivery: null,
   parse(payload) {
     const name = stringField(payload, "hook_event_name");
     if (name !== null && name !== "Stop" && name !== "agentStop") return null;
@@ -332,9 +378,11 @@ const copilot: HookProvider = {
 const droid: HookProvider = {
   name: "droid",
   label: "Factory Droid",
+  harness: "droid",
   command: "droid-stop",
   event: "Stop",
   sessionEnv: null,
+  assistDelivery: null,
   parse: claudeShapedParse("Stop", null),
   render: claudeShapedRender(false),
   userRoot(env) {
@@ -357,9 +405,11 @@ const droid: HookProvider = {
 const qwen: HookProvider = {
   name: "qwen",
   label: "Qwen Code",
+  harness: "qwen",
   command: "qwen-stop",
   event: "Stop",
   sessionEnv: null,
+  assistDelivery: null,
   parse: claudeShapedParse("Stop", null),
   render: claudeShapedRender(false),
   userRoot(env) {
@@ -380,14 +430,21 @@ const qwen: HookProvider = {
  * (`conversationId`, `workspacePaths`, `cwd`, `hookEventName`, `continuationActive`,
  * `executionNum`, `terminationReason`); stdout is strict protojson (`{"decision":"continue","reason":"..."}`
  * to continue, `{"decision":"allow"}` to let the turn end). Files: `~/.gemini/config/hooks.json`
- * (or `<gemini-dir>/config/hooks.json`) and `<repo>/.agents/hooks.json`.
+ * (or `<gemini-dir>/config/hooks.json`) and `<repo>/.agents/hooks.json`. Tool shells carry
+ * the conversation id in `ANTIGRAVITY_CONVERSATION_ID`.
  */
 const antigravity: HookProvider = {
   name: "antigravity",
   label: "Antigravity",
+  harness: "antigravity",
   command: "antigravity-stop",
   event: "Stop",
-  sessionEnv: null,
+  sessionEnv: "ANTIGRAVITY_CONVERSATION_ID",
+  // Protojson leaves a false `continuationActive` out, so only a wrong type is refused.
+  assistDelivery: (payload, event) =>
+    (payload.hookEventName ?? payload.hook_event_name) === "Stop" &&
+    payload.conversationId === event.session &&
+    ["undefined", "boolean"].includes(typeof payload.continuationActive),
   parse(payload) {
     const name = stringField(payload, "hookEventName") ?? stringField(payload, "hook_event_name");
     if (name !== null && name !== "Stop") return null;
@@ -427,6 +484,14 @@ export const HOOK_PROVIDERS: Readonly<Record<string, HookProvider>> = { claude, 
 export function providerByCommand(command: string): HookProvider | null {
   return Object.values(HOOK_PROVIDERS).find((provider) => provider.command === command) ?? null;
 }
+
+/** The provider whose attempts carry `harness` (`claude_code`), or null for an agent without a hook here. */
+export function providerByHarness(harness: string): HookProvider | null {
+  return Object.values(HOOK_PROVIDERS).find((provider) => provider.harness === harness) ?? null;
+}
+
+/** The providers whose sessions can be connected to a ticket (`--assist`, `run hook pair`). */
+export const ASSIST_PROVIDERS: readonly HookProvider[] = Object.values(HOOK_PROVIDERS).filter((provider) => provider.assistDelivery !== null);
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

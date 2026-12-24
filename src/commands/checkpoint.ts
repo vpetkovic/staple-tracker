@@ -9,6 +9,7 @@
 import { parseArgs } from "node:util";
 import { writeCheckpoint, emptySections, type CheckpointResult } from "../core/checkpoint.js";
 import { acknowledgeRenumbers } from "../core/identifier-moves.js";
+import { attachHolderSession } from "../core/session-identity.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
 import { readStdinToEnd } from "../onboarding/prompts.js";
@@ -81,6 +82,7 @@ export async function runCheckpointCommand(rest: string[]): Promise<void> {
   const { store } = resolveWorkspace({ ws: values.ws, db: values.db });
   const actor = values.agent ?? process.env.STAPLE_AGENT ?? process.env.USER ?? "user";
   const result = writeCheckpoint(store, ref, { ...sections, ...(values.branch !== undefined ? { branch: values.branch } : {}) }, actor);
+  attachHolderSession(store, ref, actor);
   if (values.json) return console.log(JSON.stringify(result));
   console.log(checkpointText(result, emptySections(sections)));
 }

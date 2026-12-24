@@ -125,8 +125,9 @@ export interface HookHealth {
   provider: string;
   label: string;
   event: string;
+  configured: boolean;
   mode: "observe" | "assist" | "autopilot" | null;
-  state: string;
+  state: HookReadinessState;
   pairing: boolean;
   sessionCount: number;
   lastDelivery: string | null;
@@ -356,7 +357,6 @@ export type HookReadinessState =
   | "needs_trust"
   | "active"
   | "bound"
-  | "ambiguous"
   | "failing"
   | "changed"
   | "invalid"

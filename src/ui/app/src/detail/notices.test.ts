@@ -9,7 +9,7 @@ const gate: IssueGate = {
   owner: "Ada", requestedBy: "worker", requestedAt: "2026-12-20T01:00:00Z", state: "pending", resolvedAt: null, resolvedBy: null,
 };
 const agentSession: AgentSession = {
-  state: "paired", ref: "session", checkpoint: "current", provider: "test", model: null,
+  state: "connected", ref: "session", checkpoint: "current", provider: "test", model: null,
   code: null, reminders: false, seen: null, usage: null,
 };
 const hold = { owner: "Ada", action: "confirm plan" };

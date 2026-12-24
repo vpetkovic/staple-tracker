@@ -1,6 +1,6 @@
 ---
 title: Agent hooks
-description: Check that a client sends stop events, pair a Claude Code or Codex session with a claimed task, and get a reminder before a handoff.
+description: Check that a client sends stop events, see which session holds a task, and get a reminder before a handoff.
 ---
 
 # Agent hooks
@@ -15,14 +15,15 @@ the client crashes or misses an event.
 
 - **Check delivery.** Install with `--observe` to record delivery times
   and errors locally. Tickets and runs stay unchanged.
-- **Attach a session to a task.** Install with `--assist`, then pair a
-  recent session. Add `--remind` when pairing to request a missing checkpoint.
-- **Work through a queue.** Install without either flag and bind the
-  session to an [Autopilot run](runs.md#2-choose-how-it-is-driven).
+- **Connect sessions to their tasks.** Install with `--assist`. A session that
+  checks out a ticket is connected to it on its next stop. Nothing interrupts a
+  turn unless you [pair it for reminders](#request-reminders-or-pair-a-session-by-hand).
+- **Work through a queue.** Install with `--assist` or without either flag, and
+  bind the session to an [Autopilot run](runs.md#2-choose-how-it-is-driven).
   The session can take the next ticket under the run’s rules.
 
-All seven clients support observation and Autopilot. **Claude Code and
-Codex CLI** also support task pairing and reminders. A client connected
+Every client below supports observation and Autopilot. **Claude Code, Codex CLI
+and Antigravity** also support assistance. A client connected
 through [ACP or MCP](connect-your-agent.md) can still work tickets without
 a native hook.
 
@@ -30,6 +31,7 @@ a native hook.
 | --- | --- | --- |
 | Claude Code | `claude` | `Stop` |
 | Codex CLI | `codex` | `Stop` |
+| Antigravity | `antigravity` | `Stop` |
 | Gemini CLI | `gemini` | `AfterAgent` |
 | Cursor | `cursor` | `stop` |
 | GitHub Copilot CLI | `copilot` | `agentStop` |
@@ -63,12 +65,35 @@ staple run hook install gemini \
 
 Review the proposed entry. Run the command without `--print` to install it.
 End a turn in Gemini, then run `staple run hook status gemini`. Look for
-`observed` and the time of that turn.
+`active` and the time of that turn.
 
-## Pair a task and request reminders
+## See which session holds a task
 
-This example uses Codex. For Claude Code, replace `codex` with `claude`.
-Use one mode per installation. If you already installed an observer for
+With an assist hook there is nothing to pair. Staple reads the session id that
+Claude Code, Codex and Antigravity export to their shells when the agent runs
+`staple checkout`, or when the holder comments or writes a checkpoint. It stores
+only a hash. Explicit `--harness` and `--harness-session` always win. If the
+environment names two agents, one started inside the other, Staple records
+neither and the checkout goes ahead.
+
+**Task → Details** and the active **Autopilot** run say where the session stands.
+
+| Session | Meaning |
+| --- | --- |
+| **Connected** | Its stop hook has reported a turn. |
+| **Identified · waiting for first stop** | Staple knows the session. It connects when the turn ends. |
+| **Observation only** | The installed hook only records delivery. Switch it to Assist to connect sessions. |
+| **Session not reported** | A person holds the ticket, or the shell named no session. |
+| **Paused** | The attempt or its run is paused. |
+| **Last session** | Nobody holds the ticket now. |
+
+## Request reminders or pair a session by hand
+
+Reminders are off by default. Pair a session to turn them on, or to attach one
+that Staple could not identify.
+
+This example uses Codex. Replace `codex` with `claude` or `antigravity` for
+those clients. Use one mode per installation. If you already installed an observer for
 that client, [remove it](#turn-it-off) before switching modes.
 
 ### 1. Preview and install
@@ -118,8 +143,7 @@ staple run hook pair APP-9 \
 ```
 
 Omit `--remind` for identity alone. You can use an exact `--session` ID
-instead of `--code`. In a Claude tool shell that exports
-`CLAUDE_CODE_SESSION_ID`, `staple run hook pair APP-9 --remind` can use it.
+instead of `--code`. Inside the session’s own shell you can leave out both.
 
 The pairing lasts up to 24 hours and applies only to this attempt.
 The original checkout time and saved forecast stay in place. If the
@@ -160,11 +184,12 @@ can include other tickets worked in the same session.
 | What you see | What to do |
 | --- | --- |
 | **Not installed** or **Unavailable** | Check the scope. Only Claude supports `--local`. |
-| **Unverified** or **Stale** | Check trust, finish a turn and check the time again. Delivery older than a day is stale. |
-| **Observed** without a code | Check for `--assist`. End a fresh turn after checkout in the main session. Observation alone never offers a code. |
-| **Choose session** | Match the latest stop to your session. If two installations report the same session, keep one assist installation and end another turn. |
+| **Ready** or **Needs trust** | No turn has arrived yet. Check trust, finish a turn and check the time again. |
+| **Active** without a code | Check for `--assist`. End a fresh turn in the main session. Observation alone never offers a code. |
+| **Active** with several codes | Several sessions stopped recently, which is normal. To pair one, match the latest stop to your session. |
 | **Paired** without a reminder | Check the worklog, the reminder setting and whether the worker is paused. A driver handles its own sessions. |
-| **Check settings** or **Check delivery** | Expand the client, inspect its command and settings, and follow the suggested next step. Use `staple run hook status codex --json` for details. |
+| **Manual** | The hook was not installed as a managed one. Adopt it in Settings to manage its mode. |
+| **Failing**, **Changed outside Staple** or **Invalid settings** | Expand the client, inspect its command and settings, and follow the suggested next step. Use `staple run hook status codex --json` for details. |
 | Pairing refused | Check the holder and attempt. If another workspace may own the session, make it reachable and check its worker before retrying. |
 
 If the client stopped unexpectedly, inspect the ticket with `staple show APP-9`.
@@ -177,7 +202,8 @@ owns its own loop.
 - **Silence reminders** by pairing the same session again without
   `--remind` after a fresh turn.
 - **End the pairing** with `staple run hook unpair --provider codex --code 1234abcd`.
-  This revokes the selected session across scopes and keeps attempt history.
+  This stops its reminders across scopes and keeps attempt history. A session
+  that checked the ticket out itself still shows as connected.
 - **Clear delivery history** with `staple run hook clear codex`. It clears
   timestamps and errors for that provider and keeps sessions and pairings.
 - **Detach an Autopilot session** with `staple run hook unbind --run <run-id>`.

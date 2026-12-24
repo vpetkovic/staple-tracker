@@ -28,6 +28,8 @@ const LIVE_SHELL: Record<string, string> = {
   STAPLE_LINEAR_API_KEY: "lin_live",
   STAPLE_AZURE_DEVOPS_PAT: "ado_live",
   STAPLE_CLICKUP_API_TOKEN: "pk_live",
+  CLAUDE_CODE_SESSION_ID: "live-session",
+  CODEX_THREAD_ID: "live-thread",
 };
 
 let saved: NodeJS.ProcessEnv;

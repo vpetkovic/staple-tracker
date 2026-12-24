@@ -80,12 +80,12 @@ command and the brief, and starts nothing.
 
 ### Pairing a task or driving a run
 
-Use [`run hook pair`](agent-hooks.md#pair-a-task-and-request-reminders)
+Use [`run hook pair`](agent-hooks.md#request-reminders-or-pair-a-session-by-hand)
 with an assist installation to identify the session on an existing claim
 or request checkpoint prompts. Pairing leaves the current attempt and
-saved forecast in place. Use `run hook bind` with the default Autopilot
-installation to let a session advance a run. Observation and assistance
-leave pending run bindings alone.
+saved forecast in place. Use `run hook bind` with an assist or the default
+Autopilot installation to let a session advance a run. Observation leaves
+run bindings alone.
 
 ### Scale workers within one initiative
 

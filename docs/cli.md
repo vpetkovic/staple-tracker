@@ -455,11 +455,11 @@ mode at a time. Add `--json` for machine-readable results.
 
 | Command | What it does |
 | --- | --- |
-| `staple run hook status --check` | Inspect user settings and test all seven adapters offline. Add a client name to narrow the result. |
+| `staple run hook status --check` | Inspect user settings and test every adapter offline. Add a client name to narrow the result. |
 | `staple run hook status codex --project` | Check a repository’s settings. Use `--dir` to name the directory. |
 | `staple run hook install gemini --user --observe --print` | Preview delivery logging. Omit `--print` to apply. |
-| `staple run hook install codex --user --assist --print` | Preview support for task pairing. Omit `--print` to apply. |
-| `staple run hook pair APP-9 --provider codex --code 1234abcd --remind` | Attach a recently observed session to your claim. Omit `--remind` for identity only. |
+| `staple run hook install codex --user --assist --print` | Preview connecting sessions to the tickets they check out. Omit `--print` to apply. |
+| `staple run hook pair APP-9 --provider codex --code 1234abcd --remind` | Turn on checkpoint reminders, or attach a session Staple could not identify. |
 | `staple run hook unpair --provider codex --code 1234abcd` | End the selected pairing without releasing the ticket. |
 | `staple run hook clear codex` | Clear delivery timestamps and errors while keeping session choices and pairings. |
 | `staple run hook remove codex --user` | Preview managed removal. Add `--yes` to apply it with a backup. |
@@ -553,7 +553,8 @@ APP-1 · Password reset (epic, in_progress)
 ```
 
 Checkout, `status` and `done` also take `--harness`, `--harness-session`, `--model`, `--provider` and `--account`, so
-time and usage land under the right model and account.
+time and usage land under the right model and account. Inside Claude Code, Codex or Antigravity, Staple fills in
+the harness and session itself.
 
 Going deeper: [the CLI in detail](../design/cli.md) has every command's JSON
 shape, refusal and rule.
