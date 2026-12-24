@@ -14,11 +14,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   LAUNCHER_MARKER,
+  RESTART_EXIT_CODE,
   defaultBinDir,
+  detectLauncherVersion,
   installLauncher,
   installRuntime,
   isManagedLauncher,
@@ -193,6 +195,21 @@ describe("ownership and verification", () => {
     expect(isManagedLauncher(join(binDir, "nothing-here"))).toBe(false);
   });
 
+  it("tells v1 from v2 and refreshes a v1 launcher in place", () => {
+    const path = join(binDir, "staple");
+    mkdirSync(binDir, { recursive: true });
+    expect(detectLauncherVersion(path)).toBeNull();
+    writeFileSync(path, "#!/bin/sh\necho mine\n");
+    expect(detectLauncherVersion(path)).toBeNull();
+    writeFileSync(path, "#!/usr/bin/env node\n// staple-launcher/v1 — managed by `staple install`.\n");
+    expect(detectLauncherVersion(path)).toBe("v1");
+    expect(isManagedLauncher(path)).toBe(true);
+    expect(installLauncher({ binDir, platform: "linux" }).refreshed).toBe(true);
+    expect(detectLauncherVersion(path)).toBe("v2");
+    // A runtime from before v2, which someone may roll back to, looks for the v1 marker only.
+    expect(readFileSync(path, "utf8")).toContain("staple-launcher/v1");
+  });
+
   it("refreshing an existing managed launcher is idempotent", () => {
     const first = installLauncher({ binDir, platform: "linux" });
     expect(first.created).toBe(true);
@@ -308,5 +325,125 @@ describe("what the launcher does with signals (STA-255)", () => {
     ]);
     expect(outcome).toEqual({ code: null, signal: "SIGINT" });
     expect(stderr).toContain("drained");
+  });
+});
+
+describe("running a server under the launcher", () => {
+  interface Run {
+    version: string;
+    args: string[];
+    pid: number;
+    parent: number;
+    launcher: string | null;
+    restarted: string | null;
+  }
+
+  /** A runtime that notes how it was started, then does `then`. */
+  function runtime(version: string, then: string): void {
+    const dir = writeFakePayload(join(scratch, `payload-${version}`), version);
+    writeFileSync(
+      join(dir, "staple.mjs"),
+      [
+        "#!/usr/bin/env node",
+        'import { appendFileSync, copyFileSync } from "node:fs";',
+        `const log = ${JSON.stringify(join(scratch, "runs.jsonl"))};`,
+        `const select = (version) => copyFileSync(${JSON.stringify(scratch)} + "/current-" + version + ".json", ${JSON.stringify(join(home, "runtime", "current.json"))});`,
+        `appendFileSync(log, JSON.stringify({ version: ${JSON.stringify(version)}, args: process.argv.slice(2), pid: process.pid, parent: process.ppid,`,
+        "  launcher: process.env.STAPLE_LAUNCHER ?? null, restarted: process.env.STAPLE_UPDATE_RESTART ?? null }) + \"\\n\");",
+        then,
+        "",
+      ].join("\n"),
+    );
+    installRuntime({ home, binDir, from: dir });
+    copyFileSync(join(home, "runtime", "current.json"), join(scratch, `current-${version}.json`));
+  }
+
+  function select(version: string): void {
+    copyFileSync(join(scratch, `current-${version}.json`), join(home, "runtime", "current.json"));
+  }
+
+  function runs(): Run[] {
+    const log = join(scratch, "runs.jsonl");
+    return existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Run) : [];
+  }
+
+  function launch(args: string[], env: NodeJS.ProcessEnv = {}) {
+    return spawnSync(join(binDir, "staple"), args, {
+      encoding: "utf8",
+      timeout: 15_000,
+      env: { ...process.env, STAPLE_HOME: home, ...env },
+    });
+  }
+
+  it.each<[string, string[], NodeJS.ProcessEnv, boolean]>([
+    ["a command", ["ls"], {}, false],
+    ["a command after global flags", ["--ws", "open", "--json", "ls"], {}, false],
+    ["the MCP server", ["mcp"], {}, false],
+    ["help for open", ["open", "--help"], {}, false],
+    ["a command run by a supervised server", ["ls"], { STAPLE_LAUNCHER: "2", STAPLE_UPDATE_RESTART: "1" }, false],
+    ["open", ["open", "--port", "0"], {}, true],
+    ["ui", ["ui"], {}, true],
+    ["open after --ws", ["--ws", "foo", "open"], {}, true],
+    ["ui after --db= and --json", ["--db=x", "--json", "ui"], {}, true],
+    ["open after --agent", ["--agent", "me", "open"], {}, true],
+    ["open run by a supervised server", ["open"], { STAPLE_LAUNCHER: "2", STAPLE_UPDATE_RESTART: "1" }, true],
+    ["anything with STAPLE_SUPERVISE=1", ["mcp"], { STAPLE_SUPERVISE: "1" }, true],
+  ])("%s: %j", (_name, args, env, supervised) => {
+    runtime("1.0.0", "");
+    const { status, pid, stderr } = launch(args, env);
+    expect(status, stderr).toBe(0);
+    const [run] = runs();
+    expect(run).toMatchObject({ args, launcher: supervised ? "2" : null, restarted: null });
+    expect(run!.pid === pid).toBe(!supervised);
+    expect(run!.parent === pid).toBe(supervised);
+  });
+
+  it("starts the newly selected runtime under the same pid when the runtime exits 75", () => {
+    runtime("2.0.0", "process.exit(3);");
+    runtime("1.0.0", `select("2.0.0"); process.exit(${RESTART_EXIT_CODE});`);
+    const args = ["--ws", "foo", "open", "--port", "4400"];
+    // The exit code of a runtime that fails with no rollback in sight comes through.
+    const { status, pid } = launch(args, { STAPLE_UPDATE_ROLLBACK_WINDOW_MS: "200" });
+    expect(status).toBe(3);
+    expect(runs()).toMatchObject([
+      { version: "1.0.0", args, parent: pid, launcher: "2", restarted: null },
+      { version: "2.0.0", args, parent: pid, launcher: "2", restarted: "1" },
+    ]);
+  });
+
+  it("does not restart a short-lived command that exits 75", () => {
+    runtime("1.0.0", `process.exit(${RESTART_EXIT_CODE});`);
+    expect(launch(["ls"]).status).toBe(RESTART_EXIT_CODE);
+    expect(runs()).toHaveLength(1);
+  });
+
+  it("gives up on a runtime that keeps asking to be restarted", () => {
+    runtime("1.0.0", `process.exit(${RESTART_EXIT_CODE});`);
+    const { status, stderr } = launch(["open"]);
+    expect(status).toBe(70);
+    expect(stderr).toContain("staple install status");
+    expect(runs()).toHaveLength(6);
+  });
+
+  it.each([
+    ["crashes", "process.exit(1);"],
+    ["hangs", 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);'],
+  ])("goes back to the previous runtime under the same pid when the new one %s and is rolled back", async (_how, then) => {
+    runtime("2.0.0", then);
+    runtime("1.0.0", `if (process.env.STAPLE_UPDATE_RESTART) process.exit(0); select("2.0.0"); process.exit(${RESTART_EXIT_CODE});`);
+    const child = spawn(join(binDir, "staple"), ["open"], { env: { ...process.env, STAPLE_HOME: home }, stdio: "ignore" });
+    const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
+    try {
+      const deadline = Date.now() + 10_000;
+      while (runs().length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+      // The updater notices only now; until then the launcher holds on.
+      await new Promise((r) => setTimeout(r, 300));
+      expect(child.exitCode).toBeNull();
+      select("1.0.0");
+      expect(await exited).toBe(0);
+      expect(runs()).toMatchObject(["1.0.0", "2.0.0", "1.0.0"].map((version) => ({ version, parent: child.pid })));
+    } finally {
+      child.kill("SIGKILL");
+    }
   });
 });

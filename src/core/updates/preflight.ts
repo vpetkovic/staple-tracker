@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { satisfies } from "semver";
 import { readConfig } from "../../config/file.js";
 import { readCurrent } from "../../install/current.js";
-import { defaultBinDir, launcherPath } from "../../install/launcher.js";
+import { defaultBinDir, detectLauncherVersion, launcherPath } from "../../install/launcher.js";
 import { relativeEntrypoint, runtimeDir } from "../../install/types.js";
 import { runningBuild } from "../../package/version.js";
 import { readServerRecords } from "../../ui/running-server.js";
@@ -149,12 +149,7 @@ export function computeUpdatePreflight(options: PreflightOptions) {
   const comparison = compareBuilds(current, release, options);
   if (!comparison.isUpdate) blockers.push("Cannot install this release: " + comparison.relation);
   const launcher = launcherPath(binDir);
-  let launcherVersion: "v1" | "v2" | null = null;
-  try {
-    const source = readFileSync(launcher, "utf8");
-    if (source.includes("staple-launcher/v2")) launcherVersion = "v2";
-    else if (source.includes("staple-launcher/v1")) launcherVersion = "v1";
-  } catch { /* Report missing and unreadable launchers below. */ }
+  const launcherVersion = detectLauncherVersion(launcher);
   const runtimeWritable = writable(runtime);
   const launcherWritable = writable(launcher) && writable(binDir);
   if (!runtimeWritable) blockers.push("Runtime is not writable: " + runtime);

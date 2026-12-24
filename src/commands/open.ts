@@ -33,6 +33,8 @@
  * unresolvable directory exits 3 (or 4, for A5's ambiguous-databases refusal)
  * without ever starting a server.
  */
+import { existsSync } from "node:fs";
+import { join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { effectiveConfig, stapleHome, type OpenScope } from "../config/index.js";
 import { Hub, describeAbsentRow, isAbsentRow } from "../core/hub.js";
@@ -47,11 +49,17 @@ import {
   type BrowserOpener,
 } from "../ui/open-browser.js";
 import { isInteractive } from "../onboarding/prompts.js";
+import { readCurrent } from "../install/current.js";
+import { RESTART_EXIT_CODE } from "../install/launcher.js";
+import { runtimeDir, versionsDir } from "../install/types.js";
+import { runningBuild } from "../package/version.js";
 import {
   STAPLE_RELEASE,
   findAllWorkspacesServer,
   readHomeUiToken,
+  readRestartPort,
   removeServerRecord,
+  writeRestartPort,
   writeServerRecord,
   type RunningServer,
 } from "../ui/running-server.js";
@@ -340,10 +348,57 @@ export function openScopeFor(options: Pick<OpenOptions, "hub" | "single" | "db" 
   });
 }
 
+/** What the launcher said about this process (`src/install/launcher.ts`). */
+interface LaunchedBy {
+  /** A launcher that starts the next runtime itself runs this process. */
+  supervised: boolean;
+  /** This process takes over from a server an update stopped. */
+  afterUpdate: boolean;
+}
+
+/**
+ * Read and take off this process's environment, once: a server starts agents and shells, and a
+ * `staple open` one of those runs is neither supervised nor taking over from anything.
+ */
+function takeLaunchedBy(): LaunchedBy {
+  const launched = { supervised: process.env.STAPLE_LAUNCHER === "2", afterUpdate: process.env.STAPLE_UPDATE_RESTART === "1" };
+  delete process.env.STAPLE_LAUNCHER;
+  delete process.env.STAPLE_UPDATE_RESTART;
+  return launched;
+}
+
+/** How often, and for how long, a server that takes over tries the port of the one it replaces. */
+const REBIND_EVERY_MS = 150;
+const REBIND_FOR_MS = 30_000;
+
+/** The pid that is the same before and after an update restart: what the port is left under. */
+function restartOwner(launched: LaunchedBy): number {
+  return launched.supervised ? process.ppid : process.pid;
+}
+
+/**
+ * The entrypoint `current.json` selects, when this process runs an installed runtime of this home
+ * and can become another one in place. A launcher from before supervision leaves the server to do
+ * that itself, which takes `process.execve`: POSIX, Node 22.15 or later. Null: a person restarts it.
+ */
+function replacementEntry(home: string): string | null {
+  if (process.platform === "win32" || typeof process.execve !== "function") return null;
+  const running = relative(versionsDir(home), process.argv[1] ?? "");
+  if (running === "" || running.startsWith("..")) return null;
+  try {
+    const current = readCurrent(home);
+    const entry = current && join(runtimeDir(home), ...current.entrypoint.split("/"));
+    return entry !== null && existsSync(entry) ? entry : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What a launch decided before it serves: the scope and, on the all-workspaces page, where it lands. */
 interface PreparedOpen {
   scope: OpenScopeDecision;
   landing: string;
+  launched: LaunchedBy;
 }
 
 /**
@@ -395,7 +450,7 @@ function browserDecision(options: OpenOptions, deps: OpenDeps) {
 
 async function runningToReuse(options: OpenOptions, prepared: PreparedOpen, deps: OpenDeps): Promise<RunningServer | null> {
   if (!prepared.scope.hub || options.fresh === true || options.explicitPort === 0) return null;
-  if (options.noBrowser) return null;
+  if (options.noBrowser || prepared.launched.afterUpdate) return null;
   if (!(deps.interactive ?? isInteractive()) && !browserDecision(options, deps).launch) return null;
   const home = stapleHome();
   const token = deps.token ?? options.token ?? readHomeUiToken(home);
@@ -429,8 +484,13 @@ function openRunning(running: RunningServer, landing: string, options: OpenOptio
 }
 
 function prepareOpen(options: OpenOptions): PreparedOpen {
+  const launched = takeLaunchedBy();
   const scope = openScopeFor(options);
   if (scope.warning !== null) console.error(scope.warning);
+
+  // The server this one replaces resolved all of this. Resolving opens, and opening migrates, and
+  // the updater may still roll this runtime back; and there is no browser to send anywhere.
+  if (launched.afterUpdate) return { scope, landing: "/", launched };
 
   /**
    * Resolve first, bind second.
@@ -456,40 +516,80 @@ function prepareOpen(options: OpenOptions): PreparedOpen {
     // Opened only to prove it opens; the server opens its own handle lazily.
     opened.store.db.close();
   }
-  return { scope, landing };
+  return { scope, landing, launched };
 }
 
 function serveOpen(options: OpenOptions, prepared: PreparedOpen, deps: OpenDeps): UiHandle {
-  const { scope, landing } = prepared;
+  const { scope, landing, launched } = prepared;
   const built = uiBundleExists();
   // Warn but serve: the placeholder page repeats the build instruction, and the
   // dev workflow (vite on :4401 proxying /api here) needs this process either way.
   if (!built) console.error(UI_BUILD_HINT);
 
-  const port = options.explicitPort ?? options.configPort;
+  const home = stapleHome();
+  const asked = options.explicitPort ?? options.configPort;
+  const port = (launched.afterUpdate ? readRestartPort(home, restartOwner(launched)) : null) ?? asked;
   const started = startUiServer({
     port,
     hub: scope.hub,
     ...(scope.hub ? { landing } : { db: options.db, ws: options.ws }),
     token: deps.token ?? options.token,
+    afterUpdate: launched.afterUpdate,
+    restart: { supervised: launched.supervised, plan: planRestart },
   });
   /**
    * This server's record in the staple home (`running-server.ts`), so a later `staple open`
    * and a one-workspace page can find it: written once it listens, removed when it closes or
    * the process exits.
    */
-  const home = stapleHome();
+  let boundPort: number | null = null;
+  let closed = false;
   const forget = () => removeServerRecord(home, process.pid);
   process.once("exit", forget);
   const handle: UiHandle = {
     ...started,
     close() {
+      closed = true;
       forget();
       started.close();
     },
   };
 
+  function planRestart(): (() => void) | null {
+    const entry = launched.supervised ? null : replacementEntry(home);
+    if (!launched.supervised && entry === null) return null;
+    return () => {
+      if (boundPort !== null) {
+        try {
+          writeRestartPort(home, restartOwner(launched), boundPort);
+        } catch {
+          // The port the command line or the settings name is the next best.
+        }
+      }
+      try {
+        handle.close();
+      } catch {
+        // A close that fails must not keep the old runtime running.
+      }
+      if (entry === null) process.exit(RESTART_EXIT_CODE);
+      process.execve!(
+        process.execPath,
+        [process.execPath, ...process.execArgv, entry, ...process.argv.slice(2)],
+        { ...process.env, STAPLE_UPDATE_RESTART: "1" },
+      );
+    };
+  }
+
   installShutdown(handle);
+
+  /**
+   * After an update the pages, the bookmarks and whatever forwards to this server all expect the
+   * port it had, and the updater asks for its health there. So a server that takes over waits for
+   * that port, and gives up rather than take another.
+   */
+  const rebindUntil = launched.afterUpdate
+    ? Date.now() + (Number(process.env.STAPLE_UPDATE_REBIND_MS) || REBIND_FOR_MS)
+    : 0;
 
   /**
    * The port-collision policy, which is the plan's and not a simplification of
@@ -504,7 +604,13 @@ function serveOpen(options: OpenOptions, prepared: PreparedOpen, deps: OpenDeps)
    */
   let fellBack = false;
   handle.server.on("error", (error: NodeJS.ErrnoException) => {
-    if (error.code === "EADDRINUSE" && options.explicitPort === null && !fellBack) {
+    if (error.code === "EADDRINUSE" && Date.now() < rebindUntil) {
+      setTimeout(() => {
+        if (!closed) handle.server.listen(port, "127.0.0.1");
+      }, REBIND_EVERY_MS);
+      return;
+    }
+    if (error.code === "EADDRINUSE" && !launched.afterUpdate && options.explicitPort === null && !fellBack) {
       fellBack = true;
       console.error(
         `staple ui — port ${port} is in use; taking an operating-system-assigned port instead ` +
@@ -541,18 +647,22 @@ function serveOpen(options: OpenOptions, prepared: PreparedOpen, deps: OpenDeps)
   handle.server.on("listening", () => {
     const address = handle.server.address();
     const bound = typeof address === "object" && address ? address.port : port;
+    boundPort = bound;
+    const build = runningBuild();
     writeServerRecord(home, {
       pid: process.pid,
       port: bound,
       mode: scope.hub ? "hub" : "workspace",
       version: STAPLE_RELEASE,
+      commit: build.commit ?? null,
+      channel: build.channel,
       startedAt: new Date().toISOString(),
     });
     if (!built) return; // nothing to look at yet; the hint is already on stderr
     // The page the banner names: on the all-workspaces page, the workspace this was started in.
     const url = `http://localhost:${bound}${landing}`;
 
-    if (!browserDecision(options, deps).launch) return;
+    if (launched.afterUpdate || !browserDecision(options, deps).launch) return;
 
     // No ?token= — the server seeds the token into pages served to loopback hosts.
     const result = launchBrowser(url, deps.openBrowser);

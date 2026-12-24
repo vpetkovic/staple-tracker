@@ -147,7 +147,7 @@ it("previews schemas and space without creating files or mutating the hub, works
   const { bytes } = databases(home);
   const before = bytes(), files = readdirSync(home, { recursive: true });
   const plan = computeUpdatePreflight({ ...options, release: candidate });
-  expect(plan).toMatchObject({ installMode: "managed", launcherVersion: "v1", blockers: [], schemaRises: true });
+  expect(plan).toMatchObject({ installMode: "managed", launcherVersion: "v2", blockers: [], schemaRises: true });
   expect(plan.databases).toMatchObject([
     { kind: "hub", fromSchema: 1, toSchema: HUB_SCHEMA_VERSION },
     { slug: "demo", fromSchema: 1, toSchema: WORKSPACE_SCHEMA_VERSION },
@@ -305,7 +305,7 @@ it("reports connected Worker requirements, active UI records and recent local he
   live.close();
   writeConnection(home, { schemaVersion: 1, repositoryId: "demo", deviceId: "here", label: null,
     endpoint: "https://worker.invalid", connectedAt: at, protocol: 2, credentialMechanism: "file", backup: false, auto: false });
-  writeServerRecord(home, { pid: process.pid, port: 4000, version: "1.0.0", mode: "hub", startedAt: at });
+  writeServerRecord(home, { pid: process.pid, port: 4000, version: "1.0.0", commit: null, channel: "stable", mode: "hub", startedAt: at });
   const release = { ...candidate, derived: { workerProtocolMin: 3, workerCapabilities: ["members", "fleet"] } };
   const plan = computeUpdatePreflight({ ...options, release,
     workerStatus: { demo: { protocol: 2, capabilities: ["members"] } } });

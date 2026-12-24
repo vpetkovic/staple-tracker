@@ -59,7 +59,9 @@ export {
 } from "./payload.js";
 export {
   LAUNCHER_MARKER,
+  RESTART_EXIT_CODE,
   defaultBinDir,
+  detectLauncherVersion,
   installLauncher,
   isManagedLauncher,
   launcherPath,
