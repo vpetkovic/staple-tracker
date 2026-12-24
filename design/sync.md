@@ -437,6 +437,9 @@ companions, and the decision writes back the chosen side's on every device. A co
 `deleted_at` works the same way. `scaffold_generation` and `scaffold_promoted` are facts of their
 own, and are contested on their own.
 
+A restore of a backup taken before the retraction [rewinds](#a-restore-rewinds) it: the epoch's
+row does not name these fields, so each device clears the ones it has nothing unsent for.
+
 `meta` is the one table that cannot take a single classification, so it is an
 allowlist and the default is deny. `setting:*` includes keys this build has no
 definition for: `unknownSettingKeys()` already preserves them unread, and sync

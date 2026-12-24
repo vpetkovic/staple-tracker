@@ -72,19 +72,35 @@ describe("a sibling workspace an older build last opened", () => {
     else process.env.STAPLE_HOME = previous;
   });
 
-  function twoWorkspaces(): { mine: OpenedWorkspace; sibling: string; blocker: string; blocked: string } {
+  /**
+   * Two workspaces, the sibling back at 38 and closed. `first` blocks `blocker` in the sibling,
+   * and across the two `blocker` blocks `blocked` and `last` blocks `first`. Linked before the
+   * sibling goes back, because linking opens it as a workspace, which would migrate it.
+   */
+  function twoWorkspaces(): { mine: OpenedWorkspace; sibling: string; blocker: string; blocked: string; last: string } {
     home = mkdtempSync(join(tmpdir(), "staple-039-"));
     process.env.STAPLE_HOME = home;
     const mine = initWorkspace({ global: true, slug: "mine" });
     const theirs = initWorkspace({ global: true, slug: "theirs" });
     opened.push(mine, theirs);
-    const blocker = theirs.store.createIssue({ title: "Theirs", status: "todo" }).identifier;
+    const issue = (workspace: OpenedWorkspace, title: string) => workspace.store.createIssue({ title, status: "todo" }).identifier;
+    const first = issue(theirs, "Theirs, first");
+    const blocker = issue(theirs, "Theirs");
+    theirs.store.setBlockedBy(blocker, [first], "agent");
     theirs.store.addComment(blocker, "a note", "agent");
     theirs.store.putDocument(blocker, "plan", "a plan", { author: "agent" });
-    const blocked = mine.store.createIssue({ title: "Mine", status: "todo" }).identifier;
+    const blocked = issue(mine, "Mine");
+    const last = issue(mine, "Mine, last");
+    const hub = Hub.open();
+    try {
+      hub.addCrossLink(blocker, blocked);
+      hub.addCrossLink(last, first);
+    } finally {
+      hub.close();
+    }
     unmigrate(theirs.store.db);
     theirs.store.db.close();
-    return { mine, sibling: theirs.dbPath, blocker, blocked };
+    return { mine, sibling: theirs.dbPath, blocker, blocked, last };
   }
 
   it("still answers analytics, and the read leaves it at 38", () => {
@@ -93,7 +109,7 @@ describe("a sibling workspace an older build last opened", () => {
     try {
       expect(hasColumn(db, "issues", "voided_at")).toBe(false);
       const scope = { kind: "workspace" as const, sources: [{ slug: "theirs", prefix: "THE", db }], refs: [] };
-      expect(readAnalytics(scope, { now: nowIso() }).workspaces).toMatchObject([{ slug: "theirs", created: 1 }]);
+      expect(readAnalytics(scope, { now: nowIso() }).workspaces).toMatchObject([{ slug: "theirs", created: 2 }]);
       const rows = readWorkspaceRows(db, { slug: "theirs", prefix: "THE" });
       expect(rows.issues.map((issue) => issue.title)).toContain("Theirs");
       expect(rows.record?.comments).toHaveLength(1);
@@ -104,15 +120,16 @@ describe("a sibling workspace an older build last opened", () => {
     }
   });
 
-  it("still holds what it blocks, and still takes part in the loop check", () => {
-    const { mine, blocker, blocked } = twoWorkspaces();
-    const hub = Hub.open();
+  it("still holds what it blocks, and still closes a loop through its own edge", () => {
+    const { mine, sibling, blocker, blocked, last } = twoWorkspaces();
+    expect(() => mine.store.checkoutIssue(blocked, "agent")).toThrow(new RegExp(blocker));
+    // blocked -> last -> first -> blocker -> blocked: only the sibling's file knows first -> blocker.
+    expect(() => mine.store.setBlockedBy(last, [blocked], "agent")).toThrow(/cycle/i);
+    const db = openReadOnlyDb(sibling);
     try {
-      hub.addCrossLink(blocker, blocked);
-      expect(() => mine.store.checkoutIssue(blocked, "agent")).toThrow(new RegExp(blocker));
-      expect(() => hub.addCrossLink(blocked, blocker)).toThrow(/cycle/i);
+      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39] });
     } finally {
-      hub.close();
+      db.close();
     }
   });
 });

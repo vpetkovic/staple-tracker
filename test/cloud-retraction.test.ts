@@ -378,6 +378,30 @@ describe("two devices that retract one thing offline", () => {
     for (const machine of [a, b]) expect(voidOf(machine, id), machine.label).toMatchObject({ voided_at: null, voided_by: null, void_reason: null, void_root: null, void_prior: null });
   }, 60_000);
 
+  it("take a decision whole on a device that voided again before it heard of it", async () => {
+    const { machines } = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    a.use();
+    const id = a.store.createIssue({ title: "Voided three times", status: "todo" }).id;
+    await sync(a, b);
+    voidIssue(a, id, "alice", "alice's reason");
+    voidIssue(b, id, "bob", "bob's reason");
+    await sync(a, b, a);
+    // B's newer void is in the log before the decision and withholds the decision's own write,
+    // so the decision has to bring all of it.
+    voidIssue(b, id, "bob again", "a third reason");
+    await sync(b);
+    a.use();
+    resolveConflict(a.db, { id: listConflicts(a.db).find((conflict) => conflict.field === "voided_at")!.id, choice: "local", actor: "vp" });
+    await sync(a, b);
+    const fresh = machines.machine("fresh");
+    await sync(fresh);
+    expect(voidOf(fresh, id)).toEqual(voidOf(a, id));
+    expect(voidOf(b, id)).toEqual(voidOf(a, id));
+    expect(voidOf(b, id)).toMatchObject({ voided_by: "alice", void_reason: "alice's reason" });
+  }, 60_000);
+
   it("disagree about a scaffold's history on its own: each of its fields is a fact, not a companion", async () => {
     const { machines } = start();
     const a = machines.machine("a");
