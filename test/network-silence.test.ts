@@ -1114,6 +1114,9 @@ describe("the UI server serves the whole page, connected or not, and calls nobod
         "/api/queue",
         "/api/settings",
         "/api/poll",
+        "/api/update",
+        "/api/update/progress",
+        "/api/update/fleet",
         // Budget collection: the status the web Settings reads (local files and hub.db).
         "/api/budget/collection",
         // Budget capture and bindings (config.json).
@@ -1747,4 +1750,108 @@ describe("budget collect with live polling on", () => {
       rmSync(pollHome, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe("machine-local update checks", () => {
+  it.each([
+    { check: false, disabled: false, expected: [] },
+    { check: true, disabled: true, expected: [] },
+    { check: true, disabled: false, expected: ["registry.npmjs.org"] },
+    { check: true, disabled: false, registry: "https://npm.example.invalid", expected: ["npm.example.invalid"] },
+  ])("UI startup only contacts the configured registry with consent %#", async ({ check, disabled, registry, expected }) => {
+    const uiHome = mkdtempSync(join(tmpdir(), "staple-update-home-"));
+    const previousHome = process.env.STAPLE_HOME;
+    const previousSwitch = process.env.STAPLE_NO_UPDATE_CHECK;
+    const spy = installNetworkSpy();
+    let ui: import("../src/ui/server.js").UiHandle | undefined;
+    try {
+      spy.selfCheck();
+      process.env.STAPLE_HOME = uiHome;
+      if (disabled) process.env.STAPLE_NO_UPDATE_CHECK = "1";
+      else delete process.env.STAPLE_NO_UPDATE_CHECK;
+      const { updateConfig } = await import("../src/config/index.js");
+      if (check) updateConfig(uiHome, { updates: { check, ...(registry ? { registry } : {}) } });
+      const { startUiServer } = await import("../src/ui/server.js");
+      ui = startUiServer({ port: 0, hub: false, db: dbPath });
+      await once(ui.server, "listening");
+      const { checkForUpdates } = await import("../src/core/updates/registry.js");
+      const repeat = await checkForUpdates({ home: uiHome, current: { version: "1.0.0", channel: "stable" } });
+      expect(repeat).toBeNull();
+      expect(spy.violations.map(v => v.destination)).toEqual(expected);
+    } finally {
+      ui?.close();
+      spy.restore();
+      process.env.STAPLE_HOME = previousHome;
+      if (previousSwitch === undefined) delete process.env.STAPLE_NO_UPDATE_CHECK;
+      else process.env.STAPLE_NO_UPDATE_CHECK = previousSwitch;
+      rmSync(uiHome, { recursive: true, force: true });
+    }
+  });
+
+  it("CLI and MCP startup stay silent even with consent", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "staple-update-silent-"));
+    try {
+      const env = { STAPLE_HOME: scratch };
+      const { updateConfig } = await import("../src/config/index.js");
+      updateConfig(scratch, { updates: { check: true } });
+      const cli = await staple(["config", "get", "updates.check"], env);
+      expect(cli.status, cli.stderr).toBe(0);
+      expect(cli.violations).toEqual([]);
+      const session = await mcp([
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: INITIALIZE_PARAMS },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      ], env);
+      expect(session.stdout).toContain("cloud_status");
+      expect(session.violations).toEqual([]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("machine-local fleet consent", () => {
+  it.each([
+    { connected: false, followHub: true, expected: [] },
+    { connected: true, followHub: false, expected: [] },
+    { connected: true, followHub: true, expected: ["hub.example.invalid"] },
+  ])("only probes a connected, consented hub on startup %#", async ({ connected, followHub, expected }) => {
+    const scratch = mkdtempSync(join(tmpdir(), "staple-fleet-silence-"));
+    const spy = installNetworkSpy();
+    try {
+      spy.selfCheck();
+      const { Hub } = await import("../src/core/hub.js");
+      const { updateConfig } = await import("../src/config/file.js");
+      const { fileCredentialStore } = await import("../src/core/cloud/credential-store.js");
+      const { writeConnection } = await import("../src/core/cloud/connection.js");
+      const { readCachedFleet, startFleetSyncLoop, syncFleet } = await import("../src/core/cloud/fleet.js");
+      const hub = Hub.openAt(scratch);
+      const id = hub.hubId();
+      hub.close();
+      const repositoryId = connected ? id : "workspace";
+      writeConnection(scratch, {
+        schemaVersion: 1, repositoryId, deviceId: "self", endpoint: "https://hub.example.invalid", credentialMechanism: "file",
+        connectedAt: new Date().toISOString(), protocol: 6, auto: false, backup: false, label: null,
+      });
+      fileCredentialStore(scratch).write(repositoryId, "test-token");
+      updateConfig(scratch, { updates: { followHub } });
+      const current = { version: "1.0.0", channel: "stable" as const };
+      if (!connected) expect(await syncFleet({ home: scratch, current })).toMatchObject({ reason: "disconnected" });
+      const stop = startFleetSyncLoop(scratch, current);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      stop();
+      expect(readCachedFleet(scratch)?.status ?? null).toBe(expected.length ? "offline" : null);
+      expect(spy.violations.map(v => v.destination)).toEqual(expected);
+    } finally {
+      spy.restore();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});
+
+
+it.each(["status", "history", "fleet status"])("update %s reads only local files", async verb => {
+  const result = await staple(["update", ...verb.split(" "), "--json"]);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.violations).toEqual([]);
+  JSON.parse(result.stdout);
 });

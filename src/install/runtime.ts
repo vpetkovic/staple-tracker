@@ -43,6 +43,7 @@ import {
   resolvePayloadSource,
   stagePayload,
   type PayloadSource,
+  type StagedPayload,
 } from "./payload.js";
 import {
   installLauncher,
@@ -140,7 +141,6 @@ export interface InstallOptions extends LauncherContext {
 export function installRuntime(options: InstallOptions): InstallResult {
   const { home, binDir } = options;
   const now = options.now ?? new Date();
-  const wrote: string[] = [];
 
   const source = resolvePayloadSource(options.from, options.moduleUrl);
   assertPayloadOutsideHome(source, home);
@@ -149,8 +149,30 @@ export function installRuntime(options: InstallOptions): InstallResult {
   // adding another so `staging/` cannot grow without bound.
   cleanStaging(home);
 
-  const previous = readCurrent(home);
   const staged = stagePayload({ home, from: options.from, moduleUrl: options.moduleUrl, now });
+  const result = installStagedRuntime({ home, staged, now, platform: options.platform });
+  const { wrote } = result;
+  const launcher = installLauncher({ binDir, platform: options.platform, env: options.env, home: options.home });
+  wrote.push(launcher.path);
+  if (launcher.modulePath) wrote.push(launcher.modulePath);
+
+  const launcherTarget = verifyLauncherTarget({
+    binDir,
+    expectHome: home,
+    locatorPath: options.locatorPath,
+    platform: options.platform,
+    env: options.env,
+  });
+  return { ...result, launcher: { path: launcher.path, created: launcher.created, binDir }, launcherTarget };
+}
+
+/** Shared cutover. A managed update promotes the exact tree it rehearsed and keeps the existing launcher. */
+export function installStagedRuntime(options: {
+  home: string; staged: StagedPayload; now?: Date; platform?: NodeJS.Platform;
+}): Omit<InstallResult, "launcher" | "launcherTarget"> {
+  const { home, staged, now = new Date() } = options;
+  const previous = readCurrent(home);
+  const wrote: string[] = [];
 
   let versionPath: string;
   let reinstalled: boolean;
@@ -165,7 +187,7 @@ export function installRuntime(options: InstallOptions): InstallResult {
 
   // Step 3: verify what will actually run, at the path it will run from.
   const settled = verifyRuntimeTree(versionPath, { expectVersion: staged.version, platform: options.platform });
-  if (!settled.ok) {
+  if (!settled.ok || settled.manifestHash !== staged.manifestHash) {
     throw new StapleError(
       "conflict",
       `${versionPath} failed verification after being installed; \`current.json\` was NOT changed:\n  - ${settled.problems.join("\n  - ")}`,
@@ -196,18 +218,6 @@ export function installRuntime(options: InstallOptions): InstallResult {
   });
   wrote.push(join(runtimeDir(home), "current.json"));
 
-  const launcher = installLauncher({ binDir, platform: options.platform, env: options.env, home: options.home });
-  wrote.push(launcher.path);
-  if (launcher.modulePath) wrote.push(launcher.modulePath);
-
-  const launcherTarget = verifyLauncherTarget({
-    binDir,
-    expectHome: home,
-    locatorPath: options.locatorPath,
-    platform: options.platform,
-    env: options.env,
-  });
-
   return {
     home,
     version: staged.version,
@@ -218,9 +228,7 @@ export function installRuntime(options: InstallOptions): InstallResult {
     versionPath,
     entrypoint: current.entrypoint,
     manifestHash: staged.manifestHash,
-    source,
-    launcher: { path: launcher.path, created: launcher.created, binDir },
-    launcherTarget,
+    source: staged.source,
     current,
     wrote,
   };

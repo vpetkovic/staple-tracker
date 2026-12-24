@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseReleaseNotes } from "../src/core/updates/release-notes.mjs";
+import { removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ANTHROPIC_EFFORT,
@@ -6,11 +11,15 @@ import {
   buildReleaseHeader,
   buildSummaryInput,
   countContributors,
+  draftReleaseNotes,
   effectiveCommitTitle,
   extractPullRequestNumber,
   findPreviousStableTag,
   formatReleaseSummary,
+  formatStructuredReleaseNotes,
+  generateStructuredReleaseNotes,
   parseAnthropicHighlights,
+  parseAnthropicStructuredHighlights,
   trimPullRequestBody,
   type PullRequestInfo,
   type ReleaseCommit,
@@ -248,5 +257,301 @@ describe("release notes generation", () => {
     expect(output).toContain("- **Ticket holds.** Pause active tickets without losing assignment.");
     expect(output).toContain("<details>\n<summary>Full changelog</summary>");
     expect(output).toContain("## What's Changed");
+  });
+});
+
+describe("structured pre-tag drafts", () => {
+  it("drafts from HEAD without a tag or API key and preserves an existing file", () => {
+    const dir = tempDir("release-draft");
+    try {
+      const repo = join(dir, "repo");
+      const script = join(process.cwd(), "scripts", "generate-release-notes.mjs");
+      const git = (...args: string[]) => {
+        const res = spawnSync("git", args, {
+          cwd: repo,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            GIT_AUTHOR_NAME: "Example",
+            GIT_AUTHOR_EMAIL: "example@example.com",
+            GIT_COMMITTER_NAME: "Example",
+            GIT_COMMITTER_EMAIL: "example@example.com",
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+      };
+      mkdirSync(repo, { recursive: true });
+      git("init");
+      git("commit", "--allow-empty", "-m", "chore: initial release");
+      git("tag", "v0.6.0");
+      git("commit", "--allow-empty", "-m", "feat(updates): show structured release highlights");
+
+      const path = join(dir, "999.0.0.md");
+      const run = () => spawnSync(process.execPath, [
+        script, "--structured", "--version", "999.0.0", "--output", path,
+      ], { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH } });
+      const draft = run();
+      expect(draft.status, draft.stderr).toBe(0);
+      const source = readFileSync(path, "utf8");
+      expect(parseReleaseNotes(source, "999.0.0").highlights.length).toBeGreaterThan(0);
+      expect(run().stderr).toContain("EEXIST");
+      expect(readFileSync(path, "utf8")).toBe(source);
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it("uses merge PR titles and plain, bounded commit text for up to five highlights", () => {
+    const commits = [
+      { subject: "Merge pull request #42 from someone/branch", authorName: "Example" },
+      { subject: "fix(ui): <b>Read</b> [details](https://example.org) " + "x".repeat(200) + " (#43)", authorName: "Example" },
+      ...Array.from({ length: 5 }, (_, n) => ({ subject: "feat(plan): Planning " + n, authorName: "Example" })),
+    ];
+    const prs = new Map([[42, { title: "feat(mcp): New views.", body: "Track your work.", author: null, additions: 1, deletions: 0, changedFiles: 1 }]]);
+    const draft = draftReleaseNotes("1.2.0", commits, prs);
+    const notes = parseReleaseNotes(draft, "1.2.0");
+    expect(notes.highlights).toHaveLength(5);
+    expect(notes.highlights[0]).toMatchObject({ area: "MCP", title: "New views", summary: "Track your work." });
+    expect(notes.highlights[1]?.area).toBe("Web UI");
+    expect(draft).not.toMatch(/<b>|https:|#43/);
+  });
+
+  it("parses and validates structured Anthropic highlights and rejects malformed payloads", () => {
+    const valid = parseAnthropicStructuredHighlights({
+      stop_reason: "tool_use",
+      content: [
+        {
+          type: "tool_use",
+          name: "publish_structured_release_notes",
+          input: {
+            highlights: [
+              {
+                area: "Updates",
+                title: "Nightly highlights in What's new.",
+                summary: "Nightly builds now ship plain-English summaries — no markdown `here`.",
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(valid).toHaveLength(1);
+
+    const formatted = formatStructuredReleaseNotes("0.7.0-nightly.20261224.0", valid);
+    expect(formatted).not.toBeNull();
+    const parsed = parseReleaseNotes(formatted!, "0.7.0-nightly.20261224.0");
+    expect(parsed.date).toBe("2026-12-24");
+    expect(parsed.highlights).toEqual([
+      {
+        area: "Updates",
+        title: "Nightly highlights in What's new",
+        summary: "Nightly builds now ship plain-English summaries - no markdown here.",
+      },
+    ]);
+
+    expect(
+      parseAnthropicStructuredHighlights({
+        stop_reason: "max_tokens",
+        content: [
+          {
+            type: "tool_use",
+            name: "publish_structured_release_notes",
+            input: { highlights: valid },
+          },
+        ],
+      }),
+    ).toBeNull();
+    expect(formatStructuredReleaseNotes("0.7.0-nightly.20261224.0", [])).toBeNull();
+    expect(
+      formatStructuredReleaseNotes("0.7.0-nightly.20261224.0", [
+        { area: "NotAnArea", title: "Bad area", summary: "Should reject." },
+      ]),
+    ).toBeNull();
+  });
+
+  it("uses AI highlights when valid and falls back deterministically when key is absent, API fails, output is invalid, or range is empty", async () => {
+    const version = "0.7.0-nightly.20261224.0";
+    const commits: ReleaseCommit[] = [
+      { subject: "feat(updates): show nightly summaries (#450)", authorName: "Vlad" },
+    ];
+    const logs: string[] = [];
+
+    const aiResult = await generateStructuredReleaseNotes({
+      version,
+      commits,
+      useAi: true,
+      apiKey: "test-key",
+      log: (msg) => logs.push(msg),
+      summarize: async () => [
+        {
+          area: "Updates",
+          title: "Show nightly summaries",
+          summary: "What's new now displays structured highlights for nightly builds.",
+        },
+      ],
+    });
+    expect(aiResult.source).toBe("ai");
+    expect(parseReleaseNotes(aiResult.markdown, version).highlights).toEqual([
+      {
+        area: "Updates",
+        title: "Show nightly summaries",
+        summary: "What's new now displays structured highlights for nightly builds.",
+      },
+    ]);
+
+    const noKey = await generateStructuredReleaseNotes({
+      version,
+      commits,
+      useAi: true,
+      apiKey: "",
+      log: (msg) => logs.push(msg),
+      summarize: async () => {
+        throw new Error("should not be called");
+      },
+    });
+    expect(noKey.source).toBe("fallback");
+    expect(parseReleaseNotes(noKey.markdown, version).highlights[0]?.area).toBe("Updates");
+
+    const apiError = await generateStructuredReleaseNotes({
+      version,
+      commits,
+      useAi: true,
+      apiKey: "test-key",
+      log: (msg) => logs.push(msg),
+      summarize: async () => {
+        throw new Error("Anthropic API returned 503");
+      },
+    });
+    expect(apiError.source).toBe("fallback");
+    expect(parseReleaseNotes(apiError.markdown, version).highlights).toHaveLength(1);
+
+    const invalidOutput = await generateStructuredReleaseNotes({
+      version,
+      commits,
+      useAi: true,
+      apiKey: "test-key",
+      log: (msg) => logs.push(msg),
+      summarize: async () => [{ area: "Unknown", title: "Bad", summary: "Bad" }],
+    });
+    expect(invalidOutput.source).toBe("fallback");
+    expect(parseReleaseNotes(invalidOutput.markdown, version).highlights).toHaveLength(1);
+
+    const emptyNightly = await generateStructuredReleaseNotes({
+      version,
+      commits: [],
+      commit: "1234567890abcdef1234567890abcdef12345678",
+      useAi: true,
+      apiKey: "test-key",
+      log: (msg) => logs.push(msg),
+      summarize: async () => {
+        throw new Error("should not call AI on empty range");
+      },
+    });
+    expect(emptyNightly.source).toBe("fallback-empty");
+    const parsedEmpty = parseReleaseNotes(emptyNightly.markdown, version);
+    expect(parsedEmpty.date).toBe("2026-12-24");
+    expect(parsedEmpty.highlights).toEqual([
+      {
+        area: "Core",
+        title: "Maintenance nightly build",
+        summary: "Rebuilt nightly package from commit 1234567 with no new source changes since the previous release.",
+      },
+    ]);
+
+    await expect(
+      generateStructuredReleaseNotes({ version: "0.7.0", commits: [], useAi: false }),
+    ).rejects.toThrow(/No commits/);
+  });
+
+  it("generates and validates nightly structured notes from --previous-ref including forced 0-commit builds", () => {
+    const dir = tempDir("nightly-release-draft");
+    try {
+      const repo = join(dir, "repo");
+      const genScript = join(process.cwd(), "scripts", "generate-release-notes.mjs");
+      const valScript = join(process.cwd(), "scripts", "validate-release-notes.mjs");
+      const git = (...args: string[]) => {
+        const res = spawnSync("git", args, {
+          cwd: repo,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            GIT_AUTHOR_NAME: "Example",
+            GIT_AUTHOR_EMAIL: "example@example.com",
+            GIT_COMMITTER_NAME: "Example",
+            GIT_COMMITTER_EMAIL: "example@example.com",
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        return res.stdout.trim();
+      };
+      mkdirSync(repo, { recursive: true });
+      git("init");
+      git("commit", "--allow-empty", "-m", "chore: initial release");
+      git("tag", "v0.6.0");
+      git("commit", "--allow-empty", "-m", "feat(cli): older nightly feature");
+      const prevNightlySha = git("rev-parse", "HEAD");
+      git("commit", "--allow-empty", "-m", "feat(updates): embed nightly highlights");
+
+      const notesPath = join(dir, "nightly.md");
+      const nightlyVersion = "0.7.0-nightly.20261224.0";
+      const gen = spawnSync(
+        process.execPath,
+        [
+          genScript,
+          "--structured",
+          "--ai",
+          "--version",
+          nightlyVersion,
+          "--previous-ref",
+          prevNightlySha,
+          "--output",
+          notesPath,
+          "--overwrite",
+        ],
+        { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH } },
+      );
+      expect(gen.status, gen.stderr).toBe(0);
+      const parsed = parseReleaseNotes(readFileSync(notesPath, "utf8"), nightlyVersion);
+      expect(parsed.date).toBe("2026-12-24");
+      expect(parsed.highlights).toEqual([
+        {
+          area: "Updates",
+          title: "embed nightly highlights",
+          summary: "embed nightly highlights",
+        },
+      ]);
+
+      const check = spawnSync(process.execPath, [valScript, nightlyVersion, "--file", notesPath], {
+        cwd: repo,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH },
+      });
+      expect(check.status, check.stderr).toBe(0);
+
+      // Forced rebuild on the exact same commit (0 commits in HEAD..HEAD).
+      const forcedVersion = "0.7.0-nightly.20261224.1";
+      const forcedGen = spawnSync(
+        process.execPath,
+        [
+          genScript,
+          "--structured",
+          "--ai",
+          "--version",
+          forcedVersion,
+          "--previous-ref",
+          "HEAD",
+          "--output",
+          notesPath,
+          "--overwrite",
+        ],
+        { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH } },
+      );
+      expect(forcedGen.status, forcedGen.stderr).toBe(0);
+      const parsedForced = parseReleaseNotes(readFileSync(notesPath, "utf8"), forcedVersion);
+      expect(parsedForced.highlights).toHaveLength(1);
+      expect(parsedForced.highlights[0]?.title).toBe("Maintenance nightly build");
+    } finally {
+      removeDir(dir);
+    }
   });
 });

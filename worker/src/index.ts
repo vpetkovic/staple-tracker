@@ -42,6 +42,7 @@ import { assertSha256, getBlob, putBlob } from "./blobs.js";
 import { scheduledCatchUp } from "./catch-up.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
+import { FLEET_BODY_MAX_BYTES, getFleet, putFleetPolicy, reportRuntime, withdrawRuntime } from "./fleet.js";
 import { assertBodySize, assertContentLength, assertRateLimit, assertTls, negotiateProtocol } from "./http.js";
 import { acquireLease, releaseLease, renewLease } from "./leases.js";
 import { BLOB_MAX_BYTES, capabilities, planOf } from "./limits.js";
@@ -164,8 +165,9 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
   // multi-megabyte body just to discover it was too big.
   //
   // A blob upload is one file, sized against the file ceiling rather than a batch's
-  // (`blobs.ts`), and checked here for the same reason.
+  // (`blobs.ts`), and checked here for the same reason. A fleet body is one small object.
   if (tail.length === 2 && tail[0] === "blobs" && request.method === "PUT") assertContentLength(request, BLOB_MAX_BYTES);
+  else if (tail[0] === "fleet" && request.method === "PUT") assertContentLength(request, FLEET_BODY_MAX_BYTES);
   else if (hasBody(request)) assertBodySize(request, planOf(env));
 
   const session = await authenticate(request, env);
@@ -263,6 +265,22 @@ async function route(
   // /v1/repos/{repoId}/devices/{deviceId}
   if (tail.length === 2 && tail[0] === "devices" && method === "DELETE") {
     return revokeDevice(env, session, protocol, segment(tail[1]!));
+  }
+
+  // A hub's computers and their update policy (`fleet.ts`).
+  // /v1/repos/{hub}/fleet
+  if (tail.length === 1 && tail[0] === "fleet" && method === "GET") {
+    return getFleet(env, session);
+  }
+  // /v1/repos/{hub}/fleet/policy
+  if (tail.length === 2 && tail[0] === "fleet" && tail[1] === "policy" && method === "PUT") {
+    return putFleetPolicy(request, env, session, protocol, startedAt);
+  }
+  // /v1/repos/{hub}/fleet/devices/self
+  if (tail.length === 3 && tail[0] === "fleet" && tail[1] === "devices" && tail[2] === "self") {
+    if (method === "PUT") return reportRuntime(request, env, session, protocol, startedAt);
+    if (method === "DELETE") return withdrawRuntime(env, session, protocol, startedAt);
+    throw new SyncError("validation", "method not allowed");
   }
 
   // Members and join requests. See members.ts for who may do what.

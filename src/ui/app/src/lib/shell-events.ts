@@ -258,3 +258,22 @@ export function onOpenSourceReview(handler: (request: SourceReviewRequest) => vo
   window.addEventListener(SOURCE_REVIEW, listener);
   return () => window.removeEventListener(SOURCE_REVIEW, listener);
 }
+
+/**
+ * The update dialog (`components/update/UpdateMount.tsx`), from the rail's row, the notices, the
+ * recovery strip, Settings and the palette. Without a step it opens where the update is, and on
+ * Settings when there is none. `consent` is the phone's "Check for updates?" sheet.
+ */
+const UPDATE = "staple:open-update";
+
+export type UpdateStep = "whats-new" | "review" | "progress" | "consent";
+
+export function openUpdate(step?: UpdateStep): void {
+  window.dispatchEvent(new CustomEvent<UpdateStep | undefined>(UPDATE, { detail: step }));
+}
+
+export function onOpenUpdate(handler: (step: UpdateStep | undefined) => void): () => void {
+  const listener = (event: Event) => handler((event as CustomEvent<UpdateStep | null>).detail ?? undefined);
+  window.addEventListener(UPDATE, listener);
+  return () => window.removeEventListener(UPDATE, listener);
+}

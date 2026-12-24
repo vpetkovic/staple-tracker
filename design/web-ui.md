@@ -392,8 +392,8 @@ used commands lead the list; the "Go to" commands otherwise follow the rail's
 order: "Go to Inbox", "Go to Autopilot", "Go to Queue", "Go to Tasks", "Go to
 Graph", "Go to Milestones", "Go to Plan" (planning on), "Go to Estimates"
 (which opens Analytics on its Estimates lens), "Go to Usage" and "Go to
-Analytics". Then "Settings", "Settings: Usage", "Settings: Cloud
-account" and "Settings: Statuses", and in hub mode "Switch to All workspaces" and "Switch to"
+Analytics". Then "Settings", "Settings: Usage", "Settings: Sync
+overview" and "Settings: Statuses", and in hub mode "Switch to All workspaces" and "Switch to"
 followed by each workspace's name.
 
 ## Tasks
@@ -1868,7 +1868,7 @@ again", with the cross-workspace links that go with it), and is refused, with
 *Sync settings…* offered, while the workspace still syncs from this computer. The
 filter (from seven workspaces), arrows, Enter, `L` (locate), Delete (remove), `N`
 (add) and `/` (filter) work on the list. A foot line links to Settings → Sync &
-sharing → All workspaces, which keeps sync only and links back.
+sharing → Sync overview, which keeps sync only and links back.
 
 **An empty list** is the first-run page (`WorkspacesOnboarding.tsx`) inside the
 real shell: *Add your first workspace*, naming the computer that runs staple,
@@ -1947,7 +1947,7 @@ a network call.
 
 | Route | Does |
 | --- | --- |
-| `GET /api/health` | `{ app, version, mode, pid, host, startedAt }`; opens no database. The reuse probe and the door ask it. |
+| `GET /api/health` | `{ app, version, commit, channel, mode, pid, host, startedAt }`; opens no database. The reuse probe and the door ask it. |
 | `GET /api/hub/workspaces` | The inventory the view reads. |
 | `POST /api/fs/list` | One folder of the host: directories only (never a file's name or contents), `realpath`-checked, at most 500 listed from at most 10,000 entries read, with the hidden count and each folder's badges; `denied` for one it cannot read. |
 | `POST /api/hub/workspaces/inspect` | The read-only verdict above, and for an actionable one a single-use consent ticket (five minutes, in memory) bound to a digest of the verdict. |
@@ -1980,8 +1980,8 @@ all, and Analytics carries its own workspace filter.
 One **Settings** sheet holds everything configurable from the page, for this
 computer and for every workspace (`settings/SettingsDialog.tsx`,
 `settings/settings-shell.ts`). It opens from the Settings row at the foot of the
-rail, from the command palette ("Settings", "Settings: Usage", "Settings: Cloud
-account", "Settings: Statuses"), from the sync pill, or by URL: `?settings`
+rail, from the command palette ("Settings", "Settings: Usage", "Settings: Sync
+overview", "Settings: Statuses"), from the sync pill, or by URL: `?settings`
 opens it on its list, `?settings=kinds` opens one section, and
 `settings-ws=<workspace>` says which workspace a per-workspace section edits.
 Opening from the rail pushes one history entry, so Back closes it and lands on
@@ -1990,13 +1990,17 @@ rather than adding to it. A deep-link arrival pushed nothing, so closing strips
 the parameters in place.
 
 **Two panes.** Left, the sections in groups (`SETTINGS_GROUPS` in
-`settings/settings-shell.ts`). *Workspace*, with its workspace picker: *Statuses*,
-*Task types* and *Queue*. *Sync & sharing*: *This workspace*, *Members*, *All
-workspaces* (how each workspace on this computer syncs; it lists no removal, and
-links to the [Workspaces](#workspaces) view, which links back) and *Workspace list
-backup*. *This computer*: *General* (the machine's `config.json` preferences,
+`settings/settings-shell.ts`), each under a plain heading that labels it. *This
+computer* is first: *General* (the machine's `config.json` preferences,
 `openScope` aside, which it hides because it only decides what the next
-`staple open` serves), *Integrations* and *Usage*. *Experimental*: *Labs*. The
+`staple open` serves), *Updates*, *Integrations* and *Usage*. A bare `?settings` lands on
+*General* whether or not a workspace is chosen (`landingCategory`). *Workspace*,
+with its workspace picker on a row of its own under the heading: *Statuses*,
+*Task types* and *Queue*. *Sync & sharing*, directly under it so the picker is
+above every row it governs: *Workspace sync*, *Members*, *Sync overview* (how
+each workspace on this computer syncs; it lists no removal, and links to the
+[Workspaces](#workspaces) view, which links back), *Workspace list backup* and
+*Your computers* (the sync service's, so it is last). *Experimental*: *Labs*. The
 registry sections come from `src/core/settings-registry.ts` (the page shows *Task
 types*, *Queue* and *General* for the registry's *Kinds*, *Workflow* and *This
 machine*); the cloud and usage
@@ -2165,10 +2169,10 @@ computer's files, because a credential written to the workspace database would
 replicate to every device. Opening them makes one network-free request; nothing
 leaves the machine without a press. See [Cloud sync](../docs/cloud-sync.md).
 
-- **All workspaces** (the `cloud` section, under Sync & sharing): this computer's connection to the
+- **Sync overview** (the `cloud` section, under Sync & sharing): this computer's connection to the
   sync service. Connecting is two steps: a preview of the service, then a
   connect that carries only the consent id the preview minted.
-- **This workspace** (`workspace-cloud`, per workspace): whether this workspace syncs, and the devices
+- **Workspace sync** (`workspace-cloud`, per workspace): whether this workspace syncs, and the devices
   it syncs with, listed only when asked (`/api/cloud/workspace/*`).
 - **Workspace list backup** (`hub-registry`): the hub registry panel below.
 

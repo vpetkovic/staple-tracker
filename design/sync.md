@@ -70,9 +70,10 @@ acknowledgement: an order, a stand-in, a time, an author.
 
 **A workspace that has not been connected makes no Staple-owned network call.**
 Not on install, not on `init`, not on `open`, not on CLI startup, not on an MCP
-tool call, not on UI startup. No telemetry, no update check, no discovery probe,
-no crash report, no "is a newer version available". There is no allowlist and no
-single exception — the count is zero, and
+tool call, not on UI startup. No telemetry, no unconsented update check, no
+discovery probe, no crash report, no silent "is a newer version available".
+Every outbound feature — sync, budget live polling, and update checks — is off
+by default behind its own explicit consent, and
 [the network rule](#the-network-rule--and-the-test-that-proves-it) specifies the
 test that says so.
 
@@ -2660,14 +2661,16 @@ reasonably want the registry replicated and no history of it kept.
 
 ## The network rule — and the test that proves it
 
-The runtime has exactly two outbound call sites, and both are behind a consent:
-the sync client (`src/core/cloud/client.ts`, which only a connected workspace
-reaches) and budget live polling (`src/core/telemetry/polling/`, off by default,
-below). `src/ui/server.ts` is an inbound listener bound to `127.0.0.1`; the browser
-bundle (`src/ui/app/src/lib/api.ts`) calls its own origin on a relative path; the
-installer stages a local payload and downloads nothing. For a workspace that has
-not been connected the invariant is a floor to be held, and the assertion is
-literally zero rather than an allowlist.
+The runtime has three outbound call sites, and every one is behind a named
+consent: the sync client (`src/core/cloud/client.ts`, which only a connected
+workspace or hub reaches, including the hub-scoped fleet routes), budget live
+polling (`src/core/telemetry/polling/`, off by default, below), and the update
+client (`src/core/updates/`, off by default, below). `src/ui/server.ts` is an
+inbound listener bound to `127.0.0.1`; the browser bundle
+(`src/ui/app/src/lib/api.ts`) calls its own origin on a relative path; `staple
+install` stages a local payload and downloads nothing. For a fresh install with
+no workspace connected and no optional consent enabled, the invariant is a floor
+to be held, and the assertion is literally zero rather than an allowlist.
 
 ### What counts as a violation
 
@@ -2750,19 +2753,40 @@ Disconnected, on a workspace with no `repository.json` and no credential:
 `doctor` · `migrate` · `hub ls` · an MCP `initialize` handshake plus one call of
 every mutating tool · `staple open` startup plus one authenticated API request.
 
-Budget live polling is the one call out that is not the sync service's, and it
-is outside this list on purpose: off by default, behind its own consent
-(`telemetry.livePolling`, [execution-telemetry.md](execution-telemetry.md#live-polling)),
-and when on, `staple budget collect` and the Usage page's Refresh may ask the
-bound providers' usage hosts (`api.anthropic.com`, `chatgpt.com`) and nobody
-else. With it off (the default), `budget collect` and every page route assert
-zero; with it on, the spy asserts every destination is a bound provider's host.
+Budget live polling is a second call out outside the sync service, off by
+default behind its own consent (`telemetry.livePolling`,
+[execution-telemetry.md](execution-telemetry.md#live-polling)): when on,
+`staple budget collect` and the Usage page's Refresh may ask the bound
+providers' usage hosts (`api.anthropic.com`, `chatgpt.com`) and nobody else.
+With it off (the default), `budget collect` and every page route assert zero;
+with it on, the spy asserts every destination is a bound provider's host.
+
+Update checking and verified release downloads are a third call out outside the
+sync service, off by default behind their own machine-local consent
+(`updates.check` in `<home>/config.json`, [updates.md](updates.md#network-consent-and-allowlist)).
+`STAPLE_NO_UPDATE_CHECK=1` hard-disables update checks regardless of config.
+With `updates.check` off (the default) or `STAPLE_NO_UPDATE_CHECK=1` set, every
+command, MCP session, UI startup, and `GET /api/update` asserts zero. When
+enabled (or on an explicit user-triggered check, preview, or update), outbound
+requests run server-side only (never from the browser bundle) and may contact
+only the allowlisted HTTPS registry host: `registry.npmjs.org` by default, or
+the host of a configured HTTPS `updates.registry`, and nobody else. Requests
+send `User-Agent: staple/<version>` with no device identifier and no cookies.
+Automatic checks run only on UI server startup and at most once per 24 hours on
+an active UI session, never on CLI or MCP startup. Tarball and attestation URLs
+are always constructed locally from the allowlisted registry host, never read
+from a Worker or fleet response.
 
 Connected in manual mode, the same list asserts zero. Only `staple cloud sync`,
 `staple cloud connect`, `staple cloud status --refresh`, `staple cloud lease
-acquire|renew|release` and the explicitly named backup and purge commands may
-call out, and each is exercised separately with the spy asserting the
-destination is the configured endpoint and nothing else.
+acquire|renew|release`, the explicitly named backup and purge commands, and the
+hub-scoped fleet routes (`PUT /v1/repos/{hub}/fleet/devices/self`,
+`GET /v1/repos/{hub}/fleet`, `PUT /v1/repos/{hub}/fleet/policy`, gated on a
+connected `vocabulary = 'hub'` registry and `capabilities.fleet`, with
+autonomous following behind the separate machine-local consent
+`updates.followHub` in [updates.md](updates.md#coordinated-updates-across-your-computers))
+may call out, and each is exercised separately with the spy asserting the
+destination is the configured sync endpoint and nothing else.
 
 The lease commands deserve naming rather than being folded into "the cloud
 commands", because of what they are next to. `staple cloud lease acquire` is the
@@ -2782,10 +2806,11 @@ The browser bundle is out of a Node process spy's reach, so it is covered
 separately: the built asset is asserted to contain no absolute origin other than
 the loopback one it is served from.
 
-**No telemetry, no update check, no discovery request, ever.** Not gated behind a
-flag, not "anonymous", not opt-out. There is no code path to disable, because
-there is no code path. A feature that needs one adds it to this section first,
-with its own consent, or it does not ship.
+**No telemetry, no unconsented update check, no discovery request, ever.** Not
+"anonymous", not opt-out. Every outbound call site lives in this section behind
+an explicit, off-by-default consent and a destination allowlist verified by the
+spy. A new feature that needs outbound network access adds it to this section
+first, with its own consent, or it does not ship.
 
 ## Trust boundaries
 

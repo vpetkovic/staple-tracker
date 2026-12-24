@@ -30,7 +30,7 @@
  */
 import { parseArgs } from "node:util";
 import { StapleError } from "../core/types.js";
-import { resolveHome, setHomeOverride } from "../config/index.js";
+import { resolveHome, setHomeOverride, updateConfig } from "../config/index.js";
 import { defaultBinDir } from "./launcher.js";
 import { installRuntime, installStatus, rollbackRuntime } from "./runtime.js";
 import { applyPathUpdate, previewPathUpdate } from "./path.js";
@@ -60,7 +60,9 @@ export {
 } from "./payload.js";
 export {
   LAUNCHER_MARKER,
+  RESTART_EXIT_CODE,
   defaultBinDir,
+  detectLauncherVersion,
   installLauncher,
   isManagedLauncher,
   launcherPath,
@@ -138,7 +140,7 @@ function schemaLine(workspaceSchema: number | null): string {
 }
 
 const USAGE = [
-  "usage: staple install [--from <dir|tarball>] [--bin-dir <dir>] [--update-path] [--no-telemetry] [--no-hooks] --yes",
+  "usage: staple install [--from <dir|tarball>] [--bin-dir <dir>] [--update-path] [--check-updates] [--no-telemetry] [--no-hooks] --yes",
   "       staple install status [--json]",
   "       staple install rollback --yes    (alias: staple install --rollback --yes)",
 ].join("\n");
@@ -159,6 +161,7 @@ export function runInstallCommand(argv: string[]): void {
       yes: { type: "boolean" },
       from: { type: "string" },
       "bin-dir": { type: "string" },
+      "check-updates": { type: "boolean" },
       "update-path": { type: "boolean" },
       "no-telemetry": { type: "boolean" },
       "no-hooks": { type: "boolean" },
@@ -177,6 +180,7 @@ export function runInstallCommand(argv: string[]): void {
 
   const sub = values.rollback ? "rollback" : (positionals[0] ?? "install");
 
+  if (values["check-updates"] && sub !== "install") throw new StapleError("validation", USAGE);
   if (sub === "status") {
     const status = installStatus({ home, binDir });
     if (out(status, values.json)) return;
@@ -248,6 +252,7 @@ export function runInstallCommand(argv: string[]): void {
     const status = installStatus({ home, binDir });
     const defaultsPreview = previewInstallDefaults({ home, telemetry: enableTelemetry, hooks: enableHooks });
     const preview = {
+      checkUpdates: !!values["check-updates"],
       wouldInstall: { from: source.path, kind: source.kind },
       home,
       runtimeDir: status.runtimeDir,
@@ -279,6 +284,7 @@ export function runInstallCommand(argv: string[]): void {
         (values["update-path"]
           ? `  PATH      would append to ${pathPlan.profile ?? "(no profile identified)"}: ${pathPlan.line}\n`
           : "") +
+        (values["check-updates"] ? "  Enable daily registry checks.\n" : "") +
         `Re-run with --yes.`,
       preview,
     );
@@ -291,6 +297,8 @@ export function runInstallCommand(argv: string[]): void {
     telemetry: enableTelemetry,
     hooks: enableHooks,
   });
+
+  if (values["check-updates"]) updateConfig(home, { updates: { check: true } });
 
   let pathResult: ReturnType<typeof applyPathUpdate> | null = null;
   if (values["update-path"]) {

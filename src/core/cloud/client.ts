@@ -66,6 +66,7 @@ export interface Capabilities {
    * which this build then never asks for a member list or offers a join to.
    */
   members?: boolean;
+  fleet?: boolean;
   /**
    * The blob store for attachment bytes (`worker/src/blobs.ts`), and the largest file it takes.
    * Absent on an older Worker, or one deployed without its bucket: this build then sends a
@@ -133,6 +134,9 @@ export function vocabularyRefusalMessage(
       "cleanup (worker/README.md, \"If a registry operation lands in a WORKSPACE's log\")."
     );
   }
+  if (requestVocabulary === "hub" && repositoryVocabulary == null) {
+    return `That repository on ${origin} is not configured as a hub registry. Nothing was changed.`;
+  }
   const holdsWorkspace =
     repositoryVocabulary === "workspace" ||
     (repositoryVocabulary !== "hub" && requestVocabulary === "hub");
@@ -172,6 +176,8 @@ export function isVocabularyRefusal(error: unknown): boolean {
 }
 
 export interface RequestOptions {
+  /** Keep fleet reports and capability probes on their configured origin. */
+  redirect?: "error";
   timeoutMs?: number;
   /** Injected in tests. Defaults to the global `fetch`; there is no other one. */
   fetchImpl?: typeof fetch;
@@ -210,6 +216,7 @@ interface Call extends RequestOptions {
   deviceId?: string;
   /** JSON, or raw bytes sent as `application/octet-stream`. */
   body?: unknown;
+  expectedRevision?: number;
   /** Answer the response's bytes rather than parsing JSON. */
   binary?: boolean;
 }
@@ -230,6 +237,7 @@ async function request<T>(call: Call): Promise<T> {
   const headers: Record<string, string> = {
     "Staple-Protocol": String(call.protocol ?? CLIENT_PROTOCOL),
   };
+  if (call.expectedRevision !== undefined) headers["If-Match"] = `"${call.expectedRevision}"`;
   if (call.token) headers.Authorization = `Bearer ${call.token}`;
   if (call.deviceId) headers["Staple-Device"] = call.deviceId;
 
@@ -256,6 +264,7 @@ async function request<T>(call: Call): Promise<T> {
   try {
     response = await doFetch(url, {
       method: call.method,
+      redirect: call.redirect,
       headers,
       // A Uint8Array is sent by its own offset and length, so a Buffer over shared memory is fine.
       body: payload as BodyInit | undefined,
@@ -319,6 +328,7 @@ async function request<T>(call: Call): Promise<T> {
       "entity",
       "epoch",
       "currentEpoch",
+      "currentRevision",
       "maxBytes",
       "bytes",
       "entityId",
@@ -468,6 +478,21 @@ export interface RepoCall {
   repositoryId: string;
   token: string;
   deviceId: string;
+}
+
+/** Only the hub device credential can identify the reporting computer. */
+export function fleetRequest(
+  endpoint: CloudEndpoint,
+  args: RepoCall,
+  action: { method: "GET"; route: "" } | { method: "DELETE"; route: "/devices/self" }
+    | { method: "PUT"; route: "/devices/self"; body: unknown }
+    | { method: "PUT"; route: "/policy"; body: unknown; expectedRevision: number },
+  options: RequestOptions = {},
+): Promise<unknown> {
+  return request({
+    ...options, ...action, endpoint, token: args.token, deviceId: args.deviceId,
+    path: `/v1/repos/${encodeURIComponent(args.repositoryId)}/fleet${action.route}`,
+  });
 }
 
 /**

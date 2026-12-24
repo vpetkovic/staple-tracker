@@ -26,6 +26,7 @@ covers the development setup.
 | [architecture.md](architecture.md) | Where each part of the code lives, the agent surface (the protocol file `init` writes, the MCP server for harnesses, the For agents tab), workspace and hub topology, known limits |
 | [migration.md](migration.md) | Moving a legacy `.tasks` workspace to `.staple`, schema upgrades on open, and diagnosing a schema mismatch with `staple doctor` |
 | [packaging.md](packaging.md) | What the published `staple-cli` package contains, how the build proves it, and how `staple install` keeps a versioned runtime and launcher |
+| [updates.md](updates.md) | In-app and CLI self-updates: opt-in network consent, structured release metadata, cryptographic and SLSA provenance verification, migration rehearsal, Hybrid Launcher v2 restart and rollback, agent skill updates, hub fleet coordination, and the UI state machine |
 
 The worker that serves cloud sync has its own notes in
 [worker/README.md](../worker/README.md).

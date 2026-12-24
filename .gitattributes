@@ -24,3 +24,6 @@
 *.json  diff
 *.md    diff
 *.sql   diff
+
+# Vite's SSR transform only recognizes an LF-terminated shebang before imports.
+scripts/generate-release-notes.mjs text eol=lf

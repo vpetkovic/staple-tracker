@@ -583,7 +583,7 @@ export async function readPublishedRegistry(
  * else. `setRegistryConsent` already pre-empted the sibling case for `setConsent`'s
  * `not_found`; the credential branch was missed.
  */
-function requireHubSession(home: string, hubId: string, options: Options) {
+export function requireHubSession(home: string, hubId: string, options: Options) {
   try {
     return requireSession(home, hubId, options);
   } catch (error) {

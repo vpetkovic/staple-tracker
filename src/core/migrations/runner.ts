@@ -15,7 +15,7 @@ function tableExists(db: DatabaseSync, name: string): boolean {
   return row !== undefined;
 }
 
-function readStampedVersion(db: DatabaseSync): number | null {
+export function readStampedVersion(db: DatabaseSync): number | null {
   if (!tableExists(db, "meta")) return null;
   const row = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as
     | { value: string }
@@ -83,7 +83,7 @@ export function assertNotNewer(state: SchemaState, target: MigrationTarget, path
 }
 
 /** Best-effort filename for error messages; ":memory:" and temp dbs are fine. */
-function databasePath(db: DatabaseSync): string {
+export function databasePath(db: DatabaseSync): string {
   try {
     const row = db.prepare("PRAGMA database_list").get() as { file?: string } | undefined;
     return row?.file && row.file.length > 0 ? row.file : ":memory:";

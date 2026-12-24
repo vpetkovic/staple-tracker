@@ -42,6 +42,8 @@ import { defaultTargetWorkspace } from "@/lib/session-workspace";
 import type { SettingCategoryView, SettingScope, WorkspaceSettingsEnvelope } from "@/lib/settings";
 import { MEMBERS_CATEGORY } from "./members-settings";
 import { PROJECTS_CATEGORY } from "./projects-settings";
+import { COMPUTERS_CATEGORY } from "./computers-settings";
+import { UPDATES_CATEGORY } from "./updates-settings";
 
 /** The search parameter. `?settings` alone opens the shell; `?settings=<id>` focuses a category. */
 export const SETTINGS_PARAM = "settings";
@@ -110,18 +112,17 @@ export function settingsTarget(scope: WorkspaceScope, requested: string, remembe
 
 /**
  * The category the shell shows for a request: the requested id when the registry has
- * it, otherwise the first category in shell order, otherwise nothing (registry not yet
- * fetched). A deep link to a category this build does not know lands on the first one
- * rather than on an empty pane.
+ * it, otherwise where the sheet lands (`landingCategory`), otherwise nothing (registry not
+ * yet fetched). A deep link to a category this build does not know lands there rather than
+ * on an empty pane.
  */
 export function resolveCategory(
   categories: readonly SettingCategoryView[],
   requested: string | null | undefined,
-  hasTarget = true,
 ): string | null {
   const id = requested ? canonicalCategory(requested) : "";
   if (id && categories.some((c) => c.id === id)) return id;
-  return landingCategory(categories, hasTarget);
+  return landingCategory(categories);
 }
 
 /** A renamed id's current one (`SETTINGS_ID_REDIRECTS`); any other id as it is. */
@@ -130,17 +131,16 @@ export function canonicalCategory(id: string, redirects: Readonly<Record<string,
 }
 
 /**
- * WHERE `?settings` LANDS with no section, or with one this build does not know. With a
- * workspace to edit, the first per-workspace section in nav order. With none chosen (All
- * workspaces, nothing remembered), the first section of the computer's group
- * (`SCOPE_FALLBACK_GROUP.global`), else the first section that needs no workspace, rather
- * than a chooser nobody asked for. `categories` is in nav
- * order (`withShellCategories`); null until the registry has loaded.
+ * WHERE `?settings` LANDS with no section, or with one this build does not know: the first
+ * section of the computer's group (`SCOPE_FALLBACK_GROUP.global`), the light "you" page.
+ * The same answer whether or not a workspace is chosen, so the sheet opens on one page from
+ * anywhere and never on a chooser nobody asked for. Else the first section that needs no
+ * workspace, else the first shown. `categories` is in nav order (`withShellCategories`);
+ * null until the registry has loaded.
  */
-export function landingCategory(categories: readonly SettingCategoryView[], hasTarget: boolean): string | null {
-  if (hasTarget) return (categories.find((c) => c.scope === "workspace") ?? categories[0])?.id ?? null;
-  // No workspace: the computer's own group (the light "you" page), not the first section that
-  // merely needs no workspace — under Sync & sharing that would be the heaviest page there is.
+export function landingCategory(categories: readonly SettingCategoryView[]): string | null {
+  // The computer's own group, not the first section that merely needs no workspace — under
+  // Sync & sharing that would be the heaviest page there is.
   const home = categories.find((c) => c.scope === "global" && placementOf(c).group === SCOPE_FALLBACK_GROUP.global);
   return (home ?? categories.find((c) => c.scope === "global") ?? categories[0])?.id ?? null;
 }
@@ -209,7 +209,9 @@ export function scopeSummaryText(scope: ScopeSummary): string {
  * is physical (id, `scope`, the write path); what is presentational lives here, so a
  * regrouping is a data change and never a change to the shell or the server.
  *
- * `picker`: the group's heading carries the workspace picker (the shell renders it there).
+ * `picker`: the group carries the workspace picker, on a row under its heading (the shell
+ * renders it there). The groups that follow the picker sit from that group down, so the
+ * picker is above every row it governs.
  */
 export interface SettingsGroup {
   id: string;
@@ -218,9 +220,10 @@ export interface SettingsGroup {
 }
 
 export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
+  // First: these open from anywhere, and the sheet is itself a computer-wide page.
+  { id: "computer", heading: "This computer" },
   { id: "workspace", heading: "Workspace", picker: true },
   { id: "sync", heading: "Sync & sharing" },
-  { id: "computer", heading: "This computer" },
   // Last, a group of its own: half of Labs syncs to other people and half never leaves the machine.
   { id: "labs", heading: "Experimental" },
 ];
@@ -234,8 +237,9 @@ export interface SettingsPlacement {
   /**
    * `false`: the section's header draws no scope chip. A section that spans both scopes
    * (Labs) says each scope in its own group heading instead of one chip that is half wrong.
+   * Words: whose the section is, when it is neither this computer's nor one workspace's.
    */
-  chip?: false;
+  chip?: false | string;
 }
 
 export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
@@ -251,9 +255,10 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     label: "Task types",
     description: "What a task can be, the icon each type wears, and the type a new task gets.",
   },
+  // What the work is (Statuses, Task types, Projects), then how it is picked up (Queue).
   projects: {
     group: "workspace",
-    order: 35,
+    order: 25,
     label: "Projects",
     description: "The projects this workspace tracks. Tasks filters and groups by them; each one opens to rename, re-point or remove it.",
   },
@@ -263,10 +268,11 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     label: "Queue",
     description: "How strictly agents follow the queue, and when a quiet claim is flagged.",
   },
+  // The two sync pages say "sync" themselves: a phone shows the name with no group heading above it.
   "workspace-cloud": {
     group: "sync",
     order: 10,
-    label: "This workspace",
+    label: "Workspace sync",
     description: "Whether this workspace syncs from this computer, and the devices it syncs with.",
   },
   members: {
@@ -278,8 +284,17 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
   cloud: {
     group: "sync",
     order: 30,
-    label: "All workspaces",
+    label: "Sync overview",
     description: "How each workspace on this computer syncs.",
+  },
+  // Last: the group runs from the picked workspace, to this computer, to the sync service.
+  computers: {
+    group: "sync",
+    order: 50,
+    label: "Your computers",
+    description:
+      "Every computer signed in to your sync service. The ones that follow your update policy report their version here, and each checks signatures itself before it installs.",
+    chip: "Your sync service",
   },
   "hub-registry": {
     group: "sync",
@@ -292,6 +307,12 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     order: 10,
     label: "General",
     description: "Your name, notifications, and how Staple runs on this computer.",
+  },
+  updates: {
+    group: "computer",
+    order: 15,
+    label: "Updates",
+    description: "The version of Staple on this computer and how it stays current.",
   },
   integrations: { group: "computer", order: 20, label: "Integrations" },
   telemetry: {
@@ -490,11 +511,11 @@ export function withLabsFlag(href: string, flag: string | undefined): string {
   return url.toString();
 }
 
-/** The registry plus the two split-out cloud sections; untouched while the registry is empty. */
+/** The registry plus the client's own sections (the two split out of Cloud, Members, updates, Labs); untouched while the registry is empty. */
 export function withShellCategories(categories: readonly SettingCategoryView[], options: { unifiedWorkflow?: boolean } = {}): SettingCategoryView[] {
   if (categories.length === 0) return [...categories];
   // Projects is a section only while the unified workflow is on: there they left the rail.
-  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, LABS_CATEGORY, ...(options.unifiedWorkflow ? [PROJECTS_CATEGORY] : [])].filter(
+  const extra = [HUB_REGISTRY_CATEGORY, WORKSPACE_CLOUD_CATEGORY, MEMBERS_CATEGORY, UPDATES_CATEGORY, COMPUTERS_CATEGORY, LABS_CATEGORY, ...(options.unifiedWorkflow ? [PROJECTS_CATEGORY] : [])].filter(
     (added) => !categories.some((category) => category.id === added.id),
   );
   return navOrder(

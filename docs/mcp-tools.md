@@ -327,7 +327,7 @@ an agent calls them.
 
 | Tool | What it does | View | Writes |
 |---|---|---|---|
-| `show_about` | Which staple this is: version, workspace, tickets by status, the Labs experiments in effect, the views it has | `ui://staple/about` | no |
+| `show_about` | Which staple this is: version, whether an installed update needs this session restarted, workspace, tickets by status, the Labs experiments in effect, the views it has | `ui://staple/about` | no |
 | `show_ticket` | One ticket as a card: status, criteria, gate, attempt, branch, time, its own pull requests, a parent's subtree pull requests, and a link to it | `ui://staple/ticket` | no |
 | `show_progress` | One ticket's current attempt: its milestones, time against the estimate, last activity | `ui://staple/progress` | no |
 | `show_queue` | The pickup queue in lanes: Ready in pickup order, Gated with the owner, In progress with who holds what | `ui://staple/queue` | no |

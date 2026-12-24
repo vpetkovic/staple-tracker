@@ -18,18 +18,13 @@
 // First, so node:sqlite's ExperimentalWarning never reaches stderr (see the module).
 import "../quiet-sqlite-warning.js";
 
-/** Replaced at build time by scripts/build-package.ts. Absent when run from source. */
-declare const __STAPLE_VERSION__: string;
-
-const version = typeof __STAPLE_VERSION__ === "string" ? __STAPLE_VERSION__ : "0.0.0-dev";
+import { isVersionRequest, printVersion } from "./version.js";
 
 const argv = process.argv.slice(2);
 const command = argv[0];
 
-if (command === "--version" || command === "-v") {
-  // The installer (STA-24 §6) keys its versioned runtime layout off this string, so it
-  // is the bare version and nothing else — no banner, no name prefix.
-  console.log(version);
+if (isVersionRequest(argv)) {
+  await printVersion(argv);
 } else if (command === "--help" || command === "-h") {
   // The plan's tarball acceptance runs `npx -y staple-cli --help`. The CLI itself
   // spells this as the `help` command; the flag spelling is an entrypoint concern.

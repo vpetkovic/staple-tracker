@@ -77,6 +77,10 @@ and `--no-hooks` leave those out, and settings you already have are kept.
 
 The rest of the docs write `staple`. Without the install, read it as `npx staple-cli`.
 
+A managed install can update itself. Automatic checks are off until you opt in.
+See [Update Staple](updates.md) to check once, review a release or update
+your other computers.
+
 ### Release channels (`latest` vs `nightly`)
 
 `npx staple-cli` and `npx staple-cli@latest` always stay on the latest **stable**

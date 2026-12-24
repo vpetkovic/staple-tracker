@@ -124,7 +124,7 @@ const COMMANDS: ReadonlyArray<{
   // A8 (STA-38) added `install`, the user-owned runtime installer. Its flags are
   // parsed inside src/install/index.ts (own parseArgs), not the shared `common`
   // set, so the flag row here names the top-level surface only.
-  { name: "install", strings: ["from", "bin-dir", "home", "profile"], booleans: ["json", "yes", "update-path", "rollback"], shorts: [] },
+  { name: "install", strings: ["from", "bin-dir", "home", "profile"], booleans: ["json", "yes", "update-path", "check-updates", "rollback"], shorts: [] },
   // A7 (STA-37) added `doctor`. `--home` and `--dir` scope it (the plan gives
   // `--home` to the configuration and DIAGNOSTIC commands); `--only` names the
   // one check `--fix` may repair, and `--keep` is the extra consent a failed
@@ -217,6 +217,13 @@ const COMMANDS: ReadonlyArray<{
     booleans: ["json", "help", "all", "override"],
     shorts: ["h", "m"],
   },
+  { name: "update",
+    strings: ["to", "channel", "progress-file", "trigger", "limit", "for", "mode", "target", "window", "priority"],
+    booleans: ["json", "yes", "no-restart", "no-skills", "when-idle", "replace-modified", "refresh", "trigger-all"],
+    shorts: [] },
+  // `skill status|install|update`: the bundled agent skill in this computer's harnesses.
+  // Machine-level like `budget`, so it takes no --db or --ws.
+  { name: "skill", strings: ["harness"], booleans: ["json", "yes", "replace-modified"], shorts: [] },
 ];
 
 /** Every command token in one place, so a removal is a one-line diff. */
@@ -230,7 +237,7 @@ describe("command inventory", () => {
       "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
       "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
       "queue", "budget", "attempt", "attempts", "compare", "timing", "calibrate",
-      "forecast", "run",
+      "forecast", "run", "update", "skill",
     ]);
     // 32 tokens, 29 distinct behaviours: checkout/start, done/cancel and ui/open
     // each share a case. Was 22 before A3 (STA-33) added `config`, 23 before A5
@@ -249,8 +256,9 @@ describe("command inventory", () => {
     // 36 with `estimate`, the explicit estimate write. 37 with `compare`, the
     // certified plan of named issues. 38 with `timing`, the timing quality read.
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
-    // `run`, autopilot runs. 42 with `labs`, the person's experiments.
-    expect(COMMAND_NAMES).toHaveLength(43);
+    // `run`, autopilot runs. 42 with `labs`, the person's experiments. 44 with `skill`,
+    // the bundled agent skill.
+    expect(COMMAND_NAMES).toHaveLength(45);
   });
 
   it.each(COMMANDS.map((c) => c.name))(
@@ -270,9 +278,8 @@ describe("command inventory", () => {
   // became real commands.
   // MOVED: `-h` left this list when every command learned `--help` and `-h`
   // (test/command-help.test.ts): `staple -h` is `staple --help`, pinned below.
-  // MOVED: `--version` left this list when the global flags became accepted before the
-  // command (test/cli-global-flags.test.ts): a leading flag is read as a global flag, and one
-  // that is not is refused by name, below. The packaged `staple --version` never reaches here.
+  // MOVED: `--version` / `-v` left this list when source CLI invocations gained the
+  // same version and `--version --json` build-identity surface as the packaged entrypoint.
   it.each(["bogus", "Init", "INIT", "ini", "task", "list", "diagnose"])(
     "`%s` is NOT a command and is rejected as validation",
     (token) => {
@@ -283,10 +290,17 @@ describe("command inventory", () => {
     20_000,
   );
 
-  it("`--version` from source is a leading flag that is not global, refused by name", () => {
-    const result = cli("--version");
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain('"--version" is not a global flag');
+  it("`--version` from source prints the version and `--version --json` prints build identity", () => {
+    const plain = cli("--version");
+    expect(plain.status).toBe(0);
+    expect(plain.stdout.trim()).toBeTruthy();
+
+    const detailed = cli("--version", "--json");
+    expect(detailed.status).toBe(0);
+    const parsed = JSON.parse(detailed.stdout) as { version: string; installMode: string; channel: string };
+    expect(parsed.version).toBe(plain.stdout.trim());
+    expect(parsed.installMode).toBe("source");
+    expect(parsed.channel).toBe("dev");
   });
 
   /**

@@ -65,6 +65,10 @@ import { LabsScopeLine, ViewStageTag } from "@/components/labs/ViewLabsChrome";
 import { useViewControls } from "@/lib/labs";
 import { refreshSharedWorkspaces } from "@/lib/shared-workspaces";
 import { RunStopNotices } from "@/components/autopilot/RunStopNotices";
+import { RecoveryStrip } from "@/components/update/RecoveryStrip";
+import { UpdateNotice } from "@/components/update/UpdateNotice";
+import { UpdatingOverlay } from "@/components/update/UpdatingOverlay";
+import { useUpdating } from "@/lib/update";
 import { WorkspaceNotices } from "@/components/workspaces/WorkspaceNotice";
 import { WorkspacesBarActions } from "@/components/workspaces/WorkspacesBarActions";
 import { useWorkspaceList } from "@/lib/workspace-list";
@@ -494,16 +498,20 @@ export function AppShell({ children }: { children: ReactNode }) {
     document.title = recordTitle ? `${recordTitle} · staple` : `${title} · ${scope} · staple`;
   }, [title, scope, recordTitle]);
 
+  // The server said it is restarting for an update: the page is covered and inert until it answers.
+  const updating = useUpdating();
+
   return (
-    /*
+    <>
+    {/*
       THE FRAME. The whole page is the desk (the sidebar tint); the rail sits on it with no
       border of its own, and the content is a CARD laid on it — one hairline, 8px of desk
       showing round it (`--shell-gutter`), rounded corners — so the pane reads as a sheet on
       the desk rather than a region ruled off it. Below 768px the gutter and the radius go:
       a phone has no desk to show. `h-dvh`: the frame is the DYNAMIC viewport, so a
       collapsing browser toolbar never hides the foot.
-    */
-    <div className="flex h-dvh bg-sidebar text-foreground" data-shell={wide ? "wide" : "phone"}>
+    */}
+    <div className="flex h-dvh bg-sidebar text-foreground" data-shell={wide ? "wide" : "phone"} inert={updating || undefined}>
       {wide ? <NavRail mode={railMode} /> : null}
 
       <div
@@ -514,6 +522,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <>
             {/* ── the desk: where you are and the primary action; then which tasks and how ── */}
             <TopBar railMode={railMode} onToggleRail={toggleRail} cloud={cloud} hubCloud={hubCloud} onSyncNow={onSyncNow} />
+            <RecoveryStrip />
             {/* A record page has no list controls: the view's scope line and toolbar wait under it. */}
             {pageOpen ? null : (
               <>
@@ -544,6 +553,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </BarButton>
               ) : null}
             </div>
+
+            <RecoveryStrip />
 
             {/* ── the phone's content header: what the view is, and its controls ── */}
             {pageOpen ? <RecordPhoneHeader record={record!} /> : (
@@ -625,18 +636,21 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/*
           A run that ended: a notice naming why and what needs a person, on every view. A
-          workspace that left the list: one calm notice with "Add it back". On a desk both sit
+          workspace that left the list: one calm notice with "Add it back". A release seen for the
+          first time, and an update that finished: one notice each. On a desk they all sit
           in one column in the bottom-right corner, so they stack rather than cover each other.
         */}
         {wide ? (
           <div data-shell-corner className="pointer-events-none fixed right-4 bottom-4 z-[60] flex flex-col items-end gap-2">
             <WorkspaceNotices placement="corner" />
             <RunStopNotices placement="corner" />
+            <UpdateNotice placement="corner" />
           </div>
         ) : (
           <>
             <WorkspaceNotices placement="strip" />
             <RunStopNotices placement="strip" />
+            <UpdateNotice placement="strip" />
           </>
         )}
         {/* a join request toast, polled only with automatic sync on (JoinRequestToast). */}
@@ -644,5 +658,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {wide ? null : <ViewTabBar />}
       </div>
     </div>
+    <UpdatingOverlay address={typeof window === "undefined" ? "" : (window.location?.host ?? "")} />
+    </>
   );
 }

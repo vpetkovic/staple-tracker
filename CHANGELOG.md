@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.0
+
+- **Pickup and approvals** support explicit holds, preserve team assignment across temporary claims and let reviewers recall selected approvals for work that has yet to start.
+- **Inbox** brings new external issues from six integrations into triage.
+- **Agent workflows** add session checkpoint prompts, guide comparison and export, and MCP tools for reading history, settings and usage.
+- **Analytics** tracks ACP usage and forecast accuracy on completed tasks.
+
+This release uses workspace schema 33 and hub schema 10. See the [release highlights](release-notes/0.6.0.md).
+
+## 0.5.0
+
+- **Workspaces** open together by default. Add, locate and browse them on the Workspaces page.
+- **Labs** lets people try the unified Tasks, Features and Milestones workflow with list and graph views.
+- **MCP conversations** keep a selection per thread, summarize changes since the last read and let you comment, edit and make decisions from the thread card.
+- **Autopilot** groups workers, progress and history by initiative.
+
+This release keeps workspace schema 31 and advances the hub to schema 9.
+
 ## 0.4.1
 
 - **Active runs** now report which tickets gained, changed or lost inherited instructions after a parent or milestone move, including the loss of the last rule. Moving between sources with identical effective text stays quiet ([#336](https://github.com/vpetkovic/staple-tracker/issues/336)).

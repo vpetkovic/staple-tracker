@@ -1,21 +1,41 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { renameSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareSemver, parseStableTag } from "./plan-nightly.mjs";
+import {
+  compareSemver,
+  findLatestStableTag,
+  NIGHTLY_VERSION_RE,
+  parseStableTag,
+  STABLE_VERSION_RE,
+} from "./plan-nightly.mjs";
+import { AREAS, parseReleaseNotes } from "../src/core/updates/release-notes.mjs";
 
 const SQUASH_PR_RE = /\(#(\d+)\)\s*$/;
 const MERGE_PR_RE = /^Merge pull request #(\d+)\b/i;
 const PULL_REQUEST_BODY_LIMIT = 300;
 const MAX_HIGHLIGHTS = 7;
+const MAX_STRUCTURED_HIGHLIGHTS = 5;
 export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
 export const DEFAULT_ANTHROPIC_EFFORT = "medium";
 const VALID_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 const ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION = "2023-06-01";
 const TOOL_NAME = "publish_release_highlights";
+const STRUCTURED_TOOL_NAME = "publish_structured_release_notes";
+
+export const STRUCTURED_SUMMARY_INSTRUCTIONS = `Write 1 to 5 plain-English release highlights for a Staple (staple-cli) build. Staple includes the CLI, MCP server, local web UI, hub/cloud sync, self-updates, integrations, and bundled agent skills.
+
+Lead with user-facing features and important bug fixes. Group commits that deliver the same user outcome. If the range contains only internal maintenance, tests, docs, or CI changes, summarize them concisely in 1 highlight rather than returning an empty list.
+
+For each highlight choose:
+- "area": one of ${AREAS.join(", ")}
+- "title": plain text, 1 to 60 characters, no trailing period, no markdown, no backticks, no HTML, no em dashes
+- "summary": one plain-text sentence of 1 to 160 characters saying what the user can do or what now works, with no markdown, no links, no backticks, no HTML, no em dashes
+
+Leave out PR numbers, commit hashes, internal ticket IDs, and implementation jargon. Call the ${STRUCTURED_TOOL_NAME} tool with the highlights array.`;
 
 export const SUMMARY_INSTRUCTIONS = `Write up to 7 bullet points summarizing user-facing changes for a Staple (staple-cli) release. Staple includes the CLI, MCP server, local web UI, hub/cloud sync, and bundled agent skills.
 
@@ -44,6 +64,9 @@ export function effectiveCommitTitle(commit, pullRequests) {
   const pr = number === undefined ? undefined : pullRequests.get(number);
   if (pr?.title && isMergePullRequestSubject(commit.subject)) {
     return pr.title.trim();
+  }
+  if (commit.mergeTitle && isMergePullRequestSubject(commit.subject)) {
+    return commit.mergeTitle.trim();
   }
   return commit.subject.trim();
 }
@@ -199,6 +222,21 @@ export function parseAnthropicHighlights(response) {
   const content = Array.isArray(response.content) ? response.content : [];
   const toolBlock = content.find(
     (block) => block && block.type === "tool_use" && block.name === TOOL_NAME,
+  );
+  if (!toolBlock || !toolBlock.input || !Array.isArray(toolBlock.input.highlights)) {
+    return null;
+  }
+  return toolBlock.input.highlights;
+}
+
+export function parseAnthropicStructuredHighlights(response) {
+  if (!response || typeof response !== "object") return null;
+  if (response.stop_reason && response.stop_reason !== "tool_use" && response.stop_reason !== "end_turn") {
+    return null;
+  }
+  const content = Array.isArray(response.content) ? response.content : [];
+  const toolBlock = content.find(
+    (block) => block && block.type === "tool_use" && block.name === STRUCTURED_TOOL_NAME,
   );
   if (!toolBlock || !toolBlock.input || !Array.isArray(toolBlock.input.highlights)) {
     return null;
@@ -363,10 +401,365 @@ async function summarizeWithAnthropic(input, { apiKey, model, effort }) {
   }
 }
 
+function draftText(text, limit) {
+  const plain = String(text ?? "")
+    .replace(SQUASH_PR_RE, "")
+    .replace(/<[^>]*>|\]\([^)]*\)|\b(?:I-)?[A-Z]+-\d+\b/g, "")
+    .replace(/\u2014/g, " - ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/[<>\[\]*_`~#|\p{Cc}]/gu, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([.,;:!?])/g, "$1")
+    .trim()
+    .replace(/^(Docs|Command):/i, "$1");
+  const characters = [...plain];
+  if (characters.length <= limit) return plain;
+  const prefix = characters.slice(0, limit - 1).join("");
+  return (prefix.replace(/\s+\S*$/, "") || prefix) + "…";
+}
+
+function nightlyDateFromVersion(version) {
+  const match = NIGHTLY_VERSION_RE.exec(version);
+  if (!match) return null;
+  const raw = match[4];
+  const iso = `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
+  const day = new Date(`${iso}T00:00:00Z`);
+  return Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== iso ? null : iso;
+}
+
+function defaultReleaseDate(version, explicitDate) {
+  if (explicitDate) return explicitDate;
+  return nightlyDateFromVersion(version) ?? new Date().toISOString().slice(0, 10);
+}
+
+export function formatStructuredReleaseNotes(version, selected, { date } = {}) {
+  if (!Array.isArray(selected) || selected.length === 0) return null;
+  const highlights = selected.slice(0, MAX_STRUCTURED_HIGHLIGHTS);
+  const lines = ["---", `version: ${version}`, `date: ${defaultReleaseDate(version, date)}`, "---"];
+
+  for (const item of highlights) {
+    if (!item || typeof item !== "object") return null;
+    if (typeof item.area !== "string" || !AREAS.includes(item.area)) return null;
+    if (typeof item.title !== "string" || typeof item.summary !== "string") return null;
+    const title = draftText(item.title, 60).replace(/[.\s]+$/, "");
+    const summary = draftText(item.summary, 160);
+    if (!title || !summary) return null;
+    lines.push("", `## ${item.area} | ${title}`, "", summary);
+  }
+
+  const markdown = lines.join("\n") + "\n";
+  try {
+    parseReleaseNotes(markdown, version);
+    return markdown;
+  } catch {
+    return null;
+  }
+}
+
+export function draftReleaseNotes(version, commits, pullRequests = new Map(), { date, commit } = {}) {
+  const lines = ["---", `version: ${version}`, `date: ${defaultReleaseDate(version, date)}`, "---"];
+  const aliases = {
+    ui: "Web UI",
+    web: "Web UI",
+    cloud: "Sync",
+    worker: "Sync",
+    pickup: "Queue",
+    views: "MCP",
+    telemetry: "Analytics",
+    budget: "Analytics",
+    update: "Updates",
+    release: "Updates",
+    run: "Autopilot",
+    runs: "Autopilot",
+    integration: "Integrations",
+    github: "Integrations",
+    linear: "Integrations",
+    planning: "Plan",
+    ideas: "Plan",
+    horizons: "Plan",
+    milestones: "Plan",
+  };
+  const titles = commits.map((entry) => ({
+    subject: effectiveCommitTitle(entry, pullRequests),
+    body: pullRequests.get(extractPullRequestNumber(entry.subject))?.body ?? entry.body,
+  }));
+  const changes = titles.filter(({ subject }) => /^(feat|fix|perf)\b/i.test(subject));
+  const selected = (changes.length ? changes : titles).slice(0, MAX_STRUCTURED_HIGHLIGHTS);
+
+  if (selected.length === 0 && NIGHTLY_VERSION_RE.test(version)) {
+    const shortSha =
+      typeof commit === "string" && /^[0-9a-f]{7,40}$/i.test(commit.trim())
+        ? commit.trim().slice(0, 7).toLowerCase()
+        : null;
+    const summary = shortSha
+      ? `Rebuilt nightly package from commit ${shortSha} with no new source changes since the previous release.`
+      : "Rebuilt nightly package with no new source changes since the previous release.";
+    lines.push("", "## Core | Maintenance nightly build", "", summary);
+  } else {
+    for (const { subject, body } of selected) {
+      const [, scope = "", description = subject] = /^\w+(?:\(([^)]*)\))?!?:\s*(.+)$/.exec(subject) ?? [];
+      const key = scope.toLowerCase();
+      const area =
+        AREAS.find((a) => a.toLowerCase() === key) ?? (Object.hasOwn(aliases, key) ? aliases[key] : "Core");
+      const title = draftText(description, 60).replace(/[.\s]+$/, "") || "Release update";
+      const summary = draftText(trimPullRequestBody(body), 160) || draftText(description, 160) || title;
+      lines.push("", `## ${area} | ${title}`, "", summary);
+    }
+  }
+
+  const markdown = lines.join("\n") + "\n";
+  parseReleaseNotes(markdown, version);
+  return markdown;
+}
+
+async function summarizeStructuredWithAnthropic(input, { apiKey, model, effort }) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 180_000);
+  try {
+    const body = {
+      model,
+      max_tokens: 1536,
+      system: STRUCTURED_SUMMARY_INSTRUCTIONS,
+      tools: [
+        {
+          name: STRUCTURED_TOOL_NAME,
+          description: "Publish 1 to 5 validated structured release highlights.",
+          input_schema: {
+            type: "object",
+            properties: {
+              highlights: {
+                type: "array",
+                minItems: 1,
+                maxItems: MAX_STRUCTURED_HIGHLIGHTS,
+                items: {
+                  type: "object",
+                  properties: {
+                    area: {
+                      type: "string",
+                      enum: AREAS,
+                      description: "Product area from the allowed list.",
+                    },
+                    title: {
+                      type: "string",
+                      description: "Plain-text title, 1 to 60 characters, no trailing period.",
+                    },
+                    summary: {
+                      type: "string",
+                      description: "One plain-text sentence, 1 to 160 characters.",
+                    },
+                  },
+                  required: ["area", "title", "summary"],
+                },
+              },
+            },
+            required: ["highlights"],
+          },
+        },
+      ],
+      tool_choice: { type: "tool", name: STRUCTURED_TOOL_NAME },
+      messages: [
+        {
+          role: "user",
+          content: `Summarize these commits as structured release highlights:\n${input}`,
+        },
+      ],
+    };
+    if (effort) {
+      body.output_config = { effort };
+    }
+
+    const response = await fetch(ANTHROPIC_API_URL, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": ANTHROPIC_VERSION,
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => "");
+      throw new Error(`Anthropic API returned ${response.status}: ${errorText.slice(0, 400)}`);
+    }
+
+    const payload = await response.json();
+    if (payload?.usage) {
+      console.error(
+        `[release-notes] structured model=${model} effort=${effort || "default"} input_tokens=${payload.usage.input_tokens ?? "?"} output_tokens=${payload.usage.output_tokens ?? "?"}`,
+      );
+    }
+    return parseAnthropicStructuredHighlights(payload);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function generateStructuredReleaseNotes({
+  version,
+  commits,
+  pullRequests = new Map(),
+  date,
+  commit,
+  useAi = false,
+  apiKey = process.env.ANTHROPIC_API_KEY,
+  model = DEFAULT_ANTHROPIC_MODEL,
+  effort = DEFAULT_ANTHROPIC_EFFORT,
+  summarize = summarizeStructuredWithAnthropic,
+  log = console.error,
+}) {
+  if (commits.length === 0) {
+    if (!NIGHTLY_VERSION_RE.test(version)) {
+      throw new Error("No commits to draft from");
+    }
+    return {
+      markdown: draftReleaseNotes(version, [], pullRequests, { date, commit }),
+      source: "fallback-empty",
+    };
+  }
+
+  if (useAi && apiKey) {
+    try {
+      const summaryInput = buildSummaryInput([...commits].reverse(), pullRequests);
+      if (summaryInput) {
+        const selected = await summarize(summaryInput, { apiKey, model, effort });
+        const markdown = formatStructuredReleaseNotes(version, selected, { date });
+        if (markdown) {
+          return { markdown, source: "ai" };
+        }
+        log("[release-notes] Model returned invalid structured highlights; falling back to offline draft.");
+      }
+    } catch (error) {
+      log(
+        `[release-notes] AI structured summary failed (${error instanceof Error ? error.message : String(error)}); falling back to offline draft.`,
+      );
+    }
+  } else if (useAi) {
+    log("[release-notes] ANTHROPIC_API_KEY is not set; using offline structured draft.");
+  }
+
+  return {
+    markdown: draftReleaseNotes(version, commits, pullRequests, { date, commit }),
+    source: "fallback",
+  };
+}
+
+function readStructuredCommits(previousRef, ref) {
+  const rangeArgs = previousRef ? [`${previousRef}..${ref}`] : ["-n", "50", ref];
+  const history = runCommand("git", [
+    "log",
+    "--first-parent",
+    "--format=%s%x1f%b%x1f%an%x00",
+    "--end-of-options",
+    ...rangeArgs,
+    "--",
+  ]);
+  return history
+    .split("\0")
+    .map((row) => row.trim())
+    .filter(Boolean)
+    .map((row) => {
+      const [subject = "", rawBody = "", authorName = ""] = row.split("\x1f");
+      if (!isMergePullRequestSubject(subject) || !rawBody.trim()) {
+        return { subject, body: rawBody, authorName };
+      }
+      const [title, ...detail] = rawBody.split("\n");
+      return {
+        subject,
+        mergeTitle: title.trim(),
+        body: detail.join("\n"),
+        authorName,
+      };
+    });
+}
+
+async function writeStructuredNotes(args, version, { repository, model, effort }) {
+  const isStable = STABLE_VERSION_RE.test(version);
+  const isNightly = NIGHTLY_VERSION_RE.test(version);
+  if (!isStable && !isNightly) {
+    throw new Error("Expected --version X.Y.Z or X.Y.Z-nightly.YYYYMMDD.N");
+  }
+  const ref = args.ref || "HEAD";
+  const tags = runCommand("git", ["tag", "--merged", ref, "--list", "v*.*.*"])
+    .split(/\r?\n/)
+    .filter(Boolean);
+  const previous =
+    args["previous-ref"] ||
+    args["previous-tag"] ||
+    (isStable ? findPreviousStableTag(tags, `v${version}`) : findLatestStableTag(tags));
+  const commits = readStructuredCommits(previous, ref);
+
+  let pullRequests = new Map();
+  if (args.ai && repository && commits.length > 0) {
+    const prNumbers = [
+      ...new Set(
+        commits
+          .map(({ subject }) => extractPullRequestNumber(subject))
+          .filter((n) => n !== undefined),
+      ),
+    ];
+    if (prNumbers.length > 0) {
+      try {
+        pullRequests = readPullRequests(repository, prNumbers);
+      } catch (error) {
+        console.error(
+          `[release-notes] Could not fetch PR metadata (${error instanceof Error ? error.message : String(error)}); continuing with git commits.`,
+        );
+      }
+    }
+  }
+
+  let headCommit;
+  try {
+    headCommit = runCommand("git", ["rev-parse", ref]).trim();
+  } catch {
+    headCommit = undefined;
+  }
+
+  const { markdown, source } = await generateStructuredReleaseNotes({
+    version,
+    commits,
+    pullRequests,
+    commit: headCommit,
+    useAi: Boolean(args.ai),
+    model,
+    effort,
+  });
+
+  if (args.dryRun) return process.stdout.write(markdown);
+  const output = args.output || `release-notes/${version}.md`;
+  mkdirSync(dirname(output), { recursive: true });
+  if (args.overwrite) {
+    const tmpPath = `${output}.tmp`;
+    writeFileSync(tmpPath, markdown, "utf8");
+    renameSync(tmpPath, output);
+  } else {
+    writeFileSync(output, markdown, { flag: "wx" });
+  }
+  console.error(
+    isNightly
+      ? `[release-notes] Wrote structured nightly notes to ${output} (${commits.length} commits, source=${source}).`
+      : `Review and edit ${output} before tagging.`,
+  );
+}
+
 function parseCliArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--structured") {
+      args.structured = true;
+      continue;
+    }
+    if (arg === "--ai") {
+      args.ai = true;
+      continue;
+    }
+    if (arg === "--overwrite") {
+      args.overwrite = true;
+      continue;
+    }
     if (arg === "--dry-run") {
       args.dryRun = true;
       continue;
@@ -391,12 +784,13 @@ async function main() {
   const tag = args.tag;
   const ref = args.ref || tag;
   const version = args.version || (tag ? tag.replace(/^v/, "") : "");
-  const output = args.output;
   const model = args.model || process.env.ANTHROPIC_MODEL || DEFAULT_ANTHROPIC_MODEL;
   const effort = args.effort || process.env.ANTHROPIC_EFFORT || DEFAULT_ANTHROPIC_EFFORT;
   if (effort && !VALID_EFFORTS.has(effort)) {
     throw new Error(`Invalid effort '${effort}'. Expected one of: ${[...VALID_EFFORTS].join(", ")}`);
   }
+  if (args.structured) return writeStructuredNotes(args, version, { repository, model, effort });
+  const output = args.output;
   const apiKey = process.env.ANTHROPIC_API_KEY;
 
   if (!repository) throw new Error("Missing --repository (or GITHUB_REPOSITORY)");

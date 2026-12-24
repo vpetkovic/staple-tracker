@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import { isVersionRequest, printVersion } from "./package/version.js";
 import { relationHelp, relationQuestions } from "./core/coordination/relation-questions.js";
 import { ticketPrefix } from "./core/ids.js";
 import { readWorkspaceIdentity } from "./core/discovery.js";
@@ -37,6 +38,7 @@ import { findMigrationRoot, planMigration, runMigration } from "./core/path-migr
 import {
   type ConfigPatch,
   SETTING_KEYS,
+  readConfig,
   assertUsableHome,
   effectiveConfig,
   homeHasData,
@@ -46,6 +48,7 @@ import {
   stapleHome,
   updateConfig,
 } from "./config/index.js";
+import { coerceUpdateInput, updateKey, UPDATE_KEYS } from "./core/updates/config.js";
 import {
   coerceSettingInput,
   requireSettingDefinition,
@@ -785,11 +788,13 @@ function configValueFor(key: string, raw: string | undefined): ConfigPatch {
   if (raw === undefined) {
     throw new StapleError("validation", `config set ${key} needs a value`);
   }
+  const field = updateKey(key);
+  if (field) return { updates: coerceUpdateInput(field, raw) };
   const definition = settingDefinitionsFor("global").find((d) => d.configKey === key);
   if (!definition) {
     throw new StapleError(
       "validation",
-      `Unknown config key "${key}". Settable keys: ${SETTING_KEYS.join(", ")}.`,
+      `Unknown config key "${key}". Settable keys: ${[...SETTING_KEYS, ...UPDATE_KEYS.map(k => "updates." + k)].join(", ")}.`,
     );
   }
   return { [key]: coerceSettingInput(definition, raw, "config set") } as ConfigPatch;
@@ -800,7 +805,7 @@ function configValueFor(key: string, raw: string | undefined): ConfigPatch {
  * `config home`. Show effective settings and where each one came from, set UI
  * preferences, and relocate the machine home as a verified migration.
  */
-function runConfigCommand(rest: string[]): void {
+async function runConfigCommand(rest: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -867,6 +872,20 @@ function runConfigCommand(rest: string[]): void {
     return;
   }
 
+  if (sub === "get") {
+    const key = positionals[1] ?? "";
+    const field = key === "updates.checkAnsweredAt" ? "checkAnsweredAt"
+      : key === "updates.checkConsentedAt" ? "checkConsentedAt" : updateKey(key);
+    if (!field && !SETTING_KEYS.some(k => k === key)) throw new StapleError("validation", `Unknown config key "${key}".`);
+    const loaded = readConfig(stapleHome());
+    const value = field ? loaded.config.updates[field] : Reflect.get(loaded.config, key);
+    const explicit = field ? Object.hasOwn(loaded.updatesRaw, field) : loaded.explicitKeys.includes(key);
+    const source = explicit ? "config" : "default";
+    if (values.json) outJson({ key, value, source });
+    else console.log(`${key} = ${typeof value === "string" ? value : JSON.stringify(value)}  (${source})`);
+    return;
+  }
+
   if (sub === "set") {
     const key = positionals[1];
     if (key === undefined) {
@@ -874,13 +893,19 @@ function runConfigCommand(rest: string[]): void {
     }
     const patch = configValueFor(key, positionals[2]);
     const home = stapleHome();
+    const withdraw = patch.updates?.followHub === false && readConfig(home).config.updates.followHub;
     const updated = updateConfig(home, patch);
-    const value = (updated as unknown as Record<string, unknown>)[key];
+    if (withdraw) {
+      const { withdrawFleetReport } = await import("./core/cloud/fleet.js");
+      await withdrawFleetReport({ home });
+    }
+    const field = updateKey(key);
+    const value = field ? updated.updates[field] : Reflect.get(updated, key);
     if (values.json) {
       outJson({ key, value, path: join(home, "config.json") });
       return;
     }
-    console.log(`${key} = ${String(value)}  (${join(home, "config.json")})`);
+    console.log(`${key} = ${typeof value === "string" ? value : JSON.stringify(value)}  (${join(home, "config.json")})`);
     return;
   }
 
@@ -944,7 +969,7 @@ function runConfigCommand(rest: string[]): void {
 
   throw new StapleError(
     "validation",
-    `Unknown config subcommand "${sub}". Try: staple config [show|set <key> <value>|home <path> --move --yes]`,
+    `Unknown config subcommand "${sub}". Try: staple config [show|get <key>|set <key> <value>|home <path> --move --yes]`,
   );
 }
 
@@ -1070,9 +1095,35 @@ Workspace
   migrate [--dir p] [--yes]             move a legacy .tasks/tasks.db workspace to
               .staple/staple.db, or resume one a crash interrupted; previews and
               exits 2 without --yes; the legacy database is retained, never deleted
-  install [status] [--from p] [--yes] [--update-path] [--rollback]
+  install [status] [--from p] [--yes] [--update-path] [--check-updates] [--rollback]
               install/switch a user-owned staple runtime under <home>/runtime;
               previews and exits 2 without --yes; PATH edits need --update-path
+  update status                         local version, consent, releases and blockers (offline)
+  update check [--channel stable|nightly]  check once without enabling daily checks
+  update [--to v] [--channel stable|nightly] [--when-idle] [--no-restart] [--no-skills]
+              [--replace-modified] [--progress-file path] [--trigger settings|rail|cli|policy] [--yes]
+              preview and exit 2, or install with --yes
+  update history [--limit N]            recent updates, newest first
+  update rollback [--no-restart] [--yes]  preview or restore the previous runtime
+  update prune [--yes]                  preview or prune older versions
+  update skip <version|clear>           skip a release or undo a skip
+  update snooze [--for 1d|clear]        pause or resume notifications
+  update cancel                         cancel before the runtime switch
+  update fleet status [--refresh]       cached computers, or contact the service
+  update fleet policy set [--mode off|notify|auto] [--channel stable|nightly]
+              [--target latest|version] [--window HH:MM-HH:MM|none] [--priority deviceId|none] [--trigger-all]
+  skill status                          the Staple agent skill in Claude Code, Codex and
+              ~/.agents, and in registered repositories (read-only there): managed,
+              modified, adoptable, foreign or conflict
+  skill install [--harness claude|codex|agents|all] [--yes]
+              add the bundled skill to the harnesses named (all by default); previews
+              and exits 2 without --yes; a linked, unknown or duplicate skill already
+              there is left alone, exit 4
+  skill update [--replace-modified] [--yes]
+              update every skill Staple installed or released; previews and exits 2
+              without --yes; a skill you edited is kept unless --replace-modified,
+              which backs it up to SKILL.md.bak-<time> first; restart agent sessions
+              afterwards
   add <path> [--slug s] [--migrate] --yes
               register ONE named project (never scans); previews every change
               and exits 2 without --yes; an already-registered path just refreshes;
@@ -1121,6 +1172,7 @@ Workspace
               refused with or without --yes, and --only without --yes previews;
               a failed migration additionally needs --keep legacy|new
   config [show]                         effective machine settings and where each came from
+  config get <key>                      effective value and source for one key
   config set <key> <value>              browser | port | setupComplete | humanName (your name:
               Approve and Request changes clicked in a Staple view are recorded
               under it; empty falls back to the gate's owner) |
@@ -1133,7 +1185,8 @@ Workspace
               other devices reach, for Open in Staple on an agent's card; no
               token, query or fragment; empty by default) | openDestination
               (ask | local | tailnet; which address that card opens without
-              asking once tailnetUrl is set; ask by default)
+              asking once tailnetUrl is set; ask by default) |
+              updates.{check,channel,mode,idleWindow,followHub,retainVersions,registry,requireSignatures}
   config home <path> --move --yes       relocate ~/.staple, verify, then repoint the
               bootstrap locator; the old home is retained until you delete it
               --home <path> targets a home other than the resolved one
@@ -1763,9 +1816,20 @@ async function primeCommandReviews(args: string[]) {
 }
 
 async function main() {
+  const argv = process.argv.slice(2);
+  if (isVersionRequest(argv)) return printVersion(argv);
   // The global flags mean the same on either side of the command (src/cli-global-flags.ts).
-  invocation = normalizeArgv(process.argv.slice(2));
+  invocation = normalizeArgv(argv);
   const { command, args: rest } = invocation;
+  if (command === "migrate-check") {
+    const { values } = parseArgs({ args: rest, options: {
+      db: { type: "string" }, hub: { type: "boolean" }, json: { type: "boolean" },
+    } });
+    if (!values.db || !values.json) throw new StapleError("validation", "Expected migrate-check --db <copy> [--hub] --json");
+    const { migrateCheck } = await import("./core/updates/rehearsal.js");
+    outJson(migrateCheck(values.db, values.hub === true));
+    return;
+  }
   if (command === "help" || command === "--help" || command === "-h") {
     console.log(HELP);
     return;
@@ -1822,6 +1886,13 @@ async function main() {
   // Behind a Labs experiment that is off: refused before the command runs. Help never acts,
   // so a command with its own help page still answers it.
   if (!asksForHelp(rest)) requireFlag(command, rest);
+
+  // Ticket edits always name a status or paths. Machine updates have no workspace sync trigger.
+  if (command === "update" && !rest.some(arg => /^--(status|paths)(=|$)/.test(arg))) {
+    invocation = null;
+    const { runUpdateCommand } = await import("./commands/update.js");
+    return runUpdateCommand(rest);
+  }
 
   const common = {
     db: { type: "string" as const },
@@ -3762,13 +3833,20 @@ async function main() {
     }
 
     case "config": {
-      runConfigCommand(rest);
+      await runConfigCommand(rest);
       break;
     }
 
     case "install": {
       const { runInstallCommand } = await import("./install/index.js");
       runInstallCommand(rest);
+      break;
+    }
+
+    /** `staple skill` — the bundled agent skill in this computer's harnesses (src/commands/skill.ts). */
+    case "skill": {
+      const { runSkillCommand } = await import("./commands/skill.js");
+      runSkillCommand(rest);
       break;
     }
 

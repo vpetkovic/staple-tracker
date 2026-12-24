@@ -380,3 +380,29 @@ describe("--home is scoped to config, not global", () => {
     expect(result.status).toBe(2);
   });
 });
+
+describe("machine-local updates", () => {
+  it("round trips structured, boolean, enum and bounded preferences without opting in", () => {
+    const home = freshHome("updates");
+    for (const [key, value] of Object.entries({
+      channel: "nightly", idleWindow: { start: "23:30", end: "03:00" },
+      mode: "auto_idle", followHub: true, requireSignatures: false, retainVersions: 12,
+      registry: "https://npm.example.org",
+    })) {
+      const raw = typeof value === "string" ? value : JSON.stringify(value);
+      const set = config(home, ["set", "updates." + key, raw, "--json"]);
+      expect(set.status, set.stderr).toBe(0);
+      expect(JSON.parse(set.stdout).value).toEqual(value);
+      const get = config(home, ["get", "updates." + key, "--json"]);
+      expect(JSON.parse(get.stdout)).toMatchObject({ value, source: "config" });
+    }
+    expect(JSON.parse(config(home, ["get", "updates.check", "--json"]).stdout)).toMatchObject({ value: false, source: "default" });
+    expect(config(home, ["set", "updates.check", "on"]).status).toBe(0);
+    expect(config(home, ["get", "updates.check"]).stdout).toContain("true");
+    expect(config(home, ["set", "updates.idleWindow", "null"]).status).toBe(0);
+    expect(config(home, ["set", "updates.registry", "http://localhost:9999"]).status).toBe(2);
+    expect(config(home, ["set", "updates.checkAnsweredAt", "now"]).status).toBe(2);
+    const consent = config(home, ["get", "updates.checkConsentedAt", "--json"]);
+    expect(JSON.parse(consent.stdout).value).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+  });
+});

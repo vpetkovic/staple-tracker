@@ -25,10 +25,17 @@
  * every future formatting change to that file into a silent breakage of every
  * installed launcher. Because it loads the selected ESM entrypoint in-process
  * via dynamic `import()`, it avoids paying a second Node.js startup on every
- * invocation while keeping the pointer file a real JSON document.
+ * short-lived invocation while keeping the pointer file a real JSON document.
+ *
+ * A server is the exception. An ES module cannot unload itself, so `open`, `ui`
+ * and anything run with `STAPLE_SUPERVISE=1` run as a child of the launcher,
+ * which starts the newly selected runtime when the child exits with
+ * {@link RESTART_EXIT_CODE}. The launcher's own pid never changes, so a service
+ * manager sees one uninterrupted process across an update.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, win32 } from "node:path";
+import { GLOBAL_FLAGS } from "../cli-global-flags.js";
 import { StapleError } from "../core/types.js";
 import {
   bootstrapLocatorPath,
@@ -45,7 +52,29 @@ import { payloadWorkspaceSchema } from "./payload.js";
  * on the launcher path that does not carry it, so a hand-written `staple`
  * script — or another tool's — is never silently clobbered.
  */
-export const LAUNCHER_MARKER = "staple-launcher/v1";
+export const LAUNCHER_MARKER = "staple-launcher/v2";
+
+/**
+ * What every launcher says on its second line. The v1 marker stays in the text
+ * because a runtime from before v2 recognizes only that one: without it, someone
+ * who rolls back to such a runtime could no longer refresh or verify the launcher.
+ */
+const LAUNCHER_STAMP = `${LAUNCHER_MARKER} (replaces staple-launcher/v1)`;
+
+/** A supervised runtime exits with this to be started again from `current.json`. */
+export const RESTART_EXIT_CODE = 75;
+
+/** More exits with {@link RESTART_EXIT_CODE} than this within the window stop the supervisor. */
+const RESTART_LIMIT = { count: 5, windowMs: 10_000 };
+
+/**
+ * How long after an update restart the supervisor still expects a rollback. It covers the
+ * updater's health wait (30 seconds) and the rollback itself with room to spare.
+ */
+const ROLLBACK_WINDOW_MS = 90_000;
+
+/** How long a runtime that was rolled back may take to exit by itself before it is stopped. */
+const ROLLBACK_GRACE_MS = 5_000;
 
 export const LAUNCHER_MODULE_FILENAME = "staple-launcher.mjs";
 
@@ -146,10 +175,11 @@ export function launcherSignals(platform: NodeJS.Platform): {
  */
 function launcherSource(): string {
   return `#!/usr/bin/env node
-// ${LAUNCHER_MARKER} — managed by \`staple install\`. Do not edit; re-run install to refresh.
+// ${LAUNCHER_STAMP} — managed by \`staple install\`. Do not edit; re-run install to refresh.
 //
 // Resolves the machine home (STAPLE_HOME > bootstrap locator > ~/.staple), then
-// <home>/${RUNTIME_DIRNAME}/${CURRENT_FILENAME}, then loads the selected runtime in-process.
+// <home>/${RUNTIME_DIRNAME}/${CURRENT_FILENAME}, then loads the selected runtime in-process, or
+// runs it as a supervised child when it is a server.
 // Contains no absolute path into the home, so \`staple config home --move\`
 // needs no change here.
 import { existsSync, readFileSync } from "node:fs";
@@ -190,71 +220,200 @@ function resolveHome() {
   return join(osHomeDir(), ".staple");
 }
 
-const home = resolveHome();
-const runtime = join(home, ${JSON.stringify(RUNTIME_DIRNAME)});
-const pointer = join(runtime, ${JSON.stringify(CURRENT_FILENAME)});
-const current = readJson(pointer);
-if (current === null) {
-  die("no runtime is installed at " + pointer + " — run \`staple install --yes\`.");
+// Every read starts from the home again: an update moves the pointer and a home move moves the home.
+function selectRuntime() {
+  const runtime = join(resolveHome(), ${JSON.stringify(RUNTIME_DIRNAME)});
+  const pointer = join(runtime, ${JSON.stringify(CURRENT_FILENAME)});
+  const current = readJson(pointer);
+  if (current === null) {
+    throw new Error("no runtime is installed at " + pointer + " — run \`staple install --yes\`.");
+  }
+  if (current.schemaVersion !== 1) {
+    throw new Error(pointer + ": unsupported schemaVersion " + JSON.stringify(current.schemaVersion) + " — upgrade the launcher with \`staple install --yes\`.");
+  }
+  if (typeof current.entrypoint !== "string" || isAbsolute(current.entrypoint)) {
+    throw new Error(pointer + ': "entrypoint" must be a path relative to ' + runtime + ".");
+  }
+  const entry = join(runtime, ...current.entrypoint.split("/"));
+  if (!existsSync(entry)) throw new Error("could not start " + entry + ": file does not exist");
+  return entry;
 }
-if (current.schemaVersion !== 1) {
-  die(pointer + ": unsupported schemaVersion " + JSON.stringify(current.schemaVersion) + " — upgrade the launcher with \`staple install --yes\`.");
+
+function selectOrDie() {
+  try { return selectRuntime(); }
+  catch (error) { die(error.message); }
 }
-if (typeof current.entrypoint !== "string" || isAbsolute(current.entrypoint)) {
-  die(pointer + ': "entrypoint" must be a path relative to ' + runtime + ".");
-}
-const entry = join(runtime, ...current.entrypoint.split("/"));
-if (!existsSync(entry)) {
-  die("could not start " + entry + ": file does not exist");
+
+// A server runs supervised, whatever global flags come before its command.
+function isServer(argv) {
+  if (argv.includes("--help") || argv.includes("-h")) return false;
+  const flags = ${JSON.stringify(Object.fromEntries(GLOBAL_FLAGS.map((flag) => [`--${flag.name}`, flag.value !== null])))};
+  let at = 0;
+  while (at < argv.length && argv[at].startsWith("-")) {
+    const [name, value] = argv[at].split("=", 2);
+    if (!Object.hasOwn(flags, name)) return false;
+    at += flags[name] && value === undefined ? 2 : 1;
+  }
+  return argv[at] === "open" || argv[at] === "ui";
 }
 
 // Which signals to observe and whether to die by them on POSIX. The table and
 // the reasons are \`launcherSignals()\` in src/install/launcher.ts.
 const SIGNALS = process.platform === "win32" ? ${JSON.stringify(launcherSignals("win32"))} : ${JSON.stringify(launcherSignals("linux"))};
 
-if (SIGNALS.reraise) {
+const args = process.argv.slice(2);
+const supervise = process.env.STAPLE_SUPERVISE === "1" || isServer(args);
+// These describe one supervised process. A command started from inside a server must not inherit them.
+delete process.env.STAPLE_SUPERVISE;
+delete process.env.STAPLE_LAUNCHER;
+delete process.env.STAPLE_UPDATE_RESTART;
+
+const entry = selectOrDie();
+if (supervise) await runSupervised(entry);
+else await runInProcess(entry);
+
+async function runInProcess(entry) {
+  if (SIGNALS.reraise) {
+    let received = null;
+    const origExit = process.exit.bind(process);
+    let reraising = false;
+    const reraise = (signal) => {
+      if (reraising) return;
+      reraising = true;
+      process.removeAllListeners(signal);
+      setTimeout(() => origExit(128 + (constants.signals[signal] ?? 0)), 200).unref();
+      process.kill(process.pid, signal);
+    };
+    for (const signal of SIGNALS.listen) {
+      process.on(signal, () => {
+        received = received ?? signal;
+        // If no runtime shutdown handler is listening (e.g. SIGHUP or a short CLI command),
+        // die by the signal immediately; otherwise let the runtime finish shutting down
+        // and re-raise the signal when it exits (via process.exit() or natural drain).
+        if (process.listenerCount(signal) <= 1) reraise(signal);
+      });
+    }
+    process.exit = (code) => {
+      if (received) {
+        reraise(received);
+        return;
+      }
+      return origExit(code);
+    };
+    // Cover abort-and-drain commands (such as \`run drive\` and cloud heartbeat) that
+    // handle SIGINT/SIGTERM without calling process.exit() directly.
+    process.once("exit", () => {
+      if (received && !reraising) {
+        reraising = true;
+        process.removeAllListeners(received);
+        process.kill(process.pid, received);
+      }
+    });
+  }
+
+  process.argv[1] = entry;
+  try {
+    await import(pathToFileURL(entry).href);
+  } catch (error) {
+    die("could not start " + entry + ": " + (error?.message ?? String(error)));
+  }
+}
+
+async function runSupervised(entry) {
+  const { spawn } = await import("node:child_process");
+  const windowMs = Number(process.env.STAPLE_UPDATE_ROLLBACK_WINDOW_MS) || ${ROLLBACK_WINDOW_MS};
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let child = null;
   let received = null;
-  const origExit = process.exit.bind(process);
-  let reraising = false;
-  const reraise = (signal) => {
-    if (reraising) return;
-    reraising = true;
-    process.removeAllListeners(signal);
-    setTimeout(() => origExit(128 + (constants.signals[signal] ?? 0)), 200).unref();
-    process.kill(process.pid, signal);
-  };
+  // Pass on what is sent to this pid alone, so \`kill <pid>\` stops the runtime instead of
+  // orphaning it with its port still bound.
   for (const signal of SIGNALS.listen) {
     process.on(signal, () => {
       received = received ?? signal;
-      // If no runtime shutdown handler is listening (e.g. SIGHUP or a short CLI command),
-      // die by the signal immediately; otherwise let the runtime finish shutting down
-      // and re-raise the signal when it exits (via process.exit() or natural drain).
-      if (process.listenerCount(signal) <= 1) reraise(signal);
+      if (SIGNALS.forward.includes(signal)) child?.kill(signal);
     });
   }
-  process.exit = (code) => {
-    if (received) {
-      reraise(received);
-      return;
-    }
-    return origExit(code);
-  };
-  // Cover abort-and-drain commands (such as \`run drive\` and cloud heartbeat) that
-  // handle SIGINT/SIGTERM without calling process.exit() directly.
-  process.once("exit", () => {
-    if (received && !reraising) {
-      reraising = true;
-      process.removeAllListeners(received);
-      process.kill(process.pid, received);
-    }
-  });
-}
 
-process.argv[1] = entry;
-try {
-  await import(pathToFileURL(entry).href);
-} catch (error) {
-  die("could not start " + entry + ": " + (error?.message ?? String(error)));
+  // Where the pointer leads now, or null while it cannot be read.
+  const selected = () => { try { return selectRuntime(); } catch { return null; } };
+
+  function finish(code, signal) {
+    const death = received ?? signal;
+    if (!death) process.exit(code ?? 1);
+    const status = 128 + (constants.signals[death] ?? 0);
+    if (!SIGNALS.reraise) process.exit(status);
+    // Die by the signal, not with a code: a shell reads a normal exit after Ctrl-C as handled.
+    for (const name of SIGNALS.listen) process.removeAllListeners(name);
+    setTimeout(() => process.exit(status), 200);
+    process.kill(process.pid, death);
+  }
+
+  // Runs one runtime to its end. While an update is unproven, \`replaced\` is the runtime it took
+  // over from: the pointer going back there is a rollback, and a runtime that hangs instead of
+  // answering the restart request is stopped here.
+  function run(entry, updated, replaced, until) {
+    return new Promise((resolve) => {
+      const env = { ...process.env, STAPLE_LAUNCHER: "2", ...(updated ? { STAPLE_UPDATE_RESTART: "1" } : {}) };
+      child = spawn(process.execPath, [...process.execArgv, entry, ...args], { stdio: "inherit", env });
+      let rolledBackAt = 0;
+      let stopping = false;
+      const watch = replaced === null ? undefined : setInterval(() => {
+        const now = Date.now();
+        if (rolledBackAt === 0) {
+          if (now > until) clearInterval(watch);
+          else if (selected() === replaced) rolledBackAt = now;
+          return;
+        }
+        if (now - rolledBackAt < ${ROLLBACK_GRACE_MS}) return;
+        if (now - rolledBackAt >= ${2 * ROLLBACK_GRACE_MS}) child.kill("SIGKILL");
+        else if (!stopping) { stopping = true; child.kill("SIGTERM"); }
+      }, 250);
+      child.on("error", (error) => die("could not start " + entry + ": " + error.message));
+      child.on("exit", (code, signal) => {
+        clearInterval(watch);
+        child = null;
+        resolve({ code, signal, rolledBack: rolledBackAt > 0 });
+      });
+    });
+  }
+
+  let updated = false;
+  let replaced = null;
+  let until = 0;
+  let restarts = [];
+  for (;;) {
+    const { code, signal, rolledBack } = await run(entry, updated, replaced, until);
+    if (received) return finish(code, signal);
+
+    if (code === ${RESTART_EXIT_CODE}) {
+      const now = Date.now();
+      restarts = [...restarts.filter((at) => now - at < ${RESTART_LIMIT.windowMs}), now];
+      if (restarts.length > ${RESTART_LIMIT.count}) {
+        die("the runtime asked to be restarted " + restarts.length + " times in ${RESTART_LIMIT.windowMs / 1000} seconds; stopping. Run \`staple install status\`.");
+      }
+      const next = selectOrDie();
+      replaced = next === entry ? null : entry;
+      entry = next;
+      updated = true;
+      until = now + windowMs;
+      continue;
+    }
+
+    // An updated runtime that dies early is about to be rolled back. Wait for the pointer to move,
+    // so the runtime it goes back to runs under this same pid.
+    let next = null;
+    if (updated && (code !== 0 || rolledBack)) {
+      while (!received) {
+        const now = selected();
+        if (now !== null && now !== entry) { next = now; break; }
+        if (Date.now() >= until) break;
+        await sleep(100);
+      }
+    }
+    if (next === null || received) return finish(code, signal);
+    entry = next;
+    replaced = null;
+  }
 }
 `;
 }
@@ -269,13 +428,27 @@ export interface LauncherInstallResult {
   refreshed: boolean;
 }
 
-/** Does this file look like a launcher we wrote? */
-export function isManagedLauncher(path: string): boolean {
+/** Ownership of one file, including a shim whose resolver needs repair. */
+function markerVersion(path: string): "v2" | "v1" | null {
+  let source: string;
   try {
-    return readFileSync(path, "utf8").includes(LAUNCHER_MARKER);
+    source = readFileSync(path, "utf8");
   } catch {
-    return false;
+    return null;
   }
+  if (source.includes("staple-launcher/v2")) return "v2";
+  return source.includes("staple-launcher/v1") ? "v1" : null;
+}
+
+/** A Windows shim delegates supervision to the adjacent module. Both must be present. */
+export function detectLauncherVersion(path: string): "v2" | "v1" | null {
+  const marker = markerVersion(path);
+  if (!marker || !path.toLowerCase().endsWith(".cmd")) return marker;
+  return markerVersion(join(dirname(path), LAUNCHER_MODULE_FILENAME));
+}
+
+export function isManagedLauncher(path: string): boolean {
+  return detectLauncherVersion(path) !== null;
 }
 
 /**
@@ -290,25 +463,26 @@ export function installLauncher(
   const target = launcherPath(binDir, { platform });
   const existed = existsSync(target);
 
-  if (existed && !isManagedLauncher(target)) {
-    throw new StapleError(
-      "conflict",
-      `${target} already exists and was not written by staple. Move it aside, or pass --bin-dir <dir> to install elsewhere.`,
-    );
+  const modulePath = platform === "win32" ? join(binDir, LAUNCHER_MODULE_FILENAME) : null;
+  for (const file of [target, modulePath]) {
+    if (file && existsSync(file) && !markerVersion(file)) {
+      throw new StapleError(
+        "conflict",
+        `${file} already exists and was not written by staple. Move it aside, or pass --bin-dir <dir> to install elsewhere.`,
+      );
+    }
   }
 
   mkdirSync(binDir, { recursive: true, mode: 0o755 });
   const body = launcherSource();
 
-  let modulePath: string | null = null;
-  if (platform === "win32") {
+  if (modulePath) {
     // `.cmd` cannot host ESM, so the resolver lands beside it and the shim
     // forwards. `%~dp0` keeps the pair relocatable together.
-    modulePath = join(binDir, LAUNCHER_MODULE_FILENAME);
     writeFileAtomic(modulePath, body, { mode: 0o755 });
     writeFileAtomic(
       target,
-      `@echo off\r\nrem ${LAUNCHER_MARKER} — managed by \`staple install\`. Do not edit.\r\nnode "%~dp0${LAUNCHER_MODULE_FILENAME}" %*\r\n`,
+      `@echo off\r\nrem ${LAUNCHER_STAMP} — managed by \`staple install\`. Do not edit.\r\nnode "%~dp0${LAUNCHER_MODULE_FILENAME}" %*\r\n`,
       { mode: 0o755 },
     );
   } else {
@@ -392,7 +566,9 @@ export function verifyLauncherTarget(
   }
 
   const managed = isManagedLauncher(path);
-  if (!managed) problems.push(`${path}: not a staple-managed launcher (missing ${LAUNCHER_MARKER})`);
+  if (!managed) problems.push(platform === "win32"
+    ? `${path}: missing or unmanaged launcher shim or ${LAUNCHER_MODULE_FILENAME}`
+    : `${path}: not a staple-managed launcher (missing ${LAUNCHER_MARKER})`);
 
   const executable = platform === "win32" || (statSync(path).mode & 0o100) !== 0;
   if (!executable) problems.push(`${path}: not executable`);

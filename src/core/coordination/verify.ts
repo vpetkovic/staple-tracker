@@ -9,7 +9,7 @@ import { ticketPrefix } from "../ids.js";
 import { checkpointIds, checkpointPlacement, checkpointTicket } from "../milestone-checkpoints.js";
 import { parseEvidence, type RevisionSnapshot } from "../milestone-goal.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
-import { workspaceSchemaState } from "../schema.js";
+import { guardWorkspaceWrites, workspaceSchemaState } from "../schema.js";
 import { readSourceRevision, resolveHistoricalRevision, ticketRevision, type SourcePin, type SourceRevision } from "../source-revisions.js";
 import { currentPins, hasRevision, listVerdicts, pinResolutionAt, pinnedEdges, readVerdict, writeVerdict,
   type SourceVerdict, type VerdictSource } from "../source-verdicts.js";
@@ -81,6 +81,7 @@ async function inWorkspace<T>(local: WorkspaceStore, key: { workspace?: string; 
   if (!registration) throw new StapleError("not_found", `Workspace ${ws ?? key.repositoryId} is not available here.`);
   const db = write ? openDb(registration.path) : openReadOnlyDb(registration.path);
   try {
+    if (write) guardWorkspaceWrites(db);
     if (readStoredRepositoryId(db) !== registration.repositoryId) throw new StapleError("conflict", "Workspace identity changed.");
     return await use(new WorkspaceStore(db, registration.slug, ""));
   } finally { db.close(); }

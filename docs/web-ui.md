@@ -474,21 +474,23 @@ covers the limits and [where the token and cost figures come from](budget-and-es
 Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` then
 *Settings*.
 
-- **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here) and *Queue* (the queue's advisory or strict policy), for the
-  workspace you pick beside the heading. [Planning](plan.md) has no switch: every
-  workspace has it.
-- **Sync & sharing:** *This workspace* (its [cloud sync](cloud-sync.md)),
-  *Members*, *All workspaces* (how each workspace on this computer syncs; adding
-  and removing them is on the *Workspaces* page, which it links to) and *Workspace
-  list backup*.
 - **This computer:** *General* (the default port, whether a browser opens, *Workspace
   on open* — defaulting to the last workspace this browser used, or settable to
   *All workspaces* or a specific workspace — and *Your name*, which Approve and
   Request changes clicked in a [view in an agent's thread](mcp-apps.md) are
-  recorded under), *Integrations* and *Usage*. Open **Usage → Agent hooks**
+  recorded under), *Updates* (this computer's version and how it stays
+  [current](updates.md)), *Integrations* and *Usage*. Open **Usage → Agent hooks**
   to check delivery on this computer, change a client between Observe, Assist and
   Autopilot, and expand it for setup and recovery. [Budget capture](budget-and-estimates.md) has separate controls.
+  On a desk Settings opens here, on *General*; a phone opens on the list.
+- **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
+  milestones here) and *Queue* (the queue's advisory or strict policy), for the
+  workspace you pick in the row under the heading. [Planning](plan.md) has no
+  switch: every workspace has it.
+- **Sync & sharing:** *Workspace sync* (that workspace's [cloud sync](cloud-sync.md)),
+  *Members*, *Sync overview* (how each workspace on this computer syncs; adding
+  and removing them is on the *Workspaces* page, which it links to), *Workspace
+  list backup* and *Your computers* (every computer signed in to your sync service).
 - **Experimental → Labs:** features you can try before they are part of staple for
   everybody ([Labs experiments](configuration.md#labs-experiments)). The page has two
   groups. *This computer* holds experiments stored on this computer only. *Workspace*
