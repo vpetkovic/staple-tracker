@@ -10,11 +10,12 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { join, relative } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SKILL_RESTART_REMINDER,
   applySkillUpdates,
@@ -25,6 +26,29 @@ import {
 } from "../src/core/updates/skills.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { REPO_ROOT, diskTree, removeDir, runCliAt, tempDir } from "./fixtures/characterize-support.js";
+
+/** Something else on the computer acting between two of the update's own steps, once. */
+const meanwhile = vi.hoisted(() => ({ at: (_call: string, _path: string): boolean => false, act: (): void => undefined }));
+
+vi.mock("node:fs", async (importActual) => {
+  const fs = await importActual<typeof import("node:fs")>();
+  const step = (call: string, path: unknown): void => {
+    if (!meanwhile.at(call, String(path))) return;
+    meanwhile.at = () => false;
+    meanwhile.act();
+  };
+  return {
+    ...fs,
+    accessSync: (...args: Parameters<typeof fs.accessSync>) => {
+      fs.accessSync(...args);
+      step("access", args[0]);
+    },
+    mkdirSync: (...args: Parameters<typeof fs.mkdirSync>) => {
+      step("mkdir", args[0]);
+      return fs.mkdirSync(...args);
+    },
+  };
+});
 
 const skillText = (body: string, name = "staple") => `---\nname: ${name}\ndescription: Track work.\n---\n\n${body}\n`;
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -50,7 +74,10 @@ beforeEach(() => {
   options = { homeDir: home, bundledSkillPath, releasedSkillHashes: [hash(RELEASED)], workspacePaths: [] };
 });
 
-afterEach(() => removeDir(home));
+afterEach(() => {
+  meanwhile.at = () => false;
+  removeDir(home);
+});
 
 /** Write a skill directory; `marker` is the content Staple is recorded as having installed. */
 function put(root: string, name: string, content: string, marker?: string): string {
@@ -139,6 +166,56 @@ describe("discovery and classification", () => {
       join(home, "work", "skills"), join(home, "cx", "skills"), agents,
     ]);
   });
+
+  it.each(["CLAUDE_CONFIG_DIR", "CODEX_HOME"])("leaves a skill alone when a directory in the middle of %s is a link", (variable) => {
+    const real = put(join(home, "elsewhere", "harness", "skills"), "staple", RELEASED, RELEASED);
+    symlinkSync(join(home, "elsewhere"), join(home, "profile"));
+    const harness = variable === "CODEX_HOME" ? "codex" as const : "claude" as const;
+    const scoped = { ...options, env: { [variable]: join(home, "profile", "harness") }, harnesses: [harness], install: true, replaceModified: true };
+    expect(discoverSkills(scoped).roots.find((root) => root.harness === harness)!.state).toBe("linked");
+    expect(applySkillUpdates(scoped).results).toMatchObject([{ action: "untouched_foreign", classification: "foreign", outcome: "unchanged" }]);
+    expect(read(real)).toBe(RELEASED);
+
+    // Nor is anything created through it.
+    const missing = { ...scoped, env: { [variable]: join(home, "profile", "new", "harness") } };
+    expect(applySkillUpdates(missing).results).toMatchObject([{ action: "untouched_foreign", outcome: "unchanged" }]);
+    expect(readdirSync(join(home, "elsewhere"))).toEqual(["harness"]);
+  });
+
+  it("does not count a link above both the home and the harness directory", () => {
+    const user = join(home, "real", "user");
+    put(join(home, "real", "work", "skills"), "staple", RELEASED, RELEASED);
+    mkdirSync(user, { recursive: true });
+    symlinkSync(join(home, "real"), join(home, "var"));
+    const scoped = { ...options, homeDir: join(home, "var", "user"), env: { CLAUDE_CONFIG_DIR: join(home, "var", "work") } };
+    expect(discoverSkills(scoped).skills).toMatchObject([{ classification: "managed" }]);
+  });
+
+  it("calls a root under a file unwritable, and refuses to install there", () => {
+    writeFileSync(join(home, ".claude"), "not a directory");
+    expect(discoverSkills(options).roots[0]!.state).toBe("unwritable");
+    expect(actions({ harnesses: ["claude"], install: true })).toEqual(["untouched_foreign"]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("judges a missing root by the deepest directory that exists", () => {
+    const locked = join(home, "locked");
+    mkdirSync(locked);
+    chmodSync(locked, 0o555);
+    const env = { CLAUDE_CONFIG_DIR: join(locked, "a", "b"), CODEX_HOME: join(home, "a", "b") };
+    expect(discoverSkills({ ...options, env }).roots.map((root) => root.state)).toEqual(["unwritable", "missing", "missing"]);
+  });
+
+  it.each([["a trailing slash", (dir: string) => `${dir}/`], ["a relative path", (dir: string) => `${relative(process.cwd(), dir)}/.`]])(
+    "reads a home given with %s as the same home",
+    (_what, spell) => {
+      const dir = put(agents, "staple", EDITED, RELEASED);
+      const scoped = { ...options, homeDir: spell(home), env: { CODEX_HOME: join(home, ".agents") }, workspacePaths: [home] };
+      // One shared directory is one item, the home's own roots are not repository ones, and a path chosen matches.
+      expect(discoverSkills(scoped).repoLocal).toEqual([]);
+      expect(discoverSkills(scoped).roots.map((root) => root.path)).toEqual([claude, agents, agents]);
+      expect(applySkillUpdates({ ...scoped, replaceModified: [`${dir}/`] }).results).toMatchObject([{ path: dir, outcome: "updated" }]);
+    },
+  );
 
   it("recognizes every released skill by the hashes the package carries", () => {
     const history = JSON.parse(readFileSync(join(REPO_ROOT, "release-notes", "history.json"), "utf8")) as Record<string, { skillSha256: string }>;
@@ -238,6 +315,75 @@ describe("planning and applying", () => {
     const dir = put(claude, "staple", RELEASED, RELEASED);
     put(claude, ".staple-skill-0123456789ab", BUNDLED, BUNDLED);
     expect(classes()).toEqual([[dir, "managed"]]);
+  });
+});
+
+describe("a location that changes while it is being updated", () => {
+  const LATE_EDIT = skillText("written a moment ago");
+  /** Move `path` away and leave a link to it: the bytes are the same, only the way there changed. */
+  const swapForLink = (path: string): void => {
+    renameSync(path, join(home, "moved"));
+    symlinkSync(join(home, "moved"), path);
+  };
+  const windows: Array<[string, (call: string, path: string) => boolean]> = [
+    ["after planning", (call, path) => call === "access" && path.endsWith("SKILL.md")],
+    ["while staging", (call, path) => call === "mkdir" && path.includes(".staple-skill-")],
+  ];
+  const kinds: Array<[string, string, string | undefined]> = [
+    ["managed", RELEASED, RELEASED],
+    ["adoptable", RELEASED, undefined],
+    ["modified", EDITED, RELEASED],
+  ];
+  const changes: Array<[string, (dir: string) => void, RegExp, string | null]> = [
+    ["an edit", (dir) => writeFileSync(join(dir, "SKILL.md"), LATE_EDIT), /SKILL\.md changed/, LATE_EDIT],
+    ["a linked SKILL.md", (dir) => swapForLink(join(dir, "SKILL.md")), /SKILL\.md became a symlink/, null],
+    ["a linked skill directory", (dir) => swapForLink(dir), /staple became a symlink/, null],
+    ["a linked harness directory", () => swapForLink(join(home, ".claude")), /\.claude became a symlink/, null],
+  ];
+  const cases = windows.flatMap(([when, at]) =>
+    kinds.flatMap(([kind, content, marker]) =>
+      changes.map(([what, change, error, left]) => ({ when, at, kind, content, marker, what, change, error, left: left ?? content })),
+    ),
+  );
+
+  it.each(cases)("refuses $what $when, for a skill that was $kind", ({ at, content, marker, change, error, left }) => {
+    const dir = put(claude, "staple", content, marker);
+    const markerBefore = marker === undefined ? null : read(dir, ".staple-skill.json");
+    meanwhile.at = at;
+    meanwhile.act = () => change(dir);
+    const [result] = applySkillUpdates({ ...options, replaceModified: true }).results;
+    expect(result).toMatchObject({ action: "will_update", outcome: "failed", backupPath: null, error: expect.stringMatching(error) });
+    // Read through whatever is there now: the content is the other writer's, and nothing was left behind.
+    expect(read(dir)).toBe(left);
+    expect(existsSync(join(dir, ".staple-skill.json")) ? read(dir, ".staple-skill.json") : null).toBe(markerBefore);
+    expect(readdirSync(claude)).toEqual(["staple"]);
+    expect(readdirSync(dir).filter((name) => name.includes(".bak-"))).toEqual([]);
+  });
+
+  it.each(windows)("refuses a linked marker %s", (_when, at) => {
+    const dir = put(claude, "staple", RELEASED, RELEASED);
+    meanwhile.at = at;
+    meanwhile.act = () => swapForLink(join(dir, ".staple-skill.json"));
+    expect(applySkillUpdates(options).results).toMatchObject([{ outcome: "failed", error: expect.stringContaining("became a symlink") }]);
+    expect(read(dir)).toBe(RELEASED);
+  });
+
+  it.each(["staple", "Staple"])("does not install over a %s that appeared meanwhile", (name) => {
+    meanwhile.at = (call, path) => call === "mkdir" && path.includes(".staple-skill-");
+    meanwhile.act = () => void put(claude, name, CUSTOM);
+    const report = applySkillUpdates({ ...options, install: true, harnesses: ["claude"] });
+    expect(report.results).toMatchObject([{ action: "will_install", outcome: "failed", error: expect.stringContaining("appeared") }]);
+    expect(readdirSync(claude)).toEqual([name]);
+    expect(read(join(claude, name))).toBe(CUSTOM);
+  });
+
+  it("does not install through a harness directory that became a link", () => {
+    mkdirSync(join(home, ".claude"));
+    meanwhile.at = (call, path) => call === "mkdir" && path === claude;
+    meanwhile.act = () => swapForLink(join(home, ".claude"));
+    const report = applySkillUpdates({ ...options, install: true, harnesses: ["claude"] });
+    expect(report.results).toMatchObject([{ outcome: "failed", error: expect.stringContaining("became a symlink") }]);
+    expect(readdirSync(claude)).toEqual([]);
   });
 });
 

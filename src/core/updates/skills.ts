@@ -22,7 +22,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { diffLines } from "diff";
 import { defaultHome, stapleHome } from "../../config/index.js";
@@ -160,6 +160,24 @@ const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).dig
 
 const isLink = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
 
+/**
+ * Every path from just below `home` down to `path`, `path` included. For a path outside the
+ * home it starts below their deepest common ancestor, so a link the OS puts above both
+ * (`/var` on macOS) does not count as one of the person's.
+ */
+function segmentsBelow(home: string, path: string): string[] {
+  const contains = (dir: string): boolean => {
+    const rel = relative(dir, path);
+    return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  };
+  let anchor = home;
+  while (!contains(anchor) && dirname(anchor) !== anchor) anchor = dirname(anchor);
+  if (!contains(anchor)) anchor = parse(path).root; // another Windows drive
+  if (anchor === path) return [path];
+  let current = anchor;
+  return relative(anchor, path).split(sep).map((name) => (current = join(current, name)));
+}
+
 function isWritable(path: string): boolean {
   try {
     accessSync(path, constants.W_OK);
@@ -209,8 +227,10 @@ const publicBundle = ({ path, version, sha256 }: Bundle): BundledSkill => ({ pat
 
 // ---------------------------------------------------------------- discovery
 
+const userHome = (options: SkillOptions): string => resolve(options.homeDir ?? dirname(defaultHome()));
+
 function harnessRoots(options: SkillOptions): Array<{ harness: Harness; path: string }> {
-  const home = options.homeDir ?? dirname(defaultHome());
+  const home = userHome(options);
   const env = options.env ?? (options.homeDir === undefined ? process.env : {});
   return [
     { harness: "claude", path: resolve(env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude"), "skills") },
@@ -219,12 +239,15 @@ function harnessRoots(options: SkillOptions): Array<{ harness: Harness; path: st
   ];
 }
 
-/** The harness's own directory counts too: writing under a linked `~/.claude` writes through the link. */
-function rootState(root: string): SkillRoot["state"] {
-  const parent = dirname(root);
-  if (isLink(parent) || isLink(root)) return "linked";
-  if (!existsSync(root)) return existsSync(parent) && !isWritable(parent) ? "unwritable" : "missing";
-  return statSync(root).isDirectory() && isWritable(root) ? "ready" : "unwritable";
+/** Every directory on the way counts: writing under a linked `~/.claude` writes through the link. */
+function rootState(root: string, home: string): SkillRoot["state"] {
+  for (const segment of segmentsBelow(home, root)) {
+    const stat = lstatSync(segment, { throwIfNoEntry: false });
+    if (stat === undefined) return isWritable(dirname(segment)) ? "missing" : "unwritable";
+    if (stat.isSymbolicLink()) return "linked";
+    if (!stat.isDirectory()) return "unwritable";
+  }
+  return isWritable(root) ? "ready" : "unwritable";
 }
 
 function entriesOf(dir: string): string[] {
@@ -308,8 +331,8 @@ function classify(
     : foreign("not a skill Staple released");
 }
 
-function scanRoot(harness: Harness, path: string, bundle: Bundle): { root: SkillRoot; skills: SkillLocation[] } {
-  const root: SkillRoot = { harness, path, state: rootState(path) };
+function scanRoot(harness: Harness, path: string, home: string, bundle: Bundle): { root: SkillRoot; skills: SkillLocation[] } {
+  const root: SkillRoot = { harness, path, state: rootState(path, home) };
   const found = findSkills(path);
   const skills = found.map((skill): SkillLocation => {
     const hash = sha256(skill.content);
@@ -358,7 +381,7 @@ function findRepoLocal(options: SkillOptions, bundle: Bundle): RepoLocalSkill[] 
 /** Every Staple skill on this computer. Writes nothing. */
 export function discoverSkills(options: SkillOptions = {}): SkillDiscovery {
   const bundle = loadBundle(options);
-  const scans = harnessRoots(options).map(({ harness, path }) => scanRoot(harness, path, bundle));
+  const scans = harnessRoots(options).map(({ harness, path }) => scanRoot(harness, path, userHome(options), bundle));
   return {
     bundled: publicBundle(bundle),
     roots: scans.map((scan) => scan.root),
@@ -421,7 +444,7 @@ function plan(options: SkillPlanOptions, bundle: Bundle): SkillPlanItem[] {
     // Two harnesses can be configured to share a directory; it is one place to write.
     .filter(({ path }) => !seen.has(path) && seen.add(path))
     .flatMap(({ harness, path }) => {
-      const { root, skills } = scanRoot(harness, path, bundle);
+      const { root, skills } = scanRoot(harness, path, userHome(options), bundle);
       if (skills.length > 0) return skills.map((skill) => planExisting(skill, options.replaceModified));
       return options.install ? [planInstall(root)] : [];
     });
@@ -450,16 +473,31 @@ function stage(root: string, bundle: Bundle, installedAt: string, mode?: number)
   }
 }
 
-/** Copy the skill's current SKILL.md beside it under a name nothing else has. */
-function backUp(path: string, expected: string, installedAt: string): string {
-  const file = join(path, SKILL_FILENAME);
+const changedMeanwhile = (path: string, what: string): StapleError =>
+  new StapleError("conflict", `${path} ${what} while Staple was updating it, so the update stopped. Run the command again.`);
+
+function assertNoLinks(path: string, home: string): void {
+  const link = segmentsBelow(home, path).find(isLink);
+  if (link !== undefined) throw changedMeanwhile(link, "became a symlink");
+}
+
+/** The SKILL.md the plan was made for, or a refusal when it is no longer that file. */
+function readPlanned(file: string, expected: string): { content: Buffer; mode: number } {
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile()) throw changedMeanwhile(file, "stopped being a regular file");
   const content = readFileSync(file);
-  if (sha256(content) !== expected) throw new StapleError("conflict", `${file} changed while it was being updated. Run the command again.`);
+  if (sha256(content) !== expected) throw changedMeanwhile(file, "changed");
+  return { content, mode: stat.mode & 0o777 };
+}
+
+/** Copy the skill's current SKILL.md beside it under a name nothing else has. */
+function backUp(file: string, expected: string, installedAt: string): string {
+  const { content, mode } = readPlanned(file, expected);
   const base = `${file}.bak-${installedAt.replace(/[:.]/g, "-")}`;
   for (let attempt = 0; ; attempt += 1) {
     const backup = attempt === 0 ? base : `${base}-${attempt}`;
     try {
-      writeFileSync(backup, content, { flag: "wx", mode: statSync(file).mode & 0o777, flush: true });
+      writeFileSync(backup, content, { flag: "wx", mode, flush: true });
       return backup;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -467,26 +505,51 @@ function backUp(path: string, expected: string, installedAt: string): string {
   }
 }
 
-function applyItem(item: SkillPlanItem, bundle: Bundle, installedAt: string): SkillApplyResult {
+/**
+ * The plan is a moment old by the time anything is written, so every write is preceded by a
+ * fresh check that the location is still the one that was planned.
+ */
+function applyItem(item: SkillPlanItem, home: string, bundle: Bundle, installedAt: string): SkillApplyResult {
   const result: SkillApplyResult = { ...item, outcome: "unchanged", backupPath: null, error: null };
   if (item.action !== "will_install" && item.action !== "will_update") return result;
 
   const root = dirname(item.path);
   const file = join(item.path, SKILL_FILENAME);
+  const marker = join(item.path, SKILL_MARKER_FILENAME);
   let staged: string | null = null;
   try {
     if (item.action === "will_install") {
+      const verify = (): void => {
+        assertNoLinks(item.path, home);
+        // Any casing: a second directory beside it would be a conflict.
+        const occupant = entriesOf(root).find((name) => name.toLowerCase() === SKILL_NAME);
+        if (occupant !== undefined) throw changedMeanwhile(join(root, occupant), "appeared");
+      };
+      verify();
       mkdirSync(root, { recursive: true });
+      verify();
       staged = stage(root, bundle, installedAt);
+      verify();
       renameSync(staged, item.path);
       return { ...result, outcome: "installed" };
     }
-    staged = stage(root, bundle, installedAt, statSync(file).mode & 0o777);
-    if (item.backup) result.backupPath = backUp(item.path, item.sha256!, installedAt);
+
+    const verify = (): number => {
+      assertNoLinks(file, home);
+      assertNoLinks(marker, home);
+      return readPlanned(file, item.sha256!).mode;
+    };
+    staged = stage(root, bundle, installedAt, verify());
+    if (item.backup) {
+      verify();
+      result.backupPath = backUp(file, item.sha256!, installedAt);
+    }
+    verify();
     // File by file, so the directory keeps its name and everything else in it. SKILL.md goes
     // first: stopping between the two leaves a skill that is kept, not a marker that lies.
     renameSync(join(staged, SKILL_FILENAME), file);
-    renameSync(join(staged, SKILL_MARKER_FILENAME), join(item.path, SKILL_MARKER_FILENAME));
+    assertNoLinks(marker, home);
+    renameSync(join(staged, SKILL_MARKER_FILENAME), marker);
     return { ...result, outcome: "updated" };
   } catch (error) {
     return { ...result, outcome: "failed", error: (error as Error).message };
@@ -501,7 +564,7 @@ export function applySkillUpdates(options: SkillPlanOptions = {}): SkillApplyRep
   const installedAt = new Date().toISOString();
   return {
     bundled: publicBundle(bundle),
-    results: plan(options, bundle).map((item) => applyItem(item, bundle, installedAt)),
+    results: plan(options, bundle).map((item) => applyItem(item, userHome(options), bundle, installedAt)),
     reminder: SKILL_RESTART_REMINDER,
   };
 }
