@@ -217,6 +217,9 @@ const COMMANDS: ReadonlyArray<{
     booleans: ["json", "help", "all", "override"],
     shorts: ["h", "m"],
   },
+  // `skill status|install|update`: the bundled agent skill in this computer's harnesses.
+  // Machine-level like `budget`, so it takes no --db or --ws.
+  { name: "skill", strings: ["harness"], booleans: ["json", "yes", "replace-modified"], shorts: [] },
 ];
 
 /** Every command token in one place, so a removal is a one-line diff. */
@@ -230,7 +233,7 @@ describe("command inventory", () => {
       "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
       "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
       "queue", "budget", "attempt", "attempts", "compare", "timing", "calibrate",
-      "forecast", "run",
+      "forecast", "run", "skill",
     ]);
     // 32 tokens, 29 distinct behaviours: checkout/start, done/cancel and ui/open
     // each share a case. Was 22 before A3 (STA-33) added `config`, 23 before A5
@@ -249,8 +252,9 @@ describe("command inventory", () => {
     // 36 with `estimate`, the explicit estimate write. 37 with `compare`, the
     // certified plan of named issues. 38 with `timing`, the timing quality read.
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
-    // `run`, autopilot runs. 42 with `labs`, the person's experiments.
-    expect(COMMAND_NAMES).toHaveLength(43);
+    // `run`, autopilot runs. 42 with `labs`, the person's experiments. 44 with `skill`,
+    // the bundled agent skill.
+    expect(COMMAND_NAMES).toHaveLength(44);
   });
 
   it.each(COMMANDS.map((c) => c.name))(

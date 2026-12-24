@@ -1073,6 +1073,18 @@ Workspace
   install [status] [--from p] [--yes] [--update-path] [--rollback]
               install/switch a user-owned staple runtime under <home>/runtime;
               previews and exits 2 without --yes; PATH edits need --update-path
+  skill status                          the Staple agent skill in Claude Code, Codex and
+              ~/.agents, and in registered repositories (read-only there): managed,
+              modified, adoptable, foreign or conflict
+  skill install [--harness claude|codex|agents|all] [--yes]
+              add the bundled skill to the harnesses named (all by default); previews
+              and exits 2 without --yes; a linked, unknown or duplicate skill already
+              there is left alone, exit 4
+  skill update [--replace-modified] [--yes]
+              update every skill Staple installed or released; previews and exits 2
+              without --yes; a skill you edited is kept unless --replace-modified,
+              which backs it up to SKILL.md.bak-<time> first; restart agent sessions
+              afterwards
   add <path> [--slug s] [--migrate] --yes
               register ONE named project (never scans); previews every change
               and exits 2 without --yes; an already-registered path just refreshes;
@@ -3770,6 +3782,13 @@ async function main() {
     case "install": {
       const { runInstallCommand } = await import("./install/index.js");
       runInstallCommand(rest);
+      break;
+    }
+
+    /** `staple skill` — the bundled agent skill in this computer's harnesses (src/commands/skill.ts). */
+    case "skill": {
+      const { runSkillCommand } = await import("./commands/skill.js");
+      runSkillCommand(rest);
       break;
     }
 

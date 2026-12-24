@@ -140,24 +140,31 @@ Keep the root instruction pointing at the guide. Neither upgrades nor a repeat
 
 The public skill lives at
 [`skills/staple/SKILL.md`](https://github.com/vpetkovic/staple-tracker/blob/master/skills/staple/SKILL.md).
-Give that repository path to your harness's skill installer, or copy the
-`skills/staple` directory from a checkout into its skills directory:
+The `staple-cli` package carries the same file, and Staple installs and updates it:
 
 ```bash
-# From a staple-tracker checkout, choose the harness you use.
-mkdir -p ~/.codex/skills
-cp -R -n skills/staple ~/.codex/skills/
-
-mkdir -p ~/.claude/skills
-cp -R -n skills/staple ~/.claude/skills/
+staple skill status                          # where the skill is, and whether it is current
+staple skill install --harness claude --yes  # or codex, agents (~/.agents/skills), all
+staple skill update --yes                    # after updating Staple
 ```
 
-These commands preserve an existing skill. If you already maintain a custom Staple
-skill, compare it before replacing it. Start a new agent session after installation.
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected. Without `--yes`, `install` and
+`update` show what they would do and change nothing. Start a new agent session
+afterwards so it loads the new skill.
 
-Releases from 0.2.0 also include `skills/staple/SKILL.md` inside the `staple-cli`
-npm package, so you can copy the skill from the same package version as your runtime.
-Install the skill once per harness and update it when updating Staple.
+`staple skill status` says what Staple may do with each skill it finds:
+
+| State | Meaning | `staple skill update --yes` |
+|---|---|---|
+| `managed` | Staple installed it and nobody changed it. | Updates it. |
+| `adoptable` | An unchanged copy of a released skill, such as one you copied by hand. | Updates it and manages it from then on. |
+| `modified` | Changed since Staple installed it. | Keeps it. The preview shows the differences, and `--replace-modified` saves a `SKILL.md.bak-<time>` copy and replaces it. |
+| `foreign` | Reached through a symlink, not writable, or not a skill Staple released. | Never touches it. |
+| `conflict` | Two or more Staple skills in one skills directory. | Never touches them. Remove the extra ones. |
+
+A skill committed inside a repository (`.claude/skills`, `.codex/skills` or
+`.agents/skills`) is listed when that repository is a registered workspace, and Staple
+never changes it.
 
 The skill teaches workspace discovery, tool selection, claims, checkpointing and
 refusals across repositories. `.staple/AGENTS.md` carries each repository's protocol
