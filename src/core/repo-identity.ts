@@ -53,6 +53,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { isInsideCheckout } from "./checkout.js";
+import { tx } from "./db.js";
 import { hostFingerprint } from "./host-id.js";
 import { parseEndpoint } from "./cloud/endpoint.js";
 import { StapleError } from "./types.js";
@@ -520,18 +521,21 @@ export function forkRepositoryId(db: DatabaseSync, workspaceDir: string): ForkRe
   const repositoryId = randomUUID();
   const path = repositoryManifestPath(workspaceDir);
 
-  writeFileSync(
-    path,
-    renderRepositoryManifest({ repositoryId, format: REPOSITORY_MANIFEST_FORMAT }),
-    "utf8",
-  );
-
-  // A reader was authorized for the original membership only. Never seed its feed into the fork.
-  db.exec("DELETE FROM meta WHERE key GLOB 'setting:incoming.*' OR key GLOB 'local:incoming.*'");
-  for (const table of ["sync_state", "sync_outbox", "sync_applied", "sync_leases", "sync_devices"]) {
-    db.exec(`DELETE FROM ${table}`);
-  }
-  writeStoredRepositoryId(db, repositoryId);
+  // One transaction with the manifest written last: a refused or failed row changes neither, and
+  // a manifest that cannot be written rolls the rows back.
+  tx(db, () => {
+    // A reader was authorized for the original membership only. Never seed its feed into the fork.
+    db.exec("DELETE FROM meta WHERE key GLOB 'setting:incoming.*' OR key GLOB 'local:incoming.*'");
+    for (const table of ["sync_state", "sync_outbox", "sync_applied", "sync_leases", "sync_devices"]) {
+      db.exec(`DELETE FROM ${table}`);
+    }
+    writeStoredRepositoryId(db, repositoryId);
+    writeFileSync(
+      path,
+      renderRepositoryManifest({ repositoryId, format: REPOSITORY_MANIFEST_FORMAT }),
+      "utf8",
+    );
+  });
 
   return { previousRepositoryId: previous, repositoryId, manifestPath: path };
 }

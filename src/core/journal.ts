@@ -733,8 +733,10 @@ export class Journal {
      * capture back with everything else.
      */
     const capturing = this.deviceId !== null;
-    if (capturing) ensureRowCapture(this.db);
+    // Inside the `try`: a scope left open by a throw here would pass for an outer one, and every
+    // later mutation on this connection would commit without journaling.
     try {
+      if (capturing) ensureRowCapture(this.db);
       return tx(this.db, () => {
         if (capturing) armRowCapture(this.db, true, true);
         const result = fn();

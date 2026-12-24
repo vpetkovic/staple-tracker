@@ -9,18 +9,21 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeCurrent } from "../src/install/current.js";
 import { openDb, tx } from "../src/core/db.js";
+import { ensureRowCapture } from "../src/core/cloud/row-diff.js";
 import { recordSyncedAt } from "../src/core/cloud/sync-state.js";
 import { Hub } from "../src/core/hub.js";
+import { forkRepositoryId } from "../src/core/repo-identity.js";
 import { HUB_SCHEMA_VERSION, WORKSPACE_SCHEMA_VERSION } from "../src/core/schema.js";
 import { assertSchemaCurrent } from "../src/core/schema-guard.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
 import { DEFAULT_UPDATES } from "../src/core/updates/config.js";
 import { readUpdateState, writeUpdateState } from "../src/core/updates/state.js";
+import { openWorkspace } from "../src/core/open.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { REPO_ROOT, startMcpClient, type McpHarness } from "./fixtures/contract-support.js";
 
@@ -142,6 +145,77 @@ describe("a workspace migrated under an open handle", () => {
     expect(refusal(() => store.createIssue({ title: "queued behind it" })).message).toContain(`schema version ${AHEAD}`);
     expect((await exited)[0]).toBe(0);
     expect(contents(dbPath).issues).not.toContainEqual(expect.objectContaining({ title: "queued behind it" }));
+  });
+
+  it("keeps journaling after a sync-connected handle's first write fails", () => {
+    store.db.close();
+    vi.stubEnv("STAPLE_DEVICE_ID", "device-under-test");
+    store = openWorkspace(dbPath).store;
+    const pending = () => (store.db.prepare("SELECT COUNT(*) AS n FROM sync_outbox").get() as { n: number }).n;
+    const alter = (sql: string) => {
+      const other = openDb(dbPath);
+      other.exec(sql);
+      other.close();
+    };
+    try {
+      const start = pending();
+      // Refused by the guard, then failing before it: the newer schema moved a table the capture reads.
+      migrateAhead(dbPath, AHEAD);
+      refusal(() => store.createIssue({ title: "refused" }));
+      expect(store.journal.inScope).toBe(false);
+
+      store.db.close();
+      migrateAhead(dbPath, WORKSPACE_SCHEMA_VERSION);
+      store = openWorkspace(dbPath).store;
+      alter("ALTER TABLE projects RENAME TO projects_moved");
+      expect(() => store.createIssue({ title: "no capture" })).toThrow(/no such table/);
+      expect(store.journal.inScope).toBe(false);
+      expect(pending()).toBe(start);
+
+      alter("ALTER TABLE projects_moved RENAME TO projects");
+      store.createIssue({ title: "journaled" });
+      expect(store.journal.inScope).toBe(false);
+      expect(pending()).toBeGreaterThan(start);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("prepares its private capture tables while another process holds the write lock", () => {
+    const other = openDb(dbPath);
+    try {
+      other.exec("BEGIN IMMEDIATE");
+      store.db.exec("PRAGMA busy_timeout=0");
+      ensureRowCapture(store.db);
+      expect(store.db.prepare("SELECT armed FROM temp.staple_capture").all()).toEqual([{ armed: 0 }]);
+      // The lock is real: an ordinary write is kept out by it.
+      expect(() => recordSyncedAt(store.db)).toThrow(/locked/);
+    } finally {
+      other.close();
+    }
+  });
+
+  it("refuses a fork before a sync row or the manifest changes", () => {
+    const seed = openDb(dbPath);
+    seed.exec(`
+      INSERT INTO meta (key, value) VALUES ('setting:incoming.feed.reader', 'private');
+      INSERT INTO sync_outbox (op_id, client_seq, entity, entity_id, verb, payload, created_at) VALUES ('op', 1, 'issue', 'e', 'update', '{}', 'x');
+      INSERT INTO sync_applied (op_id, seq, applied_at) VALUES ('seen', 1, 'x');
+      INSERT INTO sync_leases (entity_id, fencing_token, holder, server_expires_at, acquired_at) VALUES ('e', 3, 'agent', 'x', 'y');
+      INSERT INTO sync_devices (device_id, label) VALUES ('d', 'laptop');
+    `);
+    seed.close();
+    migrateAhead(dbPath, AHEAD);
+    const before = contents(dbPath);
+    for (const table of ["sync_state", "sync_outbox", "sync_applied", "sync_leases", "sync_devices"]) {
+      expect(before[table], table).not.toHaveLength(0);
+    }
+    const dir = dirname(dbPath);
+    const manifest = readFileSync(join(dir, "repository.json"), "utf8");
+
+    expect(refusal(() => forkRepositoryId(store.db, dir)).message).toContain(`schema version ${AHEAD}`);
+    expect(contents(dbPath)).toEqual(before);
+    expect(readFileSync(join(dir, "repository.json"), "utf8")).toBe(manifest);
   });
 
   it("names the installed version only when restarting into it would help", () => {
