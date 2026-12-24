@@ -345,18 +345,31 @@ supervision where restarts happen:
 - **Short-lived commands (CLI, `mcp`, `--version`, `--help`):** keep direct
   in-process dynamic `import()` of `current.json`'s entrypoint with zero extra
   process spawn overhead.
-- **Supervised long-lived server (`open`, `ui`, or `STAPLE_SUPERVISE=1`):**
-  launcher sets `STAPLE_LAUNCHER=2` and runs the entrypoint as a child process
+- **Supervised long-lived server (`open`, `ui`, or `STAPLE_SUPERVISE=1`,
+  whatever global flags come before the command):** launcher sets `STAPLE_LAUNCHER=2` and runs the entrypoint as a child process
   with inherited stdio and signal forwarding (`SIGINT`, `SIGTERM`, `SIGHUP`,
   matching the platform signal table in [packaging.md](packaging.md)).
 - **Reserved exit code `75`:** When the child exits with code `75`, Launcher v2
   re-reads `<home>/runtime/current.json` and respawns the same argv under the
-  same supervisor PID. Systemd (`Restart=always`), launchd, and Windows service
-  wrappers see one uninterrupted process and never restart-loop.
+  same supervisor PID with `STAPLE_UPDATE_RESTART=1`. Systemd (`Restart=always`),
+  launchd, and Windows service wrappers see one uninterrupted process and never
+  restart-loop. More than 5 such exits within 10 seconds stop the supervisor with
+  exit `70`.
+- **Waiting for a rollback:** For 90 seconds after an update restart, a runtime
+  that dies does not end the supervisor. It waits for `current.json` to move and
+  starts what it names; if it does not move, the supervisor exits with the
+  runtime's own status. A runtime that hangs is stopped 5 seconds after the
+  pointer goes back to the version it replaced. A runtime that never answers can
+  therefore still be rolled back under the same PID.
+- **Environment:** `STAPLE_LAUNCHER`, `STAPLE_UPDATE_RESTART` and
+  `STAPLE_SUPERVISE` describe one process. The launcher and the server take them
+  off their own environment, so a command started from inside a server is neither
+  supervised nor mistaken for a restarted server.
 - **Fallback under Launcher v1:** If `STAPLE_LAUNCHER` is not `2` (an older
   launcher not yet refreshed), on POSIX with Node `>=22.15` the server may fall
-  back to `process.execve` against the new entrypoint; otherwise the update
-  completes `current.json` cutover and reports `Restart Staple to finish`
+  back to `process.execve` against the new entrypoint (only a runtime under
+  `<home>/runtime/versions/` does); otherwise the server keeps running, and the
+  update completes `current.json` cutover and reports `Restart Staple to finish`
   honestly.
 
 ### Server registry, same-port rebind, and zero-DB health check
@@ -372,29 +385,42 @@ supervision where restarts happen:
 - **Same-port rebind on restart:** When restarted after an update (signaled by
   `STAPLE_UPDATE_RESTART=1` or supervisor respawn), `staple open` retries
   binding its previous port for up to 30 seconds on `EADDRINUSE` without falling
-  back to an OS-assigned port and without launching a new browser tab.
+  back to an OS-assigned port and without launching a new browser tab. The
+  stopping server leaves its port in `<home>/runtime/servers/<supervisor pid>.port`,
+  because a server on `--port 0` or a fallback port is on one that no flag names.
+- **No database before the health check:** A restarted server resolves no
+  workspace at startup and answers every other API route `503` (`starting`,
+  retryable) until `/api/health` has been answered once, or for 10 seconds when
+  nobody asks.
 
 ### Restart announcement, health verification, and single automatic rollback
 
 1. After phase 5 (`switch`) and phase 6 (`skills`), the update engine reads
-   live server records from `<home>/runtime/servers/` and posts
-   `POST /api/update/restart` over loopback with the home's `X-Staple-Token`.
-2. Each UI server records `restartAnnounced = { targetVersion, startedAt }` so
+   live server records from `<home>/runtime/servers/`, checks that each answers
+   `/api/health` with the recorded pid, and posts `POST /api/update/restart` over
+   loopback with the home's `X-Staple-Token`.
+2. Each UI server answers `202 { ok, supervised, restarting, pid }` and records
+   `restartAnnounced = { targetVersion, targetCommit, startedAt }` so
    `/api/poll` immediately informs connected tabs to show the calm Updating
-   overlay instead of Reconnecting, flushes active HTTP responses, closes DB
-   handles and the listening socket, and exits with code `75`.
+   overlay instead of Reconnecting. The announcement stands for 1.75 seconds, one
+   poll interval and a little more. The server then stops accepting requests, lets
+   the ones in progress finish (at most a second), closes DB handles, and exits
+   with code `75`. A server that cannot restart itself answers `restarting: false`,
+   announces nothing and keeps serving; the update reports `Restart Staple to
+   finish`.
 3. The update engine polls `GET /api/health` on each server's port for up to 30
    seconds waiting for `{ version, commit }` to match the newly selected runtime.
 4. **If health passes:** the update finishes, writes `history.jsonl`, and open
    tabs detect the new `{ version, commit }` in `/api/poll` and reload onto the
    new bundle automatically.
 5. **If health fails (timeout, non-200, or wrong version):** the engine performs
-   **exactly one** automatic rollback to `previous` via `installRuntime`, signals
+   **exactly one** automatic rollback to `previous` via `rollbackRuntime`, signals
    restart again, verifies `/api/health` on `previous`, records `rolled_back`
    in `history.jsonl`, and surfaces the post-rollback recovery strip honestly
    noting whether any workspace was migrated (and that database migrations are
-   not undone). If `previous` also fails health, the engine stops without
-   looping and prints `staple install status`.
+   not undone). `state.json` keeps the same facts as `lastRollback` until an update
+   installs. If `previous` also fails health, the engine stops without looping and
+   names `staple install status`.
 
 ## Long-lived process safety and MCP boundaries
 

@@ -20,6 +20,7 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../config/atomic.js";
 import { LABS_RELEASE } from "../core/labs-report.js";
+import type { BuildIdentity } from "../core/updates/compare.js";
 
 /** The release this build is, `x.y.z`; `0.0.0-dev` from source. */
 export const STAPLE_RELEASE: string = LABS_RELEASE;
@@ -27,10 +28,17 @@ export const STAPLE_RELEASE: string = LABS_RELEASE;
 /** How long a probe waits for `/api/health` before it counts the port as not running staple. */
 export const HEALTH_TIMEOUT_MS = 500;
 
-/** What `GET /api/health` answers. */
-export interface HealthReport {
-  app: "staple";
+/** Which build a server runs: the release, the commit it was built from and its channel. */
+export interface ServerBuild {
   version: string;
+  /** Null when the build does not say (source, or a release from before builds recorded it). */
+  commit: string | null;
+  channel: BuildIdentity["channel"];
+}
+
+/** What `GET /api/health` answers. */
+export interface HealthReport extends ServerBuild {
+  app: "staple";
   /** `hub`: every workspace on this computer's list; `workspace`: one only. */
   mode: "hub" | "workspace";
   pid: number;
@@ -41,11 +49,10 @@ export interface HealthReport {
 }
 
 /** One `<home>/runtime/servers/<pid>.json`. */
-export interface ServerRecord {
+export interface ServerRecord extends ServerBuild {
   pid: number;
   port: number;
   mode: "hub" | "workspace";
-  version: string;
   startedAt: string;
 }
 
@@ -69,6 +76,17 @@ export function processAlive(pid: number): boolean {
   }
 }
 
+/** The build a record or a health answer names. One from an older server has no commit or channel. */
+function buildOf(value: Partial<ServerBuild> & { version: string }): ServerBuild {
+  const { version, commit, channel } = value;
+  const named = channel === "stable" || channel === "nightly" || channel === "dev";
+  return {
+    version,
+    commit: typeof commit === "string" ? commit : null,
+    channel: named ? channel : version.includes("-nightly.") ? "nightly" : version.endsWith("-dev") ? "dev" : "stable",
+  };
+}
+
 function parseRecord(raw: string): ServerRecord | null {
   try {
     const value = JSON.parse(raw) as Partial<ServerRecord>;
@@ -81,7 +99,8 @@ function parseRecord(raw: string): ServerRecord | null {
     ) {
       return null;
     }
-    return { pid: value.pid, port: value.port, mode: value.mode, version: value.version, startedAt: value.startedAt };
+    const build = buildOf({ ...value, version: value.version });
+    return { pid: value.pid, port: value.port, mode: value.mode, ...build, startedAt: value.startedAt };
   } catch {
     return null;
   }
@@ -117,7 +136,7 @@ export function readServerRecords(home: string): ServerRecord[] {
 export function writeServerRecord(home: string, record: ServerRecord): void {
   try {
     for (const name of readdirSync(serverRecordDir(home))) {
-      const match = /^(\d+)\.json$/.exec(name);
+      const match = /^(\d+)\.(?:json|port)$/.exec(name);
       if (match && Number(match[1]) !== record.pid && !processAlive(Number(match[1]))) {
         rmSync(join(serverRecordDir(home), name), { force: true });
       }
@@ -141,53 +160,77 @@ export function removeServerRecord(home: string, pid: number): void {
   }
 }
 
+/**
+ * The port a restarting server leaves for the one that takes its place, which has the same
+ * command line but not the same knowledge: a server on `--port 0`, or one that found its port
+ * busy, is on a port no flag or setting names. `owner` is the pid that outlives the restart: the
+ * supervisor's, or the server's own when it replaces itself.
+ */
+export function writeRestartPort(home: string, owner: number, port: number): void {
+  writeFileAtomic(join(serverRecordDir(home), `${owner}.port`), `${port}\n`, { mode: 0o600, dirMode: 0o700 });
+}
+
+export function readRestartPort(home: string, owner: number): number | null {
+  try {
+    const port = Number(readFileSync(join(serverRecordDir(home), `${owner}.port`), "utf8"));
+    return Number.isInteger(port) && port > 0 && port <= 65535 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseHealth(raw: string): HealthReport | null {
   try {
     const value = JSON.parse(raw) as Partial<HealthReport>;
     if (value.app !== "staple") return null;
     if (value.mode !== "hub" && value.mode !== "workspace") return null;
     if (typeof value.version !== "string" || typeof value.pid !== "number") return null;
-    return value as HealthReport;
+    return { ...(value as HealthReport), ...buildOf({ ...value, version: value.version }) };
   } catch {
     return null;
   }
 }
 
 /**
- * `GET http://127.0.0.1:<port>/api/health` with the token, or null: nothing listening, not
- * staple, another home's server (401), or no answer within the timeout.
+ * One request to a server on this computer with the home's token, or null: nothing listening, a
+ * port another user holds, or no answer within the timeout.
  *
  * `node:http` with `agent: false` rather than `fetch`: a kept-alive pooled socket would hold a
  * CLI that has finished open until the pool let it go.
  */
-export function probeHealth(port: number, token: string, timeoutMs: number = HEALTH_TIMEOUT_MS): Promise<HealthReport | null> {
+function askServer(
+  port: number,
+  token: string,
+  ask: { path: string; body?: unknown; timeoutMs: number },
+): Promise<{ status: number; body: string } | null> {
   return new Promise((resolve) => {
     if (!Number.isInteger(port) || port <= 0 || port > 65535 || listenedByAnotherUser(port)) {
       resolve(null);
       return;
     }
     let settled = false;
-    const finish = (value: HealthReport | null) => {
+    const finish = (value: { status: number; body: string } | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       resolve(value);
     };
+    const sent = ask.body === undefined ? null : JSON.stringify(ask.body);
     const req = request(
       {
         host: "127.0.0.1",
         port,
-        path: "/api/health",
-        method: "GET",
+        path: ask.path,
+        method: sent === null ? "GET" : "POST",
         agent: false,
-        headers: { "x-staple-token": token, accept: "application/json", connection: "close" },
+        headers: {
+          "x-staple-token": token,
+          accept: "application/json",
+          connection: "close",
+          ...(sent === null ? {} : { "content-type": "application/json" }),
+        },
       },
       (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
-          finish(null);
-          return;
-        }
         let body = "";
         res.setEncoding("utf8");
         res.on("data", (chunk: string) => {
@@ -197,18 +240,55 @@ export function probeHealth(port: number, token: string, timeoutMs: number = HEA
             finish(null);
           }
         });
-        res.on("end", () => finish(parseHealth(body)));
+        res.on("end", () => finish({ status: res.statusCode ?? 0, body }));
         res.on("error", () => finish(null));
       },
     );
     const timer = setTimeout(() => {
       req.destroy();
       finish(null);
-    }, timeoutMs);
+    }, ask.timeoutMs);
     timer.unref();
     req.on("error", () => finish(null));
-    req.end();
+    req.end(sent ?? undefined);
   });
+}
+
+/**
+ * `GET http://127.0.0.1:<port>/api/health` with the token, or null: nothing listening, not
+ * staple, another home's server (401), or no answer within the timeout.
+ */
+export async function probeHealth(port: number, token: string, timeoutMs: number = HEALTH_TIMEOUT_MS): Promise<HealthReport | null> {
+  const answer = await askServer(port, token, { path: "/api/health", timeoutMs });
+  return answer?.status === 200 ? parseHealth(answer.body) : null;
+}
+
+/** What `POST /api/update/restart` is told: the build that takes over. */
+export interface RestartAnnouncement {
+  targetVersion: string;
+  targetCommit: string | null;
+  startedAt: string;
+}
+
+/** What `POST /api/update/restart` answers. */
+export interface RestartReply {
+  ok: true;
+  /** Whether a launcher that starts the next runtime itself runs this server. */
+  supervised: boolean;
+  /** Whether this server is going to restart. False: a person has to restart it. */
+  restarting: boolean;
+  pid: number;
+}
+
+/** Ask a server to restart, or null when it did not answer or is too old to know the route. */
+export async function requestRestart(port: number, token: string, announcement: RestartAnnouncement): Promise<RestartReply | null> {
+  const answer = await askServer(port, token, { path: "/api/update/restart", body: announcement, timeoutMs: 5_000 });
+  if (answer?.status !== 202) return null;
+  try {
+    return JSON.parse(answer.body) as RestartReply;
+  } catch {
+    return null;
+  }
 }
 
 /**

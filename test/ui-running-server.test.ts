@@ -116,6 +116,8 @@ describe("GET /api/health", () => {
     expect(body).toEqual({
       app: "staple",
       version: STAPLE_RELEASE,
+      commit: null,
+      channel: "dev",
       mode: "hub",
       pid: process.pid,
       host: { name: hostname(), remote: false },
@@ -173,7 +175,7 @@ describe("probing a port", () => {
     expect(await findAllWorkspacesServer({ home, token: TOKEN, ports: [port] })).toMatchObject({ port, health: { mode: "hub" } });
     // Not given, not recorded: not found.
     expect(await findAllWorkspacesServer({ home, token: TOKEN, ports: [await freePort()] })).toBeNull();
-    writeServerRecord(home, { pid: process.pid, port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeServerRecord(home, { pid: process.pid, port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: "x" });
     expect(await findAllWorkspacesServer({ home, token: TOKEN, ports: [await freePort()] })).toMatchObject({ port });
     // An explicit port asks that port only.
     expect(await findAllWorkspacesServer({ home, token: TOKEN, ports: [await freePort()], records: false })).toBeNull();
@@ -211,13 +213,13 @@ describe("probing a port", () => {
 describe("server records", () => {
   it("are read only while their process lives, pruned by the next writer, and removed by their own", () => {
     const dead = 2 ** 30; // above any pid_max
-    writeServerRecord(home, { pid: process.pid, port: 5001, mode: "hub", version: "1.0.0", startedAt: "a" });
+    writeServerRecord(home, { pid: process.pid, port: 5001, mode: "hub", version: "1.0.0", commit: null, channel: "dev", startedAt: "a" });
     writeFileSync(join(serverRecordDir(home), `${dead}.json`), JSON.stringify({ pid: dead, port: 5002, mode: "hub", version: "1.0.0", startedAt: "b" }));
     writeFileSync(join(serverRecordDir(home), "garbage.json"), "{");
-    expect(readServerRecords(home)).toEqual([{ pid: process.pid, port: 5001, mode: "hub", version: "1.0.0", startedAt: "a" }]);
+    expect(readServerRecords(home)).toEqual([{ pid: process.pid, port: 5001, mode: "hub", version: "1.0.0", commit: null, channel: "dev", startedAt: "a" }]);
     // Reading wrote nothing: the stale record is still there.
     expect(existsSync(join(serverRecordDir(home), `${dead}.json`))).toBe(true);
-    writeServerRecord(home, { pid: process.pid, port: 5003, mode: "hub", version: "1.0.0", startedAt: "c" });
+    writeServerRecord(home, { pid: process.pid, port: 5003, mode: "hub", version: "1.0.0", commit: null, channel: "dev", startedAt: "c" });
     expect(existsSync(join(serverRecordDir(home), `${dead}.json`))).toBe(false);
     expect(readServerRecords(home)).toMatchObject([{ port: 5003 }]);
     removeServerRecord(home, process.pid);
@@ -232,7 +234,7 @@ describe("server records", () => {
       const deadline = Date.now() + 5_000;
       while (readServerRecords(home).length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
       const records = readServerRecords(home);
-      expect(records).toEqual([{ pid: expect.any(Number), port, mode: "hub", version: STAPLE_RELEASE, startedAt: expect.any(String) }]);
+      expect(records).toEqual([{ pid: expect.any(Number), port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: expect.any(String) }]);
       const file = join(serverRecordDir(home), `${records[0]!.pid}.json`);
       if (process.platform !== "win32") expect((await import("node:fs")).statSync(file).mode & 0o777).toBe(0o600);
       proc.kill("SIGTERM");
@@ -260,7 +262,7 @@ describe("staple open with a page for every workspace already running", () => {
 
   it("finds it through the records when it is not on the configured port", async () => {
     const { port } = await hub();
-    writeServerRecord(home, { pid: process.pid, port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeServerRecord(home, { pid: process.pid, port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: "x" });
     const opened: string[] = [];
     vi.spyOn(console, "log").mockImplementation(() => {});
     expect(await launchOpen(options({ configPort: await freePort(), ws: "acme-app" }), { ...AT_A_TERMINAL, openBrowser: (url) => opened.push(url) })).toBeNull();
@@ -364,7 +366,7 @@ describe("a one-workspace page's door to every workspace", () => {
 
   it("links to a running one by the address this page was opened at", async () => {
     const running = await hub();
-    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: "x" });
     writeFileSync(join(home, "ui-token"), `${TOKEN}\n`, { mode: 0o600 });
     const page = await single();
     expect(await door(page.port)).toEqual({ url: `http://127.0.0.1:${running.port}/`, reachable: true });
@@ -375,7 +377,7 @@ describe("a one-workspace page's door to every workspace", () => {
 
   it("is running, not reachable from here, for a page open from another device", async () => {
     const running = await hub();
-    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: "x" });
     writeFileSync(join(home, "ui-token"), `${TOKEN}\n`, { mode: 0o600 });
     const page = await single();
     expect(await door(page.port, { "x-staple-page-origin": "https://box.example.ts.net:4441" })).toEqual({
@@ -386,7 +388,7 @@ describe("a one-workspace page's door to every workspace", () => {
 
   it("names a remote page's host only when it is a plain name or address, and maps [::1] to the address served", async () => {
     const running = await hub();
-    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: "x" });
     writeFileSync(join(home, "ui-token"), `${TOKEN}\n`, { mode: 0o600 });
     const page = await single();
     expect(await door(page.port, { "x-staple-page-origin": "http://[fd7a:115c::1]:8443" })).toEqual({
@@ -414,19 +416,19 @@ describe("a one-workspace page's door to every workspace", () => {
 
   it("is null when the record outlived its server, or names another home's", async () => {
     const gone = await hub();
-    writeServerRecord(home, { pid: process.pid, port: gone.port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeServerRecord(home, { pid: process.pid, port: gone.port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: "x" });
     writeFileSync(join(home, "ui-token"), `${TOKEN}\n`, { mode: 0o600 });
     gone.handle.close();
     const page = await single();
     expect(await door(page.port)).toBeNull();
     const foreign = await hub("another-homes-token");
-    writeServerRecord(home, { pid: process.pid, port: foreign.port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeServerRecord(home, { pid: process.pid, port: foreign.port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: "x" });
     expect(await door(page.port)).toBeNull();
   });
 
   it("is null on a page for every workspace: it is the place the door leads", async () => {
     const running = await hub();
-    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, startedAt: "x" });
+    writeServerRecord(home, { pid: process.pid, port: running.port, mode: "hub", version: STAPLE_RELEASE, commit: null, channel: "dev", startedAt: "x" });
     const other = await hub();
     expect(await door(other.port)).toBeNull();
   });

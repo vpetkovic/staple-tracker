@@ -15,12 +15,15 @@ import { acquireUpdateLock } from "./lock.js";
 import { computeUpdatePreflight, inspectDatabases, type LiveRun, type PreflightOptions, type UpdatePlan } from "./preflight.js";
 import type { VerificationOptions } from "./provenance.js";
 import { rehearseMigrations } from "./rehearsal.js";
+import { restartAndVerifyServers, type RestartResult } from "./restart.js";
 import { pruneRetainedVersions } from "./retention.js";
 import { applySkillUpdates } from "./skills.js";
 import { readUpdateState, writeUpdateState } from "./state.js";
 import { downloadAndVerify } from "./verify.js";
 
 export { computeUpdatePreflight, isHostIdle, type UpdatePlan, type PreflightOptions, type LiveRun } from "./preflight.js";
+
+export type { RestartResult } from "./restart.js";
 
 export interface RestartContext {
   home: string;
@@ -29,10 +32,6 @@ export interface RestartContext {
   servers: ReturnType<typeof readServerRecords>;
 }
 
-export type RestartResult =
-  | { outcome: "restarted" | "skipped"; warnings?: string[] }
-  | { outcome: "rolled_back"; rolledBackTo: string; error: string; warnings?: string[] };
-
 export interface LocalUpdateOptions extends PreflightOptions, Pick<VerificationOptions, "loopbackRegistry" | "trustedRoots"> {
   trigger?: UpdateHistoryEntry["trigger"];
   force?: boolean;
@@ -40,6 +39,9 @@ export interface LocalUpdateOptions extends PreflightOptions, Pick<VerificationO
   canInstall?: (local: ReturnType<typeof inspectDatabases>) => boolean;
   downloadOnly?: boolean;
   isCancelled?: () => boolean;
+  /** False leaves every running server on its old runtime until a person restarts it. */
+  restart?: boolean;
+  /** Replaces the restart phase. Defaults to `restartAndVerifyServers`. */
   onRestart?: (ctx: RestartContext) => Promise<RestartResult>;
 }
 
@@ -84,6 +86,7 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
   if (lock.staleBreak) warnings.push("Recovered a stale update lock: " + lock.staleBreak.reason);
   let phase: UpdatePhase | "preflight" = "preflight";
   let rehearsedWorkspaces: string[] = [];
+  let planned: UpdatePlan["databases"] = [];
   let staged: StagedPayload | undefined;
   let downloadPath: string | undefined;
   let cancelled = false;
@@ -116,19 +119,45 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     phase = next;
     progress("running");
   }
+  /**
+   * The workspaces whose schema rose since the plan: what a rollback leaves ahead of its runtime.
+   * Every one the update could have migrated when the databases cannot be read to tell.
+   */
+  function migratedSincePlan() {
+    try {
+      const before = new Map(planned.map(({ path, fromSchema }) => [path, fromSchema]));
+      const { databases, inspectionError } = inspectDatabases(home, release);
+      if (inspectionError) throw new Error(inspectionError);
+      return databases
+        .filter(({ kind, path, fromSchema }) => kind === "workspace" && fromSchema > (before.get(path) ?? fromSchema))
+        .map(({ slug }) => slug);
+    } catch (error) {
+      warnings.push("Could not check which workspaces were migrated: " + (error as Error).message);
+      return rehearsedWorkspaces;
+    }
+  }
   function finish(outcome: UpdateHistoryEntry["outcome"], error?: string, rolledBackTo?: string) {
     const phaseFailed = error ? phase : undefined;
+    const at = new Date().toISOString();
+    const migratedWorkspaces = !switched ? [] : outcome === "installed" ? rehearsedWorkspaces : migratedSincePlan();
     appendUpdateHistory(home, {
-      id, at: new Date().toISOString(), trigger, fromVersion: current.version, fromCommit: current.commit ?? null,
+      id, at, trigger, fromVersion: current.version, fromCommit: current.commit ?? null,
       toVersion: release.version, toCommit: release.commit ?? null, durationMs: Date.now() - started,
-      outcome, phaseFailed, error, migratedWorkspaces: switched ? rehearsedWorkspaces : [], skillsUpdated, rolledBackTo, warnings,
+      outcome, phaseFailed, error, migratedWorkspaces, skillsUpdated, rolledBackTo, warnings,
     });
     recorded = true;
-    if (lock.ownsLock()) progress(outcome, { error, rolledBackTo });
+    if (!lock.ownsLock()) return;
+    if (outcome === "installed" || rolledBackTo) {
+      const lastRollback = rolledBackTo && error
+        ? { updateId: id, at, failedVersion: release.version, rolledBackTo, error, migratedWorkspaces } : null;
+      writeUpdateState(home, { ...readUpdateState(home), lastRollback });
+    }
+    progress(outcome, { error, rolledBackTo });
   }
 
   try {
     const plan = computeUpdatePreflight(options);
+    planned = plan.databases;
     warnings.push(...plan.warnings);
     if (plan.blockers.length) throw new StapleError("conflict", plan.blockers.join("\n"));
     checkCancelled();
@@ -189,9 +218,12 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
       } catch (error) { warnings.push("Skill update failed: " + (error as Error).message); }
     }
     begin("restart");
-    const restart = await options.onRestart?.({ home, plan, installation, servers: readServerRecords(home) });
-    warnings.push(...(restart?.warnings ?? []));
-    if (restart?.outcome === "rolled_back") {
+    const { onRestart = () => restartAndVerifyServers({ home, binDir: dirname(plan.launcher) }) } = options;
+    const restart: RestartResult = options.restart === false ? { outcome: "skipped" }
+      : await onRestart({ home, plan, installation, servers: readServerRecords(home) });
+    warnings.push(...(restart.warnings ?? []));
+    if (restart.outcome === "failed") throw new StapleError("conflict", restart.error);
+    if (restart.outcome === "rolled_back") {
       finish("rolled_back", restart.error, restart.rolledBackTo);
       return { ...restart, id, warnings };
     }

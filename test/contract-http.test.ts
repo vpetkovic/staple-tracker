@@ -994,6 +994,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/sources/detect",
       "/api/sources/verify",
       "/api/timing/quality",
+      // The updater's request to make way for the selected runtime: this computer only, with the
+      // token in the header (test/updates-restart.test.ts).
+      "/api/update/restart",
       // Harness-agnostic machine usage activity, ACP sessions, and optional plan limits.
       "/api/usage",
     ]);

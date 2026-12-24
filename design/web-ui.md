@@ -1947,7 +1947,7 @@ a network call.
 
 | Route | Does |
 | --- | --- |
-| `GET /api/health` | `{ app, version, mode, pid, host, startedAt }`; opens no database. The reuse probe and the door ask it. |
+| `GET /api/health` | `{ app, version, commit, channel, mode, pid, host, startedAt }`; opens no database. The reuse probe and the door ask it. |
 | `GET /api/hub/workspaces` | The inventory the view reads. |
 | `POST /api/fs/list` | One folder of the host: directories only (never a file's name or contents), `realpath`-checked, at most 500 listed from at most 10,000 entries read, with the hidden count and each folder's badges; `denied` for one it cannot read. |
 | `POST /api/hub/workspaces/inspect` | The read-only verdict above, and for an actionable one a single-use consent ticket (five minutes, in memory) bound to a digest of the verdict. |

@@ -1,11 +1,11 @@
 /// <reference path="./semver.d.ts" />
-import { accessSync, constants, existsSync, readFileSync, statfsSync } from "node:fs";
+import { accessSync, constants, existsSync, statfsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { satisfies } from "semver";
 import { readConfig } from "../../config/file.js";
 import { readCurrent } from "../../install/current.js";
-import { defaultBinDir, launcherPath } from "../../install/launcher.js";
+import { defaultBinDir, detectLauncherVersion, launcherPath } from "../../install/launcher.js";
 import { relativeEntrypoint, runtimeDir } from "../../install/types.js";
 import { runningBuild } from "../../package/version.js";
 import { readServerRecords } from "../../ui/running-server.js";
@@ -116,12 +116,15 @@ export function inspectDatabases(home: string, release: RegistryRelease) {
     }
   }
   const hubPath = join(home, "hub.db");
+  /** Set when the inspection stopped early, so `databases` may be missing some. */
+  let inspectionError: string | null = null;
   try {
     if (existsSync(hubPath)) inspect(hubPath, "hub", "hub");
   } catch (error) {
-    blockers.push("Cannot inspect local databases: " + (error as Error).message);
+    inspectionError = "Cannot inspect local databases: " + (error as Error).message;
+    blockers.push(inspectionError);
   }
-  return { databases, liveRuns, blockers, warnings, lastActivityAt: latest ? new Date(latest).toISOString() : null };
+  return { databases, inspectionError, liveRuns, blockers, warnings, lastActivityAt: latest ? new Date(latest).toISOString() : null };
 }
 
 function writable(path: string) {
@@ -149,12 +152,7 @@ export function computeUpdatePreflight(options: PreflightOptions) {
   const comparison = compareBuilds(current, release, options);
   if (!comparison.isUpdate) blockers.push("Cannot install this release: " + comparison.relation);
   const launcher = launcherPath(binDir);
-  let launcherVersion: "v1" | "v2" | null = null;
-  try {
-    const source = readFileSync(launcher, "utf8");
-    if (source.includes("staple-launcher/v2")) launcherVersion = "v2";
-    else if (source.includes("staple-launcher/v1")) launcherVersion = "v1";
-  } catch { /* Report missing and unreadable launchers below. */ }
+  const launcherVersion = detectLauncherVersion(launcher);
   const runtimeWritable = writable(runtime);
   const launcherWritable = writable(launcher) && writable(binDir);
   if (!runtimeWritable) blockers.push("Runtime is not writable: " + runtime);

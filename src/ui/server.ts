@@ -233,7 +233,7 @@ import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, 
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
-import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, type HealthReport, type RunningServer } from "./running-server.js";
+import { STAPLE_RELEASE, findAllWorkspacesServer, readHomeUiToken, type HealthReport, type RestartAnnouncement, type RestartReply, type RunningServer } from "./running-server.js";
 import { configuredHumanName } from "../mcp-view-actions.js";
 import { flagStates, labFlag, type FlagState } from "../core/labs-registry.js";
 import { unifiedWorkflowOn } from "../core/unified-workflow.js";
@@ -250,6 +250,13 @@ export interface UiServerOptions {
    * workspace. `/` when absent. Only the banner reads it; every route is unchanged.
    */
   landing?: string;
+  /** How this process restarts for an update. Absent (an embedder, a test): it says it cannot. */
+  restart?: ServerRestart;
+  /**
+   * This server takes over from one an update stopped. Until `/api/health` has answered it opens
+   * no database, for itself or for a page, so a runtime that fails that check has migrated none.
+   */
+  afterUpdate?: boolean;
   /** Caller-managed credential (the CLI's persistent ~/.staple/ui-token). Absent = per-process random. */
   token?: string;
   /** Tests only: the automatic-sync timing and transport. Production passes nothing. */
@@ -264,6 +271,29 @@ export interface UiServerOptions {
   /** Tests only: the provider adapters discovery and the integration routes read through. Production uses the installed gh. */
   discoveryFactories?: ReadonlyMap<string, AdapterFactory>;
 }
+
+/** What `POST /api/update/restart` needs from whoever owns the process. */
+export interface ServerRestart {
+  /** Whether a launcher that starts the next runtime itself runs this process. */
+  supervised: boolean;
+  /**
+   * The step that ends this process for the selected runtime, or null when a person has to
+   * restart it. Asked when the request arrives; run once the announcement had time to be seen.
+   */
+  plan(): (() => void) | null;
+  /** Tests only: how long the announcement stands before the server stops. */
+  graceMs?: number;
+}
+
+/**
+ * How long a restarting server still answers. A page asks every 1.5 seconds, so each open one
+ * hears that this is an update and not a lost connection.
+ */
+const RESTART_GRACE_MS = 1_750;
+/** How long requests in progress may take to finish once the server stops accepting new ones. */
+const RESTART_DRAIN_MS = 1_000;
+/** When a server that took over opens its databases if nobody asked for its health. */
+const AFTER_UPDATE_WAIT_MS = 10_000;
 
 interface StoreHandle {
   slug: string;
@@ -284,6 +314,8 @@ export interface UiHandle {
   /** Per-process bearer token. A new process means a new token by design. */
   token: string;
   server: Server;
+  /** The update restart this server was asked for and is about to make, or null. */
+  restartAnnounced(): RestartAnnouncement | null;
   close(): void;
 }
 
@@ -946,6 +978,11 @@ const UNREADABLE_RETRY_MS = 30_000;
 export function startUiServer(options: UiServerOptions): UiHandle {
   /** When this server started: `/api/health` reports it, so a restart reads as a new server. */
   const startedAt = new Date().toISOString();
+  const build = runningBuild();
+  let restartAnnounced: RestartAnnouncement | null = null;
+  let closed = false;
+  /** Drops the restart that is under way, whichever of its two waits it is in. */
+  let cancelRestart: (() => void) | null = null;
   const stores = new Map<string, StoreHandle>();
   /** The list path each hub-mode store was opened from, by slug: what `reconcile` compares. */
   const openedFrom = new Map<string, string>();
@@ -1562,6 +1599,74 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     const said = req.headers["x-staple-page-origin"];
     const origin = typeof said === "string" && said !== "" ? said : req.headers.origin;
     return typeof origin === "string" && origin !== "" && origin !== "null" && !writeOrigins().includes(origin);
+  }
+
+  /**
+   * Whether this computer itself sent `req`: over loopback, to a loopback name, and neither from
+   * a page open on another device nor through a forwarder that says whom it speaks for.
+   */
+  function fromThisComputer(req: IncomingMessage): boolean {
+    const address = (req.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+    const forwarded = ["forwarded", "x-forwarded-for", "x-forwarded-host"].some((name) => req.headers[name] !== undefined);
+    return isLoopbackHost(address) && isLoopbackHost(req.headers.host) && !forwarded && !viewedRemotely(req);
+  }
+
+  /**
+   * `POST /api/update/restart`: the updater asking this server to make way for the runtime it
+   * selected. The answer goes out first, then the announcement stands for a moment, then the
+   * server finishes what it is doing and the process ends. A server that cannot restart itself
+   * announces nothing and keeps serving: its pages would wait for an update that never comes.
+   */
+  async function restartForUpdate(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const header = req.headers["x-staple-token"];
+    if (typeof header !== "string" || !tokenMatches(header) || !fromThisComputer(req)) {
+      deny(res, 403, "forbidden", "A restart can only be asked for from this computer, with the UI token in X-Staple-Token.");
+      return;
+    }
+    let body: Record<string, unknown> | null;
+    try {
+      body = await readBody(req);
+    } catch {
+      body = null;
+    }
+    const { targetVersion, targetCommit = null, startedAt: asked = new Date().toISOString() } = body ?? {};
+    if (typeof targetVersion !== "string" || targetVersion === "" || (targetCommit !== null && typeof targetCommit !== "string") || typeof asked !== "string") {
+      deny(res, 400, "validation", "Expected { targetVersion, targetCommit?, startedAt? }.");
+      return;
+    }
+    const end = options.restart?.plan() ?? null;
+    const reply: RestartReply = {
+      ok: true,
+      supervised: options.restart?.supervised ?? false,
+      restarting: end !== null,
+      pid: process.pid,
+    };
+    if (end !== null && restartAnnounced === null && !closed) {
+      restartAnnounced = { targetVersion, targetCommit, startedAt: asked };
+      const grace = setTimeout(() => stopAccepting(end), options.restart?.graceMs ?? RESTART_GRACE_MS);
+      cancelRestart = () => clearTimeout(grace);
+    }
+    json(res, 202, reply);
+  }
+
+  /** Close the listening socket, let the requests in progress finish within a bound, then `done`. */
+  function stopAccepting(done: () => void): void {
+    const idle = setInterval(() => server.closeIdleConnections(), 25);
+    let settled = false;
+    const settle = () => {
+      settled = true;
+      clearInterval(idle);
+      clearTimeout(limit);
+    };
+    const finish = () => {
+      if (settled) return;
+      settle();
+      done();
+    };
+    const limit = setTimeout(finish, RESTART_DRAIN_MS);
+    // Closing the server drops its connections, which would otherwise finish the drain.
+    cancelRestart = settle;
+    server.close(finish);
   }
 
   /**
@@ -2887,6 +2992,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
          */
         const expected =
           url.pathname === "/api/action" ||
+          url.pathname === "/api/update/restart" ||
           url.pathname === "/api/issue/status" ||
           url.pathname === "/api/issue/update" ||
           url.pathname === "/api/sources/verify" ||
@@ -3153,6 +3259,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
+          // The process is about to end, and nothing was written.
+          url.pathname !== "/api/update/restart" &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
           url.pathname !== "/api/attention/dismiss"
         ) {
@@ -3166,6 +3274,11 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             }
             void bodyWorkspace(req).then((named) => autoSync.postWrite(named));
           });
+        }
+        if (options.afterUpdate && startBackground !== null && url.pathname !== "/api/health" && url.pathname !== "/api/update/restart") {
+          const message = "Staple is starting after an update. Try again in a moment.";
+          json(res, 503, { error: message, message, code: "starting", retryable: true }, { "retry-after": "1" });
+          return;
         }
         // Behind a Labs experiment that is off: refused here, after who and how may call it.
         await assertRouteGate(req, url);
@@ -3183,14 +3296,24 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const health: HealthReport = {
           app: "staple",
           version: STAPLE_RELEASE,
+          commit: build.commit ?? null,
+          channel: build.channel,
           mode: options.hub ? "hub" : "workspace",
           pid: process.pid,
           host: { name: hostname(), remote: viewedRemotely(req) },
           startedAt,
         };
+        // Whoever asked for the restart has its answer: the databases may be opened from here on.
+        res.once("finish", () => startBackground?.());
         json(res, 200, health);
         return;
       }
+
+      if (url.pathname === "/api/update/restart") {
+        await restartForUpdate(req, res);
+        return;
+      }
+
 
       /**
        * Automatic budget collection. One service method per route, the same
@@ -7817,6 +7940,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    */
   function describeMode(): string {
     if (options.hub) return "all workspaces";
+    // Naming the workspace opens it.
+    if (options.afterUpdate) return "one workspace";
     try {
       return `workspace "${handleFor().slug}"`;
     } catch (error) {
@@ -7848,7 +7973,11 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       budgetCollectInFlight = false;
     }
   }
-  server.listen(options.port, "127.0.0.1", () => {
+  let backgroundWait: NodeJS.Timeout | undefined;
+  /** Set until the background work has started or the server has closed. */
+  let startBackground: (() => void) | null = () => {
+    startBackground = null;
+    clearTimeout(backgroundWait);
     /**
      * S10: the startup and long-running-session triggers, both of them, here.
      *
@@ -7860,11 +7989,15 @@ export function startUiServer(options: UiServerOptions): UiHandle {
      */
     autoSync.startup();
     autoSync.startSession();
-    stopFleetSync = startFleetSyncLoop(stapleHome(), runningBuild());
-    stopUpdateChecks = startUpdateChecks(stapleHome(), runningBuild());
+    stopFleetSync = startFleetSyncLoop(stapleHome(), build);
+    stopUpdateChecks = startUpdateChecks(stapleHome(), build);
     incoming.refresh.start(incoming.preferences().minutes);
     // No startup collection, even with an enabled hub.
     if (budgetCollectIntervalMs > 0) budgetTimer = setInterval(collectConfiguredBudget, budgetCollectIntervalMs).unref();
+  };
+  server.listen(options.port, "127.0.0.1", () => {
+    if (options.afterUpdate) backgroundWait = setTimeout(() => startBackground?.(), AFTER_UPDATE_WAIT_MS).unref();
+    else startBackground?.();
     const mode = describeMode();
     // The token rides in the URL because that URL is the only way into the page.
     const path = options.hub && options.landing ? options.landing : "/";
@@ -7875,7 +8008,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
   return {
     token,
     server,
+    restartAnnounced: () => restartAnnounced,
     close() {
+      closed = true;
+      cancelRestart?.();
+      startBackground = null;
+      clearTimeout(backgroundWait);
       /**
        * S10: FIRST, before the stores are closed.
        *
