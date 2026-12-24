@@ -193,9 +193,9 @@ describe("GET /v1/repos/{repoId}/snapshot", () => {
    */
   it("folds two devices' marks on a ticket's criteria to one state in either order", async () => {
     const other = "device-other";
-    const tokens = { [DEVICE]: token, [other]: await seedRepo(REPO, other) };
+    const tokens: Record<string, string> = { [DEVICE]: token, [other]: await seedRepo(REPO, other) };
     const mark = (criterion: string, verdict: string, markedBy: string) => ({ criterion, verdict, evidence: ["x"], note: null, markedBy, runId: null, markedAt: "2026-10-01T00:00:00.000Z" });
-    const marks = { [DEVICE]: { criterion1: mark("Tests pass", "met", "a") }, [other]: { criterion2: mark("Docs written", "unmet", "b") } };
+    const marks: Record<string, Record<string, unknown>> = { [DEVICE]: { criterion1: mark("Tests pass", "met", "a") }, [other]: { criterion2: mark("Docs written", "unmet", "b") } };
     const seq: Record<string, number> = { [DEVICE]: 0, [other]: 0 };
     for (const [entityId, order] of [["ticket-1", [DEVICE, other]], ["ticket-2", [other, DEVICE]]] as const) {
       for (const device of order) {
