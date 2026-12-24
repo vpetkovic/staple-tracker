@@ -413,6 +413,12 @@ describe("the Updating overlay", () => {
     const back = { targetVersion: "0.3.0", fromVersion: "0.4.0", since: NOW };
     expect(words(draw(<UpdatingOverlayView view={restarting({ restart: back, progress: job() })} address="x" elapsedMs={0} />))).toMatch(/Going back to v0\.3\.0 The new version did not pass/);
     expect(words(draw(<UpdatingOverlayView view={restarting({ restart: back, progress: job({ targetVersion: "0.3.0" }) })} address="x" elapsedMs={0} />))).toMatch(/Going back to v0\.3\.0 Staple is restarting/);
+    // A prerelease precedes its final release: moving from 0.5.0-nightly.* to 0.5.0 is an update, not going back.
+    expect(isOlder("0.5.0-nightly.20261223.0", "0.5.0")).toBe(true);
+    expect(isOlder("0.5.0", "0.5.0-nightly.20261223.0")).toBe(false);
+    expect(isOlder("0.5.0-nightly.20261223.9", "0.5.0-nightly.20261223.10")).toBe(true);
+    const promote = { targetVersion: "0.5.0", fromVersion: "0.5.0-nightly.20261223.0", since: NOW };
+    expect(words(draw(<UpdatingOverlayView view={restarting({ restart: promote })} address="x" elapsedMs={0} />))).toContain("Updating to v0.5.0");
   });
 
   it("covers an inert shell, and the rail stays quiet about the connection", async () => {

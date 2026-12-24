@@ -69,6 +69,16 @@ describe("the status band", () => {
   it("says why a stable release older than the nightly here is no update", () => {
     const status = updateStatus({ state: "current", available: false, releases: [], running: { version: "0.5.0-nightly.20261201.1", channel: "nightly" } });
     expect(bandState(updateViewOf({ status }))).toEqual({ chip: "Nothing newer", tone: "ok", reason: "You run v0.5.0-nightly.20261201.1. Staple moves to stable when it has a newer release." });
+    // Same core version: stable 0.5.0 is newer than 0.5.0-nightly.*, so switching to nightly shows Nothing newer.
+    const onStable = updateStatus({
+      state: "current",
+      available: false,
+      releases: [],
+      running: { version: "0.5.0", channel: "stable" },
+      config: { ...updateStatus().config, channel: "nightly" },
+      latest: { ...updateStatus().latest!, version: "0.5.0-nightly.20261223.0", channel: "nightly" },
+    });
+    expect(bandState(updateViewOf({ status: onStable }))).toEqual({ chip: "Nothing newer", tone: "ok", reason: "You run v0.5.0. Staple moves to nightly when it has a newer release." });
   });
 
   it("says the day of the last check", () => {

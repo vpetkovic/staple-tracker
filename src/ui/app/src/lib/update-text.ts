@@ -27,13 +27,33 @@ import type { UpdateView } from "./update";
 
 export const versionText = (version: string): string => `v${version}`;
 
-/** Whether `a` comes before `b`. Only for choosing words: what may be installed is the server's to decide. */
+/** Whether `a` comes before `b` in SemVer order (a prerelease precedes its final release). Only for choosing words: what may be installed is the server's to decide. */
 export function isOlder(a: string, b: string): boolean {
-  const parts = (version: string) => version.split(/[.-]/).map((part) => (/^\d+$/.test(part) ? Number(part) : 0));
-  const [left, right] = [parts(a), parts(b)];
-  for (let at = 0; at < Math.max(left.length, right.length); at += 1) {
-    const difference = (left[at] ?? 0) - (right[at] ?? 0);
+  const split = (version: string) => {
+    const clean = version.split("+", 1)[0]!;
+    const dash = clean.indexOf("-");
+    const core = (dash < 0 ? clean : clean.slice(0, dash)).split(".").map((part) => (/^\d+$/.test(part) ? Number(part) : 0));
+    const pre = dash < 0 ? [] : clean.slice(dash + 1).split(".");
+    return { core, pre };
+  };
+  const [left, right] = [split(a), split(b)];
+  for (let at = 0; at < Math.max(left.core.length, right.core.length); at += 1) {
+    const difference = (left.core[at] ?? 0) - (right.core[at] ?? 0);
     if (difference !== 0) return difference < 0;
+  }
+  if (left.pre.length === 0) return false;
+  if (right.pre.length === 0) return true;
+  for (let at = 0; at < Math.max(left.pre.length, right.pre.length); at += 1) {
+    const lp = left.pre[at];
+    const rp = right.pre[at];
+    if (lp === undefined) return true;
+    if (rp === undefined) return false;
+    if (lp === rp) continue;
+    const ln = /^\d+$/.test(lp);
+    const rn = /^\d+$/.test(rp);
+    if (ln && rn) return Number(lp) < Number(rp);
+    if (ln !== rn) return ln;
+    return lp < rp;
   }
   return false;
 }
