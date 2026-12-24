@@ -64,12 +64,12 @@ function stateOf(facts: ReturnType<typeof localFacts>, blocked: boolean, now = D
       !sameBuild(facts.running, { version: progress.targetVersion })) return "failed";
   if (progress?.state === "waiting" && (active || downloadedRelease)) return "waiting";
   if (downloadedRelease && downloadedRelease.version !== facts.running.version) return "ready";
-  if (facts.updatedBannerUntil && Date.parse(facts.updatedBannerUntil) > now) return "updated";
   if (facts.checkFailed) return "check_failed";
   if (facts.available && latest) {
     if (facts.skippedVersion === latest.version) return "skipped";
     return blocked ? "blocked" : "available";
   }
+  if (facts.updatedBannerUntil && Date.parse(facts.updatedBannerUntil) > now) return "updated";
   return facts.consent === "on" ? "current" : facts.consent;
 }
 
