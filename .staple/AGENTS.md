@@ -299,8 +299,10 @@ Every claim you hold is an **attempt**, recorded for you: checkout opens one, an
   accepts a shared name.
 - **Session attribution.** Staple reads the harness and session from Claude
   Code, Codex and Antigravity shells by itself. Where an assist stop hook is
-  installed, your session connects to the ticket when your turn ends, with nothing
-  to pair. With `staple acp`, the injected MCP server also supplies the model.
+  installed, your session connects to the ticket you hold when your turn ends, with
+  nothing to pair. A ticket finished before that first stop reads `ended` and keeps
+  its usage, and a session with `STAPLE_RUN_TICKET` set never connects. Both are
+  normal. With `staple acp`, the injected MCP server also supplies the model.
   Keep your writer identity. Leave existing servers, hooks and usage capture settings
   alone. Staple reads token use from the harness, so never estimate it on a ticket.
   Supply only known details on checkout. Never infer the billing provider or account

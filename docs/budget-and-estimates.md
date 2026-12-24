@@ -146,21 +146,27 @@ staple budget setup --claude-account work
 
 ```text
 error(validation): Refusing to set up budget collection without --yes. Nothing was changed. The plan:
-  + capture         Turn budget capture on (`telemetry.budgetCapture` in config.json).
+  + capture         Turn budget capture on, including local token counts from Claude transcripts and Codex rollouts.
   + claude_binding  Bind ~/.claude to work (anthropic).
   + statusline      ~/.claude/settings.json does not exist; it will be created with a status line that records readings and prints nothing.
   - codex_binding   No account for ~/.codex: pass --codex-account to collect from it.
-  - watcher         No Codex account, so no watcher.
+  + watcher         Install and load a launch agent that runs `~/.local/bin/staple budget collect` every 5 min, logging to ~/.staple/logs/budget-collect.agent.log.
 Re-run with --yes to apply it.
 ```
 
-With `--yes`, setup turns capture on, names the account each harness spends from,
-puts a small recording step in front of your Claude status line (your settings
-file is backed up first), and, with `--codex-account`, installs a watcher that
-reads Codex sessions every five minutes (on macOS; elsewhere it prints a cron
-line to add). `staple budget unsetup --yes` puts all of
-it back exactly. **Settings → Usage** in the web UI does the same with a
-confirmation at each step.
+That is the plan on macOS. If `staple install` already turned capture on, its line
+starts with `=` and changes nothing. With `--yes`, setup turns capture on, names the account
+each harness spends from and puts a small recording step in front of your Claude
+status line (your settings file is backed up first).
+
+It also installs a watcher that runs `staple budget collect` every five minutes,
+whichever accounts you name. Each run reads new Claude Code transcripts and Codex
+session files for tokens. Codex plan limits still need `--codex-account`. Pass
+`--no-watcher` to leave the watcher out. Off macOS setup installs none and prints a
+cron line to add instead.
+
+`staple budget unsetup --yes` puts all of it back exactly. **Settings → Usage** in
+the web UI does the same with a confirmation at each step.
 
 Then read it:
 
@@ -260,7 +266,10 @@ of an account limit is left. Only the readings in section 6 do.
 Staple keeps counts, costs, times, model names and hashed ids. It discards prompts,
 replies and paths as it reads, and none of this leaves the machine.
 `staple budget capture off` stops all of it, turn counts included. The earlier
-figures stay on disk and are hidden until you turn capture back on.
+figures stay on disk. The **Usage** page and the session line on a ticket or run hide
+them until you turn capture back on. Earlier [ACP readings](#usage-from-acp-agents)
+are the exception. `staple acp usage`, `staple attempt` and their MCP twins
+`list_acp_usage` and `get_attempt` still return those with capture off.
 
 ### Usage from ACP agents
 
@@ -290,7 +299,7 @@ can count the same work twice.
 ACP usage fields are optional. Missing measurements stay unknown. Staple stores
 the readings locally, with a hashed session id. It discards prompts, tool
 content and arbitrary metadata. `staple budget capture off` stops collection
-and leaves existing readings in place.
+and leaves existing readings in place, where the commands above still read them.
 
 ### Usage reported by a host
 
@@ -318,9 +327,11 @@ JSON
 ```
 
 Use the session id the agent checked out with, so the usage lands on its ticket.
-Sending the same `requestId` again adds nothing. `inputTokens` leaves out cached
-tokens. `costProvenance` is `reported`, `api_equivalent` or `model_priced`, the
-three labels above in that order. Send token counts, a complete cost, or both.
+To retry, send the same event again with its original `requestId` and `observedAt`.
+Staple keeps one row. A new `requestId` counts the request twice, and a later
+`observedAt` moves it to that time, which can take it off its ticket. `inputTokens`
+leaves out cached tokens. `costProvenance` is `reported`, `api_equivalent` or
+`model_priced`, the three labels above in that order. Send token counts, a complete cost, or both.
 [Host usage on stdin](../design/execution-telemetry.md#host-usage-on-stdin) defines
 every field.
 

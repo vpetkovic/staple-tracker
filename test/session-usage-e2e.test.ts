@@ -26,11 +26,19 @@ let home: string;
 let repo: string;
 let launcher: string;
 let ui: UiHandle | undefined;
-/** The command each client's settings file runs on Stop. */
+/** The command each client's settings file runs on Stop, read back from that file. */
 let hooks: Record<Client, string>;
 
 const HARNESS = { claude: "claude_code", codex: "codex", antigravity: "antigravity" } as const;
 const SESSION_ENV = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID", antigravity: "ANTIGRAVITY_CONVERSATION_ID" } as const;
+/** Where each client looks for its user hooks, and where in that file its Stop command is. */
+const SETTINGS: Record<Client, { file: string; stopCommands: (settings: Json) => string[] }> = {
+  claude: { file: ".claude/settings.json", stopCommands: (s) => s.hooks.Stop.flatMap((group: Json) => group.hooks.map((hook: Json) => hook.command)) },
+  codex: { file: ".codex/hooks.json", stopCommands: (s) => s.hooks.Stop.flatMap((group: Json) => group.hooks.map((hook: Json) => hook.command)) },
+  antigravity: { file: ".gemini/config/hooks.json", stopCommands: (s) => s.staple.Stop.map((hook: Json) => hook.command) },
+};
+/** Each client's "you may stop", byte for byte. Claude Code and Codex read silence as that. */
+const ALLOW = { claude: "", codex: "", antigravity: '{"decision":"allow"}\n' } as const;
 const codeOf = (client: Client, session: string) => sessionRefOf(HARNESS[client], session).slice(-8);
 const now = () => new Date().toISOString();
 
@@ -49,8 +57,12 @@ beforeEach(async () => {
   chmodSync(launcher, 0o755);
   await git(repo, "init", "--quiet");
   await staple(["init", "--slug", "demo"]);
-  const install = async (client: Client) =>
-    (await staple(["run", "hook", "install", client, "--user", "--assist", "--staple", launcher])).command as string;
+  const install = async (client: Client) => {
+    const { command } = await staple(["run", "hook", "install", client, "--user", "--assist", "--staple", launcher]);
+    const written = SETTINGS[client].stopCommands(JSON.parse(readFileSync(join(root, SETTINGS[client].file), "utf8")));
+    expect(written).toEqual([command]);
+    return written[0]!;
+  };
   hooks = { claude: await install("claude"), codex: await install("codex"), antigravity: await install("antigravity") };
 }, 60_000);
 
@@ -96,7 +108,7 @@ function agent(client: Client, session: string, { cwd = repo, name = "worker" }:
       const before = version();
       const done = await spawnAsync("sh", ["-c", hooks[client]], { cwd, env: bareEnv({ STAPLE_HOME: home, ...env }), input: JSON.stringify(payload) });
       expect(done.status, done.stderr).toBe(0);
-      expect(done.stdout).not.toMatch(/block|continue"|failed/);
+      expect(done.stdout).toBe(ALLOW[client]);
       if (!scan) return;
       // The hook has answered; its detached scan rewrites the cursor, then lets go of its lock.
       const lock = join(home, "telemetry", client === "claude" ? "claude-collect.lock" : "collect.lock");
@@ -149,8 +161,8 @@ const tokenCount = (total: number) => ({ type: "event_msg", timestamp: now(), pa
   rate_limits: { limit_id: "codex", primary: { used_percent: 12, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 3600 }, secondary: null },
 } });
 
-const hostEvent = (event: Json) => ({ schemaVersion: 1, observedAt: now(), ...event });
-const ingest = (event: Json) => run(["budget", "ingest", "--source", "host-usage", "--json"], { input: JSON.stringify(hostEvent(event)) });
+const hostEvent = (event: Json) => JSON.stringify({ schemaVersion: 1, observedAt: now(), ...event });
+const ingest = (payload: string) => run(["budget", "ingest", "--source", "host-usage", "--json"], { input: payload });
 
 /** What this machine has stored, whatever capture says now. */
 function stored() {
@@ -250,6 +262,52 @@ it("keeps parallel sessions in sibling worktrees each on their own ticket, and a
   expect(await usage()).toMatchObject({ tokens: 83, costs: [nativeCost(3)] });
 }, 60_000);
 
+it("settles two sessions of one client that stop at the same moment, each on its own ticket", async () => {
+  await staple(["budget", "capture", "on"]);
+  const workers = await Promise.all(["left", "right"].map(async (name) => ({ name, ref: await newTicket(name), ...agent("codex", name, { name }) })));
+  for (const [i, { name, ref, checkout }] of workers.entries()) {
+    await checkout(ref);
+    append(rollout("sessions", name), sessionMeta(name), tokenCount(30 + i));
+  }
+  // Every Codex scan logs one line, whether it read or found the lock taken, so both are over at two.
+  const log = join(home, "logs", "budget-collect.log");
+  const scans = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Json) : []);
+  expect(scans()).toEqual([]);
+  await Promise.all(workers.map(({ stop }) => stop(false)));
+  await vi.waitFor(() => {
+    expect(scans()).toHaveLength(2);
+    expect(existsSync(join(home, "telemetry", "collect.lock"))).toBe(false);
+  }, { timeout: 15_000, interval: 50 });
+  expect(scans().flatMap((scan) => scan.errors)).toEqual([]);
+
+  for (const [i, { ref, code }] of workers.entries()) {
+    expect(await sessionOf(ref)).toMatchObject({ state: "connected", code, usage: { tokens: 30 + i, shared: false } });
+  }
+  expect((await hookStatus("codex")).sessions.map((row: Json) => [row.code, row.connected]).sort())
+    .toEqual(workers.map(({ code }) => [code, true]).sort());
+  expect(await usageOf("codex")).toMatchObject({ tokens: 61, sessions7d: 2, turns7d: 2 });
+}, 60_000);
+
+it("shows a ticket finished before its session's first stop as ended, with the usage it was worked with", async () => {
+  await staple(["budget", "capture", "on"]);
+  const ref = await newTicket("Done in one turn");
+  const session = "one-turn";
+  const worker = agent("claude", session);
+  await worker.checkout(ref);
+  append(transcript(session), message(session, "a", 4), costState(session, 0.5));
+  await staple(["checkpoint", ref, "--done", "all of it", "--next", "none", "--files", "none"]);
+  await staple(["done", ref]);
+  // Said after the ticket was let go, so it is the session's and not the ticket's.
+  append(transcript(session), message(session, "b", 9));
+  const ended = { state: "ended", assist: null, provider: "Claude Code", code: worker.code, seen: null };
+  expect(await sessionOf(ref)).toMatchObject({ ...ended, usage: null });
+
+  await worker.stop();
+  expect(await sessionOf(ref)).toMatchObject({ ...ended, usage: { tokens: 24, outputTokens: 4, shared: false, sessionCost: nativeCost(0.5) } });
+  expect((await hookStatus("claude")).sessions).toMatchObject([{ code: worker.code, connected: false }]);
+  expect(await usageOf("claude")).toMatchObject({ tokens: 24 + 29, sessions7d: 1, turns7d: 1 });
+}, 60_000);
+
 it.each([
   // One attempt, worked by both sessions, so it holds what both spent on it.
   ["the same agent claims it again from a new session", "worker", [], 21 + 22 + 25],
@@ -279,6 +337,23 @@ it.each([
   await first.stop();
   expect(await sessionOf(ref)).toMatchObject({ state: "connected", code: second.code, usage: { tokens } });
   expect(await usageOf("claude")).toMatchObject({ tokens: 21 + 22 + 25, sessions7d: 2 });
+}, 60_000);
+
+it("keeps a session paired by hand on the ticket its agent claims again, until it is unpaired", async () => {
+  const ref = await newTicket("Paired");
+  const first = agent("claude", "first");
+  const second = agent("claude", "second");
+  await first.checkout(ref);
+  await first.stop(false);
+  const byCode = ["--provider", "claude", "--code", first.code];
+  expect(await staple(["run", "hook", "pair", ref, ...byCode])).toMatchObject({ paired: true, code: first.code });
+
+  await second.checkout(ref);
+  await second.stop(false);
+  expect(await sessionOf(ref)).toMatchObject({ state: "connected", code: first.code });
+
+  await staple(["run", "hook", "unpair", ...byCode]);
+  expect(await sessionOf(ref)).toMatchObject({ state: "connected", code: second.code });
 }, 60_000);
 
 it("counts an archived Codex rollout through a counter reset with no account linked, and stores no plan limit", async () => {
@@ -317,10 +392,15 @@ it("connects an Antigravity conversation and shows the usage its host reports as
   await worker.stop(false);
   expect(await sessionOf(ref)).toMatchObject({ state: "connected", usage: null });
 
-  const event = { harness: "antigravity", sessionId: session, requestId: "one", model: "gemini-4",
-    inputTokens: 25, cacheReadTokens: 40, outputTokens: 10, costAmount: 0.02, costCurrency: "USD", costProvenance: "model_priced" };
-  // A host that retries reports the same request again.
-  for (let i = 0; i < 2; i++) expect(JSON.parse((await ingest(event)).stdout)).toEqual({ source: "host", storedCount: 1 });
+  const payload = hostEvent({ harness: "antigravity", sessionId: session, requestId: "one", model: "gemini-4",
+    inputTokens: 25, cacheReadTokens: 40, outputTokens: 10, costAmount: 0.02, costCurrency: "USD", costProvenance: "model_priced" });
+  // A host that retries sends the same bytes again.
+  for (let i = 0; i < 2; i++) {
+    const sent = await ingest(payload);
+    expect(sent.status, sent.stderr).toBe(0);
+    expect(JSON.parse(sent.stdout)).toEqual({ source: "host", storedCount: 1 });
+    expect(stored().requests.map((row) => row.observed_at)).toEqual([JSON.parse(payload).observedAt]);
+  }
 
   const cost = { amount: 0.02, currency: "USD", costProvenance: "model_priced" };
   const tokens = { tokens: 75, inputTokens: 25, cacheReadTokens: 40, outputTokens: 10 };
@@ -329,7 +409,7 @@ it("connects an Antigravity conversation and shows the usage its host reports as
   expect(JSON.stringify(stored())).not.toContain("private-");
 }, 60_000);
 
-it("keeps currencies apart, and stores nothing more once capture is off", async () => {
+it("keeps currencies apart, stores nothing more and hides what it has once capture is off, and shows it again after", async () => {
   await staple(["budget", "capture", "on"]);
   const worker = agent("claude", "dollars");
   const ref = await newTicket("Two currencies");
@@ -338,8 +418,8 @@ it("keeps currencies apart, and stores nothing more once capture is off", async 
   append(transcript("more-dollars"), message("more-dollars", "b", 2), costState("more-dollars", 2));
   await worker.stop();
   const euros = { harness: "opencode", sessionId: "euros", totalTokens: 30, costAmount: 4, costCurrency: "EUR", costProvenance: "reported" };
-  for (const requestId of ["one", "two"]) expect((await ingest({ ...euros, requestId })).status).toBe(0);
-  expect((await ingest({ ...euros, sessionId: "other", requestId: "three", costAmount: 1, costCurrency: "USD" })).status).toBe(0);
+  for (const requestId of ["one", "two"]) expect((await ingest(hostEvent({ ...euros, requestId }))).status).toBe(0);
+  expect((await ingest(hostEvent({ ...euros, sessionId: "other", requestId: "three", costAmount: 1, costCurrency: "USD" }))).status).toBe(0);
 
   const before = await usage();
   expect(before).toMatchObject({ capture: true, tokens: 21 + 22 + 90 });
@@ -347,6 +427,9 @@ it("keeps currencies apart, and stores nothing more once capture is off", async 
   expect(before.costs).toEqual(expect.arrayContaining([
     nativeCost(3.5), { amount: 8, currency: "EUR", costProvenance: "reported" }, { amount: 1, currency: "USD", costProvenance: "reported" },
   ]));
+
+  const measured = await sessionOf(ref);
+  expect(measured).toMatchObject({ state: "connected", usage: { tokens: 21, sessionCost: nativeCost(1.5) } });
 
   const kept = stored();
   expect([kept.requests.length, kept.sessionCosts.length]).toEqual([5, 2]);
@@ -356,11 +439,22 @@ it("keeps currencies apart, and stores nothing more once capture is off", async 
   await worker.stop(false);
   await agent("codex", "quiet").stop(false);
   await staple(["budget", "collect"]);
-  const refused = await ingest({ ...euros, requestId: "four" });
+  const refused = await ingest(hostEvent({ ...euros, requestId: "four" }));
   expect(refused.status).toBe(2);
   expect(refused.stderr).toContain("Enable budget capture");
   expect(stored()).toEqual(kept);
   expect(await usage()).toMatchObject({ capture: false, tokens: null, costs: [] });
+  expect(await sessionOf(ref)).toMatchObject({ state: "connected", code: worker.code, usage: null });
+
+  // Nothing was deleted: turning capture on again shows the same figures before anything is collected.
+  await staple(["budget", "capture", "on"]);
+  expect((await sessionOf(ref)).usage).toEqual(measured.usage);
+  // The stops above made Claude the latest agent, which only moves its cost up the list.
+  const after = await usage();
+  expect(after).toMatchObject({ capture: true, tokens: before.tokens });
+  expect(after.costs).toHaveLength(before.costs.length);
+  expect(after.costs).toEqual(expect.arrayContaining(before.costs));
+  expect(stored()).toEqual(kept);
 }, 60_000);
 
 it("connects a session without ever storing usage while capture was never turned on", async () => {

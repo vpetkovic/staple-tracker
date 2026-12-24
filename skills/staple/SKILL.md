@@ -165,12 +165,16 @@ itself. Your part is to check the ticket out from your own session.
   a worker started inside another agent passes both explicitly.
 - **The first stop connects it.** With an assist hook installed (`claude`, `codex`,
   `antigravity`), the ticket reads *Identified* after checkout and *Connected* once a turn
-  ends. A worker that finishes in one turn needs nothing else. Never pair a session as a
-  routine step. *Observation only* means the hook just records turns, and
-  *Session not reported* means the checkout named no session. Neither blocks work.
+  ends with the ticket still held. A ticket finished before that first stop reads *Last
+  session* (`ended`) and keeps its measured usage. A driven session (`STAPLE_RUN_TICKET`
+  is set) never connects. Both are normal. Never pair a session as a routine step.
+  *Observation only* means the hook just records turns, and *Session not reported* means
+  the checkout named no session. Neither blocks work.
 - **Many sessions are normal.** Each stop connects only the tickets its own session
   holds, so parallel workers in sibling worktrees stay apart. After a takeover or a
-  second claim the newer session is shown, and a late stop from the old one changes nothing.
+  second claim the newer session is shown, and a late stop from the old one changes
+  nothing. A manual pairing on the same attempt wins over a second claim until it is
+  unpaired or expires.
 - **Reminders are opt-in.** Only when a person asks for checkpoint prompts, run
   `staple run hook pair <ref> --provider codex --remind` (or `claude`, `antigravity`) from
   the session's own shell, within 15 minutes of its last stop. Without `--remind` it

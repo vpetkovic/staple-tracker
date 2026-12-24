@@ -74,7 +74,16 @@ End a turn in Gemini, then run `staple run hook status gemini`. Look for
 
 With an assist hook there is nothing to pair. The agent checks the ticket out,
 Staple records which session did it, and that session's next stop connects the
-two. A worker that finishes in a single turn is connected when that turn ends.
+two while the worker still holds the ticket.
+
+Two cases never show **Connected**, and neither needs fixing.
+
+- A worker that finishes or releases the ticket before its first stop. The ticket
+  shows **Last session** (`ended`) with that session's code and the usage measured
+  while it held the ticket.
+- A session [`staple run drive`](runs.md#2-choose-how-it-is-driven) started, which has
+  `STAPLE_RUN_TICKET` set. The driver looks after it, so an assist hook ignores its
+  stops. The next `staple budget collect` reads its usage.
 
 Staple reads the session id each client exports to its shells when the agent runs
 `staple checkout`, or when the holder comments or writes a checkpoint. It stores
@@ -94,16 +103,22 @@ and the checkout goes ahead.
 
 | Session | Meaning |
 | --- | --- |
-| **Connected** | Its stop hook has reported a turn. |
+| **Connected** | Its stop hook has reported a turn, or you paired it by hand. |
 | **Identified · waiting for first stop** | Staple knows the session. It connects when the turn ends. |
 | **Identified** | Staple knows the session, but no assist hook is installed to connect it, or the client has none. |
 | **Observation only** | The installed hook only records delivery. For a client that supports assistance, switch it to Assist to connect sessions. |
 | **Session not reported** | A person holds the ticket, or the shell named no session. |
 | **Paused** | The attempt or its run is paused. |
-| **Last session** | Nobody holds the ticket now. |
+| **Last session** | Nobody holds the ticket now. The last session's usage stays on it. |
 
 If another session claims the ticket, that newer session is the one shown. A late
 stop from the old session does not take the ticket back.
+
+A session you [paired by hand](#request-reminders-or-pair-a-session-by-hand) is the
+exception. When the same agent claims the ticket again from a new session, the attempt
+continues, and the paired session stays the one shown until you unpair it or the
+pairing expires. A takeover by another agent starts a new attempt, which the old
+pairing does not cover.
 
 Sessions working in parallel, each on its own ticket and in its own worktree, stay
 apart. Each stop connects only the tickets its own session checked out.
