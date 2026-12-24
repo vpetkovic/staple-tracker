@@ -25,6 +25,7 @@ export interface RestartOptions {
   /** How long each server has to answer as the selected runtime. */
   timeoutMs?: number;
   pollMs?: number;
+  onCheckingHealth?: () => void;
 }
 
 /** A server that agreed to restart. */
@@ -68,6 +69,7 @@ export async function restartAndVerifyServers(options: RestartOptions): Promise<
   }));
   if (servers.length === 0) return { outcome: "skipped", warnings };
 
+  options.onCheckingHealth?.();
   const wait = { token, timeoutMs, pollMs };
   const failed = await unhealthy(servers, (server) => becomes(server, target, wait));
   if (failed.length === 0) return { outcome: "restarted", warnings };

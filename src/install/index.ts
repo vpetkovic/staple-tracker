@@ -30,7 +30,7 @@
  */
 import { parseArgs } from "node:util";
 import { StapleError } from "../core/types.js";
-import { resolveHome, setHomeOverride } from "../config/index.js";
+import { resolveHome, setHomeOverride, updateConfig } from "../config/index.js";
 import { defaultBinDir } from "./launcher.js";
 import { installRuntime, installStatus, rollbackRuntime } from "./runtime.js";
 import { applyPathUpdate, previewPathUpdate } from "./path.js";
@@ -128,7 +128,7 @@ function schemaLine(workspaceSchema: number | null): string {
 }
 
 const USAGE = [
-  "usage: staple install [--from <dir|tarball>] [--bin-dir <dir>] [--update-path] --yes",
+  "usage: staple install [--from <dir|tarball>] [--bin-dir <dir>] [--update-path] [--check-updates] --yes",
   "       staple install status [--json]",
   "       staple install rollback --yes    (alias: staple install --rollback --yes)",
 ].join("\n");
@@ -149,6 +149,7 @@ export function runInstallCommand(argv: string[]): void {
       yes: { type: "boolean" },
       from: { type: "string" },
       "bin-dir": { type: "string" },
+      "check-updates": { type: "boolean" },
       "update-path": { type: "boolean" },
       // The plan gives --home to the configuration and diagnostic commands;
       // install is one, and it is what makes the whole command testable against
@@ -165,6 +166,7 @@ export function runInstallCommand(argv: string[]): void {
 
   const sub = values.rollback ? "rollback" : (positionals[0] ?? "install");
 
+  if (values["check-updates"] && sub !== "install") throw new StapleError("validation", USAGE);
   if (sub === "status") {
     const status = installStatus({ home, binDir });
     if (out(status, values.json)) return;
@@ -233,6 +235,7 @@ export function runInstallCommand(argv: string[]): void {
   if (!values.yes) {
     const status = installStatus({ home, binDir });
     const preview = {
+      checkUpdates: !!values["check-updates"],
       wouldInstall: { from: source.path, kind: source.kind },
       home,
       runtimeDir: status.runtimeDir,
@@ -255,12 +258,15 @@ export function runInstallCommand(argv: string[]): void {
         (values["update-path"]
           ? `  PATH      would append to ${pathPlan.profile ?? "(no profile identified)"}: ${pathPlan.line}\n`
           : "") +
+        (values["check-updates"] ? "  Enable daily registry checks.\n" : "") +
         `Re-run with --yes.`,
       preview,
     );
   }
 
   const result = installRuntime({ home, binDir, from: values.from });
+
+  if (values["check-updates"]) updateConfig(home, { updates: { check: true } });
 
   let pathResult: ReturnType<typeof applyPathUpdate> | null = null;
   if (values["update-path"]) {

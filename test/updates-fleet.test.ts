@@ -22,6 +22,7 @@ import { readUpdateHistory } from "../src/core/updates/history.js";
 import { readCurrent, writeCurrent } from "../src/install/current.js";
 import { installLauncher } from "../src/install/launcher.js";
 import { relativeEntrypoint, versionDir } from "../src/install/types.js";
+import { updateRoutes } from "../src/ui/update-routes.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
 import { testRegistry } from "./fixtures/update-registry.js";
@@ -460,4 +461,21 @@ it("does not cross release channels for an urgent policy", async () => {
   Object.assign(ctx.worker.policy!, { channel: "nightly", triggerNonce: 1 });
   expect(await syncFleet(ctx)).toMatchObject({ updateState: "blocked", errorCode: "channel_mismatch" });
   expect(ctx.requests).toEqual([]);
+});
+
+it("merges a partial CLI policy against the live revision and rejects a stale HTTP writer", async () => {
+  const { home, worker } = await fixture(false);
+  const cli = await spawnAsync(process.execPath, cliNodeArgs(["update", "fleet", "policy", "set", "--mode", "notify",
+    "--window", "23:00-02:00", "--priority", "self", "--trigger-all", "--json"]), {
+    env: { ...process.env, STAPLE_HOME: home }, encoding: "utf8",
+  });
+  expect(cli.status, cli.stderr).toBe(0);
+  expect(worker.policy).toMatchObject({ revision: 2, mode: "notify", channel: "stable", triggerNonce: 1,
+    installWindow: closed, priorityDeviceId: "self" });
+  const route = updateRoutes(current);
+  const url = new URL("http://localhost/api/update/fleet/policy");
+  const body = { mode: "off", channel: "stable", target: "latest" };
+  await expect(route(home, url, body, '"1"')).rejects.toMatchObject({ code: "conflict" });
+  await expect(route(home, url, body, '"2"')).resolves.toMatchObject({ policy: { revision: 3, mode: "off" } });
+  expect(worker.headers).toEqual(['"1"', '"1"', '"2"']);
 });

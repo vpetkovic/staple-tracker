@@ -1,0 +1,109 @@
+import { hostname } from "node:os";
+import { join } from "node:path";
+import { configFileFingerprint, configPath, readConfig } from "../../config/file.js";
+import { defaultBinDir, launcherPath } from "../../install/launcher.js";
+import { currentPath, versionDir } from "../../install/types.js";
+import type { RestartAnnouncement } from "../../ui/running-server.js";
+import type { BuildIdentity } from "./compare.js";
+import { registryOrigin, updateConsent, type UpdateChannel } from "./config.js";
+import { readUpdateHistory } from "./history.js";
+import { readUpdateLock } from "./lock.js";
+import { computeUpdatePreflight, runtimeInstallMode, runtimeRequirements, type PreflightOptions } from "./preflight.js";
+import { progressPath, readProgress } from "./progress.js";
+import { cachedUpdate } from "./registry.js";
+import { listInstalledVersions } from "./retention.js";
+import { discoverSkills } from "./skills.js";
+import { detectExternalRuntimeSwap, readUpdateState, selectedRuntime } from "./state.js";
+
+export function manualCommand(channel: UpdateChannel) {
+  return "npx -y staple-cli@" + (channel === "stable" ? "latest" : "nightly") + " install --yes";
+}
+
+type StatusOptions = Pick<PreflightOptions, "entrypoint" | "binDir" | "now" | "skillOptions">;
+
+function localFacts(home: string, running: BuildIdentity, options: StatusOptions) {
+  const loaded = readConfig(home);
+  const config = loaded.config.updates;
+  const saved = readUpdateState(home);
+  const installMode = runtimeInstallMode(home, running, options.entrypoint);
+  const cached = !saved.registry || saved.registry === registryOrigin(config.registry)
+    ? cachedUpdate(saved, running, config.channel, Object.hasOwn(loaded.updatesRaw, "channel")) : null;
+  const externalSwap = detectExternalRuntimeSwap(home, running);
+  return {
+    running, selected: externalSwap?.selected ?? selectedRuntime(home), externalSwap, installMode,
+    config, consent: updateConsent(config), latest: cached?.target ?? null, releases: cached?.releases ?? [],
+    available: !!cached?.comparison.isUpdate, progress: readProgress(home), lock: readUpdateLock(home),
+    lastRollback: saved.lastRollback, skippedVersion: saved.skippedVersion, snoozedUntil: saved.snoozedUntil,
+    dismissedNoticeVersion: saved.seenReleaseVersion, updatedBannerUntil: saved.updatedBannerUntil ?? null,
+    downloadedRelease: saved.downloadedRelease, lastCheckedAt: saved.lastCheckedAt, checkFailed: saved.consecutiveFailures > 0,
+  };
+}
+
+function stateOf(facts: ReturnType<typeof localFacts>, blocked: boolean, now = Date.now()) {
+  const { progress, latest, downloadedRelease } = facts;
+  if (facts.installMode !== "managed") return "unmanaged";
+  if (progress?.state === "running") {
+    switch (progress.phase) {
+      case "download": return "downloading";
+      case "switch": case "skills": return "switching";
+      case "restart": return progress.checkingHealth ? "checking_health" : "restarting";
+      default: return "preparing";
+    }
+  }
+  if (facts.externalSwap) return "ready";
+  if (facts.lastRollback) return "rolled_back";
+  if (progress?.state === "failed") return "failed";
+  if (progress?.state === "waiting" && (facts.lock || downloadedRelease)) return "waiting";
+  if (downloadedRelease && downloadedRelease.version !== facts.running.version) return "ready";
+  if (facts.updatedBannerUntil && Date.parse(facts.updatedBannerUntil) > now) return "updated";
+  if (facts.checkFailed) return "check_failed";
+  if (facts.available && latest) {
+    if (facts.skippedVersion === latest.version) return "skipped";
+    return blocked ? "blocked" : "available";
+  }
+  return facts.consent === "on" ? "current" : facts.consent;
+}
+
+export function buildUpdateStatus(home: string, running: BuildIdentity, options: StatusOptions = {}) {
+  const facts = localFacts(home, running, options);
+  const canSelfUpdate = facts.installMode === "managed";
+  const plan = canSelfUpdate && facts.available && facts.latest
+    ? computeUpdatePreflight({ ...options, home, current: running, release: facts.latest, allowChannelSwitch: true }) : null;
+  const blockers = plan?.blockers ?? [];
+  const warnings = plan?.warnings ?? [];
+  const preflightSummary = plan && {
+    schemaRises: plan.schemaRises, requiredBytes: plan.requiredBytes, availableBytes: plan.availableBytes,
+    liveRuns: plan.liveRuns, isHostIdle: plan.isHostIdle, databases: plan.databases, servers: plan.servers,
+    nodeEngine: plan.nodeEngine, launcherWritable: plan.launcherWritable,
+  };
+  return {
+    ...facts, state: stateOf(facts, blockers.length > 0, options.now?.getTime()), hostName: hostname(), canSelfUpdate,
+    manualCommand: canSelfUpdate ? null : manualCommand(facts.config.channel), preflightSummary, blockers, warnings,
+    skills: discoverSkills(options.skillOptions || {}), installedVersions: listInstalledVersions(home),
+    history: readUpdateHistory(home, { limit: 10 }),
+  };
+}
+
+/** Each server owns one cache. Never scan skills, version trees, history or databases on a poll. */
+export function runtimePollReader(running: BuildIdentity) {
+  let key = "";
+  let blocked = false;
+  let facts: ReturnType<typeof localFacts> | undefined;
+  return (home: string, restartAnnounced: RestartAnnouncement | null) => {
+    const paths = [configPath(home), currentPath(home), join(home, "updates/state.json"), progressPath(home),
+      join(home, "runtime/update.lock"), launcherPath(defaultBinDir())];
+    if (facts?.selected) paths.push(join(versionDir(home, facts.selected.version), "package.json"));
+    const stamp = home + "|" + paths.map(configFileFingerprint).join("|");
+    if (!facts || stamp !== key) {
+      facts = localFacts(home, running, {});
+      blocked = !!(facts.installMode === "managed" && facts.available && facts.latest &&
+        runtimeRequirements(home, facts.latest).requirements.length);
+      key = stamp;
+    }
+    return {
+      version: running.version, commit: running.commit ?? null, channel: running.channel,
+      selectedVersion: facts.selected?.version ?? null, selectedCommit: facts.selected?.commit ?? null,
+      state: restartAnnounced ? "restarting" : stateOf(facts, blocked), restartAnnounced,
+    };
+  };
+}

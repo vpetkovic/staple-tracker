@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { satisfies } from "semver";
-import { writeFileAtomic } from "../../config/atomic.js";
 import { readCurrent } from "../../install/current.js";
 import { stagePayload, type StagedPayload } from "../../install/payload.js";
 import { installStagedRuntime } from "../../install/runtime.js";
@@ -13,12 +13,13 @@ import { StapleError } from "../types.js";
 import { appendUpdateHistory, type UpdateHistoryEntry, type UpdatePhase } from "./history.js";
 import { acquireUpdateLock } from "./lock.js";
 import { computeUpdatePreflight, inspectDatabases, type LiveRun, type PreflightOptions, type UpdatePlan } from "./preflight.js";
+import { cancellationRequested, writeProgress } from "./progress.js";
 import type { VerificationOptions } from "./provenance.js";
 import { rehearseMigrations } from "./rehearsal.js";
 import { restartAndVerifyServers, type RestartResult } from "./restart.js";
 import { pruneRetainedVersions } from "./retention.js";
 import { applySkillUpdates } from "./skills.js";
-import { readUpdateState, writeUpdateState } from "./state.js";
+import { DAY_MS, readUpdateState, writeUpdateState } from "./state.js";
 import { downloadAndVerify } from "./verify.js";
 
 export { computeUpdatePreflight, isHostIdle, type UpdatePlan, type PreflightOptions, type LiveRun } from "./preflight.js";
@@ -33,10 +34,15 @@ export interface RestartContext {
 }
 
 export interface LocalUpdateOptions extends PreflightOptions, Pick<VerificationOptions, "loopbackRegistry" | "trustedRoots"> {
+  jobId?: string;
+  reservation?: string;
+  progressFile?: string;
   trigger?: UpdateHistoryEntry["trigger"];
   force?: boolean;
   /** A policy may waive its clock window, never the activity check before cutover. */
   canInstall?: (local: ReturnType<typeof inspectDatabases>) => boolean;
+  /** Interactive jobs can wait in place. Periodic fleet callers return and retry on the next tick. */
+  waitForIdle?: boolean;
   downloadOnly?: boolean;
   isCancelled?: () => boolean;
   /** False leaves every running server on its old runtime until a person restarts it. */
@@ -80,8 +86,8 @@ function schemaFacts({ databases }: Pick<UpdatePlan, "databases">) {
 
 export async function runLocalUpdate(options: LocalUpdateOptions): Promise<UpdateResult> {
   const { home, release, trigger = "cli", current = runningBuild() } = options;
-  const id = randomUUID(), started = Date.now();
-  const lock = acquireUpdateLock(home, { operation: options.downloadOnly ? "download" : "install", targetVersion: release.version });
+  const id = options.jobId ?? randomUUID(), started = Date.now();
+  const lock = acquireUpdateLock(home, { operation: options.downloadOnly ? "download" : "install", targetVersion: release.version, reservation: options.reservation });
   const warnings: string[] = [], skillsUpdated: string[] = [];
   if (lock.staleBreak) warnings.push("Recovered a stale update lock: " + lock.staleBreak.reason);
   let phase: UpdatePhase | "preflight" = "preflight";
@@ -95,10 +101,10 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
 
   function progress(state: string, detail = {}) {
     const row = { id, targetVersion: release.version, phase, state, warnings, ...detail };
-    writeFileAtomic(join(home, "updates/progress.json"), JSON.stringify(row) + "\n", { mode: 0o600, dirMode: 0o700 });
+    writeProgress(home, row, options.progressFile);
   }
-  function checkCancelled() {
-    if (options.isCancelled?.()) {
+  function checkCancelled(sentinelOnly = false) {
+    if (cancellationRequested(home, id) || (!sentinelOnly && options.isCancelled?.())) {
       cancelled = true;
       throw new StapleError("conflict", "Update cancelled.");
     }
@@ -150,7 +156,8 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     if (outcome === "installed" || rolledBackTo) {
       const lastRollback = rolledBackTo && error
         ? { updateId: id, at, failedVersion: release.version, rolledBackTo, error, migratedWorkspaces } : null;
-      writeUpdateState(home, { ...readUpdateState(home), lastRollback });
+      writeUpdateState(home, { ...readUpdateState(home), lastRollback,
+        updatedBannerUntil: lastRollback ? null : new Date(Date.now() + DAY_MS).toISOString() });
     }
     progress(outcome, { error, rolledBackTo });
   }
@@ -180,15 +187,28 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     rehearsedWorkspaces = rehearseMigrations({
       home, stagedEntrypoint: join(staged.path, ENTRYPOINT_FILENAME), databases: plan.databases,
     });
-    checkCancelled();
 
     // A driver can attach, or a workspace can be registered, while the download is in flight.
-    const latest = inspectDatabases(home, release);
-    if (latest.blockers.length || schemaFacts(latest) !== schemaFacts(plan) || readCurrent(home)?.version !== current.version) {
-      throw new StapleError("conflict", "Local schema or runtime changed during preparation. Preview the update again.");
+    let latest: ReturnType<typeof inspectDatabases>;
+    let waiting: boolean;
+    for (;;) {
+      latest = inspectDatabases(home, release);
+      if (latest.blockers.length || schemaFacts(latest) !== schemaFacts(plan) || readCurrent(home)?.version !== current.version) {
+        throw new StapleError("conflict", "Local schema or runtime changed during preparation. Preview the update again.");
+      }
+      waiting = (plan.schemaRises && latest.liveRuns.length > 0 && !options.force) ||
+        !!(options.canInstall && !options.canInstall(latest));
+      checkCancelled();
+      if (!waiting || !options.waitForIdle || options.downloadOnly) break;
+      lock.renew();
+      progress("waiting", { waitingOnRuns: latest.liveRuns });
+      // Respond to cancellation promptly without scanning every workspace every second.
+      for (let i = 0; i < 15; i++) {
+        await delay(1000);
+        assertLockOwnership();
+        checkCancelled();
+      }
     }
-    const waiting = (plan.schemaRises && latest.liveRuns.length > 0 && !options.force) ||
-      (options.canInstall && !options.canInstall(latest));
     if (options.downloadOnly || waiting) {
       assertLockOwnership();
       const downloadedRelease = { version: release.version, path: download.path, integrity: download.integrity };
@@ -204,6 +224,8 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     }
 
     begin("switch");
+    // Close the race with a cancellation posted just before the phase changed.
+    checkCancelled(true);
     const installation = installStagedRuntime({ home, staged });
     switched = true;
     begin("skills");
@@ -218,7 +240,8 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
       } catch (error) { warnings.push("Skill update failed: " + (error as Error).message); }
     }
     begin("restart");
-    const { onRestart = () => restartAndVerifyServers({ home, binDir: dirname(plan.launcher) }) } = options;
+    const { onRestart = () => restartAndVerifyServers({ home, binDir: dirname(plan.launcher),
+      onCheckingHealth: () => progress("running", { checkingHealth: true }) }) } = options;
     const restart: RestartResult = options.restart === false ? { outcome: "skipped" }
       : await onRestart({ home, plan, installation, servers: readServerRecords(home) });
     warnings.push(...(restart.warnings ?? []));

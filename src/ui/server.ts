@@ -187,6 +187,8 @@ import { BodyError, createWorkspaceRoutes, inventoryRow, WORKSPACE_SETUP_POST_RO
 import { membersCachePath, readMembersCache } from "../core/cloud/members-cache.js";
 import { runningBuild } from "../package/version.js";
 import { startFleetSyncLoop } from "../core/cloud/fleet.js";
+import { runtimePollReader } from "../core/updates/status.js";
+import { updateMethod, updateRoutes } from "./update-routes.js";
 import { startUpdateChecks } from "../core/updates/registry.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
@@ -944,6 +946,8 @@ export function startUiServer(options: UiOptions): UiHandle {
   /** When this server started: `/api/health` reports it, so a restart reads as a new server. */
   const startedAt = new Date().toISOString();
   const build = runningBuild();
+  const handleUpdate = updateRoutes(build);
+  const pollRuntime = runtimePollReader(build);
   let restartAnnounced: RestartAnnouncement | null = null;
   let closed = false;
   /** Drops the restart that is under way, whichever of its two waits it is in. */
@@ -1460,8 +1464,8 @@ export function startUiServer(options: UiOptions): UiHandle {
     const outHeaders: Record<string, string> = { "content-type": "application/json; charset=utf-8", ...headers };
     const buf = Buffer.from(body, "utf8");
 
-    // Conditional ETag / 304 on GET 200 responses >= 512 B (skip tiny /api/poll).
-    if (meta && meta.method === "GET" && status === 200 && meta.pathname !== "/api/poll" && buf.length >= ETAG_MIN_BYTES) {
+    // A poll always has a validator so tabs can cheaply detect runtime changes.
+    if (meta && meta.method === "GET" && status === 200 && (meta.pathname === "/api/poll" || buf.length >= ETAG_MIN_BYTES)) {
       const etag = `W/"${createHash("sha256").update(buf).digest("base64url").slice(0, 22)}"`;
       outHeaders["etag"] = etag;
       outHeaders["cache-control"] ??= "no-cache";
@@ -2954,7 +2958,8 @@ export function startUiServer(options: UiOptions): UiHandle {
          * not named below is unchanged: GET only.
          * `test/ui-gate-routes.test.ts` pins all three gate refusals.
          */
-        const expected =
+        const updateVerb = updateMethod(url.pathname);
+        const expected = updateVerb ? [updateVerb] :
           url.pathname === "/api/action" ||
           url.pathname === "/api/update/restart" ||
           url.pathname === "/api/issue/status" ||
@@ -3161,7 +3166,7 @@ export function startUiServer(options: UiOptions): UiHandle {
          * wherever it lands, and a GET on a read/write path is not — same guard,
          * same sentence, now stated about the request instead of about the route.
          */
-        if (req.method === "POST" && !writeAllowed(req) && url.pathname !== BUDGET_REFRESH_ROUTE) {
+        if ((req.method === "POST" || req.method === "PUT") && !writeAllowed(req) && url.pathname !== BUDGET_REFRESH_ROUTE) {
           /**
            * `detail.reason` names WHY, so the page can tell this refusal from a dead token:
            * a foreign Origin without the token header (`writeAllowed`). The app's own page
@@ -3217,8 +3222,8 @@ export function startUiServer(options: UiOptions): UiHandle {
           url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
-          // The process is about to end, and nothing was written.
-          url.pathname !== "/api/update/restart" &&
+          // Runtime settings and jobs are local to this machine.
+          !url.pathname.startsWith("/api/update/") &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
           url.pathname !== "/api/attention/dismiss"
         ) {
@@ -3269,6 +3274,12 @@ export function startUiServer(options: UiOptions): UiHandle {
 
       if (url.pathname === "/api/update/restart") {
         await restartForUpdate(req, res);
+        return;
+      }
+      if (updateMethod(url.pathname)) {
+        const body = req.method === "GET" ? {} : await readBody(req);
+        const result = await handleUpdate(stapleHome(), url, body, req.headers["if-match"]);
+        json(res, url.pathname.endsWith("/apply") ? 202 : 200, result);
         return;
       }
 
@@ -5507,7 +5518,10 @@ export function startUiServer(options: UiOptions): UiHandle {
         const handles = allHandles();
         sourceRefs.schedule(handles.map(h => h.store));
         if (options.discoverPullRequests !== false) for (const h of handles) schedulePullRequestDiscovery(h);
-        json(res, 200, { fingerprint: fingerprint(handles), ...(options.hub ? { registryVersion } : {}) });
+        const runtime = pollRuntime(stapleHome(), restartAnnounced);
+        const version = createHash("sha256").update(JSON.stringify(runtime)).digest("base64url");
+        json(res, 200, { fingerprint: fingerprint(handles) + "|runtime" + version, runtime,
+          ...(options.hub ? { registryVersion } : {}) });
         return;
       }
 

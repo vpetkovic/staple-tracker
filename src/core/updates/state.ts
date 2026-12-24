@@ -25,6 +25,7 @@ export interface UpdateState {
   skippedVersion: string | null;
   snoozedUntil: string | null;
   seenReleaseVersion: string | null;
+  updatedBannerUntil?: string | null;
   downloadedRelease: { version: string; path: string; integrity: string } | null;
   /** The last update, when its runtime failed its health check. The next one that installs clears it. */
   lastRollback: UpdateRollback | null;
@@ -118,4 +119,15 @@ export function detectExternalRuntimeSwap(home: string, running: BuildIdentity) 
 export function buildLabel(build: BuildIdentity, other: BuildIdentity): string {
   const commit = build.version === other.version && build.commit ? ` (${build.commit.slice(0, 7)})` : "";
   return `v${build.version}${commit}`;
+}
+
+export function setSkippedVersion(home: string, skippedVersion: string | null) {
+  writeUpdateState(home, { ...readUpdateState(home), skippedVersion });
+  return { skippedVersion };
+}
+
+export function snoozeUpdate(home: string, hours: number | null) {
+  const snoozedUntil = hours === null ? null : new Date(Date.now() + hours * 3600000).toISOString();
+  writeUpdateState(home, { ...readUpdateState(home), snoozedUntil });
+  return { snoozedUntil };
 }

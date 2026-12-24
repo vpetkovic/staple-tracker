@@ -1,3 +1,4 @@
+import { acquireUpdateLock } from "./lock.js";
 import fs, { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readConfig } from "../../config/file.js";
@@ -45,7 +46,7 @@ export function listInstalledVersions(home: string) {
   });
 }
 
-export function pruneRetainedVersions(home: string, options: { retainCount?: number } = {}) {
+export function pruneRetainedVersions(home: string, options: { retainCount?: number; preview?: boolean } = {}) {
   const count = options.retainCount ?? readConfig(home).config.updates.retainVersions;
   if (!Number.isSafeInteger(count) || count < 0) throw new StapleError("validation", "Invalid version retention count.");
   const kept: string[] = [], removed: string[] = [], skippedBusy: string[] = [];
@@ -56,7 +57,7 @@ export function pruneRetainedVersions(home: string, options: { retainCount?: num
       continue;
     }
     try {
-      fs.rmSync(versionDir(home, version), { recursive: true, force: true });
+      if (!options.preview) fs.rmSync(versionDir(home, version), { recursive: true, force: true });
       removed.push(version);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -65,4 +66,10 @@ export function pruneRetainedVersions(home: string, options: { retainCount?: num
     }
   }
   return { kept, removed, skippedBusy };
+}
+
+export function pruneWithLock(home: string) {
+  const lock = acquireUpdateLock(home, { operation: "prune", targetVersion: null });
+  try { return pruneRetainedVersions(home); }
+  finally { lock.release(); }
 }
