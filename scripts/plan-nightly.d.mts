@@ -18,6 +18,7 @@ export interface NightlyPlan {
   commit: string;
   latestStableTag: string | null;
   lastNightlyCommit: string | null;
+  previousRef: string | null;
 }
 
 export function parseStableVersion(version: string): SemverTuple | null;
@@ -31,12 +32,20 @@ export function computeNextNightlyVersion(options: {
   dateStamp: string;
   publishedVersions?: readonly string[];
 }): string;
+export function resolveNightlyPreviousRef(options: {
+  headSha: string;
+  latestStableTag?: string | null;
+  latestStableSha?: string | null;
+  lastNightlyCommit?: string | null;
+  isAncestor?: (ancestor: string, descendant: string) => boolean;
+}): string | null;
 export function planNightly(options: {
   headSha: string;
   latestStableTag?: string | null;
   latestStableSha?: string | null;
   fallbackVersion?: string;
   lastNightlyCommit?: string | null;
+  isAncestor?: (ancestor: string, descendant: string) => boolean;
   publishedVersions?: readonly string[];
   now?: Date;
   force?: boolean;

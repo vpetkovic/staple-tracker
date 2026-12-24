@@ -169,7 +169,9 @@ describe("the packed artifact", () => {
         workerProtocolMin: CLIENT_PROTOCOL, workerCapabilities: [], nodeEngine: engines.node,
       },
     });
-    if (staple.channel === "stable") expect(staple.release.highlights.length).toBeGreaterThan(0);
+    if (staple.channel === "stable" || (staple.channel === "nightly" && process.env.RELEASE_NOTES_FILE)) {
+      expect(staple.release.highlights.length).toBeGreaterThan(0);
+    }
   });
 
   it("installs the skill it carries, recognizing released copies by its own manifest", () => {

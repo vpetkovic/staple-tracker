@@ -127,6 +127,51 @@ it("uses the nightly tag and warns on an explicit return to older stable schemas
   expect(back?.comparison).toMatchObject({ schemaAheadWarning: true, relation: "downgrade", isUpdate: false });
 });
 
+it("accumulates structured nightly highlights newest first for stable-to-nightly and nightly-to-nightly jumps", async () => {
+  const n0 = "1.2.0-nightly.20261215.0";
+  const n1 = "1.3.0-nightly.20261223.0";
+  const n2 = "1.3.0-nightly.20261224.0";
+  const n3 = "1.3.0-nightly.20261225.0";
+  const badNightly = "1.3.0-nightly.20261224.1";
+  const multiNightlyPackument = {
+    "dist-tags": { latest: "1.2.0", nightly: n3 },
+    versions: {
+      "1.2.0": release("Stable"),
+      [n0]: release("Pre-stable nightly"),
+      [n1]: release("First nightly"),
+      [n2]: release("Second nightly"),
+      [badNightly]: release("Trailing period."),
+      [n3]: release("Latest nightly"),
+    },
+  };
+
+  const ctx = await testRegistry((_, res) => res.end(JSON.stringify(multiNightlyPackument)));
+  updateConfig(ctx.home, { updates: { channel: "nightly", check: true } });
+
+  // Stable 1.2.0 -> nightly 1.3.0-nightly.20261225.0 collects all newer valid nightlies newest first.
+  const fromStable = await checkForUpdates({
+    ...ctx,
+    current: { channel: "stable", version: "1.2.0" },
+    manual: true,
+    allowChannelSwitch: true,
+  });
+  expect(fromStable?.target.version).toBe(n3);
+  expect(fromStable?.releases.map((r) => r.version)).toEqual([n3, n2, n1]);
+  expect(fromStable?.releases.map((r) => r.highlights[0]?.title)).toEqual([
+    "Latest nightly",
+    "Second nightly",
+    "First nightly",
+  ]);
+
+  // Nightly 1.3.0-nightly.20261223.0 -> nightly 1.3.0-nightly.20261225.0 shows only newer nightlies.
+  const fromNightly = await checkForUpdates({
+    ...ctx,
+    current: { channel: "nightly", version: n1 },
+    manual: true,
+  });
+  expect(fromNightly?.releases.map((r) => r.version)).toEqual([n3, n2]);
+});
+
 it("rejects redirects before a second request and never sends another registry's ETag", async () => {
   const other = await testRegistry((_, res) => res.end());
   const ctx = await testRegistry((_, res) => res.writeHead(302, { location: other.loopbackRegistry }).end());

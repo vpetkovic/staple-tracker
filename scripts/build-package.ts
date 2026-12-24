@@ -236,10 +236,12 @@ export function buildMetadata(
   version: string,
   build: ReturnType<typeof resolveBuildIdentity>,
   history = releaseHistory(),
+  options: { notesFile?: string } = {},
 ) {
   const { channel, commit } = build;
-  const file = join(repoRoot, "release-notes", `${version}.md`);
-  const notes = channel === "stable" || existsSync(file)
+  const explicitNotes = options.notesFile?.trim() ?? "";
+  const file = explicitNotes ? resolve(repoRoot, explicitNotes) : join(repoRoot, "release-notes", `${version}.md`);
+  const notes = channel === "stable" || explicitNotes || existsSync(file)
     ? parseReleaseNotes(readFileSync(file, "utf8"), version)
     : undefined;
   const tags = Object.keys(history);
@@ -488,7 +490,7 @@ function restoreInterruptedSwap(parent: string, prefix: string, target: string):
  * staging directories whose process is gone. Each call works only on its own
  * directories, so builds into different targets can run at the same time.
  */
-export async function buildPackage(options: { outDir?: string } = {}): Promise<{
+export async function buildPackage(options: { outDir?: string; notesFile?: string } = {}): Promise<{
   outDir: string;
   version: string;
   bundledPackages: string[];
@@ -503,7 +505,13 @@ export async function buildPackage(options: { outDir?: string } = {}): Promise<{
   mkdirSync(staging);
 
   try {
-    const metadata = buildMetadata(sourcePkg.version, resolveBuildIdentity(sourcePkg.version));
+    const notesFile = (options.notesFile ?? process.env.RELEASE_NOTES_FILE ?? "").trim() || undefined;
+    const metadata = buildMetadata(
+      sourcePkg.version,
+      resolveBuildIdentity(sourcePkg.version),
+      undefined,
+      notesFile ? { notesFile } : undefined,
+    );
     const { bundledPackages, externals } = await bundle(staging, metadata);
     verifyNoExternalImports(externals);
     verifyExecutableBin(join(staging, "staple.mjs"));
@@ -523,10 +531,11 @@ export async function buildPackage(options: { outDir?: string } = {}): Promise<{
 // out to a second tsx process. `--out <dir>` builds somewhere other than
 // dist-package/; the interrupted-build test uses it to stop a real build midway.
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const { values } = parseArgs({ options: { out: { type: "string" } } });
-  const { outDir, bundledPackages, externals } = await buildPackage(
-    values.out === undefined ? {} : { outDir: values.out },
-  );
+  const { values } = parseArgs({ options: { out: { type: "string" }, notes: { type: "string" } } });
+  const { outDir, bundledPackages, externals } = await buildPackage({
+    ...(values.out === undefined ? {} : { outDir: values.out }),
+    ...(values.notes === undefined ? {} : { notesFile: values.notes }),
+  });
   console.log(`built ${relative(repoRoot, outDir)}/ — staple-cli ${sourcePkg.version}`);
   console.log(`bundled ${bundledPackages.length} packages: ${bundledPackages.join(", ")}`);
   console.log(`external (built-ins only): ${externals.join(", ")}`);

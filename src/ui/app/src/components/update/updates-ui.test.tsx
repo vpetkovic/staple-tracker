@@ -249,6 +249,47 @@ describe("What's new", () => {
     expect(markup).toContain('data-release="0.4.0"');
     expect(markup).not.toContain("data-update-impact");
   });
+
+  it("renders structured nightly highlights identically to stable releases without the empty fallback", () => {
+    const nightlyLatest = release("0.7.0-nightly.20261224.0", "2026-12-24", [
+      ["Updates", "Nightly release highlights", "Show plain-English highlights for every nightly build."],
+      ["CLI", "Faster queue checks", "Keep pickup checks quick on large workspaces."],
+    ]);
+    const nightlyPrev = release("0.7.0-nightly.20261223.0", "2026-12-23", [
+      ["Web UI", "Clearer release summaries", "Display highlights by area in What's new."],
+    ]);
+
+    // Switching from stable to nightly shows all newer nightly highlights.
+    const fromStable = updateStatus({
+      running: { version: "0.6.0", channel: "stable" },
+      latest: { version: nightlyLatest.version, channel: "nightly", dist: { unpackedSize: 4_800_000 } },
+      releases: [nightlyLatest, nightlyPrev],
+    });
+    const stableMarkup = draw(<WhatsNewStep status={fromStable} readOnly={false} />);
+    expect([...stableMarkup.matchAll(/data-release="([^"]+)"/g)].map((m) => m[1])).toEqual([
+      "0.7.0-nightly.20261224.0",
+      "0.7.0-nightly.20261223.0",
+    ]);
+    const stableWords = words(stableMarkup);
+    expect(stableWords).toContain("v0.7.0-nightly.20261224.0 Latest");
+    expect(stableWords).toContain("Nightly release highlights");
+    expect(stableWords).toContain("Show plain-English highlights for every nightly build.");
+    expect(stableWords).toContain("Clearer release summaries");
+    expect(stableWords).not.toContain("came without release highlights");
+
+    // Updating nightly to nightly shows only the newer nightly highlights.
+    const fromNightly = updateStatus({
+      running: { version: nightlyPrev.version, channel: "nightly" },
+      latest: { version: nightlyLatest.version, channel: "nightly", dist: { unpackedSize: 4_800_000 } },
+      releases: [nightlyLatest],
+    });
+    const nightlyMarkup = draw(<WhatsNewStep status={fromNightly} readOnly={false} />);
+    expect([...nightlyMarkup.matchAll(/data-release="([^"]+)"/g)].map((m) => m[1])).toEqual([
+      "0.7.0-nightly.20261224.0",
+    ]);
+    expect(words(nightlyMarkup)).toContain("Nightly release highlights");
+    expect(words(nightlyMarkup)).not.toContain("came without release highlights");
+  });
 });
 
 describe("an install that cannot update itself", () => {
