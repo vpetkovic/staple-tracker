@@ -26,7 +26,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openSqlite } from "../sqlite.js";
 import { stapleHome } from "../../config/home.js";
-import { openDb } from "../db.js";
+import { openDb, tx } from "../db.js";
 import { journalFor, resolveDeviceId } from "../journal.js";
 import { migrateHub } from "../schema.js";
 import { EFFECTIVE_BINDING, openedHereBy } from "./attempt-records.js";
@@ -114,8 +114,7 @@ function writeRows(hub: DatabaseSync, slug: string, attempts: readonly OwnAttemp
      ON CONFLICT (workspace, attempt_id) DO UPDATE SET provider = excluded.provider, account_ref = excluded.account_ref,
        session_refs = excluded.session_refs, started_at = excluded.started_at, ended_at = excluded.ended_at, role = excluded.role`,
   );
-  hub.exec("BEGIN IMMEDIATE");
-  try {
+  tx(hub, () => {
     const seen = new Set<string>();
     for (const attempt of attempts) {
       seen.add(attempt.id);
@@ -129,11 +128,7 @@ function writeRows(hub: DatabaseSync, slug: string, attempts: readonly OwnAttemp
     }
     const remove = hub.prepare("DELETE FROM attempt_presence WHERE workspace = ? AND attempt_id = ?");
     for (const id of held.keys()) if (!seen.has(id)) remove.run(slug, id);
-    hub.exec("COMMIT");
-  } catch (error) {
-    hub.exec("ROLLBACK");
-    throw error;
-  }
+  });
 }
 
 /** Refresh this workspace's rows from its attempts. Best effort: throws nothing. */

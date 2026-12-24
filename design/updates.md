@@ -402,17 +402,19 @@ Because `src/core/open.ts` validates schemas on open while `src/mcp.ts`,
 `src/ui/server.ts`, and autopilot drivers keep SQLite handles open across long
 sessions, a concurrent self-update can migrate a workspace under a live handle:
 
-- **Write-time schema guard (`assertSchemaCurrent(db)`):** Before beginning a
-  write transaction in a long-lived handle, check `PRAGMA data_version`. Only
-  when another connection has committed to the database does the guard re-read
-  `meta.schema_version`. If the on-disk schema is higher than the process's
-  compiled `WORKSPACE_LATEST_VERSION` (or `HUB_LATEST_VERSION`), the write is
-  refused immediately with `conflict` before mutating any row, naming the
-  installed version from `current.json` and instructing a session restart.
-- **MCP version surfacing:** `show_about` includes
-  `update: { running, selected, available? }`. When `current.json` selects a
-  newer version or commit than the running MCP server, tool responses attach a
-  single non-intrusive restart notice naming the new version.
+- **Write-time schema guard (`assertSchemaCurrent(db)`):** Every write in a
+  long-lived handle, right after `BEGIN IMMEDIATE` takes the write lock and
+  before its first statement, checks `PRAGMA data_version`. Checking under the
+  lock leaves no gap for a migration to land in. Only when another connection
+  has committed to the database does the guard re-read `meta.schema_version`. If
+  the on-disk schema is higher than the process's compiled
+  `WORKSPACE_LATEST_VERSION` (or `HUB_LATEST_VERSION`), the write is refused
+  immediately with `conflict` before mutating any row, naming the installed
+  version from `current.json` and instructing a session restart.
+- **MCP version surfacing:** `show_about` includes `update: { running, selected,
+  restartRequired, available? }`. When `current.json` selects a newer version or
+  commit than the running MCP server, tool responses attach a single
+  non-intrusive restart notice naming the new version.
 - **No MCP update mutation:** No MCP tool checks for updates on the network,
   downloads releases, switches runtimes, or restarts servers.
 

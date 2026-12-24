@@ -1,10 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
-import { openReadOnlyDb } from "./db.js";
+import { guardWrites, openReadOnlyDb } from "./db.js";
 import { describeSchema, runMigrations } from "./migrations/runner.js";
 import type { SchemaState } from "./migrations/types.js";
 import { WORKSPACE_TARGET, WORKSPACE_LATEST_VERSION } from "./migrations/workspace/index.js";
 import { seedWorkspaceSettings } from "./migrations/workspace/004-workspace-settings.js";
 import { HUB_TARGET, HUB_LATEST_VERSION } from "./migrations/hub/index.js";
+import { assertSchemaCurrent } from "./schema-guard.js";
 
 /**
  * Schema entry points.
@@ -31,6 +32,18 @@ export { WORKSPACE_TARGET, HUB_TARGET };
 export type { SchemaState };
 
 /**
+ * From here on, refuse a write through this handle once a newer build has migrated the file
+ * (`schema-guard.ts`). Both migrate functions arm it, so every writable open does.
+ */
+export function guardWorkspaceWrites(db: DatabaseSync): void {
+  guardWrites(db, (handle) => assertSchemaCurrent(handle, { kind: "workspace", expectedMaxVersion: WORKSPACE_LATEST_VERSION }));
+}
+
+function guardHubWrites(db: DatabaseSync): void {
+  guardWrites(db, (handle) => assertSchemaCurrent(handle, { kind: "hub", expectedMaxVersion: HUB_LATEST_VERSION }));
+}
+
+/**
  * Bring a workspace database up to `WORKSPACE_SCHEMA_VERSION`.
  *
  * Safe to call on every open, including concurrently from several processes:
@@ -40,6 +53,7 @@ export type { SchemaState };
  */
 export function migrateWorkspace(db: DatabaseSync): void {
   runMigrations(db, WORKSPACE_TARGET);
+  guardWorkspaceWrites(db);
   /**
    * The one thing `runMigrations` structurally cannot do (STA-140).
    *
@@ -58,6 +72,7 @@ export function migrateWorkspace(db: DatabaseSync): void {
 /** Bring a hub database up to `HUB_SCHEMA_VERSION`. Same guarantees. */
 export function migrateHub(db: DatabaseSync): void {
   runMigrations(db, HUB_TARGET);
+  guardHubWrites(db);
 }
 
 /**
