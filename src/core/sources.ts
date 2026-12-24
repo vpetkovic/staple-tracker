@@ -1,3 +1,4 @@
+import { stmt } from "./db.js";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { stapleHome } from "../config/home.js";
@@ -48,7 +49,7 @@ export function decodeSource(raw: string) {
 }
 
 export function producerFact(db: DatabaseSync, id: string) {
-  const row = db.prepare(`SELECT i.identifier, i.title, i.source, i.cancelled_at, s.category,
+  const row = stmt(db, `SELECT i.identifier, i.title, i.source, i.cancelled_at, s.category,
     EXISTS (SELECT 1 FROM sync_conflicts WHERE entity='issue' AND entity_id=i.id AND field='source' AND resolved_at IS NULL) AS contested
     FROM issues i LEFT JOIN workspace_statuses s ON i.status=s.id WHERE i.id=? AND i.kind <> 'idea'`).get(id) as
     { identifier: string; title: string; source: string | null; category: string | null; cancelled_at: string | null; contested: number } | undefined;

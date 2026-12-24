@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../../config/home.js";
 import { stmt } from "../db.js";
 import type { CrossBlockerDetail } from "../hub.js";
-import { openReadOnly, withHub } from "../hub-read.js";
+import { openReadOnly, withHub, type PeerReaders } from "../hub-read.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { ticketReader, ticketRevision } from "../source-revisions.js";
 import { listVerdicts, type SourceVerdict } from "../source-verdicts.js";
@@ -74,14 +74,15 @@ type Edge = {
   relationId: string | null; consumer: string; target: string; repository: string | null;
   producer: string; identifier: string; type: "blocks" | "contract";
 };
-type Options = {
+type Options = PeerReaders & {
   /** Only interactive detail rows need the saved edge identity for their menus. */
   includeRelationIds?: boolean;
   ids?: string[];
   target?: string;
   home?: string;
   hub?: DatabaseSync;
-  openByPath?: ReadonlyMap<string, DatabaseSync>;
+  /** A page may already have read this producer for a different workspace. */
+  readProducer?: typeof producerFact;
 };
 
 export function holdingCrossBlockers<T extends { resolved: boolean; unresolvable: boolean }>(blockers: readonly T[]): T[] {
@@ -162,7 +163,7 @@ export function legacyBlockers(hub: DatabaseSync, slug: string, options: Options
 
 /** One read per producer repository across both kinds of portable dependencies.
  * A missing hub can hide legacy links, never a gate stored in the consumer. */
-export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options: Options & { contractsOnly?: boolean } = {}) {
+export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options: Options & { contractsOnly?: boolean; holdsOnly?: boolean } = {}) {
   const contracts = new Map<string, ContractHold[]>();
   const speculative = new Map<string, SpeculativeContract[]>();
   let crossBlockers = new Map<string, CrossRow[]>();
@@ -182,15 +183,16 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
   type Agreement = { fact: Producer | null; status: HardFact | undefined; revision: { label: string; commit: string | null } | null };
   function agreementsOf(db: DatabaseSync, ids: Iterable<string>): Map<string, Agreement> {
     const keys = [...new Set(ids)];
-    const facts = new Map(keys.map(key => [key, producerFact(db, key)] as const));
+    const readProducer = options.readProducer ?? producerFact;
+    const facts = new Map(keys.map(key => [key, readProducer(db, key)] as const));
     // Only an agreed producer can make a consumer speculative; only then is its status worth a read.
-    const agreed = keys.filter(key => facts.get(key)?.state === "agreed");
+    const agreed = options.holdsOnly ? [] : keys.filter(key => facts.get(key)?.state === "agreed");
     const statuses = agreed.length ? hardFacts(db, "id", agreed) : new Map<string, HardFact>();
     return new Map(keys.map(key => {
       const fact = facts.get(key) ?? null;
       const definition = fact?.source?.definition;
       let revision: Agreement["revision"] = null;
-      if (fact?.state === "agreed" && definition?.kind === "manual") {
+      if (!options.holdsOnly && fact?.state === "agreed" && definition?.kind === "manual") {
         const read = ticketRevision(ticketReader(db), key, "manual");
         if (read.label) revision = { label: read.label, commit: read.history?.at(-1)?.commit ?? null };
       }
@@ -278,7 +280,7 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
     }
   }
   if (options.hub) read(options.hub);
-  else if (!options.contractsOnly || foreign.size) withHub(home, undefined, read);
+  else if (!options.contractsOnly || foreign.size) withHub(home, undefined, read, options.borrowedHub);
   if (foreign.size) read(null);
   if (speculative.size) builtAgainst(store.db, speculative);
   return { crossBlockers, contracts, speculative, hasTypedGates: edges.length > 0 };

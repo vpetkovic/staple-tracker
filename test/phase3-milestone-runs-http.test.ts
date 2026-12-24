@@ -217,6 +217,7 @@ describe("overlap holds at take time", () => {
     app.checkoutIssue(deferred.id, "probe");
     defer(app, deferred, live);
     app.releaseIssue(deferred.id, "probe");
+    expect(app.milestones().get(milestone.id).next?.identifier).toBe(next.identifier);
     const runs = app.runs();
     const run = runs.start({ actor: "bot", scope: milestone.identifier });
     const facts = runs.facts(run);
@@ -237,6 +238,7 @@ describe("overlap holds at take time", () => {
   it("holds a predicted overlap under the hold policy", () => {
     const { app, milestone, deferred } = overlapWorld();
     app.setSetting("queue.overlapPolicy", "hold");
+    expect(app.milestones().get(milestone.id).next).toBeNull();
     const runs = app.runs();
     const run = runs.start({ actor: "bot", scope: milestone.identifier });
     expect(runs.facts(run).waiting).toEqual(expect.arrayContaining([expect.objectContaining({ identifier: deferred.identifier, eligibility: "overlap_hold" })]));

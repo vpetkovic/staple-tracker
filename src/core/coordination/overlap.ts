@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../../config/home.js";
+import { stmt } from "../db.js";
 import { insertEvent } from "../event-log.js";
-import { withHub } from "../hub-read.js";
+import { withHub, type PeerReaders } from "../hub-read.js";
 import { isCheckoutBacked, readStoredRepositoryId } from "../repo-identity.js";
 import { databaseFile } from "../run-attachment.js";
 import type { OverlapPolicy } from "../settings-registry.js";
@@ -17,11 +18,10 @@ import { isPattern, pathsOverlap, worklogPaths } from "./overlap-paths.js";
 
 export { pathsOverlap, worklogPaths };
 
-export interface OverlapOptions {
+export interface OverlapOptions extends PeerReaders {
   policy?: OverlapPolicy;
   home?: string;
   hub?: DatabaseSync;
-  openByPath?: ReadonlyMap<string, DatabaseSync>;
   repoRoot?: string;
 }
 
@@ -129,7 +129,7 @@ type ClaimRow = {
 
 function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir: string | null,
   includeReview: boolean, unchecked: UncheckedBranch[], candidate?: Issue): Claim[] {
-  const rows = db.prepare(`SELECT i.id, i.identifier, i.title, i.checkout_agent, i.checkout_at, i.paths,
+  const rows = stmt(db, `SELECT i.id, i.identifier, i.title, i.checkout_agent, i.checkout_at, i.paths,
       s.category, r.body, r.created_at AS worklog_at
     FROM issues i JOIN workspace_statuses s ON s.id=i.status
     LEFT JOIN documents d ON d.issue_id=i.id AND d.key='worklog'
@@ -163,7 +163,7 @@ function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir
 }
 
 function decisionsIn(db: DatabaseSync, repositoryId: string): OverlapDecision[] {
-  const rows = db.prepare(`SELECT pair_key AS pairKey, issue_id AS issueId, other_repository_id AS otherRepositoryId,
+  const rows = stmt(db, `SELECT pair_key AS pairKey, issue_id AS issueId, other_repository_id AS otherRepositoryId,
     other_issue_id AS otherIssueId, other_identifier AS otherIdentifier, files_json, decision, actor, at
     FROM overlap_decisions WHERE cleared_at IS NULL ORDER BY at DESC`).all() as Array<Omit<OverlapDecision, "files" | "repositoryId"> & { files_json: string }>;
   return rows.map(({ files_json, ...row }) => ({ ...row, repositoryId, files: JSON.parse(files_json) }));
@@ -188,7 +188,7 @@ function context(store: WorkspaceStore, options: OverlapOptions, mode: "observe"
 // that read, never a candidate or a result across different borrowed hubs.
 function liveClaims(store: WorkspaceStore, options: OverlapOptions, ctx = context(store, options)) {
   const read = () => readClaims(store, options, ctx);
-  if (options.hub || options.openByPath) return read();
+  if (options.hub || options.borrowedHub || options.openByPath) return read();
   return store.inScope(JSON.stringify(["overlap", ctx.policy, ctx.includeReview, ctx.dir, ctx.home]), read);
 }
 
@@ -199,7 +199,8 @@ function readClaims(store: WorkspaceStore, options: OverlapOptions, ctx: ReturnT
   const claims = claimsIn(store.db, store.slug, repositoryId, dir, includeReview, uncheckedBranches);
   const records = decisionsIn(store.db, repositoryId);
   function collect(hub: DatabaseSync) {
-    const peers = hub.prepare("SELECT prefix, path, repository_id FROM workspaces WHERE path <> ? AND repository_id IS NOT NULL ORDER BY slug").all(path);
+    const peers = stmt(hub, `SELECT prefix, path, repository_id FROM workspaces WHERE path <> ? AND repository_id IS NOT NULL
+      ${dir ? "" : "AND repository_id = ?"} ORDER BY slug`).all(path, ...(dir ? [] : [repositoryId]));
     for (const peer of peers) {
       try {
         const otherDir = directory(String(peer.path), home);
@@ -215,7 +216,7 @@ function readClaims(store: WorkspaceStore, options: OverlapOptions, ctx: ReturnT
     }
   }
   if (options.hub) collect(options.hub);
-  else if (dir || path) withHub(home, undefined, collect);
+  else if (dir || path) withHub(home, undefined, collect, options.borrowedHub);
   const decisions = records.flatMap(d => {
     const other = claims.find(c => c.ticket.repositoryId === d.otherRepositoryId && c.ticket.issueId === d.otherIssueId);
     // A later checkout begins a new claim. An old Defer must not spring back to life.

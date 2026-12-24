@@ -130,6 +130,7 @@ async function compare(repo: SourceRepo, source: GitSource, revision: SourceRevi
 }
 
 type Release = { tag: string; commit: string };
+type KnownReleases = Release[] | Promise<Release[]>;
 type TagSource = Extract<GitSource, { kind: "tags" }>;
 
 // Match version tags with an optional product prefix (sdk/v1.20, v1.20.0).
@@ -166,8 +167,8 @@ export async function releases(repo: SourceRepo, source: TagSource) {
   return ordered;
 }
 
-async function tagRevision(repo: SourceRepo, source: TagSource, pin?: SourcePin, known?: Release[]): Promise<SourceRevision> {
-  const list = known ?? await releases(repo, source);
+async function tagRevision(repo: SourceRepo, source: TagSource, pin?: SourcePin, known?: KnownReleases): Promise<SourceRevision> {
+  const list = await (known ?? releases(repo, source));
   const latest = list[0];
   const warnings: string[] = [];
   if (pin?.tag && pin.commit) {
@@ -219,7 +220,7 @@ export async function readGitRevision(source: GitSource, pin?: SourcePin): Promi
   return revisionAt(repo, source, pin);
 }
 
-export async function revisionAt(repo: SourceRepo, source: GitSource, pin?: SourcePin, known?: Release[]): Promise<SourceRevision> {
+export async function revisionAt(repo: SourceRepo, source: GitSource, pin?: SourcePin, known?: KnownReleases): Promise<SourceRevision> {
   const { ref, commit, lastFetchAt } = repo;
   try {
     if (source.kind === "tags") return await tagRevision(repo, source, pin, known);
@@ -254,14 +255,14 @@ export function ticketReader(db: DatabaseSync): TicketRevisionReader {
  * changes (numbered like `rN`, or by short commit on a shallow clone) or the releases. Cached
  * like every other source read.
  */
-export async function sourceHistory(repo: SourceRepo, source: GitSource, limit = 20): Promise<Array<RevisionEntry & { label: string }>> {
+export async function sourceHistory(repo: SourceRepo, source: GitSource, limit = 20, known?: KnownReleases): Promise<Array<RevisionEntry & { label: string }>> {
   if (source.kind === "paths") {
     const { count, history } = await changes(repo, repo.commit, source.paths, true, limit);
     return history.map((entry, index) => count === undefined
       ? { ...entry, label: entry.commit.slice(0, 7) }
       : { ...entry, number: count - index, label: "r" + (count - index) });
   }
-  const list = (await releases(repo, source)).slice(0, limit);
+  const list = (await (known ?? releases(repo, source))).slice(0, limit);
   if (!list.length) return [];
   const raw = await read(repo, ["log", "--no-walk=unsorted", "--format=%H%x00%aI%x00%s", ...list.map(item => item.commit), "--"]);
   const dates = new Map(raw.trimEnd().split("\n").filter(Boolean).map(line => {

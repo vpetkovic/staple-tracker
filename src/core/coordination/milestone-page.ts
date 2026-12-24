@@ -65,11 +65,11 @@ export function milestonePage(store: WorkspaceStore, view: MilestoneListRow | Mi
   const { id, acceptanceCriteria } = view.milestone;
   const own = readStoredRepositoryId(store.db) ?? "";
   const members = "members" in view ? view.members : store.milestones().streamMembers(id);
-  const groups = "members" in view ? view : milestoneGroups(store, id, members);
+  const groups = "members" in view ? view : milestoneGroups(store, id, members, undefined, standing?.options);
   const references = groups.references ?? [];
   const streams = groups.streams ?? [];
   const links = "members" in view ? view.checkpointLinks ?? [] :
-    checkpointViews(store, id, acceptanceCriteria, milestoneCheckpointLinks(store.db, id));
+    checkpointViews(store, id, acceptanceCriteria, milestoneCheckpointLinks(store.db, id), standing?.options);
   const checkpointEdges = links.flatMap(link => link.checkpoint === null || link.unavailable ? [] :
     [{ from: link.identifier, checkpoint: link.checkpoint }]);
   const work = new Set([...members.map(m => index.ticket(own, m.issueId)),
@@ -149,8 +149,9 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
   const edgesOf = (t: Ticket): EdgeStanding[] => { const ref = refOf(index, t); return ref ? standing.uses(ref) : []; };
 
   // Checkpoints: a met criterion lapses to To re-verify when what it was judged against moved.
-  const check = store.milestones().criteriaCheck(id);
   const marks = heldMarks(store.db, id);
+  // An existing mark needs a fresh check after the asynchronous revision read.
+  const check = "goal" in view && !marks.size ? view.goal : store.milestones().criteriaCheck(id, standing.options);
   const criteria = check.criteria.map(criterion => {
     const mark = [...marks.values()].find(value => value.criterion === criterion.text) ?? null;
     const verifiedWith = links.filter(link => link.checkpoint === criterion.position);
@@ -171,7 +172,9 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
   for (const t of work) for (const edge of edgesOf(t)) {
     if (edge.state !== "behind") continue;
     const key = `${edge.source.key}@${revisionKey(edge.now.revision)}`;
-    groups.set(key, [...groups.get(key) ?? [], edge]);
+    const group = groups.get(key) ?? [];
+    group.push(edge);
+    groups.set(key, group);
   }
   const mayBeBehind = [...work].flatMap(edgesOf).filter(edge => edge.state === "may_be_behind");
   const workKeys = new Set([...work].flatMap(t => keyOf(t) ?? []));
@@ -286,17 +289,18 @@ function standingParts(store: WorkspaceStore, view: MilestoneListRow | Milestone
 
   /** One row per stream and the All row (DESIGN-SPEC §9.8). Without named streams, one row for the workspace. */
   function readiness(lanes: Array<{ id: string; name: string; workspace: string; from: string; members: string[] }>) {
-    const byName = new Map([...work].map(t => [`${t.workspace}\n${t.identifier}`, t]));
+    const all = [...work].map(t => ({ t, cells: cells(t) }));
+    const byName = new Map(all.map(row => [`${row.t.workspace}\n${row.t.identifier}`, row]));
     const rows = (lanes.length > 1 ? lanes : [{ id: `workspace:${store.slug}`, name: store.slug, workspace: store.slug,
       from: `workspace ${store.slug}`, members: [...work].map(t => t.identifier) }]).map(lane => {
-      const tickets = (lanes.length > 1 ? lane.members.map(identifier => byName.get(`${lane.workspace}\n${identifier}`)) : [...work])
-        .filter((t): t is Ticket => t !== undefined).map(t => ({ t, cells: cells(t) }));
+      const tickets = lanes.length > 1
+        ? lane.members.map(identifier => byName.get(`${lane.workspace}\n${identifier}`)).filter(row => row !== undefined)
+        : all;
       const positions = [...new Set(tickets.flatMap(({ t }) => positionsOf(t)))];
       return { id: lane.id, name: lane.name, workspace: lane.workspace, from: lane.from, count: tickets.length,
         cells: summary(tickets, positions),
         tickets: tickets.map(({ t, cells }) => ({ identifier: t.identifier, workspace: t.workspace, title: t.title, cells })) };
     });
-    const all = [...work].map(t => ({ t, cells: cells(t) }));
     const n = all.length;
     const done = all.filter(({ t }) => t.category === "done").length;
     const waiting = all.filter(({ cells }) => cells.dependencies.verdict === "Waiting" || cells.dependencies.verdict === "Blocked").length;

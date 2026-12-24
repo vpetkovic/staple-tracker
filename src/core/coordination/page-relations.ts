@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../../config/home.js";
+import { stmt } from "../db.js";
 import { withHub } from "../hub-read.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { producerFact } from "../sources.js";
@@ -34,7 +35,7 @@ export function milestoneWork(owners: WorkspaceStore[], milestone?: string) {
   for (const owner of owners) {
     const own = readStoredRepositoryId(owner.db) ?? "";
     const filter = milestone ? "WHERE milestone_id = $milestone" : "";
-    for (const row of owner.db.prepare(`SELECT $own AS repo, issue_id AS id FROM milestone_members ${filter}
+    for (const row of stmt(owner.db, `SELECT $own AS repo, issue_id AS id FROM milestone_members ${filter}
       UNION ALL SELECT $own, issue_id FROM plan_members ${filter}
       UNION ALL SELECT repository_id, issue_id FROM milestone_refs ${filter}`).all({ own, ...(milestone && { milestone }) })) {
       include(work, String(row.repo), String(row.id));
@@ -45,14 +46,14 @@ export function milestoneWork(owners: WorkspaceStore[], milestone?: string) {
 
 function readEdges(db: DatabaseSync, repository: string, graph: boolean) {
   const types = graph ? "('blocks','contract','may-affect')" : "('contract')";
-  return db.prepare(`SELECT ? AS repository, blocker_id AS producer, blocked_id AS consumer, '' AS identifier, type
+  return stmt(db, `SELECT ? AS repository, blocker_id AS producer, blocked_id AS consumer, '' AS identifier, type
     FROM relations WHERE type IN ${types}
     UNION ALL SELECT other_repository_id, other_issue_id, local_issue_id, other_identifier, type
     FROM foreign_relations WHERE type IN ${types} ORDER BY producer, consumer`).all(repository) as Edge[];
 }
 
 function readTickets({ db, slug }: Owner, selected?: Set<string>) {
-  const tickets = db.prepare(`SELECT i.id, i.identifier, ? AS workspace, i.title, i.status, i.kind, parent.identifier AS parent,
+  const tickets = stmt(db, `SELECT i.id, i.identifier, ? AS workspace, i.title, i.status, i.kind, parent.identifier AS parent,
     s.category, i.checkout_agent IS NOT NULL AS claimed, i.checkout_agent AS holder, i.source IS NOT NULL AS declared
     FROM issues i LEFT JOIN issues parent ON parent.id=i.parent_id
     LEFT JOIN workspace_statuses s ON s.id=i.status WHERE i.kind <> 'idea'
@@ -63,7 +64,7 @@ function readTickets({ db, slug }: Owner, selected?: Set<string>) {
 
 /** Request-local reverse index. Edges belong to consumers. Join both UUIDs
  * before projecting a display number, including in single-workspace mode. */
-export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<string, DatabaseSync>, work?: Work) {
+export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<string, DatabaseSync>, work?: Work, hubReader?: DatabaseSync) {
   const own = readStoredRepositoryId(store.db) ?? "";
   const edges = new Map([[own, readEdges(store.db, own, !work)]]);
   const repos = new Map<string, Map<string, Ticket>>();
@@ -74,10 +75,19 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
   const waitsOn = new Map<Ticket, string[]>();
   const held = new Set<Ticket>();
   const tracked: Work = new Map();
+  // A source can gate many workspaces. Share its decoded fact only within this synchronous
+  // index build, and only for the exact connection that passed registration checks.
+  const facts = new Map<DatabaseSync, Map<string, Producer | null>>();
+  function readProducer(db: DatabaseSync, id: string) {
+    const byId = facts.get(db) ?? new Map<string, Producer | null>();
+    if (!byId.has(id)) byId.set(id, producerFact(db, id));
+    facts.set(db, byId);
+    return byId.get(id)!;
+  }
   let incomplete = false;
   function collect(hub?: DatabaseSync) {
     if (hub && own) {
-      const others = hub.prepare("SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id <> ? ORDER BY id").all(own);
+      const others = stmt(hub, "SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id <> ? ORDER BY id").all(own);
       for (const row of others) {
         const id = String(row.id);
         const data = readRegistered(hub, "repository_id", id, (db, row) => {
@@ -109,10 +119,10 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
       const tickets = readTickets(owner, work && selected.get(id));
       if (work) {
         const ids = [...work.get(id) ?? []];
-        const gates = ids.length ? resolveGates(owner, { hub, ids, openByPath }) : null;
+        const gates = ids.length ? resolveGates(owner, { hub, ids, openByPath, holdsOnly: true, readProducer }) : null;
         for (const t of tickets.values()) {
           if (t.declared || tracked.get(id)?.has(t.id)) {
-            const fact = producerFact(owner.db, t.id);
+            const fact = readProducer(owner.db, t.id);
             if (fact) producers.set(t, fact);
           }
           if (!gates || !work.get(id)?.has(t.id)) continue;
@@ -120,7 +130,7 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
           waitsOn.set(t, holdingCrossBlockers(gates.crossBlockers.get(t.identifier) ?? []).map(row => row.identifier));
         }
         if (ids.length) {
-          const local = owner.db.prepare(`SELECT r.blocked_id, b.identifier FROM relations r JOIN issues b ON b.id=r.blocker_id
+          const local = stmt(owner.db, `SELECT r.blocked_id, b.identifier FROM relations r JOIN issues b ON b.id=r.blocker_id
             LEFT JOIN workspace_statuses s ON s.id=b.status WHERE r.type='blocks' AND COALESCE(s.category,'') NOT IN ('done','cancelled')
             AND r.blocked_id IN (SELECT value FROM json_each(?)) ORDER BY b.identifier`).all(JSON.stringify(ids));
           for (const row of local) {
@@ -139,7 +149,7 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
     }
     return true;
   }
-  if (work?.size !== 0 && !withHub(stapleHome(), false, collect)) collect();
+  if (work?.size !== 0 && !withHub(stapleHome(), false, collect, hubReader)) collect();
   const ticket = (repository: string, id: string) => repos.get(repository)?.get(id);
   const missing = new Map<string, Ticket>();
   for (const [id, group] of edges) for (const edge of group) {

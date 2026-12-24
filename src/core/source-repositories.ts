@@ -81,13 +81,17 @@ async function resolveRef(location: Location, branch?: string): Promise<SourceRe
   const target = head.trim().replace(/^ref: /, "");
   const explicit = !branch ? [] : branch.startsWith("refs/") ? [branch] :
     branch.startsWith(remote + "/") ? ["refs/remotes/" + branch] : [prefix + branch, "refs/heads/" + branch];
-  const candidates = [
+  const candidates = [...new Set([
     ...explicit,
     ...(target.startsWith(prefix) && !target.includes("..") ? [target] : []),
     prefix + "HEAD", prefix + "main", prefix + "master", "refs/heads/main", "refs/heads/master",
-  ];
+  ])];
   const files = ["packed-refs", "reftable/tables.list", ...candidates];
-  const signature = await Promise.all(files.map(file => stamp(join(gitDir, file))));
+  const [signature, fetch, boundary] = await Promise.all([
+    Promise.all(files.map(file => stamp(join(gitDir, file)))),
+    stat(join(gitDir, "FETCH_HEAD")).catch(() => null),
+    stamp(join(gitDir, "shallow")),
+  ]);
   // One batch covers the whole fallback chain. No per-ref rev-parse, even on a cold poll.
   const found = await refs([gitDir, candidates, signature], async () => {
     const result = new Map<string, string>();
@@ -100,8 +104,6 @@ async function resolveRef(location: Location, branch?: string): Promise<SourceRe
   });
   const ref = candidates.find(name => found.has(name));
   if (!ref) return null;
-  const fetch = await stat(join(gitDir, "FETCH_HEAD")).catch(() => null);
-  const boundary = await stamp(join(gitDir, "shallow"));
   const isShallow = await shallow([gitDir, boundary], async () =>
     (await sourceGit(gitDir, ["--git-dir", gitDir, "rev-parse", "--is-shallow-repository"])).trim() === "true");
   return { ...location, ref, commit: found.get(ref)!, lastFetchAt: fetch?.mtime.toISOString() ?? null, shallow: isShallow, boundary };

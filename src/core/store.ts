@@ -7496,9 +7496,11 @@ export class WorkspaceStore {
       throw new StapleError("validation", `compare takes at most ${COMPARE_MAX_REFS} issues, got ${refs.length}`);
     }
     const rows = [...new Map(refs.map((ref) => this.requireRow(ref)).map((row) => [row.id, row])).values()];
-    const summaries = this.planSummariesFor(rows.map((row) => row.id));
+    const ids = rows.map(row => row.id);
+    const trees = this.subtrees(ids);
+    const summaries = this.summariesOf(ids, trees);
     const overlaps: PlanComparison["overlaps"] = [];
-    const within = new Map(rows.map((row) => [row.id, new Set(this.subtreeRows(row.id).map((node) => node.id))]));
+    const within = new Map(rows.map((row) => [row.id, new Set(trees.get(row.id)?.map((node) => node.id))]));
     for (const row of rows) {
       for (const other of rows) {
         if (other.id !== row.id && within.get(other.id)!.has(row.id)) {
@@ -8097,70 +8099,77 @@ export class WorkspaceStore {
 
   /** The issue and every descendant, capped at MAX_TREE_DEPTH like `timingFor`'s closure. */
   private subtreeRows(rootId: string): PlanNode[] {
-    const rows = this.stmt(`WITH RECURSIVE closure(id, depth) AS (
-             SELECT id, 0 FROM issues WHERE id = ?
+    return this.subtrees([rootId]).get(rootId) ?? [];
+  }
+
+  /** Keep each root's depth bound and membership independent, even for overlapping trees. */
+  private subtrees(rootIds: string[]) {
+    const rows = this.stmt(`WITH RECURSIVE closure(root, id, depth) AS (
+             SELECT id, id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?))
              UNION
-             SELECT i.id, closure.depth + 1
+             SELECT closure.root, i.id, closure.depth + 1
                FROM issues i JOIN closure ON i.parent_id = closure.id
               WHERE closure.depth < ?
            )
-           SELECT DISTINCT i.id AS id, i.identifier AS identifier, i.parent_id AS parent_id,
-                  i.estimated_seconds AS estimated_seconds, i.status AS status
+           SELECT DISTINCT closure.root, i.id, i.identifier, i.parent_id, i.estimated_seconds, i.status
              FROM closure JOIN issues i ON i.id = closure.id`)
-      .all(rootId, MAX_TREE_DEPTH) as Array<{
-      id: string;
-      identifier: string;
-      parent_id: string | null;
-      estimated_seconds: number | null;
-      status: string;
-    }>;
+      .all(JSON.stringify(rootIds), MAX_TREE_DEPTH) as Array<{
+        root: string; id: string; identifier: string; parent_id: string | null; estimated_seconds: number | null; status: string;
+      }>;
     const byStatus = this.settings().byId;
-    return rows.map((row) => ({
-      id: row.id,
-      identifier: row.identifier,
-      parentId: row.parent_id,
-      estimatedSeconds: row.estimated_seconds ?? null,
-      status: row.status,
-      cancelled: byStatus.get(row.status)?.category === "cancelled",
-      done: byStatus.get(row.status)?.category === "done",
-    }));
+    const trees = new Map<string, PlanNode[]>();
+    for (const row of rows) {
+      const tree = trees.get(row.root) ?? [];
+      tree.push({
+        id: row.id, identifier: row.identifier, parentId: row.parent_id, estimatedSeconds: row.estimated_seconds ?? null,
+        status: row.status, cancelled: byStatus.get(row.status)?.category === "cancelled", done: byStatus.get(row.status)?.category === "done",
+      });
+      trees.set(row.root, tree);
+    }
+    return trees;
   }
 
-  /**
-   * One certified plan per issue. The labor is `timing.subtreePlan`, read through `timingFor` and
-   * never recomputed; the units, coverage and path are `planStructureOf` over the same subtree.
-   */
-  private planSummariesFor(rootIds: string[]): Map<string, PlanSummary> {
+  /** One certified plan per issue, without resolving display references or computing pairwise overlaps. */
+  planSummariesFor(rootIds: string[]): Map<string, PlanSummary> {
+    return this.summariesOf(rootIds, this.subtrees(rootIds));
+  }
+
+  private summariesOf(rootIds: string[], trees: Map<string, PlanNode[]>): Map<string, PlanSummary> {
     const timings = this.timingFor(rootIds, undefined, { telemetry: false });
+    const relations = this.planRelations([...trees.values()].flat());
     const out = new Map<string, PlanSummary>();
     for (const rootId of rootIds) {
-      const { nodes, edges, outside, labor } = this.planInputsOf(rootId, timings.get(rootId) ?? this.emptyTiming());
+      const { nodes, edges, outside, labor } = this.planInputsOf(rootId, timings.get(rootId) ?? this.emptyTiming(), trees.get(rootId), relations);
       out.set(rootId, { labor, ...planStructureOf(rootId, nodes, edges, outside, labor) });
     }
     return out;
   }
 
-  /**
-   * What a certified plan is computed over: the subtree's nodes, its in-subtree `blocks` edges,
-   * the blockers outside it, and the labor (`timing.subtreePlan`, never recomputed). Read by
-   * `planSummariesFor` and by `forecast`, which walks the same unit graph with other weights.
-   */
+  private planRelations(subtree: PlanNode[]) {
+    const rows = this.stmt(`SELECT r.blocker_id, r.blocked_id, b.identifier AS blocker_identifier, b.status AS blocker_status
+      FROM relations r JOIN issues b ON b.id = r.blocker_id
+      WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(subtree.map(node => node.id))) as Array<{
+        blocker_id: string; blocked_id: string; blocker_identifier: string; blocker_status: string;
+      }>;
+    const byBlocked = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const group = byBlocked.get(row.blocked_id) ?? [];
+      group.push(row);
+      byBlocked.set(row.blocked_id, group);
+    }
+    return byBlocked;
+  }
+
+  /** The same subtree, blockers and labor feed the certified plan and the forecast. */
   private planInputsOf(
     rootId: string,
     timing: IssueTiming,
+    subtree = this.subtreeRows(rootId),
+    relations = this.planRelations(subtree),
   ): { nodes: Map<string, PlanNode>; edges: PlanEdge[]; outside: CrossSubtreeBlocker[]; labor: PlanLabor } {
-    const subtree = this.subtreeRows(rootId);
     const nodes = new Map(subtree.map((node) => [node.id, node]));
-    const ids = subtree.map((node) => node.id);
-    const placeholders = ids.map(() => "?").join(",");
-    const relationRows = this.db
-      .prepare(
-        `SELECT r.blocker_id AS blocker_id, r.blocked_id AS blocked_id, b.identifier AS blocker_identifier,
-                b.status AS blocker_status
-           FROM relations r JOIN issues b ON b.id = r.blocker_id
-          WHERE r.type = 'blocks' AND r.blocked_id IN (${placeholders})`,
-      )
-      .all(...(ids as never[])) as Array<{ blocker_id: string; blocked_id: string; blocker_identifier: string; blocker_status: string }>;
+    const relationRows = subtree.flatMap(node => relations.get(node.id) ?? []);
     const edges: PlanEdge[] = [];
     const outside: CrossSubtreeBlocker[] = [];
     for (const relation of relationRows) {

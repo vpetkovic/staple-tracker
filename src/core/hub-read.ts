@@ -5,6 +5,12 @@ import { openReadOnlyDb } from "./db.js";
 import { StapleError } from "./types.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 
+/** Connections already owned by a UI server. Never close a borrowed reader. */
+export interface PeerReaders {
+  borrowedHub?: DatabaseSync;
+  openByPath?: ReadonlyMap<string, DatabaseSync>;
+}
+
 export function openReadOnly(path: string): DatabaseSync | null {
   if (path === "" || !existsSync(path)) return null;
   try {
@@ -36,15 +42,15 @@ function openHub(home: string): DatabaseSync | null {
  * runtime, exactly as `notifyHubResolvedSafe` treats it: a hub that cannot be opened or read
  * holds nothing back. Only explicit refusals (`StapleError`) pass through.
  */
-export function withHub<T>(home: string, empty: T, fn: (hub: DatabaseSync) => T): T {
+export function withHub<T>(home: string, empty: T, fn: (hub: DatabaseSync) => T, borrowed?: DatabaseSync): T {
   let hub: DatabaseSync | null = null;
   try {
-    hub = openHub(home);
+    hub = borrowed ?? openHub(home);
     return hub === null ? empty : fn(hub);
   } catch (error) {
     if (error instanceof StapleError) throw error;
     return empty;
   } finally {
-    hub?.close();
+    if (!borrowed) hub?.close();
   }
 }

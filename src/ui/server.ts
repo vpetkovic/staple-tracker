@@ -11,7 +11,7 @@ import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../co
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { primeReviewContext } from "../core/coordination/review-tasks.js";
 import { bumpSource, editSource, sourceView } from "../core/sources.js";
-import { dataVersion } from "../core/db.js";
+import { dataVersion, stmt } from "../core/db.js";
 import { ProducerVersions } from "./producer-versions.js";
 import { ticketCoordination } from "../core/coordination/resolver.js";
 import { listGroupedMilestoneRuns, pauseMilestoneRunGroup, repositoryOf, stopMilestoneRunGroup, type MilestoneRunGroup } from "../core/coordination/milestone-runs.js";
@@ -927,7 +927,18 @@ export function startUiServer(options: UiOptions): UiHandle {
    */
   const labsRunning = new LabsRunningValues();
   labsReport({ home: stapleHome(), workspaces: [], running: labsRunning });
+  // An open SQLite handle survives a rename or unlink. Only lend it for the file it opened.
+  const openedFiles = new WeakMap<WorkspaceStore, string>();
+  function fileIdentity(path: string) {
+    try {
+      const file = statSync(path, { bigint: true });
+      return `${file.dev}:${file.ino}`;
+    } catch { return null; }
+  }
+
   function opened(handle: StoreHandle): StoreHandle {
+    const identity = fileIdentity(handle.dbPath);
+    if (identity) openedFiles.set(handle.store, identity);
     noteLabsServed(labsRunning, stapleHome(), handle.store);
     return handle;
   }
@@ -973,8 +984,8 @@ export function startUiServer(options: UiOptions): UiHandle {
 
   function hubEntries(freshAvailability = false): WorkspaceEntry[] {
     const hub = sharedHub();
-    const dv = (hub.db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
-    const changes = (hub.db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
+    const dv = (stmt(hub.db, "PRAGMA data_version").get() as { data_version: number }).data_version;
+    const changes = (stmt(hub.db, "SELECT total_changes() AS n").get() as { n: number }).n;
     const now = Date.now();
     if (
       !freshAvailability &&
@@ -1054,42 +1065,50 @@ export function startUiServer(options: UiOptions): UiHandle {
     return new Map([...stores.values()].map(peer => [peer.dbPath, peer.store.db]));
   }
 
+  function milestoneReaders() {
+    const openByPath = coordinationReaders();
+    for (const peer of stores.values()) {
+      if (openedFiles.get(peer.store) !== fileIdentity(peer.dbPath)) openByPath.delete(peer.dbPath);
+    }
+    return { openByPath, borrowedHub: options.hub ? sharedHub().db : undefined };
+  }
+
+  function milestoneRequest(store: WorkspaceStore, id: string, readers: ReturnType<typeof milestoneReaders>) {
+    const work = milestoneWork([store], id);
+    const index = pageRelations(store, readers.openByPath, work, readers.borrowedHub);
+    return { index, request: milestoneStandingRequest(index, work, milestoneSnapshots(store, [id])) };
+  }
+
   /**
    * A milestone's page read. Where it stands against its sources (STA-797) needs the revisions
    * read first: `milestoneDetailRead` reads them; a synchronous caller (the drawer's milestone
    * plan) uses what this process last read.
    */
   function milestoneDetail(handle: StoreHandle, ref: string) {
-    const view = handle.store.milestones().get(ref);
+    const readers = milestoneReaders();
+    const view = handle.store.milestones().get(ref, readers);
     if (!unifiedWorkflowOn()) return view;
-    const openByPath = coordinationReaders();
-    const work = milestoneWork([handle.store], view.milestone.id);
-    const index = pageRelations(handle.store, openByPath, work);
-    const request = milestoneStandingRequest(index, work, milestoneSnapshots(handle.store, [view.milestone.id]));
-    return milestonePage(handle.store, view, index, standingFromMemory(handle.store, request, { openByPath }));
+    const { index, request } = milestoneRequest(handle.store, view.milestone.id, readers);
+    return milestonePage(handle.store, view, index, standingFromMemory(handle.store, request, readers));
   }
 
   /** Async milestone page read: gather once, read git revisions once, assemble the page once. */
   async function milestoneDetailRead(handle: StoreHandle, ref: string) {
-    const view = handle.store.milestones().get(ref);
+    const readers = milestoneReaders();
+    const view = handle.store.milestones().get(ref, readers);
     if (!unifiedWorkflowOn()) return view;
-    const openByPath = coordinationReaders();
-    const work = milestoneWork([handle.store], view.milestone.id);
-    const index = pageRelations(handle.store, openByPath, work);
-    const request = milestoneStandingRequest(index, work, milestoneSnapshots(handle.store, [view.milestone.id]));
-    const standing = await readStanding(handle.store, request, { openByPath })
-      .catch(() => standingFromMemory(handle.store, request, { openByPath }));
+    const { index, request } = milestoneRequest(handle.store, view.milestone.id, readers);
+    const standing = await readStanding(handle.store, request, readers)
+      .catch(() => standingFromMemory(handle.store, request, readers));
     return milestonePage(handle.store, view, index, standing);
   }
 
   /** Read a milestone's source revisions off the database, so its synchronous page read sees them. */
-  async function primeMilestoneStanding(handle: StoreHandle, ref: string): Promise<void> {
+  async function primeMilestoneStanding(handle: StoreHandle, id: string): Promise<void> {
     if (!unifiedWorkflowOn()) return;
-    const { id } = handle.store.milestones().get(ref).milestone;
-    const openByPath = coordinationReaders();
-    const work = milestoneWork([handle.store], id);
-    const request = milestoneStandingRequest(pageRelations(handle.store, openByPath, work), work, milestoneSnapshots(handle.store, [id]));
-    await loadRevisions(gatherStanding(handle.store, request, { openByPath }));
+    const readers = milestoneReaders();
+    const { request } = milestoneRequest(handle.store, id, readers);
+    await loadRevisions(gatherStanding(handle.store, request, readers));
   }
 
   function openStoreMap(): Map<string, WorkspaceStore> {
@@ -1879,25 +1898,34 @@ export function startUiServer(options: UiOptions): UiHandle {
    * and every open referenced workspace's part, scanned where each lives, each with its `View run`.
    */
   function milestoneOverlaps(handle: StoreHandle, milestoneId: string) {
-    const openByPath = coordinationReaders();
+    const readers = milestoneReaders();
     const own = repositoryOf(handle.store);
-    const members = new Set<string>();
-    const membership = handle.store.queue().scopeMembership(milestoneId);
-    for (const row of handle.store.stmt("SELECT id FROM issues").all() as Array<{ id: string }>) {
-      if (row.id !== milestoneId && membership.contains(row.id)) members.add(`${own}:${row.id}`);
-    }
     const refs = handle.store.stmt("SELECT repository_id, issue_id FROM milestone_refs WHERE milestone_id = ?").all(milestoneId) as Array<{ repository_id: string; issue_id: string }>;
-    for (const ref of refs) members.add(`${ref.repository_id}:${ref.issue_id}`);
-    const peers = groupStores();
-    const scanned = [handle.store, ...peers.map((peer) => peer.store).filter((store) => refs.some((ref) => ref.repository_id === repositoryOf(store)))];
+    const repositories = new Set(refs.map(ref => ref.repository_id));
+    const referenced = new Set(refs.map(ref => `${ref.repository_id}:${ref.issue_id}`));
+    const scanned = new Set([handle.store]);
+    if (repositories.size) {
+      const available = new Set(readers.openByPath.values());
+      for (const { store } of groupStores()) {
+        if ((!options.hub || available.has(store.db)) && repositories.has(repositoryOf(store))) scanned.add(store);
+      }
+    }
+    // An empty scan needs no membership walk. Test only the endpoints of actual pairs.
+    let contains: ((id: string) => boolean) | undefined;
+    function member(side: { repositoryId: string; issueId: string }) {
+      if (referenced.has(`${side.repositoryId}:${side.issueId}`)) return true;
+      if (side.repositoryId !== own || side.issueId === milestoneId) return false;
+      contains ??= handle.store.queue().scopeContains(milestoneId);
+      return contains(side.issueId);
+    }
     let live: Map<string, { runId: string; workspace: string; groupKey: string | null }> | null = null;
     const seen = new Set<string>();
     const out: Array<Record<string, unknown>> = [];
-    for (const store of new Set(scanned)) {
-      const scan = listWorkspaceOverlaps(store, { openByPath });
+    for (const store of scanned) {
+      const scan = listWorkspaceOverlaps(store, readers);
       for (const pair of scan.overlaps) {
         const sides = [pair.issue, pair.other];
-        if (seen.has(pair.pairKey) || !sides.some((side) => members.has(`${side.repositoryId}:${side.issueId}`))) continue;
+        if (seen.has(pair.pairKey) || !sides.some(member)) continue;
         seen.add(pair.pairKey);
         live ??= liveTicketRuns(milestoneRunGroups());
         out.push({
@@ -1905,7 +1933,7 @@ export function startUiServer(options: UiOptions): UiHandle {
           tickets: sides.map((side) => {
             const run = live!.get(`${side.repositoryId}:${side.issueId}`) ?? null;
             return { repositoryId: side.repositoryId, workspace: side.workspace, issueId: side.issueId, identifier: side.identifier, title: side.title,
-              agent: side.checkoutAgent, member: members.has(`${side.repositoryId}:${side.issueId}`), runId: run?.runId ?? null, groupKey: run?.groupKey ?? null };
+              agent: side.checkoutAgent, member: member(side), runId: run?.runId ?? null, groupKey: run?.groupKey ?? null };
           }),
         });
       }
@@ -5529,7 +5557,8 @@ export function startUiServer(options: UiOptions): UiHandle {
         // Read where its sources stand before the detail's one synchronous read; a failed read is the detail without it.
         const ref = url.searchParams.get("ref")!;
         await primeIssueStanding(handle.store, ref, { openByPath: coordinationReaders() }).catch(() => undefined);
-        if (handle.store.getIssue(ref).kind === MILESTONE_KIND) await primeMilestoneStanding(handle, ref).catch(() => undefined);
+        const issue = handle.store.getIssue(ref);
+        if (issue.kind === MILESTONE_KIND) await primeMilestoneStanding(handle, issue.id).catch(() => undefined);
         json(res, 200, issueDetail(handle, ref));
         return;
       }
@@ -7102,10 +7131,10 @@ export function startUiServer(options: UiOptions): UiHandle {
           // One index and one read of where the sources stand, for every milestone listed.
           const work = milestoneWork(owners.map(handle => handle.store));
           if (work.size) {
-            const openByPath = coordinationReaders();
-            index = pageRelations(owners[0]!.store, openByPath, work);
-            const snapshots = owners.flatMap(h => milestoneSnapshots(h.store, h.store.milestones().list({ all }).map(row => row.milestone.id)));
-            standing = await readStanding(owners[0]!.store, milestoneStandingRequest(index, work, snapshots), { openByPath }).catch(() => undefined);
+            const readers = milestoneReaders();
+            index = pageRelations(owners[0]!.store, readers.openByPath, work, readers.borrowedHub);
+            const snapshots = owners.flatMap(h => milestoneSnapshots(h.store, h.store.milestones().listedIds({ all })));
+            standing = await readStanding(owners[0]!.store, milestoneStandingRequest(index, work, snapshots), readers).catch(() => undefined);
           }
         }
         const listed = (h: StoreHandle) => {

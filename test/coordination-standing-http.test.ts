@@ -4,10 +4,13 @@
  * the Map's lines; the Inbox; and a warm coordinated milestone read under 150 ms p95.
  */
 import { once } from "node:events";
+import { renameSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { updateConfig } from "../src/config/file.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
+import { databaseFile } from "../src/core/run-attachment.js";
 import { readGitRevision } from "../src/core/source-revisions.js";
 import { bumpSource, editSource } from "../src/core/sources.js";
 import type { WorkspaceStore } from "../src/core/store.js";
@@ -185,7 +188,71 @@ it("reads a coordinated milestone, its tickets, the Map and the Inbox as the sou
   expect((await get(`issue?ws=fds&ref=${producer.identifier}`)).producer).toMatchObject({
     sparedCount: 1, behindCount: 0, usedBy: [expect.objectContaining({ narrowed, state: "current" })],
   });
+
+  // A tag alone can change release standing, even when HEAD and all ticket rows stay put.
+  release.git(["tag", "v1.21"]);
+  const published = await get(`milestone?ws=api&ref=${goal.id}`);
+  expect(published.coordination.sources).toContainEqual(expect.objectContaining({
+    name: "FDS release", revision: "v1.21", mayBeBehindCount: 0, draftCount: 0,
+  }));
 }, 30_000);
+
+it("borrows the open workspaces and batches member reads while peer changes stay live", async () => {
+  const owner = env.workspace("app");
+  const peer = env.workspace("lib");
+  const producer = peer.createIssue({ title: "Library" });
+  const definition = { name: "Library", kind: "manual" as const };
+  editSource(peer, producer.id, { action: "agree", definition }, "vp");
+  const goal = owner.createIssue({ title: "Release", kind: "milestone" });
+  const ms = owner.milestones();
+  ms.addMember(goal.id, producer.identifier, {}, "vp");
+  const add = (n: number) => {
+    const ticket = owner.createIssue({ title: "Consumer " + n });
+    contract(owner, producer, ticket);
+    ms.addMember(goal.id, ticket.id, {}, "vp");
+    return ticket;
+  };
+  const first = add(0);
+  const get = await serve();
+  const path = `milestone?ws=app&ref=${goal.id}`;
+  expect((await get(path)).next.identifier).toBe(first.identifier);
+
+  async function measured() {
+    const reads = [vi.spyOn(StatementSync.prototype, "get"), vi.spyOn(StatementSync.prototype, "all")];
+    const close = vi.spyOn(DatabaseSync.prototype, "close");
+    try {
+      const page = await get(path);
+      return { page, closes: close.mock.calls.length, queries: reads.reduce((n, spy) => n + spy.mock.calls.length, 0) };
+    } finally {
+      close.mockRestore();
+      for (const spy of reads) spy.mockRestore();
+    }
+  }
+  const small = await measured();
+  for (let i = 0; i < 12; i++) add(i + 1);
+  const large = await measured();
+  expect(large.page.members).toHaveLength(13);
+  expect(large.queries - small.queries).toBeLessThan(12);
+  expect(large.closes).toBe(0);
+
+  // An open SQLite handle can still read an unlinked database. The registry path must exist.
+  const file = databaseFile(peer.db)!;
+  renameSync(file, file + ".away");
+  try {
+    const missing = await get(path);
+    expect(missing.references[0].unavailable).toBe("Not on this computer");
+    expect(missing.next).toBeNull();
+  } finally {
+    renameSync(file + ".away", file);
+  }
+
+  peer.updateIssue(producer.id, { title: "Changed in another connection" });
+  editSource(peer, producer.id, { action: "revoke", reason: "Breaking change" }, "vp");
+  const changed = await get(path);
+  expect(changed.references[0].title).toBe("Changed in another connection");
+  expect(changed.next).toBeNull();
+  expect(byIdentifier(changed.coordination.tickets, first)).toMatchObject({ needsAgreement: true });
+});
 
 it("keeps a warm coordinated milestone read under 150 ms p95 for 3 workspaces, 50 members and 5 sources", async () => {
   const lib = env.repository("lib");

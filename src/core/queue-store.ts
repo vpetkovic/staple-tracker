@@ -33,7 +33,7 @@ import { queueReviews, SOURCE_REVIEW_ORIGIN_KIND, type SourceReviewMeta } from "
 import { coordinationGuidanceLines, matchSummary } from "./coordination/brief-lines.js";
 import { activeDeferralFor, detectObservedOverlaps, predictOverlap, type OverlapPair } from "./coordination/overlap.js";
 import { memoryBook, standingFromMemory } from "./coordination/standing.js";
-import { withHub } from "./hub-read.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { milestoneGroups } from "./milestone-references.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { OverlapPolicy } from "./settings-registry.js";
@@ -818,7 +818,13 @@ export class QueueStore {
     return this.store.readScope(() => this.effectiveQueueInScope(options));
   }
 
-  private effectiveQueueInScope(options: EffectiveQueueOptions | string | null, capture?: (work: ScopeWork) => void): EffectiveQueue {
+  /** Use the pickup ladder and ordering, without computing display-only feedback for every row. */
+  milestoneNext(readers: PeerReaders = {}, milestoneId?: string) {
+    return this.store.readScope(() => this.effectiveQueueInScope({ memberOrder: true }, undefined, { readers, milestoneId }).memberNext!);
+  }
+
+  private effectiveQueueInScope(options: EffectiveQueueOptions | string | null, capture?: (work: ScopeWork) => void,
+    milestones?: { readers: PeerReaders; milestoneId?: string }): EffectiveQueue {
     const opts: EffectiveQueueOptions =
       typeof options === "string" || options === null ? { actor: options } : options;
     const nodes = this.nodes();
@@ -1004,7 +1010,7 @@ export class QueueStore {
     }
     const band = this.store.getSetting("queue.followUps") === "band";
     // Inbox supplies both maps from the same read, including items outside its page.
-    const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids });
+    const dependencies = opts.crossBlockers && opts.contracts ? null : resolveGates(this.store, { ids, ...milestones?.readers, holdsOnly: !!milestones });
     const contracts = opts.contracts ?? dependencies!.contracts;
     const crossBlockers = opts.crossBlockers ?? dependencies!.crossBlockers;
     const overlapPolicy = this.store.getSetting("queue.overlapPolicy") as OverlapPolicy;
@@ -1013,17 +1019,18 @@ export class QueueStore {
       || raw.some(({ node }) => Boolean(node.checkout_agent) || this.store.categoryOf(node.status) === "active");
     const speculative = opts.speculative ?? dependencies?.speculative;
     // A warm standing book can fill an unpinned repository revision without invoking git.
-    const standing = memoryBook().now.size ? standingFromMemory(this.store, { consumers: "local" }) : null;
+    const standing = !milestones && memoryBook().now.size ? standingFromMemory(this.store, { consumers: "local" }) : null;
     const own = standing && readStoredRepositoryId(this.db);
     // Most unstarted leaves have no file evidence. Avoid opening a branch reader and
     // scanning worklogs for every such leaf (legacy branch pointers live in comments).
-    const evidence = new Set(this.store.stmt(`SELECT id FROM issues WHERE paths IS NOT NULL OR branch IS NOT NULL
+    const checkPaths = !milestones || overlapPolicy === "hold";
+    const evidence = new Set(checkPaths ? this.store.stmt(`SELECT id FROM issues WHERE paths IS NOT NULL OR branch IS NOT NULL
       UNION SELECT issue_id FROM documents WHERE key='worklog'
-      UNION SELECT issue_id FROM comments WHERE deleted_at IS NULL AND lower(body) LIKE '%branch%'`).all().map(row => row.id));
+      UNION SELECT issue_id FROM comments WHERE deleted_at IS NULL AND lower(body) LIKE '%branch%'`).all().map(row => row.id) : []);
     const deferredIds = new Set(this.store.stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL")
       .all().map(row => row.issue_id));
-    const issues = this.store.issuesById(raw.filter(({ node }) => evidence.has(node.id) || node.checkout_agent ||
-      this.store.categoryOf(node.status) === "active").map(({ node }) => node.id));
+    const issues = this.store.issuesById(checkPaths ? raw.filter(({ node }) => evidence.has(node.id) || node.checkout_agent ||
+      this.store.categoryOf(node.status) === "active").map(({ node }) => node.id) : []);
     const gates = this.store.queuedByFor(ids);
     const claims = this.store.claimActivityFor(ids);
     const checkoutStatuses = new Set(this.store.checkoutExpectedStatuses());
@@ -1180,9 +1187,9 @@ export class QueueStore {
         }
         const issue = issues.get(node.id);
         if (issue && (node.checkout_agent || category === "active")) {
-          const pair = detectObservedOverlaps(this.store, issue, { policy: overlapPolicy }).overlaps[0];
+          const pair = !milestones && detectObservedOverlaps(this.store, issue, { policy: overlapPolicy }).overlaps[0];
           if (pair) coordination.overlap = overlapDetail(pair, false, false);
-        } else if (eligibility === "eligible") {
+        } else if (checkPaths && eligibility === "eligible") {
           const prediction = issue ? predictOverlap(this.store, issue, { policy: overlapPolicy }) : null;
           const first = prediction?.overlaps[0];
           if (reportPredictionSkipped && (!prediction || prediction.predictionSkipped)) coordination.predictionSkipped = "no_declared_paths_or_branch";
@@ -1377,7 +1384,7 @@ export class QueueStore {
     const memberNext = new Map<string, { identifier: string; position: number }>();
     if (opts.memberOrder) {
       for (const node of nodes.values()) {
-        if (node.kind !== MILESTONE_KIND) continue;
+        if (node.kind !== MILESTONE_KIND || (milestones?.milestoneId && node.id !== milestones.milestoneId)) continue;
         const ranks = shapeRank(node);
         memberOrder.set(node.identifier, ranks);
         const next = scopedRows(node, ranks).find(row => row.eligibility === "eligible");
@@ -1421,6 +1428,15 @@ export class QueueStore {
       const review = reviews.get(id);
       return inside(id) || !!review && (inside(review.consumerId) || referenced.has(review.consumerId));
     };
+  }
+
+  /** Structural pickup membership, including source reviews, without resolving queue eligibility. */
+  scopeContains(ref: string) {
+    return this.store.readScope(() => {
+      const nodes = this.nodes();
+      const contains = this.pickupScope(this.scopeOf(ref, nodes), nodes, this.store.milestones().queueSeam().membersOf);
+      return (id: string) => nodes.has(id) && contains(id);
+    });
   }
 
   /**

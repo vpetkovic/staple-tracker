@@ -50,6 +50,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { stmt } from "./db.js";
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { isInsideCheckout } from "./checkout.js";
@@ -383,7 +384,7 @@ export function ensureRepositoryManifest(workspaceDir: string): EnsureRepository
 
 /** What `sync_state` records about identity. Null when the row does not exist. */
 export function readStoredRepositoryId(db: DatabaseSync): string | null {
-  const row = db.prepare("SELECT repository_id FROM sync_state WHERE id = 1").get() as
+  const row = stmt(db, "SELECT repository_id FROM sync_state WHERE id = 1").get() as
     | { repository_id: string | null }
     | undefined;
   return row?.repository_id ?? null;

@@ -28,7 +28,7 @@
 import { z } from "zod";
 import { checkpointEdit, checkpointFacts, checkpointIds, checkpointPlacement, checkpointTicket, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
 import { standingFromMemory } from "./coordination/standing.js";
-import { withHub } from "./hub-read.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { stapleHome } from "../config/home.js";
 import { milestoneCheckpointLinks, milestoneReferences, milestoneStreams, reconcileStoredStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
 import { foreignTicket, referenceCandidate } from "./workspace-tickets.js";
@@ -504,7 +504,7 @@ export class MilestoneStore {
   // ---------- meta + revision ----------
 
   private meta(id: string): MetaRow | undefined {
-    return this.db.prepare(`SELECT ${META_COLUMNS} FROM milestone_meta WHERE issue_id = ?`).get(id) as
+    return this.store.stmt(`SELECT ${META_COLUMNS} FROM milestone_meta WHERE issue_id = ?`).get(id) as
       | MetaRow
       | undefined;
   }
@@ -542,8 +542,8 @@ export class MilestoneStore {
   // ---------- members ----------
 
   private memberRows(milestoneId: string): MemberRow[] {
-    return this.db
-      .prepare(`${MEMBER_SELECT} WHERE m.milestone_id = ? ORDER BY m.rank`)
+    return this.store
+      .stmt(`${MEMBER_SELECT} WHERE m.milestone_id = ? ORDER BY m.rank`)
       .all(milestoneId) as unknown as MemberRow[];
   }
 
@@ -727,16 +727,14 @@ export class MilestoneStore {
   }
 
   /** The identifier of an issue by id, or null when there is none. */
-  private identifierOf(id: string): string | null {
-    const index = this.treeIndex();
+  private identifierOf(id: string, index = this.treeIndex()): string | null {
     if (index !== null) return index.byId.get(id)?.identifier ?? null;
     return (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? null;
   }
 
-  private ancestorIds(id: string): string[] {
+  private ancestorIds(id: string, index = this.treeIndex()): string[] {
     const out: string[] = [];
     let current = id;
-    const index = this.treeIndex();
     for (let depth = 0; depth < MAX_TREE_DEPTH; depth += 1) {
       const row =
         index !== null
@@ -854,9 +852,8 @@ export class MilestoneStore {
    * numbers for every milestone at once, which is why `list` builds it once and
    * hands it to each row rather than resolving the queue per milestone.
    */
-  private queueFacts(): QueueFacts {
+  private queueFacts(readers?: PeerReaders, milestoneId?: string): QueueFacts {
     const queue = this.store.queue();
-    const effective = queue.effectiveQueue({ memberOrder: true });
     /**
      * `next` is the row a pickup scoped to the milestone takes (`queue next --scope`,
      * `run continue`): the plan's rows in effective order first, then its unqueued work
@@ -865,20 +862,20 @@ export class MilestoneStore {
      */
     return {
       planPositionOf: new Map(queue.entries({ all: true }).map((entry) => [entry.issueId, entry.planPosition])),
-      nextOf: effective.memberNext!,
+      nextOf: queue.milestoneNext(readers, milestoneId),
     };
   }
 
-  private view(id: string, facts: QueueFacts = this.queueFacts()): MilestoneView {
-    const { base, openIds } = this.baseView(id, facts);
+  private view(id: string, readers?: PeerReaders): MilestoneView {
+    const { base, openIds } = this.baseView(id, this.queueFacts(readers, id));
     const view = { ...base, remaining: this.remainingOf(openIds, this.store.remainingForecasts(openIds)) };
     // A horizon its plan holds open says so in both flag states: protection, never hidden (design/plan.md, "Feature flag").
     const horizon = this.store.isHorizon(id);
     const held = horizon ? this.store.plan().holdOf(id) : 0;
     const steps = horizon && this.store.planningOn() ? { planSteps: this.store.plan().planStepsOf(id) } : {};
-    const { references, streams, inactiveStreams } = milestoneGroups(this.store, id, view.members);
+    const { references, streams, inactiveStreams } = milestoneGroups(this.store, id, view.members, undefined, readers);
     const links = milestoneCheckpointLinks(this.db, id);
-    const checkpointLinks = links.length ? checkpointViews(this.store, id, view.milestone.acceptanceCriteria, links) : [];
+    const checkpointLinks = links.length ? checkpointViews(this.store, id, view.milestone.acceptanceCriteria, links, readers) : [];
     const checkpointEdges = checkpointLinks.flatMap(link => link.checkpoint === null ? [] : [{ from: link.identifier, checkpoint: link.checkpoint }]);
     return {
       ...view,
@@ -887,7 +884,7 @@ export class MilestoneStore {
       ...(references.length ? { references } : {}),
       ...(checkpointLinks.length ? { checkpointLinks } : {}),
       ...(checkpointEdges.length ? { coordination: { checkpointEdges } } : {}),
-      goal: this.goalOf(id, view),
+      goal: this.goalOf(id, view, readers),
       ...(held > 0 ? { heldByPlan: held } : {}),
       ...steps,
     };
@@ -937,9 +934,10 @@ export class MilestoneStore {
     const identifierOf = new Map(rows.map((row) => [row.issue_id, row.identifier]));
 
     // A list shows only the count, so it skips each member's ancestor walk.
+    const tree = options.members === false ? null : this.treeIndex();
     const members: MilestoneMemberRow[] = options.members === false ? [] : rows.map((row, index) => {
-      const nestedUnder = this.ancestorIds(row.issue_id).find((ancestor) => memberIds.has(ancestor)) ?? null;
-      const parent = row.parent_id === null ? null : this.identifierOf(row.parent_id);
+      const nestedUnder = this.ancestorIds(row.issue_id, tree).find((ancestor) => memberIds.has(ancestor)) ?? null;
+      const parent = row.parent_id === null ? null : this.identifierOf(row.parent_id, tree);
       return {
         issueId: row.issue_id,
         identifier: row.identifier,
@@ -1016,9 +1014,9 @@ export class MilestoneStore {
   }
 
   /** One milestone, one shape. `validation` for a non-milestone, `not_found` for nothing. */
-  get(ref: string): MilestoneView {
+  get(ref: string, readers?: PeerReaders): MilestoneView {
     this.assertKindConfigured();
-    return this.store.readScope(() => this.view(this.requireMilestone(ref, false).id));
+    return this.store.readScope(() => this.view(this.requireMilestone(ref, false).id, readers));
   }
 
   /**
@@ -1032,15 +1030,24 @@ export class MilestoneStore {
     return this.store.readScope(() => this.listInScope(options));
   }
 
-  private listInScope(options: { all?: boolean; horizons?: boolean }): MilestoneListRow[] {
+  /** Select snapshot owners without constructing a queue and forecast before the Git read. */
+  listedIds(options: { all?: boolean; horizons?: boolean }): string[] {
+    return this.store.readScope(() => this.listedRows(options).map(row => row.id));
+  }
+
+  private listedRows(options: { all?: boolean; horizons?: boolean }) {
     const planningOn = this.store.planningOn();
     const rows = this.store.stmt(`SELECT id, status FROM issues WHERE kind = ? AND
         (? = 0 OR plan_rank IS NULL OR EXISTS (SELECT 1 FROM milestone_meta m WHERE m.issue_id = issues.id AND m.target_date IS NOT NULL))`)
       .all(MILESTONE_KIND, planningOn ? 1 : 0) as Array<{ id: string; status: string }>;
+    const horizonIds = options.horizons === false && planningOn ? this.store.plan().horizonIds() : null;
+    return rows.filter((row) => (options.all === true || !this.store.isResolvedStatus(row.status)) && !horizonIds?.has(row.id));
+  }
+
+  private listInScope(options: { all?: boolean; horizons?: boolean }): MilestoneListRow[] {
+    const listed = this.listedRows(options);
     // One resolver read for the whole list, not one per milestone.
     const facts = this.queueFacts();
-    const horizonIds = options.horizons === false && planningOn ? this.store.plan().horizonIds() : null;
-    const listed = rows.filter((row) => (options.all === true || !this.store.isResolvedStatus(row.status)) && !horizonIds?.has(row.id));
     // Each milestone's walk once, then one forecast read for every open leaf of every one.
     const bases = listed.map((row) => this.baseView(row.id, facts, { members: false }));
     const forecasts = this.store.remainingForecasts([...new Set(bases.flatMap((b) => b.openIds))]);
@@ -1184,7 +1191,7 @@ export class MilestoneStore {
    * Each criterion of the milestone as a check reads it now: the stop rules of a goal run
    * read this (`run-store.ts`), and it is the criteria half of every view's `goal`.
    */
-  criteriaCheck(ref: string): MilestoneCriteriaCheck {
+  criteriaCheck(ref: string, readers?: PeerReaders): MilestoneCriteriaCheck {
     this.assertKindConfigured();
     const issue = this.requireMilestone(ref, false);
     const texts = issue.acceptanceCriteria ?? [];
@@ -1196,7 +1203,7 @@ export class MilestoneStore {
       ...superseded.map((mark) => ({ mark, reason: "superseded" as const })),
     ].sort((a, b) => a.mark.position - b.mark.position);
     const factOf = checkpointFacts(this.store, [...placed.values()].flatMap(mark =>
-      (mark.tickets ?? []).map(ticket => ({ ticket, since: mark.markedAt }))));
+      (mark.tickets ?? []).map(ticket => ({ ticket, since: mark.markedAt }))), readers);
     const local = readStoredRepositoryId(this.db);
     const judgedAll = texts.map((text, index) => {
       const mark = placed.get(index + 1) ?? null;
@@ -1207,7 +1214,7 @@ export class MilestoneStore {
         : [];
       return { ...judged, criterionId: ids[index], ...(waitingOn.length ? { waitingOn } : {}) };
     });
-    const criteria = ids.length ? this.checkpointLapses(issue.id, texts, ids, judgedAll, placed) : judgedAll;
+    const criteria = ids.length ? this.checkpointLapses(issue.id, texts, ids, judgedAll, placed, readers) : judgedAll;
     const counts = goalCounts(criteria);
     return {
       criteria,
@@ -1240,14 +1247,14 @@ export class MilestoneStore {
    * reads `unknown`, so the goal is not met until it is verified again.
    */
   private checkpointLapses(milestoneId: string, words: readonly string[], ids: string[], criteria: GoalCriterion[],
-    placed: ReadonlyMap<number, CriterionMark>): Array<GoalCriterion & { toReverify?: boolean }> {
+    placed: ReadonlyMap<number, CriterionMark>, readers?: PeerReaders): Array<GoalCriterion & { toReverify?: boolean }> {
     const met = criteria.filter(criterion => criterion.verdict === "met");
     if (!met.length) return criteria;
     const linked = this.checkpointTickets(milestoneId, words, ids);
     const snapshots = met.flatMap(criterion => placed.get(criterion.position)?.revisions ?? []);
     const consumers = met.flatMap(criterion => linked.get(criterion.position) ?? []);
     if (!snapshots.length && !consumers.length) return criteria;
-    const standing = standingFromMemory(this.store, { snapshots, consumers });
+    const standing = standingFromMemory(this.store, { snapshots, consumers }, readers);
     return criteria.map(criterion => {
       if (criterion.verdict !== "met") return criterion;
       const mark = placed.get(criterion.position);
@@ -1302,8 +1309,11 @@ export class MilestoneStore {
     const top = view.members.filter((member) => member.nestedUnder === null);
     const plans: MemberPlan[] = [];
     for (let index = 0; index < top.length; index += COMPARE_MAX_REFS) {
-      const chunk = top.slice(index, index + COMPARE_MAX_REFS).map((member) => member.issueId);
-      const plansOfChunk = this.store.comparePlans(chunk).plans;
+      const chunk = top.slice(index, index + COMPARE_MAX_REFS);
+      const summaries = this.store.planSummariesFor(chunk.map(member => member.issueId));
+      const plansOfChunk = chunk.map(member => ({
+        ref: member.identifier, status: member.status, ...summaries.get(member.issueId)!,
+      }));
       // Every unplanned ref of the chunk's plans in one read, not one lookup per ref.
       const unplanned = [...new Set(plansOfChunk.flatMap((plan) => plan.coverage.unplannedRefs))];
       const statusOf = new Map<string, string>();
@@ -1336,8 +1346,8 @@ export class MilestoneStore {
     return goalPace({ targetDate: view.milestone.targetDate, now: nowIso(), progress: view.progress, plans });
   }
 
-  private goalOf(id: string, view: Omit<MilestoneView, "goal" | "remaining">): MilestoneGoal {
-    return { ...this.criteriaCheck(id), pace: this.paceOf(view) };
+  private goalOf(id: string, view: Omit<MilestoneView, "goal" | "remaining">, readers?: PeerReaders): MilestoneGoal {
+    return { ...this.criteriaCheck(id, readers), pace: this.paceOf(view) };
   }
 
   /**

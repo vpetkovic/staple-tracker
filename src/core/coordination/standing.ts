@@ -23,13 +23,13 @@ import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../../config/home.js";
 import { milestoneCoordination } from "../cloud/coordination.js";
 import { stmt } from "../db.js";
-import { withHub } from "../hub-read.js";
+import { withHub, type PeerReaders } from "../hub-read.js";
 import type { CriterionMarkValue, RevisionSnapshot } from "../milestone-goal.js";
 import { heldMarks, metCheckpointRevisions } from "../milestone-marks.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { sourceResolver, type SourceRepo } from "../source-repositories.js";
 import {
-  resolveHistoricalRevision, revisionAt, sourceHistory, ticketReader, ticketRevision,
+  releases, resolveHistoricalRevision, revisionAt, sourceHistory, ticketReader, ticketRevision,
   type GitSource, type RevisionEntry, type SourceRevision as GitReading,
 } from "../source-revisions.js";
 import {
@@ -255,7 +255,7 @@ function withPeers<T>(store: Pick<WorkspaceStore, "db" | "slug">, options: Stand
         return readRegistered(hub, "repository_id", repositoryId, (db, row) => read(db, row.slug), { openByPath: options.openByPath, home });
       } catch { return null; }
     },
-    others: () => hub && own ? (hub.prepare("SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id IS NOT NULL AND repository_id <> ? ORDER BY id")
+    others: () => hub && own ? (stmt(hub, "SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id IS NOT NULL AND repository_id <> ? ORDER BY id")
       .all(own) as Array<{ id: string }>).map(row => row.id) : [],
   });
   // `withHub` answers its empty value for any failure inside it. A failure in `fn` is a bug, not a missing hub.
@@ -265,14 +265,13 @@ function withPeers<T>(store: Pick<WorkspaceStore, "db" | "slug">, options: Stand
   withHub(home, undefined, hub => {
     ran = true;
     try { result = fn(make(hub)); } catch (error) { failure = { error }; }
-  });
+  }, options.borrowedHub);
   if (failure) throw (failure as { error: unknown }).error;
   return ran ? result as T : fn(make(null));
 }
 
-export interface StandingOptions {
+export interface StandingOptions extends PeerReaders {
   home?: string;
-  openByPath?: ReadonlyMap<string, DatabaseSync>;
   /** The instant `Running · 2h 28m` is measured to. */
   now?: number;
 }
@@ -543,20 +542,31 @@ function pendingRevision(node: SourceNode, pin: SourceVerdict, book: RevisionBoo
  */
 export async function loadRevisions(input: StandingInput): Promise<RevisionBook> {
   const book: RevisionBook = { repos: new Map(), narrowed: new Map(), now: new Map(), compared: new Map(), resolved: new Map() };
-  const resolve = sourceResolver();
+  let resolve: ReturnType<typeof sourceResolver> | undefined;
   const repos = new Map<string, Promise<SourceRepo | null>>();
   const repoOf = (definition: GitSource) => {
     const key = JSON.stringify([definition.repository, definition.branch ?? null]);
-    if (!repos.has(key)) repos.set(key, resolve(definition).catch(() => null));
+    if (!repos.has(key)) repos.set(key, (resolve ??= sourceResolver())(definition).catch(() => null));
     return repos.get(key)!;
   };
   const git = [...input.sources.values()].filter(node => gitDefinition(node));
+  // History, the current release and every pin comparison must see the same tag list.
+  // Re-read it on the next scan, even when no branch moved.
+  const tags = new Map<string, ReturnType<typeof releases>>();
   await Promise.all(git.map(async node => {
     const definition = gitDefinition(node)!;
     const repo = await repoOf(definition);
     if (repo) book.repos.set(node.key, repo);
-    book.now.set(bookKey(node), await readNow(repo, definition));
+    if (repo && definition.kind === "tags") tags.set(node.key, releases(repo, definition));
+    book.now.set(bookKey(node), await readNow(repo, definition, tags.get(node.key)));
   }));
+  const compare = async (node: SourceNode, definition: GitSource, revision: Revision) => {
+    const repo = await repoOf(definition);
+    if (!repo) return;
+    const reading = await revisionAt(repo, definition, asPin(revision), tags.get(node.key))
+      .catch((): GitReading => ({ state: "unknown", message: "Could not read this revision" }));
+    book.compared.set(comparedKey(node, revision), reading);
+  };
   const tasks: Array<Promise<void>> = [];
   const asked = new Set<string>();
   const edges = input.edges.flatMap(edge => edge.followUp ? [edge, edge.followUp] : [edge]);
@@ -575,14 +585,14 @@ export async function loadRevisions(input: StandingInput): Promise<RevisionBook>
           const repo = await repoOf(definition);
           const found = repo ? await resolveHistoricalRevision(definition, at, repo).catch(() => null) : null;
           book.resolved.set(resolvedKey(node, at), found);
-          if (found && hasRevision(found)) await compareInto(book, node, definition, repo, found);
+          if (found && hasRevision(found)) await compare(node, definition, found);
         })());
       }
     }
     for (const revision of revisions) {
       if (asked.has(comparedKey(node, revision))) continue;
       asked.add(comparedKey(node, revision));
-      tasks.push((async () => compareInto(book, node, definition, await repoOf(definition), revision))());
+      tasks.push(compare(node, definition, revision));
     }
   }
   for (const snapshot of input.snapshots) {
@@ -590,7 +600,7 @@ export async function loadRevisions(input: StandingInput): Promise<RevisionBook>
     const definition = node && gitDefinition(node);
     if (!node || !definition || !hasRevision(snapshot) || asked.has(comparedKey(node, snapshot))) continue;
     asked.add(comparedKey(node, snapshot));
-    tasks.push((async () => compareInto(book, node, definition, await repoOf(definition), snapshot))());
+    tasks.push(compare(node, definition, snapshot));
   }
   await Promise.all(tasks);
   // Do all Git work here. Synchronous attention and drawer reads only consume
@@ -618,17 +628,11 @@ export async function loadRevisions(input: StandingInput): Promise<RevisionBook>
   return book;
 }
 
-async function compareInto(book: RevisionBook, node: SourceNode, definition: GitSource, repo: SourceRepo | null, revision: Revision) {
-  if (!repo) return;
-  const reading = await revisionAt(repo, definition, asPin(revision)).catch((): GitReading => ({ state: "unknown", message: "Could not read this revision" }));
-  book.compared.set(comparedKey(node, revision), reading);
-}
-
-async function readNow(repo: SourceRepo | null, definition: GitSource): Promise<SourceNow> {
+async function readNow(repo: SourceRepo | null, definition: GitSource, tags?: ReturnType<typeof releases>): Promise<SourceNow> {
   if (!repo) return { state: "not_tracked_here", revision: null, draft: null, lastFetchAt: null, message: "Not tracked here", history: [] };
   const [reading, history] = await Promise.all([
-    revisionAt(repo, definition),
-    sourceHistory(repo, definition, 20).catch(() => []),
+    revisionAt(repo, definition, undefined, tags),
+    sourceHistory(repo, definition, 20, tags).catch(() => []),
   ]);
   if (reading.state === "unknown") {
     return { state: "unknown", revision: null, draft: null, lastFetchAt: reading.lastFetchAt ?? null, message: reading.message ?? null, history };
@@ -918,8 +922,12 @@ export class Standing {
     });
     for (const edge of this.edges) {
       const consumer = ticketKey(edge.consumer);
-      this.byConsumer.set(consumer, [...this.byConsumer.get(consumer) ?? [], edge]);
-      this.bySource.set(edge.source.key, [...this.bySource.get(edge.source.key) ?? [], edge]);
+      const uses = this.byConsumer.get(consumer) ?? [];
+      uses.push(edge);
+      this.byConsumer.set(consumer, uses);
+      const users = this.bySource.get(edge.source.key) ?? [];
+      users.push(edge);
+      this.bySource.set(edge.source.key, users);
     }
   }
 
