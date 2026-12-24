@@ -2767,6 +2767,7 @@ async function main() {
         throw new StapleError("validation", `--evidence and --note go with a mark; usage: ${CRITERIA_USAGE}`);
       }
       const { store } = getStore(values);
+      let marks: CriteriaCheck | null = null;
       if (marking) {
         if (edit !== null) throw new StapleError("validation", "Mark a criterion or edit the list, not both in one call: an edit renumbers it.");
         if (values.mark!.length > 1) throw new StapleError("validation", `One mark at a time; usage: ${CRITERIA_USAGE}`);
@@ -2775,14 +2776,16 @@ async function main() {
         if (!/^\d+$/.test(position) || verdict === undefined) {
           throw new StapleError("validation", `--mark takes the criterion's number and a verdict, as in --mark 2 met; usage: ${CRITERIA_USAGE}`);
         }
-        await markAnyCriterion(store, ref, Number(position), { verdict: verdict as CriterionVerdict, evidence: values.evidence ?? [], note: values.note ?? null }, agentName(values.agent));
+        marks = await markAnyCriterion(store, ref, Number(position), { verdict: verdict as CriterionVerdict, evidence: values.evidence ?? [], note: values.note ?? null }, agentName(values.agent));
       }
       if (edit === null) {
         // The list as it stands, numbered as --rm and --mark name it, with the marks once there are any.
         const issue = store.getIssue(ref);
-        // A milestone's marks weigh its checkpoints, as `milestone show` does.
-        if (issue.kind === MILESTONE_KIND) await primeReviewContext(store);
-        const marks = criteriaMarks(store, issue);
+        if (!marking) {
+          // A milestone's marks weigh its checkpoints, as `milestone show` does.
+          if (issue.kind === MILESTONE_KIND) await primeReviewContext(store);
+          marks = criteriaMarks(store, issue);
+        }
         if (values.json) {
           outJson({ identifier: issue.identifier, acceptanceCriteria: issue.acceptanceCriteria ?? [], ...(marks ? { criteriaMarks: marks } : {}) });
           break;

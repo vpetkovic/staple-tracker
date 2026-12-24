@@ -304,7 +304,8 @@ export function workspaceHoldings(db: DatabaseSync): { total: number; summary: s
     documentRevision: count("SELECT COUNT(*) AS n FROM document_revisions"),
     relation: count(`SELECT COUNT(*) AS n FROM (${relationOwners})`),
     project: count("SELECT COUNT(*) AS n FROM projects"),
-    milestone: count(`SELECT COUNT(DISTINCT id) AS n FROM (SELECT issue_id AS id FROM milestone_meta UNION ALL ${coordinationMilestones})`),
+    // Everything the seed sends as this entity (`inventory`): a ticket's marks and an idea's links too.
+    milestone: count(`SELECT COUNT(*) AS n FROM (${milestoneOwners})`),
     queue: count("SELECT CASE WHEN EXISTS (SELECT 1 FROM queue_entries) THEN 1 ELSE 0 END AS n"),
     attempt: count("SELECT COUNT(*) AS n FROM attempts"),
     attemptTransition: count("SELECT COUNT(*) AS n FROM attempt_transitions"),

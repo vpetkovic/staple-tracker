@@ -207,6 +207,14 @@ describe("workspaceAttention", () => {
       .run();
     const list = attentionList([{ slug: "app", store }]);
     expect(list.rows.map((row) => [row.kind, row.ref, row.conflictId])).toEqual([["cloud_conflict", null, "c-setting"]]);
+    // Only the entity a criterion's mark travels as is read as the issue it is on.
+    const issue = store.createIssue({ title: "Ships" });
+    const named = (entity: string) => {
+      store.db.prepare("UPDATE sync_conflicts SET entity = ?, entity_id = ?, field = 'criterion1'").run(entity, issue.id);
+      return workspaceAttention(store).map((row) => row.ref);
+    };
+    expect([named("milestone"), named("relation")]).toEqual([[issue.identifier], [null]]);
+    store.db.prepare("UPDATE sync_conflicts SET entity = 'setting', entity_id = 'queue.policy', field = 'value'").run();
     expect(attentionText(list)).toContain("setting queue.policy");
   });
 

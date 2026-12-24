@@ -1,10 +1,17 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { updateConfig } from "../src/config/file.js";
 import { workspaceAttention } from "../src/core/attention.js";
-import { reconcileSourceReviewTasks, sourceReviewMeta } from "../src/core/coordination/review-tasks.js";
+import { markAnyCriterion, reconcileSourceReviewTasks, sourceReviewMeta } from "../src/core/coordination/review-tasks.js";
 import { forgetRevisions, primeStanding } from "../src/core/coordination/standing.js";
 import { answerSource, sourceReviewOriginId } from "../src/core/coordination/verify.js";
+import { markCriterion } from "../src/core/criterion-marks.js";
+import type { PeerReaders } from "../src/core/hub-read.js";
+import { Hub } from "../src/core/hub.js";
+import { moveIdentifier } from "../src/core/identifier-moves.js";
 import { heldMarks } from "../src/core/milestone-marks.js";
+import { readStoredRepositoryId } from "../src/core/repo-identity.js";
+import { databaseFile } from "../src/core/run-attachment.js";
 import { bumpSource, editSource } from "../src/core/sources.js";
 import { runCli, startMcpClient } from "./fixtures/contract-support.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
@@ -154,6 +161,70 @@ it.each(["CLI", "MCP"])("%s snapshots a Git checkpoint and checks it on cold mil
     } finally { await mcp.close(); }
   }
 }, 30000);
+
+it.each(["CLI", "MCP"])("%s marks a milestone through the call every issue takes, with its sources read", async surface => {
+  const { store, producer, ticket, consumer, repo, first } = gitConsumer();
+  const goal = store.createIssue({ title: "Ship", kind: "milestone", acceptanceCriteria: ["Ready", "Announced"] });
+  const ref = goal.identifier;
+  store.milestones().editCheckpoint(ref, { action: "add", checkpoint: 1, ticket: consumer }, "lee");
+  const mark = (position: number, verdict: string, ...evidence: string[]) => surface === "CLI"
+    ? cli("criteria", ref, "--mark", String(position), verdict, ...evidence.flatMap(value => ["--evidence", value]))
+    : coldMcp("mark_criterion", { ref, position, verdict, evidence });
+  expect(await mark(1, "met", "tested")).toMatchObject({ criteriaMarks: { counts: { met: 1 } } });
+  expect(heldMarks(store.db, goal.id).get(1)?.revisions).toMatchObject([{ sourceIssueId: producer.id, number: 1, commit: first }]);
+  const second = repo.commit("schema/a", "new");
+  verify(store, ticket, sourceOf(store, producer), { number: 2, commit: second });
+  // A cold process weighs the other checkpoint against its moved source in the same answer.
+  expect(await mark(2, "unmet")).toMatchObject({ criteriaMarks: { counts: { met: 0, unmet: 1, unknown: 1 }, criteria: [{ marked: "met", verdict: "unknown", toReverify: true }, {}] } });
+}, 30000);
+
+it("refuses a milestone mark whose checkpoint changed while its sources were read, and a bad one before reading any", async () => {
+  const { store } = setup();
+  const goal = store.createIssue({ title: "Ship", kind: "milestone", acceptanceCriteria: ["Ready", "Announced"] });
+  const flag = vi.spyOn(store, "labFlagState");
+  await expect(markAnyCriterion(store, goal.id, 1, { verdict: "maybe" as never }, "lee")).rejects.toMatchObject({ code: "validation" });
+  expect(flag).not.toHaveBeenCalled();
+  flag.mockRestore();
+
+  const { writeTarget } = store;
+  let calls = 0;
+  // The second lookup is the one that reads the checkpoint's sources; the edit lands just after it.
+  store.writeTarget = (ref) => {
+    if ((calls += 1) === 2) queueMicrotask(() => store.updateIssue(goal.id, { removeCriteria: [1] }, "kim"));
+    return writeTarget.call(store, ref);
+  };
+  await expect(markAnyCriterion(store, goal.id, 1, { verdict: "met", evidence: ["tested"] }, "lee")).rejects.toMatchObject({ code: "revision_conflict" });
+  expect(heldMarks(store.db, goal.id).size).toBe(0);
+});
+
+it("weighs a ticket cited from another workspace, follows its new number, and opens nothing a server already holds", () => {
+  const { store } = setup();
+  const lib = env.workspace("library");
+  const cited = lib.createIssue({ title: "Bindings" });
+  const ticket = store.createIssue({ title: "Client", acceptanceCriteria: ["Bindings published"] });
+  const read = (readers?: PeerReaders) => store.context(ticket.id, { readers }).criteriaMarks!.criteria[0]!;
+  markCriterion(store, ticket.id, 1, { verdict: "met", evidence: [cited.identifier] }, "lee");
+  expect(heldMarks(store.db, ticket.id).get(1)?.tickets).toEqual([{ repositoryId: readStoredRepositoryId(lib.db), issueId: cited.id, identifier: cited.identifier }]);
+  expect(read()).toMatchObject({ verdict: "unknown", marked: "met", why: expect.stringContaining(`waits on ${cited.identifier}`) });
+
+  const number = cited.identifier;
+  moveIdentifier(lib.db, cited.id, "LIB-40");
+  moveIdentifier(lib.db, lib.createIssue({ title: "Took the number" }).id, number);
+  lib.updateIssue(cited.id, { status: "done" }, "kim");
+  expect(read()).toMatchObject({ verdict: "met", evidence: [{ ref: "LIB-40", holds: true }] });
+
+  const hub = Hub.open();
+  const close = vi.spyOn(DatabaseSync.prototype, "close");
+  try {
+    expect(read({ borrowedHub: hub.db, openByPath: new Map([[databaseFile(lib.db)!, lib.db]]) }).verdict).toBe("met");
+    expect(close).not.toHaveBeenCalled();
+    read();
+    expect(close).toHaveBeenCalled();
+  } finally {
+    close.mockRestore();
+    hub.db.close();
+  }
+});
 
 it("primes a linked consumer in another workspace for a checkpoint without a saved revision", async () => {
   const { consumer, repo } = gitConsumer();

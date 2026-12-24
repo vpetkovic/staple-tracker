@@ -7,6 +7,8 @@ import { StatementSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { markCriterion, ticketCriteriaMarks } from "../src/core/criterion-marks.js";
 import { openDb } from "../src/core/db.js";
+import { moveIdentifier, withRenumberAcknowledged } from "../src/core/identifier-moves.js";
+import { heldMarks } from "../src/core/milestone-marks.js";
 import { MILESTONE_KIND } from "../src/core/milestones.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
@@ -118,6 +120,37 @@ describe("marking a ticket's criteria", () => {
     expect(verdicts()).toEqual(["met", "unknown"]);
     store.updateIssue(ticket.id, { acceptanceCriteria: ["Docs published", "Released everywhere"] }, "dev");
     expect(store.context(ticket.id).criteriaMarks!.criteria[0]).toMatchObject({ verdict: "unknown", marked: "met", why: expect.stringContaining("reworded") });
+  });
+
+  it("refuses a number this ticket left, as every write does, until the move is acknowledged", () => {
+    const number = ticket.identifier;
+    moveIdentifier(store.db, ticket.id, "APP-41");
+    const next = store.createIssue({ title: "Took the number", acceptanceCriteria: ["Ships"] });
+    moveIdentifier(store.db, next.id, number);
+    const mark = () => markCriterion(store, number, 1, { verdict: "unmet" }, "judge");
+    expect(refused(mark, "conflict")).toContain("--ack-renumber");
+    expect(heldMarks(store.db, next.id).size).toBe(0);
+    expect(withRenumberAcknowledged(true, mark).counts.unmet).toBe(1);
+  });
+
+  it("costs a marked ticket the same reads however many criteria cite text or a URL", () => {
+    const reads = () => {
+      const spies = (["get", "all"] as const).map((method) => vi.spyOn(StatementSync.prototype, method));
+      try {
+        store.context(ticket.id);
+        return spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    };
+    const unmarked = reads();
+    met(1, "green");
+    const one = reads();
+    met(2, "https://ci.example.com/runs/7");
+    met(3, "seen", "again");
+    expect(reads()).toBe(one);
+    // The marks, and this workspace's own identity.
+    expect(one - unmarked).toBeLessThanOrEqual(1);
   });
 });
 

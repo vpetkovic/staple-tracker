@@ -4,12 +4,15 @@
  * connection against one scratch staple home. Both call one store, so they answer one shape.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { writeCriterionMark } from "../src/core/milestone-marks.js";
+import { openWorkspace } from "../src/core/open.js";
 import { REPO_ROOT, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let home: string;
+let dbPath: string;
 let mcp: McpHarness;
 const WS = "marks";
 
@@ -39,12 +42,13 @@ const newTicket = async (title: string) => String((await json("new", title, "--c
 
 beforeAll(async () => {
   home = tempDir("criterion-surfaces");
-  const init = await spawnAsync(process.execPath, cliNodeArgs(["init", "--global", WS]), {
+  const init = await spawnAsync(process.execPath, cliNodeArgs(["init", "--global", WS, "--json"]), {
     cwd: REPO_ROOT,
     env: bareEnv({ STAPLE_HOME: home, HOME: home }),
     encoding: "utf8",
   });
   expect(init.status).toBe(0);
+  dbPath = (JSON.parse(init.stdout) as { dbPath: string }).dbPath;
   mcp = await startMcpClient({ home, cwd: home, agent: "agent-mcp" });
 }, 60_000);
 
@@ -84,6 +88,19 @@ describe("a ticket's criterion marks on the CLI and over MCP", () => {
     const ref = await newTicket("Unmarked");
     expect((await cli("show", ref)).stdout).toContain("\nacceptance criteria:\n  - Tests pass\n  - Docs written\n");
     expect((await cli("criteria", ref)).stdout).toBe("  1. Tests pass\n  2. Docs written\n");
+  }, 60_000);
+
+  it("say which marks count for nothing", async () => {
+    const ref = await newTicket("Cleared");
+    const store = openWorkspace(dbPath).store;
+    // A mark another device made on a criterion this one no longer has.
+    const mark = { criterion: "Announced", verdict: "met" as const, evidence: ["seen"], note: null, markedBy: "bob", runId: null, markedAt: "2026-12-01T00:00:00.000Z" };
+    writeCriterionMark(store.db, store.getIssue(ref).id, 3, mark);
+    store.db.close();
+    const cleared = `cleared: bob's met mark on "Announced" (the criterion was removed)`;
+    expect((await cli("criteria", ref)).stdout).toContain(cleared);
+    expect((await cli("show", ref)).stdout).toContain(cleared);
+    expect((await tool("get_task", { ref })).criteriaMarks).toMatchObject({ cleared: [{ criterion: "Announced", reason: "removed" }] });
   }, 60_000);
 
   it("refuse the same mark the same way, and a mark the CLI cannot read", async () => {

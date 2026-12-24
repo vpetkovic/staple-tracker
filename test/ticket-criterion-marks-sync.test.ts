@@ -9,6 +9,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { workspaceAttention } from "../src/core/attention.js";
 import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
+import { snapshotToInput } from "../src/core/cloud/apply.js";
+import { localInventory, workspaceHoldings } from "../src/core/cloud/seed.js";
+import type { SnapshotEntity } from "../src/core/cloud/wire.js";
 import { markCriterion } from "../src/core/criterion-marks.js";
 import { openWorkspace } from "../src/core/workspace.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
@@ -20,6 +23,7 @@ const CRITERIA = ["Tests pass", "Docs written", "Released"];
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 3));
 
 let fleet: Fleet | null = null;
+let joined = 0;
 afterEach(() => {
   fleet?.close();
   fleet = null;
@@ -50,7 +54,7 @@ const mark = (machine: Machine, ticket: string, position: number, verdict: "met"
 
 /** What each device, one that joins now from the snapshot included, shows on the ticket. */
 async function everywhere(ticket: string, ...machines: Machine[]): Promise<Array<string | null>> {
-  const fresh = fleet!.machine("fresh");
+  const fresh = fleet!.machine(`fresh-${(joined += 1)}`);
   await sync(fresh);
   const shown = [...machines, fresh].map((machine) => {
     machine.use();
@@ -101,6 +105,41 @@ describe("marks on a ticket's criteria replicate", () => {
     resolveConflict(a.db, { id: open[0]!.id, choice: "remote", actor: "vp" });
     await sync(a, b, a);
     expect(await everywhere(ticket, a, b)).toEqual(["unmet", "unknown", "unknown"]);
+    for (const machine of [a, b]) expect(milestoneRows(machine, ticket), machine.label).toEqual([]);
+    // And the next mark, which says no time for the entity, leaves a later joiner with the same rows.
+    await tick();
+    mark(b, ticket, 2, "met", "bob");
+    await sync(b, a);
+    expect(await everywhere(ticket, a, b)).toEqual(["unmet", "met", "unknown"]);
+  });
+
+  it("a ticket that was a milestone for a while keeps one history on every device", async () => {
+    const { a, b, ticket } = await world();
+    await tick();
+    a.use();
+    a.store.updateIssue(ticket, { kind: "milestone" }, "alice");
+    a.store.milestones().markCriterion(ticket, 1, { verdict: "met", evidence: ["seen"] }, "alice");
+    a.store.updateIssue(ticket, { kind: "task" }, "alice");
+    await sync(a, b);
+    await tick();
+    mark(b, ticket, 2, "unmet", "bob");
+    await sync(b, a);
+    expect(await everywhere(ticket, a, b)).toEqual(["met", "unmet", "unknown"]);
+  });
+
+  it("a mark on a criterion another device removed is reported cleared on every device", async () => {
+    const { a, b, ticket } = await world();
+    await tick();
+    mark(b, ticket, 3, "met", "bob");
+    await tick();
+    a.use();
+    a.store.updateIssue(ticket, { removeCriteria: [3] }, "alice");
+    await sync(a, b, a);
+    expect(await everywhere(ticket, a, b)).toEqual(["unknown", "unknown"]);
+    a.use();
+    expect(a.store.context(ticket).criteriaMarks!.cleared).toEqual([
+      { criterion: "Released", verdict: "met", markedBy: "bob", markedAt: expect.any(String), reason: "removed" },
+    ]);
   });
 
   it("a mark judged while another device edits the criteria lands on its own words", async () => {
@@ -132,10 +171,18 @@ describe("marks on a ticket's criteria replicate", () => {
     process.env.STAPLE_HOME = prepared.home;
     const before = openWorkspace(join(prepared.dir, ".staple", "staple.db"));
     const ticket = before.store.createIssue({ title: "Offline", acceptanceCriteria: CRITERIA }).id;
-    markCriterion(before.store, ticket, 2, { verdict: "met", evidence: ["seen"] }, "alice");
+    const markedAt = markCriterion(before.store, ticket, 2, { verdict: "met", evidence: ["seen"] }, "alice").criteria[1]!.markedAt;
+    // The seed sends it as the marker's, at the time it was made.
+    expect(localInventory(before.store.db, "2030-01-01T00:00:00.000Z").find((entity) => entity.entityId === ticket && entity.entity === "milestone"))
+      .toMatchObject({ actor: "alice", at: markedAt, payload: { criterion2: { verdict: "met" } } });
+    // And what connecting says it will upload counts it.
+    const held = workspaceHoldings(before.store.db);
     before.store.db.close();
     const a = fleet.connect("a", prepared);
-    await a.sync();
+    const { seed } = await a.sync();
+    expect(held.summary).toBe("3 issues, 1 milestone");
+    expect(seed!.uploadedByEntity).toMatchObject({ issue: 3, milestone: 1 });
+    expect(held.total).toBe(seed!.uploadedByEntity.issue! + seed!.uploadedByEntity.milestone!);
     const b = fleet.machine("b");
     await b.sync();
     expect(milestoneRows(b, ticket)).toEqual([]);
@@ -154,5 +201,26 @@ describe("marks on a ticket's criteria replicate", () => {
     await restoreFromBackup(a.db, a.home, REPO, backupId, { fetchImpl: fleet!.server.fetch });
     await sync(a, b, a, b);
     expect(await everywhere(ticket, a, b)).toEqual([]);
+  });
+});
+
+/** What a joining device takes from the fold for when a milestone last changed. */
+describe("a milestone's time beside marks that carry none", () => {
+  const at = (day: number) => `2026-10-0${day}T00:00:00.000Z`;
+  const joined = (writes: Record<string, [seq: number, day: number]>) =>
+    snapshotToInput(
+      {
+        entity: "milestone", entityId: "m", version: 3, deletedAt: null, lastSeq: 9, verb: "update",
+        state: Object.fromEntries(Object.keys(writes).map((field) => [field, field === "updatedAt" ? at(1) : null])),
+        fieldWrites: Object.fromEntries(Object.entries(writes).map(([field, [seq, day]]) => [field, { baseVersion: 1, opId: field, at: at(day), seq }])),
+      } as SnapshotEntity,
+      at(9),
+    );
+
+  it("stands through a later mark, and gives way to a later date of an older build by that write's time", () => {
+    expect(joined({ updatedAt: [1, 1], criterion1: [3, 3] }).payload).toHaveProperty("updatedAt", at(1));
+    const dated = joined({ updatedAt: [1, 1], targetDate: [2, 2], criterion1: [3, 3] });
+    expect(dated.payload).not.toHaveProperty("updatedAt");
+    expect(dated.lastWriteAt).toBe(at(2));
   });
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { markCriterion, type CriteriaCheck, type CriterionJudgement } from "../criterion-marks.js";
+import { assertVerdict, markCriterion, type CriteriaCheck, type CriterionJudgement } from "../criterion-marks.js";
 import { MILESTONE_KIND } from "../milestones.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { listVerdicts } from "../source-verdicts.js";
@@ -55,7 +55,9 @@ export async function primeReviewContext(store: WorkspaceStore, ref?: string) {
 
 /** `markCriterion` for a surface that can wait: a milestone's checkpoint is marked with what its sources hold now. */
 export async function markAnyCriterion(store: WorkspaceStore, ref: string, position: number, input: CriterionJudgement, actor: string | null): Promise<CriteriaCheck> {
-  if (store.getIssue(ref).kind !== MILESTONE_KIND) return markCriterion(store, ref, position, input, actor);
+  // Refused before any source is read: the reads below may run git.
+  assertVerdict(input.verdict);
+  if (store.writeTarget(ref).kind !== MILESTONE_KIND) return markCriterion(store, ref, position, input, actor);
   await primeReviewContext(store);
   const snapshot = input.verdict === "met" && store.labFlagState("coordination").effective ? await checkpointRevisions(store, ref, position) : {};
   return markCriterion(store, ref, position, { ...snapshot, ...input }, actor);

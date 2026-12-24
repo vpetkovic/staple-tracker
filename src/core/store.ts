@@ -8,7 +8,7 @@ import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { pathsOverlap } from "./coordination/overlap-paths.js";
 import { producerFact } from "./sources.js";
-import { withHub } from "./hub-read.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { relationScopes } from "./cloud/apply.js";
 import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
@@ -9634,7 +9634,7 @@ export class WorkspaceStore {
    */
   context(
     ref: string,
-    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number } = {},
+    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number; readers?: PeerReaders } = {},
   ): {
     issue: Issue;
     ancestors: Issue[];
@@ -9695,7 +9695,7 @@ export class WorkspaceStore {
     const before = Math.max(0, end - pageSize);
     const comments = this.listCommentsPage(row.id, { limit: end - before, offset: before }).items;
     const issue = this.toIssue(row);
-    const marks = row.kind === MILESTONE_KIND ? null : criteriaMarks(this, issue);
+    const marks = row.kind === MILESTONE_KIND ? null : criteriaMarks(this, issue, opts.readers);
     return {
       issue,
       ...(marks ? { criteriaMarks: marks } : {}),

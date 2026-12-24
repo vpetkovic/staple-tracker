@@ -640,7 +640,7 @@ export const ATTENTION_KINDS = [
       const conflicts = listConflicts(context.store.db);
       // Only the issues a conflict names, and no read at all without a conflict.
       // A criterion's mark travels under its issue's id too (`criterion-marks.ts`).
-      const onIssue = (conflict: { entity: string; field: string }) => conflict.entity === "issue" || criterionMarkPosition(conflict.field) !== null;
+      const onIssue = (conflict: { entity: string; field: string }) => conflict.entity === "issue" || (conflict.entity === "milestone" && criterionMarkPosition(conflict.field) !== null);
       const issueIds = [...new Set(conflicts.filter(onIssue).map((conflict) => conflict.entityId))];
       const identifiers = new Map<string, { identifier: string; title: string }>();
       for (let at = 0; at < issueIds.length; at += 500) {

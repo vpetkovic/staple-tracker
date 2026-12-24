@@ -1430,8 +1430,15 @@ export function countOpenConflicts(db: DatabaseSync): number {
  * is, and a receiver that treats it as an ordinary update would be right by
  * accident rather than by contract.
  */
-/** The entities whose row records when it last changed (`updated_at`). */
-const STAMPED: ReadonlySet<string> = new Set(["issue", "project", "milestone"]);
+/**
+ * Whether a resolution says when the entity last changed (`updated_at`). The `milestone` entity
+ * also carries fields of issues that are not milestones (a ticket's criterion marks, an idea's
+ * links), and those keep no `milestone_meta` row for a time to go in.
+ */
+function stamped(db: DatabaseSync, entity: string, entityId: string): boolean {
+  if (entity !== "milestone") return entity === "issue" || entity === "project";
+  return db.prepare("SELECT 1 FROM issues WHERE id = ? AND kind = ?").get(entityId, MILESTONE_KIND) !== undefined;
+}
 
 function resolutionVerb(entity: string, field: string): SyncVerb {
   if (WHOLE[entity] === field) return "replace";
@@ -1596,7 +1603,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
      * decision. Until then each side held its own edit's time; without this they held them for
      * ever, the one column the decision did not name (`test/sync-mutation-convergence.test.ts`).
      */
-    if (STAMPED.has(conflict.entity)) companions.updatedAt = at;
+    if (stamped(db, conflict.entity, conflict.entityId)) companions.updatedAt = at;
     if (conflict.entity === "issue" && conflict.field === "status") {
       const row = db.prepare("SELECT status_version FROM issues WHERE id = ?").get(conflict.entityId) as { status_version: number } | undefined;
       if (row !== undefined) companions.statusVersion = row.status_version + 1;

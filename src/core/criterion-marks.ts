@@ -273,15 +273,16 @@ export function criteriaCheck(criteria: GoalCriterion[], cleared: ClearedCriteri
 /**
  * An issue's criteria with their marks, or null when nothing was ever marked on it (or it has no
  * criteria): what `show` and `get_task` add to a ticket, so one nobody marks reads as it always
- * did. A milestone's are its own check, checkpoints included.
+ * did. A milestone's are its own check, checkpoints included. `readers` are the connections a server
+ * already holds, for evidence in other workspaces.
  */
-export function criteriaMarks(store: WorkspaceStore, issue: Pick<Issue, "id" | "kind" | "acceptanceCriteria">): CriteriaCheck | null {
+export function criteriaMarks(store: WorkspaceStore, issue: Pick<Issue, "id" | "kind" | "acceptanceCriteria">, readers?: PeerReaders): CriteriaCheck | null {
   const texts = issue.acceptanceCriteria ?? [];
   if (texts.length === 0) return null;
   const held = heldMarks(store.db, issue.id);
   if (held.size === 0) return null;
-  if (issue.kind === MILESTONE_KIND) return store.milestones().criteriaCheck(issue.id);
-  const { judged, cleared } = judgeMarks(store, texts, held);
+  if (issue.kind === MILESTONE_KIND) return store.milestones().criteriaCheck(issue.id, readers);
+  const { judged, cleared } = judgeMarks(store, texts, held, readers);
   return criteriaCheck(judged, cleared);
 }
 
