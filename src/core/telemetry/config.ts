@@ -33,8 +33,16 @@
  * on this machine (`polling/`). Capture alone never does. It is absent, which reads as
  * false, on every file nobody opted in on, so a fresh install makes no call.
  *
+ * ## CLIProxyAPI hubs
+ *
+ * `proxySources` names the CLIProxyAPI hubs whose pooled subscriptions are asked for their
+ * limits (`polling/cliproxy.ts`): `{ id, kind: "cliproxy", label, url, enabled }`. Never a
+ * management key: that lives in `<home>/secrets/<id>.key` (`proxy-sources.ts`). Entries are
+ * judged one by one like bindings, so one bad entry never takes the rest with it.
+ *
  * Only the structural facts are enforced at the read boundary: `telemetry` is an
- * object, `budgetCapture` and `livePolling` booleans and `bindings` an array.
+ * object, `budgetCapture` and `livePolling` booleans, `bindings` an array and
+ * `proxySources`, when present, an array.
  *
  * Pure: no file I/O here, so `config/file.ts` can validate through it without a cycle.
  */
@@ -70,8 +78,69 @@ export interface TelemetryConfig {
   /** Ask each bound provider for current usage on every collect. Absent means false. */
   readonly livePolling?: boolean;
   readonly bindings: readonly TelemetryBinding[];
+  /** CLIProxyAPI hubs, kept as written; {@link isProxySource} says which are usable. Absent means none. */
+  readonly proxySources?: readonly unknown[];
   /** Keys a newer build wrote inside `telemetry`, kept for the next write. */
   readonly [key: string]: unknown;
+}
+
+/** A CLIProxyAPI hub: where it is and whether it is asked. Its management key is never here. */
+export interface ProxySourceConfig {
+  /** A slug that always starts `cliproxy-`: it names the key file and prefixes every account label. */
+  readonly id: string;
+  readonly kind: "cliproxy";
+  /** What the page calls it: "NAS". */
+  readonly label: string;
+  /** The hub's base URL: http or https, no path, query, sign-in or trailing slash. */
+  readonly url: string;
+  readonly enabled: boolean;
+}
+
+export const PROXY_SOURCE_ID_PATTERN = /^cliproxy-[a-z0-9][a-z0-9-]{0,23}$/;
+export const PROXY_LABEL_MAX = 40;
+
+/**
+ * A hub's base URL as stored: the origin plus any path prefix, without a trailing slash.
+ * Null for anything that is not a plain http(s) address (another scheme, a sign-in in the
+ * URL, a query or a fragment).
+ */
+export function normalizeProxyUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "") return null;
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+/** A stored `proxySources` entry this build can ask. */
+export function isProxySource(entry: unknown): entry is ProxySourceConfig {
+  const record = asRecord(entry);
+  return (
+    record !== null &&
+    record.kind === "cliproxy" &&
+    typeof record.id === "string" &&
+    PROXY_SOURCE_ID_PATTERN.test(record.id) &&
+    typeof record.label === "string" &&
+    record.label.trim() !== "" &&
+    record.label.length <= PROXY_LABEL_MAX &&
+    typeof record.url === "string" &&
+    normalizeProxyUrl(record.url) === record.url &&
+    typeof record.enabled === "boolean"
+  );
+}
+
+/** The usable hubs, in the file's order; an id written twice counts once (the first). */
+export function proxySourcesOf(config: TelemetryConfig): ProxySourceConfig[] {
+  const byId = new Map<string, ProxySourceConfig>();
+  for (const entry of config.proxySources ?? []) {
+    if (isProxySource(entry) && !byId.has(entry.id)) byId.set(entry.id, entry);
+  }
+  return [...byId.values()];
 }
 
 export const DEFAULT_TELEMETRY: TelemetryConfig = Object.freeze({ budgetCapture: false, bindings: Object.freeze([]) });
@@ -141,6 +210,9 @@ export function validateTelemetryConfig(value: unknown, where: string): Telemetr
   const bindings = record.bindings ?? [];
   if (!Array.isArray(bindings)) {
     throw new StapleError("validation", `${where}: "telemetry.bindings" must be an array`);
+  }
+  if (record.proxySources !== undefined && !Array.isArray(record.proxySources)) {
+    throw new StapleError("validation", `${where}: "telemetry.proxySources" must be an array`);
   }
   return { ...record, budgetCapture, bindings: [...bindings] };
 }
