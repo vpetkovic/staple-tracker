@@ -75,7 +75,8 @@ import {
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates, type CoordinationFlowGateBlock } from "./core/coordination/flow-gates.js";
 import { reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
-import { answerRefs, answerSource, checkCompletion } from "./core/coordination/verify.js";
+import { retractAction } from "./core/coordination/retract.js";
+import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
 import type { UpdateIssueInput, WorkspaceStore } from "./core/store.js";
 import { requireMineLens, splitMine } from "./core/cloud/member-lens.js";
 import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
@@ -2860,6 +2861,9 @@ async function main() {
       if (positionals[0] !== "withdraw" || !positionals[1] || positionals.length > 3 || !values.source || !values.verdict) {
         throw new StapleError("validation", "Use staple verdict withdraw <ref> --source <source> --verdict <id> --person [<name>].");
       }
+      if (process.env.STAPLE_AGENT?.trim()) {
+        throw new StapleError("forbidden", "Only a person can withdraw a verdict. Unset STAPLE_AGENT and omit --agent, or withdraw in the web UI.");
+      }
       if (!values.person) throw new StapleError("forbidden", "Only a person can withdraw a verdict. Supply --person.");
       const explicitName = positionals[2];
       if (explicitName !== undefined && rest[rest.indexOf("--person") + 1] !== explicitName) {
@@ -2868,9 +2872,9 @@ async function main() {
       const name = explicitName?.trim() ?? configuredHumanName();
       if (!name) throw new StapleError("validation", '--person needs your name. Supply --person <name> or run `staple config set humanName "Your Name"` first.');
       assertNotReservedActor(name);
-      const result = await answerSource(getStore(values).store, {
-        consumer: positionals[1]!, source: values.source, kind: "withdraw", supersedes: values.verdict, reason: values.reason,
-      }, name, { via: "cli" });
+      const result = await retractAction(getStore(values).store, "source_verdict", {
+        consumer: positionals[1]!, source: values.source, supersedes: values.verdict, reason: values.reason,
+      }, name, { via: "cli" }) as { status: string };
       if (values.json) outJson(result);
       else console.log(`${positionals[1]} · withdrawal ${result.status} for ${values.verdict}`);
       break;
@@ -3786,7 +3790,7 @@ async function main() {
 
     case "milestone": {
       const { runMilestoneCommand } = await import("./commands/milestone.js");
-      runMilestoneCommand(rest);
+      await runMilestoneCommand(rest);
       break;
     }
 
@@ -3899,7 +3903,7 @@ async function main() {
         const { runHookCommand } = await import("./commands/run-hook.js");
         runHookCommand(rest.slice(1));
       } else {
-        if (rest[0] === "continue" && !asksForHelp(rest)) await primeCommandReviews(rest);
+        if (["continue", "status"].includes(rest[0] ?? "") && !asksForHelp(rest)) await primeCommandReviews(rest);
         const { runRunCommand } = await import("./commands/run.js");
         runRunCommand(rest);
       }

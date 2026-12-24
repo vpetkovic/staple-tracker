@@ -2,12 +2,14 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { updateConfig } from "../src/config/file.js";
 import { workspaceAttention } from "../src/core/attention.js";
 import { reconcileSourceReviewTasks, sourceReviewMeta } from "../src/core/coordination/review-tasks.js";
+import { forgetRevisions, primeStanding } from "../src/core/coordination/standing.js";
 import { answerSource, sourceReviewOriginId } from "../src/core/coordination/verify.js";
+import { heldMarks } from "../src/core/milestone-marks.js";
 import { bumpSource, editSource } from "../src/core/sources.js";
 import { runCli, startMcpClient } from "./fixtures/contract-support.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
-import { contract, sourceOf, standingHome, verify } from "./fixtures/standing-support.js";
+import { at, contract, sourceOf, standingHome, verify } from "./fixtures/standing-support.js";
 
 let env: ReturnType<typeof standingHome>;
 beforeEach(() => { env = standingHome(); });
@@ -98,13 +100,76 @@ function cli(...args: string[]) {
   return JSON.parse(result.stdout);
 }
 
-it("narrows a git change over CLI and MCP, then retires the review when its scope is spared", async () => {
+async function coldMcp(name: string, args: object) {
+  const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
+  try {
+    const result = await mcp.call(name, { ws: "client", ...args });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    return result.structuredContent;
+  } finally { await mcp.close(); }
+}
+
+function gitConsumer() {
   const { store, producer, source, ticket, consumer } = setup();
   const repo = env.repository("schema");
   env.map(repo.name, repo.dir);
-  const commit = repo.commit("schema/a", "old");
+  const first = repo.commit("schema/a", "old");
   editSource(store, source, { action: "set", definition: { kind: "paths", repository: repo.name, name: "API", paths: ["schema"] } }, "lee");
-  verify(store, ticket, sourceOf(store, producer), { number: 1, commit });
+  verify(store, ticket, sourceOf(store, producer), { number: 1, commit: first });
+  return { store, producer, source, ticket, consumer, repo, first };
+}
+
+it.each(["CLI", "MCP"])("%s snapshots a Git checkpoint and checks it on cold milestone and goal run reads", async surface => {
+  const { store, producer, ticket, consumer, repo, first } = gitConsumer();
+  const goal = store.createIssue({ title: "Ship", kind: "milestone", acceptanceCriteria: ["Ready"] });
+  const ref = goal.identifier;
+  store.milestones().addMember(ref, consumer, {}, "lee");
+  store.milestones().editCheckpoint(ref, { action: "add", checkpoint: 1, ticket: consumer }, "lee");
+  const run = store.runs().start({ actor: "lee", scope: ref, gateOwner: "Sam" });
+  store.updateIssue(consumer, { status: "done" });
+  const isCli = surface === "CLI";
+  const marked = isCli ? cli("milestone", "criterion", ref, "1", "--met", "--evidence", "tested")
+    : await coldMcp("mark_milestone_criterion", { ref, position: 1, verdict: "met", evidence: ["tested"] });
+  expect(marked).toMatchObject({ goal: { met: true } });
+  expect(heldMarks(store.db, goal.id).get(1)?.revisions).toMatchObject([{ sourceIssueId: producer.id, number: 1, commit: first }]);
+  const second = repo.commit("schema/a", "new");
+  verify(store, ticket, sourceOf(store, producer), { number: 2, commit: second });
+  const lapsed = { met: false, criteria: [{
+    marked: "met", verdict: "unknown", why: "source moved r1→r2 after this was met", ...(isCli ? { toReverify: true } : {}),
+  }] };
+  const view = isCli ? cli("milestone", "show", ref) : await coldMcp("get_milestone", { ref });
+  expect(view).toMatchObject({ goal: lapsed });
+  const status = isCli ? cli("run", "status") : await coldMcp("run_status", { run_id: run.id });
+  expect(status).toMatchObject({ runs: [{ goal: lapsed, decision: { stop: false } }] });
+  const next = isCli ? cli("run", "continue", "--run", run.id) : await coldMcp("continue_run", { run_id: run.id });
+  expect(next).toMatchObject({ action: "take", title: "Goal check: Ship", goal: lapsed });
+  if (!isCli) {
+    // Warm the MCP process via get_milestone, then verify update_milestone strips toReverify cleanly.
+    const mcp = await startMcpClient({ home: env.home, cwd: env.home, agent: "lee" });
+    try {
+      expect((await mcp.call("get_milestone", { ws: "client", ref })).structuredContent).toMatchObject({ goal: lapsed });
+      const updated = await mcp.call("update_milestone", { ws: "client", ref, description: "Updated while lapsed" });
+      expect(updated.isError, JSON.stringify(updated.content)).toBeFalsy();
+      expect(updated.structuredContent).toMatchObject({ goal: lapsed });
+    } finally { await mcp.close(); }
+  }
+}, 30000);
+
+it("primes a linked consumer in another workspace for a checkpoint without a saved revision", async () => {
+  const { consumer, repo } = gitConsumer();
+  const owner = env.workspace("release");
+  const goal = owner.createIssue({ title: "Ship", kind: "milestone", acceptanceCriteria: ["Ready"] });
+  const ms = owner.milestones();
+  ms.editCheckpoint(goal.id, { action: "add", checkpoint: 1, ticket: consumer }, "lee");
+  ms.markCriterion(goal.id, 1, { verdict: "met", evidence: ["tested"], revisions: [] }, "lee");
+  repo.commit("schema/a", "new", at(1));
+  forgetRevisions();
+  await primeStanding([owner]);
+  expect(ms.criteriaCheck(goal.id).criteria[0]).toMatchObject({ verdict: "unknown", toReverify: true });
+});
+
+it("narrows a git change over CLI and MCP, then retires the review when its scope is spared", async () => {
+  const { store, source, consumer, repo } = gitConsumer();
   repo.commit("schema/a", "new");
   repo.commit("schema/b", "other");
   cli("relate", consumer, source, "--type", "contract", "--watches", "schema/a", "--watches", "schema/c");
@@ -150,10 +215,20 @@ it("selects a review in the consumer workspace for a milestone that references i
   });
 });
 
+it.each(["STAPLE_AGENT", "--agent"])("refuses withdrawal with %s even when given a person's name", flag => {
+  const { store, source, consumer, verdict } = setup();
+  const args = ["verdict", "withdraw", consumer, "--source", source, "--verdict", verdict.id, "--person", "Sam", "--ws", "client", "--json"];
+  const result = flag === "--agent" ? runCli(["--agent", "lee", ...args], { STAPLE_HOME: env.home })
+    : runCli(args, { STAPLE_HOME: env.home, STAPLE_AGENT: "lee" });
+  expect(result.status).not.toBe(0);
+  expect(JSON.parse(result.stderr)).toMatchObject({ code: "forbidden", message: expect.stringContaining("Unset STAPLE_AGENT") });
+  expect(store.listEvents(0, 500).some(event => event.kind === "verdict_withdrawn")).toBe(false);
+});
+
 it("requires a person to withdraw a verdict and attributes the withdrawal to the named person", () => {
   const { store, source, consumer, verdict } = setup();
   const args = ["verdict", "withdraw", consumer, "--source", source, "--verdict", verdict.id, "--ws", "client", "--json"];
-  const refused = runCli(args, { STAPLE_HOME: env.home, STAPLE_AGENT: "lee" });
+  const refused = runCli(args, { STAPLE_HOME: env.home });
   expect(refused.status).not.toBe(0);
   expect(refused.stderr).toContain("--person");
   const misplaced = runCli([...args, "extra", "--person"], { STAPLE_HOME: env.home });
@@ -188,7 +263,11 @@ it("answers in bulk, withdraws only from CLI, and checks the gates on the same s
     expect((await call("check_flow_gate", { ref: consumer, blocks: ["sources-current"] })).structuredContent).toMatchObject({ passed: true });
     expect(store.queue().entries()).toHaveLength(0);
     updateConfig(env.home, { humanName: "Sam" });
-    expect(cli("verdict", "withdraw", consumer, "--source", source, "--verdict", verdict, "--person"))
+    const withdrawal = runCli([
+      "verdict", "withdraw", consumer, "--source", source, "--verdict", verdict, "--person", "--ws", "client", "--json",
+    ], { STAPLE_HOME: env.home });
+    expect(withdrawal.status, withdrawal.stderr).toBe(0);
+    expect(JSON.parse(withdrawal.stdout))
       .toMatchObject({ status: "recorded", verdict: { actor: "Sam" } });
     expect(cli("source", "reconcile").created).toHaveLength(1);
     expect(cli("verify", consumer, "--source", source, "--follow-up", "--title", "Adapt client", "--expected", "r2")).toMatchObject({

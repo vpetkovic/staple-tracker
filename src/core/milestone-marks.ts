@@ -15,6 +15,7 @@ import {
   criterionMarkPosition,
   criterionMarkValue,
   followCriterionMarks,
+  parseRevisionSnapshots,
   placeCriterionMarks,
   type RevisionSnapshot,
 } from "./milestone-goal.js";
@@ -73,6 +74,19 @@ export function heldMarks(db: DatabaseSync, issueId: string): Map<number, Criter
   return new Map(
     Object.entries(criterionMarkFields(db, issueId)).map(([field, value]) => [criterionMarkPosition(field)!, value] as const),
   );
+}
+
+/** Revisions to compare before a synchronous goal check, including sources no longer linked. */
+export function metCheckpointRevisions(db: DatabaseSync): RevisionSnapshot[] {
+  const rows = stmt(db, "SELECT revisions FROM milestone_criterion_marks WHERE verdict = 'met' AND revisions IS NOT NULL")
+    .all() as Array<{ revisions: string }>;
+  return rows.flatMap(row => {
+    try {
+      return parseRevisionSnapshots(JSON.parse(row.revisions)) ?? [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /** Rewrite the stored marks as `next`, returning the fields that changed (null where a position lost its mark). */

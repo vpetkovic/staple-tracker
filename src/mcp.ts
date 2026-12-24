@@ -27,10 +27,10 @@ import { compareWorkspaceGuide } from "./core/guide-check.js";
 import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS } from "./core/coordination/flow-gates.js";
 import { primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
-import { answerRefs, bulkAnswerSource, checkCompletion } from "./core/coordination/verify.js";
+import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
-import { CRITERION_VERDICTS, PACE_VERDICTS } from "./core/milestone-goal.js";
+import { CRITERION_VERDICTS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -3804,6 +3804,14 @@ const milestoneGoalShape = z
   })
   .describe("The goal check: each acceptance criterion's verdict with its evidence, and the pace against the target date");
 
+/** The published goal schema expresses a lapse through marked, verdict and why. */
+function goalPayload<T extends { goal: { criteria: GoalCriterion[] } | null }>(payload: T) {
+  const { goal } = payload;
+  if (!goal?.criteria.some(criterion => criterion.toReverify)) return payload;
+  const criteria = goal.criteria.map(({ toReverify, ...criterion }) => criterion);
+  return { ...payload, goal: { ...goal, criteria } };
+}
+
 /** The open work left in a milestone, from its estimates (`MilestoneRemaining`). */
 const milestoneRemainingShape = z
   .object({
@@ -3906,7 +3914,11 @@ server.registerTool(
     },
     annotations: { title: "List milestones", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ all, ws }) => run(() => storeFor(ws).milestones().list({ all })),
+  ({ all, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    await primeReviewContext(store);
+    return store.milestones().list({ all });
+  }),
 );
 
 server.registerTool(
@@ -3918,7 +3930,11 @@ server.registerTool(
     outputSchema: milestoneViewShape,
     annotations: { title: "Get milestone", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, ws }) => run(() => storeFor(ws).milestones().get(ref)),
+  ({ ref, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    await primeReviewContext(store);
+    return goalPayload(store.milestones().get(ref));
+  }),
 );
 
 server.registerTool(
@@ -3975,9 +3991,11 @@ server.registerTool(
   },
   ({ ref, target_date, start_date, description, acceptance_criteria, actor, ws }) =>
     run(() =>
-      storeFor(ws)
-        .milestones()
-        .update(ref, { targetDate: target_date, startDate: start_date, description, acceptanceCriteria: acceptance_criteria }, requireActor(actor)),
+      goalPayload(
+        storeFor(ws)
+          .milestones()
+          .update(ref, { targetDate: target_date, startDate: start_date, description, acceptanceCriteria: acceptance_criteria }, requireActor(actor)),
+      ),
     ),
 );
 
@@ -4004,16 +4022,19 @@ server.registerTool(
     annotations: { title: "Mark milestone criterion", ...milestoneWriteAnnotations },
   },
   ({ ref, position, verdict, evidence, note, follow_up, run_id, actor, ws }) =>
-    run(() =>
-      storeFor(ws)
-        .milestones()
-        .markCriterion(
-          ref,
-          position,
-          { verdict, evidence: evidence ?? [], note: note ?? null, followUp: follow_up ?? null, run: run_id ?? null },
-          requireActor(actor),
-        ),
-    ),
+    runAsync(async () => {
+      const store = storeFor(ws);
+      const who = requireActor(actor);
+      await primeReviewContext(store);
+      const snapshot = verdict === "met" && store.labFlagState("coordination").effective
+        ? await checkpointRevisions(store, ref, position) : undefined;
+      return goalPayload(store.milestones().markCriterion(
+        ref,
+        position,
+        { ...snapshot, verdict, evidence: evidence ?? [], note: note ?? null, followUp: follow_up ?? null, run: run_id ?? null },
+        who,
+      ));
+    }),
 );
 
 server.registerTool(
@@ -4036,9 +4057,11 @@ server.registerTool(
   },
   ({ milestone, ref, reference, before, after, at, base_revision, note, actor, ws }) =>
     run(() =>
-      storeFor(ws)
-        .milestones()
-        .addMember(milestone, ref, { reference, before, after, at, baseRevision: base_revision, note }, requireActor(actor)),
+      goalPayload(
+        storeFor(ws)
+          .milestones()
+          .addMember(milestone, ref, { reference, before, after, at, baseRevision: base_revision, note }, requireActor(actor)),
+      ),
     ),
 );
 
@@ -4059,7 +4082,7 @@ server.registerTool(
     annotations: { title: "Remove milestone member", ...milestoneWriteAnnotations },
   },
   ({ milestone, ref, reference, base_revision, actor, ws }) =>
-    run(() => storeFor(ws).milestones().removeMember(milestone, ref, { reference, baseRevision: base_revision }, requireActor(actor))),
+    run(() => goalPayload(storeFor(ws).milestones().removeMember(milestone, ref, { reference, baseRevision: base_revision }, requireActor(actor)))),
 );
 
 server.registerTool(
@@ -4079,7 +4102,7 @@ server.registerTool(
     annotations: { title: "Move milestone member", ...milestoneWriteAnnotations },
   },
   ({ ref, before, after, at, to, base_revision, actor, ws }) =>
-    run(() => storeFor(ws).milestones().moveMember(ref, { before, after, at, to, baseRevision: base_revision }, requireActor(actor))),
+    run(() => goalPayload(storeFor(ws).milestones().moveMember(ref, { before, after, at, to, baseRevision: base_revision }, requireActor(actor)))),
 );
 
 server.registerTool(
@@ -4098,7 +4121,7 @@ server.registerTool(
     annotations: { title: "Reorder milestone members", ...milestoneWriteAnnotations },
   },
   ({ milestone, order, base_revision, actor, ws }) =>
-    run(() => storeFor(ws).milestones().reorderMembers(milestone, order, { baseRevision: base_revision }, requireActor(actor))),
+    run(() => goalPayload(storeFor(ws).milestones().reorderMembers(milestone, order, { baseRevision: base_revision }, requireActor(actor)))),
 );
 
 /**
@@ -5072,10 +5095,13 @@ server.registerTool(
     annotations: { title: "Run status", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   ({ run_id, all, actor, ws }) =>
-    run(() => {
-      const runs = storeFor(ws).runs();
-      if (run_id !== undefined) return { runs: [runs.status(run_id)] };
-      return { runs: runs.statuses({ actor: actor?.trim() || process.env.STAPLE_AGENT?.trim() || null, all: all === true }) };
+    runAsync(async () => {
+      const store = storeFor(ws);
+      await primeReviewContext(store);
+      const runs = store.runs();
+      const statuses = run_id !== undefined ? [runs.status(run_id)]
+        : runs.statuses({ actor: actor?.trim() || process.env.STAPLE_AGENT?.trim() || null, all: all === true });
+      return { runs: statuses.map(goalPayload) };
     }),
 );
 
@@ -5197,7 +5223,7 @@ server.registerTool(
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store);
-      return store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null });
+      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null }));
     }),
 );
 

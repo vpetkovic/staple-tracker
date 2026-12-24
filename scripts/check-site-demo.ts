@@ -249,6 +249,29 @@ try {
           assert.match(result.guidance, /r1 → r3.*source_change.*answer_source/);
           assert.equal(result.gates[0].passed, false);
           assert.equal(result.gates[2].blocking[0].state, 'To re-verify');
+          await shell.getByRole('button', {name: 'Minimize agent conversation', exact: true}).click();
+          await app.locator(`[data-see-what-changed="${refs.source}"]`).click();
+          const review = app.locator('[data-source-review][role="dialog"]');
+          await review.locator('[data-review-source-name]').filter({hasText: 'Billing schema'}).waitFor();
+          await review.locator('header').getByText('r1 → r3', {exact: true}).waitFor();
+          if (viewport.width === 1440) {
+            await review.locator(`[data-review-consumer="${refs.invoice}"] button`).click();
+          } else {
+            await review.locator('[data-review-chooser-select]').selectOption(`launchpad:${refs.invoice}`);
+          }
+          await review.locator('[data-review-scope-words]').filter({hasText: '1 of 2 changed files match'}).waitFor();
+          await review.locator('[data-review-file="schema/invoice.json"][data-in-scope]').waitFor();
+          const outside = review.locator('[data-review-outside]');
+          await outside.waitFor({state: 'hidden'});
+          await review.locator('[data-review-show-all]').click();
+          await outside.filter({hasText: 'Outside what it watches · 1 file'}).waitFor();
+          if (viewport.width === 1440) {
+            await review.locator('[data-review-close]').click();
+          } else {
+            await review.getByRole('button', {name: 'Back', exact: true}).click();
+          }
+          await review.waitFor({state: 'hidden'});
+          await shell.getByRole('button', {name: 'Expand agent conversation', exact: true}).click();
         } else {
           assert.equal(result.invoice.decidedLabel, 'Verified at r3');
           assert.equal(result.email.decidedLabel, 'Not affected');

@@ -296,7 +296,8 @@ never reopen done tickets automatically.
 Only a person may withdraw a verdict. Use the ID of the original answer
 to preserve the decision history. The retraction registry lists
 `source_verdict` as person-only in `GET /api/retractable`. The web action
-uses `POST /api/retract`. Agents must leave withdrawal to a person.
+uses `POST /api/retract`. The CLI refuses withdrawal when `STAPLE_AGENT`
+or `--agent` identifies an agent, even with `--person`.
 
 ```bash
 staple verdict withdraw APP-7 --source SDK-3 --verdict <id> --person --reason "Wrong build"
