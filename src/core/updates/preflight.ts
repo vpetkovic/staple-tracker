@@ -1,3 +1,4 @@
+/// <reference path="./semver.d.ts" />
 import { accessSync, constants, existsSync, readFileSync, statfsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -127,16 +128,21 @@ function writable(path: string) {
   try { accessSync(path, constants.W_OK); return true; } catch { return false; }
 }
 
+export function runtimeInstallMode(home: string, current: BuildIdentity, entrypoint = process.argv[1] ?? "", selected = readCurrent(home)) {
+  if (selected && resolve(entrypoint) === resolve(runtimeDir(home), relativeEntrypoint(current.version)) &&
+      existsSync(entrypoint)) return "managed";
+  return entrypoint.endsWith(".mjs") ? "npx" : "source";
+}
+
 export function computeUpdatePreflight(options: PreflightOptions) {
   const { home, release, current = runningBuild(), binDir = defaultBinDir(), entrypoint = process.argv[1] ?? "" } = options;
   const runtime = runtimeDir(home);
   const selected = readCurrent(home);
   const runningEntry = relativeEntrypoint(current.version);
-  const managed = selected !== null && resolve(entrypoint) === resolve(runtime, runningEntry) && existsSync(entrypoint);
-  const installMode: "managed" | "npx" | "source" = managed ? "managed" : entrypoint.endsWith(".mjs") ? "npx" : "source";
+  const installMode = runtimeInstallMode(home, current, entrypoint, selected);
   const local = inspectDatabases(home, release);
   const { blockers, warnings } = local;
-  if (!managed) blockers.push("A managed install is required. Run npx staple-cli@latest install --yes.");
+  if (!selected || installMode !== "managed") blockers.push("A managed install is required. Run npx staple-cli@latest install --yes.");
   else if (selected.version !== current.version || selected.entrypoint !== runningEntry) {
     blockers.push("Restart Staple to load the selected runtime " + selected.version + " before updating.");
   }

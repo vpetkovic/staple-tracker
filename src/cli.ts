@@ -804,7 +804,7 @@ function configValueFor(key: string, raw: string | undefined): ConfigPatch {
  * `config home`. Show effective settings and where each one came from, set UI
  * preferences, and relocate the machine home as a verified migration.
  */
-function runConfigCommand(rest: string[]): void {
+async function runConfigCommand(rest: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -892,7 +892,12 @@ function runConfigCommand(rest: string[]): void {
     }
     const patch = configValueFor(key, positionals[2]);
     const home = stapleHome();
+    const withdraw = patch.updates?.followHub === false && readConfig(home).config.updates.followHub;
     const updated = updateConfig(home, patch);
+    if (withdraw) {
+      const { withdrawFleetReport } = await import("./core/cloud/fleet.js");
+      await withdrawFleetReport({ home });
+    }
     const field = updateKey(key);
     const value = field ? updated.updates[field] : Reflect.get(updated, key);
     if (values.json) {
@@ -3805,7 +3810,7 @@ async function main() {
     }
 
     case "config": {
-      runConfigCommand(rest);
+      await runConfigCommand(rest);
       break;
     }
 

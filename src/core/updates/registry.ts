@@ -4,7 +4,7 @@ import { z } from "zod";
 import { readConfig } from "../../config/file.js";
 import { StapleError } from "../types.js";
 import { compareBuilds, type BuildIdentity } from "./compare.js";
-import { checksDisabled, type UpdateChannel } from "./config.js";
+import { checksDisabled, type UpdateChannel, type UpdateConfig } from "./config.js";
 import { registryFor, registryJson, registryRequest, type RegistryOptions } from "./http.js";
 import { AREAS, plain, validateDocsPath, type ReleaseNotes } from "./release-notes.mjs";
 import { DAY_MS, readUpdateState, shouldRunAutomaticCheck, writeUpdateState, type UpdateState } from "./state.js";
@@ -95,10 +95,11 @@ function releaseNotes(version: string, raw: unknown): RegistryNotes | null {
   }
 }
 
-function parsePackument(raw: unknown) {
+function parsePackument(raw: unknown, keepVersions: boolean) {
   const parsed = packument.safeParse(raw);
   if (!parsed.success) throw new StapleError("validation", "Invalid staple-cli packument.");
   const latestByChannel: UpdateState["latestByChannel"] = {};
+  const releasesByVersion: UpdateState["releasesByVersion"] = keepVersions ? {} : undefined;
   const notesByChannel: UpdateState["notesByChannel"] = {};
   for (const channel of ["stable", "nightly"] as const) {
     const tag = parsed.data["dist-tags"][channel === "stable" ? "latest" : "nightly"];
@@ -112,11 +113,13 @@ function parsePackument(raw: unknown) {
       const { staple, dist, engines, version: declared } = result.data;
       if ((declared !== undefined && declared !== version) || (staple?.channel && staple.channel !== channel)) continue;
       const { release, ...identity } = staple ?? {};
-      if (version === tag) {
+      if (version === tag || releasesByVersion) {
         const derived = z.object({ derived: impact }).safeParse(release);
-        latestByChannel[channel] = {
+        const candidate = {
           ...identity, version, channel, dist, engines, derived: derived.success ? derived.data.derived : undefined,
         };
+        if (version === tag) latestByChannel[channel] = candidate;
+        if (releasesByVersion) releasesByVersion[version] = candidate;
       }
       const note = releaseNotes(version, release);
       if (note) releases.push(note);
@@ -126,7 +129,7 @@ function parsePackument(raw: unknown) {
       return order.isUpdate ? 1 : order.relation === "same" ? 0 : -1;
     });
   }
-  return { latestByChannel, notesByChannel };
+  return { latestByChannel, notesByChannel, releasesByVersion };
 }
 
 interface CheckOptions extends RegistryOptions {
@@ -148,7 +151,7 @@ export function cachedUpdate(state: UpdateState, current: BuildIdentity, channel
 }
 
 // Multiple UI processes may start together. Reserve today's check before awaiting network I/O.
-function reserveCheck(home: string, now: Date): boolean {
+function reserveCheck(home: string, now: Date, registry: string): boolean {
   const dir = join(home, "updates");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lock = join(dir, "check.lock");
@@ -162,28 +165,47 @@ function reserveCheck(home: string, now: Date): boolean {
   }
   try {
     const state = readUpdateState(home);
-    if (!shouldRunAutomaticCheck(readConfig(home).config.updates, state, now)) return false;
-    writeUpdateState(home, { ...state, nextAllowedCheckAt: new Date(+now + 60_000).toISOString() });
+    if (!shouldRunAutomaticCheck(readConfig(home).config.updates, state, now, registry)) return false;
+    writeUpdateState(home, { ...state, checkReservedUntil: new Date(+now + 60_000).toISOString() });
     return true;
   } finally {
     rmSync(lock, { force: true });
   }
 }
 
-export async function checkForUpdates(options: CheckOptions) {
+// The UI and fleet timers can start together. A skipped check must not return
+// before the first caller has published the packument the follower will read.
+const inFlight = new Map<string, Promise<ReturnType<typeof cachedUpdate>>>();
+
+export async function checkForUpdates(options: CheckOptions): Promise<ReturnType<typeof cachedUpdate>> {
   const { home, current, now = new Date(), manual = false } = options;
   if (checksDisabled()) return null;
   const config = readConfig(home).config.updates;
-  if (!manual && (!config.check || !reserveCheck(home, now))) return null;
-  const state = readUpdateState(home);
+  if (!manual && !config.check) return null;
   const registry = registryFor(options);
-  const etag = registry === state.registry ? state.etag : null;
+  const active = inFlight.get(home);
+  if (active) {
+    await active;
+    const saved = readUpdateState(home);
+    if (saved.registry !== registry || (config.followHub && !saved.releasesByVersion)) return checkForUpdates(options);
+    return manual ? cachedUpdate(saved, current, config.channel, options.allowChannelSwitch) : null;
+  }
+  if (!manual && !reserveCheck(home, now, registry)) return null;
+  const check = fetchUpdates(options, config, registry, now).finally(() => inFlight.delete(home));
+  inFlight.set(home, check);
+  return check;
+}
+
+async function fetchUpdates(options: CheckOptions, config: UpdateConfig, registry: string, now: Date) {
+  const { home, current, manual = false } = options;
+  const state = readUpdateState(home);
+  const etag = registry === state.registry && (!config.followHub || state.releasesByVersion) ? state.etag : null;
   try {
     const response = await registryRequest(options, registry, "/staple-cli", etag);
-    const cache = response.status === 304 ? { latestByChannel: state.latestByChannel, notesByChannel: state.notesByChannel }
-      : parsePackument(await registryJson(response, 32 * 1024 * 1024));
+    const cache = response.status === 304 ? { latestByChannel: state.latestByChannel, notesByChannel: state.notesByChannel, releasesByVersion: state.releasesByVersion }
+      : parsePackument(await registryJson(response, 32 * 1024 * 1024), config.followHub);
     const next = {
-      ...readUpdateState(home), ...cache, registry,
+      ...readUpdateState(home), ...cache, registry, checkReservedUntil: undefined,
       etag: response.headers.get("etag") ?? (response.status === 304 ? etag : null),
       lastCheckedAt: now.toISOString(),
       ...(manual ? {} : { lastAutomaticCheckAt: now.toISOString() }),
@@ -198,7 +220,7 @@ export async function checkForUpdates(options: CheckOptions) {
     const latest = readUpdateState(home);
     const backoffMs = Math.min(DAY_MS, Math.max(3600000, latest.backoffMs * 2));
     writeUpdateState(home, {
-      ...latest, lastCheckedAt: now.toISOString(), consecutiveFailures: latest.consecutiveFailures + 1,
+      ...latest, checkReservedUntil: undefined, lastCheckedAt: now.toISOString(), consecutiveFailures: latest.consecutiveFailures + 1,
       backoffMs, nextAllowedCheckAt: new Date(+now + backoffMs).toISOString(),
     });
     throw error;
