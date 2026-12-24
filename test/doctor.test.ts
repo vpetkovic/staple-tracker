@@ -766,7 +766,7 @@ describe("schema compatibility", () => {
     const payload = writeFakePayload(join(hubHome, "payloads", version), version, { workspaceSchema });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
-      runInstallCommand(["--home", hubHome, "--bin-dir", join(hubHome, "bin"), "--from", payload, "--yes"]);
+      runInstallCommand(["--home", hubHome, "--bin-dir", join(hubHome, "bin"), "--from", payload, "--no-hooks", "--no-telemetry", "--yes"]);
     } finally {
       log.mockRestore();
       clearHomeOverride();

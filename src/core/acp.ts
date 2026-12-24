@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { HARNESS_PATTERN, ACCOUNT_REF_PATTERN, PROVIDER_PATTERN, sessionRefOf } from "./telemetry/formats.js";
 import { recordAcpUsage } from "./telemetry/acp-usage.js";
+import { recordAgentTurn } from "./telemetry/agent-turns.js";
 
 const aliases = new Map([
   ["claude", "claude_code"], ["claude-code", "claude_code"], ["claude-agent-acp", "claude_code"],
@@ -159,6 +160,19 @@ export class AcpBridge {
   private capture(state: Session, event: Parameters<typeof recordAcpUsage>[3]): void {
     try {
       recordAcpUsage(this.home, state.identity.harness, state.identity.sessionRef, event);
+      if ("usage" in event && event.usage && typeof event.usage === "object") {
+        const u = event.usage as Record<string, unknown>;
+        recordAgentTurn(this.home, {
+          harness: state.identity.harness,
+          sessionRef: state.identity.sessionRef,
+          source: "acp",
+          endedAt: new Date().toISOString(),
+          model: state.identity.model ?? null,
+          inputTokens: typeof u.inputTokens === "number" ? u.inputTokens : null,
+          outputTokens: typeof u.outputTokens === "number" ? u.outputTokens : null,
+          totalTokens: typeof u.totalTokens === "number" ? u.totalTokens : null,
+        });
+      }
     } catch { this.warn(); }
   }
 

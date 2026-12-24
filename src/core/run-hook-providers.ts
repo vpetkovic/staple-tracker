@@ -14,6 +14,7 @@
  * lists the ones that cannot (Aider, Cline, Windsurf) and the ones that need an in-process
  * plugin rather than a command (Amp, OpenCode); those use `run drive` or the instructions.
  */
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { userHome } from "../config/home.js";
 import type { HookVerdict, StopEvent } from "./run-hook.js";
@@ -43,6 +44,8 @@ export interface HookProvider {
   render(verdict: HookVerdict): HookOutput;
   /** The settings file of each scope it has; null for a scope it does not. */
   settingsPath(scope: HookInstallScope, projectDir: string, env: NodeJS.ProcessEnv): string | null;
+  /** The user-level configuration directory for this CLI (e.g. `~/.claude`, `~/.codex`). */
+  userRoot(env: NodeJS.ProcessEnv): string;
   /** Keys from the file's root to the event's array of hook groups. */
   eventPath: readonly string[];
   /** Members a new file needs besides the hooks (`{version: 1}`). */
@@ -62,8 +65,64 @@ function envValue(env: NodeJS.ProcessEnv, key: string | null): string | null {
   return value === "" ? null : value;
 }
 
+function envHome(env: NodeJS.ProcessEnv): string {
+  return envValue(env, "HOME") ?? envValue(env, "USERPROFILE") ?? userHome();
+}
+
 function home(env: NodeJS.ProcessEnv, variable: string | null, dir: string): string {
-  return envValue(env, variable) ?? join(userHome(), dir);
+  return envValue(env, variable) ?? join(envHome(env), dir);
+}
+
+function isDir(path: string): boolean {
+  try {
+    return existsSync(path) && statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Antigravity's global customization config directory (`<gemini-dir>/config`).
+ *
+ *   1. `$ANTIGRAVITY_GEMINI_DIR`, `$GEMINI_DIR` or `$GEMINI_HOME` when set (T3 Code starts its
+ *      Antigravity with `GEMINI_HOME` and `--gemini-dir` naming its provider directory).
+ *   2. Otherwise the candidates are `~/.gemini` and each T3 Code provider directory
+ *      (`~/.t3/userdata/providers/antigravity/<id>`), in that order, and the first one wins that
+ *        a. already holds `config/hooks.json` (where the hooks are is where they are managed),
+ *        b. else shows an Antigravity runtime (`antigravity/` for the app and CLI,
+ *           `antigravity-acp/` for T3 Code's),
+ *        c. else has a `config/` directory.
+ *   3. Fallback `~/.gemini/config`.
+ *
+ * Existence of `~/.gemini/config` alone is not enough to win: shared agent profiles create it
+ * (for `AGENTS.md`, skills and agents) on machines whose only Antigravity is T3 Code's, and
+ * preferring it then reported an installed hook as absent and installed a second one where
+ * Antigravity never reads it.
+ */
+function antigravityUserConfigDir(env: NodeJS.ProcessEnv): string {
+  const explicit = envValue(env, "ANTIGRAVITY_GEMINI_DIR") ?? envValue(env, "GEMINI_DIR") ?? envValue(env, "GEMINI_HOME");
+  if (explicit !== null) return join(explicit, "config");
+  const base = envHome(env);
+  const standard = join(base, ".gemini");
+  const candidates = [standard];
+  const t3Root = join(base, ".t3", "userdata", "providers", "antigravity");
+  if (isDir(t3Root)) {
+    try {
+      const entries = readdirSync(t3Root, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => join(t3Root, entry.name))
+        .sort();
+      candidates.push(...entries);
+    } catch {
+      /* ignore unreadable directory */
+    }
+  }
+  const pick =
+    candidates.find((dir) => existsSync(join(dir, "config", "hooks.json"))) ??
+    candidates.find((dir) => isDir(join(dir, "antigravity")) || isDir(join(dir, "antigravity-acp"))) ??
+    candidates.find((dir) => isDir(join(dir, "config"))) ??
+    standard;
+  return join(pick, "config");
 }
 
 /**
@@ -112,6 +171,9 @@ const claude: HookProvider = {
   sessionEnv: "CLAUDE_CODE_SESSION_ID",
   parse: claudeShapedParse("Stop", "CLAUDE_CODE_SESSION_ID"),
   render: claudeShapedRender(true),
+  userRoot(env) {
+    return home(env, "CLAUDE_CONFIG_DIR", ".claude");
+  },
   settingsPath(scope, projectDir, env) {
     if (scope === "user") return join(home(env, "CLAUDE_CONFIG_DIR", ".claude"), "settings.json");
     return join(projectDir, ".claude", scope === "local" ? "settings.local.json" : "settings.json");
@@ -137,6 +199,9 @@ const codex: HookProvider = {
   sessionEnv: null,
   parse: claudeShapedParse("Stop", null),
   render: claudeShapedRender(true),
+  userRoot(env) {
+    return home(env, "CODEX_HOME", ".codex");
+  },
   settingsPath(scope, projectDir, env) {
     if (scope === "local") return null;
     return scope === "user" ? join(home(env, "CODEX_HOME", ".codex"), "hooks.json") : join(projectDir, ".codex", "hooks.json");
@@ -165,9 +230,12 @@ const gemini: HookProvider = {
     if (verdict.action === "block") return { stdout: `${JSON.stringify({ decision: "deny", reason: verdict.reason })}\n`, exitCode: 0 };
     return { stdout: `${JSON.stringify(verdict.message === null ? { decision: "allow" } : { decision: "allow", systemMessage: verdict.message })}\n`, exitCode: 0 };
   },
-  settingsPath(scope, projectDir) {
+  userRoot(env) {
+    return home(env, null, ".gemini");
+  },
+  settingsPath(scope, projectDir, env) {
     if (scope === "local") return null;
-    return scope === "user" ? join(userHome(), ".gemini", "settings.json") : join(projectDir, ".gemini", "settings.json");
+    return scope === "user" ? join(home(env, null, ".gemini"), "settings.json") : join(projectDir, ".gemini", "settings.json");
   },
   eventPath: ["hooks", "AfterAgent"],
   fileBase: {},
@@ -206,9 +274,12 @@ const cursor: HookProvider = {
   render(verdict) {
     return { stdout: `${JSON.stringify(verdict.action === "block" ? { followup_message: verdict.reason } : {})}\n`, exitCode: 0 };
   },
-  settingsPath(scope, projectDir) {
+  userRoot(env) {
+    return home(env, null, ".cursor");
+  },
+  settingsPath(scope, projectDir, env) {
     if (scope === "local") return null;
-    return scope === "user" ? join(userHome(), ".cursor", "hooks.json") : join(projectDir, ".cursor", "hooks.json");
+    return scope === "user" ? join(home(env, null, ".cursor"), "hooks.json") : join(projectDir, ".cursor", "hooks.json");
   },
   eventPath: ["hooks", "stop"],
   fileBase: { version: 1 },
@@ -240,6 +311,9 @@ const copilot: HookProvider = {
     };
   },
   render: claudeShapedRender(false),
+  userRoot(env) {
+    return home(env, "COPILOT_HOME", ".copilot");
+  },
   settingsPath(scope, projectDir, env) {
     if (scope === "local") return null;
     return scope === "user" ? join(home(env, "COPILOT_HOME", ".copilot"), "hooks", "staple-autopilot.json") : join(projectDir, ".github", "hooks", "staple-autopilot.json");
@@ -263,9 +337,12 @@ const droid: HookProvider = {
   sessionEnv: null,
   parse: claudeShapedParse("Stop", null),
   render: claudeShapedRender(false),
-  settingsPath(scope, projectDir) {
+  userRoot(env) {
+    return home(env, null, ".factory");
+  },
+  settingsPath(scope, projectDir, env) {
     if (scope === "local") return null;
-    return scope === "user" ? join(userHome(), ".factory", "hooks.json") : join(projectDir, ".factory", "hooks.json");
+    return scope === "user" ? join(home(env, null, ".factory"), "hooks.json") : join(projectDir, ".factory", "hooks.json");
   },
   eventPath: ["Stop"],
   fileBase: {},
@@ -285,16 +362,66 @@ const qwen: HookProvider = {
   sessionEnv: null,
   parse: claudeShapedParse("Stop", null),
   render: claudeShapedRender(false),
-  settingsPath(scope, projectDir) {
+  userRoot(env) {
+    return home(env, null, ".qwen");
+  },
+  settingsPath(scope, projectDir, env) {
     if (scope === "local") return null;
-    return scope === "user" ? join(userHome(), ".qwen", "settings.json") : join(projectDir, ".qwen", "settings.json");
+    return scope === "user" ? join(home(env, null, ".qwen"), "settings.json") : join(projectDir, ".qwen", "settings.json");
   },
   eventPath: ["hooks", "Stop"],
   fileBase: {},
   entry: commandEntry(60),
 };
 
-export const HOOK_PROVIDERS: Readonly<Record<string, HookProvider>> = { claude, codex, gemini, cursor, copilot, droid, qwen };
+/**
+ * Google Antigravity, `Stop` (`hooks.json`): top-level keys are hook names mapping to
+ * event arrays; `Stop` takes a flat list of command handlers. Stdin is camelCase protojson
+ * (`conversationId`, `workspacePaths`, `cwd`, `hookEventName`, `continuationActive`,
+ * `executionNum`, `terminationReason`); stdout is strict protojson (`{"decision":"continue","reason":"..."}`
+ * to continue, `{"decision":"allow"}` to let the turn end). Files: `~/.gemini/config/hooks.json`
+ * (or `<gemini-dir>/config/hooks.json`) and `<repo>/.agents/hooks.json`.
+ */
+const antigravity: HookProvider = {
+  name: "antigravity",
+  label: "Antigravity",
+  command: "antigravity-stop",
+  event: "Stop",
+  sessionEnv: null,
+  parse(payload) {
+    const name = stringField(payload, "hookEventName") ?? stringField(payload, "hook_event_name");
+    if (name !== null && name !== "Stop") return null;
+    const reason = stringField(payload, "terminationReason");
+    if (reason === "USER_CANCELED" || reason === "ERROR") return null;
+    const workspaces = Array.isArray(payload.workspacePaths)
+      ? payload.workspacePaths.filter((root): root is string => typeof root === "string")
+      : [];
+    return {
+      session: stringField(payload, "conversationId") ?? stringField(payload, "session_id"),
+      cwd: stringField(payload, "cwd") ?? workspaces[0] ?? null,
+      continuing: payload.continuationActive === true || (typeof payload.executionNum === "number" && payload.executionNum > 0),
+      subagent: false,
+    };
+  },
+  render(verdict) {
+    if (verdict.action === "block") {
+      return { stdout: `${JSON.stringify({ decision: "continue", reason: verdict.reason })}\n`, exitCode: 0 };
+    }
+    return { stdout: `${JSON.stringify({ decision: "allow" })}\n`, exitCode: 0 };
+  },
+  userRoot(env) {
+    return antigravityUserConfigDir(env);
+  },
+  settingsPath(scope, projectDir, env) {
+    if (scope === "local") return null;
+    return scope === "user" ? join(antigravityUserConfigDir(env), "hooks.json") : join(projectDir, ".agents", "hooks.json");
+  },
+  eventPath: ["staple", "Stop"],
+  fileBase: {},
+  entry: (command) => ({ type: "command", command, timeout: 60 }),
+};
+
+export const HOOK_PROVIDERS: Readonly<Record<string, HookProvider>> = { claude, codex, antigravity, gemini, cursor, copilot, droid, qwen };
 
 /** The provider whose hook verb is `command` (`claude-stop`), or null. */
 export function providerByCommand(command: string): HookProvider | null {

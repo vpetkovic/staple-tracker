@@ -15,7 +15,8 @@
  *
  * Local only: stdin, local files and `hub.db`. No network call is made or triggered;
  * live polling (`polling/`) makes its request first and hands the readings to
- * {@link ingestPolledReadings}, which stores them through the same tail.
+ * {@link ingestPolledReadings}, which stores them through the same tail, as a CLIProxyAPI
+ * hub's poll does through {@link ingestProxyReadings}.
  */
 import { join } from "node:path";
 import { Hub } from "../hub.js";
@@ -32,7 +33,7 @@ import {
   resolveAccount,
   type AccountSource,
 } from "./bindings.js";
-import { livePollingOn, type KnownBinding } from "./config.js";
+import { livePollingOn, proxySourcesOf, type KnownBinding } from "./config.js";
 import { assertAccountRef, assertProvider, type BudgetSourceKind } from "./formats.js";
 import { parseClaudeStatusline } from "./sources/claude-statusline.js";
 import { scanCodexRollout, type RolloutScan, type SessionMeta } from "./sources/codex-rollout.js";
@@ -274,5 +275,32 @@ export function ingestPolledReadings(request: { readonly binding: KnownBinding; 
     });
   }
   const account = { provider: assertProvider(binding.provider, "provider"), accountRef: binding.accountRef, accountSource: "machine_binding" as const };
+  return storeItems("usage_poll", account, request.items, deps, now);
+}
+
+/**
+ * Store what a CLIProxyAPI hub's poll read for one pooled account (`polling/cliproxy-run.ts`),
+ * through the same store tail. Like {@link ingestPolledReadings} it is not an
+ * {@link IngestSource}. The account is the one the poll made from the hub's list, and the
+ * hub must still be saved and enabled when the answer arrives. A hub with a management key
+ * is its own consent to ask that hub, so live polling need not be on; capture must be,
+ * unless the operator pressed Refresh (`manual`).
+ */
+export function ingestProxyReadings(
+  request: { readonly sourceId: string; readonly provider: string; readonly accountRef: string; readonly items: readonly ParsedItem[]; readonly manual?: boolean },
+  deps: IngestDeps,
+): IngestResult {
+  const now = deps.now ?? (() => new Date().toISOString());
+  const telemetry = readConfig(deps.home).config.telemetry;
+  if (!telemetry.budgetCapture && request.manual !== true) {
+    throw new StapleError("validation", "Budget capture was turned off while the hub was being asked, so nothing was stored.", { reason: "capture_disabled", source: "usage_poll" });
+  }
+  if (!proxySourcesOf(telemetry).some((source) => source.id === request.sourceId && source.enabled)) {
+    throw new StapleError("validation", "The hub this poll was made for was removed or turned off while it was being asked, so nothing was stored.", {
+      reason: "no_binding_configured",
+      source: "usage_poll",
+    });
+  }
+  const account = { provider: assertProvider(request.provider, "provider"), accountRef: assertAccountRef(request.accountRef, "accountRef"), accountSource: "machine_binding" as const };
   return storeItems("usage_poll", account, request.items, deps, now);
 }

@@ -13,14 +13,8 @@ function api(status: () => Promise<unknown>): TelemetryApi {
   const never = () => Promise.reject(new Error("not used"));
   return {
     status,
-    plan: never,
-    apply: never,
     collect: never,
     capture: never,
-    live: never,
-    bind: never,
-    unbind: never,
-    writeOrigins: async () => undefined,
   } as unknown as TelemetryApi;
 }
 
@@ -33,7 +27,6 @@ describe("Usage & budget re-reads", () => {
         if (fail) throw new Error("The server did not answer.");
         return loaded;
       }),
-      { remote: false },
     );
     await controller.reload();
     expect(controller.get().status).toBe(loaded);
@@ -54,7 +47,7 @@ describe("Usage & budget re-reads", () => {
   });
 
   it("before the first read, the failure is the section's load error and no notice", async () => {
-    const controller = createTelemetryController(api(() => Promise.reject(new Error("down"))), { remote: false });
+    const controller = createTelemetryController(api(() => Promise.reject(new Error("down"))));
     await controller.reload();
     expect(controller.get().status).toBeNull();
     expect(controller.get().loadError).toContain("down");

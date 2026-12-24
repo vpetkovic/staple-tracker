@@ -106,9 +106,22 @@ import type {
   CollectionPlanResponse,
   CollectionSetupOptions,
   CollectionStatus,
+  HookAction,
+  HookApplyResponse,
+  HookManagedMode,
+  HookPlanResponse,
+  HookVerifyResponse,
+  HooksStatusResponse,
   PlanConsentTicket,
   PollingStatus,
+  ProxyRun,
+  ProxySaveInput,
+  ProxySourceStatus,
+  ProxySourcesResponse,
+  ProxyTestInput,
+  ProxyTestResult,
   RefreshResult,
+  UsageView,
 } from "./telemetry-types";
 import type {
   CloudJoinOffer,
@@ -1537,6 +1550,42 @@ export const bindBudgetSource = (input: BindInput) => postJson<BudgetConfigView>
 
 /** `staple budget unbind`. */
 export const unbindBudgetSource = (input: BindingHomeInput) => postJson<BudgetConfigView>("/api/budget/bindings/unbind", input);
+
+// ---------- CLIProxyAPI hubs (machine-local) ----------
+
+/** The configured hubs, each with its pooled accounts' last check. A read; it asks nobody and carries no key. */
+export const getProxySources = () => request<ProxySourcesResponse>("/api/budget/proxies");
+
+/** Add a hub or change one. The management key goes in here and never comes back. */
+export const saveProxySource = (input: ProxySaveInput) => postJson<ProxySourceStatus>("/api/budget/proxies/save", input);
+
+/** Remove a hub and its saved key. Readings already stored are kept. */
+export const deleteProxySource = (id: string) => postJson<{ removed: boolean; sources: ProxySourceStatus[] }>("/api/budget/proxies/delete", { id });
+
+/** Connect and list what the hub pools. Stores nothing. */
+export const testProxySource = (input: ProxyTestInput) => postJson<ProxyTestResult>("/api/budget/proxies/test", input);
+
+/** Ask one hub (or every enabled one) for its accounts' limits now. */
+export const refreshProxySources = (id?: string) => postJson<ProxyRun>("/api/budget/proxies/refresh", id === undefined ? {} : { id });
+
+// ---------- agent hooks and multi-agent usage (machine-local) ----------
+
+/** Every supported agent's hook on this machine: detected or not, installed or not, and how it is going. */
+export const getHooks = () => request<HooksStatusResponse>("/api/hooks");
+
+/** What a hook change would write. Changes nothing; the ticket it returns is the consent `applyHookPlan` spends. */
+export const planHookChange = (input: { provider: string; action: HookAction; mode?: HookManagedMode }) =>
+  postJson<HookPlanResponse>("/api/hooks/plan", input);
+
+/** Writes exactly the plan the ticket was issued for; refused when the file changed since. */
+export const applyHookPlan = (consent: PlanConsentTicket) =>
+  postJson<HookApplyResponse>("/api/hooks/apply", { consent: consent.id, digest: consent.digest });
+
+/** One local test delivery through the installed hook. */
+export const verifyHook = (provider: string) => postJson<HookVerifyResponse>("/api/hooks/verify", { provider });
+
+/** `GET /api/usage`: agent activity on this machine, live ACP sessions and (when tracked) plan limits. */
+export const getUsage = () => request<UsageView>("/api/usage");
 
 // ---------- members and joining ----------
 //
