@@ -11,6 +11,7 @@ import { DAY_MS, readUpdateState, shouldRunAutomaticCheck, writeUpdateState, typ
 
 const distribution = z.object({
   tarball: z.string().optional(),
+  unpackedSize: z.number().int().nonnegative().optional(),
   integrity: z.string().optional(),
   signatures: z.array(z.object({ keyid: z.string(), sig: z.string() })).optional(),
   attestations: z.object({ url: z.string() }).optional(),
@@ -18,10 +19,13 @@ const distribution = z.object({
 export interface RegistryRelease extends BuildIdentity {
   channel: UpdateChannel;
   dist: z.infer<typeof distribution>;
+  engines?: { node?: string };
+  derived?: RegistryNotes["derived"];
 }
 
 const manifest = z.object({
   version: z.string().optional(), name: z.literal("staple-cli").optional(),
+  engines: z.object({ node: z.string().max(256).optional() }).optional(),
   staple: z.object({
     channel: z.enum(["stable", "nightly"]).optional(),
     commit: z.string().regex(/^[a-f0-9]{40}$/i).nullish(),
@@ -105,10 +109,15 @@ function parsePackument(raw: unknown) {
       try { assertReleaseVersion(version, channel); } catch { continue; }
       const result = manifest.safeParse(entry);
       if (!result.success) continue;
-      const { staple, dist, version: declared } = result.data;
+      const { staple, dist, engines, version: declared } = result.data;
       if ((declared !== undefined && declared !== version) || (staple?.channel && staple.channel !== channel)) continue;
       const { release, ...identity } = staple ?? {};
-      if (version === tag) latestByChannel[channel] = { ...identity, version, channel, dist };
+      if (version === tag) {
+        const derived = z.object({ derived: impact }).safeParse(release);
+        latestByChannel[channel] = {
+          ...identity, version, channel, dist, engines, derived: derived.success ? derived.data.derived : undefined,
+        };
+      }
       const note = releaseNotes(version, release);
       if (note) releases.push(note);
     }

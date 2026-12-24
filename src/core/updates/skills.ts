@@ -54,6 +54,7 @@ export interface SkillOptions {
   homeDir?: string;
   env?: NodeJS.ProcessEnv;
   bundledSkillPath?: string;
+  bundledVersion?: string;
   releasedSkillHashes?: readonly string[];
   /** Repository roots to search read-only. Default: the repositories registered in the hub. */
   workspacePaths?: readonly string[];
@@ -220,7 +221,7 @@ function loadBundle(options: SkillOptions): Bundle {
       JSON.parse(readFileSync(join(root, "release-notes", "history.json"), "utf8")) as Record<string, { skillSha256: string }>,
     ).map((snapshot) => snapshot.skillSha256);
   const hash = sha256(content);
-  return { path, version: manifest.version, sha256: hash, content, released: new Set([...released, hash]) };
+  return { path, version: options.bundledVersion ?? manifest.version, sha256: hash, content, released: new Set([...released, hash]) };
 }
 
 const publicBundle = ({ path, version, sha256 }: Bundle): BundledSkill => ({ path, version, sha256 });
@@ -451,8 +452,9 @@ function plan(options: SkillPlanOptions, bundle: Bundle): SkillPlanItem[] {
 }
 
 /** What `applySkillUpdates` would do with the same options. Writes nothing. */
-export function planSkillUpdates(options: SkillPlanOptions = {}): SkillPlan {
-  const bundle = loadBundle(options);
+export function planSkillUpdates(options: SkillPlanOptions & { targetSha256?: string } = {}): SkillPlan {
+  const local = loadBundle(options);
+  const bundle = options.targetSha256 ? { ...local, sha256: options.targetSha256 } : local;
   return { bundled: publicBundle(bundle), items: plan(options, bundle) };
 }
 

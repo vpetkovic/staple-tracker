@@ -1801,6 +1801,15 @@ async function main() {
   // The global flags mean the same on either side of the command (src/cli-global-flags.ts).
   invocation = normalizeArgv(argv);
   const { command, args: rest } = invocation;
+  if (command === "migrate-check") {
+    const { values } = parseArgs({ args: rest, options: {
+      db: { type: "string" }, hub: { type: "boolean" }, json: { type: "boolean" },
+    } });
+    if (!values.db || !values.json) throw new StapleError("validation", "Expected migrate-check --db <copy> [--hub] --json");
+    const { migrateCheck } = await import("./core/updates/rehearsal.js");
+    outJson(migrateCheck(values.db, values.hub === true));
+    return;
+  }
   if (command === "help" || command === "--help" || command === "-h") {
     console.log(HELP);
     return;

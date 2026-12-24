@@ -1,0 +1,217 @@
+import { randomUUID } from "node:crypto";
+import { lstatSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { satisfies } from "semver";
+import { writeFileAtomic } from "../../config/atomic.js";
+import { readCurrent } from "../../install/current.js";
+import { stagePayload, type StagedPayload } from "../../install/payload.js";
+import { installStagedRuntime } from "../../install/runtime.js";
+import { ENTRYPOINT_FILENAME } from "../../install/types.js";
+import { runningBuild } from "../../package/version.js";
+import { readServerRecords } from "../../ui/running-server.js";
+import { StapleError } from "../types.js";
+import { appendUpdateHistory, type UpdateHistoryEntry, type UpdatePhase } from "./history.js";
+import { acquireUpdateLock } from "./lock.js";
+import { computeUpdatePreflight, inspectDatabases, type LiveRun, type PreflightOptions, type UpdatePlan } from "./preflight.js";
+import type { VerificationOptions } from "./provenance.js";
+import { rehearseMigrations } from "./rehearsal.js";
+import { pruneRetainedVersions } from "./retention.js";
+import { applySkillUpdates } from "./skills.js";
+import { readUpdateState, writeUpdateState } from "./state.js";
+import { downloadAndVerify } from "./verify.js";
+
+export { computeUpdatePreflight, isHostIdle, type UpdatePlan, type PreflightOptions, type LiveRun } from "./preflight.js";
+
+export interface RestartContext {
+  home: string;
+  plan: UpdatePlan;
+  installation: ReturnType<typeof installStagedRuntime>;
+  servers: ReturnType<typeof readServerRecords>;
+}
+
+export type RestartResult =
+  | { outcome: "restarted" | "skipped"; warnings?: string[] }
+  | { outcome: "rolled_back"; rolledBackTo: string; error: string; warnings?: string[] };
+
+export interface LocalUpdateOptions extends PreflightOptions, Pick<VerificationOptions, "loopbackRegistry" | "trustedRoots"> {
+  trigger?: UpdateHistoryEntry["trigger"];
+  force?: boolean;
+  downloadOnly?: boolean;
+  isCancelled?: () => boolean;
+  onRestart?: (ctx: RestartContext) => Promise<RestartResult>;
+}
+
+export type UpdateResult = { id: string; warnings: string[] } & (
+  | { outcome: "waiting"; waitingOnRuns: LiveRun[] }
+  | { outcome: "downloaded" | "installed" | "cancelled" }
+  | { outcome: "rolled_back"; rolledBackTo: string; error: string }
+);
+
+function checkPayload(staged: StagedPayload, plan: UpdatePlan) {
+  const pkg = JSON.parse(readFileSync(join(staged.path, "package.json"), "utf8"));
+  const { release } = plan;
+  if (staged.version !== release.version || pkg.staple?.hubSchema !== release.hubSchema ||
+      staged.workspaceSchema !== release.workspaceSchema || pkg.staple?.channel !== release.channel ||
+      (release.commit && pkg.staple?.commit !== release.commit)) {
+    throw new StapleError("conflict", "Staged build identity or schema differs from the selected release.");
+  }
+  if (pkg.engines?.node && !satisfies(process.version, pkg.engines.node)) {
+    throw new StapleError("conflict", "Staged runtime requires Node " + pkg.engines.node);
+  }
+  return pkg.staple.release?.derived?.releasedSkillHashes as string[] | undefined;
+}
+
+function preparedTarball(home: string, release: UpdatePlan["release"]) {
+  const saved = readUpdateState(home).downloadedRelease;
+  if (!saved || saved.version !== release.version || saved.integrity !== release.dist.integrity) return;
+  const path = saved.path;
+  if (typeof path === "string" && dirname(path) === join(home, "runtime/downloads") &&
+      basename(path).startsWith("staple-cli-" + release.version + "-") && path.endsWith(".tgz") &&
+      lstatSync(path, { throwIfNoEntry: false })?.isFile()) return path;
+}
+
+function schemaFacts({ databases }: Pick<UpdatePlan, "databases">) {
+  return JSON.stringify(databases.map(({ kind, path, slug, fromSchema }) => [kind, path, slug, fromSchema]));
+}
+
+export async function runLocalUpdate(options: LocalUpdateOptions): Promise<UpdateResult> {
+  const { home, release, trigger = "cli", current = runningBuild() } = options;
+  const id = randomUUID(), started = Date.now();
+  const lock = acquireUpdateLock(home, { operation: options.downloadOnly ? "download" : "install", targetVersion: release.version });
+  const warnings: string[] = [], skillsUpdated: string[] = [];
+  if (lock.staleBreak) warnings.push("Recovered a stale update lock: " + lock.staleBreak.reason);
+  let phase: UpdatePhase | "preflight" = "preflight";
+  let rehearsedWorkspaces: string[] = [];
+  let staged: StagedPayload | undefined;
+  let downloadPath: string | undefined;
+  let cancelled = false;
+  let switched = false;
+  let recorded = false;
+
+  function progress(state: string, detail = {}) {
+    const row = { id, targetVersion: release.version, phase, state, warnings, ...detail };
+    writeFileAtomic(join(home, "updates/progress.json"), JSON.stringify(row) + "\n", { mode: 0o600, dirMode: 0o700 });
+  }
+  function checkCancelled() {
+    if (options.isCancelled?.()) {
+      cancelled = true;
+      throw new StapleError("conflict", "Update cancelled.");
+    }
+  }
+  function assertLockOwnership() {
+    if (!lock.ownsLock()) throw new StapleError("conflict", "Update lock ownership changed.");
+  }
+  function clearPrepared(path: string) {
+    if (!lock.ownsLock()) return;
+    try {
+      const state = readUpdateState(home);
+      if (state.downloadedRelease?.path === path) writeUpdateState(home, { ...state, downloadedRelease: null });
+      rmSync(path, { force: true });
+    } catch (error) { warnings.push("Could not clear the prepared download: " + (error as Error).message); }
+  }
+  function begin(next: UpdatePhase) {
+    assertLockOwnership();
+    phase = next;
+    progress("running");
+  }
+  function finish(outcome: UpdateHistoryEntry["outcome"], error?: string, rolledBackTo?: string) {
+    const phaseFailed = error ? phase : undefined;
+    appendUpdateHistory(home, {
+      id, at: new Date().toISOString(), trigger, fromVersion: current.version, fromCommit: current.commit ?? null,
+      toVersion: release.version, toCommit: release.commit ?? null, durationMs: Date.now() - started,
+      outcome, phaseFailed, error, migratedWorkspaces: switched ? rehearsedWorkspaces : [], skillsUpdated, rolledBackTo, warnings,
+    });
+    recorded = true;
+    if (lock.ownsLock()) progress(outcome, { error, rolledBackTo });
+  }
+
+  try {
+    const plan = computeUpdatePreflight(options);
+    warnings.push(...plan.warnings);
+    if (plan.blockers.length) throw new StapleError("conflict", plan.blockers.join("\n"));
+    checkCancelled();
+    begin("download");
+    const prepared = preparedTarball(home, release);
+    const download = await downloadAndVerify({
+      ...options, current, deferState: true, preparedTarball: prepared,
+      onVerify() { checkCancelled(); begin("verify"); },
+    }).catch((error: unknown) => {
+      if (prepared && !cancelled && error instanceof StapleError && error.code === "validation") clearPrepared(prepared);
+      throw error;
+    });
+    downloadPath = download.path;
+    checkCancelled();
+    begin("stage");
+    staged = stagePayload({ home, from: download.path });
+    const hashes = checkPayload(staged, plan);
+    checkCancelled();
+    begin("rehearse");
+    rehearsedWorkspaces = rehearseMigrations({
+      home, stagedEntrypoint: join(staged.path, ENTRYPOINT_FILENAME), databases: plan.databases,
+    });
+    checkCancelled();
+
+    // A driver can attach, or a workspace can be registered, while the download is in flight.
+    const latest = inspectDatabases(home, release);
+    if (latest.blockers.length || schemaFacts(latest) !== schemaFacts(plan) || readCurrent(home)?.version !== current.version) {
+      throw new StapleError("conflict", "Local schema or runtime changed during preparation. Preview the update again.");
+    }
+    const waiting = plan.schemaRises && latest.liveRuns.length > 0 && !options.force;
+    if (options.downloadOnly || waiting) {
+      assertLockOwnership();
+      const downloadedRelease = { version: release.version, path: download.path, integrity: download.integrity };
+      writeUpdateState(home, { ...readUpdateState(home), downloadedRelease });
+      downloadPath = undefined;
+      if (prepared) rmSync(prepared, { force: true });
+      if (options.downloadOnly) {
+        progress("downloaded");
+        return { id, outcome: "downloaded", warnings };
+      }
+      progress("waiting", { waitingOnRuns: latest.liveRuns });
+      return { id, outcome: "waiting", warnings, waitingOnRuns: latest.liveRuns };
+    }
+
+    begin("switch");
+    const installation = installStagedRuntime({ home, staged });
+    switched = true;
+    begin("skills");
+    if (options.skillOptions !== false) {
+      try {
+        const report = applySkillUpdates({ ...options.skillOptions, bundledVersion: release.version,
+          bundledSkillPath: join(installation.versionPath, "skills/staple/SKILL.md"), releasedSkillHashes: hashes });
+        for (const item of report.results) {
+          if (item.outcome === "failed") warnings.push("Skill update failed for " + item.path + ": " + item.error);
+          if (item.outcome === "installed" || item.outcome === "updated") skillsUpdated.push(item.path);
+        }
+      } catch (error) { warnings.push("Skill update failed: " + (error as Error).message); }
+    }
+    begin("restart");
+    const restart = await options.onRestart?.({ home, plan, installation, servers: readServerRecords(home) });
+    warnings.push(...(restart?.warnings ?? []));
+    if (restart?.outcome === "rolled_back") {
+      finish("rolled_back", restart.error, restart.rolledBackTo);
+      return { ...restart, id, warnings };
+    }
+    if (prepared) clearPrepared(prepared);
+    try { pruneRetainedVersions(home); }
+    catch (error) { warnings.push("Version pruning failed: " + (error as Error).message); }
+    finish("installed");
+    return { id, outcome: "installed", warnings };
+  } catch (error) {
+    if (recorded) throw error;
+    if (cancelled) {
+      finish("cancelled");
+      return { id, outcome: "cancelled", warnings };
+    }
+    if (switched) warnings.push("The runtime pointer was switched before this failure.");
+    finish("failed", (error as Error).message);
+    throw error;
+  } finally {
+    try {
+      if (staged) rmSync(staged.path, { recursive: true, force: true });
+      if (downloadPath) rmSync(downloadPath, { force: true });
+    } finally {
+      lock.release();
+    }
+  }
+}
