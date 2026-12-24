@@ -25,7 +25,7 @@
 import { createHash } from "node:crypto";
 import { CLIENT_PROTOCOL } from "../src/core/cloud/client.js";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
@@ -170,6 +170,25 @@ describe("the packed artifact", () => {
       },
     });
     if (staple.channel === "stable") expect(staple.release.highlights.length).toBeGreaterThan(0);
+  });
+
+  it("installs the skill it carries, recognizing released copies by its own manifest", () => {
+    const dir = join(prefix, "node_modules", "staple-cli");
+    const run = (...args: string[]) =>
+      spawnSync(stapleBin, ["skill", ...args, "--json"], {
+        cwd: project,
+        env: env({ HOME: home, CLAUDE_CONFIG_DIR: "", CODEX_HOME: "" }),
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+    const installed = run("install", "--harness", "agents", "--yes");
+    expect(installed.status, installed.stderr).toBe(0);
+    const skill = join(home, ".agents", "skills", "staple");
+    expect(readFileSync(join(skill, "SKILL.md"))).toEqual(readFileSync(join(dir, "skills/staple/SKILL.md")));
+    expect(JSON.parse(readFileSync(join(skill, ".staple-skill.json"), "utf8")).version).toBe(artifactVersion);
+    // Without its marker the copy is recognized only by the package's released hashes.
+    rmSync(join(skill, ".staple-skill.json"));
+    expect(JSON.parse(run("status").stdout).skills).toMatchObject([{ classification: "adoptable" }]);
   });
 
   it("declares no dependencies, so nothing else is installed beside it", () => {
