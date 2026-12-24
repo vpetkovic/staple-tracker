@@ -1,9 +1,11 @@
 export const DEFAULT_ANTHROPIC_MODEL: string;
 export const DEFAULT_ANTHROPIC_EFFORT: string;
 export const SUMMARY_INSTRUCTIONS: string;
+export const STRUCTURED_SUMMARY_INSTRUCTIONS: string;
 
 export interface ReleaseCommit {
   subject: string;
+  mergeTitle?: string;
   body?: string;
   authorName: string;
 }
@@ -27,6 +29,12 @@ export interface ReleaseHighlight {
   label: string;
   detail: string;
   commits: number[];
+}
+
+export interface StructuredHighlightInput {
+  area: string;
+  title: string;
+  summary: string;
 }
 
 export function extractPullRequestNumber(subject: string): number | undefined;
@@ -57,8 +65,33 @@ export function assembleReleaseNotes(
   fullChangelog: string,
 ): string;
 export function parseAnthropicHighlights(response: unknown): ReleaseHighlight[] | null;
+export function parseAnthropicStructuredHighlights(
+  response: unknown,
+): StructuredHighlightInput[] | null;
+export function formatStructuredReleaseNotes(
+  version: string,
+  selected: readonly StructuredHighlightInput[] | null | undefined,
+  options?: { date?: string },
+): string | null;
 export function draftReleaseNotes(
   version: string,
   commits: readonly ReleaseCommit[],
   pullRequests?: ReadonlyMap<number, PullRequestInfo>,
+  options?: { date?: string; commit?: string },
 ): string;
+export function generateStructuredReleaseNotes(options: {
+  version: string;
+  commits: readonly ReleaseCommit[];
+  pullRequests?: ReadonlyMap<number, PullRequestInfo>;
+  date?: string;
+  commit?: string;
+  useAi?: boolean;
+  apiKey?: string;
+  model?: string;
+  effort?: string;
+  summarize?: (
+    input: string,
+    opts: { apiKey: string; model: string; effort: string },
+  ) => Promise<StructuredHighlightInput[] | null>;
+  log?: (message: string) => void;
+}): Promise<{ markdown: string; source: "ai" | "fallback" | "fallback-empty" }>;

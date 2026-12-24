@@ -86,12 +86,38 @@ export function computeNextNightlyVersion({ baseVersion, dateStamp, publishedVer
   return `${prefix}${maxSeq + 1}`;
 }
 
+export function resolveNightlyPreviousRef({
+  headSha,
+  latestStableTag = null,
+  latestStableSha = null,
+  lastNightlyCommit = null,
+  isAncestor,
+}) {
+  const normalizedHead = typeof headSha === "string" ? headSha.toLowerCase() : null;
+  const normalizedStable = typeof latestStableSha === "string" ? latestStableSha.toLowerCase() : null;
+  const normalizedNightly = typeof lastNightlyCommit === "string" ? lastNightlyCommit.toLowerCase() : null;
+
+  if (normalizedNightly && normalizedHead) {
+    const reachableFromHead = isAncestor ? isAncestor(normalizedNightly, normalizedHead) : true;
+    const subsumedByStable = normalizedStable
+      ? normalizedNightly === normalizedStable ||
+        (isAncestor ? isAncestor(normalizedNightly, normalizedStable) : false)
+      : false;
+    if (reachableFromHead && !subsumedByStable) {
+      return normalizedNightly;
+    }
+  }
+
+  return latestStableTag || normalizedStable || null;
+}
+
 export function planNightly({
   headSha,
   latestStableTag = null,
   latestStableSha = null,
   fallbackVersion = "0.0.0",
   lastNightlyCommit = null,
+  isAncestor,
   publishedVersions = [],
   now = new Date(),
   force = false,
@@ -102,6 +128,13 @@ export function planNightly({
   const normalizedHead = headSha.toLowerCase();
   const normalizedStable = typeof latestStableSha === "string" ? latestStableSha.toLowerCase() : null;
   const normalizedNightly = typeof lastNightlyCommit === "string" ? lastNightlyCommit.toLowerCase() : null;
+  const previousRef = resolveNightlyPreviousRef({
+    headSha: normalizedHead,
+    latestStableTag,
+    latestStableSha: normalizedStable,
+    lastNightlyCommit: normalizedNightly,
+    isAncestor,
+  });
 
   if (!force) {
     if (normalizedNightly && normalizedHead === normalizedNightly) {
@@ -115,6 +148,7 @@ export function planNightly({
         commit: normalizedHead,
         latestStableTag,
         lastNightlyCommit: normalizedNightly,
+        previousRef,
       };
     }
     if (normalizedStable && normalizedHead === normalizedStable) {
@@ -128,6 +162,7 @@ export function planNightly({
         commit: normalizedHead,
         latestStableTag,
         lastNightlyCommit: normalizedNightly,
+        previousRef,
       };
     }
   }
@@ -146,11 +181,24 @@ export function planNightly({
     commit: normalizedHead,
     latestStableTag,
     lastNightlyCommit: normalizedNightly,
+    previousRef,
   };
 }
 
 function runGit(args) {
   return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+function isGitAncestor(ancestor, descendant) {
+  if (!ancestor || !descendant) return false;
+  try {
+    execFileSync("git", ["merge-base", "--is-ancestor", ancestor, descendant], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function npmViewJson(spec, field, { allowNotFound = false } = {}) {
@@ -207,6 +255,7 @@ function writeGithubOutput(plan) {
     `commit=${plan.commit}`,
     `reason=${plan.reason}`,
     `latest_stable_tag=${plan.latestStableTag ?? ""}`,
+    `previous_ref=${plan.previousRef ?? ""}`,
   ];
   appendFileSync(outputPath, `${lines.join("\n")}\n`, "utf8");
 }
@@ -229,6 +278,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     latestStableSha,
     fallbackVersion,
     lastNightlyCommit,
+    isAncestor: isGitAncestor,
     publishedVersions,
     now: new Date(),
     force,

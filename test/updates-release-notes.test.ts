@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseReleaseNotes, renderReleaseNotes } from "../src/core/updates/release-notes.mjs";
+import { removeDir, tempDir } from "./fixtures/characterize-support.js";
 
 const header = "---\nversion: 1.2.3\ndate: 2028-02-29\n---\n";
 const highlight = "\n## CLI | Faster startup\n\nOpen projects faster.\n";
@@ -63,5 +65,32 @@ describe("structured release notes", () => {
     const validate = (v: string) => spawnSync(process.execPath, ["scripts/validate-release-notes.mjs", v, "--render"], { encoding: "utf8" });
     expect(validate("0.6.0").stdout).toBe(renderReleaseNotes(parseReleaseNotes(readFileSync("release-notes/0.6.0.md", "utf8"))));
     expect(validate("999.999.999").status).toBe(1);
+  });
+
+  it("validates and renders nightly release notes from an explicit --file path", () => {
+    const dir = tempDir("validate-nightly-notes");
+    try {
+      const version = "0.7.0-nightly.20261224.0";
+      const file = join(dir, "nightly.md");
+      const source = `---\nversion: ${version}\ndate: 2026-12-24\n---\n\n## Updates | Show nightly highlights\n\nNightly builds include structured highlights.\n`;
+      writeFileSync(file, source, "utf8");
+      const ok = spawnSync(
+        process.execPath,
+        ["scripts/validate-release-notes.mjs", version, "--file", file, "--render"],
+        { encoding: "utf8" },
+      );
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(ok.stdout).toContain("Show nightly highlights");
+
+      const mismatch = spawnSync(
+        process.execPath,
+        ["scripts/validate-release-notes.mjs", "0.7.0-nightly.20261224.1", "--file", file],
+        { encoding: "utf8" },
+      );
+      expect(mismatch.status).toBe(1);
+      expect(mismatch.stderr).toContain("Expected version");
+    } finally {
+      removeDir(dir);
+    }
   });
 });

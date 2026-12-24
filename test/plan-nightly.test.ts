@@ -5,11 +5,13 @@ import {
   formatUtcDate,
   nextMinorBase,
   planNightly,
+  resolveNightlyPreviousRef,
 } from "../scripts/plan-nightly.mjs";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
 const SHA_C = "c".repeat(40);
+const SHA_D = "d".repeat(40);
 
 describe("nightly release planning", () => {
   it("picks the highest semver stable tag and ignores prerelease or non-version tags", () => {
@@ -106,6 +108,7 @@ describe("nightly release planning", () => {
       commit: SHA_C,
       latestStableTag: "v0.6.0",
       lastNightlyCommit: SHA_B,
+      previousRef: SHA_B,
     });
   });
 
@@ -123,5 +126,101 @@ describe("nightly release planning", () => {
     expect(plan.reason).toBe("forced");
     expect(plan.version).toBe("0.7.0-nightly.20261218.1");
     expect(plan.distTag).toBe("nightly");
+    expect(plan.previousRef).toBe("v0.6.0");
+  });
+
+  it("selects the commit-range base across first-after-stable, nightly-to-nightly, post-release, unreachable, and forced runs", () => {
+    // Helper modeling a linear history: A -> B -> C -> D.
+    const chain = [SHA_A, SHA_B, SHA_C, SHA_D];
+    const linearAncestor = (ancestor: string, descendant: string) => {
+      const i = chain.indexOf(ancestor);
+      const j = chain.indexOf(descendant);
+      return i !== -1 && j !== -1 && i <= j;
+    };
+
+    // First nightly after a stable release (no prior nightly).
+    expect(
+      resolveNightlyPreviousRef({
+        headSha: SHA_B,
+        latestStableTag: "v0.6.0",
+        latestStableSha: SHA_A,
+        lastNightlyCommit: null,
+        isAncestor: linearAncestor,
+      }),
+    ).toBe("v0.6.0");
+
+    // Subsequent nightly on the same post-stable line (A -> B -> C).
+    expect(
+      resolveNightlyPreviousRef({
+        headSha: SHA_C,
+        latestStableTag: "v0.6.0",
+        latestStableSha: SHA_A,
+        lastNightlyCommit: SHA_B,
+        isAncestor: linearAncestor,
+      }),
+    ).toBe(SHA_B);
+
+    // First nightly after a newer stable tag v0.7.0 at C (old nightly B is an ancestor of C).
+    expect(
+      resolveNightlyPreviousRef({
+        headSha: SHA_D,
+        latestStableTag: "v0.7.0",
+        latestStableSha: SHA_C,
+        lastNightlyCommit: SHA_B,
+        isAncestor: linearAncestor,
+      }),
+    ).toBe("v0.7.0");
+
+    // Prior nightly commit is not reachable from HEAD: fall back to latest stable tag.
+    expect(
+      resolveNightlyPreviousRef({
+        headSha: SHA_C,
+        latestStableTag: "v0.6.0",
+        latestStableSha: SHA_A,
+        lastNightlyCommit: "f".repeat(40),
+        isAncestor: linearAncestor,
+      }),
+    ).toBe("v0.6.0");
+
+    // Forced rebuild on the exact previous nightly commit (B -> B produces an empty range).
+    const forced = planNightly({
+      headSha: SHA_B,
+      latestStableTag: "v0.6.0",
+      latestStableSha: SHA_A,
+      lastNightlyCommit: SHA_B,
+      isAncestor: linearAncestor,
+      publishedVersions: ["0.6.0", "0.7.0-nightly.20261218.0"],
+      now: new Date("2026-12-18T16:00:00Z"),
+      force: true,
+    });
+    expect(forced.shouldPublish).toBe(true);
+    expect(forced.previousRef).toBe(SHA_B);
+
+    // Hotfix tag merged after the previous nightly (B is not an ancestor of hotfix SHA_D, both ancestors of C).
+    const hotfixAncestor = (ancestor: string, descendant: string) =>
+      ancestor === descendant ||
+      (ancestor === SHA_A && (descendant === SHA_B || descendant === SHA_C || descendant === SHA_D)) ||
+      (ancestor === SHA_B && descendant === SHA_C) ||
+      (ancestor === SHA_D && descendant === SHA_C);
+    expect(
+      resolveNightlyPreviousRef({
+        headSha: SHA_C,
+        latestStableTag: "v0.6.1",
+        latestStableSha: SHA_D,
+        lastNightlyCommit: SHA_B,
+        isAncestor: hotfixAncestor,
+      }),
+    ).toBe(SHA_B);
+
+    // No stable tag and no prior nightly.
+    expect(
+      resolveNightlyPreviousRef({
+        headSha: SHA_A,
+        latestStableTag: null,
+        latestStableSha: null,
+        lastNightlyCommit: null,
+        isAncestor: linearAncestor,
+      }),
+    ).toBeNull();
   });
 });

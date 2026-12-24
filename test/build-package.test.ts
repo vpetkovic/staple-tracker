@@ -306,4 +306,95 @@ describe("release metadata", () => {
     expect(unchanged.release.derived.skillChanged).toBe(false);
     expect(unchanged.release.derived.releasedSkillHashes).toEqual(release.derived.releasedSkillHashes);
   });
+
+  it("embeds validated structured highlights and manual actions for nightly builds when notesFile is provided", () => {
+    const dir = (root = tempDir("nightly-notes-meta"));
+    const version = "0.7.0-nightly.20261224.0";
+    const identity = { channel: "nightly", commit } as const;
+    const baseline = { workspaceSchema: 33, hubSchema: 10, skillSha256: "f".repeat(64) };
+    const notesPath = join(dir, "nightly-release-notes.md");
+    writeFileSync(
+      notesPath,
+      [
+        "---",
+        `version: ${version}`,
+        "date: 2026-12-24",
+        "---",
+        "",
+        "## Updates | Show nightly highlights",
+        "",
+        "Nightly builds ship plain-English summaries in What's new.",
+        "",
+        "## Manual actions",
+        "",
+        "### Restart clients",
+        "Restart running MCP clients after switching builds.",
+        "Command: staple --version --json",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const { release } = buildMetadata(version, identity, { "v0.6.0": baseline }, { notesFile: notesPath });
+    expect(release.date).toBe("2026-12-24");
+    expect(release.notesUrl).toBe(`https://github.com/vpetkovic/staple-tracker/commit/${commit}`);
+    expect(release.highlights).toEqual([
+      {
+        area: "Updates",
+        title: "Show nightly highlights",
+        summary: "Nightly builds ship plain-English summaries in What's new.",
+      },
+    ]);
+    expect(release.manualActions).toEqual([
+      {
+        title: "Restart clients",
+        detail: "Restart running MCP clients after switching builds.",
+        command: "staple --version --json",
+      },
+    ]);
+
+    expect(() =>
+      buildMetadata("0.7.0-nightly.20261224.1", identity, { "v0.6.0": baseline }, { notesFile: notesPath }),
+    ).toThrow(/Expected version/);
+    expect(() =>
+      buildMetadata(version, identity, { "v0.6.0": baseline }, { notesFile: join(dir, "missing.md") }),
+    ).toThrow(/ENOENT/);
+  });
+
+  it(
+    "threads notesFile into dist-package/package.json staple.release.highlights",
+    async () => {
+      const dir = (root = tempDir("build-pkg-notes"));
+      const target = join(dir, "dist-package");
+      const sourceVersion = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).version as string;
+      const notesPath = join(dir, "notes.md");
+      writeFileSync(
+        notesPath,
+        [
+          "---",
+          `version: ${sourceVersion}`,
+          "date: 2026-12-24",
+          "---",
+          "",
+          "## Updates | Package embeds highlights",
+          "",
+          "Build metadata carries validated structured highlights into the manifest.",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      await buildPackage({ outDir: target, notesFile: notesPath });
+      const pkg = JSON.parse(readFileSync(join(target, "package.json"), "utf8"));
+      expect(pkg.staple.release.date).toBe("2026-12-24");
+      expect(pkg.staple.release.highlights).toEqual([
+        {
+          area: "Updates",
+          title: "Package embeds highlights",
+          summary: "Build metadata carries validated structured highlights into the manifest.",
+        },
+      ]);
+    },
+    BUILD_TIMEOUT,
+  );
 });

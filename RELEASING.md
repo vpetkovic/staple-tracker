@@ -144,6 +144,15 @@ dogfood changes without moving `latest` for `npx staple-cli` users.
   (optionally tick **force** to republish even when `HEAD` was already
   published). Manual dispatch only publishes `@nightly`; it can never publish
   to `@latest` or run from a non-`master` branch.
+- **Structured release highlights:** Every nightly runs an isolated
+  `nightly-notes` job (separate from the OIDC publish job) that generates 1 to 5
+  validated highlights from commits since the previous published nightly or the
+  latest stable tag. When `ANTHROPIC_API_KEY` is configured it summarizes the
+  range with Claude and validates the output against `parseReleaseNotes`; if the
+  key is absent, the API fails, or validation fails, it falls back
+  deterministically to offline structured generation so nightly publishing never
+  breaks. The validated notes are embedded in `dist-package/package.json` under
+  `staple.release.highlights`.
 - **Full gates:** Every nightly checks out the exact planned commit SHA and
   runs the same sharded unit, browser/package, Worker, typecheck, MCP smoke,
   and clean-machine `npx` drill gates as a stable release before publishing
@@ -211,7 +220,8 @@ The history command appends stable snapshots from Git tags to
 `release-notes/history.json` for shallow checkouts. Commit any additions.
 The builder includes newly reachable stable tags and the bundled skill's
 SHA-256 automatically. Never edit derived values by hand. Nightlies need no
-notes file and link to their commit.
+committed notes file, generate structured highlights automatically in CI, and
+link to their commit.
 
 ## Cutting a stable release (`@latest`)
 
