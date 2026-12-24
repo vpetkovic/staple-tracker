@@ -154,7 +154,7 @@ function reserveCheck(home: string, now: Date): boolean {
   try {
     const state = readUpdateState(home);
     if (!shouldRunAutomaticCheck(readConfig(home).config.updates, state, now)) return false;
-    writeUpdateState(home, { ...state, lastAutomaticCheckAt: now.toISOString() });
+    writeUpdateState(home, { ...state, nextAllowedCheckAt: new Date(+now + 60_000).toISOString() });
     return true;
   } finally {
     rmSync(lock, { force: true });
@@ -176,7 +176,9 @@ export async function checkForUpdates(options: CheckOptions) {
     const next = {
       ...readUpdateState(home), ...cache, registry,
       etag: response.headers.get("etag") ?? (response.status === 304 ? etag : null),
-      lastCheckedAt: now.toISOString(), nextAllowedCheckAt: new Date(+now + DAY_MS).toISOString(),
+      lastCheckedAt: now.toISOString(),
+      ...(manual ? {} : { lastAutomaticCheckAt: now.toISOString() }),
+      nextAllowedCheckAt: new Date(+now + DAY_MS).toISOString(),
       consecutiveFailures: 0, backoffMs: 0,
     };
     const result = cachedUpdate(next, current, config.channel, manual && options.allowChannelSwitch);

@@ -48,9 +48,12 @@ export function writeUpdateState(home: string, state: UpdateState): void {
 }
 
 export function shouldRunAutomaticCheck(config: UpdateConfig, state: UpdateState, now = new Date()): boolean {
-  return config.check && !checksDisabled() &&
-    (!state.lastAutomaticCheckAt || +now >= Date.parse(state.lastAutomaticCheckAt) + DAY_MS) &&
-    (!state.nextAllowedCheckAt || +now >= Date.parse(state.nextAllowedCheckAt));
+  if (!config.check || checksDisabled()) return false;
+  if (state.nextAllowedCheckAt && +now < Date.parse(state.nextAllowedCheckAt)) return false;
+  if (state.consecutiveFailures === 0 && state.lastAutomaticCheckAt && +now < Date.parse(state.lastAutomaticCheckAt) + DAY_MS) {
+    return false;
+  }
+  return true;
 }
 
 export function detectExternalRuntimeSwap(home: string, running: BuildIdentity) {

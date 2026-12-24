@@ -96,17 +96,22 @@ it("backs off exponentially, caps at a day and resets after recovery", async () 
   let fail = true;
   const ctx = await testRegistry((_, res) => fail ? res.writeHead(503).end() : res.end(JSON.stringify(packument)));
   updateConfig(ctx.home, { updates: { check: true } });
+  let clock = +now;
   for (let i = 0; i < 7; i++) {
-    await expect(checkForUpdates({ ...ctx, now, manual: i > 0 })).rejects.toThrow(/503/);
+    const attemptAt = new Date(clock);
+    await expect(checkForUpdates({ ...ctx, now: attemptAt })).rejects.toThrow(/503/);
     const state = readUpdateState(ctx.home);
+    const expectedBackoff = Math.min(day, 3600000 * 2 ** i);
     expect(state.consecutiveFailures).toBe(i + 1);
-    expect(state.backoffMs).toBe(Math.min(day, 3600000 * 2 ** i));
-    expect(state.nextAllowedCheckAt).toBe(later(state.backoffMs).toISOString());
-    expect(await checkForUpdates({ ...ctx, now: later(day - 1) })).toBeNull();
+    expect(state.backoffMs).toBe(expectedBackoff);
+    expect(state.nextAllowedCheckAt).toBe(new Date(clock + expectedBackoff).toISOString());
+    expect(await checkForUpdates({ ...ctx, now: new Date(clock + expectedBackoff - 1) })).toBeNull();
+    clock += expectedBackoff;
   }
   fail = false;
-  await checkForUpdates({ ...ctx, now: later(day) });
+  await checkForUpdates({ ...ctx, now: new Date(clock) });
   expect(readUpdateState(ctx.home)).toMatchObject({ consecutiveFailures: 0, backoffMs: 0 });
+  expect(await checkForUpdates({ ...ctx, now: new Date(clock + day - 1) })).toBeNull();
 });
 
 it("uses the nightly tag and warns on an explicit return to older stable schemas", async () => {
