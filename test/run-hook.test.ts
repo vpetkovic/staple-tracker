@@ -46,7 +46,7 @@ interface Result {
 function env(extra: Record<string, string> = {}): Record<string, string> {
   const base = bareEnv({ STAPLE_HOME: join(home, ".staple"), HOME: home, STAPLE_AGENT: ACTOR, ...extra });
   // This suite may itself run inside an agent CLI's session: its variables must not leak in.
-  for (const key of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_SESSION_ID"]) if (!(key in extra)) delete base[key];
+  for (const key of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_SESSION_ID", "ANTIGRAVITY_GEMINI_DIR", "GEMINI_DIR", "GEMINI_HOME"]) if (!(key in extra)) delete base[key];
   return base;
 }
 
