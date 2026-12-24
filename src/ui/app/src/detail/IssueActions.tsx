@@ -12,7 +12,7 @@
  * The pieces sit in different places per layout (header or phone dock), so
  * they share one controller from `useIssueActions`: one busy latch and one refusal.
  */
-import { sessionWords } from "@/lib/agent-session";
+import { sessionUsageText, sessionWords } from "@/lib/agent-session";
 import { labEnabled } from "@/lib/labs";
 import { openRelate } from "@/lib/shell-events";
 import { Bot, Check, ChevronDown, CircleAlert, Copy, Ellipsis, GitFork, GitMerge, Hand, Hourglass, Info, Loader2, LogOut, MessageSquare, Radio, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
@@ -820,7 +820,7 @@ export function SessionLine({ session }: { session: NonNullable<IssueDetail["age
   const lines = [
     needsCheckpoint ? `Checkpoint ${checkpoint}: capture Done, Next and Files touched for ${session.ref} (staple checkpoint --help).` : null,
     hint,
-    usage ? `Session total ${usage.tokens === null ? "unknown" : `${usage.tokens.toLocaleString()} tokens`}${usage.cost ? ` · ${usage.cost.amount} ${usage.cost.currency}` : ""}, which may include other tasks.` : null,
+    usage ? sessionUsageText(usage) : null,
   ].filter(Boolean);
   return (
     <DetailNotice

@@ -63,7 +63,7 @@ const CLAUDE = agent({
     { ref: "APP-123", title: "Hooks on by default", workspace: "staple", lastAt: "2026-12-23T11:00:00.000Z" },
     { ref: "APP-120", title: "Usage page", workspace: "staple", lastAt: "2026-12-22T11:00:00.000Z" },
   ],
-  measurementNote: "Turn activity from hook · tokens require ACP",
+  measurementNote: "Turn activity via hook · no token counts received",
 });
 const CODEX = agent({ harness: "codex", label: "Codex CLI", hook: hook("codex", "Codex CLI", "needs_trust") });
 const OPENCODE = agent({ harness: "opencode", label: "OpenCode", hook: hook("opencode", "OpenCode", "ready"), turnsToday: 3, turns7d: 3, sessions7d: 2, tokens: 12_345, costs: [{ amount: 0.42, currency: "USD" }], lastActiveAt: "2026-12-23T09:00:00.000Z" });
@@ -154,6 +154,21 @@ describe("agent activity, with nothing linked", () => {
     expect(kpis).toContain("Cost $0.42");
   });
 
+  it("separates cache reads and prices with different provenance", () => {
+    const measured = { ...CLAUDE, tokens: 900, inputTokens: 200, outputTokens: 100, cacheReadTokens: 600, measurementNote: null,
+      costs: [{ currency: "USD", amount: 3, costProvenance: "api_equivalent" as const, sessionLifetime: true },
+        { currency: "USD", amount: 1, costProvenance: "model_priced" as const },
+        { currency: "GBP", amount: 2, costProvenance: "reported" as const }] };
+    const markup = render(usage({ agents: [measured] }));
+    for (const section of [between(markup, 'data-testid="usage-kpis"', 'data-slot="widget"'), row(markup, "claude")]) {
+      expect(text(section)).toContain("200 fresh · 600 cache reads · 100 output");
+      expect(text(section)).toContain("$3.00 (API-equivalent · session total)");
+      expect(text(section)).toContain("$1.00 (Estimated)");
+      expect(text(section)).toContain("£2.00 (Reported)");
+    }
+    expect(text(render(usage({ agents: [CODEX], capture: false })))).toContain("Usage capture is off");
+  });
+
   it("draws a dash for what nobody measured, never a zero", () => {
     const bare = usage({ agents: [agent({ harness: "claude", label: "Claude Code", hook: hook("claude", "Claude Code", "absent", false) })], series: DAYS.map((day) => ({ day, totalTurns: 0, byHarness: {} })) });
     expect(usageKpis(bare)).toMatchObject({ turnsToday: null, turns7d: null, tokens: null, costs: [] });
@@ -196,7 +211,7 @@ describe("agent activity, with nothing linked", () => {
     expect([...claude.matchAll(/data-ticket="([A-Z]+-\d+)"/g)].map((match) => match[1])).toEqual(["APP-123", "APP-120"]);
     expect(claude).toMatch(/data-ticket="APP-123" data-ticket-active=""/);
     expect(claude).toContain('title="Hooks on by default"');
-    expect(text(claude)).toContain("— tokens — cost Turn activity from hook · tokens require ACP");
+    expect(text(claude)).toContain("— tokens — cost Turn activity via hook · no token counts received");
     expect(text(row(markup, "opencode"))).toContain("12.3K tokens $0.42 cost");
     expect(text(row(markup, "codex"))).toContain("No model seen yet · Not active yet");
     expect(text(markup)).toContain("1 other supported agent is not on this computer.");

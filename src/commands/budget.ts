@@ -6,6 +6,7 @@
  *   budget [--account A] [--reserve P]     each account's current windows and pressure (get_budget)
  *   budget history --account A [--since T] [--limit N] [--cursor C]   (list_budget_samples)
  *   budget forget <reading-id>... [--yes]   (forget_budget_samples)
+ *   budget ingest --source host-usage
  *   budget ingest --source claude-statusline [--tee] [--account A] [--config-dir D]
  *   budget ingest --source codex-rollout <file> [--account A]
  *   budget ingest --source manual --account A --limit-key K --used P [--resets-at T] [--provider P]
@@ -40,6 +41,9 @@ import {
   unbindBudgetSource,
   type BudgetConfigView,
 } from "../core/telemetry/budget-config.js";
+import { collectClaudeTranscripts } from "../core/telemetry/collection/claude-collect.js";
+import { collectCodexRollouts } from "../core/telemetry/collection/codex-collect.js";
+import { ingestHostUsage } from "../core/telemetry/sources/host-usage.js";
 import { INGEST_SOURCES, ingestBudget, type IngestResult, type IngestSource } from "../core/telemetry/ingest.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
 import { forgetBudgetSamples, type ForgetLimitView, type ForgetResult } from "../core/telemetry/budget-forget.js";
@@ -88,6 +92,7 @@ const HELP = `staple budget — provider budget telemetry on this machine (desig
               after. A window left with no reading is removed, and a window it had
               superseded stands again. A replay of the same input stays removed; a
               new observation is stored. One audit line goes to logs/budget-collect.log
+  budget ingest --source host-usage     read one schemaVersion 1 usage event from stdin
   budget ingest --source claude-statusline [--tee] [--account A] [--config-dir D]
               read one Claude Code status-line JSON from stdin; --tee writes the input
               back to stdout byte for byte, so staple can sit in front of the
@@ -137,8 +142,8 @@ Automatic collection (one explicit consent; nothing changes without --yes)
               host, never stored, logged or refreshed. \`on\` without --yes prints what
               it would do and changes nothing; \`off\` needs no --yes
   budget collect [--max-files N] [--quiet]
-              ingest the Codex rollouts that are new or have grown since the last
-              run (newest first, at most N, default 100), then, when live polling is
+              read changed Claude transcripts and Codex rollouts (newest first,
+              at most N per provider, default 100), then, when live polling is
               on, ask each bound provider once; what the watcher runs
 
 Samples and limit windows live in this machine's hub.db and never replicate.
@@ -194,7 +199,10 @@ function sayStatus(status: CollectionStatus): void {
 }
 
 function sayCollect(result: CollectNowResult): void {
-  if (result.skippedReason !== null) {
+  if (result.claude?.scanned) console.log(`collect: ${result.claude.ingested} Claude transcript(s) read, ${result.claude.failed} failed`);
+  if (result.skippedReason === "no_codex_binding") {
+    console.log(`collect: ${result.ingested} Codex rollout(s) read for tokens. No binding for plan limits.`);
+  } else if (result.skippedReason !== null) {
     const why = { capture_disabled: "budget capture is off", no_codex_binding: "no codex-rollout binding", locked: "another collect is running" }[result.skippedReason];
     console.log(`collect: nothing read (${why})`);
   } else {
@@ -489,6 +497,7 @@ export function runBudgetCommand(argv: string[]): void {
       live: { type: "boolean" },
       yes: { type: "boolean" },
       quiet: { type: "boolean" },
+      "native-only": { type: "string" },
     },
   });
   const [sub, ...args] = positionals;
@@ -530,9 +539,14 @@ export function runBudgetCommand(argv: string[]): void {
       return;
     }
     case "ingest": {
+      if (values.source === "host-usage") {
+        if (values.tee) throw new StapleError("validation", "--tee applies to claude-statusline only.");
+        const result = ingestHostUsage(home, () => readStdinBytes().toString("utf8"));
+        return print(result, () => console.log("Recorded host usage."));
+      }
       const source = values.source as IngestSource | undefined;
       if (source === undefined || !(INGEST_SOURCES as readonly string[]).includes(source)) {
-        throw new StapleError("validation", `--source must be one of ${INGEST_SOURCES.join(", ")}.`);
+        throw new StapleError("validation", `--source must be one of ${INGEST_SOURCES.join(", ")}, host-usage.`);
       }
       if (values.tee === true && source !== "claude-statusline") {
         throw new StapleError("validation", "--tee passes a status line through; it applies to --source claude-statusline only.");
@@ -676,6 +690,14 @@ export function runBudgetCommand(argv: string[]): void {
       return;
     }
     case "collect": {
+      const native = values["native-only"];
+      if (native !== undefined) {
+        // Detached Stop delivery must never trigger live polling or a proxy refresh.
+        if (native === "claude") collectClaudeTranscripts(home, { maxFiles: 4 });
+        else if (native === "codex") collectCodexRollouts(home, { maxFiles: 4, attemptLinker: attemptLinkerFor(home) });
+        else throw new StapleError("validation", "--native-only requires claude or codex.");
+        return;
+      }
       const quiet = values.quiet === true;
       settle(
         collectBudgetNow({ maxFiles: positiveNumber(values["max-files"], "--max-files") }, { home, attemptLinker: attemptLinkerFor(home) }).then((result) => {

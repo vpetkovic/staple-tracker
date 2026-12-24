@@ -10,7 +10,7 @@ write and read them.
 
 The [ACP bridge](../docs/connect-your-agent.md#use-an-installed-acp-agent)
 also keeps local session measurements in `hub.db` (`acp_usage`, migration
-009) when capture is enabled. Session setup creates a temporary link in the
+010) when capture is enabled. Session setup creates a temporary link in the
 Staple home with the hashed reference and attempt defaults. The bridge removes
 it on session close or normal exit. A hard kill can leave a link behind.
 A new session setup always generates a new link key.
@@ -22,6 +22,103 @@ optional cache and reasoning fields. Summing those categories again would
 overcount. The bridge ignores replayed completions without an outstanding
 prompt. `acp usage` and the optional `acpSessions` on an attempt read these
 session-wide values. Only account-limit readings enter budget forecasts.
+
+## Local request usage
+
+Hub migration 011 adds two machine-local tables behind
+`telemetry.budgetCapture`. With capture off, Staple skips native collection
+and host ingestion, and Usage and ticket detail hide measurements. Turning
+capture off keeps previously stored rows. Account bindings select the account
+for plan-limit readings. Request measurement works without one.
+
+- `usage_requests` holds one row per request. For Claude Code the key is
+  SHA-256 of `claude_code:<message.id>`. A copied message in a fork keeps
+  its original session attribution. Other harnesses use SHA-256 of
+  `harness:sessionRef:requestId`, with the hashed [session reference](#privacy).
+  For a matching key, host measurements take precedence over ACP, then
+  native data. A cost-only event preserves counts and permits later token
+  and model updates. Each source's streaming counts keep their maxima.
+  Higher-priority token measurements can correct those counts downwards.
+- Within a session, explicit native requests and host corrections supersede
+  ACP turn totals. Synthetic Codex deltas are a fallback when neither a host
+  nor ACP measures tokens. Hook turns and legacy ACP totals fill gaps only
+  for sessions without ledger counts.
+- `usage_session_costs` keeps the newest cumulative amount for each harness,
+  session reference, source and currency. Usage selects one cost source per
+  session across currencies. A higher-priority source can replace a lifetime
+  snapshot with request costs only when it prices every request. The UI marks
+  lifetime amounts as session totals, which can include earlier work.
+- `reported` means the provider supplied the price, `api_equivalent` is an API
+  price equivalent (including Claude's known-model `totalCostUSD`), and
+  `model_priced` is a host estimate. Each currency and provenance stays
+  separate. A missing measurement appears as a dash. No token count implies
+  a subscription percentage.
+- Usage covers today and the previous six UTC days through the read time.
+  Ticket detail selects requests with a matching session reference observed
+  between the attempt's start and end, inclusive. If another attempt held
+  that session at the same instant, the count is marked shared. It is not
+  divided among tickets. Only request costs enter the attempt total. The
+  separate session cost follows the latest lifetime snapshot even after
+  the attempt ends.
+
+Claude Code collection walks `projects/**/*.jsonl` under `CLAUDE_CONFIG_DIR`
+(default `~/.claude`) and bound config directories. Each assistant
+`message.id` identifies one request, including streaming updates. Subagent
+requests contribute tokens. Only parent transcripts supply cumulative
+`cost-state` snapshots, using file modification time when the timestamp is
+absent. A newer snapshot with an unknown model cost clears the native total.
+Codex collection walks both `sessions/` and `archived_sessions/` under
+`CODEX_HOME` (default `~/.codex`) and bound homes. It uses
+`token_usage_record.response_id` when available. Before the first response
+record, it differences cumulative `total_token_usage` readings. Later
+cumulative mirrors add nothing. Copied fork history supplies a baseline
+only. Where ancestor readings are available, matching a copied counter
+requires equal token counts as well as equal rate limits. A counter decrease starts
+a new baseline. Replaying a rewritten rollout replaces its native projection.
+
+A delivered Claude or Codex Stop starts a detached local scan of up to four
+changed files for that provider after writing the verdict. It never invokes
+live polling. The regular `budget collect` run also picks up long turns and
+late cost updates. Both scans keep private cursors in
+`telemetry/claude-cursor.json` and `telemetry/codex-cursor.json`, keyed by
+file digest. Size, modification time, byte offsets and head and tail hashes
+allow incremental reads. The Codex cursor also carries the hashed session
+reference, model, version, binding label and numeric counter state.
+
+### Host usage on stdin
+
+A host can pipe one JSON object to `staple budget ingest --source host-usage`.
+For `claude_code`, set `requestId` to the exact assistant `message.id` and
+`sessionId` to the originating session. The message ID alone identifies the
+request within Claude Code, including across forks. For `codex`, use the
+rollout session ID and `token_usage_record.response_id` as `requestId`.
+
+```json
+{
+  "schemaVersion": 1,
+  "harness": "claude_code",
+  "sessionId": "example-session",
+  "requestId": "example-message",
+  "observedAt": "2026-12-23T12:00:00.000Z",
+  "model": "sonnet",
+  "inputTokens": 25,
+  "cacheReadTokens": 40,
+  "cacheWriteTokens": 5,
+  "outputTokens": 10,
+  "totalTokens": 80,
+  "costAmount": 0.02,
+  "costCurrency": "USD",
+  "costProvenance": "api_equivalent"
+}
+```
+
+The first five fields are required. Provide token counts or a complete
+cost triple. Counts are nonnegative integers. Input is fresh, excluding
+cache reads and writes. Reasoning tokens (`reasoningTokens`) are part of
+output and never added again. A provider total takes precedence. Hosts may
+omit it when they send both fresh input and output. Costs require a finite
+nonnegative amount, a three-letter uppercase currency and explicit provenance.
+The schema rejects unknown fields. Only hashes of the two identifiers persist.
 
 ## In brief
 
@@ -43,7 +140,7 @@ session-wide values. Only account-limit readings enter budget forecasts.
   with an explicit account or binding, or the single consent `staple budget setup --yes`.
 - Readings arrive through `staple budget ingest` (the Claude Code status line, a
   Codex rollout file, a provider report or a typed reading; MCP `record_budget_sample`), through
-  `staple budget collect` (the Codex watcher), and, with its own consent, through
+  `staple budget collect` (the local watcher), and, with its own consent, through
   live polling of the provider's usage endpoint (`staple budget live on --yes`).
 - Read budget with `staple budget` (MCP `get_budget`, `GET /api/budget`),
   `staple budget history` (MCP `list_budget_samples`) and `staple budget status`,
@@ -1242,14 +1339,15 @@ it changed in the staple home (`telemetry/collection.json`):
   (or inserting one `statusLine` member when there was none). A status line
   that already runs `staple budget ingest` (the hand-installed recipe or the
   `--tee` pipeline) is left alone.
-- **A Codex watcher** (skipped with `--no-watcher`): on macOS a user launch agent
+- **A local usage watcher** (skipped with `--no-watcher`): on macOS a user launch agent
   (`~/Library/LaunchAgents/com.staple.budget-collect.plist`) that runs
   `staple budget collect --quiet` every 5 minutes (`--interval`). Elsewhere
   setup prints the equivalent cron line and installs nothing. A collect run
-  stats every `rollout-*.jsonl` under each bound Codex home's `sessions/` and
+  checks the Claude transcripts and active and archived Codex rollouts
+  described under [Local request usage](#local-request-usage) and
   ingests only those that are new or whose size or mtime changed since the last
-  successful run (a cursor in `telemetry/codex-cursor.json`), newest first and
-  at most 100 per run (`--max-files`), so a backlog drains over several runs.
+  successful run, newest first and
+  at most 100 per provider per run (`--max-files`), so a backlog drains over several runs.
   A grown file is read from where the last read stopped when its head is
   unchanged and the last read saw the end of any leading fork-copy run (the
   copy rule needs nothing before that point); otherwise it is read whole.
@@ -1719,14 +1817,15 @@ samples, "no change" still does not mean the provider measured again (see
   OAuth token, API key, cookie or session secret is stored, logged or echoed,
   in whole or in part, by either. This matches [sync.md's redaction
   rule](sync.md#trust-boundaries).
-- **Inputs are parsed for their rate-limit fields and the rest is discarded.**
-  The status-line JSON also carries `cwd`, `transcript_path`, repository
-  identity and a session name. None of it is stored. Codex rollout lines carry
-  prompts and outputs. From a rollout, ingestion reads only the `session_meta`
-  line's thread id (`payload.id`), fork marker and timestamp, and each `token_count` line's
-  timestamp and rate-limit object. To detect fork copies it reads the same
-  fields, and nothing else, from the ancestor rollout files named by
-  `forked_from_id`. The session id is hashed before storage (next bullet).
+- **Local transcript and rollout reads project only usage metadata.**
+  The retained fields are numeric counts and costs, timestamps, safe model and
+  version labels, hashed identifiers and the existing rate-limit fields.
+  Fork detection uses the same fields in ancestor rollouts. JSONL lines may
+  contain prompts, responses, workspace paths or repository data. These are
+  discarded in memory and never enter the ledger, collection log or cursors.
+  The status line's `cwd`, `transcript_path` and session name are discarded too.
+  Host integrations use the [stdin contract](#host-usage-on-stdin). Staple
+  does not inspect T3 Code's private caches or Antigravity's protobuf databases.
 - **Accounts are labels, not identities.** `accountRef` is a name the operator
   chooses (`personal-max`). No email address, organization id or account UUID is
   stored. `plan_type` is kept as the optional `planTier` field of the

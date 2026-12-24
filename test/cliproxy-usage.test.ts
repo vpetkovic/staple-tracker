@@ -284,6 +284,21 @@ describe("UI background collection", () => {
     }
   });
 
+  it("collects local transcripts on a tick without a plan account or hub", async () => {
+    const projects = join(process.env.CLAUDE_CONFIG_DIR!, "projects");
+    mkdirSync(projects, { recursive: true });
+    try {
+      setBudgetCapture(home, true);
+      const collect = await start(50);
+      vi.advanceTimersByTime(50);
+      expect(collect).toHaveBeenCalledTimes(1);
+      await expect(collect.mock.results[0]!.value).resolves.toMatchObject({ claude: { scanned: 0 } });
+      expect(hub.calls).toEqual([]);
+    } finally {
+      removeDir(projects);
+    }
+  });
+
   it("defaults to five minutes and retries on the next tick after a collection error", async () => {
     addHub();
     setBudgetCapture(home, true);

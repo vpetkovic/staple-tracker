@@ -205,6 +205,7 @@ import { startLocalAutoUpdates } from "../core/updates/auto.js";
 import { startUpdateChecks } from "../core/updates/registry.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
+import { claudeConfigDir, codexHome } from "../core/telemetry/bindings.js";
 import { isKnownBinding, proxySourcesOf } from "../core/telemetry/config.js";
 import { readDriver } from "../core/run-attachment.js";
 import { LIVE_RUN_STATES, type RunStatus } from "../core/run-store.js";
@@ -7980,7 +7981,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       const home = stapleHome();
       const { telemetry } = readConfig(home).config;
       if (!telemetry.budgetCapture) return;
-      if (!telemetry.bindings.some(isKnownBinding) && !proxySourcesOf(telemetry).some((hub) => hub.enabled && hasProxyKey(home, hub.id))) return;
+      const native = existsSync(join(claudeConfigDir(), "projects")) || existsSync(join(codexHome(), "sessions")) ||
+        existsSync(join(codexHome(), "archived_sessions"));
+      if (!native && !telemetry.bindings.some(isKnownBinding) && !proxySourcesOf(telemetry).some((hub) => hub.enabled && hasProxyKey(home, hub.id))) return;
       await collectBudgetNow({ manual: false }, { home, attemptLinker: attemptLinkerFor(home) });
     } catch {
       // Pollers record their own errors. A broken config can be repaired before the next tick.

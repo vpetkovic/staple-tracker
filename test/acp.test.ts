@@ -4,6 +4,7 @@ import { packageEntryNodeArgs } from "./fixtures/test-bundles.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { AcpBridge, bridgeIdentity, agentName } from "../src/core/acp.js";
+import { readUsageLedger } from "../src/core/telemetry/usage-ledger.js";
 import { readAcpUsage } from "../src/core/telemetry/acp-usage.js";
 import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { setBudgetCapture } from "../src/core/telemetry/budget-config.js";
@@ -105,6 +106,10 @@ describe("ACP stdio bridge", () => {
       const detail = toolPayload(await client.call("get_attempt", { ws, attempt_id: task.attempt.id }));
       expect(detail).toMatchObject({ acpSessions: [{ context: { used: 90, size: 100 }, cost: snapshot.cost,
         reportedTurns: 1, totalTokens: 50, lastTurn: { cachedReadTokens: 20 } }] });
+      expect(readUsageLedger(home)).toMatchObject({
+        requests: [{ sessionRef: ref, source: "acp", totalTokens: 50, inputTokens: 15, cacheReadTokens: 20, model: "gemini-3" }],
+        sessionCosts: [{ costAmount: 1.25, currency: "USD", costProvenance: "reported" }],
+      });
       expect(JSON.stringify(detail)).not.toContain("private-session");
       expect(JSON.stringify(readAcpUsage(home))).not.toContain("private");
       expect(readBudget(home, {}).accounts).toEqual([]);
@@ -135,6 +140,7 @@ describe("ACP stdio bridge", () => {
     expect(readAcpUsage(home)).toMatchObject([{ context: { used: 50, size: 8000 }, cost }]);
     update({ sessionUpdate: "usage_update", used: 20, cost: null });
     expect(readAcpUsage(home)).toMatchObject([{ context: { used: 20, size: 8000 }, cost: null }]);
+    expect(readUsageLedger(home).sessionCosts).toEqual([]);
     update({ sessionUpdate: "usage_update", size: null });
     expect(readAcpUsage(home)).toMatchObject([{ context: { used: 20, size: null } }]);
     update({ sessionUpdate: "usage_update", used: null });

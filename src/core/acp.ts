@@ -116,7 +116,7 @@ export class AcpBridge {
       if (update.sessionUpdate === "usage_update") this.capture(state, { snapshot: update, patch: this.v2 });
       if (this.v2 && update.sessionUpdate === "state_update" && update.state === "idle" && state.prompts.size) {
         state.prompts.clear();
-        if (update.usage != null) this.capture(state, { usage: update.usage });
+        if (update.usage != null) this.capture(state, { usage: update.usage }, text(update.turnId) ?? text(update.requestId));
       }
       if (update.sessionUpdate === "config_option_update") this.setModel(state, currentModel(update));
       return;
@@ -152,14 +152,17 @@ export class AcpBridge {
       if (method === "session/close") this.drop(session);
       else if (method === "session/prompt") {
         // v1 completes in the response. v2 only acknowledges here and later emits idle.
-        if (!this.v2 && state.prompts.delete(msg.id) && result.usage != null) this.capture(state, { usage: result.usage });
+        if (!this.v2 && state.prompts.delete(msg.id) && result.usage != null) this.capture(state, { usage: result.usage }, text(result.turnId) ?? text(result.requestId));
       } else this.setModel(state, currentModel(result) ?? pending.model);
     }
   }
 
-  private capture(state: Session, event: Parameters<typeof recordAcpUsage>[3]): void {
+  private capture(state: Session, event: Parameters<typeof recordAcpUsage>[3], turnId?: string): void {
     try {
-      recordAcpUsage(this.home, state.identity.harness, state.identity.sessionRef, event);
+      // JSON-RPC ids can repeat on reconnect. Prefer the provider's
+      // stable turn id, otherwise mint a local id for this correlated completion.
+      const requestId = "usage" in event ? turnId ?? text(object(event.usage).requestId) ?? randomUUID() : undefined;
+      recordAcpUsage(this.home, state.identity.harness, state.identity.sessionRef, event, { requestId, model: state.identity.model });
       if ("usage" in event && event.usage && typeof event.usage === "object") {
         const u = event.usage as Record<string, unknown>;
         recordAgentTurn(this.home, {

@@ -28,26 +28,16 @@ export function agentColor(view: Pick<UsageView, "agents">, harness: string): st
   return seriesColor(slot < 0 ? 0 : slot + 1);
 }
 
-/** Costs in different currencies never add up: one total per currency. */
-export function sumCosts(costs: readonly UsageCostTotal[]): UsageCostTotal[] {
-  const totals = new Map<string, number>();
-  for (const cost of costs) totals.set(cost.currency, (totals.get(cost.currency) ?? 0) + cost.amount);
-  return [...totals].map(([currency, amount]) => ({ currency, amount }));
-}
+export { cacheBreakdown, costText } from "@/lib/usage-format";
 
-/** "$3.42", "$3.42 + €1.10", or null when no cost was measured. */
-export function costText(costs: readonly UsageCostTotal[]): string | null {
-  if (costs.length === 0) return null;
-  return sumCosts(costs)
-    .map((cost) => {
-      try {
-        return new Intl.NumberFormat("en-US", { style: "currency", currency: cost.currency, maximumFractionDigits: 2 }).format(cost.amount);
-      } catch {
-        // Not an ISO currency code: say the amount and the provider's own word for it.
-        return `${cost.amount.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${cost.currency}`;
-      }
-    })
-    .join(" + ");
+/** A lifetime estimate and a reported request remain separate, even in the same currency. */
+export function sumCosts(costs: readonly UsageCostTotal[]): UsageCostTotal[] {
+  const totals = new Map<string, UsageCostTotal>();
+  for (const cost of costs) {
+    const key = `${cost.currency}:${cost.costProvenance}:${!!cost.sessionLifetime}`;
+    totals.set(key, { ...cost, amount: (totals.get(key)?.amount ?? 0) + cost.amount });
+  }
+  return [...totals.values()];
 }
 
 export const tokensText = (tokens: number | null): string | null => (tokens === null ? null : formatCount(tokens));

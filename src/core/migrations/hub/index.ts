@@ -11,6 +11,7 @@ import { migration as m007 } from "./007-presence-role.js";
 import { migration as m008 } from "./008-budget-forgotten.js";
 import { migration as m009 } from "./009-thread-selections.js";
 import { migration as m010 } from "./010-acp-usage.js";
+import { migration as m011 } from "./011-usage-requests.js";
 
 /**
  * The hub database — machine-wide registry and cross-workspace links.
@@ -24,7 +25,7 @@ export const HUB_TARGET: MigrationTarget = {
   // `workspaces` has existed since version 1; a hub with it and no version row
   // is a pre-A4 hub, which is what every hub on disk today looks like.
   sentinelTable: "workspaces",
-  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010],
+  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011],
   consolidated: CONSOLIDATED_DDL,
 };
 

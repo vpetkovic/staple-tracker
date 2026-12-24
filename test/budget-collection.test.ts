@@ -30,6 +30,7 @@ import {
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bindBudgetSource, budgetConfig, setBudgetCapture } from "../src/core/telemetry/budget-config.js";
+import { fileKey } from "../src/core/telemetry/collection/file-cursor.js";
 import { readCursor, LOG_MAX_BYTES } from "../src/core/telemetry/collection/codex-collect.js";
 import { agentPlist, COLLECT_AGENT_LABEL, type LaunchctlRunner } from "../src/core/telemetry/collection/launchd.js";
 import { acquireLock, lockPath } from "../src/core/telemetry/collection/codex-collect.js";
@@ -333,7 +334,7 @@ describe("budget collect reads new and grown rollouts only", () => {
     const file = rollout(A, "2026-09-26T08:00:00.000Z", [10, 12]);
     const first = collectBudget({}, deps());
     expect(first).toMatchObject({ ok: true, scanned: 1, changed: 1, ingested: 1, storedCount: 2, deferred: 0 });
-    expect(readCursor(home).files[file]).toMatchObject({ size: statSync(file).size, mtimeMs: statSync(file).mtimeMs, completeBytes: statSync(file).size, leadingRunEnded: true });
+    expect(readCursor(home).files[fileKey(file)]).toMatchObject({ size: statSync(file).size, mtimeMs: statSync(file).mtimeMs, completeBytes: statSync(file).size, leadingRunEnded: true });
 
     const second = collectBudget({}, deps());
     expect(second).toMatchObject({ scanned: 1, changed: 0, ingested: 0, storedCount: 0 });
@@ -399,8 +400,8 @@ describe("budget collect reads new and grown rollouts only", () => {
       const failed = collectBudget({}, deps());
       expect(failed.ok).toBe(false);
       expect(failed.errors).toHaveLength(1);
-      expect(readCursor(home).files[file]).toBeUndefined();
-      expect(readCursor(home).lastError?.message).toContain(file);
+      expect(readCursor(home).files[fileKey(file)]).toBeUndefined();
+      expect(readCursor(home).lastError?.message).toContain(fileKey(file));
     } finally {
       chmodSync(file, 0o644);
     }

@@ -1,6 +1,6 @@
 /**
  * `staple budget collect`: ingest the Codex rollouts that are new or have grown since the
- * last run, under every bound Codex home's `sessions/` tree.
+ * last run, under active and archived sessions in configured and default Codex homes.
  *
  * A cursor in the staple home (`telemetry/codex-cursor.json`) keeps each file's size and
  * mtime as of the last successful ingestion, so a run stats every rollout but opens only
@@ -28,42 +28,30 @@
  *
  * Local only: stat, read and hub.db. No network call.
  */
-import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, closeSync, linkSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, closeSync, linkSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../../../config/atomic.js";
 import { readConfig } from "../../../config/file.js";
-import { expandHomePath } from "../bindings.js";
+import { codexBindingFor, codexHome, expandHomePath } from "../bindings.js";
 import { isKnownBinding } from "../config.js";
 import { ingestBudget, type AttemptLinker } from "../ingest.js";
-import type { SessionMeta } from "../sources/codex-rollout.js";
+import { scanCodexRollout, type RolloutState } from "../sources/codex-rollout.js";
+import { recordUsageRequests } from "../usage-ledger.js";
+import { fileCursor, fileKey, jsonlFiles, resumeOffset, type FileCursor } from "./file-cursor.js";
 
 export const DEFAULT_MAX_FILES = 100;
 export const LOG_MAX_BYTES = 256 * 1024;
 /** How many per-file errors a run's summary keeps. */
 const ERRORS_KEPT = 10;
 
-/** How many leading bytes identify a rollout's head for a tail read. */
-export const HEAD_BYTES = 4096;
+export { HEAD_BYTES } from "./file-cursor.js";
 /** A collect lock older than this is taken over whatever its process says. */
 export const LOCK_STALE_MS = 15 * 60 * 1000;
 
-export interface CursorEntry {
-  readonly size: number;
-  readonly mtimeMs: number;
-  /** Where the last read stopped: bytes through its last complete line. */
-  readonly completeBytes?: number;
-  /** sha256 of the first `headLength` bytes when last read. */
-  readonly head?: string;
-  readonly headLength?: number;
-  /**
-   * sha256 of the `tailLength` bytes just before `completeBytes`. A file truncated and
-   * regrown past the old offset can keep its first 4 KiB and still differ here, and is
-   * then read whole.
-   */
-  readonly tail?: string;
-  readonly tailLength?: number;
-  readonly meta?: SessionMeta | null;
+export interface CursorEntry extends FileCursor {
+  readonly state?: RolloutState;
+  readonly accountRef?: string | null;
   /** The last read saw the end of any leading fork-copy run, so a tail read is safe. */
   readonly leadingRunEnded?: boolean;
 }
@@ -71,7 +59,7 @@ export interface CursorEntry {
 export interface CollectRunSummary {
   readonly at: string;
   readonly ok: boolean;
-  /** Why nothing was read, when nothing could be. */
+  /** A missing binding skips only plan-limit storage. Token collection is independent. */
   readonly skippedReason: "capture_disabled" | "no_codex_binding" | "locked" | null;
   readonly scanned: number;
   readonly changed: number;
@@ -82,7 +70,7 @@ export interface CollectRunSummary {
 }
 
 export interface CodexCursor {
-  readonly version: 1;
+  readonly version: 2;
   readonly files: Readonly<Record<string, CursorEntry>>;
   readonly lastRun: CollectRunSummary | null;
   /** The last run that had an error, kept until a later run is clean. */
@@ -100,6 +88,7 @@ export interface CollectFileResult {
 }
 
 export interface CollectResult extends CollectRunSummary {
+  readonly claude?: { scanned: number; changed: number; ingested: number; failed: number };
   readonly homes: ReadonlyArray<{ readonly home: string; readonly sessionsDir: string; readonly accountRef: string; readonly present: boolean }>;
   readonly files: readonly CollectFileResult[];
   readonly cursorPath: string;
@@ -115,11 +104,11 @@ export function collectLogPath(home: string): string {
 }
 
 export function readCursor(home: string): CodexCursor {
-  const empty: CodexCursor = { version: 1, files: {}, lastRun: null, lastError: null };
+  const empty: CodexCursor = { version: 2, files: {}, lastRun: null, lastError: null };
   try {
     const parsed = JSON.parse(readFileSync(cursorPath(home), "utf8")) as Partial<CodexCursor>;
-    if (parsed?.version !== 1 || typeof parsed.files !== "object" || parsed.files === null) return empty;
-    return { version: 1, files: parsed.files, lastRun: parsed.lastRun ?? null, lastError: parsed.lastError ?? null };
+    if (parsed?.version !== 2 || typeof parsed.files !== "object" || parsed.files === null) return empty;
+    return { version: 2, files: parsed.files, lastRun: parsed.lastRun ?? null, lastError: parsed.lastError ?? null };
   } catch {
     // Absent or damaged: start over. Every rollout is read once more and nothing is stored twice.
     return empty;
@@ -135,27 +124,9 @@ export function rotateLog(path: string, max = LOG_MAX_BYTES): void {
   }
 }
 
-function listRollouts(sessionsDir: string): string[] {
-  const out: string[] = [];
-  const walk = (dir: string): void => {
-    let entries;
-    try {
-      entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && entry.name.startsWith("rollout-") && entry.name.endsWith(".jsonl")) out.push(path);
-    }
-  };
-  walk(sessionsDir);
-  return out;
-}
-
 export interface CollectOptions {
   readonly maxFiles?: number;
+  readonly env?: NodeJS.ProcessEnv;
   readonly now?: () => string;
   readonly attemptLinker?: AttemptLinker;
   /** Extra log files to keep bounded (the launch agent's own stdout log). */
@@ -245,43 +216,6 @@ export function acquireLockFile(path: string, nowMs: number, hooks: { readonly b
   return false;
 }
 
-function headOf(path: string, length: number): string {
-  return hashRange(path, 0, length);
-}
-
-/** sha256 of `length` bytes from `start`. */
-function hashRange(path: string, start: number, length: number): string {
-  const bytes = Buffer.alloc(length);
-  const fd = openSync(path, "r");
-  try {
-    let read = 0;
-    while (read < length) {
-      const n = readSync(fd, bytes, read, length - read, start + read);
-      if (n === 0) break;
-      read += n;
-    }
-    // A short read means the file is no longer as long as the cursor says: never hash a
-    // prefix of the window and call it a match.
-    if (read < length) throw new Error(`${path} is shorter than the ${start + length} bytes its cursor expects`);
-    return createHash("sha256").update(bytes).digest("hex");
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/** Where a tail read of a grown file may start, or null when the whole file must be read. */
-function resumePoint(path: string, previous: CursorEntry | undefined, size: number): { offset: number; meta: SessionMeta | null } | null {
-  if (previous === undefined || previous.leadingRunEnded !== true || previous.completeBytes === undefined) return null;
-  if (previous.head === undefined || previous.headLength === undefined || previous.meta === undefined) return null;
-  if (previous.tail === undefined || previous.tailLength === undefined) return null;
-  if (size < previous.completeBytes) return null; // truncated below where the last read stopped
-  if (headOf(path, previous.headLength) !== previous.head) return null; // rewritten from the start
-  // Rewritten in the middle (truncated and regrown past the old offset): the bytes the
-  // last read ended on are not the same bytes any more.
-  if (hashRange(path, previous.completeBytes - previous.tailLength, previous.tailLength) !== previous.tail) return null;
-  return { offset: previous.completeBytes, meta: previous.meta };
-}
-
 export function collectCodexRollouts(home: string, options: CollectOptions = {}): CollectResult {
   const now = options.now ?? (() => new Date().toISOString());
   const at = now();
@@ -310,7 +244,7 @@ function collectLocked(home: string, options: CollectOptions, now: () => string,
     .map((binding) => {
       const codexHome = expandHomePath(binding.home);
       const sessionsDir = join(codexHome, "sessions");
-      return { home: codexHome, sessionsDir, accountRef: binding.accountRef, present: existsSync(sessionsDir) };
+      return { home: codexHome, sessionsDir, accountRef: binding.accountRef, present: existsSync(sessionsDir) || existsSync(join(codexHome, "archived_sessions")) };
     });
 
   const files: CollectFileResult[] = [];
@@ -319,65 +253,50 @@ function collectLocked(home: string, options: CollectOptions, now: () => string,
   let changed = 0;
   let skippedReason: CollectRunSummary["skippedReason"] = null;
   if (!telemetry.budgetCapture) skippedReason = "capture_disabled";
-  else if (homes.length === 0) skippedReason = "no_codex_binding";
   else {
+    if (homes.length === 0) skippedReason = "no_codex_binding";
     const seen = new Set<string>();
-    const candidates: Array<{ path: string; entry: CursorEntry }> = [];
-    for (const codex of homes) {
-      if (!codex.present) continue;
-      for (const path of listRollouts(codex.sessionsDir)) {
-        if (seen.has(path)) continue;
-        seen.add(path);
-        let stat;
-        try {
-          stat = statSync(path);
-        } catch {
-          continue;
+    const candidates: Array<{ path: string; key: string; entry: CursorEntry }> = [];
+    const directories = new Set([...homes.map(h => h.home), codexHome(options.env)]);
+    for (const dir of directories) {
+      const accountRef = codexBindingFor(telemetry, dir)?.accountRef ?? null;
+      for (const tree of ["sessions", "archived_sessions"]) {
+        for (const path of jsonlFiles(join(dir, tree), "rollout-")) {
+          const key = fileKey(path);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          let stat;
+          try { stat = statSync(path); } catch { continue; }
+          scanned++;
+          const entry = { size: stat.size, mtimeMs: stat.mtimeMs, accountRef };
+          const previous = cursor.files[key];
+          if (previous?.size === entry.size && previous.mtimeMs === entry.mtimeMs && previous.accountRef === accountRef) continue;
+          candidates.push({ path, key, entry });
         }
-        scanned += 1;
-        const entry = { size: stat.size, mtimeMs: stat.mtimeMs };
-        const previous = cursor.files[path];
-        if (previous !== undefined && previous.size === entry.size && previous.mtimeMs === entry.mtimeMs) continue;
-        candidates.push({ path, entry });
-      }
-      // Forget rollouts that are gone, so the cursor does not grow without bound.
-      for (const path of Object.keys(nextFiles)) {
-        if (path.startsWith(`${codex.sessionsDir}${sep}`) && !seen.has(path)) delete nextFiles[path];
       }
     }
+    for (const key of Object.keys(nextFiles)) if (!seen.has(key)) delete nextFiles[key];
     changed = candidates.length;
     candidates.sort((a, b) => b.entry.mtimeMs - a.entry.mtimeMs || a.path.localeCompare(b.path));
-    for (const candidate of candidates.slice(0, maxFiles)) {
+    for (const { path, key, entry } of candidates.slice(0, maxFiles)) {
       let mode: "full" | "tail" = "full";
       try {
-        const from = resumePoint(candidate.path, cursor.files[candidate.path], candidate.entry.size);
-        mode = from === null ? "full" : "tail";
-        let scan: { meta: SessionMeta | null; completeBytes: number; leadingRunEnded: boolean } | null = null;
-        const result = ingestBudget(
-          { source: "codex-rollout", file: candidate.path, rolloutFrom: from ?? undefined },
-          { home, now, attemptLinker: options.attemptLinker, onRolloutScan: (found) => (scan = found) },
-        );
-        const found = scan as { meta: SessionMeta | null; completeBytes: number; leadingRunEnded: boolean } | null;
-        const headLength = Math.min(HEAD_BYTES, found?.completeBytes ?? 0);
-        // The size and mtime from BEFORE the read: a line appended while it was read makes
-        // the file look grown next run, and it is read again from where this read stopped.
-        nextFiles[candidate.path] = {
-          ...candidate.entry,
-          ...(found !== null
-            ? {
-                completeBytes: found.completeBytes,
-                head: headOf(candidate.path, headLength),
-                headLength,
-                tail: hashRange(candidate.path, found.completeBytes - headLength, headLength),
-                tailLength: headLength,
-                meta: found.meta,
-                leadingRunEnded: found.leadingRunEnded,
-              }
-            : {}),
-        };
-        files.push({ file: candidate.path, accountRef: result.accountRef, storedCount: result.storedCount, skipped: result.skipped, error: null, mode });
-      } catch (error) {
-        files.push({ file: candidate.path, accountRef: null, storedCount: 0, skipped: {}, error: (error as Error).message, mode });
+        const previous = cursor.files[key];
+        const offset = previous?.leadingRunEnded && previous.accountRef === entry.accountRef ? resumeOffset(path, previous, entry.size) : null;
+        const from = offset !== null && previous?.state ? { offset, state: previous.state } : null;
+        mode = from ? "tail" : "full";
+        const scan = scanCodexRollout(path, { from });
+        const result = entry.accountRef ? ingestBudget(
+          { source: "codex-rollout", file: path, rolloutScan: scan },
+          { home, now, attemptLinker: options.attemptLinker },
+        ) : null;
+        if (!recordUsageRequests(home, scan.requests, scan.replaceSession)) throw new Error("Usage store unavailable");
+        nextFiles[key] = { ...fileCursor(path, entry, scan.completeBytes), accountRef: entry.accountRef,
+          state: scan.state, leadingRunEnded: scan.leadingRunEnded };
+        files.push({ file: path, accountRef: result?.accountRef ?? null, storedCount: result?.storedCount ?? 0,
+          skipped: result?.skipped ?? {}, error: null, mode });
+      } catch {
+        files.push({ file: key, accountRef: null, storedCount: 0, skipped: {}, error: "Could not collect rollout", mode });
       }
     }
   }
@@ -385,7 +304,7 @@ function collectLocked(home: string, options: CollectOptions, now: () => string,
   const errors = files.filter((file) => file.error !== null).map((file) => ({ file: file.file, message: file.error! }));
   const summary: CollectRunSummary = {
     at,
-    ok: errors.length === 0 && skippedReason === null,
+    ok: errors.length === 0 && skippedReason !== "capture_disabled",
     skippedReason,
     scanned,
     changed,
@@ -399,10 +318,8 @@ function collectLocked(home: string, options: CollectOptions, now: () => string,
       ? { at, message: `${errors.length} rollout(s) failed; first: ${errors[0]!.file}: ${errors[0]!.message}` }
       : skippedReason === "capture_disabled"
         ? { at, message: "budget capture is off; nothing was read" }
-        : skippedReason === "no_codex_binding"
-          ? { at, message: "no codex-rollout binding; nothing to read" }
-          : null;
-  const next: CodexCursor = { version: 1, files: nextFiles, lastRun: summary, lastError };
+        : null;
+  const next: CodexCursor = { version: 2, files: nextFiles, lastRun: summary, lastError };
   mkdirSync(join(home, "telemetry"), { recursive: true, mode: 0o700 });
   writeFileAtomic(cursorPath(home), `${JSON.stringify(next)}\n`, { mode: 0o600 });
 

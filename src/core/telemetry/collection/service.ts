@@ -40,6 +40,7 @@ import { proxySourcesStatus, runProxyPollers, type ProxyRun } from "../polling/c
 import { runUsagePollers, usagePollingStatus, type PollDeps, type PollRun, type PollingStatus } from "../polling/run.js";
 import type { AttemptLinker } from "../ingest.js";
 import { lastReadingsBySource, type SourceLastReading } from "../read-budget.js";
+import { collectClaudeTranscripts } from "./claude-collect.js";
 import { collectCodexRollouts, readCursor, type CollectResult, type CollectRunSummary } from "./codex-collect.js";
 import {
   DEFAULT_INTERVAL_MINUTES,
@@ -353,7 +354,7 @@ export function planBudgetSetup(options: SetupOptions, deps: CollectionDeps): Co
   steps.push(
     telemetry.budgetCapture
       ? { part: "capture", action: "unchanged", summary: "Budget capture is already on.", path: null }
-      : { part: "capture", action: "change", summary: "Turn budget capture on (`telemetry.budgetCapture` in config.json).", path: null },
+      : { part: "capture", action: "change", summary: "Turn budget capture on, including local token counts from Claude transcripts and Codex rollouts.", path: null },
   );
 
   const bindingStep = (part: "claude_binding" | "codex_binding", source: BindingSource, dir: string, account: string | null, flag: string): void => {
@@ -388,8 +389,7 @@ export function planBudgetSetup(options: SetupOptions, deps: CollectionDeps): Co
   }
 
   bindingStep("codex_binding", "codex_rollout", t.codexDir, t.codexAccount, "--codex-account");
-  if (options.watcher === false) steps.push({ part: "watcher", action: "skip", summary: "--no-watcher: no Codex watcher is installed; `staple budget collect` still runs by hand.", path: null });
-  else if (t.codexAccount === null && options.livePolling !== true) steps.push({ part: "watcher", action: "skip", summary: "No Codex account, so no watcher.", path: null });
+  if (options.watcher === false) steps.push({ part: "watcher", action: "skip", summary: "--no-watcher: no usage watcher is installed; `staple budget collect` still runs by hand.", path: null });
   else steps.push(watcherStep(r, t.intervalMinutes));
   if (options.livePolling === true) steps.push(livePollingStep(telemetry, t));
   return plan("setup", r.platform, steps);
@@ -766,10 +766,7 @@ export function budgetCollectionStatus(deps: CollectionDeps): CollectionStatus {
   if (installed && intervalMinutes !== null && lastRunAgeSeconds !== null && lastRunAgeSeconds > intervalMinutes * 60 * 3 + 60) {
     problems.push({ code: "watcher_stale", message: `The watcher last ran ${Math.round(lastRunAgeSeconds / 60)} min ago, for an interval of ${intervalMinutes} min; see ${agentLogPath(r.home)}.` });
   }
-  // A run skipped for having no Codex binding is not an error: with only Claude links or a hub
-  // nothing is missing, and with nothing at all `no_binding` already says so.
-  const noCodex = cursor.lastRun?.skippedReason === "no_codex_binding";
-  if (cursor.lastError !== null && !noCodex) problems.push({ code: "collect_error", message: `Last collect (${cursor.lastError.at}): ${cursor.lastError.message}` });
+  if (cursor.lastError !== null) problems.push({ code: "collect_error", message: `Last collect (${cursor.lastError.at}): ${cursor.lastError.message}` });
   const polling = usagePollingStatus(r.home);
   if (polling.active) {
     for (const provider of polling.providers) {
@@ -792,13 +789,15 @@ export function budgetCollectionStatus(deps: CollectionDeps): CollectionStatus {
 
 // ------------------------------------------------------------------ collect
 
-/** One watcher run: the new and grown Codex rollouts, bounded. */
+/** One watcher run, bounded per provider. */
 export function collectBudget(options: { maxFiles?: number }, deps: CollectionDeps): CollectResult {
   const r = resolveDeps(deps);
   if (options.maxFiles !== undefined && (!Number.isInteger(options.maxFiles) || options.maxFiles < 1 || options.maxFiles > 10_000)) {
     throw new StapleError("validation", `--max-files must be a whole number from 1 to 10000; got ${String(options.maxFiles)}.`);
   }
-  return collectCodexRollouts(r.home, { maxFiles: options.maxFiles, now: r.now, attemptLinker: r.attemptLinker, rotate: [agentLogPath(r.home)] });
+  const claude = collectClaudeTranscripts(r.home, { env: r.env, maxFiles: options.maxFiles });
+  const codex = collectCodexRollouts(r.home, { env: r.env, maxFiles: options.maxFiles, now: r.now, attemptLinker: r.attemptLinker, rotate: [agentLogPath(r.home)] });
+  return { ...codex, claude };
 }
 
 /** One collect, then one live poll: the passive scan and the pollers, as one run. */

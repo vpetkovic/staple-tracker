@@ -10,6 +10,7 @@ import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { AttemptLedger } from "../src/core/telemetry/attempts.js";
+import { ingestHostUsage } from "../src/core/telemetry/sources/host-usage.js";
 import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { assertHandoffWorklog, holderWorklog } from "../src/core/worklog-standing.js";
 import { initWorkspace } from "../src/core/workspace.js";
@@ -233,6 +234,31 @@ describe.each(["claude", "codex", "antigravity"])("%s assistance", (name) => {
     expect(taskSession(store, task.id)?.state).toBe("ended");
     stop();
     expect(recentSessions(installation)).toEqual([expect.objectContaining({ connected: false })]);
+  });
+
+  it("attributes requests only within the attempt window and flags simultaneous tickets", () => {
+    const home = join(root, "home");
+    setBudgetCapture(home, true);
+    const report = (requestId: string) => ingestHostUsage(home, () => JSON.stringify({
+      schemaVersion: 1, sessionId: session, harness: provider.harness, requestId, observedAt: new Date().toISOString(),
+      totalTokens: 10, costAmount: 1, costCurrency: "USD", costProvenance: "reported",
+    }));
+    report("before");
+    vi.setSystemTime(Date.now() + 1000);
+    const attempt = { harness: provider.harness, harnessSession: session };
+    const here = store.createIssue({ title: "Here" });
+    store.checkoutIssue(here.id, actor, undefined, { attempt });
+    report("during");
+    expect(taskSession(store, here.id)?.usage).toMatchObject({ tokens: 10, shared: false });
+    vi.setSystemTime(Date.now() + 1000);
+    const other = store.createIssue({ title: "Other ticket" });
+    store.checkoutIssue(other.id, "other", undefined, { attempt });
+    report("both");
+    store.releaseIssue(here.id);
+    vi.setSystemTime(Date.now() + 1000);
+    report("after");
+    expect(taskSession(store, here.id)?.usage).toMatchObject({ tokens: 20, shared: true, cost: { amount: 2, costProvenance: "reported" } });
+    expect(taskSession(store, other.id)?.usage).toMatchObject({ tokens: 20, shared: true });
   });
 
   it("connects one session's tickets across workspaces, and only the open ones", () => {
