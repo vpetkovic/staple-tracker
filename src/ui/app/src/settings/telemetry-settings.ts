@@ -53,7 +53,7 @@ export function withTelemetryCategory(categories: readonly SettingCategoryView[]
 // ---------------------------------------------------------------- fixed copy
 
 export const PRIVACY_NOTE =
-  "Plan readings stay on this computer. Staple sends each enabled hub its management key to request usage. It never records your prompts or replies in plan readings.";
+  "Staple reads usage from local Claude transcripts and Codex rollouts. Counts and costs stay on this computer. Prompts and replies are never saved. Staple sends each enabled hub its management key to request usage.";
 
 export const WHAT_THIS_MEANS =
   "AI subscriptions have usage windows that reset every few hours or every week. When usage tracking is on, Staple polls your enabled CLIProxyAPI hubs every 5 minutes while running and records how much of each window is left.";

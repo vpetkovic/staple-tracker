@@ -16,6 +16,8 @@
  * session id the provider exports to its tool shells (or the directory it runs in), which
  * an MCP server spawned once per session does not see change on `/clear`.
  */
+import { spawn } from "node:child_process";
+import { readConfig } from "../config/file.js";
 import { randomBytes } from "node:crypto";
 import { forgetInstall, installation, managedEntry, rememberInstall } from "../core/hook-installation.js";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -382,6 +384,22 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
   const output = provider.render(verdict);
   process.stdout.write(output.stdout);
   process.exitCode = output.exitCode;
+  if (delivered && verdict.why !== "error" && !probeNonce) collectAfterStop(provider.name);
+}
+
+function collectAfterStop(provider: string): void {
+  if (provider !== "claude" && provider !== "codex") return;
+  try {
+    const home = stapleHome();
+    const entry = process.argv[1];
+    if (!entry || !readConfig(home).config.telemetry.budgetCapture) return;
+    const loader = entry.endsWith(".ts") ? ["--import", import.meta.resolve("tsx")] : [];
+    const child = spawn(process.execPath, [...loader, entry, "budget", "collect", "--native-only", provider], {
+      detached: true, stdio: "ignore", env: { ...process.env, STAPLE_HOME: home },
+    });
+    child.on("error", () => {});
+    child.unref();
+  } catch { /* A later background collection retries. */ }
 }
 
 /** The payload on stdin as an object. A terminal (a person running it by hand) sends none. */

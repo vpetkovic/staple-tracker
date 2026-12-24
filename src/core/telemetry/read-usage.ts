@@ -4,7 +4,7 @@
  * Composes:
  *   1. Managed hook readiness & live deliveries across all 8 providers (`hook-manager.ts`)
  *   2. Turn activity from Stop hooks and ACP turns (`agent-turns.ts`)
- *   3. Measured token/cost/context snapshots from ACP sessions (`acp-usage.ts`)
+ *   3. Request measurements and cumulative session costs from the local usage ledger
  *   4. Active & recent ticket attempts across open workspaces
  *   5. Optional Claude/Codex plan-limit headroom (`read-budget.ts`)
  *   6. The CLIProxyAPI hubs and their pooled accounts' last check (`polling/cliproxy-run.ts`)
@@ -15,18 +15,17 @@ import { agentName } from "../acp.js";
 import { managedHookOverview, type ManagedHookRow } from "../hook-manager.js";
 import { HOOK_PROVIDERS } from "../run-hook-providers.js";
 import type { WorkspaceStore } from "../store.js";
-import { readAcpUsage, type AcpUsage } from "./acp-usage.js";
+import { readAcpWindow, type AcpUsage } from "./acp-usage.js";
+import { readUsageLedger } from "./usage-ledger.js";
+import { sumCosts, sumTokens, usageTotals, type UsageTotals } from "./usage-totals.js";
+export type { UsageCostTotal } from "./usage-totals.js";
 import { readAgentTurns, type AgentTurnRecord } from "./agent-turns.js";
 import { PROXY_FAMILIES, proxyFamilyOf, type ProxyFamily } from "./polling/cliproxy.js";
 import { proxySourcesStatus, type ProxySourceStatus } from "./polling/cliproxy-run.js";
 import { readBudget, type AccountBudget, type BudgetView } from "./read-budget.js";
 
-export interface UsageCostTotal {
-  readonly amount: number;
-  readonly currency: string;
-}
-
-export interface UsageAgentActivity {
+export interface UsageAgentActivity extends UsageTotals {
+  readonly hostUsage: boolean;
   readonly harness: string;
   readonly provider: string | null;
   readonly label: string;
@@ -44,8 +43,6 @@ export interface UsageAgentActivity {
   readonly turnsMeasured: boolean;
   readonly sessions7d: number;
   readonly models: readonly string[];
-  readonly tokens: number | null;
-  readonly costs: readonly UsageCostTotal[];
   readonly activeTickets: readonly { ref: string; title: string; workspace: string }[];
   readonly recentTickets: readonly { ref: string; title: string; workspace: string; lastAt: string }[];
   readonly measurementNote: string | null;
@@ -211,7 +208,7 @@ export function withAccountDisplay(budget: BudgetView, sources: readonly ProxySo
   return { ...budget, accounts };
 }
 
-export interface UsageView {
+export interface UsageView extends UsageTotals {
   readonly asOf: string;
   readonly host: string;
   readonly capture: boolean;
@@ -383,15 +380,19 @@ export function readUsage(
   const hooksByHarness = new Map<string, ManagedHookRow>();
   for (const h of hooks) hooksByHarness.set(canonicalHarness(h.provider), h);
 
-  const rawTurns = readAgentTurns(home, since7dMs);
+  const rawTurns = capture ? readAgentTurns(home, since7dMs).filter(t => t.endedAt <= asOf) : [];
   const turns = dedupTurns(rawTurns);
-  const acpSessions = readAcpUsage(home).slice(0, 20);
+  const window = capture ? readAcpWindow(home, since7dIso) : null;
+  const acpSessions = window?.sessions.filter(s => s.observedAt <= asOf) ?? [];
+  const { requests, sessionCosts } = readUsageLedger(home, { sinceIso: since7dIso, untilIso: asOf });
   const attemptsByHarness = collectWorkspaceAttempts(options.workspaces ?? [], since7dIso);
 
   // Union of all known harnesses: all 8 hook providers + any extra ACP/turn/attempt harnesses.
   const allHarnesses = new Set<string>(Object.values(PROVIDER_TO_HARNESS));
   for (const t of turns) allHarnesses.add(canonicalHarness(t.harness));
   for (const s of acpSessions) allHarnesses.add(canonicalHarness(s.harness));
+  for (const r of requests) allHarnesses.add(canonicalHarness(r.harness));
+  for (const s of sessionCosts) allHarnesses.add(canonicalHarness(s.harness));
   for (const h of attemptsByHarness.keys()) allHarnesses.add(h);
 
   // Build daily 7-day series
@@ -419,8 +420,9 @@ export function readUsage(
     let turnsToday = 0;
     const sessionRefs = new Set<string>();
     const models = new Set<string>(attemptInfo?.models ?? []);
-    let measuredTokens: number | null = null;
-    const costByCurrency = new Map<string, number>();
+    const measured = requests.filter(r => canonicalHarness(r.harness) === harness);
+    const snapshots = sessionCosts.filter(s => canonicalHarness(s.harness) === harness);
+    const totals = usageTotals(measured, snapshots, harnessTurns, harnessAcp.filter(s => window?.legacy.has(s.sessionRef)));
     let lastActiveAt: string | null = hook?.lastDelivery ?? null;
 
     const bumpLast = (iso: string | null | undefined) => {
@@ -433,27 +435,12 @@ export function readUsage(
       if (utcDay(t.endedAt) === todayDay) turnsToday += 1;
       sessionRefs.add(t.sessionRef);
       if (t.model) models.add(t.model);
-      if (t.totalTokens != null) measuredTokens = (measuredTokens ?? 0) + t.totalTokens;
-      if (t.costAmount != null && t.costCurrency) {
-        costByCurrency.set(t.costCurrency, (costByCurrency.get(t.costCurrency) ?? 0) + t.costAmount);
-      }
     }
-
-    for (const s of harnessAcp) {
+    for (const s of [...harnessAcp, ...measured, ...snapshots]) {
       bumpLast(s.observedAt);
       sessionRefs.add(s.sessionRef);
-      if (measuredTokens === null && s.totalTokens != null) {
-        measuredTokens = (measuredTokens ?? 0) + s.totalTokens;
-      }
-      if (costByCurrency.size === 0 && s.cost) {
-        costByCurrency.set(s.cost.currency, (costByCurrency.get(s.cost.currency) ?? 0) + s.cost.amount);
-      }
     }
-
-    const costs: UsageCostTotal[] = [...costByCurrency.entries()].map(([currency, amount]) => ({
-      currency,
-      amount: Math.round(amount * 10000) / 10000,
-    }));
+    for (const r of measured) if (r.model) models.add(r.model);
 
     // The hook and the turn log are written together (`commands/run-hook.ts`), so a recent
     // delivery with no hook turn beside it means the staple the hook runs does not log turns.
@@ -470,9 +457,9 @@ export function readUsage(
       measurementNote = "Usage tracking is off, so turns are not counted";
     } else if (deliveryUnlogged) {
       measurementNote = "The hook is delivering, but the installed staple it runs does not count turns yet. Reinstall staple to count them";
-    } else if (measuredTokens === null) {
+    } else if (totals.tokens === null) {
       if (harnessTurns.length > 0 || hook?.lastDelivery) {
-        measurementNote = "Turn activity via hook · tokens & cost require ACP";
+        measurementNote = "Turn activity via hook · no token counts received";
       } else if (hook?.configured) {
         measurementNote = hook.state === "needs_trust" ? "Approve hook in Codex /hooks to start recording turns" : "Hook ready · waiting for first turn";
       }
@@ -482,7 +469,7 @@ export function readUsage(
       harness,
       provider,
       label: labelForHarness(harness),
-      detected: hook?.detected ?? (harnessTurns.length > 0 || harnessAcp.length > 0 || (attemptInfo !== undefined)),
+      detected: !!hook?.detected || sessionRefs.size > 0 || attemptInfo !== undefined,
       hook,
       lastActiveAt,
       turnsToday,
@@ -490,8 +477,8 @@ export function readUsage(
       turnsMeasured,
       sessions7d: sessionRefs.size,
       models: [...models].sort(),
-      tokens: measuredTokens,
-      costs,
+      ...totals,
+      hostUsage: measured.some(r => r.source === "host"),
       activeTickets: attemptInfo?.active ?? [],
       recentTickets: attemptInfo?.recent ?? [],
       measurementNote,
@@ -520,6 +507,8 @@ export function readUsage(
     host: hostname(),
     capture,
     agents,
+    ...sumTokens(agents),
+    costs: sumCosts(agents.flatMap(agent => agent.costs)),
     series: days.map((day) => ({ day, ...seriesMap.get(day)! })),
     sessions: acpSessions,
     planLimits: hasPlanLimits ? withAccountDisplay(budget, proxySources) : null,

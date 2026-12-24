@@ -439,12 +439,23 @@ export interface HookVerifyResponse {
 
 // ------------------------------------------------------------------ multi-agent usage
 
+export interface UsageBreakdown {
+  readonly inputTokens?: number | null;
+  readonly outputTokens?: number | null;
+  readonly cacheReadTokens?: number | null;
+  readonly cacheWriteTokens?: number | null;
+  readonly reasoningTokens?: number | null;
+}
+
 export interface UsageCostTotal {
+  readonly costProvenance?: "reported" | "api_equivalent" | "model_priced";
+  readonly sessionLifetime?: boolean;
   readonly amount: number;
   readonly currency: string;
 }
 
-export interface UsageAgentActivity {
+export interface UsageAgentActivity extends UsageBreakdown {
+  readonly hostUsage?: boolean;
   readonly harness: string;
   readonly provider: string | null;
   readonly label: string;
@@ -475,7 +486,9 @@ export interface UsageDailyPoint {
 }
 
 /** `GET /api/usage`: every agent's activity on this machine, with the plan limits when they are tracked. */
-export interface UsageView {
+export interface UsageView extends UsageBreakdown {
+  readonly tokens?: number | null;
+  readonly costs?: readonly UsageCostTotal[];
   readonly asOf: string;
   readonly host: string;
   readonly capture: boolean;

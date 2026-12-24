@@ -9,7 +9,7 @@
 import { seriesColor, type ChartSeries } from "@/components/analytics/chart-parts";
 import type { ColumnPoint } from "@/components/analytics/ColumnChart";
 import { formatCount, formatDay } from "@/components/analytics/format";
-import type { ProxyAccountStatus, ProxySourceStatus, UsageAgentActivity, UsageCostTotal, UsageView } from "@/lib/telemetry-types";
+import type { ProxyAccountStatus, ProxySourceStatus, UsageAgentActivity, UsageBreakdown, UsageCostTotal, UsageView } from "@/lib/telemetry-types";
 import type { BudgetAccountView, BudgetLimitReading, PlanAccountDisplay } from "@/lib/types";
 
 /** Drawn wherever a figure was not measured. */
@@ -28,26 +28,24 @@ export function agentColor(view: Pick<UsageView, "agents">, harness: string): st
   return seriesColor(slot < 0 ? 0 : slot + 1);
 }
 
-/** Costs in different currencies never add up: one total per currency. */
+export { costText } from "@/lib/usage-format";
+
+/** A lifetime estimate and a reported request remain separate, even in the same currency. */
 export function sumCosts(costs: readonly UsageCostTotal[]): UsageCostTotal[] {
-  const totals = new Map<string, number>();
-  for (const cost of costs) totals.set(cost.currency, (totals.get(cost.currency) ?? 0) + cost.amount);
-  return [...totals].map(([currency, amount]) => ({ currency, amount }));
+  const totals = new Map<string, UsageCostTotal>();
+  for (const cost of costs) {
+    const key = `${cost.currency}:${cost.costProvenance}:${!!cost.sessionLifetime}`;
+    totals.set(key, { ...cost, amount: (totals.get(key)?.amount ?? 0) + cost.amount });
+  }
+  return [...totals.values()];
 }
 
-/** "$3.42", "$3.42 + €1.10", or null when no cost was measured. */
-export function costText(costs: readonly UsageCostTotal[]): string | null {
-  if (costs.length === 0) return null;
-  return sumCosts(costs)
-    .map((cost) => {
-      try {
-        return new Intl.NumberFormat("en-US", { style: "currency", currency: cost.currency, maximumFractionDigits: 2 }).format(cost.amount);
-      } catch {
-        // Not an ISO currency code: say the amount and the provider's own word for it.
-        return `${cost.amount.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${cost.currency}`;
-      }
-    })
-    .join(" + ");
+export function cacheBreakdown(rows: readonly UsageBreakdown[]): string | undefined {
+  const sum = (field: keyof UsageBreakdown) => rows.reduce<number | null>((n, r) => r[field] == null ? n : (n ?? 0) + r[field], null);
+  const reads = sum("cacheReadTokens");
+  if (!reads) return;
+  return [`${tokensText(sum("inputTokens")) ?? UNMEASURED} fresh`, `${formatCount(reads)} cache reads`,
+    `${tokensText(sum("outputTokens")) ?? UNMEASURED} output`].join(" · ");
 }
 
 export const tokensText = (tokens: number | null): string | null => (tokens === null ? null : formatCount(tokens));

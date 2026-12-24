@@ -3,7 +3,7 @@
  *
  * A rollout is `~/.codex/sessions/YYYY/MM/DD/rollout-<stamp>-<id>.jsonl`. Ingestion reads
  * only the first `session_meta` line's session id, fork marker, CLI version and outer
- * timestamp, and each `token_count` line's timestamp and `rate_limits` object. Prompts,
+ * timestamp, model identifiers, numeric usage and rate-limit fields. Prompts,
  * outputs and everything else in the file are never parsed into anything kept.
  *
  * ## Fork-copied history is skipped, and only at the start of the file
@@ -26,7 +26,9 @@
  * The walk stops at the first line that passes neither test. Nothing after it is
  * skipped, whatever it matches.
  */
-import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { readdirSync } from "node:fs";
+import { readJsonl } from "../collection/file-cursor.js";
+import { requestKeyOf, tokenCount, usageModel, type TokenCounts, type UsageRequest } from "../usage-ledger.js";
 import { basename, dirname, join } from "node:path";
 import { StapleError } from "../../types.js";
 import type { BudgetReading, Confidence, Missing } from "../budget-store.js";
@@ -48,7 +50,18 @@ export interface SessionMeta {
   readonly timestamp: string | null;
 }
 
+export interface RolloutState {
+  sessionRef: string | null;
+  cliVersion: string | null;
+  model: string | null;
+  cumulative: TokenCounts | null;
+  explicit: boolean;
+}
+
 interface TokenCountLine {
+  readonly model: string | null;
+  readonly counts: TokenCounts | null;
+  readonly responseId: string | null;
   readonly timestamp: string | null;
   readonly rateLimits: Record<string, unknown> | null;
 }
@@ -56,6 +69,7 @@ interface TokenCountLine {
 interface RolloutLines {
   readonly meta: SessionMeta | null;
   readonly tokenCounts: TokenCountLine[];
+  readonly model: string | null;
   /** token_count lines that could not be parsed as JSON. */
   readonly unparseable: number;
   /** Bytes up to and including the last newline read: where a later tail read resumes. */
@@ -66,35 +80,37 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-/** Read the few fields ingestion is allowed to read, and nothing else. */
-function readRollout(path: string, from: { offset: number; meta: SessionMeta | null } | null = null): RolloutLines {
-  let text: string;
-  let completeBytes: number;
-  if (from === null) {
-    const bytes = readFileSync(path);
-    text = bytes.toString("utf8");
-    completeBytes = bytes.lastIndexOf(0x0a) + 1;
-  } else {
-    // Only the lines appended since `offset`, and only whole ones: a line still being
-    // written is read on the next pass.
-    const size = statSync(path).size;
-    const bytes = Buffer.alloc(Math.max(0, size - from.offset));
-    const fd = openSync(path, "r");
-    try {
-      let read = 0;
-      while (read < bytes.length) {
-        const n = readSync(fd, bytes, read, bytes.length - read, from.offset + read);
-        if (n === 0) break;
-        read += n;
-      }
-    } finally {
-      closeSync(fd);
-    }
-    const end = bytes.lastIndexOf(0x0a) + 1;
-    text = bytes.subarray(0, end).toString("utf8");
-    completeBytes = from.offset + end;
-  }
-  let meta: SessionMeta | null = from?.meta ?? null;
+function countsOf(value: unknown): TokenCounts | null {
+  const u = asRecord(value);
+  if (!u) return null;
+  const input = tokenCount(u.input_tokens);
+  const outputTokens = tokenCount(u.output_tokens);
+  const totalTokens = tokenCount(u.total_tokens) ?? (input !== null && outputTokens !== null ? input + outputTokens : null);
+  if (totalTokens === null) return null;
+  const cacheReadTokens = tokenCount(u.cached_input_tokens ?? u.cache_read_input_tokens);
+  const cacheWriteTokens = tokenCount(u.cache_write_input_tokens);
+  return {
+    inputTokens: input === null ? null : Math.max(0, input - (cacheReadTokens ?? 0) - (cacheWriteTokens ?? 0)),
+    outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens: tokenCount(u.reasoning_output_tokens),
+  };
+}
+
+/** A counter drop establishes a new baseline. The reset itself has no attributable delta. */
+function delta(current: TokenCounts, previous: TokenCounts | null): TokenCounts | null {
+  if (!previous) return current;
+  const difference = (key: keyof TokenCounts) => current[key] === null || previous[key] === null
+    ? null : Math.max(0, current[key] - previous[key]);
+  const totalTokens = difference("totalTokens");
+  if (!totalTokens) return null;
+  return { totalTokens, inputTokens: difference("inputTokens"), outputTokens: difference("outputTokens"),
+    cacheReadTokens: difference("cacheReadTokens"), cacheWriteTokens: difference("cacheWriteTokens"),
+    reasoningTokens: difference("reasoningTokens") };
+}
+
+function readRollout(path: string, from: CodexTailOptions["from"] = null): RolloutLines {
+  const { text, completeBytes } = readJsonl(path, from?.offset ?? 0, !from);
+  let meta: SessionMeta | null = null;
+  let model = from?.state.model ?? null;
   const tokenCounts: TokenCountLine[] = [];
   let unparseable = 0;
   for (const line of text.split("\n")) {
@@ -115,16 +131,27 @@ function readRollout(path: string, from: { offset: number; meta: SessionMeta | n
       meta = {
         id: typeof payload.id === "string" ? payload.id : null,
         forkedFromId: typeof payload.forked_from_id === "string" && payload.forked_from_id !== "" ? payload.forked_from_id : null,
-        cliVersion: typeof payload.cli_version === "string" ? payload.cli_version : null,
+        cliVersion: usageModel(payload.cli_version),
         timestamp: normalizeInstant(record.timestamp),
       };
       continue;
     }
+    if (record.type === "turn_context") model = usageModel(payload?.model) ?? model;
+    const timestamp = normalizeInstant(record.timestamp);
     if (record.type === "event_msg" && payload?.type === "token_count") {
-      tokenCounts.push({ timestamp: normalizeInstant(record.timestamp), rateLimits: asRecord(payload.rate_limits) });
+      const info = asRecord(payload.info);
+      tokenCounts.push({ timestamp, rateLimits: asRecord(payload.rate_limits), model: usageModel(info?.model) ?? model,
+        counts: countsOf(info?.total_token_usage), responseId: null });
+    }
+    const usage = record.type === "token_usage_record" ? payload ?? record :
+      payload?.type === "token_usage_record" ? payload : asRecord(payload?.token_usage_record ?? asRecord(payload?.info)?.token_usage_record);
+    if (usage && typeof usage.response_id === "string" && usage.response_id) {
+      const counts = countsOf(usage.usage ?? usage.token_usage ?? usage);
+      if (counts) tokenCounts.push({ timestamp, rateLimits: null, model: usageModel(usage.model) ?? model,
+        counts, responseId: usage.response_id });
     }
   }
-  return { meta, tokenCounts, unparseable, completeBytes };
+  return { meta, model, tokenCounts, unparseable, completeBytes };
 }
 
 /** Keys sorted at every level, so two equal objects serialize equally. */
@@ -147,7 +174,7 @@ function contentKey(rateLimits: Record<string, unknown>): string {
 export function sessionsRootOf(file: string): string | null {
   let dir = dirname(file);
   for (;;) {
-    if (basename(dir) === "sessions") return dir;
+    if (["sessions", "archived_sessions"].includes(basename(dir))) return dir;
     const parent = dirname(dir);
     if (parent === dir) return null;
     dir = parent;
@@ -174,6 +201,7 @@ function indexRollouts(root: string): Map<string, string> {
     }
   };
   walk(root);
+  walk(join(dirname(root), basename(root) === "sessions" ? "archived_sessions" : "sessions"));
   return index;
 }
 
@@ -193,8 +221,10 @@ function preForkAncestorContent(forkedFromId: string, forkInstant: string, root:
     if (path === undefined) break;
     const ancestor = readRollout(path);
     for (const line of ancestor.tokenCounts) {
-      if (line.rateLimits === null || line.timestamp === null) continue;
-      if (Date.parse(line.timestamp) < cutoff) content.add(contentKey(line.rateLimits));
+      if (line.timestamp === null || Date.parse(line.timestamp) >= cutoff) continue;
+      if (line.rateLimits) content.add(contentKey(line.rateLimits));
+      if (line.responseId) content.add(line.responseId);
+      else if (line.counts && !line.rateLimits) content.add(JSON.stringify(line.counts));
     }
     next = ancestor.meta?.forkedFromId ?? null;
   }
@@ -214,7 +244,7 @@ function leadingCopyCount(rollout: RolloutLines, sessionsRoot: string | null): n
   let count = 0;
   for (const line of rollout.tokenCounts) {
     const at = line.timestamp === null ? Number.NaN : Date.parse(line.timestamp);
-    const contentMatch = line.rateLimits !== null && ancestors.has(contentKey(line.rateLimits));
+    const contentMatch = ancestors.has(line.responseId ?? (line.rateLimits ? contentKey(line.rateLimits) : JSON.stringify(line.counts)));
     const inBurst = Number.isFinite(at) && at - previous <= FORK_BURST_MS;
     if (!contentMatch && !inBurst) break;
     count += 1;
@@ -301,6 +331,9 @@ export interface CodexRolloutOptions {
 /** What a scan found beyond its readings, for a caller that will read the file again later. */
 export interface RolloutScan {
   readonly items: ParsedItem[];
+  readonly requests: UsageRequest[];
+  readonly state: RolloutState;
+  readonly replaceSession?: string;
   readonly meta: SessionMeta | null;
   readonly completeBytes: number;
   /**
@@ -317,7 +350,7 @@ export interface CodexTailOptions extends CodexRolloutOptions {
    * Valid only when that scan reported `leadingRunEnded`: every line after it is the
    * session's own, so no copy test applies.
    */
-  readonly from?: { readonly offset: number; readonly meta: SessionMeta | null } | null;
+  readonly from?: { readonly offset: number; readonly state: RolloutState } | null;
 }
 
 export function parseCodexRollout(file: string, options: CodexRolloutOptions = {}): ParsedItem[] {
@@ -336,15 +369,23 @@ export function scanCodexRollout(file: string, options: CodexTailOptions = {}): 
     throw error;
   }
   const meta = rollout.meta;
-  const sessionRef = meta?.id ? sessionRefOf("codex", meta.id) : null;
-  const harnessVersion = meta?.cliVersion ?? null;
+  const sessionRef = from?.state.sessionRef ?? (meta?.id ? sessionRefOf("codex", meta.id) : null);
+  const harnessVersion = from?.state.cliVersion ?? meta?.cliVersion ?? null;
   const copies = from !== null ? 0 : leadingCopyCount(rollout, options.sessionsRoot !== undefined ? options.sessionsRoot : sessionsRootOf(file));
   const isFork = meta !== null && meta.forkedFromId !== null;
   const leadingRunEnded = from !== null || !isFork || copies < rollout.tokenCounts.length;
 
+  // Some builds emit both per-response records and cumulative token_count mirrors.
+  // On the first explicit record, reproject the session once to retire synthetic deltas.
+  const explicit = from?.state.explicit || rollout.tokenCounts.some((line, i) => i >= copies && line.responseId && line.timestamp);
+  if (from && explicit && !from.state.explicit) return scanCodexRollout(file, { sessionsRoot: options.sessionsRoot });
+  const requests: UsageRequest[] = [];
+  let cumulative = from?.state.cumulative ?? null;
   const items: ParsedItem[] = [];
   for (let i = 0; i < rollout.unparseable; i += 1) items.push(skip("parse_error", null, null));
   rollout.tokenCounts.forEach((line, index) => {
+    const previous = cumulative;
+    if (line.responseId === null && line.counts) cumulative = line.counts;
     if (index < copies) {
       // Skipped, not deduplicated: a copied line never reaches the dedup key.
       items.push(skip("fork_copied", null, line.timestamp));
@@ -354,6 +395,14 @@ export function scanCodexRollout(file: string, options: CodexTailOptions = {}): 
       items.push(skip("parse_error", null, null));
       return;
     }
+    if (sessionRef && line.counts) {
+      const counts = line.responseId ? line.counts : explicit || (isFork && !previous) ? null : delta(line.counts, previous);
+      if (counts) requests.push({
+        ...counts, harness: "codex", sessionRef, model: line.model, observedAt: line.timestamp, source: "codex_rollout",
+        requestKey: requestKeyOf("codex", sessionRef, line.responseId ?? `cumulative:${line.timestamp}:${line.counts.totalTokens}`),
+      });
+    }
+    if (line.responseId) return;
     if (line.rateLimits === null) {
       items.push(skip("not_reported_by_source", null, line.timestamp));
       return;
@@ -362,5 +411,9 @@ export function scanCodexRollout(file: string, options: CodexTailOptions = {}): 
       items.push(subLimitReading({ rateLimits: line.rateLimits, position, observedAt: line.timestamp, sessionRef, harnessVersion }));
     }
   });
-  return { items, meta, completeBytes: rollout.completeBytes, leadingRunEnded };
+  return {
+    items, meta, requests, completeBytes: rollout.completeBytes, leadingRunEnded,
+    state: { sessionRef, cliVersion: harnessVersion, model: rollout.model, cumulative, explicit },
+    replaceSession: !from && sessionRef && requests.length ? sessionRef : undefined,
+  };
 }

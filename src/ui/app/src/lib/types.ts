@@ -1253,6 +1253,13 @@ export interface IssueAttachment {
 }
 
 /** GET /api/issue. What each `state` and `assist` means: `taskSession` in `src/core/hook-pairing.ts`. */
+export interface SessionUsageCost {
+  amount: number;
+  currency: string;
+  costProvenance: "reported" | "api_equivalent" | "model_priced";
+  sessionLifetime?: boolean;
+}
+
 export interface AgentSession {
   provider: string | null;
   model: string | null;
@@ -1263,7 +1270,18 @@ export interface AgentSession {
   checkpoint: "missing" | "incomplete" | "behind" | "current" | null;
   reminders: boolean;
   seen: string | null;
-  usage: { tokens: number | null; cost: { amount: number; currency: string } | null; observedAt: string } | null;
+  usage: {
+    inputTokens: number | null;
+    outputTokens: number | null;
+    cacheReadTokens: number | null;
+    cacheWriteTokens: number | null;
+    reasoningTokens: number | null;
+    tokens: number | null;
+    cost: SessionUsageCost | null;
+    costs: SessionUsageCost[];
+    shared: boolean;
+    observedAt: string;
+  } | null;
 }
 
 export type ProducerView = ReturnType<typeof import("../../../../core/sources.js").sourceView>;

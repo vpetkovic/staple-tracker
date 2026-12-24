@@ -26,12 +26,12 @@ import { openUsageSettings } from "@/settings/telemetry-anchor";
 import type { RefreshState } from "./BudgetView";
 import { limitsHeadline } from "./limits-board";
 import { SMALL_TAP } from "./limits-report";
-import { UNMEASURED, agentColor, agentTurns, costText, listedAgents, tokensText, totalTurns, turnPoints, turnSeries, turnsWord, usageKpis } from "./usage-data";
+import { UNMEASURED, agentColor, agentTurns, cacheBreakdown, costText, listedAgents, tokensText, totalTurns, turnPoints, turnSeries, turnsWord, usageKpis } from "./usage-data";
 
-/** An agent's hook as a chip. A harness with no hook provider reports through ACP, so it has none to install. */
+/** An agent's hook as a chip. A harness can also report through ACP or its host. */
 function agentChip(agent: UsageAgentActivity): { label: string; tone: Tone } {
   if (agent.hook) return hookChip(agent.hook.state);
-  return { label: agent.provider === null ? "ACP" : "No hook", tone: "neutral" };
+  return { label: agent.provider === null ? (agent.hostUsage ? "Host" : "ACP") : "No hook", tone: "neutral" };
 }
 
 /** A chip that is a button: drawn at the chip's 20px, its tap grows invisibly on a touch screen. */
@@ -79,7 +79,7 @@ export function UsageControls({ onRefresh, busy = false, compact = false }: { on
 export function hooksSummary(view: Pick<UsageView, "agents">): { label: string; tone: Tone } | null {
   const hooked = view.agents.filter((agent) => agent.detected && agent.hook !== null);
   if (!view.agents.some((agent) => agent.detected)) return null;
-  // Every agent here reports through ACP: there is no hook to turn on, so "0 of 0" would say nothing.
+  // When no agent supports a hook, "0 of 0" says nothing.
   if (hooked.length === 0) return { label: "Hooks · none needed", tone: "neutral" };
   const on = hooked.filter((agent) => agent.hook!.configured).length;
   const tones = hooked.map((agent) => hookChip(agent.hook!.state).tone);
@@ -219,22 +219,23 @@ export function UsageKpis({ view, nowMs }: { view: UsageView; nowMs: number }) {
       <StatTile
         label="Turns today"
         value={kpis.turnsToday === null ? UNMEASURED : formatCount(kpis.turnsToday)}
-        sentence={kpis.turnsToday === null ? "No hook is installed, so turns are not counted yet." : "Since midnight UTC."}
+        sentence={!view.capture ? "Usage capture is off." : kpis.turnsToday === null ? "No hook is installed, so turns are not counted yet." : "Since midnight UTC."}
         note={partial}
       />
       <StatTile
         label="Turns, last 7 days"
         value={kpis.turns7d === null ? UNMEASURED : formatCount(kpis.turns7d)}
         trend={kpis.turns7d === null ? undefined : view.series.map((point) => point.totalTurns)}
-        sentence={kpis.turns7d === null ? "Install a hook in Settings → Usage to start counting." : "Every agent with a hook."}
+        sentence={!view.capture ? "Usage capture is off." : kpis.turns7d === null ? "Install a hook in Settings → Usage to start counting." : "Every agent with a hook."}
         note={partial}
       />
       <StatTile
         label="Measured tokens"
         value={tokensText(kpis.tokens) ?? UNMEASURED}
+        note={cacheBreakdown(view.agents)}
         sentence={
           <>
-            Cost <span data-testid="usage-cost">{cost ?? UNMEASURED}</span>. {kpis.tokens === null && cost === null ? "Measured for ACP sessions only." : "As agents reported it, never estimated."}
+            Cost <span data-testid="usage-cost">{cost ?? UNMEASURED}</span>. {!view.capture ? "Usage capture is off." : kpis.tokens === null ? "No token counts received." : "Last 7 days."}
           </>
         }
       />
@@ -344,6 +345,7 @@ function AgentRow({ agent, view, now, onOpenTicket }: { agent: UsageAgentActivit
       <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-label text-muted-foreground" data-agent-measured>
         <Stat value={tokens ?? UNMEASURED} label="tokens" />
         <Stat value={cost ?? UNMEASURED} label="cost" />
+        {cacheBreakdown([agent])}
         {agent.measurementNote ? (
           <span className="inline-flex items-center gap-1 italic" data-agent-note>
             <CircleDashed aria-hidden className="size-3 shrink-0" />

@@ -22,6 +22,7 @@ import { HOOK_INSTALL_SCOPES, HOOK_PROVIDERS, providerByHarness, type HookProvid
 import { openSqlite } from "./sqlite.js";
 import { WorkspaceStore } from "./store.js";
 import { openWorkersOfSession } from "./telemetry/attempt-link.js";
+import { attemptUsage } from "./telemetry/attempt-usage.js";
 import { latestSessionOf } from "./telemetry/attempt-records.js";
 import { acquireLockFile } from "./telemetry/collection/codex-collect.js";
 import { observedBinding } from "./telemetry/attempts.js";
@@ -263,7 +264,8 @@ export function taskSession(store: WorkspaceStore, issueId: string, runId?: stri
     const { current, last } = store.attemptSummary(issueId);
     const attempt = current ?? last;
     if (!attempt || !attempt.identifier) return undefined;
-    const latest = latestSessionOf(attempt.harness, store.attemptTransitions(attempt.id));
+    const transitions = store.attemptTransitions(attempt.id);
+    const latest = latestSessionOf(attempt.harness, transitions);
     if (!current && ((!attempt.harness && !latest) || runId)) return undefined;
     const db = databaseFile(store.db);
     const pairOf = (row: Observation) => (row.pair?.attemptId === attempt.id && row.pair.db === db ? row.pair : null);
@@ -279,7 +281,8 @@ export function taskSession(store: WorkspaceStore, issueId: string, runId?: stri
       if (!take || run.actor !== attempt.agent || attempt.startedAt > take.takenAt || (pair && pair.runId !== runId)) return undefined;
     }
     const ref = row?.ref ?? latest?.sessionRef;
-    const info = ref ? store.getAttempt(attempt.id).acpSessions?.find((s) => s.sessionRef === ref) : undefined;
+    const refs = [ref, attempt.harness?.sessionRef, ...transitions.filter(t => t.kind === "attempt_session_added").map(t => t.detail.sessionRef)]
+      .filter((value): value is string => typeof value === "string");
     const name = latest?.harness ?? attempt.harness?.name;
     const provider = row ? HOOK_PROVIDERS[row.provider]! : name ? providerByHarness(name) : null;
     const paused = () =>
@@ -304,7 +307,7 @@ export function taskSession(store: WorkspaceStore, issueId: string, runId?: stri
       reminders: state === "connected" && pair?.reminders === true,
       ref: attempt.identifier,
       seen: row ? new Date(row.seen).toISOString() : null,
-      usage: info ? { tokens: info.totalTokens, cost: info.cost, observedAt: info.observedAt } : null,
+      usage: attemptUsage(stapleHome(), attempt, refs),
     };
   } catch {
     // A missing local cache must not prevent opening a ticket or run.

@@ -1,5 +1,5 @@
 import { CircleCheck, CircleAlert } from "lucide-react";
-import { sessionWords } from "@/lib/agent-session";
+import { sessionUsageText, sessionWords } from "@/lib/agent-session";
 import type { AgentSession } from "@/lib/types";
 
 export function AgentSessionStatus({ session }: { session: AgentSession }) {
@@ -43,15 +43,7 @@ export function AgentSessionStatus({ session }: { session: AgentSession }) {
       {hint && <div>{hint}</div>}
       {usage && (
         <div className="border-t border-border pt-2">
-          <span className="font-medium text-foreground">ACP session total</span> · {usage.tokens === null ? "Tokens unknown" : usage.tokens.toLocaleString() + " tokens"}
-          {usage.cost && (
-            <>
-              {" "}
-              · {usage.cost.amount} {usage.cost.currency}
-            </>
-          )}{" "}
-          · {new Date(usage.observedAt).toLocaleString()}
-          <div className="text-text-tertiary">May include work on other tasks.</div>
+          {sessionUsageText(usage)} · {new Date(usage.observedAt).toLocaleString()}
         </div>
       )}
     </section>

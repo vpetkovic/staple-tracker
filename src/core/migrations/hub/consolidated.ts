@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a hub database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -188,5 +188,40 @@ CREATE TABLE acp_usage (
   last_turn TEXT,
   reported_turns INTEGER NOT NULL DEFAULT 0,
   total_tokens INTEGER
+);
+
+CREATE TABLE usage_requests (
+  request_key TEXT PRIMARY KEY NOT NULL,
+  harness TEXT NOT NULL,
+  session_ref TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  model TEXT,
+  input_tokens INTEGER,
+  cache_read_tokens INTEGER,
+  cache_write_tokens INTEGER,
+  output_tokens INTEGER,
+  reasoning_tokens INTEGER,
+  total_tokens INTEGER,
+  source TEXT NOT NULL CHECK(source IN ('host','acp','claude_transcript','codex_rollout')),
+  cost_amount REAL,
+  cost_currency TEXT,
+  cost_provenance TEXT CHECK(cost_provenance IN ('reported','api_equivalent','model_priced'))
+);
+
+CREATE INDEX usage_requests_observed_idx ON usage_requests(observed_at);
+
+CREATE INDEX usage_requests_harness_idx ON usage_requests(harness, observed_at);
+
+CREATE INDEX usage_requests_session_idx ON usage_requests(session_ref, observed_at);
+
+CREATE TABLE usage_session_costs (
+  harness TEXT NOT NULL,
+  session_ref TEXT NOT NULL,
+  source TEXT NOT NULL CHECK(source IN ('host','acp','claude_transcript','codex_rollout')),
+  currency TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  cost_amount REAL NOT NULL,
+  cost_provenance TEXT NOT NULL CHECK(cost_provenance IN ('reported','api_equivalent','model_priced')),
+  PRIMARY KEY(harness, session_ref, source, currency)
 );
 `;

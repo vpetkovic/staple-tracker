@@ -26,6 +26,13 @@ const STATES: Array<[AgentSession["state"], AgentSession["assist"], string, stri
 const both = (patch: object) => [drawer(patch), card(patch)];
 
 describe("an agent session", () => {
+  it("labels shared usage and cost provenance on the ticket and run", () => {
+    const cost = { currency: "USD", amount: 0.42, costProvenance: "reported" };
+    for (const html of both({ usage: { tokens: 125, cost, costs: [cost], shared: true, observedAt: "2026-12-23T12:00:00Z" } })) {
+      expect(text(html)).toContain("Shared across tickets · 125 tokens · Cost $0.42 (Reported)");
+    }
+  });
+
   it.each(STATES)("%s (assist %s) reads the same in the drawer and on a run", (state, assist, label, hint) => {
     for (const html of both({ state, assist })) {
       expect(text(html)).toContain(label);

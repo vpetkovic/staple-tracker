@@ -362,7 +362,7 @@ it("shows the current worker session, checkpoint and usage scope on wide and nar
   const current = workingEntry({ agentSession: {
     provider: "Codex CLI", model: "demo-model", code: "abcd1234", state: "connected", assist: null,
     checkpoint: "missing", reminders: true, ref: "EXE-366", seen: null,
-    usage: { tokens: 1500, cost: null, observedAt: "2026-12-01T10:00:00Z" },
+    usage: { tokens: 1500, inputTokens: 1000, outputTokens: 500, cacheReadTokens: null, cacheWriteTokens: null, reasoningTokens: null, shared: false, costs: [], cost: null, observedAt: "2026-12-01T10:00:00Z" },
   } });
   for (const wide of [true, false]) {
     const html = render({ entries: [current], wide, selectedRunId: current.run.id });
@@ -371,7 +371,7 @@ it("shows the current worker session, checkpoint and usage scope on wide and nar
     expect(session).toContain("demo-model");
     expect(session).toContain("…abcd1234");
     expect(session).toContain("staple checkpoint --help");
-    expect(session).toContain("ACP session total");
+    expect(session).toContain("This attempt");
   }
 });
 
