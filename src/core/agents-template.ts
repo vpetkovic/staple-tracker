@@ -449,8 +449,9 @@ Every claim you hold is an **attempt**, recorded for you: checkout opens one, an
   \`STAPLE_AGENT=claude-<short session id>\`. Two sessions under one name cannot be
   told apart, so a crashed session's successor re-claims in silence. Staple still
   accepts a shared name.
-- **Session attribution.** With \`staple acp\`, the injected MCP server can
-  supply the harness, session and model automatically. Keep your writer
+- **Session attribution.** Staple reads the harness and session from Claude
+  Code, Codex and Antigravity shells by itself. With \`staple acp\`, the
+  injected MCP server also supplies the model. Keep your writer
   identity. Leave existing servers and usage capture settings alone. Supply
   only known details on checkout. Never infer the billing provider or account
   from a model. For example, to identify a session explicitly, use

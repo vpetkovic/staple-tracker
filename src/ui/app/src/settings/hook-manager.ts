@@ -33,7 +33,6 @@ const CHIPS: Record<HookReadinessState, { label: string; tone: Tone }> = {
   ready: { label: "Ready", tone: "ok" },
   bound: { label: "Paired", tone: "ok" },
   needs_trust: { label: "Needs trust", tone: "warn" },
-  ambiguous: { label: "Choose session", tone: "warn" },
   failing: { label: "Failing", tone: "danger" },
   changed: { label: "Changed outside Staple", tone: "warn" },
   invalid: { label: "Invalid settings", tone: "danger" },
@@ -52,12 +51,12 @@ export const MODE_LABEL: Record<HookManagedMode, string> = { observe: "Observe",
 /** What each mode does, for the selector's tooltips. */
 export const MODE_HELP: Record<HookManagedMode, string> = {
   observe: "Records that a turn ended. Changes no ticket.",
-  assist: "Observes, and lets you pair a session with a ticket.",
+  assist: "Observes, and connects a session to the ticket it checked out.",
   autopilot: "Lets a bound autopilot run continue the session's turns.",
 };
 
 /** States whose `next` sentence is the thing to act on, so it is said on the row itself. */
-const NEEDS_A_STEP = new Set<HookReadinessState>(["ambiguous", "failing", "changed", "invalid"]);
+const NEEDS_A_STEP = new Set<HookReadinessState>(["failing", "changed", "invalid"]);
 export const needsAStep = (row: ManagedHookRow): boolean => NEEDS_A_STEP.has(row.state);
 
 /** The mode a quick Install uses: what `staple install` picks for this agent. */
@@ -80,9 +79,6 @@ export function probeText(row: ManagedHookRow, now: number): string | null {
 
 // ---------------------------------------------------------------- one row shape
 
-/** The states the collection status spelled differently. Anything else already matches. */
-const LEGACY_STATE: Record<string, HookReadinessState> = { error: "failing", unverified: "ready", observed: "active", stale: "active" };
-
 /**
  * A row from either read, in the manager's shape. A collection-status row does not say
  * whether the agent is on this machine, so it counts as detected: the list then reads as it
@@ -90,7 +86,6 @@ const LEGACY_STATE: Record<string, HookReadinessState> = { error: "failing", unv
  */
 export function toManagedRow(row: HookHealth | ManagedHookRow): ManagedHookRow {
   if ("requirements" in row) return row;
-  const state = LEGACY_STATE[row.state] ?? (row.state in CHIPS ? (row.state as HookReadinessState) : "ready");
   return {
     provider: row.provider,
     label: row.label,
@@ -98,10 +93,10 @@ export function toManagedRow(row: HookHealth | ManagedHookRow): ManagedHookRow {
     event: row.event,
     detected: true,
     settingsPath: null,
-    configured: state !== "absent" && state !== "unsupported",
-    managed: row.mode !== null,
-    state,
-    mode: row.mode,
+    configured: row.configured,
+    managed: row.mode !== null && row.state !== "manual",
+    state: row.state,
+    mode: row.state === "manual" ? "manual" : row.mode,
     availableModes: row.pairing ? ["observe", "assist", "autopilot"] : ["observe", "autopilot"],
     pairing: row.pairing,
     sessionCount: row.sessionCount,

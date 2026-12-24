@@ -360,7 +360,7 @@ describe("states", () => {
 
 it("shows the current worker session, checkpoint and usage scope on wide and narrow runs", () => {
   const current = workingEntry({ agentSession: {
-    provider: "Codex CLI", model: "demo-model", code: "abcd1234", state: "paired",
+    provider: "Codex CLI", model: "demo-model", code: "abcd1234", state: "connected", assist: null,
     checkpoint: "missing", reminders: true, ref: "EXE-366", seen: null,
     usage: { tokens: 1500, cost: null, observedAt: "2026-12-01T10:00:00Z" },
   } });

@@ -5,10 +5,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { recordDelivery } from "../src/core/hook-health.js";
-import { applyHookPlan, managedHookRow, planHookChange } from "../src/core/hook-manager.js";
+import { hookHealth, hookReadiness, recordDelivery } from "../src/core/hook-health.js";
+import { applyHookPlan, managedHookRow, planHookChange, probeHook } from "../src/core/hook-manager.js";
 import { HOOK_PROVIDERS } from "../src/core/run-hook-providers.js";
 import { removeDir, tempDir } from "./fixtures/characterize-support.js";
+import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 let root: string;
 let userHome: string;
@@ -118,6 +119,8 @@ describe("several recent Assist sessions", () => {
     expect(row.sessionCount).toBe(3);
     expect(row.next).toContain("3 recent sessions");
     expect(row.next).toContain("--code");
+    // `staple run hook status` answers from the same reading.
+    expect(hookHealth(HOOK_PROVIDERS.claude!, "user", root)).toMatchObject({ state: "active", next: row.next });
   });
 
   it("still read as bound when one of them is paired", () => {
@@ -126,5 +129,62 @@ describe("several recent Assist sessions", () => {
     seeSessions(id, 3, true);
 
     expect(managedHookRow(HOOK_PROVIDERS.claude!, { home, env: { ...process.env, HOME: userHome } }).state).toBe("bound");
+  });
+});
+
+describe("the session list", () => {
+  const claude = HOOK_PROVIDERS.claude!;
+  const install = (into: string) => {
+    const env = { ...process.env, HOME: userHome };
+    applyHookPlan(planHookChange({ provider: "claude", action: "install", mode: "assist", home: into, env, staple: "staple" }), { home: into, env, staple: "staple", runProbe: false });
+    const path = claude.settingsPath("user", "", env)!;
+    return { path, id: /--assist ([a-f0-9]{32})/.exec(readFileSync(path, "utf8"))![1]! };
+  };
+  const rows = (id: string) => JSON.stringify([{ provider: "claude", installation: id, ref: "a".repeat(16), seen: Date.now(), pair: null }]);
+
+  it.each(["{not json", '[{"provider":"claude"}]'])("that cannot be read is a fault of a hook that delivers (%s)", (broken) => {
+    const { path, id } = install(home);
+    recordDelivery(claude, id, undefined, home);
+    expect(hookReadiness(claude, path, home).state).toBe("active");
+    writeFileSync(join(home, "hook-pairings.json"), broken);
+    const read = hookReadiness(claude, path, home);
+    expect(read).toMatchObject({ configured: true, managed: true, mode: "assist", state: "invalid", sessions: [] });
+    expect(read.next).toContain("hook-pairings.json");
+    expect(read.next).not.toContain("Settings file");
+    expect(managedHookRow(claude, { home, env: { ...process.env, HOME: userHome } })).toMatchObject({ state: "invalid", next: read.next });
+  });
+
+  it("is the one in the Staple home asked about", () => {
+    const other = join(root, "other-home");
+    mkdirSync(other);
+    const { path, id } = install(other);
+    writeFileSync(join(other, "hook-pairings.json"), rows(id));
+    writeFileSync(join(home, "hook-pairings.json"), "{not json");
+    expect(hookReadiness(claude, path, other)).toMatchObject({ state: "ready", sessions: [expect.objectContaining({ code: "aaaaaaaa" })] });
+  });
+});
+
+describe("whether an agent is on this machine", () => {
+  it("takes more than ~/.gemini for Gemini CLI, which Antigravity and shared profiles create too", () => {
+    mkdirSync(join(userHome, ".gemini", "config"), { recursive: true });
+    const tools = join(root, "tools");
+    mkdirSync(tools);
+    const detected = (name: string) => managedHookRow(HOOK_PROVIDERS[name]!, { home, env: { HOME: userHome, PATH: tools } }).detected;
+    expect(detected("gemini")).toBe(false);
+    expect(detected("antigravity")).toBe(true);
+    writeFileSync(join(tools, "gemini"), "#!/bin/sh\n", { mode: 0o755 });
+    expect(detected("gemini")).toBe(true);
+  });
+});
+
+describe("the local probe", () => {
+  it.each(["claude", "gemini", "antigravity", "copilot"])("runs the command %s's settings entry holds, not another of its strings", (name) => {
+    const env = { ...process.env, HOME: userHome };
+    const staple = join(root, "staple");
+    writeFileSync(staple, `#!/bin/sh\nexec '${process.execPath}' ${cliNodeArgs([]).map((arg) => `'${arg}'`).join(" ")} "$@"\n`, { mode: 0o755 });
+    applyHookPlan(planHookChange({ provider: name, action: "install", mode: "observe", home, env, staple }), { home, env, staple, runProbe: false });
+
+    expect(probeHook({ provider: name, home, env })).toMatchObject({ ok: true, message: null });
+    expect(managedHookRow(HOOK_PROVIDERS[name]!, { home, env })).toMatchObject({ state: "ready", next: "Installed and verified locally. Waiting for the first live turn." });
   });
 });

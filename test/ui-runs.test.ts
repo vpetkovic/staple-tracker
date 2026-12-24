@@ -124,7 +124,7 @@ describe("GET /api/runs", () => {
     expect(entry).toBeDefined();
     expect(Object.keys(entry).sort()).toEqual(["agentSession", "decision", "driver", "facts", "goal", "instructionsChanged", "issues", "overlapPolicy", "run", "scopeProgress", "title", "workspace"]);
     expect(entry.overlapPolicy).toBe("warn");
-    expect(entry).toMatchObject({ agentSession: { state: "unpaired", checkpoint: "missing", ref: taken, reminders: false } });
+    expect(entry).toMatchObject({ agentSession: { state: "unreported", checkpoint: "missing", ref: taken, reminders: false } });
     // Named after its scope, and every issue it names with its status and title (core/run-references.ts).
     expect(entry.title).toBe("reader epic");
     expect(entry.issues.find((issue) => issue.identifier === taken)).toMatchObject({ title: expect.stringMatching(/^reader child /), category: "active" });

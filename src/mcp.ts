@@ -98,6 +98,7 @@ import type { CrossBlockerState } from "./core/hub.js";
 import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
 import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
+import { attachHolderSession } from "./core/session-identity.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
 import { unifiedWorkflowOn } from "./core/unified-workflow.js";
@@ -2393,7 +2394,13 @@ server.registerTool(
     annotations: { title: "Checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   ({ ref, done, next, filesTouched, branch, actor, ws }) =>
-    run(() => writeCheckpoint(storeFor(ws), ref, { done, next, filesTouched, ...(branch !== undefined ? { branch } : {}) }, requireActor(actor))),
+    run(() => {
+      const store = storeFor(ws);
+      const who = requireActor(actor);
+      const checkpoint = writeCheckpoint(store, ref, { done, next, filesTouched, ...(branch !== undefined ? { branch } : {}) }, who);
+      attachHolderSession(store, ref, who, { clientName: server.server.getClientVersion()?.name });
+      return checkpoint;
+    }),
 );
 
 server.registerTool(
@@ -2979,14 +2986,12 @@ server.registerTool(
   },
   ({ ref, body, actor, author, author_type, idempotency_key, ws }) =>
     run(() => {
-      const { comment, replayed } = storeFor(ws).addCommentResult(
-        ref,
-        body,
-        requireActor(actor, author),
-        author_type ?? "agent",
-        { idempotencyKey: idempotency_key },
-      );
-      return { ...comment, replayed, ...worklogNudge(storeFor(ws), ref, comment.author) };
+      const store = storeFor(ws);
+      const who = requireActor(actor, author);
+      const { comment, replayed } = store.addCommentResult(ref, body, who, author_type ?? "agent", { idempotencyKey: idempotency_key });
+      // A replay writes nothing now, so it says nothing about who holds the ticket now.
+      if (!replayed) attachHolderSession(store, ref, who, { clientName: server.server.getClientVersion()?.name });
+      return { ...comment, replayed, ...worklogNudge(store, ref, comment.author) };
     }),
 );
 

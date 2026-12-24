@@ -12,6 +12,7 @@
  * The pieces sit in different places per layout (header or phone dock), so
  * they share one controller from `useIssueActions`: one busy latch and one refusal.
  */
+import { sessionWords } from "@/lib/agent-session";
 import { labEnabled } from "@/lib/labs";
 import { openRelate } from "@/lib/shell-events";
 import { Bot, Check, ChevronDown, CircleAlert, Copy, Ellipsis, GitFork, GitMerge, Hand, Hourglass, Info, Loader2, LogOut, MessageSquare, Radio, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
@@ -811,33 +812,27 @@ function AutopilotLine({ mark }: { mark: AutopilotMark }) {
   );
 }
 
-const SESSION_STATE: Record<NonNullable<IssueDetail["agentSession"]>["state"], string> = {
-  unpaired: "no hook pairing",
-  paired: "paired",
-  paused: "paused",
-  ended: "last session",
-};
-
-/** The agent session on this ticket: who, its pairing, and what its checkpoint still needs. */
-function SessionLine({ session }: { session: NonNullable<IssueDetail["agentSession"]> }) {
-  const { provider, model, code, checkpoint, usage, state } = session;
+/** The agent session on this ticket: who, whether it is connected, and what its checkpoint still needs. */
+export function SessionLine({ session }: { session: NonNullable<IssueDetail["agentSession"]> }) {
+  const { provider, model, code, checkpoint, usage } = session;
+  const { label, hint, live } = sessionWords(session);
   const needsCheckpoint = checkpoint && checkpoint !== "current";
   const lines = [
     needsCheckpoint ? `Checkpoint ${checkpoint}: capture Done, Next and Files touched for ${session.ref} (staple checkpoint --help).` : null,
-    state === "unpaired" ? "Continue manually or check staple run hook status." : null,
+    hint,
     usage ? `Session total ${usage.tokens === null ? "unknown" : `${usage.tokens.toLocaleString()} tokens`}${usage.cost ? ` · ${usage.cost.amount} ${usage.cost.currency}` : ""}, which may include other tasks.` : null,
   ].filter(Boolean);
   return (
     <DetailNotice
-      tone={state === "paired" ? "live" : "neutral"}
+      tone={live ? "live" : "neutral"}
       icon={<Bot />}
       data-agent-session=""
       title={
         <>
-          <strong className="font-medium">{provider ?? "Agent session"}</strong>
+          <strong className="font-medium">{provider ?? "Agent"}</strong>
           {model ? ` · ${model}` : ""}
           {code ? <span className="text-text-secondary"> · …{code}</span> : null}
-          <span className="text-text-secondary"> · {SESSION_STATE[state]}</span>
+          <span className="text-text-secondary"> · {label}</span>
         </>
       }
       detail={lines.length ? lines.join(" ") : undefined}

@@ -259,6 +259,17 @@ export function transitionsOf(db: DatabaseSync, attemptId: string): AttemptTrans
   );
 }
 
+/** The session an attempt runs in now: the one named last, by a later re-claim or attachment, else at checkout. */
+export function latestSessionOf(
+  harness: AttemptRecord["harness"],
+  transitions: readonly AttemptTransition[],
+): { harness: string | null; sessionRef: string; model: string | null } | null {
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  const added = transitions.filter((t) => t.kind === "attempt_session_added" && text(t.detail.sessionRef) !== null).at(-1)?.detail;
+  if (added) return { harness: text(added.harness) ?? harness?.name ?? null, sessionRef: text(added.sessionRef)!, model: text(added.model) };
+  return harness?.sessionRef ? { harness: harness.name, sessionRef: harness.sessionRef, model: harness.model ?? null } : null;
+}
+
 export function readTransition(db: DatabaseSync, id: string): AttemptTransition | null {
   const row = stmt(db, "SELECT * FROM attempt_transitions WHERE id = ?").get(id) as TransitionRow | undefined;
   return row ? toTransition(row) : null;

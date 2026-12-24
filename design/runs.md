@@ -551,7 +551,9 @@ database, the actor): the session may `cd` into a worktree the workspace cannot
 be found from, and a file needs no migration. The session id is `--session`,
 else the variable the CLI exports to the agent's shell commands (Claude Code:
 `CLAUDE_CODE_SESSION_ID`, which the docs say "matches the session_id field in
-the hook JSON input and is updated on /clear"; Gemini CLI: `GEMINI_SESSION_ID`,
+the hook JSON input and is updated on /clear"; Codex: `CODEX_THREAD_ID`, or
+`CODEX_SESSION_ID`, and neither when the two disagree; Antigravity:
+`ANTIGRAVITY_CONVERSATION_ID`; Gemini CLI: `GEMINI_SESSION_ID`,
 documented for hooks). A CLI that exports none gets a **pending** binding: the
 directory `bind` ran in, claimed by that provider's next stop whose session
 works there or below it (never above it: a session in `$HOME` is not the one

@@ -22,20 +22,26 @@
  *     (`cloud-emitter-payloads.test.ts`).
  *
  * `STAPLE_HOME` is removed too, and the isolated home sets it again to the run's own.
+ *
+ * The variables agent CLIs export their session id in go as well: a checkout reads them
+ * (`src/core/session-identity.ts`), so a suite started by an agent would record that agent's
+ * session on every attempt a test opens.
  */
 
 /** The opt-ins a person may export for a run; everything else named `STAPLE_*` is dropped. */
 export const SUITE_OPT_INS: readonly string[] = ["STAPLE_LIVE_SYNC", "STAPLE_LIVE_ENDPOINT", "STAPLE_WRITE_EMITTED_PAYLOADS"];
 
+const AGENT_SESSION_ENV = ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "GEMINI_SESSION_ID"];
+
 export function keepsStapleVariable(name: string): boolean {
   return name.startsWith("STAPLE_TEST_") || SUITE_OPT_INS.includes(name);
 }
 
-/** Deletes every inherited `STAPLE_*` variable the suite does not own, in place. Returns the names removed. */
+/** Deletes every inherited `STAPLE_*` variable the suite does not own, and any agent's session id, in place. Returns the names removed. */
 export function scrubInheritedStapleEnv(env: NodeJS.ProcessEnv = process.env): string[] {
   const removed: string[] = [];
   for (const name of Object.keys(env)) {
-    if (!name.startsWith("STAPLE_") || keepsStapleVariable(name)) continue;
+    if (!AGENT_SESSION_ENV.includes(name) && (!name.startsWith("STAPLE_") || keepsStapleVariable(name))) continue;
     delete env[name];
     removed.push(name);
   }

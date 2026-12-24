@@ -1,11 +1,12 @@
 import { CircleCheck, CircleAlert } from "lucide-react";
+import { sessionWords } from "@/lib/agent-session";
 import type { AgentSession } from "@/lib/types";
 
 export function AgentSessionStatus({ session }: { session: AgentSession }) {
-  const { provider, model, code, checkpoint, usage, state, seen } = session;
+  const { provider, model, code, checkpoint, usage, seen } = session;
   const needsUpdate = checkpoint && checkpoint !== "current";
   const CheckpointIcon = needsUpdate ? CircleAlert : CircleCheck;
-  const labels = { unpaired: "No hook pairing", paired: "Paired", paused: "Paused", ended: "Last session" };
+  const { label, hint, live } = sessionWords(session);
   return (
     <section
       data-agent-session=""
@@ -17,8 +18,8 @@ export function AgentSessionStatus({ session }: { session: AgentSession }) {
         {model && <span>{model}</span>}
         {code && <code>…{code}</code>}
         <span className="ml-auto inline-flex items-center gap-1.5 text-caption font-medium">
-          {state === "paired" && <span className="size-1.5 rounded-full bg-[var(--plain-ok-fg)]" aria-hidden />}
-          {labels[state]}
+          {live && <span className="size-1.5 rounded-full bg-[var(--plain-ok-fg)]" aria-hidden />}
+          {label}
         </span>
       </div>
       {seen && (
@@ -39,11 +40,7 @@ export function AgentSessionStatus({ session }: { session: AgentSession }) {
           )}
         </div>
       )}
-      {state === "unpaired" && (
-        <div>
-          Continue manually or check <code>staple run hook status</code>.
-        </div>
-      )}
+      {hint && <div>{hint}</div>}
       {usage && (
         <div className="border-t border-border pt-2">
           <span className="font-medium text-foreground">ACP session total</span> · {usage.tokens === null ? "Tokens unknown" : usage.tokens.toLocaleString() + " tokens"}

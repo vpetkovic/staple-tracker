@@ -75,7 +75,7 @@ describe("/api/hooks management and /api/usage", () => {
     const initial = await api("/api/hooks");
     expect(initial.status).toBe(200);
     const agy = initial.body.hooks.find((h: any) => h.provider === "antigravity");
-    expect(agy).toMatchObject({ detected: true, configured: false, state: "absent", availableModes: ["observe", "autopilot"] });
+    expect(agy).toMatchObject({ detected: true, configured: false, state: "absent", availableModes: ["observe", "assist", "autopilot"], pairing: true });
 
     // Plan install (writes nothing)
     const planned = await api("/api/hooks/plan", { provider: "antigravity", action: "install", mode: "observe" });

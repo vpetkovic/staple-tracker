@@ -28,7 +28,9 @@ session-wide values. Only account-limit readings enter budget forecasts.
 - **Attempts** open and end as side effects of the claim verbs: `checkout`
   (MCP `checkout_task`), `status`/`done` (`update_task`) and `release`
   (`release_task`). Pass `--harness`, `--harness-session`, `--model`, `--provider` and
-  `--account` to say which harness and account did the work.
+  `--account` to say which harness and account did the work. Left out, the harness
+  and session come from the ACP bridge, else from the session variable the agent
+  CLI exports (`src/core/session-identity.ts`), unless it names more than one agent.
 - An agent reports on the attempt it holds with `staple attempt
   pause|resume|milestone|heartbeat|interrupt` (MCP `record_attempt_event`). A coordinator
   opens an orchestrator attempt with `staple attempt open <ref> --role
@@ -542,7 +544,7 @@ each emitting one local event of the same name:
 | `attempt_paused` | `running` → `paused` | the holder | `reason`: `checkpoint_before_reset`, `awaiting_reset`, `awaiting_input`, `operator`, `other` |
 | `attempt_resumed` | `paused` → `running` | the holder | `reason`, optional |
 | `attempt_interrupted` | `running`/`paused` → `ended` | a report (`staple attempt interrupt`) or an inferring mutation | `reason`. A report may give only `provider_limit`, `harness_exit`, `operator_stop` or `unknown`. `claim_stolen` and `released_stale` are written only by the mutations they name, and a report that gives one is refused with `validation`. The orphan reasons are written only by the [stored orphan end](#orphaned-attempts-are-closed-at-read-time). |
-| `attempt_session_added` | `running`/`paused` → unchanged | a re-claim by the same agent from a different harness session | the new `sessionRef`. Not an interruption: see [How an attempt opens](#how-an-attempt-opens) |
+| `attempt_session_added` | `running`/`paused` → unchanged | a re-claim by the same agent from a different harness session; the holder's comment, checkpoint or `run hook pair` when the attempt has no session yet | the new `sessionRef`. Not an interruption: see [How an attempt opens](#how-an-attempt-opens) |
 | `attempt_ended` | `running`/`paused` → `ended` | the claim-clearing mutation | `outcome`, `endReason` |
 
 **Pause and interruption are different on purpose.** A pause is planned, keeps

@@ -8,6 +8,7 @@
  * routes an attempt id there.
  */
 import { parseArgs } from "node:util";
+import { identityOptions } from "../core/session-identity.js";
 import type { WorkspaceStore } from "../core/store.js";
 import type { AttemptOptions, AttemptView } from "../core/telemetry/attempts.js";
 import { StapleError } from "../core/types.js";
@@ -34,16 +35,21 @@ export const ATTEMPT_END_OPTIONS = {
   reason: { type: "string" },
 } as const;
 
-/** The attempt options a command's parsed flags carry, or undefined when it names none. */
+/**
+ * The attempt options a command's parsed flags carry, completed with the agent session this
+ * shell belongs to (`session-identity.ts`); undefined when there is neither.
+ */
 export function attemptOptionsFrom(values: Record<string, unknown>): AttemptOptions | undefined {
   const text = (name: string): string | undefined => (typeof values[name] === "string" ? (values[name] as string) : undefined);
   refuseRole(text("role"));
   const options: AttemptOptions = {
-    ...(text("harness-session") !== undefined ? { harnessSession: text("harness-session") } : {}),
-    ...(text("harness") !== undefined ? { harness: text("harness") } : {}),
-    ...(text("model") !== undefined ? { model: text("model") } : {}),
-    ...(text("provider") !== undefined ? { provider: text("provider") } : {}),
-    ...(text("account") !== undefined ? { account: text("account") } : {}),
+    ...identityOptions({
+      ...(text("harness-session") !== undefined ? { harnessSession: text("harness-session") } : {}),
+      ...(text("harness") !== undefined ? { harness: text("harness") } : {}),
+      ...(text("model") !== undefined ? { model: text("model") } : {}),
+      ...(text("provider") !== undefined ? { provider: text("provider") } : {}),
+      ...(text("account") !== undefined ? { account: text("account") } : {}),
+    }),
     ...(text("attempt-key") !== undefined ? { idempotencyKey: text("attempt-key") } : {}),
     ...(text("outcome") !== undefined ? { outcome: text("outcome") } : {}),
     ...(text("reason") !== undefined ? { reason: text("reason") } : {}),

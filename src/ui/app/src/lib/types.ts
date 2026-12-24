@@ -1254,12 +1254,13 @@ export interface IssueAttachment {
   createdAt: string;
 }
 
-/** GET /api/issue */
+/** GET /api/issue. What each `state` and `assist` means: `taskSession` in `src/core/hook-pairing.ts`. */
 export interface AgentSession {
   provider: string | null;
   model: string | null;
   code: string | null;
-  state: "unpaired" | "paired" | "paused" | "ended";
+  state: "connected" | "paused" | "identified" | "observe_only" | "unreported" | "ended";
+  assist: "on" | "off" | "unsupported" | null;
   ref: string;
   checkpoint: "missing" | "incomplete" | "behind" | "current" | null;
   reminders: boolean;

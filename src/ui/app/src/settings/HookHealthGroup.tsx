@@ -180,18 +180,18 @@ function SetupDetails({ row }: { row: ManagedHookRow }) {
             {row.pairing ? (
               <>
                 {" "}
-                Use <code>--assist</code> instead of <code>--observe</code> for pairing.
+                Use <code>--assist</code> instead of <code>--observe</code> to connect sessions to tickets.
               </>
             ) : null}
           </p>
         ) : null}
         {row.mode === "assist" ? (
           <p>
-            {row.sessionCount} recent or paired. Pair one with <code>staple run hook pair &lt;ticket&gt; --provider {row.provider} --code &lt;code&gt;</code>; the codes are in{" "}
+            {row.sessionCount} recent or connected. A session connects to the ticket it checked out. Pair another with <code>staple run hook pair &lt;ticket&gt; --provider {row.provider} --code &lt;code&gt;</code>; the codes are in{" "}
             <code>staple run hook status {row.provider}</code>. Add <code>--remind</code> for checkpoint prompts.
           </p>
         ) : row.pairing && row.managed ? (
-          <p>Pairing a session with a ticket needs Assist mode.</p>
+          <p>Connecting a session to its ticket needs Assist mode.</p>
         ) : null}
         {row.managed ? (
           <p>

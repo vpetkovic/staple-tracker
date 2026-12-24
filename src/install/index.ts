@@ -117,7 +117,6 @@ export {
 
 export {
   applyInstallDefaults,
-  defaultHookMode,
   previewInstallDefaults,
   type HookDefaultPreview,
   type HookDefaultResult,

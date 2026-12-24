@@ -1,11 +1,16 @@
-import { mkdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { rememberInstall } from "../src/core/hook-installation.js";
+import { rememberInstall, type HookMode } from "../src/core/hook-installation.js";
 import { assistStop, pairHook, recentSessions, taskSession } from "../src/core/hook-pairing.js";
 import { bindBudgetSource, setBudgetCapture } from "../src/core/telemetry/budget-config.js";
-import { HOOK_PROVIDERS } from "../src/core/run-hook-providers.js";
-import type { WorkspaceStore } from "../src/core/store.js";
+import { HOOK_PROVIDERS, type HookInstallScope, type HookProvider } from "../src/core/run-hook-providers.js";
+import { attachHolderSession } from "../src/core/session-identity.js";
+import { openDb } from "../src/core/db.js";
+import { migrateWorkspace } from "../src/core/schema.js";
+import { WorkspaceStore } from "../src/core/store.js";
+import { AttemptLedger } from "../src/core/telemetry/attempts.js";
+import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { assertHandoffWorklog, holderWorklog } from "../src/core/worklog-standing.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { removeDir, tempDir } from "./fixtures/characterize-support.js";
@@ -22,6 +27,8 @@ beforeEach(() => {
   root = tempDir("pairing");
   vi.stubEnv("STAPLE_HOME", join(root, "home"));
   vi.stubEnv("STAPLE_RUN_TICKET", "");
+  // Hook settings are read from the user's own home as well.
+  vi.stubEnv("HOME", join(root, "user"));
   store = initWorkspace({ dir: root }).store;
 });
 afterEach(() => {
@@ -31,7 +38,17 @@ afterEach(() => {
   removeDir(root);
 });
 
-describe.each(["claude", "codex"])("%s assistance", (name) => {
+/** A managed hook in the settings file `provider` reads at `scope`. */
+function installHook(provider: HookProvider, mode: HookMode, scope: HookInstallScope = "project"): void {
+  const path = provider.settingsPath(scope, root, process.env)!;
+  const id = "c".repeat(32);
+  const entry = provider.entry(`staple run hook ${provider.command} --${mode} ${id}`);
+  rememberInstall(provider, id, mode, path, entry);
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, JSON.stringify(provider.eventPath.reduceRight<unknown>((inner, key) => ({ [key]: inner }), [entry])));
+}
+
+describe.each(["claude", "codex", "antigravity"])("%s assistance", (name) => {
   const provider = HOOK_PROVIDERS[name]!;
   const stop = () =>
     assistStop(
@@ -68,7 +85,7 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     const answer = stop();
     expect(holderWorklog(store, ref, actor)).toEqual(before);
     const summary = taskSession(store, issue.id);
-    expect(summary).toMatchObject({ checkpoint: state, state: "paired", model: "fixture-model", usage: null });
+    expect(summary).toMatchObject({ checkpoint: state, state: "connected", model: "fixture-model", usage: null });
     expect(JSON.stringify(summary)).not.toContain(root);
     expect(readFileSync(join(root, "home", "hook-pairings.json"), "utf8")).not.toContain(session);
     if (state === "current") expect(answer.action).toBe("allow");
@@ -82,7 +99,7 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     expect(store.attemptSummary(ref).count).toBe(1);
   });
 
-  it("uses only a consented binding from the Stop environment, even when the pairing shell differs", () => {
+  it.skipIf(name === "antigravity")("uses only a consented binding from the Stop environment, even when the pairing shell differs", () => {
     const home = join(root, "home");
     const variable = name === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
     setBudgetCapture(home, true);
@@ -134,7 +151,9 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     rememberInstall(provider, other, "assist", "fixture2", {});
     assistStop(provider, other, { session, cwd: root, continuing: false, subagent: false }, { maxBlocks: 5, maxRepeats: 2 });
     expect(pairHook(provider, { code }).paired).toBe(false);
-    expect(recentSessions(other)).toEqual([]);
+    // The pairing ends in both scopes. The Stop that arrived through the second had connected the session itself.
+    expect(recentSessions(installation)).toEqual([expect.objectContaining({ paired: false, reminders: false })]);
+    expect(recentSessions(other)).toEqual([expect.objectContaining({ paired: false, reminders: false, connected: true })]);
     expect(stop().action).toBe("allow");
   });
 
@@ -155,7 +174,7 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
       const task = store.createIssue({ title: "Target" });
       store.checkoutIssue(task.id, actor);
       const first = second.createIssue({ title: "Other workspace" });
-      second.checkoutIssue(first.id, "other", undefined, { attempt: { harness: name === "claude" ? "claude_code" : "codex", harnessSession: session } });
+      second.checkoutIssue(first.id, "other", undefined, { attempt: { harness: provider.harness, harnessSession: session } });
       stop();
       expect(() => pair(task.identifier)).toThrow(/another active worker/);
       second.releaseIssue(first.id);
@@ -171,7 +190,7 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     const second = initWorkspace({ dir, slug: "offline" }).store;
     try {
       const first = second.createIssue({ title: "Unavailable workspace" });
-      second.checkoutIssue(first.id, "other", undefined, { attempt: { harness: name === "claude" ? "claude_code" : "codex", harnessSession: session } });
+      second.checkoutIssue(first.id, "other", undefined, { attempt: { harness: provider.harness, harnessSession: session } });
     } finally {
       second.db.close();
     }
@@ -194,6 +213,125 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     stop();
     pairHook(provider, { session }, { store, actor: "other", ref: task.identifier, remind: true });
     expect(taskSession(store, task.id, run.id)).toBeUndefined();
+  });
+
+  it("connects a session that checked out to its ticket on the first stop, without a pairing and without blocking", () => {
+    const task = store.createIssue({ title: "One turn" });
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: session } });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "identified", provider: provider.label, code: expect.stringMatching(/^[a-f0-9]{8}$/), seen: null });
+    // The worklog is missing: only a pairing made with --remind would ask for it.
+    expect(stop()).toEqual({ action: "allow", why: "unbound", message: null });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", model: "fixture-model", checkpoint: "missing", reminders: false, seen: expect.any(String) });
+    expect(recentSessions(installation)).toEqual([expect.objectContaining({ connected: true, paired: false })]);
+    // A turn far longer than the pairing window is still the same connected session.
+    vi.setSystemTime(Date.now() + 26 * 3600_000);
+    expect(taskSession(store, task.id)?.state).toBe("connected");
+    store.recordAttemptEvent(task.id, "pause", actor, { reason: "operator" });
+    expect(taskSession(store, task.id)?.state).toBe("paused");
+    store.recordAttemptEvent(task.id, "resume", actor);
+    store.releaseIssue(task.id);
+    expect(taskSession(store, task.id)?.state).toBe("ended");
+    stop();
+    expect(recentSessions(installation)).toEqual([expect.objectContaining({ connected: false })]);
+  });
+
+  it("connects one session's tickets across workspaces, and only the open ones", () => {
+    const dir = join(root, "second");
+    mkdirSync(dir);
+    const second = initWorkspace({ dir, slug: "second" }).store;
+    try {
+      const attempt = { harness: provider.harness, harnessSession: session };
+      const here = store.createIssue({ title: "Here" });
+      const there = second.createIssue({ title: "There" });
+      const other = second.createIssue({ title: "Another session" });
+      store.checkoutIssue(here.id, actor, undefined, { attempt });
+      second.checkoutIssue(there.id, "other", undefined, { attempt });
+      second.checkoutIssue(other.id, "third", undefined, { attempt: { ...attempt, harnessSession: "someone-else" } });
+      stop();
+      expect(taskSession(store, here.id)?.state).toBe("connected");
+      expect(taskSession(second, there.id)?.state).toBe("connected");
+      expect(taskSession(second, other.id)?.state).toBe("identified");
+    } finally {
+      second.db.close();
+    }
+  });
+
+  it("keeps a pairing's reminders a choice on a connected session, and unpair returns to the plain connection", () => {
+    const task = store.createIssue({ title: "Override" });
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: session } });
+    stop();
+    pair(task.identifier);
+    expect(taskSession(store, task.id)?.reminders).toBe(true);
+    expect(stop().action).toBe("block");
+    pairHook(provider, { session });
+    // Straight away, before another stop: unpairing ends the reminders, not the connection.
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", reminders: false });
+    expect(stop().action).toBe("allow");
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", reminders: false });
+  });
+
+  it("follows the session that re-claimed the ticket, not the one that stopped before it", () => {
+    const code = (raw: string) => sessionRefOf(provider.harness, raw).slice(-8);
+    const claimFrom = (harnessSession: string) => {
+      vi.setSystemTime(Date.now() + 1000);
+      store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession } });
+    };
+    const task = store.createIssue({ title: "Two sessions" });
+    claimFrom(session);
+    stop();
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", code: code(session) });
+
+    claimFrom("second");
+    expect(taskSession(store, task.id)).toMatchObject({ state: "identified", code: code("second"), model: null, seen: null });
+    // The first session is still open somewhere, and its stops say nothing about this ticket.
+    stop();
+    expect(taskSession(store, task.id)).toMatchObject({ state: "identified", code: code("second") });
+    assistStop(provider, installation, { session: "second", cwd: root, continuing: false, subagent: false }, { maxBlocks: 5, maxRepeats: 2 });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", code: code("second") });
+
+    claimFrom(session);
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", code: code(session) });
+    claimFrom("second");
+    store.releaseIssue(task.id);
+    expect(taskSession(store, task.id)).toMatchObject({ state: "ended", code: code("second"), assist: null });
+  });
+
+  it("names the last session of a ticket whose session was only known after checkout", () => {
+    const task = store.createIssue({ title: "Known later" });
+    store.checkoutIssue(task.id, actor);
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: session, model: "later-model" } });
+    store.releaseIssue(task.id);
+    expect(taskSession(store, task.id)).toMatchObject({ state: "ended", provider: provider.label, model: "later-model", code: sessionRefOf(provider.harness, session).slice(-8) });
+  });
+
+  it("keeps a valid pairing ahead of a later re-claim", () => {
+    const task = store.createIssue({ title: "Paired by hand" });
+    store.checkoutIssue(task.id, actor);
+    stop();
+    const { code } = pair(task.identifier);
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: "second" } });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "connected", code, reminders: true });
+  });
+
+  it("says when nobody reported a session, and when the installed hook only observes", () => {
+    const human = store.createIssue({ title: "By hand" });
+    store.checkoutIssue(human.id, actor);
+    expect(taskSession(store, human.id)).toMatchObject({ state: "unreported", provider: null, code: null });
+
+    installHook(provider, "observe");
+    const task = store.createIssue({ title: "Observed" });
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: session } });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "observe_only", assist: "off", provider: provider.label });
+  });
+
+  it("says whether an identified session has an assist hook to connect it", () => {
+    const task = store.createIssue({ title: "Identified" });
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness: provider.harness, harnessSession: session } });
+    expect(taskSession(store, task.id)).toMatchObject({ state: "identified", assist: "off" });
+    installHook(provider, "autopilot");
+    expect(taskSession(store, task.id)).toMatchObject({ state: "identified", assist: "off" });
+    installHook(provider, "assist", "user");
+    expect(taskSession(store, task.id)).toMatchObject({ state: "identified", assist: "on" });
   });
 
   it("refuses stale observations, expires live pairings and ignores late events", () => {
@@ -228,5 +366,93 @@ describe.each(["claude", "codex"])("%s assistance", (name) => {
     expect(stop().action).toBe("allow");
     expect(store.getIssue(next.id).checkoutAgent).toBeNull();
     expect(runs.get(run.id).tickets).toHaveLength(1);
+  });
+});
+
+describe("an agent whose sessions cannot be connected", () => {
+  const gemini = HOOK_PROVIDERS.gemini!;
+  const held = (harness: string) => {
+    const task = store.createIssue({ title: harness });
+    store.checkoutIssue(task.id, actor, undefined, { attempt: { harness, harnessSession: session } });
+    return task.id;
+  };
+
+  it("is said to be one, whether its hook is installed or not", () => {
+    const task = held("gemini");
+    expect(taskSession(store, task)).toMatchObject({ state: "identified", assist: "unsupported", provider: gemini.label });
+    installHook(gemini, "observe", "user");
+    expect(taskSession(store, task)).toMatchObject({ state: "observe_only", assist: "unsupported" });
+    // An agent without a stop hook here at all.
+    expect(taskSession(store, held("opencode"))).toMatchObject({ state: "identified", assist: "unsupported", provider: "opencode" });
+  });
+});
+
+it("reads only the user's hooks when the workspace has no database file", () => {
+  const db = openDb(":memory:");
+  migrateWorkspace(db);
+  const memory = new WorkspaceStore(db, "memory", "MEM");
+  const claude = HOOK_PROVIDERS.claude!;
+  const settingsPath = vi.spyOn(claude, "settingsPath");
+  try {
+    const task = memory.createIssue({ title: "In memory" });
+    memory.checkoutIssue(task.id, actor, undefined, { attempt: { harness: "claude_code", harnessSession: session } });
+    expect(taskSession(memory, task.id)).toMatchObject({ state: "identified" });
+    expect(settingsPath.mock.calls.map(([scope]) => scope)).toEqual(["user"]);
+  } finally {
+    settingsPath.mockRestore();
+    memory.db.close();
+  }
+});
+
+describe("one session claimed from two workspaces at once", () => {
+  const claude = HOOK_PROVIDERS.claude!;
+  const source = { env: { CLAUDE_CODE_SESSION_ID: session } };
+  const lock = () => join(root, "home", "hook-pairings.json.lock");
+  const sessionOf = (from: WorkspaceStore, id: string) => from.attemptSummary(id).current?.harness?.sessionRef ?? null;
+
+  it.each([
+    ["the holder's own write", (ref: string) => attachHolderSession(store, ref, actor, source)],
+    ["an explicit pairing", (ref: string) => void pairHook(claude, { session }, { store, actor, ref, remind: false })],
+  ])("belongs to the first of them, with %s under way", (_name, attach) => {
+    const dir = join(root, "second");
+    mkdirSync(dir);
+    const second = initWorkspace({ dir, slug: "second" }).store;
+    const ledger = AttemptLedger.prototype as unknown as { transition: (...args: unknown[]) => unknown };
+    const write = ledger.transition;
+    try {
+      const here = store.createIssue({ title: "Here" });
+      const there = second.createIssue({ title: "There" });
+      store.checkoutIssue(here.id, actor);
+      second.checkoutIssue(there.id, "other");
+      rememberInstall(claude, installation, "assist", "fixture", {});
+      assistStop(claude, installation, { session, cwd: root, continuing: false, subagent: false }, { maxBlocks: 5, maxRepeats: 2 });
+      // The other workspace's holder writes after this one was found free and before it is recorded.
+      const between = vi.spyOn(ledger, "transition").mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
+        attachHolderSession(second, there.id, "other", source);
+        return write.apply(this, args);
+      });
+      attach(here.identifier);
+      expect(between).toHaveBeenCalledTimes(1);
+      expect(sessionOf(store, here.id)).toBe(sessionRefOf("claude_code", session));
+      expect(sessionOf(second, there.id)).toBeNull();
+      expect(existsSync(lock())).toBe(false);
+      // And the index already says so to the next one.
+      attachHolderSession(second, there.id, "other", source);
+      expect(sessionOf(second, there.id)).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+      second.db.close();
+    }
+  });
+
+  it("goes unrecorded, without an error, while the lock is held elsewhere", () => {
+    const task = store.createIssue({ title: "Busy" });
+    store.checkoutIssue(task.id, actor);
+    writeFileSync(lock(), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    expect(() => attachHolderSession(store, task.id, actor, source)).not.toThrow();
+    expect(sessionOf(store, task.id)).toBeNull();
+    rmSync(lock());
+    attachHolderSession(store, task.id, actor, source);
+    expect(sessionOf(store, task.id)).toBe(sessionRefOf("claude_code", session));
   });
 });

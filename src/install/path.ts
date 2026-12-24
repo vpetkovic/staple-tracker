@@ -18,7 +18,7 @@
  * would make a future `uninstall` able to remove exactly what Staple added and
  * nothing else.
  */
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { StapleError } from "../core/types.js";
 import { defaultHome } from "../config/index.js";
@@ -42,6 +42,26 @@ export function isOnPath(dir: string, context: PathContext = {}): boolean {
     .split(delimiter)
     .filter((entry) => entry.length > 0)
     .some((entry) => resolve(entry) === target);
+}
+
+/** Is a command called `name` installed in some `PATH` directory? */
+export function commandOnPath(name: string, context: PathContext = {}): boolean {
+  const env = context.env ?? process.env;
+  const suffixes = (context.platform ?? process.platform) === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
+  return (env.PATH ?? "")
+    .split(delimiter)
+    .filter((entry) => entry.length > 0)
+    .some((entry) =>
+      suffixes.some((suffix) => {
+        try {
+          const file = join(entry, name + suffix);
+          accessSync(file, constants.X_OK);
+          return statSync(file).isFile();
+        } catch {
+          return false;
+        }
+      }),
+    );
 }
 
 /** Which shell's syntax to write, inferred from `$SHELL`. */

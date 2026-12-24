@@ -6,10 +6,11 @@
  *     stays opt-in under Plan limits. An existing `telemetry` block is left untouched so
  *     upgrades never overwrite an explicit opt-out.
  *  2. User-level agent hooks are installed for each supported agent CLI whose user config
- *     directory already exists on this machine (`~/.claude`, `~/.codex`, `~/.gemini`, etc.):
- *     `--assist` for pairing-capable providers (Claude Code, Codex CLI) and `--observe` for
- *     the rest. Existing managed or manual hooks are left untouched, and any per-provider
- *     problem becomes a warning rather than failing the runtime install.
+ *     directory already exists on this machine (`~/.claude`, `~/.codex`, etc.), and whose
+ *     executable does where that directory proves nothing (`HookProvider.executable`):
+ *     `--assist` where the provider supports it and `--observe` for the rest. Existing
+ *     managed or manual hooks are left untouched, and any per-provider problem becomes a
+ *     warning rather than failing the runtime install.
  */
 import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -17,8 +18,9 @@ import { basename, join } from "node:path";
 import { writeFileAtomic } from "../config/atomic.js";
 import { readConfig, updateConfig } from "../config/file.js";
 import { forgetInstall, managedEntry, rememberInstall, type HookMode } from "../core/hook-installation.js";
+import { agentInstalled, defaultHookModeFor } from "../core/hook-manager.js";
 import { shellQuote } from "../core/run-driver.js";
-import { HOOK_PROVIDERS, mergeHook, type HookProvider } from "../core/run-hook-providers.js";
+import { HOOK_PROVIDERS, mergeHook } from "../core/run-hook-providers.js";
 import { editTarget } from "../core/telemetry/collection/statusline.js";
 import { livePollingOn } from "../core/telemetry/config.js";
 import { nowIso } from "../core/types.js";
@@ -67,22 +69,8 @@ export interface InstallDefaultsResult {
   hooks: HookDefaultResult[];
 }
 
-const PAIRING_PROVIDERS = new Set(["claude", "codex"]);
-
-export function defaultHookMode(provider: HookProvider): HookMode {
-  return PAIRING_PROVIDERS.has(provider.name) ? "assist" : "observe";
-}
-
 function commandWord(value: string): string {
   return /^[A-Za-z0-9_./~-]+$/.test(value) ? value : shellQuote(value);
-}
-
-function directoryExists(path: string): boolean {
-  try {
-    return existsSync(path) && statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
 }
 
 function readSettingsObject(path: string): Record<string, unknown> {
@@ -140,10 +128,10 @@ function previewDetectedUserHooks(home: string, env: NodeJS.ProcessEnv, enabled:
   if (!enabled) return [];
   const results: HookDefaultPreview[] = [];
   for (const provider of Object.values(HOOK_PROVIDERS)) {
-    if (!directoryExists(provider.userRoot(env))) continue;
+    if (!agentInstalled(provider, env)) continue;
     const settingsPath = provider.settingsPath("user", "", env);
     if (settingsPath === null) continue;
-    const mode = defaultHookMode(provider);
+    const mode = defaultHookModeFor(provider);
     try {
       const target = editTarget(settingsPath);
       if ("problem" in target) {
@@ -173,10 +161,10 @@ function installDetectedUserHooks(home: string, staple: string, env: NodeJS.Proc
   if (!enabled) return [];
   const results: HookDefaultResult[] = [];
   for (const provider of Object.values(HOOK_PROVIDERS)) {
-    if (!directoryExists(provider.userRoot(env))) continue;
+    if (!agentInstalled(provider, env)) continue;
     const settingsPath = provider.settingsPath("user", "", env);
     if (settingsPath === null) continue;
-    const mode = defaultHookMode(provider);
+    const mode = defaultHookModeFor(provider);
     try {
       const target = editTarget(settingsPath);
       if ("problem" in target) {

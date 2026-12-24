@@ -693,9 +693,9 @@ describe("hook health", () => {
     expect(status().state).toBe("invalid");
     writeFileSync(join(custom, "settings.json"), "{}");
     ok(home, ["run", "hook", "install", "claude", "--user"], options);
-    expect(status().state).toBe("unverified");
+    expect(status()).toMatchObject({ state: "manual", lastDelivery: null });
     cli(home, ["run", "hook", "claude-stop"], { ...options, input: JSON.stringify(SAMPLE) });
-    expect(status()).toMatchObject({ state: "observed", lastDelivery: expect.any(String) });
+    expect(status()).toMatchObject({ state: "manual", lastDelivery: expect.any(String), lastError: null });
     cli(home, ["run", "hook", "claude-stop"], { ...options, input: "{private-data" });
     const report = status();
     expect(report.lastError).toBeTruthy();
@@ -768,7 +768,7 @@ describe("managed setup", () => {
     const hook = installed.command.split(" ").slice(4);
     expect(claudeStop(dir, {}, { args: hook }).answer).toBeNull();
     expect(runOf(dir, run).tickets).toEqual([]);
-    expect(ok(dir, ["run","hook","status","claude"]).providers[0]).toMatchObject({ state: "observed", mode: "observe" });
+    expect(ok(dir, ["run","hook","status","claude"]).providers[0]).toMatchObject({ state: "active", mode: "observe" });
     const updated = JSON.parse(readFileSync(installed.path, "utf8"));
     updated.hooks.Stop.push({ manual: true });
     updated.extra = 1;
@@ -852,7 +852,7 @@ describe("Codex pairing", () => {
     stop("same-dir-one");
     const chosen = status().sessions[0].code;
     stop("same-dir-two");
-    expect(status()).toMatchObject({state:"ambiguous",trust:"unknown"});
+    expect(status()).toMatchObject({ state: "active", trust: "unknown", next: expect.stringContaining("2 recent sessions") });
     const args = ["run","hook","pair",ref!,"--provider","codex","--remind"];
     expect(cli(dir,args).status).not.toBe(0);
     expect(ok(dir,[...args,"--code",chosen]).attached).toBe(true);
@@ -863,5 +863,113 @@ describe("Codex pairing", () => {
     ok(dir, ["run","hook","remove","codex","--user","--yes"]);
     expect(stop("same-dir-one")).not.toContain("checkpoint");
     expect(status().sessions).toEqual([]);
+  });
+});
+
+describe("an assist hook on a session bound to a run", () => {
+  const assist = (dir: string, provider = "claude") => ok(dir, ["run", "hook", "install", provider, "--assist", "--user"]).command.split(" ").slice(4) as string[];
+
+  it("hands the session the run's tickets, then goes back to assisting when the run ends", () => {
+    const { dir, epic, refs: [ref] } = workspace(["task"]);
+    const args = assist(dir);
+    const run = startAndBind(dir, epic);
+    expect(claudeStop(dir, {}, { args }).answer).toMatchObject({ decision: "block", reason: expect.stringContaining(ref!) });
+    expect(runOf(dir, run).tickets).toHaveLength(1);
+    // The stop was the session's too, whatever answered it.
+    expect(ok(dir, ["run", "hook", "status", "claude"]).providers[0]).toMatchObject({ state: "active", lastDelivery: expect.any(String), sessions: [expect.any(Object)] });
+    ok(dir, ["run", "stop", run]);
+    expect(claudeStop(dir, {}, { args }).answer?.systemMessage).toContain("ended");
+    expect(claudeStop(dir, {}, { args }).answer).toBeNull();
+    expect(bindingFiles()).toEqual([]);
+  });
+
+  it("claims a pending binding made in its directory", () => {
+    const { dir, epic } = workspace(["task"]);
+    const args = assist(dir);
+    ok(dir, ["run", "start", "--scope", epic]);
+    expect(ok(dir, ["run", "hook", "bind"])).toMatchObject({ pending: true });
+    expect(claudeStop(dir, {}, { args }).answer?.decision).toBe("block");
+  });
+
+  it.each([
+    ["contradicts the exported session", { hook_event_name: "Stop", stop_hook_active: false }, "another-session"],
+    ["is empty", null, "sess-1"],
+    ["is untagged", { stop_hook_active: false }, "sess-1"],
+    ["does not say whether it continues", { hook_event_name: "Stop" }, "sess-1"],
+  ])("neither advances a run nor claims a binding on a stop that %s", (_why, fields, exported) => {
+    const { dir, epic, refs: [ref] } = workspace(["task"]);
+    const args = assist(dir);
+    const stop = () => {
+      const input = JSON.stringify(fields === null ? {} : { session_id: "sess-1", cwd: dir, ...fields });
+      expect(cli(dir, ["run", "hook", "claude-stop", ...args], { input, env: { CLAUDE_CODE_SESSION_ID: exported } })).toMatchObject({ status: 0, stdout: "" });
+    };
+    const untouched = () => {
+      expect(runOf(dir, run).tickets).toEqual([]);
+      expect(issue(dir, ref!).checkoutAgent).toBeNull();
+      expect(ok(dir, ["run", "hook", "status", "claude"]).providers[0]).toMatchObject({ lastDelivery: null, sessions: [] });
+    };
+    const run = startAndBind(dir, epic);
+    const bound = bindingFiles();
+    stop();
+    untouched();
+    expect(bindingFiles()).toEqual(bound);
+
+    ok(dir, ["run", "hook", "unbind", "--session", "sess-1"]);
+    expect(ok(dir, ["run", "hook", "bind"])).toMatchObject({ pending: true });
+    const pending = bindingFiles();
+    stop();
+    untouched();
+    expect(bindingFiles()).toEqual(pending);
+    // The binding is still there for the real stop.
+    expect(claudeStop(dir, {}, { args }).answer).toMatchObject({ decision: "block", reason: expect.stringContaining(ref!) });
+  });
+
+  it("binds a Codex session by the id its tool shells export, and by directory when the two names disagree", () => {
+    const { dir, epic } = workspace(["task"]);
+    ok(dir, ["run", "start", "--scope", epic]);
+    const bind = ["run", "hook", "bind", "--provider", "codex"];
+    expect(ok(dir, bind, { env: { CODEX_THREAD_ID: "one", CODEX_SESSION_ID: "two" } })).toMatchObject({ pending: true });
+    ok(dir, ["run", "hook", "unbind", "--provider", "codex"]);
+    expect(ok(dir, bind, { env: { CODEX_THREAD_ID: "thread-1" } })).toMatchObject({ pending: false, session: "thread-1" });
+  });
+});
+
+describe("Antigravity assistance", () => {
+  it("connects on its own payload, reminds in its own words when asked, and lets other turns end", () => {
+    const { dir, refs: [ref] } = workspace(["task"]);
+    const { command } = ok(dir, ["run", "hook", "install", "antigravity", "--assist", "--user"]);
+    const env = { ANTIGRAVITY_CONVERSATION_ID: "conv-1" };
+    ok(dir, ["checkout", ref!], { env });
+    const { continuationActive: _omitted, ...payload } = fixture("antigravity-stop.json") as Record<string, unknown>;
+    const stop = (extra: Record<string, unknown> = {}) =>
+      JSON.parse(cli(dir, command.split(" ").slice(1), { input: JSON.stringify({ ...payload, conversationId: "conv-1", cwd: dir, ...extra }) }).stdout);
+    const row = () => ok(dir, ["run", "hook", "status", "antigravity"]).providers[0];
+
+    expect(stop({ conversationId: 7 })).toEqual({ decision: "allow" });
+    expect(row().sessions).toEqual([]);
+    // Protojson drops a false continuationActive; the turn still counts.
+    expect(stop()).toEqual({ decision: "allow" });
+    expect(row()).toMatchObject({ state: "active", pairing: true, sessions: [expect.objectContaining({ connected: true, paired: false })] });
+    ok(dir, ["run", "hook", "pair", ref!, "--provider", "antigravity", "--remind"], { env });
+    expect(stop()).toMatchObject({ decision: "continue", reason: expect.stringContaining("staple checkpoint") });
+    checkpoint(dir, ref!);
+    expect(stop({ continuationActive: true })).toEqual({ decision: "allow" });
+  });
+
+  it.each(["false", 0, null, {}, []])("refuses a stop whose continuationActive is %j", (continuationActive) => {
+    const { dir, epic } = workspace(["task"]);
+    const { command } = ok(dir, ["run", "hook", "install", "antigravity", "--assist", "--user"]);
+    const run = ok(dir, ["run", "start", "--scope", epic]).id as string;
+    ok(dir, ["run", "hook", "bind", "--provider", "antigravity", "--session", "conv-1"]);
+    const input = JSON.stringify({ ...fixture("antigravity-stop.json"), conversationId: "conv-1", cwd: dir, continuationActive });
+    expect(JSON.parse(cli(dir, command.split(" ").slice(1), { input }).stdout)).toEqual({ decision: "allow" });
+    expect(ok(dir, ["run", "hook", "status", "antigravity"]).providers[0]).toMatchObject({ lastDelivery: null, sessions: [] });
+    expect(runOf(dir, run).tickets).toEqual([]);
+  });
+
+  it("is refused where the provider cannot assist, naming the ones that can", () => {
+    const refused = cli(home, ["run", "hook", "install", "gemini", "--assist"]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain("claude, codex, antigravity");
   });
 });

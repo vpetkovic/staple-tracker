@@ -38,6 +38,7 @@ import {
   unbindSession,
 } from "../core/run-hook.js";
 import {
+  ASSIST_PROVIDERS,
   HOOK_INSTALL_SCOPES,
   HOOK_PROVIDERS,
   type HookInstallScope,
@@ -45,8 +46,9 @@ import {
   hookStanza,
   mergeHook,
   providerByCommand,
+  sessionFromEnv,
 } from "../core/run-hook-providers.js";
-import { assistStop, pairHook } from "../core/hook-pairing.js";
+import { assistStop, pairHook, recordStop } from "../core/hook-pairing.js";
 import { clearHookHealth, hookOverview, recordDelivery, recordProbe, type HookFailure } from "../core/hook-health.js";
 import { recordAgentTurn } from "../core/telemetry/agent-turns.js";
 import { sessionRefOf } from "../core/telemetry/formats.js";
@@ -58,6 +60,7 @@ import { StapleError, nowIso } from "../core/types.js";
 import { positiveInteger } from "./run.js";
 
 const PROVIDER_NAMES = Object.keys(HOOK_PROVIDERS);
+const ASSIST_NAMES = ASSIST_PROVIDERS.map((provider) => provider.name);
 const HOOK_VERBS = Object.values(HOOK_PROVIDERS).map((provider) => provider.command);
 
 export const HOOK_HELP = `staple run hook — keep a session you are in working an autopilot run.
@@ -78,11 +81,14 @@ ${Object.values(HOOK_PROVIDERS)
   run hook status [provider] [--user | --project | --local] [--check]
               show configuration and provider delivery. --check tests the adapter offline.
   run hook clear <provider>   clear delivery timestamps and errors, keeping session choices and pairings
-  run hook pair <ticket> [--provider claude|codex] [--session ID | --code CODE] [--remind]
-              after a verified assist event, link this session to your current attempt
-              for 24 hours. --remind prompts for missing checkpoints on stop.
-  run hook unpair [--provider claude|codex] [--session ID | --code CODE]
-              end the pairing immediately without changing history or run ownership
+  run hook pair <ticket> [--provider ${ASSIST_NAMES.join("|")}]
+              [--session ID | --code CODE] [--remind]
+              link a session to your current attempt for 24 hours by hand. A session
+              that checked the ticket out connects on its next stop without this. Use
+              it for a session Staple could not identify, or with --remind to be
+              prompted for a missing checkpoint on stop (off otherwise)
+  run hook unpair [--provider ${ASSIST_NAMES.join("|")}] [--session ID | --code CODE]
+              end the pairing and its reminders without changing history or run ownership
   run hook remove <provider> --user|--project|--local [--yes]
               preview removal of a managed entry. --yes applies it with a backup.
   run hook install <provider> [--observe | --assist] [--print] [--user | --project | --local]
@@ -92,14 +98,18 @@ ${Object.values(HOOK_PROVIDERS)
               <staple home>/backups/hooks/). --print with a scope prints the
               managed stanza only for --observe or --assist, otherwise the merged file.
               Installing twice changes nothing.
-              --observe records delivery only. --assist enables explicit pairing
-              for Claude and Codex. Neither mode drives an Autopilot run.
+              --observe records delivery only. --assist (${ASSIST_NAMES.join(", ")})
+              also connects a session to the ticket it checked out, and works the
+              run a session was bound to with run hook bind.
               --staple CMD: the staple command the hook runs (default: staple)
               --dir DIR: the project for --project/--local (default: here)
   run hook bind [--run <run-id>] [--session <id>] [--provider <provider>]
               bind this session to a live run (default: your one live run;
-              provider: claude). The session is --session, else
-              $${HOOK_PROVIDERS.claude!.sessionEnv} (claude) or $${HOOK_PROVIDERS.gemini!.sessionEnv} (gemini). A CLI that
+              provider: claude). The session is --session, else the variable the
+              CLI exports (${Object.values(HOOK_PROVIDERS)
+                .filter((provider) => provider.sessionEnv !== null)
+                .map((provider) => `$${provider.sessionEnv}`)
+                .join(",\n              ")}). A CLI that
               exports none gets a PENDING binding: its next stop in this
               directory (or below it) within ${PENDING_BINDING_TTL_SECONDS / 60} minutes claims it. Then end
               your turn: the hook hands the session the run's tickets one by
@@ -163,7 +173,7 @@ export function runHookCommand(rest: string[]): void {
     for (const row of providers) {
       console.log(`${row.label} (${row.scope}, ${row.event}) — ${row.state}. Trust unknown. Pairing ${row.pairing ? "supported" : "unavailable"}.`);
       for (const session of row.sessions)
-        console.log(`  …${session.code}  ${session.seen}  ${session.paired ? "paired" : "unpaired"}${session.reminders ? " · reminders on" : ""}`);
+        console.log(`  …${session.code}  ${session.seen}  ${session.paired ? "paired" : session.connected ? "connected" : "no ticket"}${session.reminders ? " · reminders on" : ""}`);
       console.log(
         `  Last ${row.deliveryScope} delivery ${row.lastDelivery ?? "never"}. Last error ${row.lastError ?? "none"}.${row.check ? " Offline check " + row.check + "." : ""} ${row.next}`,
       );
@@ -183,10 +193,10 @@ export function runHookCommand(rest: string[]): void {
     );
   }
   const provider = providerNamed(values.provider ?? "claude");
-  const session = (values.session ?? (provider.sessionEnv === null ? "" : (process.env[provider.sessionEnv] ?? ""))).trim();
+  const session = (values.session ?? sessionFromEnv(provider, process.env) ?? "").trim();
 
   if (sub === "pair" || sub === "unpair") {
-    if (!["claude", "codex"].includes(provider.name)) throw new StapleError("validation", "Only Claude Code and Codex support task pairing.");
+    if (!provider.assistDelivery) throw new StapleError("validation", `${provider.label} does not support task pairing. Use one of: ${ASSIST_NAMES.join(", ")}.`);
     if (sub === "pair" && !target) throw new StapleError("validation", "Give a ticket to pair.");
     if (values.session && values.code) throw new StapleError("validation", "Select one session.");
     const result = pairHook(
@@ -316,23 +326,13 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
         (typeof payload.stopReason === "string" && typeof payload.sessionId === "string")));
     delivered = tagged && !!event?.session && [payload.session_id, payload.sessionId, payload.conversation_id, payload.conversationId].includes(event.session);
     if (values.assist !== undefined) {
-      const exported = provider.sessionEnv && process.env[provider.sessionEnv]?.trim();
-      delivered =
-        delivered &&
-        (!exported || exported === event?.session) &&
-        typeof payload.stop_hook_active === "boolean" &&
-        payload.agent_id == null &&
-        payload.hook_event_name === provider.event &&
-        payload.session_id === event?.session &&
-        !event?.subagent &&
-        !process.env.STAPLE_RUN_TICKET;
+      delivered = delivered && event !== null && !event.subagent && !process.env.STAPLE_RUN_TICKET && provider.assistDelivery?.(payload, event, process.env) === true;
     }
-    if (values.assist && delivered && event) {
-      stage = "pairing";
-      verdict = assistStop(provider, values.assist, event, limits, payload.model);
-    } else if (event === null || (id !== undefined && values.autopilot === undefined)) {
+    // An assist hook acts only on evidence of a real stop: anything else could claim a pending binding or take a ticket.
+    if (event === null || values.observe !== undefined || (values.assist !== undefined && !delivered)) {
       verdict = { action: "allow", why: "unbound", message: null };
     } else {
+      // Assist asks too: a session bound to a run was handed that run's tickets, whatever installed the hook.
       stage = "run";
       verdict = stopHook({
         provider: provider.name,
@@ -344,6 +344,18 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
           return { store, runs: store.runs() };
         },
       });
+      if (values.assist !== undefined) {
+        if (verdict.why === "unbound") {
+          stage = "pairing";
+          verdict = assistStop(provider, values.assist, event, limits, reportedModel);
+        } else {
+          try {
+            recordStop(provider, values.assist, event, reportedModel);
+          } catch {
+            // The run's answer stands: it may have just claimed this session's next ticket.
+          }
+        }
+      }
     }
   } catch (error) {
     if (probeNonce) {
@@ -358,10 +370,9 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
   if (!probeNonce && (delivered || verdict.why === "error")) {
     recordDelivery(provider, id, verdict.why === "error" ? stage : undefined);
     if (delivered && verdict.why !== "error" && parsedEvent?.session) {
-      const harnessName = provider.name === "claude" ? "claude_code" : provider.name;
       recordAgentTurn(stapleHome(), {
-        harness: harnessName,
-        sessionRef: sessionRefOf(harnessName, parsedEvent.session),
+        harness: provider.harness,
+        sessionRef: sessionRefOf(provider.harness, parsedEvent.session),
         source: "hook",
         endedAt: nowIso(),
         model: reportedModel,
@@ -407,8 +418,8 @@ function install(
   const scopes = HOOK_INSTALL_SCOPES.filter((scope) => values[scope] === true);
   if (scopes.length > 1) throw new StapleError("validation", "Pick one of --user, --project and --local.");
   if (remove && (values.observe || values.assist)) throw new StapleError("validation", "Removal selects the managed entry by scope. Omit mode flags.");
-  if (values.assist && (values.observe || !["claude", "codex"].includes(name)))
-    throw new StapleError("validation", "Use --assist alone with claude or codex.");
+  if (values.assist && (values.observe || !provider.assistDelivery))
+    throw new StapleError("validation", `Use --assist alone, with one of: ${ASSIST_NAMES.join(", ")}.`);
   const mode = values.observe ? "observe" : values.assist ? "assist" : null;
   let id = randomBytes(16).toString("hex");
   let command = `${commandWord(values.staple ?? "staple")} run hook ${provider.command}`;

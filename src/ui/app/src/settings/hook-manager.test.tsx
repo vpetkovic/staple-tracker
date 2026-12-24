@@ -93,7 +93,6 @@ describe("how a hook row reads", () => {
     expect(hookChip("ready")).toEqual({ label: "Ready", tone: "ok" });
     expect(hookChip("bound")).toEqual({ label: "Paired", tone: "ok" });
     expect(hookChip("needs_trust")).toEqual({ label: "Needs trust", tone: "warn" });
-    expect(hookChip("ambiguous")).toEqual({ label: "Choose session", tone: "warn" });
     expect(hookChip("failing")).toEqual({ label: "Failing", tone: "danger" });
     expect(hookChip("changed")).toEqual({ label: "Changed outside Staple", tone: "warn" });
     expect(hookChip("invalid")).toEqual({ label: "Invalid settings", tone: "danger" });
@@ -149,29 +148,28 @@ describe("how a hook row reads", () => {
 });
 
 describe("rows from the collection status, before /api/hooks answers", () => {
-  const legacy = (patch: Partial<HookHealth>): HookHealth => ({ provider: "codex", label: "Codex CLI", event: "Stop", mode: null, state: "absent", pairing: true, sessionCount: 0, lastDelivery: null, lastError: null, next: "next", ...patch });
+  const summary = (patch: Partial<HookHealth>): HookHealth => ({ provider: "codex", label: "Codex CLI", event: "Stop", configured: false, mode: null, state: "absent", pairing: true, sessionCount: 0, lastDelivery: null, lastError: null, next: "next", ...patch });
 
-  it("brings the old states to the manager's", () => {
-    expect(toManagedRow(legacy({})).state).toBe("absent");
-    expect(toManagedRow(legacy({ state: "unverified", mode: "observe" }))).toMatchObject({ state: "ready", configured: true, managed: true });
-    expect(toManagedRow(legacy({ state: "stale", mode: "assist" })).state).toBe("active");
-    expect(toManagedRow(legacy({ state: "observed", mode: "observe" })).state).toBe("active");
-    expect(toManagedRow(legacy({ state: "error", mode: "observe" })).state).toBe("failing");
-    expect(toManagedRow(legacy({})).availableModes).toEqual(["observe", "assist", "autopilot"]);
-    expect(toManagedRow(legacy({ pairing: false })).availableModes).toEqual(["observe", "autopilot"]);
+  it("keep their state in the manager's shape", () => {
+    expect(toManagedRow(summary({}))).toMatchObject({ state: "absent", configured: false, managed: false });
+    expect(toManagedRow(summary({ state: "active", configured: true, mode: "assist" }))).toMatchObject({ state: "active", configured: true, managed: true, mode: "assist" });
+    // The collection status calls a hand-written hook autopilot; here it is one to adopt.
+    expect(toManagedRow(summary({ state: "manual", configured: true, mode: "autopilot" }))).toMatchObject({ managed: false, mode: "manual" });
+    expect(toManagedRow(summary({})).availableModes).toEqual(["observe", "assist", "autopilot"]);
+    expect(toManagedRow(summary({ pairing: false })).availableModes).toEqual(["observe", "autopilot"]);
     expect(toManagedRow(CLAUDE)).toBe(CLAUDE);
   });
 
   it("shows them until the live read lands, and keeps them when it fails", async () => {
-    const down = createHookController(scripted({ list: async () => Promise.reject(new Error("down")) }), [legacy({})]);
+    const down = createHookController(scripted({ list: async () => Promise.reject(new Error("down")) }), [summary({})]);
     expect(text(html(down))).toContain("User settings on this computer");
     await down.reload();
     expect(down.get().rows.map((entry) => entry.provider)).toEqual(["codex"]);
-    const up = createHookController(scripted(), [legacy({})]);
+    const up = createHookController(scripted(), [summary({})]);
     await up.reload();
     expect(up.get().rows).toHaveLength(5);
     // A later status re-read does not put the old rows back.
-    up.seed([legacy({})]);
+    up.seed([summary({})]);
     expect(up.get().rows).toHaveLength(5);
   });
 

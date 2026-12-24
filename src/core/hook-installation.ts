@@ -39,6 +39,15 @@ export function installation(provider: HookProvider, id: string, mode: HookMode,
   }
 }
 
+/** The mode of the managed hook in one settings file; null when it holds none, or none that can be verified. */
+export function installedMode(provider: HookProvider, path: string): HookMode | null {
+  try {
+    return managedEntry(provider, path, JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>)?.mode ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function managedEntry(provider: HookProvider, path: string, settings: Record<string, unknown>, home = stapleHome()) {
   let parent = settings;
   for (const key of provider.eventPath.slice(0, -1)) {

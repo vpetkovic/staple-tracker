@@ -11,16 +11,16 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../config/atomic.js";
 import { stapleHome, userHome as osUserHome } from "../config/home.js";
 import { defaultBinDir, launcherPath } from "../install/launcher.js";
-import { readHookLog, recordProbe, type HookFailure, type StoredProbe } from "./hook-health.js";
+import { commandOnPath } from "../install/path.js";
+import { fileDigest, hookReadiness, readHookLog, readSettingsObject, recordProbe, type HookReadinessState, type HookRequirement, type StoredProbe } from "./hook-health.js";
 import { forgetInstall, managedEntry, rememberInstall, type HookMode } from "./hook-installation.js";
-import { recentSessions } from "./hook-pairing.js";
 import { shellQuote } from "./run-driver.js";
 import { HOOK_PROVIDERS, mergeHook, type HookInstallScope, type HookProvider } from "./run-hook-providers.js";
 import { editTarget } from "./telemetry/collection/statusline.js";
@@ -28,25 +28,6 @@ import { StapleError, nowIso } from "./types.js";
 
 export type HookManagedMode = HookMode;
 export type HookAction = "install" | "mode" | "remove" | "adopt";
-
-export type HookReadinessState =
-  | "absent"
-  | "unsupported"
-  | "ready"
-  | "needs_trust"
-  | "active"
-  | "bound"
-  | "ambiguous"
-  | "failing"
-  | "changed"
-  | "invalid"
-  | "manual";
-
-export interface HookRequirement {
-  readonly id: string;
-  readonly text: string;
-  readonly satisfied: boolean;
-}
 
 export interface HookProbeResult {
   readonly ok: boolean;
@@ -106,10 +87,8 @@ export interface HookApplyResult {
   readonly row: ManagedHookRow;
 }
 
-const PAIRING_PROVIDERS = new Set(["claude", "codex"]);
-
 export function pairingSupported(provider: HookProvider): boolean {
-  return PAIRING_PROVIDERS.has(provider.name);
+  return provider.assistDelivery !== null;
 }
 
 export function availableModesFor(provider: HookProvider): readonly HookManagedMode[] {
@@ -132,28 +111,13 @@ function isDir(path: string): boolean {
   }
 }
 
+/** Whether this agent CLI is on the machine: its user directory, and its executable where that directory proves nothing. */
+export function agentInstalled(provider: HookProvider, env: NodeJS.ProcessEnv): boolean {
+  return isDir(provider.userRoot(env)) && (provider.executable === undefined || commandOnPath(provider.executable, { env }));
+}
+
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
-}
-
-function fileDigest(path: string): string {
-  if (!existsSync(path)) return sha256("__absent__");
-  return sha256(readFileSync(path, "utf8"));
-}
-
-function readSettingsObject(path: string): Record<string, unknown> {
-  if (!existsSync(path)) return {};
-  const text = readFileSync(path, "utf8");
-  let parsed: unknown;
-  try {
-    parsed = text.trim() === "" ? {} : JSON.parse(text);
-  } catch {
-    throw new StapleError("validation", `${path} is not valid JSON; nothing was written.`);
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new StapleError("validation", `${path} does not hold a JSON object; nothing was written.`);
-  }
-  return parsed as Record<string, unknown>;
 }
 
 /** Resolve the installed staple launcher path (or `staple` when not installed). */
@@ -191,23 +155,15 @@ function findUnmanagedStapleEntry(
   return idx >= 0 ? { entries, index: idx, entry: entries[idx] } : null;
 }
 
+/** The command a settings entry runs, however deep it sits; its other strings (a matcher, a name) are not commands. */
 function commandStringOf(entry: unknown): string | null {
-  if (typeof entry === "string") return entry;
-  if (Array.isArray(entry)) {
-    for (const item of entry) {
-      const found = commandStringOf(item);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (entry && typeof entry === "object") {
-    const record = entry as Record<string, unknown>;
-    if (typeof record.command === "string") return record.command;
-    if (typeof record.bash === "string") return record.bash;
-    for (const val of Object.values(record)) {
-      const found = commandStringOf(val);
-      if (found) return found;
-    }
+  if (typeof entry !== "object" || entry === null) return null;
+  const { command, bash } = entry as Record<string, unknown>;
+  if (typeof command === "string") return command;
+  if (typeof bash === "string") return bash;
+  for (const value of Object.values(entry)) {
+    const found = commandStringOf(value);
+    if (found) return found;
   }
   return null;
 }
@@ -444,132 +400,15 @@ export function managedHookRow(
 ): ManagedHookRow {
   const home = options.home ?? stapleHome();
   const env = options.env ?? process.env;
-  const detected = isDir(provider.userRoot(env));
+  const detected = agentInstalled(provider, env);
   const settingsPath = provider.settingsPath("user", "", env);
-  const availableModes = availableModesFor(provider);
-  const pairing = pairingSupported(provider);
-
-  if (settingsPath === null) {
-    return {
-      provider: provider.name,
-      label: provider.label,
-      scope: "user",
-      event: provider.event,
-      detected,
-      settingsPath: null,
-      configured: false,
-      managed: false,
-      state: "unsupported",
-      mode: null,
-      availableModes,
-      pairing,
-      sessionCount: 0,
-      lastDelivery: null,
-      lastError: null,
-      errorKind: null,
-      probe: null,
-      requirements: [],
-      next: "User scope is not supported for this agent.",
-    };
+  let read = hookReadiness(provider, settingsPath, home);
+  // A probe is kept until the settings file changes, so opening the page again runs nothing.
+  if (options.autoProbe && read.managed && !read.probe?.settingsDigest) {
+    probeHook({ provider: provider.name, home, env });
+    read = hookReadiness(provider, settingsPath, home);
   }
-
-  let configured = false;
-  let managed = false;
-  let mode: HookManagedMode | "manual" | null = null;
-  let state: HookReadinessState = "absent";
-  let lastDelivery: string | null = null;
-  let lastError: string | null = null;
-  let errorKind: HookFailure | null = null;
-  let probe: HookProbeResult | null = null;
-  let sessionCount = 0;
-  let sessions: ReturnType<typeof recentSessions> = [];
-  const requirements: HookRequirement[] = [];
-
-  try {
-    if (existsSync(settingsPath)) {
-      const settings = readSettingsObject(settingsPath);
-      let entry: ReturnType<typeof managedEntry> = null;
-      try {
-        entry = managedEntry(provider, settingsPath, settings, home);
-      } catch (err) {
-        if (err instanceof StapleError && err.code === "conflict") {
-          state = "changed";
-        } else {
-          throw err;
-        }
-      }
-      if (state !== "changed") {
-        if (entry) {
-          configured = true;
-          managed = true;
-          mode = entry.mode;
-          let log = readHookLog(provider, entry.id, home);
-          const digestNow = fileDigest(settingsPath);
-          const cachedValid = log.lastProbe && log.lastProbe.settingsDigest === digestNow;
-          if (!cachedValid && options.autoProbe) {
-            probeHook({ provider: provider.name, home, env });
-            log = readHookLog(provider, entry.id, home);
-          }
-          lastDelivery = log.lastDelivery;
-          lastError = log.lastError;
-          errorKind = log.errorKind ?? null;
-          if (log.lastProbe && (!log.lastProbe.settingsDigest || log.lastProbe.settingsDigest === digestNow)) {
-            probe = {
-              ok: log.lastProbe.ok,
-              at: log.lastProbe.at,
-              errorKind: log.lastProbe.errorKind ?? null,
-              message: log.lastProbe.message ?? null,
-            };
-          }
-          if (entry.mode === "assist") {
-            sessions = recentSessions(entry.id);
-            sessionCount = sessions.length;
-          }
-        } else if (mergeHook(provider, settings, `staple run hook ${provider.command}`) === null) {
-          configured = true;
-          managed = false;
-          mode = "manual";
-          const log = readHookLog(provider, undefined, home);
-          lastDelivery = log.lastDelivery;
-          lastError = log.lastError;
-          errorKind = log.errorKind ?? null;
-          state = "manual";
-        }
-      }
-    }
-  } catch {
-    state = "invalid";
-  }
-
-  if (configured && provider.name === "codex") {
-    requirements.push({
-      id: "codex_trust",
-      text: "Open Codex → /hooks and trust the Staple hook",
-      satisfied: lastDelivery !== null,
-    });
-  }
-
-  if (managed) {
-    const hasDeliveryError = lastError !== null && (lastDelivery === null || lastError >= lastDelivery);
-    const probeFailed = probe !== null && !probe.ok;
-    const hasUnsatisfiedReq = requirements.some((req) => !req.satisfied);
-    if (probeFailed || hasDeliveryError) {
-      state = "failing";
-    } else if (sessions.some((s) => s.paired)) {
-      state = "bound";
-    } else if (lastDelivery !== null) {
-      // Several recent Assist sessions with none paired is not a hook fault: the hook delivers,
-      // and pairing is optional. Only `pair` needs a session code then (said in `next`), so the
-      // row stays `active` rather than the old `ambiguous`, which read as a warning.
-      state = "active";
-    } else if (hasUnsatisfiedReq) {
-      state = "needs_trust";
-    } else {
-      state = "ready";
-    }
-  }
-
-  const next = nextMessage(state, mode, provider, probe, sessions.length);
+  const { probe, log } = read;
   return {
     provider: provider.name,
     label: provider.label,
@@ -577,54 +416,20 @@ export function managedHookRow(
     event: provider.event,
     detected,
     settingsPath,
-    configured,
-    managed,
-    state,
-    mode,
-    availableModes,
-    pairing,
-    sessionCount,
-    lastDelivery,
-    lastError,
-    errorKind,
-    probe,
-    requirements,
-    next,
+    configured: read.configured,
+    managed: read.managed,
+    state: read.state,
+    mode: read.mode,
+    availableModes: availableModesFor(provider),
+    pairing: pairingSupported(provider),
+    sessionCount: read.sessions.length,
+    lastDelivery: log.lastDelivery,
+    lastError: log.lastError,
+    errorKind: log.errorKind ?? null,
+    probe: probe && { ok: probe.ok, at: probe.at, errorKind: probe.errorKind ?? null, message: probe.message ?? null },
+    requirements: read.requirements,
+    next: read.next,
   };
-}
-
-function nextMessage(state: HookReadinessState, mode: HookManagedMode | "manual" | null, provider: HookProvider, probe: HookProbeResult | null, sessions = 0): string {
-  switch (state) {
-    case "absent":
-      return `Install a managed ${defaultHookModeFor(provider)} hook for ${provider.label}.`;
-    case "ready":
-      return "Installed and verified locally. Waiting for the first live turn.";
-    case "needs_trust":
-      return "Installed and verified locally. Waiting for provider trust and first live turn.";
-    case "active":
-      if (mode === "observe") return "Receiving turn events (observation only).";
-      if (mode === "assist") {
-        return sessions > 1
-          ? `Receiving turn events from ${sessions} recent sessions. To pair one with a ticket, pick it by its code: staple run hook pair --code.`
-          : "Receiving turn events. Pair a session with staple run hook pair.";
-      }
-      return "Receiving turn events (Autopilot ready for bound runs).";
-    case "bound":
-      return "Actively paired to a ticket attempt.";
-    case "ambiguous":
-      // Not produced any more (see managedHookRow); kept so an older payload still reads.
-      return "Multiple recent sessions seen; select one by --code when pairing.";
-    case "failing":
-      return probe && !probe.ok && probe.message ? probe.message : "Last delivery reported an error. Run Test to inspect.";
-    case "changed":
-      return "The managed hook entry was edited outside Staple. Inspect the settings file or remove and reinstall.";
-    case "invalid":
-      return "Settings file is not valid JSON or has an unexpected hooks shape.";
-    case "manual":
-      return "Manually configured Staple hook. Adopt it to manage modes and verify from Staple.";
-    case "unsupported":
-      return "User scope is not supported for this agent.";
-  }
 }
 
 export function managedHookOverview(options: { home?: string; env?: NodeJS.ProcessEnv; autoProbe?: boolean } = {}): ManagedHookRow[] {
