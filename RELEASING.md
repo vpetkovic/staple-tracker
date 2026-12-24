@@ -35,14 +35,18 @@ cached `npx` resolution.
 
 - **This repository is canonical.** It carries the full workspace
   (`src/core/migrations/workspace/`) and hub (`src/core/migrations/hub/`)
-  migration lists (currently workspace schema 33 and hub schema 10). The Workshop
+  migration lists (currently workspace schema 38 and hub schema 10). The Workshop
   prototype checkout it was extracted from stopped at schema 3 and is retired:
   it refuses the live database (`error(conflict)`, exit 4) and must stay that
   way — never run it against the live workspace, and never re-sync from it.
 - **The artifact declares what it understands and where it came from.**
   `npm run build:package` stamps `staple.workspaceSchema`, `staple.hubSchema`,
   `staple.channel` (`stable`, `nightly`, or `dev`), and `staple.commit` (the
-  40-character git SHA) into `dist-package/package.json`;
+  40-character git SHA) into `dist-package/package.json`. The package also carries
+  `staple.release` with its date, link, highlights, manual actions, schema changes
+  since the previous stable version, skill hashes, Worker requirements and Node
+  engine. Run `staple --version --json` for the build identity, schemas and install
+  mode. Plain `--version` and `-v` still print only the version.
   `test/package-tarball.test.ts` and `test/package-payload.test.ts` pin those
   fields. A release whose declared schema is lower than the live workspace's
   stamp installs fine but refuses to open it — that is a release that must not
@@ -159,14 +163,62 @@ dogfood changes without moving `latest` for `npx staple-cli` users.
   npx -y staple-cli@latest install --yes     # or explicitly install latest stable
   ```
 
+## Prepare canonical notes before tagging
+
+Draft from local first-parent commits and merge titles since the previous stable
+tag. Run these commands from a full checkout with tags and installed development
+dependencies. Substitute the planned version for `0.7.0`.
+
+```bash
+node scripts/generate-release-notes.mjs --structured --version 0.7.0
+node --import tsx scripts/release-history.ts
+node scripts/validate-release-notes.mjs 0.7.0 --render
+```
+
+The draft helper works offline, defaults to `HEAD`, accepts `--ref` and
+`--previous-tag`, and refuses to overwrite existing notes. Use `--dry-run`
+to print a draft. Edit `release-notes/0.7.0.md` and check the rendered output
+before committing. See [the 0.6.0 example](release-notes/0.6.0.md).
+
+```markdown
+---
+version: 0.7.0
+date: 2026-12-24
+---
+
+## CLI | Inspect the running build
+
+Check the release channel, commit and database schemas with one command.
+Docs: /docs/cli
+
+## Manual actions
+
+### Restart clients
+Restart long-running clients after upgrading.
+Command: staple --version --json
+```
+
+Keep the two frontmatter fields in this order. Include one to five highlights.
+Use a plain title of 1–60 characters without a final period and one line of
+plain summary text of 1–160 characters. Choose an area from CLI, MCP, Web UI,
+Plan, Queue, Autopilot, Sync, Updates, Integrations, Analytics or Core.
+The optional `Docs:` line takes a site-relative path beginning with a single
+slash. Omit the manual actions section unless operators need to take a step.
+Give each step a level-three heading, one line of detail and an optional
+`Command:` line.
+
+The history command appends stable snapshots from Git tags to
+`release-notes/history.json` for shallow checkouts. Commit any additions.
+The builder includes newly reachable stable tags and the bundled skill's
+SHA-256 automatically. Never edit derived values by hand. Nightlies need no
+notes file and link to their commit.
+
 ## Cutting a stable release (`@latest`)
 
-1. **Prepare release notes and verify skills:** Describe the release and
-   upgrade guidance in `CHANGELOG.md` and review `skills/staple/SKILL.md`
-   against the current tools (the tarball test verifies that the installed npm
-   package carries that exact skill). Merge those changes to `master` and wait
-   for CI (`ci.yml`) and website checks (`site.yml`) to go green. Do **not**
-   bump `package.json` by hand — the release tag supplies the published version.
+1. **Prepare release notes and verify skills.** Commit the validated notes,
+   updated history and changelog, and review `skills/staple/SKILL.md` against
+   the current tools. Merge to `master` and wait for CI and website checks to
+   pass. The tag supplies the published version.
 2. **Publish a GitHub Release on the approved `master` commit:**
    - Tag: `vX.Y.Z` (stable semver only, e.g. `v0.7.0`).
    - Target: `master` (never an unmerged branch or worktree).
@@ -182,30 +234,9 @@ dogfood changes without moving `latest` for `npx staple-cli` users.
      `staple.commit` must all match, and `dist_tag` must be `latest`;
    - `npm publish ./dist-package --provenance --access public --tag latest`;
    - post-publish check: npm's `latest` dist-tag must report `X.Y.Z`.
-   In parallel, `.github/workflows/site.yml` deploys the public docs and `/demo`
-   site for the new stable release, and `.github/workflows/release-notes.yml`
-   generates descriptive release notes with Claude (when `ANTHROPIC_API_KEY` is
-   set in repository secrets) and folds GitHub's full changelog underneath.
-
-## Automated GitHub Release notes (Claude)
-
-`.github/workflows/release-notes.yml` runs automatically on every published
-stable `vX.Y.Z` GitHub Release (in parallel with `release.yml`, keeping npm
-OIDC publishing isolated). It invokes `scripts/generate-release-notes.mjs` to
-read first-parent commits and PR descriptions since the previous stable tag,
-summarize up to 7 user-facing highlights via Anthropic's Messages API, append a
-count of remaining fixes/performance improvements, and fold GitHub's native
-changelog inside a `<details>` block.
-
-- **One-time secret setup:** Add `ANTHROPIC_API_KEY` under **Settings → Secrets
-  and variables → Actions → New repository secret**. If the secret is missing or
-  the API call fails, the workflow exits cleanly and leaves the release body
-  untouched.
-- **Preview or regenerate for any tag:** Open **Actions → Release Notes → Run
-  workflow**, enter a tag (e.g. `v0.6.0`), and optionally enable **dry_run** to
-  preview the output in the job summary before editing the release.
-- **Opt out for a hand-written release:** Include `<!-- manual-release-notes -->`
-  anywhere in the GitHub Release body when publishing.
+   The plan rejects missing, invalid or mismatched notes before the gates.
+   A separate job renders the tagged file into the GitHub Release body with
+   `<!-- manual-release-notes -->`. The site workflow deploys the docs and demo.
 4. Verify from a clean shell:
 
    ```bash
@@ -217,6 +248,16 @@ changelog inside a `<details>` block.
    Both commands must report the released version, and `latest` must name it.
    A running MCP server keeps its loaded version until restarted. A managed
    installation updates separately with `npx -y staple-cli@latest install --yes`.
+
+## Older release notes
+
+`.github/workflows/release-notes.yml` checks the requested tag for canonical
+notes on both publication and manual dispatch. It skips regeneration when the
+file exists, even if the default branch has different files. For older tags
+without a file, the optional Claude workflow can still summarize commits and
+pull requests when `ANTHROPIC_API_KEY` is configured. Use **Release Notes →
+Run workflow** with **dry_run** to preview those summaries. The manual marker
+also opts a published release out of that automatic summary.
 
 ## What can go wrong
 

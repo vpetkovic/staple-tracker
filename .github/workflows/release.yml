@@ -88,6 +88,7 @@ jobs:
             fi
 
             version="${RELEASE_EVENT_TAG#v}"
+            node scripts/validate-release-notes.mjs "${version}"
             {
               echo "should_publish=true"
               echo "channel=stable"
@@ -122,6 +123,29 @@ jobs:
             echo ""
             echo "Use **Run workflow** with \`force: true\` to publish a nightly anyway."
           } >> "${GITHUB_STEP_SUMMARY}"
+
+  release-body:
+    name: Render canonical GitHub Release notes
+    needs: [plan]
+    if: ${{ needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel == 'stable' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Apply the notes validated in the release plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          node scripts/validate-release-notes.mjs "$VERSION" --render > "$RUNNER_TEMP/body.md"
+          gh release edit "v$VERSION" --notes-file "$RUNNER_TEMP/body.md"
 
   unit:
     needs: [plan]
@@ -175,6 +199,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           ref: ${{ needs.plan.outputs.commit }}
 
       - name: Setup Node 22 (engines require >= 22.5)
@@ -262,6 +287,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           ref: ${{ needs.plan.outputs.commit }}
 
       - name: Setup Node 22 (engines require >= 22.5)
@@ -317,6 +343,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          fetch-depth: 0
           ref: ${{ needs.plan.outputs.commit }}
 
       # No registry-url here: with it, setup-node writes an .npmrc whose

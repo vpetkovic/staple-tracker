@@ -270,9 +270,8 @@ describe("command inventory", () => {
   // became real commands.
   // MOVED: `-h` left this list when every command learned `--help` and `-h`
   // (test/command-help.test.ts): `staple -h` is `staple --help`, pinned below.
-  // MOVED: `--version` left this list when the global flags became accepted before the
-  // command (test/cli-global-flags.test.ts): a leading flag is read as a global flag, and one
-  // that is not is refused by name, below. The packaged `staple --version` never reaches here.
+  // MOVED: `--version` / `-v` left this list when source CLI invocations gained the
+  // same version and `--version --json` build-identity surface as the packaged entrypoint.
   it.each(["bogus", "Init", "INIT", "ini", "task", "list", "diagnose"])(
     "`%s` is NOT a command and is rejected as validation",
     (token) => {
@@ -283,10 +282,17 @@ describe("command inventory", () => {
     20_000,
   );
 
-  it("`--version` from source is a leading flag that is not global, refused by name", () => {
-    const result = cli("--version");
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain('"--version" is not a global flag');
+  it("`--version` from source prints the version and `--version --json` prints build identity", () => {
+    const plain = cli("--version");
+    expect(plain.status).toBe(0);
+    expect(plain.stdout.trim()).toBeTruthy();
+
+    const detailed = cli("--version", "--json");
+    expect(detailed.status).toBe(0);
+    const parsed = JSON.parse(detailed.stdout) as { version: string; installMode: string; channel: string };
+    expect(parsed.version).toBe(plain.stdout.trim());
+    expect(parsed.installMode).toBe("source");
+    expect(parsed.channel).toBe("dev");
   });
 
   /**

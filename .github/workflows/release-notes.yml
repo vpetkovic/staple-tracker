@@ -122,14 +122,29 @@ jobs:
           # Full history + tags so git log previousTag..tag has complete commit history.
           fetch-depth: 0
 
-      - name: Setup Node 22
+      - name: Check for canonical notes on the target tag
+        id: canonical
         if: steps.target.outputs.should_run == 'true'
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          file="$(git ls-tree --name-only "refs/tags/$TAG" -- "release-notes/$VERSION.md")"
+          if [ -n "$file" ]; then
+            echo "Skipping generation for $TAG. The tagged release notes are canonical." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node 22
+        if: steps.canonical.outputs.generate == 'true'
         uses: actions/setup-node@v6
         with:
           node-version: "22"
 
       - name: Generate release notes with Claude
-        if: steps.target.outputs.should_run == 'true'
+        if: steps.canonical.outputs.generate == 'true'
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -168,7 +183,7 @@ jobs:
           node scripts/generate-release-notes.mjs "${args[@]}"
 
       - name: Preview release notes in summary
-        if: steps.target.outputs.should_run == 'true' && hashFiles('release-notes.md') != ''
+        if: steps.canonical.outputs.generate == 'true' && hashFiles('release-notes.md') != ''
         run: |
           {
             echo "### Generated release notes for \`${{ steps.target.outputs.tag }}\`"
@@ -177,7 +192,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Update GitHub Release notes
-        if: steps.target.outputs.should_run == 'true' && steps.target.outputs.dry_run != 'true' && hashFiles('release-notes.md') != ''
+        if: steps.canonical.outputs.generate == 'true' && steps.target.outputs.dry_run != 'true' && hashFiles('release-notes.md') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_TAG: ${{ steps.target.outputs.tag }}

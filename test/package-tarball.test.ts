@@ -22,6 +22,8 @@
  * It is deliberately slow and deliberately not skippable: `npm pack` and the install
  * both read from local files only, so there is no network condition to skip on.
  */
+import { createHash } from "node:crypto";
+import { CLIENT_PROTOCOL } from "../src/core/cloud/client.js";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -150,6 +152,26 @@ describe("the packed artifact", () => {
     expect(pkg.staple.commit).toMatch(/^[0-9a-f]{40}$/);
   });
 
+  it("ships derived release impact and the hashes of released and bundled skills", () => {
+    const dir = join(prefix, "node_modules", "staple-cli");
+    const { engines, staple } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    const skill = createHash("sha256").update(readFileSync(join(dir, "skills/staple/SKILL.md"))).digest("hex");
+    const url = staple.channel === "stable" ? `releases/tag/v${artifactVersion}` : `commit/${staple.commit}`;
+    expect(staple.release).toEqual({
+      date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      notesUrl: `https://github.com/vpetkovic/staple-tracker/${url}`,
+      highlights: expect.any(Array), manualActions: expect.any(Array),
+      derived: {
+        workspaceSchemaFrom: expect.any(Number), workspaceSchemaTo: WORKSPACE_LATEST_VERSION,
+        hubSchemaFrom: expect.any(Number), hubSchemaTo: HUB_LATEST_VERSION,
+        skillSha256: skill, skillChanged: expect.any(Boolean),
+        releasedSkillHashes: expect.arrayContaining([skill, "2ae8d43e25b6af5915a663184d446f52a79e49c561b85acb1f6b69b5770befa2"]),
+        workerProtocolMin: CLIENT_PROTOCOL, workerCapabilities: [], nodeEngine: engines.node,
+      },
+    });
+    if (staple.channel === "stable") expect(staple.release.highlights.length).toBeGreaterThan(0);
+  });
+
   it("declares no dependencies, so nothing else is installed beside it", () => {
     const pkg = JSON.parse(
       readFileSync(join(prefix, "node_modules", "staple-cli", "package.json"), "utf8"),
@@ -268,6 +290,19 @@ describe("the installed binary, run from outside this repository", () => {
     const result = runStaple(["--version"]);
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe(artifactVersion);
+  });
+
+  it("prints just the version or the packaged identity in either argument order", () => {
+    const { staple } = JSON.parse(readFileSync(join(prefix, "node_modules", "staple-cli", "package.json"), "utf8"));
+    expect(runStaple(["-v"]).stdout).toBe(artifactVersion + "\n");
+    for (const args of [["--version", "--json"], ["--json", "--version"]]) {
+      const result = runStaple(args);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        version: artifactVersion, channel: staple.channel, commit: staple.commit, installMode: "npx",
+        workspaceSchema: WORKSPACE_LATEST_VERSION, hubSchema: HUB_LATEST_VERSION,
+      });
+    }
   });
 
   it("prints usage for --help", () => {

@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseReleaseNotes } from "../src/core/updates/release-notes.mjs";
+import { removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_ANTHROPIC_EFFORT,
@@ -6,6 +11,7 @@ import {
   buildReleaseHeader,
   buildSummaryInput,
   countContributors,
+  draftReleaseNotes,
   effectiveCommitTitle,
   extractPullRequestNumber,
   findPreviousStableTag,
@@ -248,5 +254,62 @@ describe("release notes generation", () => {
     expect(output).toContain("- **Ticket holds.** Pause active tickets without losing assignment.");
     expect(output).toContain("<details>\n<summary>Full changelog</summary>");
     expect(output).toContain("## What's Changed");
+  });
+});
+
+describe("structured pre-tag drafts", () => {
+  it("drafts from HEAD without a tag or API key and preserves an existing file", () => {
+    const dir = tempDir("release-draft");
+    try {
+      const repo = join(dir, "repo");
+      const script = join(process.cwd(), "scripts", "generate-release-notes.mjs");
+      const git = (...args: string[]) => {
+        const res = spawnSync("git", args, {
+          cwd: repo,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            GIT_AUTHOR_NAME: "Example",
+            GIT_AUTHOR_EMAIL: "example@example.com",
+            GIT_COMMITTER_NAME: "Example",
+            GIT_COMMITTER_EMAIL: "example@example.com",
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+      };
+      mkdirSync(repo, { recursive: true });
+      git("init");
+      git("commit", "--allow-empty", "-m", "chore: initial release");
+      git("tag", "v0.6.0");
+      git("commit", "--allow-empty", "-m", "feat(updates): show structured release highlights");
+
+      const path = join(dir, "999.0.0.md");
+      const run = () => spawnSync(process.execPath, [
+        script, "--structured", "--version", "999.0.0", "--output", path,
+      ], { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH } });
+      const draft = run();
+      expect(draft.status, draft.stderr).toBe(0);
+      const source = readFileSync(path, "utf8");
+      expect(parseReleaseNotes(source, "999.0.0").highlights.length).toBeGreaterThan(0);
+      expect(run().stderr).toContain("EEXIST");
+      expect(readFileSync(path, "utf8")).toBe(source);
+    } finally {
+      removeDir(dir);
+    }
+  });
+
+  it("uses merge PR titles and plain, bounded commit text for up to five highlights", () => {
+    const commits = [
+      { subject: "Merge pull request #42 from someone/branch", authorName: "Example" },
+      { subject: "fix(ui): <b>Read</b> [details](https://example.org) " + "x".repeat(200) + " (#43)", authorName: "Example" },
+      ...Array.from({ length: 5 }, (_, n) => ({ subject: "feat(plan): Planning " + n, authorName: "Example" })),
+    ];
+    const prs = new Map([[42, { title: "feat(mcp): New views.", body: "Track your work.", author: null, additions: 1, deletions: 0, changedFiles: 1 }]]);
+    const draft = draftReleaseNotes("1.2.0", commits, prs);
+    const notes = parseReleaseNotes(draft, "1.2.0");
+    expect(notes.highlights).toHaveLength(5);
+    expect(notes.highlights[0]).toMatchObject({ area: "MCP", title: "New views", summary: "Track your work." });
+    expect(notes.highlights[1]?.area).toBe("Web UI");
+    expect(draft).not.toMatch(/<b>|https:|#43/);
   });
 });

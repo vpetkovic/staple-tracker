@@ -34,7 +34,7 @@
  */
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -51,6 +51,12 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
 import { HUB_LATEST_VERSION } from "../src/core/migrations/hub/index.js";
+import { CLIENT_PROTOCOL } from "../src/core/cloud/client.js";
+import type { BuildIdentity } from "../src/core/updates/compare.js";
+import { parseReleaseNotes } from "../src/core/updates/release-notes.mjs";
+import { findLatestStableTag, NIGHTLY_VERSION_RE } from "./plan-nightly.mjs";
+import { findPreviousStableTag } from "./generate-release-notes.mjs";
+import { releaseHistory, skillPath } from "./release-history.js";
 import { VIEWS } from "../src/mcp-views.js";
 import { VIEW_PACKAGES_FILE, VIEWS_DIST_DIR } from "./build-views.js";
 
@@ -65,7 +71,7 @@ const sourcePkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"
   repository: { type: string; url: string };
   homepage: string;
   bugs: { url: string };
-  engines: Record<string, string>;
+  engines: { node: string };
   dependencies?: Record<string, string>;
 };
 
@@ -77,7 +83,7 @@ const sourcePkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"
  * else may survive as an import: the published runtime has no node_modules to
  * resolve from. verifyNoExternalImports enforces that.
  */
-async function bundle(dir: string): Promise<{ bundledPackages: string[]; externals: string[] }> {
+async function bundle(dir: string, metadata: BuildMetadata): Promise<{ bundledPackages: string[]; externals: string[] }> {
   const result = await build({
     entryPoints: [join(repoRoot, "src", "package", "staple.ts")],
     outdir: dir,
@@ -96,7 +102,11 @@ async function bundle(dir: string): Promise<{ bundledPackages: string[]; externa
     // No shebang banner: esbuild hoists the `#!/usr/bin/env node` that src/package/
     // staple.ts already carries. Adding one here emits it twice, and the second copy
     // is a syntax error only Node catches — at the user's first run, not at build.
-    define: { __STAPLE_VERSION__: JSON.stringify(sourcePkg.version) },
+    define: {
+      __STAPLE_VERSION__: JSON.stringify(sourcePkg.version),
+      __STAPLE_BUILD__: JSON.stringify(metadata.identity),
+      __STAPLE_RELEASE__: JSON.stringify(metadata.release),
+    },
     legalComments: "none",
     metafile: true,
     logLevel: "warning",
@@ -183,10 +193,7 @@ function copyViews(dir: string): string[] {
 }
 
 const VALID_RELEASE_CHANNELS = new Set(["stable", "nightly", "dev"] as const);
-export type ReleaseChannel = "stable" | "nightly" | "dev";
-
-const NIGHTLY_VERSION_RE =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-nightly\.(\d{8})\.(0|[1-9]\d*)$/;
+export type ReleaseChannel = BuildIdentity["channel"];
 
 export function resolveBuildIdentity(
   version: string,
@@ -225,8 +232,50 @@ export function resolveBuildIdentity(
   return { channel, commit };
 }
 
-function writeArtifactManifest(dir: string, bundledPackages: string[], viewPackages: string[]): void {
-  const identity = resolveBuildIdentity(sourcePkg.version);
+export function buildMetadata(
+  version: string,
+  build: ReturnType<typeof resolveBuildIdentity>,
+  history = releaseHistory(),
+) {
+  const { channel, commit } = build;
+  const file = join(repoRoot, "release-notes", `${version}.md`);
+  const notes = channel === "stable" || existsSync(file)
+    ? parseReleaseNotes(readFileSync(file, "utf8"), version)
+    : undefined;
+  const tags = Object.keys(history);
+  const previousTag = channel === "stable" ? findPreviousStableTag(tags, `v${version}`) : findLatestStableTag(tags);
+  const previous = previousTag ? history[previousTag] : undefined;
+  const skillSha256 = createHash("sha256").update(readFileSync(join(repoRoot, skillPath))).digest("hex");
+  const hashes = Object.values(history).map(snapshot => snapshot.skillSha256);
+  const repository = sourcePkg.repository.url.replace(/^git\+/, "").replace(/\.git$/, "");
+  const notesUrl = channel === "stable" ? `${repository}/releases/tag/v${version}`
+    : commit ? `${repository}/commit/${commit}` : repository;
+  const identity = { channel, commit, workspaceSchema: WORKSPACE_LATEST_VERSION, hubSchema: HUB_LATEST_VERSION };
+  const release = {
+    date: notes?.date ?? new Date().toISOString().slice(0, 10),
+    notesUrl,
+    highlights: notes?.highlights ?? [],
+    manualActions: notes?.manualActions ?? [],
+    derived: {
+      workspaceSchemaFrom: previous?.workspaceSchema ?? identity.workspaceSchema,
+      workspaceSchemaTo: identity.workspaceSchema,
+      hubSchemaFrom: previous?.hubSchema ?? identity.hubSchema,
+      hubSchemaTo: identity.hubSchema,
+      skillSha256,
+      skillChanged: previous !== undefined && previous.skillSha256 !== skillSha256,
+      releasedSkillHashes: [...new Set([...hashes, skillSha256])],
+      workerProtocolMin: CLIENT_PROTOCOL,
+      workerCapabilities: [] as string[],
+      nodeEngine: sourcePkg.engines.node,
+    },
+  };
+  return { identity, release };
+}
+
+type BuildMetadata = ReturnType<typeof buildMetadata>;
+
+function writeArtifactManifest(dir: string, bundledPackages: string[], viewPackages: string[], metadata: BuildMetadata): void {
+  const { identity, release } = metadata;
   writeFileSync(
     join(dir, "package.json"),
     `${JSON.stringify(
@@ -251,10 +300,9 @@ function writeArtifactManifest(dir: string, bundledPackages: string[], viewPacka
         // `doctor` can say which workspace a runtime understands without executing it;
         // release automation and upcoming self-update read channel and commit.
         staple: {
-          workspaceSchema: WORKSPACE_LATEST_VERSION,
-          hubSchema: HUB_LATEST_VERSION,
-          channel: identity.channel,
-          ...(identity.commit ? { commit: identity.commit } : {}),
+          ...identity,
+          commit: identity.commit ?? undefined,
+          release,
         },
         // Nothing is left to install: the bundle carries its dependencies inside it.
         dependencies: {},
@@ -307,7 +355,7 @@ function writeArtifactManifest(dir: string, bundledPackages: string[], viewPacka
   cpSync(join(repoRoot, "LICENSE"), join(dir, "LICENSE"));
   // Copy only the public skill, never machine-local skills or tracker instructions.
   mkdirSync(join(dir, "skills", "staple"), { recursive: true });
-  cpSync(join(repoRoot, "skills", "staple", "SKILL.md"), join(dir, "skills", "staple", "SKILL.md"));
+  cpSync(join(repoRoot, skillPath), join(dir, skillPath));
 }
 
 /**
@@ -455,12 +503,13 @@ export async function buildPackage(options: { outDir?: string } = {}): Promise<{
   mkdirSync(staging);
 
   try {
-    const { bundledPackages, externals } = await bundle(staging);
+    const metadata = buildMetadata(sourcePkg.version, resolveBuildIdentity(sourcePkg.version));
+    const { bundledPackages, externals } = await bundle(staging, metadata);
     verifyNoExternalImports(externals);
     verifyExecutableBin(join(staging, "staple.mjs"));
     copyUiAssets(staging);
     const viewPackages = copyViews(staging);
-    writeArtifactManifest(staging, bundledPackages, viewPackages);
+    writeArtifactManifest(staging, bundledPackages, viewPackages, metadata);
     verifyNoSourceLeaks(staging);
     promote(staging, target);
     return { outDir: target, version: sourcePkg.version, bundledPackages, externals };
