@@ -161,7 +161,13 @@ async function contact(home: string, connection: CloudConnection, { fetchImpl, t
   const options = { fetchImpl, timeoutMs, redirect: "error" as const };
   const { token, connection: active } = requireHubSession(home, connection.repositoryId, options);
   if (scopeOf(active) !== scopeOf(connection)) return disconnected;
-  const capabilities = await fetchCapabilities(endpoint, options);
+  let capabilities: Capabilities;
+  try {
+    capabilities = await fetchCapabilities(endpoint, { ...options, protocol: 1 });
+  } catch (error) {
+    if (cloudCodeOf(error) === "protocol_unsupported") return unsupported;
+    throw error;
+  }
   if (capabilities.fleet !== true) return unsupported;
   const args = { repositoryId: connection.repositoryId, deviceId: connection.deviceId, token };
   const send = (action: Parameters<typeof fleetRequest>[2]) => fleetRequest(endpoint, args, action, options);
@@ -320,8 +326,10 @@ export async function syncFleet(options: FleetOptions) {
     const report = stillFollowing(home, connection) ? buildSelfRuntimeReport(home, current, options.entrypoint) : null;
     // Keep a pending decision visible while refreshing it, unless the running build changed.
     const prior = previous?.devices.find(d => d.deviceId === connection.deviceId)?.runtime;
+    const deferred = report?.updateState === "ready" && previous?.updateState === "waiting" &&
+      !detectExternalRuntimeSwap(home, current);
     const sent = report && prior?.version === report.version && prior.commit === report.commit &&
-      previous?.policy && previous.policy.mode !== "off" && ["current", "available"].includes(report.updateState)
+      previous?.policy && previous.policy.mode !== "off" && (deferred || ["current", "available"].includes(report.updateState))
       ? { ...report, ...progress.parse(previous) } : report;
     if (sent?.following) {
       reported = true;

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../../config/atomic.js";
 import { readCurrent } from "../../install/current.js";
 import { relativeEntrypoint, versionDir } from "../../install/types.js";
-import { checksDisabled, type UpdateChannel, type UpdateConfig } from "./config.js";
+import { checksDisabled, registryOrigin, type UpdateChannel, type UpdateConfig } from "./config.js";
 import type { BuildIdentity } from "./compare.js";
 import type { RegistryNotes, RegistryRelease } from "./registry.js";
 
@@ -15,6 +15,7 @@ export interface UpdateState {
   lastCheckedAt: string | null;
   lastAutomaticCheckAt: string | null;
   nextAllowedCheckAt: string | null;
+  checkReservedUntil?: string;
   backoffMs: number;
   consecutiveFailures: number;
   /** Pinned targets come from the same daily packument as the dist-tags. */
@@ -49,8 +50,15 @@ export function writeUpdateState(home: string, state: UpdateState): void {
   writeFileAtomic(statePath(home), JSON.stringify(state) + "\n", { dirMode: 0o700 });
 }
 
-export function shouldRunAutomaticCheck(config: UpdateConfig, state: UpdateState, now = new Date()): boolean {
+export function shouldRunAutomaticCheck(
+  config: UpdateConfig, state: UpdateState, now = new Date(), registry = registryOrigin(config.registry),
+): boolean {
   if (!config.check || checksDisabled()) return false;
+  if (state.checkReservedUntil && +now < Date.parse(state.checkReservedUntil)) return false;
+  // A successful daily check can still lack the requested origin or pinned versions.
+  // Neither change bypasses a failed request's backoff or another process's reservation.
+  if (state.consecutiveFailures === 0 && ((config.followHub && !state.releasesByVersion) ||
+      (state.registry !== null && state.registry !== registry))) return true;
   if (state.nextAllowedCheckAt && +now < Date.parse(state.nextAllowedCheckAt)) return false;
   if (state.consecutiveFailures === 0 && state.lastAutomaticCheckAt && +now < Date.parse(state.lastAutomaticCheckAt) + DAY_MS) {
     return false;

@@ -84,7 +84,7 @@ it("requests full metadata, caches only safe notes newest first, revalidates and
   const state = readUpdateState(ctx.home);
   expect(state.latestByChannel.stable?.version).toBe("1.2.0");
   expect(JSON.stringify(state)).not.toContain("other.invalid");
-  expect(shouldRunAutomaticCheck(config, state, later(day - 1))).toBe(false);
+  expect(shouldRunAutomaticCheck(config, state, later(day - 1), ctx.loopbackRegistry)).toBe(false);
   expect(await checkForUpdates({ ...ctx, now: later(day - 1) })).toBeNull();
   const newer = await checkForUpdates({ ...ctx, current: { ...ctx.current, version: "1.1.0" }, now: later(day) });
   expect(newer?.releases.map(r => r.version)).toEqual(["1.2.0"]);

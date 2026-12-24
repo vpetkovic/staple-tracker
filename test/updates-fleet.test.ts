@@ -16,6 +16,8 @@ import { openDb } from "../src/core/db.js";
 import { Hub } from "../src/core/hub.js";
 import { writeDriver } from "../src/core/run-attachment.js";
 import { HUB_SCHEMA_VERSION, WORKSPACE_SCHEMA_VERSION, migrateWorkspace } from "../src/core/schema.js";
+import * as registry from "../src/core/updates/registry.js";
+import { readUpdateState } from "../src/core/updates/state.js";
 import { readUpdateHistory } from "../src/core/updates/history.js";
 import { readCurrent, writeCurrent } from "../src/install/current.js";
 import { installLauncher } from "../src/install/launcher.js";
@@ -25,7 +27,7 @@ import { cliNodeArgs } from "./fixtures/test-bundles.js";
 import { testRegistry } from "./fixtures/update-registry.js";
 import { npmSigner, testAuthority } from "./fixtures/update-signatures.js";
 
-afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 const current = { version: "1.0.0", channel: "stable" as const, commit: "a".repeat(40) };
 const initial = {
@@ -35,7 +37,8 @@ const initial = {
 
 async function fixture(followHub = true) {
   const worker = {
-    fleet: true, offline: false, revoked: false, unclaimed: false,
+    fleet: true, protocol: { min: 1, max: 6 }, offline: false, revoked: false, unclaimed: false,
+    probes: [] as number[], reports: [] as string[],
     policy: { ...initial } as FleetPolicy | null,
     runtime: null as Record<string, unknown> | null,
     calls: [] as string[], headers: [] as string[],
@@ -43,7 +46,12 @@ async function fixture(followHub = true) {
   const server = await testRegistry(async (req, res) => {
     const json = (body: unknown, status = 200) => res.writeHead(status).end(JSON.stringify(body));
     if (worker.offline) return req.socket.destroy();
-    if (req.url === "/v1/capabilities") return json({ protocol: { min: 1, max: 6 }, ...(worker.fleet && { fleet: true }) });
+    if (req.url === "/v1/capabilities") {
+      const protocol = Number(req.headers["staple-protocol"]);
+      worker.probes.push(protocol);
+      if (protocol < worker.protocol.min || protocol > worker.protocol.max) return json({ code: "protocol_unsupported" }, 426);
+      return json({ protocol: worker.protocol, ...(worker.fleet && { fleet: true }) });
+    }
     if (req.headers.authorization !== "Bearer test-token" || req.headers["staple-device"] !== "self") return json({ code: "auth" }, 401);
     if (worker.revoked) return json({ code: "revoked" }, 403);
     if (worker.unclaimed) return json({ code: "conflict", requestVocabulary: "hub", message: "not configured as a hub" }, 409);
@@ -57,7 +65,9 @@ async function fixture(followHub = true) {
         return json({ deviceId: "self", deleted: true });
       }
       if (req.method === "PUT") {
-        worker.runtime = { ...JSON.parse(raw), reportedAt: new Date().toISOString() };
+        const report = JSON.parse(raw);
+        worker.reports.push(report.updateState);
+        worker.runtime = { ...report, reportedAt: new Date().toISOString() };
         return json({ deviceId: "self", runtime: worker.runtime });
       }
     }
@@ -118,6 +128,15 @@ it("keeps a failed withdrawal pending until the next fleet contact", async () =>
   await syncFleet(ctx);
   expect(ctx.worker.calls.slice(2)).toEqual(["DELETE /fleet/devices/self", "GET /fleet", "GET /fleet"]);
   expect(ctx.worker.runtime).toBeNull();
+});
+
+it.each([1, 2])("probes a protocol-5 Worker at protocol 1 and handles a refused probe (min %i)", async min => {
+  const ctx = await fixture();
+  ctx.worker.fleet = false;
+  ctx.worker.protocol = { min, max: 5 };
+  expect(await syncFleet(ctx)).toEqual({ supported: false, reason: "worker_lacks_fleet" });
+  expect(ctx.worker.probes).toEqual([1]);
+  expect(ctx.worker.calls).toEqual([]);
 });
 
 it("handles old Workers, offline recovery, and revocation without acting on stale policy", async () => {
@@ -236,6 +255,57 @@ async function managed(target = "latest") {
     requests: registry.requests, trustedRoots: [ca.root], delivery, derived: staple.release.derived, version };
 }
 
+it("waits for the UI startup check before reading the pinned release", async () => {
+  const ctx = await managed("1.1.0");
+  Object.assign(ctx.worker.policy!, { installWindow: closed });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(ctx.now);
+  const fetchImpl = globalThis.fetch;
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const fetchRegistry = vi.spyOn(globalThis, "fetch").mockReturnValue(pending);
+  const stop = registry.startUpdateChecks(ctx.home, current);
+  onTestFinished(stop);
+  const fleetCheck = vi.spyOn(registry, "checkForUpdates");
+  const exchange = syncFleet({ ...ctx, loopbackRegistry: undefined, fetchImpl });
+  await vi.waitFor(() => expect(fleetCheck).toHaveBeenCalled());
+  finish(Response.json({ "dist-tags": { latest: "1.2.0" }, versions: {
+    "1.2.0": {}, "1.1.0": { staple: { hubSchema: HUB_SCHEMA_VERSION, workspaceSchema: WORKSPACE_SCHEMA_VERSION } },
+  } }));
+  expect(await exchange).toMatchObject({ updateState: "waiting", targetVersion: "1.1.0" });
+  expect(fetchRegistry).toHaveBeenCalledOnce();
+});
+
+it("backfills pinned releases once when following starts after the daily check", async () => {
+  const ctx = await managed("1.1.0");
+  Object.assign(ctx.worker.policy!, { installWindow: closed });
+  updateConfig(ctx.home, { updates: { followHub: false } });
+  await registry.checkForUpdates(ctx);
+  expect(readUpdateState(ctx.home).releasesByVersion).toBeUndefined();
+  updateConfig(ctx.home, { updates: { followHub: true } });
+  expect(await syncFleet(ctx)).toMatchObject({ updateState: "waiting", targetVersion: "1.1.0" });
+  expect(await syncFleet(ctx)).toMatchObject({ updateState: "waiting", targetVersion: "1.1.0" });
+  expect(ctx.requests).toEqual(["/staple-cli", "/staple-cli"]);
+});
+
+it("refreshes a changed registry once while respecting failure backoff", async () => {
+  const ctx = await managed();
+  await registry.checkForUpdates(ctx);
+  const failed = await testRegistry((_, res) => res.writeHead(503).end());
+  const other = { ...ctx, loopbackRegistry: failed.loopbackRegistry };
+  await expect(registry.checkForUpdates(other)).rejects.toThrow(/503/);
+  expect(await registry.checkForUpdates(other)).toBeNull();
+  expect(failed.requests).toEqual(["/staple-cli"]);
+  const now = new Date(+ctx.now + 3_600_000);
+  const next = await testRegistry((_, res) => res.end(JSON.stringify({
+    "dist-tags": { latest: "1.3.0" }, versions: { "1.3.0": {} },
+  })));
+  const switched = { ...ctx, loopbackRegistry: next.loopbackRegistry, now };
+  expect((await registry.checkForUpdates(switched))?.target.version).toBe("1.3.0");
+  expect(await registry.checkForUpdates(switched)).toBeNull();
+  expect(next.requests).toEqual(["/staple-cli"]);
+});
+
 it.each(["latest", "1.1.0"])("installs the locally verified %s target and ignores Worker distribution metadata", async target => {
   const ctx = await managed(target);
   const result = await syncFleet(ctx);
@@ -309,6 +379,20 @@ it.each(["driver", "heartbeat", "during download"])("defers even an urgent updat
   expect(await syncFleet(ctx)).toMatchObject({ updateState: "waiting", handledTriggerNonce: 0 });
   expect(readCurrent(ctx.home)?.version).toBe(current.version);
   expect(ctx.requests).toHaveLength(activity === "during download" ? 4 : 1);
+});
+
+it("keeps reporting waiting after download until an external runtime switch", async () => {
+  const ctx = await managed();
+  ctx.delivery.onDownload = () => { updateConfig(ctx.home, { updates: { idleWindow: closed } }); };
+  expect(await syncFleet(ctx)).toMatchObject({ updateState: "waiting" });
+  expect(readUpdateState(ctx.home).downloadedRelease?.version).toBe(ctx.version);
+  ctx.worker.reports.length = 0;
+  ctx.now.setMinutes(5);
+  expect(await syncFleet(ctx)).toMatchObject({ updateState: "waiting" });
+  expect(ctx.worker.reports).toEqual(["waiting"]);
+  writeCurrent(ctx.home, { ...readCurrent(ctx.home)!, version: ctx.version, entrypoint: relativeEntrypoint(ctx.version) });
+  expect(await syncFleet(ctx)).toMatchObject({ updateState: "ready" });
+  expect(ctx.worker.reports).toEqual(["waiting", "ready"]);
 });
 
 it("skips registry access when checks are disabled, for notify and for off", async () => {
