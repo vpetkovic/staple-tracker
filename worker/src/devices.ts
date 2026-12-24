@@ -246,21 +246,31 @@ export async function revokeDevice(
   // as owner again. The guard is in the statement rather than read before it, so two
   // revokes racing for the owner's last two devices cannot both pass. A hub has no
   // members, so for a hub the guard is vacuously true and the statement is as before.
-  const result = await env.DB.prepare(
-    `UPDATE devices SET revoked_at = ?3
-      WHERE repo_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM members m
-           WHERE m.repo_id = ?1 AND m.member_id = devices.member_id AND m.is_owner = 1
-             -- A hub has no owner, whatever an older row says (see push.ts on the hub claim).
-             AND (SELECT r.vocabulary FROM repos r WHERE r.repo_id = ?1) IS NOT 'hub'
-             AND (SELECT COUNT(*) FROM devices o
-                   WHERE o.repo_id = ?1 AND o.member_id = m.member_id AND o.revoked_at IS NULL) <= 1)`,
-  )
-    .bind(session.repoId, targetDeviceId, Date.now())
-    .run();
+  //
+  // What the device reported about itself (`fleet.ts`) goes in the same transaction, only once
+  // it is revoked. The same id may connect again without sharing its version, and the old
+  // report must not come back with it.
+  const [result] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE devices SET revoked_at = ?3
+        WHERE repo_id = ?1 AND device_id = ?2 AND revoked_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM members m
+             WHERE m.repo_id = ?1 AND m.member_id = devices.member_id AND m.is_owner = 1
+               -- A hub has no owner, whatever an older row says (see push.ts on the hub claim).
+               AND (SELECT r.vocabulary FROM repos r WHERE r.repo_id = ?1) IS NOT 'hub'
+               AND (SELECT COUNT(*) FROM devices o
+                     WHERE o.repo_id = ?1 AND o.member_id = m.member_id AND o.revoked_at IS NULL) <= 1)`,
+    ).bind(session.repoId, targetDeviceId, Date.now()),
+    env.DB.prepare(
+      `DELETE FROM device_runtime
+        WHERE repo_id = ?1 AND device_id = ?2
+          AND EXISTS (SELECT 1 FROM devices d
+                       WHERE d.repo_id = ?1 AND d.device_id = ?2 AND d.revoked_at IS NOT NULL)`,
+    ).bind(session.repoId, targetDeviceId),
+  ]);
 
-  if ((result.meta.changes ?? 0) === 0) {
+  if ((result?.meta.changes ?? 0) === 0) {
     const exists = await env.DB.prepare(
       `SELECT revoked_at FROM devices WHERE repo_id = ?1 AND device_id = ?2`,
     )

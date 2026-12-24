@@ -42,6 +42,7 @@ worker/
     blobs.ts           attachment bytes in R2: the blob routes, push offload, purge
     leases.ts          fenced, server-expired leases
     devices.ts         connect, list, revoke
+    fleet.ts           a hub's computers: what each runs, and their one update policy
     backups.ts         backup, epoch-safe restore, purge
     vocabulary.ts      a repository holds a hub registry or a workspace, never both
     fold.ts            the fold's rule: how one operation changes the fold
@@ -77,6 +78,10 @@ worker/
 | `DELETE` | `/v1/repos/{repoId}/leases/{entityId}` | device token |
 | `GET` | `/v1/repos/{repoId}/devices` | device token |
 | `DELETE` | `/v1/repos/{repoId}/devices/{deviceId}` | device token |
+| `GET` | `/v1/repos/{hub}/fleet` | device token; a hub's repository only |
+| `PUT` | `/v1/repos/{hub}/fleet/devices/self` | device token; a hub's repository only |
+| `DELETE` | `/v1/repos/{hub}/fleet/devices/self` | device token; a hub's repository only |
+| `PUT` | `/v1/repos/{hub}/fleet/policy` | device token and `If-Match`; a hub's repository only |
 | `PUT` | `/v1/repos/{repoId}/backup` | device token |
 | `POST` | `/v1/repos/{repoId}/backups` | device token |
 | `GET` | `/v1/repos/{repoId}/backups` | device token |
@@ -90,6 +95,9 @@ a backup. `PUT /backup` exists because the contract grants backup with "a server
 flag" and names no route that sets one; `DELETE /backups/{backupId}` exists because "its
 own retention" is not implementable without a delete, and the alternative — an automatic
 expiry job — would destroy a human's backups on a schedule nobody typed.
+
+The four fleet routes are specified in `design/updates.md`, "Coordinated updates across your
+computers".
 
 ### Backup, restore and purge
 

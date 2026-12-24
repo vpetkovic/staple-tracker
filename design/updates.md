@@ -474,8 +474,13 @@ policy across them.
   - `PUT /v1/repos/{hub}/fleet/devices/self` — strict field and enum validation
     (version, commit, channel, installMode, workspaceSchema, hubSchema,
     platformFamily, nodeMajor, updateState, targetVersion?, errorCode?,
-    schemaAheadWorkspaces?), server-stamped `reported_at`. Rejects free-form
-    paths, extra hostnames, or oversized strings.
+    schemaAheadWorkspaces? as `[{ slug, count? }]`, following), server-stamped
+    `reported_at`. Rejects unknown fields, free-form paths, extra hostnames, or
+    oversized strings.
+  - `DELETE /v1/repos/{hub}/fleet/devices/self` — withdraws this computer's own
+    report, for one that stops sharing its version. Idempotent; the computer stays
+    listed with no runtime. Revoking a device deletes its report too, so the same
+    device reconnecting later never brings the old one back.
   - `GET /v1/repos/{hub}/fleet` — returns `{ policy, devices }` joined with
     non-revoked rows from `devices` (`label`, `last_seen_at`). Revoked devices
     are excluded.
@@ -483,7 +488,10 @@ policy across them.
     current policy `revision` (cas conflict on stale write) and validates
     `mode` (`off` | `notify` | `auto`), `channel` (`stable` | `nightly`),
     `target` (`latest` | pinned semver), `installWindow` (`{ start, end }` in
-    `HH:MM`), and `priorityDeviceId?` (for `Update this one first`).
+    `HH:MM`), `priorityDeviceId?` (for `Update this one first`), and
+    `triggerNonce?` (for `Update all now`). The body replaces the whole policy,
+    except that a `triggerNonce` left out keeps its value. `If-Match: "0"` creates
+    the first one; the response carries the new revision as its `ETag`.
 - **D1 query and CPU budget:** Every route stays within free-tier D1 query and
   10 ms CPU limits.
 
