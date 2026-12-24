@@ -184,12 +184,33 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   planTicketNumber: col("plan_ticket_number"),
   // An idea made more complete while raw: it reads exploring (migration 029, plan.ts `MATURITY_READ`).
   planExplored: col("plan_explored"),
+  // A voided record: when, by whom, why, with which subtree, and what a restore puts back (migration 039).
+  voidedAt: col("voided_at"),
+  voidedBy: col("voided_by"),
+  voidReason: col("void_reason"),
+  voidRoot: col("void_root"),
+  voidPrior: col("void_prior", "json"),
+  // How often its scaffold was undone, and whether the scaffold made it an epic (migration 039).
+  scaffoldGeneration: col("scaffold_generation"),
+  scaffoldPromoted: col("scaffold_promoted", "bool"),
 };
+
+/** The issue fields of migration 039, all null until a record is voided or scaffolded. */
+export const RETRACTION_ISSUE_FIELDS = [
+  "voidedAt",
+  "voidedBy",
+  "voidReason",
+  "voidRoot",
+  "voidPrior",
+  "scaffoldGeneration",
+  "scaffoldPromoted",
+] as const;
 
 /**
  * The fields left out of an issue's `create` while they are null: the plan fields, null on
- * every issue that is not an idea or a horizon, and the ticket branch, null until someone
- * records one. A task's create carries exactly the fields it carried before either existed,
+ * every issue that is not an idea or a horizon, the ticket branch, null until someone records
+ * one, and the retraction fields ({@link RETRACTION_ISSUE_FIELDS}), null on every record nobody
+ * voided or scaffolded. A task's create carries exactly the fields it carried before they existed,
  * and an absent key on a create reads as null on the receiver, which is the value the column
  * defaults to.
  */
@@ -212,6 +233,7 @@ export const SPARSE_ISSUE_FIELDS: ReadonlySet<string> = new Set([
   "paths",
   "gateRecalledBy",
   "source",
+  ...RETRACTION_ISSUE_FIELDS,
 ]);
 
 export const COMMENT_FIELDS: Record<string, Column> = {
@@ -221,8 +243,14 @@ export const COMMENT_FIELDS: Record<string, Column> = {
   body: col("body"),
   idempotencyKey: col("idempotency_key"),
   deletedAt: col("deleted_at"),
+  // Who retracted it and why; `deletedAt` is what hides it (migration 039).
+  retractedBy: col("retracted_by"),
+  retractionReason: col("retraction_reason"),
   createdAt: col("created_at"),
 };
+
+/** The comment fields a create leaves out while they are null, as {@link SPARSE_ISSUE_FIELDS} are. */
+export const SPARSE_COMMENT_FIELDS: ReadonlySet<string> = new Set(["retractedBy", "retractionReason"]);
 
 export const PROJECT_FIELDS: Record<string, Column> = {
   slug: col("slug"),
@@ -343,10 +371,11 @@ export function payloadFromRow(
   row: Record<string, unknown>,
 ): Record<string, unknown> {
   const fields = table === "issues" ? ISSUE_FIELDS : table === "comments" ? COMMENT_FIELDS : PROJECT_FIELDS;
+  const sparse = table === "issues" ? SPARSE_ISSUE_FIELDS : table === "comments" ? SPARSE_COMMENT_FIELDS : null;
   const payload: Record<string, unknown> = {};
   for (const [key, mapped] of Object.entries(fields)) {
     if (!(mapped.column in row)) continue;
-    if (table === "issues" && SPARSE_ISSUE_FIELDS.has(key) && row[mapped.column] === null) continue;
+    if (sparse?.has(key) === true && row[mapped.column] === null) continue;
     payload[key] = decodeColumn(row[mapped.column], mapped.encoding);
   }
   return payload;
@@ -1865,6 +1894,8 @@ function applyDocumentRevision(db: DatabaseSync, input: ApplyInput): boolean {
     changeSummary: typeof payload.changeSummary === "string" ? payload.changeSummary : null,
     // Migration 019: an older device's revision has no flag, and is not instructions.
     instructions: payload.instructions === true ? 1 : 0,
+    // Migration 039: only a retraction names it (`design/sync.md`).
+    retracted: payload.retracted === true ? 1 : 0,
   };
   const before = instructionHead(db, issueId, key);
   if (input.read !== undefined) placeFromSnapshot(db, issueId, key, incoming, input, input.read);
@@ -1931,12 +1962,14 @@ interface HeldRevision {
   readonly changeSummary: string | null;
   /** 0 or 1, as the column holds it (migration 019). */
   readonly instructions: number;
+  /** 0 or 1, as the column holds it (migration 039). */
+  readonly retracted: number;
 }
 
 function heldRevisions(db: DatabaseSync, issueId: string, key: string): HeldRevision[] {
   return db
     .prepare(
-      `SELECT revision, body, author, created_at AS createdAt, change_summary AS changeSummary, instructions
+      `SELECT revision, body, author, created_at AS createdAt, change_summary AS changeSummary, instructions, retracted
          FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision`,
     )
     .all(issueId, key) as unknown as HeldRevision[];
@@ -1944,9 +1977,9 @@ function heldRevisions(db: DatabaseSync, issueId: string, key: string): HeldRevi
 
 function insertRevision(db: DatabaseSync, issueId: string, key: string, row: HeldRevision): void {
   db.prepare(
-    `INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, row.instructions);
+    `INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions, retracted)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, row.instructions, row.retracted);
 }
 
 function deleteRevision(db: DatabaseSync, issueId: string, key: string, revision: number): void {
@@ -2064,7 +2097,7 @@ function placeFromSnapshot(
 }
 
 /**
- * The log's time, author and summary for a revision this device holds as the log's. A build
+ * The log's time, author, summary and flags for a revision this device holds as the log's. A build
  * before this one dated a revision it applied by the operation, a millisecond off; a fold
  * before this one merged two revisions' fields into one row. What the snapshot says is what
  * every device that reads it holds. An older build's payload without a time or an author
@@ -2085,6 +2118,8 @@ function takeLogFields(db: DatabaseSync, issueId: string, key: string, revision:
   if (typeof payload.instructions === "boolean") {
     db.prepare(`UPDATE document_revisions SET instructions = ? ${where}`).run(payload.instructions ? 1 : 0, issueId, key, revision);
   }
+  // Absent says false here: every build that can retract names a retraction.
+  db.prepare(`UPDATE document_revisions SET retracted = ? ${where}`).run(payload.retracted === true ? 1 : 0, issueId, key, revision);
 }
 
 /** Whether a snapshot read has applied its revision `revision` of a document yet. */

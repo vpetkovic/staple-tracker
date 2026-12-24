@@ -94,7 +94,9 @@
  * `normalized_title` and `status_version` are derived from `title` and `status`.
  * They are never a conflict in their own right, and they are withheld exactly
  * when their source is withheld — a row holding one device's title under the
- * other device's normalization is a corruption no user could explain.
+ * other device's normalization is a corruption no user could explain. So is one person's void
+ * or retraction under another's name and reason, so what describes `voided_at` and `deleted_at`
+ * is derived from them the same way ({@link COMPANIONS}).
  *
  * Document revisions are immutable and events are re-derived. A consumer's
  * typed relations, by contrast, travel together as a replaceable list.
@@ -133,6 +135,7 @@ import {
   COMMENT_COLUMNS,
   ISSUE_COLUMNS,
   PROJECT_COLUMNS,
+  decodeColumn,
   applyToDatabase, relationScopes, validRelationScopes,
   operationToInput,
   splitDocumentKey,
@@ -220,11 +223,26 @@ interface FieldPolicy {
 }
 
 const BOOKKEEPING = new Set(["updated_at"]);
+/**
+ * What a retraction says beside the mark that makes it one (migration 039). A record is voided
+ * by `voided_at` and a comment retracted by `deleted_at`; who, why, with which subtree and what
+ * to put back describe THAT mark and nothing else. So they are derived from it: never contested
+ * on their own, withheld with it while it is contested, and written back from the side chosen
+ * (`companionsFor`), so no device shows one person's void under another's reason.
+ *
+ * `scaffold_generation` and `scaffold_promoted` are not here: each is a fact of its own, and two
+ * devices that set one differently disagree about it.
+ */
+const COMPANIONS: Readonly<Record<string, readonly string[]>> = {
+  voided_at: ["voided_by", "void_reason", "void_root", "void_prior"],
+  deleted_at: ["retracted_by", "retraction_reason"],
+};
 const DERIVED: Record<string, string> = {
   normalized_title: "title",
   status_version: "status",
   // Who wrote the status: it means nothing apart from the status it names (migration 017).
   derived_status: "status",
+  ...Object.fromEntries(Object.entries(COMPANIONS).flatMap(([mark, columns]) => columns.map((column) => [column, mark]))),
 };
 
 /** The whole-plan pseudo-field an ordered collection replicates as. */
@@ -1011,6 +1029,7 @@ function contest(
       detectedAt,
     });
     if (op.entity === "issue" && named.name === "status") keepStatusOwners(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entityId, local.value, carried, op.payload);
+    if (named.name in COMPANIONS) keepCompanions(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entity, op.entityId, named.name, op.payload);
     if (named.name === wholeField || (op.entity === "milestone" && named.name === "refs")) {
       keepEntries(
         db,
@@ -1110,7 +1129,7 @@ function entriesFor(
   return picked;
 }
 
-/** Forget the entries, and the status owners, of every record that is closed now. */
+/** Forget the entries, the status owners and the companions of every record that is closed now. */
 function forgetClosedEntries(db: DatabaseSync): void {
   db.prepare(
     `DELETE FROM meta WHERE key LIKE 'conflict_entries:%'
@@ -1119,6 +1138,10 @@ function forgetClosedEntries(db: DatabaseSync): void {
   db.prepare(
     `DELETE FROM meta WHERE key LIKE 'conflict_status_owner:%'
        AND substr(key, 23) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
+  ).run();
+  db.prepare(
+    `DELETE FROM meta WHERE key LIKE 'conflict_companions:%'
+       AND substr(key, 21) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
   ).run();
 }
 
@@ -1187,6 +1210,44 @@ function ownerFor(db: DatabaseSync, conflict: ConflictRecord, chosen: unknown): 
   if (sameValue(chosen, conflict.localValue) && kept.local) return chosen;
   if (sameValue(chosen, conflict.remoteValue) && kept.remote) return chosen;
   return null;
+}
+
+/**
+ * Both sides' companions of a contested mark (`COMPANIONS`), kept beside the record like a
+ * list's entries, device-local in `meta` (`conflict_companions:<id>`): the operation that
+ * carried the other side's is gone by the time somebody decides. Under the wire's names,
+ * absent ones null. Written once, when detected.
+ */
+function companionsKey(conflictId: string): string {
+  return `conflict_companions:${conflictId}`;
+}
+
+type Companions = Record<string, unknown>;
+
+function keepCompanions(db: DatabaseSync, id: string, entity: string, entityId: string, mark: string, payload: Record<string, unknown>): void {
+  const [table, columns] = entity === "issue" ? (["issues", ISSUE_COLUMNS] as const) : (["comments", COMMENT_COLUMNS] as const);
+  const names = COMPANIONS[mark]!;
+  const held = db.prepare(`SELECT ${names.join(", ")} FROM ${table} WHERE id = ?`).get(entityId) as Record<string, unknown>;
+  const local: Companions = {};
+  const remote: Companions = {};
+  for (const name of names) {
+    const key = wireKey(name);
+    local[key] = decodeColumn(held[name], columns[name]!.encoding);
+    remote[key] = payload[key] ?? payload[name] ?? null;
+  }
+  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(companionsKey(id), JSON.stringify({ local, remote }));
+}
+
+/**
+ * What a decision about a mark writes beside it: the companions of the side whose value was
+ * chosen, all null when the mark itself is cleared, and this device's for a value neither wrote.
+ */
+function companionsFor(db: DatabaseSync, conflict: ConflictRecord, chosen: unknown): Companions {
+  const names = (COMPANIONS[conflict.field] ?? []).map(wireKey);
+  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(companionsKey(conflict.id)) as { value: string } | undefined;
+  if (row === undefined || chosen === null) return Object.fromEntries(names.map((name) => [name, null]));
+  const kept = JSON.parse(row.value) as { local: Companions; remote: Companions };
+  return !sameValue(chosen, conflict.localValue) && sameValue(chosen, conflict.remoteValue) ? kept.remote : kept.local;
 }
 
 // ------------------------------------------- a snapshot re-read on this timeline
@@ -1603,6 +1664,8 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
       // And who wrote the status chosen, withheld with it while the record was open.
       companions.derivedStatus = ownerFor(db, conflict, chosen);
     }
+    // A void's or a retraction's author, reason and the rest go with the mark that was chosen.
+    if (conflict.field in COMPANIONS) Object.assign(companions, companionsFor(db, conflict, chosen));
     for (const write of writes) {
       const payload: Record<string, unknown> = { ...resolutionPayload(conflict.entity, conflict.field, write.value), ...companions };
       const roots = instructionMoveRoots(db, conflict.entity, write.entityId, payload);
@@ -1943,6 +2006,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     ...(typeof payload.statusVersion === "number" ? { statusVersion: payload.statusVersion } : {}),
     ...(typeof payload.updatedAt === "string" ? { updatedAt: payload.updatedAt } : {}),
     ...(typeof payload.derivedStatus === "string" || payload.derivedStatus === null ? { derivedStatus: payload.derivedStatus } : {}),
+    ...Object.fromEntries((COMPANIONS[field] ?? []).map(wireKey).filter((key) => key in payload).map((key) => [key, payload[key]])),
   };
   if (current.present && (!sameValue(current.value, value) || Object.keys(companions).length > 0)) {
     applyToDatabase(db, {

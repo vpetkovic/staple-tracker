@@ -662,7 +662,7 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
 
   const revisions = db
     .prepare(
-      `SELECT r.issue_id, r.key, r.revision, r.body, r.author, r.change_summary, r.created_at, r.instructions,
+      `SELECT r.issue_id, r.key, r.revision, r.body, r.author, r.change_summary, r.created_at, r.instructions, r.retracted,
               d.current_revision, d.title, i.identifier
          FROM document_revisions r
          LEFT JOIN documents d ON d.issue_id = r.issue_id AND d.key = r.key
@@ -678,6 +678,7 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
     change_summary: string | null;
     created_at: string;
     instructions: number;
+    retracted: number;
     current_revision: number | null;
     title: string | null;
     identifier: string | null;
@@ -713,6 +714,7 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
         author: row.author,
         createdAt: row.created_at,
         instructions: row.instructions === 1,
+        ...(row.retracted === 1 ? { retracted: true } : {}),
       },
       actor: row.author,
       at: row.created_at,

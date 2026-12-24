@@ -40,7 +40,7 @@ import type { Journal, SyncEntity } from "../journal.js";
 import { moveIdentifier, recordRemovedHolder } from "../identifier-moves.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
 import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, nowIso } from "../types.js";
-import { applyToDatabase, settingsMoved, snapshotToInput } from "./apply.js";
+import { COMMENT_FIELDS, ISSUE_FIELDS, RETRACTION_ISSUE_FIELDS, SPARSE_COMMENT_FIELDS, applyToDatabase, settingsMoved, snapshotToInput } from "./apply.js";
 import { forgetRemovedIssueLease } from "./lease-store.js";
 import { localInventory } from "./seed.js";
 import { recordReconciledEpoch, withheldEntities } from "./sync-state.js";
@@ -202,6 +202,17 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
     Object.keys(parsedPayload(op.payload)).map((field) => JSON.stringify([op.entity, op.id, field])),
   ));
   const clearSource = db.prepare("UPDATE issues SET source = NULL WHERE id = ? AND source IS NOT NULL");
+  /**
+   * A retraction made after the backup goes with it. Its fields are null until one is made, so
+   * the epoch's row does not name them, and applying that row would leave this device alone
+   * holding the void, or a restored comment's author and reason of a retraction nobody made.
+   */
+  const clearColumn = (table: string, field: string, column: string) =>
+    [field, db.prepare(`UPDATE ${table} SET ${column} = NULL WHERE id = ? AND ${column} IS NOT NULL`)] as const;
+  const clearRetraction = {
+    issue: RETRACTION_ISSUE_FIELDS.map((field) => clearColumn("issues", field, ISSUE_FIELDS[field]!.column)),
+    comment: ["deletedAt", ...SPARSE_COMMENT_FIELDS].map((field) => clearColumn("comments", field, COMMENT_FIELDS[field]!.column)),
+  };
   const clearTyped = db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect')");
   const clearForeign = db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?");
   const clearMilestone = Object.entries(milestoneTables).map(([field, table]) =>
@@ -215,6 +226,9 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
   for (const { entity, entityId, state } of [...entities, ...absent]) {
     const missing = (field: string) => !(field in state) && !pendingFields.has(JSON.stringify([entity, entityId, field]));
     if (entity === "issue" && missing("source")) clearSource.run(entityId);
+    if (entity === "issue" || entity === "comment") {
+      for (const [field, clear] of clearRetraction[entity]) if (missing(field)) clear.run(entityId);
+    }
     if (entity === "relation" && missing("blockedBy")) initialBlockers.add(entityId);
     if (entity === "relation" && missing("typed")) {
       clearTyped.run(entityId);

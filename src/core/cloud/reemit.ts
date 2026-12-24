@@ -11,8 +11,8 @@
  *
  * ## What travels, and what is derived here
  *
- * A local mutation notes every status-moving and blocker-set event it writes, and its
- * operation carries them as `originEvents` (`Journal.noteEvent`, `Journal.flush`): the kind,
+ * A local mutation notes every status-moving, blocker-set and retraction event it writes, and
+ * its operation carries them as `originEvents` (`Journal.noteEvent`, `Journal.flush`): the kind,
  * the actor, the payload and the instant. Applying the operation writes the same events here,
  * with the origin's instant, its place in the origin's order (`origin_device`, `origin_seq`)
  * and a `deviceId` in the payload.
@@ -34,10 +34,19 @@ export interface BeforeApply {
   readonly exists: boolean;
 }
 
-const STATUS_MOVING = new Set(["issue_created", "status_changed", "checkout", "claim_stolen", "release", "claim_released_stale"]);
+/** A void moves a ticket's status, and restoring it moves it back; an idea's operation names no status, so nothing of it is withheld as one. */
+const STATUS_MOVING = new Set(["issue_created", "status_changed", "checkout", "claim_stolen", "release", "claim_released_stale", "issue_voided", "retraction_restored"]);
 
-/** Read what an issue or relation operation may change, before it is applied. */
+/** The events that narrate a mark, `voided_at` or a comment's `deleted_at`, being set or cleared. */
+const MARKING = new Set(["comment_retracted", "issue_voided", "retraction_restored"]);
+
+/** The entities whose operations carry `originEvents` only when they have some (`Journal.flush`). */
+const OCCASIONAL = new Set(["comment", "documentRevision"]);
+
+/** Read what an operation that can narrate may change, before it is applied. */
 export function beforeApply(db: DatabaseSync, op: Pick<RemoteOperation, "entity" | "entityId">): BeforeApply | null {
+  // Nothing about the issue decides what these narrate.
+  if (OCCASIONAL.has(op.entity)) return { status: null, exists: true };
   if (op.entity !== "issue" && op.entity !== "relation") return null;
   const row = db.prepare("SELECT status FROM issues WHERE id = ?").get(op.entityId) as { status: string } | undefined;
   return { status: row?.status ?? null, exists: row !== undefined };
@@ -73,6 +82,24 @@ function carriedEvents(payload: Record<string, unknown>, entityId: string): Carr
   return out;
 }
 
+/** The issue an operation is about: its own entity, or the one its comment or revision is on. */
+function issueOf(db: DatabaseSync, op: Pick<RemoteOperation, "entity" | "entityId">): string | null {
+  if (op.entity === "documentRevision") return op.entityId.slice(0, op.entityId.indexOf("/"));
+  if (op.entity !== "comment") return op.entityId;
+  return (db.prepare("SELECT issue_id FROM comments WHERE id = ?").get(op.entityId) as { issue_id: string } | undefined)?.issue_id ?? null;
+}
+
+/**
+ * Whether a conflict withheld the mark this operation sets or clears: the row does not hold what
+ * the operation says. An operation that names no mark withholds none.
+ */
+function markWithheld(db: DatabaseSync, op: RemoteOperation, voidedAt: string | null): boolean {
+  if (op.entity === "issue") return "voidedAt" in op.payload && op.payload.voidedAt !== voidedAt;
+  if (op.entity !== "comment" || !("deletedAt" in op.payload)) return false;
+  const held = db.prepare("SELECT deleted_at FROM comments WHERE id = ?").get(op.entityId) as { deleted_at: string | null } | undefined;
+  return held?.deleted_at !== op.payload.deletedAt;
+}
+
 const born = (db: DatabaseSync, issueId: string): boolean =>
   db.prepare("SELECT 1 FROM events WHERE issue_id = ? AND kind = 'issue_created' LIMIT 1").get(issueId) !== undefined;
 
@@ -91,8 +118,11 @@ const born = (db: DatabaseSync, issueId: string): boolean =>
 export function reemitEvents(db: DatabaseSync, op: RemoteOperation, before: BeforeApply | null, localDeviceId: string): void {
   if (before === null || op.deviceId === localDeviceId || op.verb === "delete") return;
   const payload = op.payload ?? {};
-  const row = db.prepare("SELECT status, identifier, title FROM issues WHERE id = ?").get(op.entityId) as
-    | { status: string; identifier: string; title: string }
+  if (OCCASIONAL.has(op.entity) && !Array.isArray(payload.originEvents)) return;
+  const issueId = issueOf(db, op);
+  if (issueId === null) return;
+  const row = db.prepare("SELECT status, identifier, title, voided_at FROM issues WHERE id = ?").get(issueId) as
+    | { status: string; identifier: string; title: string; voided_at: string | null }
     | undefined;
   if (!row) return;
   /**
@@ -102,11 +132,18 @@ export function reemitEvents(db: DatabaseSync, op: RemoteOperation, before: Befo
    */
   const statusWithheld = op.entity === "issue" && typeof payload.status === "string" && row.status !== payload.status;
 
-  const carried = carriedEvents(payload, op.entityId);
+  /**
+   * Nor did a mark one withheld: the record or comment is still as this device left it. The
+   * record keeps both sides, and who decided between them.
+   */
+  const notMarked = markWithheld(db, op, row.voided_at);
+
+  const carried = carriedEvents(payload, issueId);
   if (carried !== null) {
     for (const event of carried) {
-      if (STATUS_MOVING.has(event.kind) && statusWithheld && event.issueId === op.entityId) continue;
-      if (event.issueId !== op.entityId && identifierOf(db, event.issueId) === null) continue;
+      if (STATUS_MOVING.has(event.kind) && statusWithheld && event.issueId === issueId) continue;
+      if (MARKING.has(event.kind) && notMarked && event.issueId === issueId) continue;
+      if (event.issueId !== issueId && identifierOf(db, event.issueId) === null) continue;
       if (event.kind === "issue_created" && born(db, event.issueId)) continue;
       insertEvent(db, {
         kind: event.kind,

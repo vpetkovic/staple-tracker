@@ -286,7 +286,37 @@ export interface OriginEvent {
   readonly payload: Record<string, unknown>;
 }
 
-/** The event kinds an operation carries for re-emission: status moves, blocker sets and manual source revisions. */
+/**
+ * The events that say something was taken back, or given back (migration 039). Each is carried
+ * by the operation of the thing it names, which its payload identifies ({@link retractionSubject}):
+ *
+ *   - `comment_retracted`: `commentId`;
+ *   - `document_reverted`, `document_retracted`: `key`, and `revision`, the one the event wrote;
+ *   - `issue_voided`, `idea_unscaffolded`: the event's own issue;
+ *   - `retraction_restored`: whichever of the three it gives back.
+ *
+ * They are the audit trail and a consumer's cue to drop what it read. What a restore needs is
+ * in the replicated columns and revisions: a device that joined from a snapshot has no events.
+ */
+export const RETRACTION_EVENT_KINDS = [
+  "comment_retracted",
+  "document_reverted",
+  "document_retracted",
+  "issue_voided",
+  "idea_unscaffolded",
+  "retraction_restored",
+] as const;
+
+/** The scope key of the comment or revision a retraction event names, or null when it is about its issue. */
+function retractionSubject(issueId: string, event: OriginEvent): string | null {
+  if (!(RETRACTION_EVENT_KINDS as readonly string[]).includes(event.kind)) return null;
+  const { commentId, key, revision } = event.payload;
+  if (typeof commentId === "string") return `comment\u0000${commentId}`;
+  if (typeof key === "string" && typeof revision === "number") return `documentRevision\u0000${issueId}/${key}/${revision}`;
+  return null;
+}
+
+/** The event kinds an operation carries for re-emission: status moves, blocker sets, manual source revisions and retractions. */
 export const REEMITTED_EVENT_KINDS: ReadonlySet<string> = new Set([
   "issue_created",
   "status_changed",
@@ -296,6 +326,7 @@ export const REEMITTED_EVENT_KINDS: ReadonlySet<string> = new Set([
   "claim_released_stale",
   "blockers_changed",
   "source_revised",
+  ...RETRACTION_EVENT_KINDS,
 ]);
 
 class JournalScope {
@@ -818,6 +849,10 @@ export class Journal {
      * a receiver invents no event for a write the origin deliberately wrote none for. An event
      * on an issue whose own operation this scope did not write (a parent's blocker set, which a
      * child's create carries) rides on the first such operation, naming its issue.
+     *
+     * A comment's or a revision's operation carries the retraction events that name it, and no
+     * key otherwise: a receiver reads its absence as nothing to say, so an ordinary comment or
+     * revision travels exactly as it did before there were retractions.
      */
     const carriers = [...scope.intents.values()].filter((intent) => intent.entity === "issue" || intent.entity === "relation");
     for (const carrier of carriers) carrier.payload.originEvents = [];
@@ -825,6 +860,12 @@ export class Journal {
       const issueIntent = scope.intents.get(`issue\u0000${issueId}`);
       const relationIntent = scope.intents.get(`relation\u0000${issueId}`);
       for (const event of events) {
+        const subject = retractionSubject(issueId, event);
+        const own = subject === null ? undefined : scope.intents.get(subject);
+        if (own) {
+          own.payload.originEvents = [...((own.payload.originEvents as OriginEvent[] | undefined) ?? []), event];
+          continue;
+        }
         const target = (event.kind === "blockers_changed" ? (relationIntent ?? issueIntent) : (issueIntent ?? relationIntent)) ?? carriers[0];
         if (target) (target.payload.originEvents as OriginEvent[]).push(event);
       }
