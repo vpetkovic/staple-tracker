@@ -237,3 +237,19 @@ it("checks the requested channel once without opting in or changing the configur
   expect(calls).toBe(1);
   expect(readConfig(home).config.updates).toMatchObject({ check: false, checkAnsweredAt: null, channel: "stable" });
 });
+
+it("projects the new channel immediately and keeps skips scoped to the previous channel", async () => {
+  await serve();
+  const nightly = { ...release, channel: "nightly" as const, version: "99.2.0-nightly.20261224.1" };
+  writeUpdateState(home, { ...readUpdateState(home), latestByChannel: { stable: release, nightly },
+    skippedVersion: release.version, downloadedRelease: { version: release.version, path: "old", integrity: "old" } });
+  const idleWindow = { start: "22:30", end: "03:15" };
+  await json("/config", { mode: "auto_idle", idleWindow });
+  expect((await json("")).skippedVersion).toBe(release.version);
+  await json("/config", { channel: "nightly" });
+  expect(await json("")).toMatchObject({ latest: nightly, available: true, skippedVersion: null, downloadedRelease: null,
+    config: { channel: "nightly", mode: "auto_idle", idleWindow } });
+  writeUpdateState(home, { ...readUpdateState(home), latestByChannel: { nightly } });
+  await json("/config", { channel: "stable", idleWindow: null });
+  expect(await json("")).toMatchObject({ latest: null, available: false, config: { channel: "stable", idleWindow: null } });
+});

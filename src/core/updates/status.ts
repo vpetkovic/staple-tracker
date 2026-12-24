@@ -30,13 +30,19 @@ function localFacts(home: string, running: BuildIdentity, options: StatusOptions
   const cached = !saved.registry || saved.registry === registryOrigin(config.registry)
     ? cachedUpdate(saved, running, config.channel, Object.hasOwn(loaded.updatesRaw, "channel")) : null;
   const externalSwap = detectExternalRuntimeSwap(home, running);
+  const onChannel = (version: string) => version.includes("-nightly.") === (config.channel === "nightly");
+  const progress = readProgress(home);
+  const lock = readUpdateLock(home);
   return {
     running, selected: externalSwap?.selected ?? selectedRuntime(home), externalSwap, installMode,
     config, consent: updateConsent(config), latest: cached?.target ?? null, releases: cached?.releases ?? [],
-    available: !!cached?.comparison.isUpdate, progress: readProgress(home), lock: readUpdateLock(home),
-    lastRollback: saved.lastRollback, skippedVersion: saved.skippedVersion, snoozedUntil: saved.snoozedUntil,
+    available: !!cached?.comparison.isUpdate, lock,
+    progress: progress && (lock || onChannel(progress.targetVersion)) ? progress : null,
+    lastRollback: saved.lastRollback, snoozedUntil: saved.snoozedUntil,
+    skippedVersion: saved.skippedVersion && onChannel(saved.skippedVersion) ? saved.skippedVersion : null,
     dismissedNoticeVersion: saved.seenReleaseVersion, updatedBannerUntil: saved.updatedBannerUntil ?? null,
-    downloadedRelease: saved.downloadedRelease, lastCheckedAt: saved.lastCheckedAt, checkFailed: saved.consecutiveFailures > 0,
+    downloadedRelease: saved.downloadedRelease?.version === cached?.target.version ? saved.downloadedRelease : null,
+    lastCheckedAt: saved.lastCheckedAt, checkFailed: saved.consecutiveFailures > 0,
   };
 }
 

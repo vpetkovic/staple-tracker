@@ -6,7 +6,7 @@ export const UPDATE_PHASES = ["download", "verify", "stage", "rehearse", "switch
 export type UpdatePhase = typeof UPDATE_PHASES[number];
 
 const entry = z.object({
-  id: z.string(), at: z.string(), trigger: z.enum(["settings", "rail", "cli", "policy", "rollback"]),
+  id: z.string(), at: z.string(), trigger: z.enum(["settings", "rail", "cli", "policy", "rollback", "auto"]),
   fromVersion: z.string(), fromCommit: z.string().nullable(), toVersion: z.string(), toCommit: z.string().nullable(),
   durationMs: z.number(), outcome: z.enum(["installed", "failed", "cancelled", "rolled_back"]),
   phaseFailed: z.enum(["preflight", ...UPDATE_PHASES]).optional(), error: z.string().optional(),

@@ -153,7 +153,7 @@ interface Call {
 
 type Scenario = "install" | "crash" | "conflict";
 
-async function launch(candidate: typeof good) {
+async function launch(candidate: typeof good, automatic = false) {
   const scratch = tempDir("update-drill");
   onTestFinished(() => removeDir(scratch));
   const home = join(scratch, ".staple");
@@ -165,7 +165,7 @@ async function launch(candidate: typeof good) {
     CODEX_HOME: codex, CLAUDE_CONFIG_DIR: join(scratch, ".claude") });
   const launcher = installRuntime({ home, binDir, from: base.path }).launcher.path;
   expect(detectLauncherVersion(launcher)).toBe("v2");
-  updateConfig(home, { updates: { registry: origin } });
+  updateConfig(home, { updates: { registry: origin, ...(automatic && { check: true, mode: "auto_idle" }) } });
   execFileSync(launcher, ["skill", "install", "--harness", "codex", "--yes"], { cwd: scratch, env });
   const marker = () => JSON.parse(readFileSync(join(skill, ".staple-skill.json"), "utf8"));
   expect(marker()).toMatchObject({ version: original.version, sha256: base.skillSha256 });
@@ -192,9 +192,11 @@ async function launch(candidate: typeof good) {
     return JSON.parse(text);
   }
   expect(await api("health")).toMatchObject({ ...original, pid: before.pid });
-  expect(await api("update")).toMatchObject({ state: "unasked", installMode: "managed", running: original });
-  expect((await api("poll")).runtime).toMatchObject(original);
-  expect(requests).toEqual([]);
+  if (!automatic) {
+    expect(await api("update")).toMatchObject({ state: "unasked", installMode: "managed", running: original });
+    expect((await api("poll")).runtime).toMatchObject(original);
+    expect(requests).toEqual([]);
+  }
 
   return { home, scratch, requests, api, child, before, skill, marker };
 }
@@ -329,4 +331,22 @@ it("rehearses the schema matrix, updates the skill and reloads the signed build 
     expect(files[0]).toContain("schema-" + fromSchema + ".");
     expect(rawMeta(join(snapshots, files[0]!), "schema_version")).toBe(matrix[i]![0] === FIXTURES.workspaceV1Unstamped ? null : String(fromSchema));
   }
+}, 90_000);
+
+it.each(["installed", "rolled_back"])("finishes an idle startup update after its own server exits (%s)", async outcome => {
+  const installed = outcome === "installed";
+  const { home, requests, before, api, marker } = await launch(installed ? good : broken, true);
+  await vi.waitFor(() => {
+    expect(readUpdateHistory(home), JSON.stringify(readProgress(home))).toMatchObject([{
+      trigger: "auto", outcome, fromVersion: original.version, toVersion: target.version,
+    }]);
+    expect(readUpdateLock(home)).toBeNull();
+  }, { timeout: 70_000, interval: 200 });
+  expect(requests).toEqual(["/staple-cli", tarball, keys, attestations]);
+  const after = await api("health");
+  expect(after).toMatchObject(installed ? target : original);
+  expect(after.pid).not.toBe(before.pid);
+  expect(readCurrent(home)?.version).toBe(after.version);
+  if (installed) expect(marker()).toMatchObject({ version: target.version, sha256: good.skillSha256 });
+  else expect(readUpdateState(home).lastRollback?.failedVersion).toBe(target.version);
 }, 90_000);

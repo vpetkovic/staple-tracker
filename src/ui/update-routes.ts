@@ -118,8 +118,7 @@ export function updateRoutes(current: BuildIdentity) {
         case "/api/update/progress": return readProgress(home);
         case "/api/update/check": {
           const { channel } = config.pick({ channel: true }).parse(body);
-          const allowChannelSwitch = channel !== undefined || Object.hasOwn(readConfig(home).updatesRaw, "channel");
-          return await checkForUpdates({ home, current, channel, manual: true, allowChannelSwitch });
+          return await checkForUpdates({ home, current, channel, manual: true, allowChannelSwitch: channel !== undefined });
         }
         case "/api/update/consent":
         case "/api/update/config": {

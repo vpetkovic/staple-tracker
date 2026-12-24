@@ -181,7 +181,9 @@ const inFlight = new Map<string, Promise<ReturnType<typeof cachedUpdate>>>();
 export async function checkForUpdates(options: CheckOptions): Promise<ReturnType<typeof cachedUpdate>> {
   const { home, current, now = new Date(), manual = false } = options;
   if (checksDisabled()) return null;
-  const config = readConfig(home).config.updates;
+  const loaded = readConfig(home);
+  const config = loaded.config.updates;
+  const allowChannelSwitch = (manual && options.allowChannelSwitch) || Object.hasOwn(loaded.updatesRaw, "channel");
   if (!manual && !config.check) return null;
   const registry = registryFor(options);
   const active = inFlight.get(home);
@@ -189,10 +191,11 @@ export async function checkForUpdates(options: CheckOptions): Promise<ReturnType
     await active;
     const saved = readUpdateState(home);
     if (saved.registry !== registry || (config.followHub && !saved.releasesByVersion)) return checkForUpdates(options);
-    return manual ? cachedUpdate(saved, current, options.channel ?? config.channel, options.allowChannelSwitch) : null;
+    return manual ? cachedUpdate(saved, current, options.channel ?? config.channel, allowChannelSwitch) : null;
   }
   if (!manual && !reserveCheck(home, now, registry)) return null;
-  const check = fetchUpdates(options, { ...config, channel: options.channel ?? config.channel }, registry, now).finally(() => inFlight.delete(home));
+  const check = fetchUpdates({ ...options, allowChannelSwitch }, { ...config, channel: options.channel ?? config.channel }, registry, now)
+    .finally(() => inFlight.delete(home));
   inFlight.set(home, check);
   return check;
 }
@@ -213,7 +216,7 @@ async function fetchUpdates(options: CheckOptions, config: UpdateConfig, registr
       nextAllowedCheckAt: new Date(+now + DAY_MS).toISOString(),
       consecutiveFailures: 0, backoffMs: 0,
     };
-    const result = cachedUpdate(next, current, config.channel, manual && options.allowChannelSwitch);
+    const result = cachedUpdate(next, current, config.channel, options.allowChannelSwitch);
     if (!result) throw new StapleError("validation", "Registry has no valid " + config.channel + " release for staple-cli.");
     writeUpdateState(home, next);
     return result;
@@ -228,10 +231,10 @@ async function fetchUpdates(options: CheckOptions, config: UpdateConfig, registr
   }
 }
 
-export function startUpdateChecks(home: string, current: BuildIdentity) {
+export function startUpdateChecks(home: string, current: BuildIdentity, onChecked?: () => void) {
   const tick = () => {
     // A failed background check is recorded in state and must never prevent serving the UI.
-    void checkForUpdates({ home, current }).catch(() => {});
+    void checkForUpdates({ home, current }).then(result => { if (result) onChecked?.(); }).catch(() => {});
   };
   tick();
   const timer = setInterval(tick, 60 * 60 * 1000);
