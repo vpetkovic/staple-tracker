@@ -50,8 +50,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { stmt } from "./db.js";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { isInsideCheckout } from "./checkout.js";
 import { hostFingerprint } from "./host-id.js";
@@ -382,9 +381,16 @@ export function ensureRepositoryManifest(workspaceDir: string): EnsureRepository
 
 // ---------------------------------------------------------------- sync_state
 
+const repositoryIdStmt = new WeakMap<DatabaseSync, StatementSync>();
+
 /** What `sync_state` records about identity. Null when the row does not exist. */
 export function readStoredRepositoryId(db: DatabaseSync): string | null {
-  const row = stmt(db, "SELECT repository_id FROM sync_state WHERE id = 1").get() as
+  let query = repositoryIdStmt.get(db);
+  if (!query) {
+    query = db.prepare("SELECT repository_id FROM sync_state WHERE id = 1");
+    repositoryIdStmt.set(db, query);
+  }
+  const row = query.get() as
     | { repository_id: string | null }
     | undefined;
   return row?.repository_id ?? null;
