@@ -6,6 +6,7 @@
  */
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { workspaceAttention } from "../src/core/attention.js";
 import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { markCriterion } from "../src/core/criterion-marks.js";
@@ -58,13 +59,13 @@ async function everywhere(ticket: string, ...machines: Machine[]): Promise<Array
   expect(new Set(shown).size, shown.join("\n")).toBe(1);
   const writer = stateOf(machines[0]!.db);
   expect([...machines.slice(1), fresh].flatMap((machine) => differences(machine.label, writer, stateOf(machine.db)))).toEqual([]);
-  // A ticket is not made a milestone anywhere by being marked.
-  for (const machine of [...machines, fresh]) {
-    expect(machine.db.prepare("SELECT COUNT(*) AS n FROM milestone_meta WHERE issue_id = ?").get(ticket), machine.label).toEqual({ n: 0 });
-  }
   const read = JSON.parse(shown[0]!) as { criteria: Array<{ verdict: string }> } | null;
   return read?.criteria.map((criterion) => criterion.verdict) ?? [];
 }
+
+/** Milestone dates and members a device keeps for the ticket: marking one writes none. */
+const milestoneRows = (machine: Machine, ticket: string) =>
+  machine.db.prepare("SELECT issue_id FROM milestone_meta WHERE issue_id = ? UNION ALL SELECT issue_id FROM milestone_members WHERE milestone_id = ?").all(ticket, ticket);
 
 describe("marks on a ticket's criteria replicate", () => {
   for (const first of ["a", "b"] as const) {
@@ -93,6 +94,10 @@ describe("marks on a ticket's criteria replicate", () => {
     const open = listConflicts(a.db);
     expect(open.map(({ entity, entityId, field }) => ({ entity, entityId, field }))).toEqual([{ entity: "milestone", entityId: ticket, field: "criterion1" }]);
     a.use();
+    // What waits on a person names the ticket, not the entity the mark travels as.
+    expect(workspaceAttention(a.store).filter((row) => row.kind === "cloud_conflict")).toMatchObject([
+      { ref: a.store.getIssue(ticket).identifier, title: "Receipts" },
+    ]);
     resolveConflict(a.db, { id: open[0]!.id, choice: "remote", actor: "vp" });
     await sync(a, b, a);
     expect(await everywhere(ticket, a, b)).toEqual(["unmet", "unknown", "unknown"]);
@@ -118,6 +123,7 @@ describe("marks on a ticket's criteria replicate", () => {
     b.store.updateIssue(ticket, { removeCriteria: [1] }, "bob");
     await sync(b, a);
     expect(await everywhere(ticket, a, b)).toEqual(["unknown", "unmet"]);
+    for (const machine of [a, b]) expect(milestoneRows(machine, ticket), machine.label).toEqual([]);
   });
 
   it("marks made before the workspace connected are seeded as marks and nothing more", async () => {
@@ -130,7 +136,10 @@ describe("marks on a ticket's criteria replicate", () => {
     before.store.db.close();
     const a = fleet.connect("a", prepared);
     await a.sync();
-    expect(await everywhere(ticket, a)).toEqual(["unknown", "met", "unknown"]);
+    const b = fleet.machine("b");
+    await b.sync();
+    expect(milestoneRows(b, ticket)).toEqual([]);
+    expect(await everywhere(ticket, a, b)).toEqual(["unknown", "met", "unknown"]);
   });
 
   it("a restore to a backup from before a mark removes it on every device", async () => {

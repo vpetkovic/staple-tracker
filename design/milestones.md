@@ -539,6 +539,25 @@ once they hold the same rows. (Pinned by `milestone-goal.test.ts` — *"where a 
 mark reads"*; `milestone-goal-sync.test.ts` — *"a mark judged while another device
 edits the criteria"*.)
 
+### Marks on a ticket's criteria
+
+Any issue's acceptance criteria take the same mark (`src/core/criterion-marks.ts`):
+`staple criteria <ref> --mark N met|unmet|unknown [--evidence E]... [-m note]`, MCP
+`mark_criterion`. The evidence, what a mark is worth at each read, and where it goes
+when the criteria are edited are as above. On a milestone the call is the milestone's
+own mark. A ticket has no pace, goal run, follow-up or checkpoint.
+
+`show --json` and `get_task` carry `criteriaMarks` (`criteria`, `counts`, `met`, and
+`cleared` while a mark counts for nothing) once a criterion was marked. A ticket nobody
+marked reads as it always did, without the field. A milestone's `get_task` is unchanged
+too: its marks are its `goal`.
+
+Marking is a `criterion_marked` event on the ticket: `{identifier, position, criterion,
+verdict, evidence}`. It changes no field of the ticket, needs no claim and moves no
+status. `ticketCriteriaMarks(store, issueId)` answers a gate that asks for every
+criterion: `{met, total, unmet}`, where `unmet` lists each position that does not read
+met, for whatever reason. (Pinned by `ticket-criterion-marks*.test.ts`.)
+
 **Pace** is `goal.pace`: done work, the remaining estimate and the days to the
 target date, from the same certified plans `staple compare` reads. One plan per
 member that is not nested under another member; `laborSeconds` adds their

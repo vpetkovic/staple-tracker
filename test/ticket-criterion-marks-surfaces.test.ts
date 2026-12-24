@@ -76,8 +76,8 @@ describe("a ticket's criterion marks on the CLI and over MCP", () => {
 
     const shown = (await cli("show", ref)).stdout;
     expect(shown).toContain("acceptance criteria: 1/2 met");
-    expect(shown).toContain("   1. met     Tests pass  [https://ci.example.com/runs/7, seen]");
-    expect((await cli("criteria", ref)).stdout).toContain("   2. unmet   Docs written");
+    expect(shown).toContain("   1. met     Tests pass  [https://ci.example.com/runs/7, seen]  - green\n");
+    expect((await cli("criteria", ref)).stdout).toContain("   2. unmet   Docs written  - no docs\n");
   }, 60_000);
 
   it("print an unmarked ticket's criteria as before", async () => {

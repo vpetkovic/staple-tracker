@@ -1450,7 +1450,7 @@ const ticketCardShape = {
   assignee: z.string().nullable(),
   criteria: z
     .array(z.object({ text: z.string(), mark: z.enum(["met", "unmet", "open"]) }))
-    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are met once it is done"),
+    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are its criteria's marks once one was marked, and until then met once it is done"),
   ...gateFields,
   decision: z
     .object({
@@ -1754,7 +1754,7 @@ server.registerTool(
     }),
 );
 
-/** An issue's criteria with their marks (`criterion-marks.ts`). */
+/** An issue's criteria with their marks (`criterion-marks.ts`): a ticket's `criteriaMarks`, and the criteria half of a milestone's goal. */
 const criteriaMarksShape = {
   criteria: z.array(
     z.object({
@@ -3830,35 +3830,7 @@ const milestoneProgressShape = {
 /** The goal check (`milestone-goal.ts`): each criterion's verdict with its evidence, and the pace. */
 const milestoneGoalShape = z
   .object({
-    criteria: z.array(
-      z.object({
-        position: z.number().describe("1-based"),
-        criterionId: z.string().optional(),
-        waitingOn: z.array(z.string()).optional(),
-        text: z.string(),
-        verdict: z.enum(CRITERION_VERDICTS).describe("What the check makes of it now; unknown unless a mark stands"),
-        marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
-        evidence: z.array(
-          z.object({
-            kind: z.enum(["ticket", "document", "text"]),
-            value: z.string(),
-            ref: z.string().nullable(),
-            document: z.string().nullable(),
-            status: z.string().nullable(),
-            holds: z.boolean().describe("Text always; a ticket while done; a document while it exists"),
-            problem: z.string().nullable(),
-            lapsed: z.boolean().describe("Does not hold now but did since the mark (why says no longer holds); false for evidence that never held (does not hold yet)"),
-          }),
-        ),
-        note: z.string().nullable(),
-        markedBy: z.string().nullable(),
-        markedAt: z.string().nullable(),
-        runId: z.string().nullable(),
-        why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
-      }),
-    ),
-    counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
-    met: z.boolean().describe("Every criterion met; true with none"),
+    ...criteriaMarksShape,
     pace: z.object({
       targetDate: z.string().nullable(),
       daysToTarget: z.number().nullable(),

@@ -497,7 +497,7 @@ const CRITERIA_USAGE =
 /** Marked criteria as `staple criteria` and `staple show` print them, and any mark that counts for nothing. */
 function marksLines(marks: CriteriaCheck): string[] {
   return [
-    ...marks.criteria.map(criterionLine),
+    ...marks.criteria.map((criterion) => criterionLine(criterion) + (criterion.note ? `  - ${criterion.note}` : "")),
     ...(marks.cleared ?? []).map((mark) => `  cleared: ${mark.markedBy}'s ${mark.verdict} mark on "${mark.criterion}" (${mark.reason === "removed" ? "the criterion was removed" : "a later mark replaced it"})`),
   ];
 }
