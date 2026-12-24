@@ -80,6 +80,7 @@ worker/
 | `DELETE` | `/v1/repos/{repoId}/devices/{deviceId}` | device token |
 | `GET` | `/v1/repos/{hub}/fleet` | device token; a hub's repository only |
 | `PUT` | `/v1/repos/{hub}/fleet/devices/self` | device token; a hub's repository only |
+| `DELETE` | `/v1/repos/{hub}/fleet/devices/self` | device token; a hub's repository only |
 | `PUT` | `/v1/repos/{hub}/fleet/policy` | device token and `If-Match`; a hub's repository only |
 | `PUT` | `/v1/repos/{repoId}/backup` | device token |
 | `POST` | `/v1/repos/{repoId}/backups` | device token |
@@ -95,7 +96,7 @@ flag" and names no route that sets one; `DELETE /backups/{backupId}` exists beca
 own retention" is not implementable without a delete, and the alternative — an automatic
 expiry job — would destroy a human's backups on a schedule nobody typed.
 
-The three fleet routes are specified in `design/updates.md`, "Coordinated updates across your
+The four fleet routes are specified in `design/updates.md`, "Coordinated updates across your
 computers".
 
 ### Backup, restore and purge

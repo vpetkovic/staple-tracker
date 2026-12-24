@@ -477,6 +477,10 @@ policy across them.
     schemaAheadWorkspaces? as `[{ slug, count? }]`, following), server-stamped
     `reported_at`. Rejects unknown fields, free-form paths, extra hostnames, or
     oversized strings.
+  - `DELETE /v1/repos/{hub}/fleet/devices/self` — withdraws this computer's own
+    report, for one that stops sharing its version. Idempotent; the computer stays
+    listed with no runtime. Revoking a device deletes its report too, so the same
+    device reconnecting later never brings the old one back.
   - `GET /v1/repos/{hub}/fleet` — returns `{ policy, devices }` joined with
     non-revoked rows from `devices` (`label`, `last_seen_at`). Revoked devices
     are excluded.

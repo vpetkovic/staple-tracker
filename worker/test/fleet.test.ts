@@ -7,7 +7,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { authenticate } from "../src/auth.js";
 import type { SyncError } from "../src/errors.js";
-import { putFleetPolicy, reportRuntime } from "../src/fleet.js";
+import { putFleetPolicy, reportRuntime, withdrawRuntime } from "../src/fleet.js";
 import worker from "../src/index.js";
 import { ORIGIN, OTHER_REPO, REPO, call, expectError, jsonOf, seedRepo } from "./helpers.js";
 
@@ -58,6 +58,10 @@ function report(body: unknown, as = { token, device }): Promise<Response> {
   return call(`${FLEET}/devices/self`, { method: "PUT", body, ...as });
 }
 
+function withdraw(as = { token, device }): Promise<Response> {
+  return call(`${FLEET}/devices/self`, { method: "DELETE", ...as });
+}
+
 function savePolicy(body: unknown, ifMatch: string | null, as = { token, device }): Promise<Response> {
   return call(`${FLEET}/policy`, {
     method: "PUT",
@@ -86,6 +90,7 @@ describe("who may use the fleet routes", () => {
   const routes: Array<[string, () => Promise<Response>]> = [
     ["GET /fleet", () => call(FLEET, { token, device })],
     ["PUT /fleet/devices/self", () => report(REPORT)],
+    ["DELETE /fleet/devices/self", () => withdraw()],
     ["PUT /fleet/policy", () => savePolicy(POLICY, '"0"')],
   ];
 
@@ -98,7 +103,12 @@ describe("who may use the fleet routes", () => {
 
   it.each(routes)("%s refuses a repository nothing has claimed as a hub", async (_, send) => {
     await setVocabulary(REPO, null);
-    await expectError(await send(), "conflict", 409);
+    expect(await expectError(await send(), "conflict", 409)).toEqual({
+      code: "conflict",
+      message: "this repository is not configured as a hub repository (vocabulary must be 'hub').",
+      retryable: false,
+      requestVocabulary: "hub",
+    });
     expect([await rows("device_runtime"), await rows("fleet_policy")]).toEqual([0, 0]);
   });
 
@@ -231,6 +241,57 @@ describe("PUT /fleet/devices/self", () => {
 
     await expect(reportRuntime(request, env, session, 1, Date.now())).rejects.toMatchObject({ code: "revoked" });
     expect(await rows("device_runtime")).toBe(0);
+  });
+});
+
+describe("DELETE /fleet/devices/self", () => {
+  it("clears this computer's report and no other's, and is the same success when there is none", async () => {
+    const other = { device: `${device}-b`, token: await seedRepo(REPO, `${device}-b`) };
+    await report(REPORT);
+    await report(REPORT, other);
+
+    for (const _ of ["reported", "already withdrawn"]) {
+      const response = await withdraw();
+      expect(response.status).toBe(200);
+      expect(await jsonOf(response)).toEqual({ deviceId: device, deleted: true });
+    }
+
+    const { devices } = await fleet();
+    const byId = Object.fromEntries(devices.map((d: any) => [d.deviceId, d.runtime]));
+    expect(byId).toEqual({ [device]: null, [other.device]: { ...REPORT, reportedAt: expect.any(String) } });
+  });
+
+  it("changes nothing when the device was revoked after it authenticated", async () => {
+    await report(REPORT);
+    const session = await authenticate(direct("DELETE", "/devices/self"), env);
+    await env.DB.prepare(`UPDATE devices SET revoked_at = 1 WHERE repo_id = ?1`).bind(REPO).run();
+
+    await expect(withdrawRuntime(env, session, 1, Date.now())).rejects.toMatchObject({ code: "revoked" });
+    expect(await rows("device_runtime")).toBe(1);
+  });
+});
+
+describe("revoking a device", () => {
+  it("deletes its report, so the same device connecting again starts with none", async () => {
+    const other = { device: `${device}-b`, token: await seedRepo(REPO, `${device}-b`) };
+    await report(REPORT);
+    await report(REPORT, other);
+
+    const revoked = await call(`/v1/repos/${REPO}/devices/${other.device}`, { method: "DELETE", token, device });
+    expect(revoked.status).toBe(200);
+    // Only the revoked one's.
+    expect(await rows("device_runtime")).toBe(1);
+
+    const again = await call(`/v1/repos/${REPO}/connect`, {
+      method: "POST",
+      token: `enroll_${REPO}`,
+      body: { deviceId: other.device },
+      device: null,
+    });
+    expect(again.status).toBe(200);
+    const { devices } = await fleet();
+    expect(devices.find((d: any) => d.deviceId === other.device)).toMatchObject({ runtime: null });
+    expect(devices.find((d: any) => d.deviceId === device).runtime).toMatchObject({ version: REPORT.version });
   });
 });
 
@@ -379,6 +440,7 @@ describe("what a fleet route costs", () => {
     expect(await statements(direct("PUT", "/devices/self", REPORT))).toEqual({ status: 200, statements: 2 });
     expect(await statements(direct("PUT", "/policy", POLICY, { "If-Match": '"0"' }))).toEqual({ status: 200, statements: 3 });
     expect(await statements(direct("PUT", "/policy", POLICY, { "If-Match": '"0"' }))).toEqual({ status: 409, statements: 3 });
+    expect(await statements(direct("DELETE", "/devices/self"))).toEqual({ status: 200, statements: 3 });
     expect(await statements(direct("GET", ""))).toEqual({ status: 200, statements: 3 });
   });
 });

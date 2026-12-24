@@ -11,7 +11,7 @@
  * list or matches a pattern that has no room for one, and a field this file does not name is
  * refused rather than dropped.
  *
- * Statements per request, authentication included: two for a report, three for the other two.
+ * Statements per request, authentication included: two for a report, three for every other route.
  */
 
 import { type Session, bytes } from "./auth.js";
@@ -196,6 +196,48 @@ export async function reportRuntime(
 }
 
 /**
+ * DELETE /v1/repos/{hub}/fleet/devices/self — this computer takes back what it said.
+ *
+ * For a computer that stops sharing its version: it stays connected and listed, with
+ * `runtime: null`. Withdrawing a report that is not there is the same success. The second
+ * statement is what tells "nothing to delete" from "no longer allowed to", in the same
+ * transaction as the delete.
+ */
+export async function withdrawRuntime(
+  env: Env,
+  session: Session,
+  protocol: number,
+  startedAt: number,
+): Promise<Response> {
+  assertHub(session);
+  const credential = [session.repoId, session.deviceId, bytes(session.digest)];
+  const [, active] = await env.DB.batch([
+    env.DB.prepare(
+      `DELETE FROM device_runtime
+        WHERE repo_id = ?1 AND device_id = ?2
+          AND EXISTS (SELECT 1 FROM devices d
+                       WHERE d.repo_id = ?1 AND d.device_id = ?2 AND d.token_sha256 = ?3 AND d.revoked_at IS NULL)`,
+    ).bind(...credential),
+    env.DB.prepare(
+      `SELECT 1 FROM devices
+        WHERE repo_id = ?1 AND device_id = ?2 AND token_sha256 = ?3 AND revoked_at IS NULL`,
+    ).bind(...credential),
+  ]);
+  if (active?.results.length !== 1) throw revokedMeanwhile();
+
+  log({
+    event: "fleet.withdraw",
+    status: 200,
+    repo_id: session.repoId,
+    device_id: session.deviceId,
+    protocol,
+    duration_ms: Date.now() - startedAt,
+  });
+
+  return json({ deviceId: session.deviceId, deleted: true });
+}
+
+/**
  * GET /v1/repos/{hub}/fleet — the policy, and every computer still connected.
  *
  * A computer that never reported is listed with `runtime: null`, because "connected, and says
@@ -334,7 +376,11 @@ export async function putFleetPolicy(
 function assertHub(session: Session): void {
   if (session.vocabulary === "hub") return;
   if (session.vocabulary === "workspace") throw vocabularyRefusal("workspace", "hub");
-  throw new SyncError("conflict", "this repository does not hold a hub registry yet. Nothing was written.");
+  throw new SyncError(
+    "conflict",
+    "this repository is not configured as a hub repository (vocabulary must be 'hub').",
+    { requestVocabulary: "hub" },
+  );
 }
 
 function revokedMeanwhile(): SyncError {

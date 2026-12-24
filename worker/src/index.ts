@@ -42,7 +42,7 @@ import { assertSha256, getBlob, putBlob } from "./blobs.js";
 import { scheduledCatchUp } from "./catch-up.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
-import { FLEET_BODY_MAX_BYTES, getFleet, putFleetPolicy, reportRuntime } from "./fleet.js";
+import { FLEET_BODY_MAX_BYTES, getFleet, putFleetPolicy, reportRuntime, withdrawRuntime } from "./fleet.js";
 import { assertBodySize, assertContentLength, assertRateLimit, assertTls, negotiateProtocol } from "./http.js";
 import { acquireLease, releaseLease, renewLease } from "./leases.js";
 import { BLOB_MAX_BYTES, capabilities, planOf } from "./limits.js";
@@ -277,8 +277,10 @@ async function route(
     return putFleetPolicy(request, env, session, protocol, startedAt);
   }
   // /v1/repos/{hub}/fleet/devices/self
-  if (tail.length === 3 && tail[0] === "fleet" && tail[1] === "devices" && tail[2] === "self" && method === "PUT") {
-    return reportRuntime(request, env, session, protocol, startedAt);
+  if (tail.length === 3 && tail[0] === "fleet" && tail[1] === "devices" && tail[2] === "self") {
+    if (method === "PUT") return reportRuntime(request, env, session, protocol, startedAt);
+    if (method === "DELETE") return withdrawRuntime(env, session, protocol, startedAt);
+    throw new SyncError("validation", "method not allowed");
   }
 
   // Members and join requests. See members.ts for who may do what.
