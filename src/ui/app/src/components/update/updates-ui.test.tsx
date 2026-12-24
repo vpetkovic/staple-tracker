@@ -413,6 +413,12 @@ describe("the Updating overlay", () => {
     const back = { targetVersion: "0.3.0", fromVersion: "0.4.0", since: NOW };
     expect(words(draw(<UpdatingOverlayView view={restarting({ restart: back, progress: job() })} address="x" elapsedMs={0} />))).toMatch(/Going back to v0\.3\.0 The new version did not pass/);
     expect(words(draw(<UpdatingOverlayView view={restarting({ restart: back, progress: job({ targetVersion: "0.3.0" }) })} address="x" elapsedMs={0} />))).toMatch(/Going back to v0\.3\.0 Staple is restarting/);
+    // A prerelease precedes its final release: moving from 0.5.0-nightly.* to 0.5.0 is an update, not going back.
+    expect(isOlder("0.5.0-nightly.20261223.0", "0.5.0")).toBe(true);
+    expect(isOlder("0.5.0", "0.5.0-nightly.20261223.0")).toBe(false);
+    expect(isOlder("0.5.0-nightly.20261223.9", "0.5.0-nightly.20261223.10")).toBe(true);
+    const promote = { targetVersion: "0.5.0", fromVersion: "0.5.0-nightly.20261223.0", since: NOW };
+    expect(words(draw(<UpdatingOverlayView view={restarting({ restart: promote })} address="x" elapsedMs={0} />))).toContain("Updating to v0.5.0");
   });
 
   it("covers an inert shell, and the rail stays quiet about the connection", async () => {
@@ -471,6 +477,14 @@ describe("the notice", () => {
     expect(notice.heading).toBe("Updated to v0.4.0");
     expect(notice.line).toBe("Your update policy started this. 3 workspaces upgraded to schema 31. The agent skill in Claude Code is current. Restart open agent sessions to load it.");
     expect(draw(<UpdateNoticeCard notice={notice} onOpen={noop} onDismiss={noop} />)).toContain("var(--plain-ok-fg)");
+  });
+
+  it("says when nobody pressed anything", () => {
+    const status = updateStatus({
+      state: "updated", running: { version: "0.4.0", channel: "stable" },
+      history: [{ id: "h", at: "x", trigger: "auto", fromVersion: "0.3.0", toVersion: "0.4.0", durationMs: 1, outcome: "installed", migratedWorkspaces: [], skillsUpdated: [] }],
+    });
+    expect(noticeFor(updateViewOf({ state: "updated", status }), NOW)!.line).toBe("Staple installed it while this computer was idle. Restart open agent sessions to load it.");
   });
 
   it("says nothing in any other state", () => {
@@ -598,7 +612,7 @@ describe.skipIf(reason !== "")("in a browser", () => {
       await dialog.waitFor();
       expect(await dialog.locator("[data-release]").count()).toBe(2);
       for (const hook of ["skip", "remind", "review", "host", "impact"]) expect(await dialog.locator(`[data-update-${hook}]`).count(), hook).toBe(0);
-      expect(await dialog.locator("[data-update-actions] button").allInnerTexts()).toEqual(["Done"]);
+      expect(await dialog.locator("[data-update-actions] button").allInnerTexts()).toEqual(["Update settings", "Done"]);
       await dialog.getByRole("button", { name: "Done" }).click();
       await dialog.waitFor({ state: "detached" });
       const section = await page.evaluate(() => new Promise((resolve) => {
@@ -610,6 +624,42 @@ describe.skipIf(reason !== "")("in a browser", () => {
       expect(await sent("POST")).toHaveLength(0);
     });
   }, 30_000);
+
+  it("goes from What's new and from Review straight to Settings, Updates, on a desk and on a phone", async () => {
+    for (const context of [DESK, PHONE]) {
+      await surfaces.onSurface({ surface: "shell", answers: answers(), context }, async (page, sent) => {
+        await page.evaluate(() => {
+          const asked: unknown[] = [];
+          Object.assign(window, { asked });
+          window.addEventListener("staple:open-settings", (event) => asked.push((event as CustomEvent).detail));
+        });
+        const asked = () => page.evaluate(() => (window as unknown as { asked: unknown[] }).asked);
+        const link = page.locator("[data-update-settings]");
+        await page.click("[data-nav-update]");
+        const shown = (await link.boundingBox())!;
+        expect(await link.innerText()).toBe("Update settings");
+        // On screen without scrolling, clear of the answers, and a finger wide.
+        expect(shown.y + shown.height).toBeLessThanOrEqual(context.viewport!.height);
+        for (const hook of ["skip", "remind", "review"]) {
+          const other = (await page.locator(`[data-update-${hook}]`).boundingBox())!;
+          expect(shown.x + shown.width <= other.x || shown.y + shown.height <= other.y || other.y + other.height <= shown.y, hook).toBe(true);
+        }
+        // Two tidy rows on a phone, not one for each button.
+        if (context === PHONE) expect((await page.locator("[data-update-actions]").boundingBox())!.height).toBeLessThan(110);
+        if (context === PHONE) expect(await link.evaluate((node) => Number.parseFloat(getComputedStyle(node, "::before").height))).toBeGreaterThanOrEqual(44);
+        await link.click();
+        await page.locator("[data-update-dialog]").waitFor({ state: "detached" });
+        expect(await asked()).toEqual([{ section: "updates" }]);
+        await page.click("[data-nav-update]");
+        await page.click("[data-update-review]");
+        await page.locator('[data-update-dialog="review"] [data-update-settings]').click();
+        await page.locator("[data-update-dialog]").waitFor({ state: "detached" });
+        expect(await asked()).toEqual([{ section: "updates" }, { section: "updates" }]);
+        // Leaving for Settings is not an answer to the update.
+        expect((await sent("POST")).map((request) => request.path)).toEqual(["/api/update/preview"]);
+      });
+    }
+  }, 60_000);
 
   it("reviews again when the plan moved, and starts nothing until that one is read", async () => {
     const conflict = { status: 409, body: { code: "conflict", message: "The update plan changed. Preview again." } };

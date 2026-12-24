@@ -148,6 +148,7 @@ import type {
   SkillDiscovery,
   UpdateApplyRequest,
   UpdateConfig,
+  UpdateChannel,
   UpdateConfigPatch,
   UpdatePlan,
   UpdateProgress,
@@ -1841,7 +1842,7 @@ export const getUpdateStatus = () => request<UpdateStatus>("/api/update", { head
 export const getUpdateProgress = () => request<UpdateProgress | null>("/api/update/progress");
 
 /** One request to the registry, whatever the daily check is set to. Null: checks are turned off by the environment. */
-export const checkForUpdate = () => updatePost<object | null>("check");
+export const checkForUpdate = (channel?: UpdateChannel) => updatePost<object | null>("check", channel ? { channel } : {});
 /** The answer to "Check for updates?", either way. */
 export const answerUpdateChecks = (check: boolean) => updatePost<UpdateConfig>("consent", { check });
 export const saveUpdateConfig = (patch: UpdateConfigPatch) => updatePost<UpdateConfig>("config", patch);

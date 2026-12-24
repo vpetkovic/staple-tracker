@@ -9,20 +9,20 @@
  * `UpdateDialogFrame` draws a step from what it is given; `UpdateDialog` holds the page's state, the
  * review and its ticket, and does what the buttons say.
  */
-import { XIcon } from "lucide-react";
+import { Settings2, XIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { PHONE_SHEET_CLASS } from "@/components/CreateIssueDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ApiError, cancelUpdate, previewUpdate, restartForUpdate, skipUpdate, snoozeUpdate } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
-import type { UpdateStep } from "@/lib/shell-events";
+import { openSettings, type UpdateStep } from "@/lib/shell-events";
 import { andReload, startUpdate, useUpdateState, type UpdateView } from "@/lib/update";
 import { canCancel, isUnmanaged, versionText } from "@/lib/update-text";
 import type { SkillPlanItem } from "@/lib/update-types";
 import { cn } from "@/lib/utils";
 import { Notice } from "@/settings/page/blocks";
-import { BUTTON, SkillDiffDialog } from "./parts";
+import { BUTTON, SkillDiffDialog, TEXT_BUTTON } from "./parts";
 import { ProgressStep, progressKind, progressTitle } from "./ProgressStep";
 import { ReviewStep, reviewFootnote, useSkillChoices, type ReviewState } from "./ReviewStep";
 import { noticeFor, settleNotice } from "./UpdateNotice";
@@ -41,6 +41,7 @@ export function UpdateDialogFrame({
   host,
   footnote,
   problem,
+  aside,
   actions,
   children,
   headingRef,
@@ -56,6 +57,8 @@ export function UpdateDialogFrame({
   host?: ReactNode;
   footnote?: ReactNode;
   problem?: string | null;
+  /** At the footer's other end: a way out of the dialog, not an answer to it. */
+  aside?: ReactNode;
   actions: ReactNode;
   children: ReactNode;
   headingRef?: Ref<HTMLHeadingElement>;
@@ -81,9 +84,11 @@ export function UpdateDialogFrame({
         {problem ? <Notice tone="danger" className="mb-4">{problem}</Notice> : null}
         {children}
       </div>
-      <footer data-update-actions="" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2.5 border-t px-6 py-3 max-md:px-4 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <footer data-update-actions="" className="flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-2.5 border-t px-6 py-3 max-md:px-4 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]">
         {footnote ? <p className="m-0 min-w-56 flex-1 text-label text-text-secondary tabular-nums">{footnote}</p> : null}
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">{actions}</div>
+        {aside}
+        {/* On a phone the actions fill the row the aside starts, instead of leaving it on one of its own. */}
+        <div className={cn("ml-auto flex flex-wrap items-center justify-end gap-2", aside && "max-md:contents")}>{actions}</div>
       </footer>
     </>
   );
@@ -208,6 +213,11 @@ export function UpdateDialog({
       </Button>
     </DialogClose>
   );
+  /** The channel, automatic installs, versions and skills. Settings opens once this has closed. */
+  const toSettings = () => {
+    onClose();
+    openSettings({ section: "updates" });
+  };
   const frame = { step, problem, close, headingRef: heading, TitleTag: DialogTitle, LineTag: DialogDescription };
   const hostName = status?.hostName ?? host?.name ?? "this computer";
   const remote = host?.remote === true;
@@ -225,6 +235,12 @@ export function UpdateDialog({
         title="What's new in Staple"
         line={whatsNewLine(status, readOnly)}
         host={readOnly ? null : hostLine(hostName, remote)}
+        aside={
+          <Button variant="ghost" className={cn(BUTTON, "mr-auto -ml-2 text-text-secondary")} data-update-settings="" onClick={toSettings}>
+            <Settings2 aria-hidden />
+            Update settings
+          </Button>
+        }
         actions={
           readOnly ? (
             <Button className={BUTTON} onClick={onClose}>Done</Button>
@@ -260,7 +276,12 @@ export function UpdateDialog({
         title={target ? `Review the update to ${versionText(target)}` : "Review the update"}
         line={downloaded ? "Downloaded and verified; nothing is installed until you choose Restart to update." : "Nothing is downloaded or changed until you choose Update now."}
         host={hostLine(hostName, remote)}
-        footnote={plan ? reviewFootnote(plan, primary) : undefined}
+        footnote={
+          <>
+            {plan ? `${reviewFootnote(plan, primary)} ` : null}
+            <button type="button" className={TEXT_BUTTON} data-update-settings="" onClick={toSettings}>Update settings</button>
+          </>
+        }
         actions={
           review.kind === "problem" || blocked ? (
             <Button className={BUTTON} data-update-recheck="" onClick={() => void makeReview()}>Look again</Button>

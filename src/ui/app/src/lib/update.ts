@@ -21,10 +21,10 @@
  * overlay and the rail says nothing about reconnecting.
  */
 import { useEffect, useSyncExternalStore } from "react";
-import { answerUpdateChecks, applyUpdate, checkForUpdate, getPoll, getUpdateProgress, getUpdateStatus } from "./api";
+import { answerUpdateChecks, applyUpdate, checkForUpdate, getPoll, getUpdateProgress, getUpdateStatus, saveUpdateConfig } from "./api";
 import { describeRefusal } from "./refusal";
 import type { Poll } from "./types";
-import type { RuntimePoll, UpdateApplyRequest, UpdateProgress, UpdateState, UpdateStatus } from "./update-types";
+import type { RuntimePoll, UpdateApplyRequest, UpdateChannel, UpdateProgress, UpdateState, UpdateStatus } from "./update-types";
 
 export interface RestartView {
   /** The runtime being started. */
@@ -204,12 +204,15 @@ export function useUpdating(): boolean {
   return useSyncExternalStore(subscribe, isUpdating, isUpdating);
 }
 
-/** "Check now": one request to the registry, made by the server. */
-export async function checkNow(): Promise<void> {
+/**
+ * "Check now": one request to the registry, made by the server. The answer covers every channel, so
+ * while one is under way a second would learn nothing more.
+ */
+export async function checkNow(channel?: UpdateChannel): Promise<void> {
   if (view.checking) return;
   publish({ checking: true, checkProblem: null });
   try {
-    const answer = await checkForUpdate();
+    const answer = await checkForUpdate(channel);
     if (answer === null) publish({ checkProblem: "Update checks are turned off on this computer by STAPLE_NO_UPDATE_CHECK." });
   } catch (error) {
     publish({ checkProblem: describeRefusal(error).message });
@@ -223,6 +226,16 @@ export async function answerConsent(check: boolean): Promise<void> {
   await answerUpdateChecks(check);
   if (check) await checkNow();
   else await loadUpdateStatus();
+}
+
+/**
+ * The channel, as the person just chose it. With daily checks on, choosing one also asks what is newest
+ * on it; with them off nothing is asked until "Check now".
+ */
+export async function switchChannel(channel: UpdateChannel, checks: boolean): Promise<void> {
+  await andReload(saveUpdateConfig({ channel }));
+  // Not awaited: the choice is saved, and the band says that it is checking.
+  if (checks) void checkNow(channel);
 }
 
 /** Start what was previewed. The page that starts it is the one that drives its dialog. */

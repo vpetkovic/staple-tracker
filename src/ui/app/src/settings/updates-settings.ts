@@ -6,8 +6,8 @@
 import type { SettingCategoryView } from "@/lib/settings";
 import type { UpdateStep } from "@/lib/shell-events";
 import type { UpdateView } from "@/lib/update";
-import { blockerText, versionText, waitingLabel } from "@/lib/update-text";
-import type { InstalledVersion } from "@/lib/update-types";
+import { CHANNEL_NAME, blockerText, isOlder, versionText, waitingLabel } from "@/lib/update-text";
+import type { InstalledVersion, UpdateState } from "@/lib/update-types";
 import type { Tone } from "./page/blocks";
 
 export const UPDATES_CATEGORY: SettingCategoryView = {
@@ -32,10 +32,18 @@ export interface BandState {
   action?: { label: string; step: UpdateStep };
 }
 
+/** States about one update already under way or just ended here, whatever the registry says next. */
+const ACTED_ON: ReadonlySet<UpdateState> = new Set(["downloading", "preparing", "ready", "waiting", "switching", "restarting", "checking_health", "updated", "failed", "rolled_back"]);
+
 /** The Latest cell's chip, reason and button. */
-export function bandState({ state, status, progress }: Pick<UpdateView, "state" | "status" | "progress">): BandState {
+export function bandState({ state, status, progress, checking }: Pick<UpdateView, "state" | "status" | "progress" | "checking">): BandState {
   const show = { label: "Show progress", step: "progress" } as const;
   const again = { label: "Try again", step: "review" } as const;
+  // A channel nobody has asked about yet, after a switch: "Up to date" would be a guess.
+  if (!status?.latest && (state === null || !ACTED_ON.has(state))) {
+    if (checking) return { chip: "Checking…", tone: "neutral" };
+    if (state === "current") return { chip: "Not checked", tone: "neutral" };
+  }
   switch (state) {
     case "available":
       return { chip: "Update available", tone: "info", action: { label: "Update…", step: "review" } };
@@ -62,7 +70,14 @@ export function bandState({ state, status, progress }: Pick<UpdateView, "state" 
       return { chip: "Rolled back", tone: "warn", reason: status?.lastRollback?.error, action: { label: "Retry…", step: "review" } };
     case "check_failed":
       return { chip: "Could not check", tone: "warn", reason: "The registry did not answer. Staple tries again later." };
-    case "current":
+    case "current": {
+      const { running, latest, config } = status ?? {};
+      // Back on stable from a nightly, or the other way: there is a release, and it is not a step forward.
+      if (running && latest && running.channel !== config?.channel && isOlder(latest.version, running.version)) {
+        return { chip: "Nothing newer", tone: "ok", reason: `You run ${versionText(running.version)}. Staple moves to ${CHANNEL_NAME[latest.channel]} when it has a newer release.` };
+      }
+      return { chip: "Up to date", tone: "ok" };
+    }
     case "updated":
       return { chip: "Up to date", tone: "ok" };
     case "unmanaged":

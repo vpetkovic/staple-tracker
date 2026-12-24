@@ -71,7 +71,7 @@ function checkPayload(staged: StagedPayload, plan: UpdatePlan) {
   return pkg.staple.release?.derived?.releasedSkillHashes as string[] | undefined;
 }
 
-function preparedTarball(home: string, release: UpdatePlan["release"]) {
+export function preparedTarball(home: string, release: UpdatePlan["release"]) {
   const saved = readUpdateState(home).downloadedRelease;
   if (!saved || saved.version !== release.version || saved.integrity !== release.dist.integrity) return;
   const path = saved.path;
@@ -172,7 +172,7 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     let reportedAt = Date.now();
     const prepared = preparedTarball(home, release);
     const download = await downloadAndVerify({
-      ...options, current, requireSignatures: trigger === "policy", deferState: true, preparedTarball: prepared,
+      ...options, current, requireSignatures: trigger === "policy" || trigger === "auto", deferState: true, preparedTarball: prepared,
       onVerify() { checkCancelled(); begin("verify"); },
       onProgress(receivedBytes, totalBytes) {
         if (Date.now() - reportedAt < 250) return;

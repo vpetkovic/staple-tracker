@@ -29,6 +29,10 @@ export function staleLockReason(lock: UpdateLock, now = Date.now()) {
   return now - Date.parse(lock.startedAt) >= STALE_LOCK_MS ? "expired" : null;
 }
 
+export class UpdateLockBusyError extends StapleError {
+  constructor(message: string) { super("conflict", message); }
+}
+
 export function acquireUpdateLock(home: string, options: Pick<UpdateLock, "operation" | "targetVersion"> & { now?: Date; reservation?: string }) {
   const { now = new Date(), operation, targetVersion } = options;
   const lock = { pid: process.pid, host: hostname(), startedAt: now.toISOString(), operation, targetVersion };
@@ -73,7 +77,7 @@ export function acquireUpdateLock(home: string, options: Pick<UpdateLock, "opera
       const dead = previous && staleLockReason(previous, +now) === "dead_pid";
       if (!dead && age < STALE_LOCK_MS) {
         const owner = previous ? previous.operation + " by pid " + previous.pid + " on " + previous.host : "lock being written";
-        throw new StapleError("conflict", "Update in progress: " + owner);
+        throw new UpdateLockBusyError("Update in progress: " + owner);
       }
       // Serialize stale breakers. A second contender must never unlink the new owner's file.
       const guard = path + ".break";
@@ -87,7 +91,7 @@ export function acquireUpdateLock(home: string, options: Pick<UpdateLock, "opera
           rmSync(guard, { force: true });
           continue;
         }
-        throw new StapleError("conflict", "Another updater is recovering a stale lock.");
+        throw new UpdateLockBusyError("Another updater is recovering a stale lock.");
       }
       try {
         const current = statSync(path, { throwIfNoEntry: false });

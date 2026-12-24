@@ -473,6 +473,18 @@ describe("the navigation is the placement table", () => {
     expect(settingsNav(sheet())[1]!.categories.map((c) => c.scope)).toEqual(["workspace", "workspace", "global", "global", "global"]);
   });
 
+  it("always lists Updates and Your computers, with or without a workspace, on a desk and on a phone", () => {
+    // A single workspace names itself; All workspaces names nobody.
+    for (const workspace of ["staple", ""]) {
+      for (const layout of ["two-pane", "stacked"] as const) {
+        const html = render({ categories: sheet(), active: null, layout, pane: "nav", scope: { ...SCOPE, workspace } });
+        const group = (id: string) => html.slice(html.indexOf(`data-settings-group="${id}"`)).split(/data-settings-group="/)[1]!;
+        expect(group("computer")).toContain('data-settings-category="updates"');
+        expect(group("sync")).toContain('data-settings-category="computers"');
+      }
+    }
+  });
+
   it("regroups as data: N groups, a mixed-scope group, labels from the table", () => {
     const groups: SettingsGroup[] = [
       { id: "workspace", heading: "Workspace", picker: true },

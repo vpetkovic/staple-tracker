@@ -7,7 +7,7 @@
  */
 import { count, plainAge } from "@/lib/plain-language";
 import type { SettingCategoryView } from "@/lib/settings";
-import { isOlder, listText, versionText } from "@/lib/update-text";
+import { CHANNEL_NAME, isOlder, listText, versionText } from "@/lib/update-text";
 import type { BuildIdentity, Computer, ComputerPolicy, ComputerPolicyInput, ComputerRuntime, ComputersRefusal, UpdateChannel } from "@/lib/update-types";
 import type { Tone } from "./page/blocks";
 
@@ -63,6 +63,8 @@ function stateChip(runtime: ComputerRuntime, paused: boolean): { chip: string; t
     case "rolled_back":
       return { chip: "Rolled back", tone: "warn", group: "problem" };
     case "blocked":
+      // The policy's channel is not the one it runs, and only that computer can change that.
+      if (runtime.errorCode === "channel_mismatch") return { chip: "On another channel", tone: "warn", group: "problem" };
       return { chip: "Cannot update", tone: "warn", group: "problem" };
     case "downloading":
     case "preparing":
@@ -139,51 +141,65 @@ export function pausedText(row: ComputerRow): string {
 
 export interface PolicyDraft {
   mode: ComputerPolicyInput["mode"];
+  channel: UpdateChannel;
   pinned: boolean;
   /** The version while it is pinned, as typed. */
   version: string;
   window: { start: string; end: string };
 }
 
-export function draftOf(policy: ComputerPolicy | null): PolicyDraft {
+/** The policy as the bar edits it. Before there is one, it starts on this computer's own channel. */
+export function draftOf(policy: ComputerPolicy | null, local: UpdateChannel): PolicyDraft {
   const pinned = policy !== null && policy.target !== "latest";
-  return { mode: policy?.mode ?? "off", pinned, version: pinned ? policy.target : "", window: policy?.installWindow ?? { start: "", end: "" } };
+  return { mode: policy?.mode ?? "off", channel: policy?.channel ?? local, pinned, version: pinned ? policy.target : "", window: policy?.installWindow ?? { start: "", end: "" } };
 }
 
 export const typedVersion = (text: string): string => text.trim().replace(/^v/i, "");
 
 const isVersion = (text: string): boolean => /^\d+\.\d+\.\d+(-nightly\.\d{8}\.\d+)?$/.test(text);
 
+/** A version names its own channel. */
+const channelOf = (version: string): UpdateChannel => (version.includes("-nightly.") ? "nightly" : "stable");
+
+/** The draft with the pin as typed. A nightly's version can only be meant for Nightly, so it chooses it. */
+export const withVersion = (draft: PolicyDraft, text: string): PolicyDraft => ({ ...draft, version: text, channel: channelOf(text) === "nightly" ? "nightly" : draft.channel });
+
+export const VERSION_EXAMPLE: Record<UpdateChannel, string> = { stable: "0.4.0", nightly: "0.5.0-nightly.20261223.0" };
+
 /** Why the draft cannot be saved, or null. */
 export function draftProblem(draft: PolicyDraft): string | null {
-  if (draft.pinned && !isVersion(typedVersion(draft.version))) return "Enter the version to pin, like 0.4.0.";
+  const version = typedVersion(draft.version);
+  if (draft.pinned && !isVersion(version)) return `Enter the version to pin, like ${VERSION_EXAMPLE[draft.channel]}.`;
+  if (draft.pinned && channelOf(version) !== draft.channel) {
+    const own = channelOf(version);
+    return `${versionText(version)} is a ${own} release. Choose ${own === "stable" ? "Stable" : "Nightly"}, or pin a ${draft.channel} one.`;
+  }
   if (!!draft.window.start !== !!draft.window.end) return "Set both times, or neither.";
   return null;
 }
 
 /** The whole policy to save: what this bar does not show is carried over from the one it was read from. */
-export function policyInput(draft: PolicyDraft, policy: ComputerPolicy | null, channel: UpdateChannel): ComputerPolicyInput {
-  const version = typedVersion(draft.version);
+export function policyInput(draft: PolicyDraft, policy: ComputerPolicy | null): ComputerPolicyInput {
   return {
     mode: draft.mode,
-    // A pinned version names its own channel.
-    channel: draft.pinned ? (version.includes("-nightly.") ? "nightly" : "stable") : (policy?.channel ?? channel),
-    target: draft.pinned ? version : "latest",
+    channel: draft.channel,
+    target: draft.pinned ? typedVersion(draft.version) : "latest",
     installWindow: draft.window.start && draft.window.end ? draft.window : null,
     priorityDeviceId: policy?.priorityDeviceId ?? null,
     ...(policy ? { triggerNonce: policy.triggerNonce } : {}),
   };
 }
 
-export function samePolicy(draft: PolicyDraft, policy: ComputerPolicy | null): boolean {
-  const saved = draftOf(policy);
-  return draft.mode === saved.mode && draft.pinned === saved.pinned && (!draft.pinned || typedVersion(draft.version) === saved.version) && draft.window.start === saved.window.start && draft.window.end === saved.window.end;
+export function samePolicy(draft: PolicyDraft, policy: ComputerPolicy | null, local: UpdateChannel): boolean {
+  const saved = draftOf(policy, local);
+  return draft.mode === saved.mode && draft.channel === saved.channel && draft.pinned === saved.pinned && (!draft.pinned || typedVersion(draft.version) === saved.version) && draft.window.start === saved.window.start && draft.window.end === saved.window.end;
 }
 
 /** What the policy does, in one sentence. It follows the bar as it is edited. */
 export function policySentence(draft: PolicyDraft): string {
   const version = typedVersion(draft.version);
-  const target = !draft.pinned ? "the latest version" : isVersion(version) ? versionText(version) : "the version you pin";
+  const channel = CHANNEL_NAME[draft.channel];
+  const target = !draft.pinned ? `the latest ${channel} release` : isVersion(version) && channelOf(version) === draft.channel ? `the ${channel} release ${versionText(version)}` : `the ${channel} release you pin`;
   switch (draft.mode) {
     case "off":
       return "Each computer updates on its own. The ones that follow only report their version here.";

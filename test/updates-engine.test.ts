@@ -463,8 +463,11 @@ it("projects consent, availability, preparation, cutover and recovery onto the m
   expect(state()).toBe("waiting");
   writeProgress(home, { ...job, phase: "rehearse", state: "downloaded" });
   expect(state()).toBe("ready");
-  writeUpdateState(home, { ...available, updatedBannerUntil: new Date(Date.now() + 60000).toISOString() });
+  writeUpdateState(home, { ...available, latestByChannel: {}, updatedBannerUntil: new Date(Date.now() + 60000).toISOString() });
   expect(state()).toBe("updated");
+  // A newer release (e.g. a hotfix or channel switch right after upgrading) must not be hidden behind the 24h updated banner.
+  writeUpdateState(home, { ...available, updatedBannerUntil: new Date(Date.now() + 60000).toISOString() });
+  expect(state()).toBe("available");
   writeUpdateState(home, { ...available, lastRollback: { updateId: job.id, at: new Date().toISOString(),
     failedVersion: candidate.version, rolledBackTo: options.current.version, error: "health", migratedWorkspaces: [] } });
   expect(state()).toBe("rolled_back");

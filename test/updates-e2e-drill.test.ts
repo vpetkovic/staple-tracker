@@ -29,9 +29,10 @@ import { bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js"
 import { testPackageDir } from "./fixtures/package-payload.js";
 import { writeCurrentWorkspace } from "./fixtures/schema/generate.js";
 import { FIXTURES, fixturePath, rawMeta } from "./fixtures/schema/support.js";
-import { npmSigner, testAuthority } from "./fixtures/update-signatures.js";
+import { npmSigner, testAuthority, workflow } from "./fixtures/update-signatures.js";
 
 const original = { version: "1.0.0", commit: "a".repeat(40), channel: "stable" };
+const nightlyTarget = { version: "1.1.0-nightly.20261224.0", commit: "c".repeat(40), channel: "nightly" };
 const target = { version: "1.1.0", commit: "b".repeat(40), channel: "stable" };
 const highlight = { area: "Updates", title: "Rehearse workspace upgrades", summary: "Check migrations on copies first." };
 const matrix = [
@@ -95,12 +96,13 @@ if (["open", "migrate-check"].includes(process.argv[2])) {
   return { path: join(dir, filename), pkg, skillSha256 };
 }
 
-let base: ReturnType<typeof pack>, good: ReturnType<typeof pack>, broken: ReturnType<typeof pack>;
+let base: ReturnType<typeof pack>, nightlyPkg: ReturnType<typeof pack>, good: ReturnType<typeof pack>, broken: ReturnType<typeof pack>;
 beforeAll(() => {
   execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
     "-nodes", "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
     "-keyout", key, "-out", tls], { stdio: "pipe" });
   base = pack(original);
+  nightlyPkg = pack(nightlyTarget);
   good = pack(target);
   broken = pack(target, true);
 }, 60_000);
@@ -153,7 +155,7 @@ interface Call {
 
 type Scenario = "install" | "crash" | "conflict";
 
-async function launch(candidate: typeof good) {
+async function launch(candidate: typeof good, automatic = false) {
   const scratch = tempDir("update-drill");
   onTestFinished(() => removeDir(scratch));
   const home = join(scratch, ".staple");
@@ -165,7 +167,7 @@ async function launch(candidate: typeof good) {
     CODEX_HOME: codex, CLAUDE_CONFIG_DIR: join(scratch, ".claude") });
   const launcher = installRuntime({ home, binDir, from: base.path }).launcher.path;
   expect(detectLauncherVersion(launcher)).toBe("v2");
-  updateConfig(home, { updates: { registry: origin } });
+  updateConfig(home, { updates: { registry: origin, ...(automatic && { check: true, mode: "auto_idle" }) } });
   execFileSync(launcher, ["skill", "install", "--harness", "codex", "--yes"], { cwd: scratch, env });
   const marker = () => JSON.parse(readFileSync(join(skill, ".staple-skill.json"), "utf8"));
   expect(marker()).toMatchObject({ version: original.version, sha256: base.skillSha256 });
@@ -192,9 +194,11 @@ async function launch(candidate: typeof good) {
     return JSON.parse(text);
   }
   expect(await api("health")).toMatchObject({ ...original, pid: before.pid });
-  expect(await api("update")).toMatchObject({ state: "unasked", installMode: "managed", running: original });
-  expect((await api("poll")).runtime).toMatchObject(original);
-  expect(requests).toEqual([]);
+  if (!automatic) {
+    expect(await api("update")).toMatchObject({ state: "unasked", installMode: "managed", running: original });
+    expect((await api("poll")).runtime).toMatchObject(original);
+    expect(requests).toEqual([]);
+  }
 
   return { home, scratch, requests, api, child, before, skill, marker };
 }
@@ -330,3 +334,169 @@ it("rehearses the schema matrix, updates the skill and reloads the signed build 
     expect(rawMeta(join(snapshots, files[0]!), "schema_version")).toBe(matrix[i]![0] === FIXTURES.workspaceV1Unstamped ? null : String(fromSchema));
   }
 }, 90_000);
+
+it.each(["installed", "rolled_back"])("finishes an idle startup update after its own server exits (%s)", async outcome => {
+  const installed = outcome === "installed";
+  const { home, requests, before, api, marker } = await launch(installed ? good : broken, true);
+  await vi.waitFor(() => {
+    expect(readUpdateHistory(home), JSON.stringify(readProgress(home))).toMatchObject([{
+      trigger: "auto", outcome, fromVersion: original.version, toVersion: target.version,
+    }]);
+    expect(readUpdateLock(home)).toBeNull();
+  }, { timeout: 70_000, interval: 200 });
+  expect(requests).toEqual(["/staple-cli", tarball, keys, attestations]);
+  const after = await api("health");
+  expect(after).toMatchObject(installed ? target : original);
+  expect(after.pid).not.toBe(before.pid);
+  expect(readCurrent(home)?.version).toBe(after.version);
+  if (installed) expect(marker()).toMatchObject({ version: target.version, sha256: good.skillSha256 });
+  else expect(readUpdateState(home).lastRollback?.failedVersion).toBe(target.version);
+}, 90_000);
+
+it("upgrades a running server from stable to nightly, refuses downgrade to older stable, and promotes to newer stable on the same port", async () => {
+  const scratch = tempDir("update-drill-channels");
+  onTestFinished(() => removeDir(scratch));
+  const home = join(scratch, ".staple");
+  const binDir = join(scratch, ".local/bin");
+  const signer = npmSigner("channel-drill");
+
+  const artifacts = new Map<string, {
+    pkg: typeof good.pkg;
+    bytes: Buffer;
+    integrity: string;
+    tarballPath: string;
+    attestationPath: string;
+    proof: ReturnType<typeof authority.attestation>;
+  }>();
+  for (const [build, packed, san] of [
+    [original, base, workflow + "tags/v" + original.version],
+    [nightlyTarget, nightlyPkg, workflow + "heads/master"],
+    [target, good, workflow + "tags/v" + target.version],
+  ] as const) {
+    const bytes = readFileSync(packed.path);
+    const hash = createHash("sha512").update(bytes).digest();
+    const integrity = "sha512-" + hash.toString("base64");
+    artifacts.set(build.version, {
+      pkg: packed.pkg,
+      bytes,
+      integrity,
+      tarballPath: `/staple-cli/-/staple-cli-${build.version}.tgz`,
+      attestationPath: `/-/npm/v1/attestations/staple-cli@${build.version}`,
+      proof: authority.attestation({ version: build.version, digest: hash.toString("hex"), san, chain: true }),
+    });
+  }
+
+  let stableTag = original.version;
+  const server = createServer({ cert: readFileSync(tls), key: readFileSync(key) }, (req, res) => {
+    if (req.url === "/staple-cli") {
+      const published = stableTag === original.version
+        ? [original.version, nightlyTarget.version]
+        : [original.version, nightlyTarget.version, target.version];
+      const versions = Object.fromEntries(published.map(v => {
+        const a = artifacts.get(v)!;
+        return [v, {
+          ...a.pkg,
+          dist: {
+            integrity: a.integrity,
+            signatures: [signer.signature(v, a.integrity)],
+            tarball: origin + a.tarballPath,
+            attestations: { url: origin + a.attestationPath },
+          },
+        }];
+      }));
+      return res.end(JSON.stringify({ "dist-tags": { latest: stableTag, nightly: nightlyTarget.version }, versions }));
+    }
+    if (req.url === keys) return res.end(JSON.stringify({ keys: [signer.key] }));
+    for (const a of artifacts.values()) {
+      if (req.url === a.tarballPath) return res.end(a.bytes);
+      if (req.url === a.attestationPath) return res.end(JSON.stringify({ attestations: [a.proof] }));
+    }
+    return res.writeHead(404).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const origin = "https://127.0.0.1:" + (server.address() as AddressInfo).port;
+  onTestFinished(() => { server.closeAllConnections(); server.close(); });
+
+  const env = bareEnv({ HOME: scratch, STAPLE_HOME: home, NODE_EXTRA_CA_CERTS: tls,
+    CODEX_HOME: join(scratch, ".codex"), CLAUDE_CONFIG_DIR: join(scratch, ".claude") });
+  const launcher = installRuntime({ home, binDir, from: base.path }).launcher.path;
+  updateConfig(home, { updates: { registry: origin } });
+
+  const child = spawn(launcher, ["open", "--port", "0", "--no-browser"], { cwd: scratch, env, detached: true, stdio: "ignore" });
+  onTestFinished(() => {
+    if (child.pid && child.exitCode === null) {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* already stopped */ }
+    }
+  });
+  const initial = await vi.waitFor(() => {
+    const record = readServerRecords(home)[0];
+    if (!record) throw new Error("Waiting for staple open");
+    return record;
+  }, { timeout: 15_000 });
+  const token = readFileSync(join(home, "ui-token"), "utf8").trim();
+  async function api(path: string, body?: object) {
+    const res = await fetch(`http://127.0.0.1:${initial.port}/api/${path}`, {
+      headers: { "x-staple-token": token, "content-type": "application/json" },
+      ...(body && { method: "POST", body: JSON.stringify(body) }),
+    });
+    const text = await res.text();
+    expect(res.status, text).toBe(path === "update/apply" ? 202 : 200);
+    return JSON.parse(text);
+  }
+  async function waitForUpgrade(expected: typeof original) {
+    await vi.waitFor(async () => {
+      if (readUpdateLock(home)) throw new Error("Update still holding lock");
+      const health = await api("health");
+      if (health.version !== expected.version) throw new Error(`Expected ${expected.version}, got ${health.version}`);
+      expect(health).toMatchObject(expected);
+    }, { timeout: 70_000, interval: 150 });
+  }
+
+  expect(await api("health")).toMatchObject({ ...original, pid: initial.pid });
+
+  // 1. Switch from stable 1.0.0 -> nightly 1.1.0-nightly.20261224.0
+  expect(await api("update/config", { channel: "nightly" })).toMatchObject({ channel: "nightly" });
+  expect(await api("update/check", { channel: "nightly" })).toMatchObject({
+    target: nightlyTarget, comparison: { isUpdate: true },
+  });
+  const nightlyPreview = await api("update/preview", {});
+  expect(nightlyPreview.plan).toMatchObject({ blockers: [], targetVersion: nightlyTarget.version });
+  const hop1 = await api("update/apply", { ticket: nightlyPreview.ticket, when: "now" });
+  expect(hop1).toMatchObject({ started: true, targetVersion: nightlyTarget.version });
+  await waitForUpgrade(nightlyTarget);
+  expect(readCurrent(home)).toMatchObject({ version: nightlyTarget.version, previousVersion: original.version });
+  expect((await api("poll")).runtime).toMatchObject({ ...nightlyTarget, selectedVersion: nightlyTarget.version });
+
+  // 2. Switch back to stable while latest stable is still 1.0.0 (older) -> must refuse downgrade
+  expect(await api("update/config", { channel: "stable" })).toMatchObject({ channel: "stable" });
+  expect(await api("update/check", { channel: "stable" })).toMatchObject({
+    target: original, comparison: { isUpdate: false, relation: "downgrade" },
+  });
+  expect(await api("update")).toMatchObject({ state: "updated", available: false, running: nightlyTarget });
+
+  // 3. Publish newer stable 1.1.0 -> must immediately offer available (not masked by updatedBannerUntil) and promote nightly -> stable on same port
+  stableTag = target.version;
+  expect(await api("update/check", { channel: "stable" })).toMatchObject({
+    target, comparison: { isUpdate: true },
+  });
+  expect(await api("update")).toMatchObject({ state: "available", available: true, latest: { version: target.version } });
+  const stablePreview = await api("update/preview", {});
+  expect(stablePreview.plan).toMatchObject({ blockers: [], targetVersion: target.version });
+  const hop2 = await api("update/apply", { ticket: stablePreview.ticket, when: "now" });
+  expect(hop2).toMatchObject({ started: true, targetVersion: target.version });
+  await waitForUpgrade(target);
+  expect(readCurrent(home)).toMatchObject({ version: target.version, previousVersion: nightlyTarget.version });
+  expect((await api("poll")).runtime).toMatchObject({ ...target, selectedVersion: target.version });
+
+  // All three runtimes booted under the exact same Launcher v2 supervisor PID on the same port.
+  const calls: Call[] = readFileSync(join(home, "calls.jsonl"), "utf8").trim().split("\n").map(row => JSON.parse(row));
+  const boots = calls.filter(c => c.command === "open");
+  expect(boots.map(c => c.version)).toEqual([original.version, nightlyTarget.version, target.version]);
+  for (const boot of boots) expect(boot).toMatchObject({ parent: child.pid, selected: boot.version });
+  expect(child.exitCode).toBeNull();
+  expect(readUpdateHistory(home)).toMatchObject([
+    { id: hop2.jobId, trigger: "settings", outcome: "installed", fromVersion: nightlyTarget.version, toVersion: target.version },
+    { id: hop1.jobId, trigger: "settings", outcome: "installed", fromVersion: original.version, toVersion: nightlyTarget.version },
+  ]);
+}, 150_000);

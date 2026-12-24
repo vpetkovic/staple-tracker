@@ -2,8 +2,8 @@
  * SETTINGS → THIS COMPUTER → UPDATES: the version here, how it stays current, the agent skills it
  * manages, the versions it can go back to, and what happened before.
  *
- * Everything on it is read from local files. Only "Check now" asks the registry, once, and it grants
- * nothing standing. Each setting applies when it is changed.
+ * Everything on it is read from local files. Only two presses ask the registry, once each: "Check now",
+ * and choosing another channel while daily checks are on. Each setting applies when it is changed.
  */
 import { RefreshCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -14,9 +14,9 @@ import { applyRollback, previewRollback, pruneVersions, saveUpdateConfig, scanSk
 import { count } from "@/lib/plain-language";
 import { describeRefusal } from "@/lib/refusal";
 import { openSettings, openUpdate } from "@/lib/shell-events";
-import { andReload, answerConsent, checkNow, useUpdateState, type UpdateView } from "@/lib/update";
+import { andReload, answerConsent, checkNow, switchChannel, useUpdateState, type UpdateView } from "@/lib/update";
 import {
-  CHANNEL_NAME, HARNESS_NAME, HISTORY_CHIP, MODE_TEXT, SKILL_CHIP, blockerText, historyLine, homePath, registryHost, releaseDate, sizeText, versionText,
+  CHANNEL_NAME, HARNESS_NAME, HISTORY_CHIP, MODE_TEXT, SKILL_CHIP, autoInstallLine, blockerText, historyLine, homePath, registryHost, releaseDate, sizeText, versionText,
 } from "@/lib/update-text";
 import type { RollbackPlan, SkillLocation, UpdateConfig, UpdateConfigPatch, UpdateMode, UpdateStatus, UpdateTicket } from "@/lib/update-types";
 import { cn } from "@/lib/utils";
@@ -113,7 +113,8 @@ export function StatusBand({ view, now = new Date(), onCheck }: { view: UpdateVi
 
 // ---------------------------------------------------------------- the settings
 
-function ModeChoices({ value, busy, onChange }: { value: UpdateMode; busy: boolean; onChange: (mode: UpdateMode) => void }) {
+function ModeChoices({ config, busy, onChange }: { config: UpdateConfig; busy: boolean; onChange: (mode: UpdateMode) => void }) {
+  const active = autoInstallLine(config);
   return (
     <div role="radiogroup" aria-label="When an update is found" aria-busy={busy || undefined} className="flex w-full flex-col gap-1">
       {(Object.keys(MODE_TEXT) as UpdateMode[]).map((mode) => (
@@ -122,7 +123,7 @@ function ModeChoices({ value, busy, onChange }: { value: UpdateMode; busy: boole
             type="radio"
             name="update-mode"
             value={mode}
-            checked={mode === value}
+            checked={mode === config.mode}
             // Not `disabled` while it is saved: that would drop the focus the choice was made with.
             onChange={() => !busy && onChange(mode)}
             className="mt-[3px] size-3.5 shrink-0 accent-[var(--primary)] focus-ring"
@@ -130,6 +131,12 @@ function ModeChoices({ value, busy, onChange }: { value: UpdateMode; busy: boole
           <span className="min-w-0">
             <span className="block text-body font-medium">{MODE_TEXT[mode].label}</span>
             <span className="block text-label text-text-secondary">{MODE_TEXT[mode].what}</span>
+            {mode === "auto_idle" && active ? (
+              <span data-auto-install={config.check ? "on" : "off"} className="mt-1 flex items-baseline gap-1.5 text-label font-medium tabular-nums">
+                <span aria-hidden className={cn("size-1.5 shrink-0 -translate-y-px rounded-full forced-color-adjust-none", config.check ? "bg-[var(--plain-ok-fg)]" : "bg-[var(--plain-tight-fg)]")} />
+                {active}
+              </span>
+            ) : null}
           </span>
         </label>
       ))}
@@ -148,15 +155,21 @@ function IdleWindow({ config, write }: { config: UpdateConfig; write: ConfigWrit
     write.save("idleWindow", () => savePatch({ idleWindow: next }));
   };
   const half = !!draft.start !== !!draft.end;
+  const used = config.mode === "auto_idle";
   return (
     <FieldRow
-      label="Idle window"
-      description="Automatic installs wait for this window, and for live Autopilot runs to finish."
+      data-idle-window={used ? "used" : "unused"}
+      label={<span className={cn(!used && "text-text-tertiary")}>Idle window</span>}
+      description={
+        used
+          ? "Install when idle keeps to these hours. Leave them empty for any time of day."
+          : `Only for Install when idle, which is not chosen above.${config.followHub ? " Updates your policy starts wait for it too." : ""}`
+      }
       control={<WindowFields label="Idle window" value={draft} onChange={setDraft} onDone={keep} disabled={write.busy === "idleWindow"} />}
       note={
         half ? "Set both times." : config.idleWindow ? (
           <button type="button" className={TEXT_BUTTON} data-window-clear="" onClick={() => write.save("idleWindow", () => savePatch({ idleWindow: null }))}>Any time instead</button>
-        ) : "Any time this computer is idle."
+        ) : "Any time of day."
       }
       error={write.problem?.field === "idleWindow" ? write.problem.message : undefined}
     />
@@ -180,7 +193,7 @@ export function UpdateControls({ status, write }: { status: UpdateStatus; write:
           />
           <FieldRow
             label="Channel"
-            description="Stable gets finished releases. Nightly gets them every day and can be rough."
+            description={`Stable gets finished releases. Nightly gets them every day and can be rough.${config.check ? " Switching checks the new channel once." : ""}`}
             control={
               <Segmented
                 label="Channel"
@@ -188,9 +201,10 @@ export function UpdateControls({ status, write }: { status: UpdateStatus; write:
                 value={config.channel}
                 disabled={write.busy === "channel"}
                 options={[{ value: "stable", label: "Stable" }, { value: "nightly", label: "Nightly" }]}
-                onChange={(channel) => write.save("channel", () => savePatch({ channel }))}
+                onChange={(channel) => write.save("channel", () => switchChannel(channel, config.check))}
               />
             }
+            note={config.check || status.latest ? undefined : `Choose Check now to look for a ${CHANNEL_NAME[config.channel]} release.`}
             error={problem("channel")}
           />
         </Rows>
@@ -200,7 +214,7 @@ export function UpdateControls({ status, write }: { status: UpdateStatus; write:
           <FieldRow
             stacked
             label="When an update is found"
-            control={<ModeChoices value={config.mode} busy={write.busy === "mode"} onChange={(mode) => write.save("mode", () => savePatch({ mode }))} />}
+            control={<ModeChoices config={config} busy={write.busy === "mode"} onChange={(mode) => write.save("mode", () => savePatch({ mode }))} />}
             error={problem("mode")}
           />
           <IdleWindow config={config} write={write} />

@@ -201,6 +201,7 @@ import { runningBuild } from "../package/version.js";
 import { startFleetSyncLoop } from "../core/cloud/fleet.js";
 import { runtimePollReader } from "../core/updates/status.js";
 import { updateMethod, updateRoutes } from "./update-routes.js";
+import { startLocalAutoUpdates } from "../core/updates/auto.js";
 import { startUpdateChecks } from "../core/updates/registry.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
@@ -8004,7 +8005,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     autoSync.startup();
     autoSync.startSession();
     stopFleetSync = startFleetSyncLoop(stapleHome(), build);
-    stopUpdateChecks = startUpdateChecks(stapleHome(), build);
+    const localUpdates = startLocalAutoUpdates(stapleHome(), build, { detached: true });
+    const stopChecks = startUpdateChecks(stapleHome(), build, localUpdates.tick);
+    stopUpdateChecks = () => { stopChecks(); localUpdates.stop(); };
     incoming.refresh.start(incoming.preferences().minutes);
     // No startup collection, even with an enabled hub.
     if (budgetCollectIntervalMs > 0) budgetTimer = setInterval(collectConfiguredBudget, budgetCollectIntervalMs).unref();

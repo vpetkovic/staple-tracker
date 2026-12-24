@@ -27,13 +27,33 @@ import type { UpdateView } from "./update";
 
 export const versionText = (version: string): string => `v${version}`;
 
-/** Whether `a` comes before `b`. Only for choosing words: what may be installed is the server's to decide. */
+/** Whether `a` comes before `b` in SemVer order (a prerelease precedes its final release). Only for choosing words: what may be installed is the server's to decide. */
 export function isOlder(a: string, b: string): boolean {
-  const parts = (version: string) => version.split(/[.-]/).map((part) => (/^\d+$/.test(part) ? Number(part) : 0));
-  const [left, right] = [parts(a), parts(b)];
-  for (let at = 0; at < Math.max(left.length, right.length); at += 1) {
-    const difference = (left[at] ?? 0) - (right[at] ?? 0);
+  const split = (version: string) => {
+    const clean = version.split("+", 1)[0]!;
+    const dash = clean.indexOf("-");
+    const core = (dash < 0 ? clean : clean.slice(0, dash)).split(".").map((part) => (/^\d+$/.test(part) ? Number(part) : 0));
+    const pre = dash < 0 ? [] : clean.slice(dash + 1).split(".");
+    return { core, pre };
+  };
+  const [left, right] = [split(a), split(b)];
+  for (let at = 0; at < Math.max(left.core.length, right.core.length); at += 1) {
+    const difference = (left.core[at] ?? 0) - (right.core[at] ?? 0);
     if (difference !== 0) return difference < 0;
+  }
+  if (left.pre.length === 0) return false;
+  if (right.pre.length === 0) return true;
+  for (let at = 0; at < Math.max(left.pre.length, right.pre.length); at += 1) {
+    const lp = left.pre[at];
+    const rp = right.pre[at];
+    if (lp === undefined) return true;
+    if (rp === undefined) return false;
+    if (lp === rp) continue;
+    const ln = /^\d+$/.test(lp);
+    const rn = /^\d+$/.test(rp);
+    if (ln && rn) return Number(lp) < Number(rp);
+    if (ln !== rn) return ln;
+    return lp < rp;
   }
   return false;
 }
@@ -336,6 +356,7 @@ export function updatedLine(status: UpdateStatus): string {
   const last = status.history.find((entry) => entry.outcome === "installed" && entry.toVersion === status.running.version);
   const parts: string[] = [];
   if (last?.trigger === "policy") parts.push("Your update policy started this.");
+  if (last?.trigger === "auto") parts.push("Staple installed it while this computer was idle.");
   if (last?.migratedWorkspaces.length) parts.push(`${count(last.migratedWorkspaces.length, "workspace")} upgraded to schema ${status.running.workspaceSchema ?? "of this version"}.`);
   const updated = status.skills.skills.filter((skill) => last?.skillsUpdated.includes(skill.path));
   if (updated.length > 0) parts.push(`The agent skill in ${names(updated)} is current.`);
@@ -361,11 +382,20 @@ export const CHANNEL_NAME: Record<UpdateChannel | "dev", string> = { stable: "st
 export const MODE_TEXT: Record<UpdateConfig["mode"], { label: string; what: string }> = {
   notify: { label: "Ask first", what: "Staple tells you. Nothing is downloaded until you say so." },
   download_then_ask: { label: "Download, then ask", what: "Staple downloads and checks it, then asks you." },
-  auto_idle: { label: "Install when idle", what: "Staple installs it by itself when nothing is running." },
+  auto_idle: { label: "Install when idle", what: "Staple checks its signature and provenance, rehearses database migrations on copies, installs it and restarts, all by itself. It waits until this computer has been idle for 15 minutes with no live Autopilot run." },
 };
 
+/** What "Install when idle" does from here on, or null while it is not the choice. */
+export function autoInstallLine({ mode, check, idleWindow }: Pick<UpdateConfig, "mode" | "check" | "idleWindow">): string | null {
+  if (mode !== "auto_idle") return null;
+  if (!check) return "Nothing installs yet: turn on Check for updates, so Staple can find one.";
+  return idleWindow
+    ? `Automatic installs are on, between ${idleWindow.start} and ${idleWindow.end}, once this computer is idle.`
+    : "Automatic installs are on, at any time of day, once this computer is idle.";
+}
+
 const TRIGGER: Record<UpdateHistoryEntry["trigger"], string> = {
-  settings: "From the app", rail: "From the app", cli: "From a terminal", policy: "Update policy", rollback: "Rolled back by you",
+  settings: "From the app", rail: "From the app", cli: "From a terminal", policy: "Update policy", rollback: "Rolled back by you", auto: "Automatic",
 };
 
 /** "From the app · 41 s · 3 workspaces upgraded". */

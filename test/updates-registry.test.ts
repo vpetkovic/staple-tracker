@@ -117,7 +117,7 @@ it("backs off exponentially, caps at a day and resets after recovery", async () 
 it("uses the nightly tag and warns on an explicit return to older stable schemas", async () => {
   const ctx = await testRegistry((_, res) => res.end(JSON.stringify(packument)));
   updateConfig(ctx.home, { updates: { channel: "nightly", check: true } });
-  expect((await checkForUpdates(ctx))?.comparison.relation).toBe("channel_mismatch");
+  expect((await checkForUpdates(ctx))?.comparison).toMatchObject({ relation: "upgrade", channelSwitch: true });
   const result = await checkForUpdates({ ...ctx, manual: true, allowChannelSwitch: true });
   expect(result?.target.version).toBe(nightly);
   expect(result?.releases.map(r => r.version)).toEqual([nightly]);

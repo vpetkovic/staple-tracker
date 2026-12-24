@@ -28,15 +28,34 @@ Staple to block even manual update checks and downloads.
 
 **Stable** (npm tag `latest`) is the default. **Nightly** (tag `nightly`)
 includes newer changes from the main development branch and may require a
-newer database schema. Choose the channel explicitly in Settings. Staple
+newer database schema. Set **Channel** under **Settings → This computer →
+Updates**. With **Check for updates** on, switching checks the new channel
+once. With it off, choose **Check now** when you want to look. Staple
 won't silently switch channels or install an older release. Check database
 compatibility before [returning to stable](getting-started.md#release-channels-latest-vs-nightly).
+
+## Choose how updates install
+
+On the same page, **When an update is found** has three choices:
+
+- **Ask first** tells you and downloads nothing.
+- **Download, then ask** downloads and verifies the release, then waits for you.
+- **Install when idle** does the rest by itself. It verifies the signature
+  and provenance, rehearses database migrations, installs and restarts once
+  this computer has been idle for 15 minutes with no live Autopilot run.
+
+**Install when idle** needs **Check for updates** to be on. Set an **Idle
+window** to keep it to certain hours, such as 02:00 to 05:00. Leave the
+window empty to allow any time of day. In **History**, these installs are
+marked **Automatic**.
 
 ## Review and install
 
 1. Open **Update available**. **What's new** groups highlights by release,
    newest first, including versions you skipped. Look for any manual steps,
-   such as updating a self-hosted sync service.
+   such as updating a self-hosted sync service. **Update settings** in the
+   same dialog opens the Updates page, where you change the channel or turn
+   on **Install when idle**.
 2. Choose **Review & update**. **Review** shows the workspaces, running jobs
    and skills affected on this computer. Resolve any blockers, such as a
    required Node upgrade, then choose **Update now**.
@@ -117,14 +136,17 @@ their updates.
 
 In **Settings → Sync & sharing → Your computers**, choose **Ask your sync
 service** on first open (or **Ask again** to refresh). Set **Policy** to
-**Off**, **Notify** or **Auto**, pick **Version** (**Latest** or **Pin** a
-specific release), optionally set an **Install window**, and click **Save
-policy**. Pinning a nightly version selects the nightly channel
-automatically; to change the policy channel while tracking **Latest**, run
+**Off**, **Notify** or **Auto**, choose a **Channel** (**Stable** or
+**Nightly**), pick **Version** (**Latest** or **Pin** a specific release),
+optionally set an **Install window**, and click **Save policy**. Pinning a
+nightly version selects **Nightly** for you, and a pinned version has to
+belong to the chosen channel. From a terminal, use
 `staple update fleet policy set --channel stable|nightly`. For **Auto**,
-enable update checks on each managed computer and make sure its channel
-matches. Each computer verifies the release itself and waits until idle. An
-offline computer catches up when it next connects.
+enable update checks on each managed computer and make sure it runs a
+release from the policy's channel. One that does not shows **On another
+channel** and stays on its version. Each computer verifies the release
+itself and waits until idle. An offline computer catches up when it next
+connects.
 
 If sync pauses with `schema_ahead`, the lagging computer needs a version
 that understands the newer workspace. Under **Auto**, if the lagging

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { readConfig, resolveHome } from "../config/index.js";
 import { fleetSettings, patchFleetPolicy, readCachedFleet, syncFleet } from "../core/cloud/fleet.js";
 import { StapleError } from "../core/types.js";
+import { runAutomaticLocalUpdate } from "../core/updates/auto.js";
 import { cachedRelease, updateDigest, updatePreview } from "../core/updates/consent.js";
 import { computeUpdatePreflight, isHostIdle, runLocalUpdate } from "../core/updates/engine.js";
 import { readUpdateHistory } from "../core/updates/history.js";
@@ -100,6 +101,13 @@ export async function runUpdateCommand(argv: string[]) {
   }
 
   if (runtimeInstallMode(home, current) !== "managed") invalid("Run " + manualCommand(channel));
+  // The server hands off cutover so its own restart cannot interrupt health checks or rollback.
+  if (values.trigger === "auto") {
+    if (!values.yes || Object.keys(values).some(key => !["trigger", "yes", "json"].includes(key))) {
+      invalid("Automatic updates use the saved settings and require --yes.");
+    }
+    return print(await runAutomaticLocalUpdate({ home, current }));
+  }
   const jobId = process.env.STAPLE_UPDATE_JOB;
   const job = { jobId, reservation: jobId, progressFile: values["progress-file"], restart: !values["no-restart"] };
   if (jobId) {

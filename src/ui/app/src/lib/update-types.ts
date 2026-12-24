@@ -194,7 +194,7 @@ export interface InstalledVersion {
 export interface UpdateHistoryEntry {
   id: string;
   at: string;
-  trigger: "settings" | "rail" | "cli" | "policy" | "rollback";
+  trigger: "settings" | "rail" | "cli" | "policy" | "rollback" | "auto";
   fromVersion: string;
   toVersion: string;
   durationMs: number;
