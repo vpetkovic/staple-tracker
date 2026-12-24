@@ -1069,6 +1069,19 @@ export function startUiServer(options: UiOptions): UiHandle {
     return milestonePage(handle.store, view, index, standingFromMemory(handle.store, request, { openByPath }));
   }
 
+  /** Async milestone page read: gather once, read git revisions once, assemble the page once. */
+  async function milestoneDetailRead(handle: StoreHandle, ref: string) {
+    const view = handle.store.milestones().get(ref);
+    if (!unifiedWorkflowOn()) return view;
+    const openByPath = coordinationReaders();
+    const work = milestoneWork([handle.store], view.milestone.id);
+    const index = pageRelations(handle.store, openByPath, work);
+    const request = milestoneStandingRequest(index, work, milestoneSnapshots(handle.store, [view.milestone.id]));
+    const standing = await readStanding(handle.store, request, { openByPath })
+      .catch(() => standingFromMemory(handle.store, request, { openByPath }));
+    return milestonePage(handle.store, view, index, standing);
+  }
+
   /** Read a milestone's source revisions off the database, so its synchronous page read sees them. */
   async function primeMilestoneStanding(handle: StoreHandle, ref: string): Promise<void> {
     if (!unifiedWorkflowOn()) return;
@@ -1877,8 +1890,7 @@ export function startUiServer(options: UiOptions): UiHandle {
     for (const ref of refs) members.add(`${ref.repository_id}:${ref.issue_id}`);
     const peers = groupStores();
     const scanned = [handle.store, ...peers.map((peer) => peer.store).filter((store) => refs.some((ref) => ref.repository_id === repositoryOf(store)))];
-    const groups = milestoneRunGroups();
-    const live = liveTicketRuns(groups);
+    let live: Map<string, { runId: string; workspace: string; groupKey: string | null }> | null = null;
     const seen = new Set<string>();
     const out: Array<Record<string, unknown>> = [];
     for (const store of new Set(scanned)) {
@@ -1887,10 +1899,11 @@ export function startUiServer(options: UiOptions): UiHandle {
         const sides = [pair.issue, pair.other];
         if (seen.has(pair.pairKey) || !sides.some((side) => members.has(`${side.repositoryId}:${side.issueId}`))) continue;
         seen.add(pair.pairKey);
+        live ??= liveTicketRuns(milestoneRunGroups());
         out.push({
           pairKey: pair.pairKey, policy: scan.policy, files: pair.files,
           tickets: sides.map((side) => {
-            const run = live.get(`${side.repositoryId}:${side.issueId}`) ?? null;
+            const run = live!.get(`${side.repositoryId}:${side.issueId}`) ?? null;
             return { repositoryId: side.repositoryId, workspace: side.workspace, issueId: side.issueId, identifier: side.identifier, title: side.title,
               agent: side.checkoutAgent, member: members.has(`${side.repositoryId}:${side.issueId}`), runId: run?.runId ?? null, groupKey: run?.groupKey ?? null };
           }),
@@ -7121,8 +7134,7 @@ export function startUiServer(options: UiOptions): UiHandle {
       if (url.pathname === "/api/milestone") {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         const ref = url.searchParams.get("ref") ?? "";
-        await primeMilestoneStanding(handle, ref).catch(() => undefined);
-        const detail = milestoneDetail(handle, ref);
+        const detail = await milestoneDetailRead(handle, ref);
         // Additive, and only when there are some: live overlaps among its members, for Worth
         // knowing, each with its `View run`. Absent otherwise, so the read stays the CLI's.
         const overlaps = milestoneOverlaps(handle, detail.milestone.id);
