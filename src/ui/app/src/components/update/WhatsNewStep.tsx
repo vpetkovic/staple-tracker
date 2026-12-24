@@ -136,18 +136,25 @@ function ImpactCard({ status }: { status: UpdateStatus }) {
   );
 }
 
+/**
+ * Whether the notes are the waiting releases' or the installed one's. A copy that cannot update itself
+ * reads about the newer ones too: read only is about what the dialog can do, not what it can say.
+ */
+export const showsOffered = (status: UpdateStatus, readOnly: boolean): boolean => !readOnly || (status.available && !status.canSelfUpdate);
+
 /** The line under the title: where this computer is, and what waits. */
 export function whatsNewLine(status: UpdateStatus, readOnly: boolean): string {
   const have = `You have ${versionText(status.running.version)}.`;
-  if (readOnly || !status.latest) return have;
+  if (!showsOffered(status, readOnly) || !status.latest) return have;
   const waiting = status.releases.map((release) => versionText(release.version)).reverse();
   if (waiting.length < 2) return `${have} ${versionText(status.latest.version)} is waiting.`;
   return `${have} ${waiting.length} releases are waiting${waiting.length <= FULL_RELEASES ? `, ${listText(waiting)}` : `, up to ${waiting.at(-1)}`}.`;
 }
 
 export function WhatsNewStep({ status, readOnly }: { status: UpdateStatus; readOnly: boolean }) {
-  const releases = readOnly ? status.installedReleases : status.releases;
-  const newest = readOnly ? status.running.version : status.latest?.version;
+  const offered = showsOffered(status, readOnly);
+  const releases = offered ? status.releases : status.installedReleases;
+  const newest = offered ? status.latest?.version : status.running.version;
   const earlier = releases.slice(FULL_RELEASES);
   return (
     <div data-update-step="whats-new" className={cn("grid gap-6", !readOnly && "md:grid-cols-[minmax(0,1fr)_18.75rem]")}>
@@ -158,7 +165,7 @@ export function WhatsNewStep({ status, readOnly }: { status: UpdateStatus; readO
           </p>
         ) : null}
         {releases.slice(0, FULL_RELEASES).map((release) => (
-          <Release key={release.version} release={release} latest={!readOnly && release.version === newest} docsOrigin={status.docsOrigin} />
+          <Release key={release.version} release={release} latest={offered && release.version === newest} docsOrigin={status.docsOrigin} />
         ))}
         {earlier.length > 0 ? <EarlierReleases releases={earlier} /> : null}
       </div>

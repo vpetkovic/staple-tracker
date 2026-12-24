@@ -217,7 +217,11 @@ async function writePolicy(home: string, change: PolicyChange) {
   const result = await session.send({
     method: "PUT", route: "/policy", body: fleetSettings.parse(change.policy), expectedRevision: counter.parse(change.expectedRevision),
   });
-  return { supported: true, policy: z.object({ policy: policySchema }).parse(result).policy } as const;
+  const { policy } = z.object({ policy: policySchema }).parse(result);
+  // The next reader starts from this policy and its revision, not from the one it replaced.
+  const cached = readCachedFleet(home);
+  if (cached?.scope === scopeOf(connection)) save(home, { ...cached, policy });
+  return { supported: true, policy } as const;
 }
 
 export function setFleetPolicy(home: string, policy: FleetPolicyInput, options: { expectedRevision: number }) {

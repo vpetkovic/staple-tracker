@@ -24,7 +24,7 @@ import { SessionContext, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
 import { observePoll, resetUpdateStore, restartIsUnderWay, updateView, type UpdateView } from "@/lib/update";
 import type { ComputersSnapshot, UpdateState, UpdateStatus } from "@/lib/update-types";
-import { PHASES, canCancel, docsHref, firstSightingDue, homePath, impactLines, isOlder, phaseStatus, rollbackText } from "@/lib/update-text";
+import { PHASES, canCancel, docsHref, firstSightingDue, homePath, impactLines, isOlder, phaseStatus, rollbackText, stepFor } from "@/lib/update-text";
 import type { readCachedFleet } from "../../../../../core/cloud/fleet.ts";
 import type { buildUpdateStatus } from "../../../../../core/updates/status.ts";
 import { NEW_COMMIT, NOW, RELEASES, TICKET, preflight, release, runtimePoll, updatePlan, updateStatus, updateViewOf } from "./update-fixture";
@@ -248,6 +248,26 @@ describe("What's new", () => {
     const markup = draw(<WhatsNewStep status={updateStatus({ available: false, releases: [], installedReleases: RELEASES })} readOnly />);
     expect(markup).toContain('data-release="0.4.0"');
     expect(markup).not.toContain("data-update-impact");
+  });
+});
+
+describe("an install that cannot update itself", () => {
+  const status = updateStatus({ state: "unmanaged", installMode: "npx", canSelfUpdate: false, manualCommand: "npx -y staple-cli@latest install --yes", preflightSummary: null });
+
+  it("has no step to open, whatever is newer, so Update Staple… goes to Settings", () => {
+    expect(status.available).toBe(true);
+    expect(stepFor(updateViewOf({ status }))).toBeNull();
+    // The poll can move the state before the status is read again.
+    expect(stepFor(updateViewOf({ status, state: "available" }))).toBeNull();
+    expect(stepFor(updateViewOf())).toBe("whats-new");
+  });
+
+  it("still reads what the newer releases brought, without what installing would do here", () => {
+    const markup = draw(<WhatsNewStep status={status} readOnly />);
+    expect([...markup.matchAll(/data-release="([^"]+)"/g)].map((match) => match[1])).toEqual(["0.4.0", "0.3.1"]);
+    expect(words(markup)).toContain("v0.4.0 Latest");
+    expect(markup).not.toContain("data-update-impact");
+    expect(whatsNewLine(status, true)).toBe("You have v0.3.0. 2 releases are waiting, v0.3.1 and v0.4.0.");
   });
 });
 
@@ -565,6 +585,29 @@ describe.skipIf(reason !== "")("in a browser", () => {
       expect(apply!.body).toEqual({ ticket: TICKET, when: "now", skillChoices: { replaceModified: ["/Users/vp/.codex/skills/staple"] } });
       expect(JSON.stringify(apply!.body)).not.toContain("0.4.0");
       expect((await sent()).every((request) => request.token)).toBe(true);
+    });
+  }, 30_000);
+
+  it("only tells on an unmanaged install: What's new ends in Done, and the update opens Settings", async () => {
+    const unmanaged = { "GET /api/update": { body: updateStatus({ state: "unmanaged", installMode: "npx", canSelfUpdate: false, manualCommand: "npx", preflightSummary: null }) } };
+    await surfaces.onSurface({ surface: "shell", answers: answers(unmanaged), context: PHONE }, async (page, sent) => {
+      // Nothing is on screen to press: wait for the mounts' effects, which is when the status is asked for.
+      await page.waitForFunction(() => window.requests.length > 0);
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("staple:open-update", { detail: "whats-new" })));
+      const dialog = page.locator('[data-update-dialog="whats-new"]');
+      await dialog.waitFor();
+      expect(await dialog.locator("[data-release]").count()).toBe(2);
+      for (const hook of ["skip", "remind", "review", "host", "impact"]) expect(await dialog.locator(`[data-update-${hook}]`).count(), hook).toBe(0);
+      expect(await dialog.locator("[data-update-actions] button").allInnerTexts()).toEqual(["Done"]);
+      await dialog.getByRole("button", { name: "Done" }).click();
+      await dialog.waitFor({ state: "detached" });
+      const section = await page.evaluate(() => new Promise((resolve) => {
+        window.addEventListener("staple:open-settings", (event) => resolve((event as CustomEvent<{ section?: string }>).detail.section), { once: true });
+        window.dispatchEvent(new CustomEvent("staple:open-update"));
+      }));
+      expect(section).toBe("updates");
+      expect(await page.locator("[data-update-dialog]").count()).toBe(0);
+      expect(await sent("POST")).toHaveLength(0);
     });
   }, 30_000);
 

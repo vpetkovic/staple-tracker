@@ -171,6 +171,29 @@ it("uses quoted policy revisions, preserves trigger nonces and exposes stale wri
   expect(worker.runtime).toBeNull();
 });
 
+it("keeps each saved policy and its revision in the cached answer, and makes up no cache of its own", async () => {
+  const { home, worker } = await fixture();
+  const policy = { mode: "auto" as const, channel: "stable" as const, target: "latest" };
+  await setFleetPolicy(home, policy, { expectedRevision: worker.policy!.revision });
+  expect(readCachedFleet(home)).toBeNull();
+  await syncFleet({ home, current });
+  const before = readCachedFleet(home)!;
+  await setFleetPolicy(home, { ...policy, mode: "notify" }, { expectedRevision: before.policy!.revision });
+  expect(readCachedFleet(home)).toEqual({ ...before, policy: worker.policy });
+  expect(worker.policy).toMatchObject({ mode: "notify", revision: before.policy!.revision + 1 });
+  await triggerFleetUpdateAllNow(home);
+  expect(readCachedFleet(home)?.policy).toEqual(worker.policy);
+  expect(worker.policy?.triggerNonce).toBe(before.policy!.triggerNonce + 1);
+  await prioritizeFleetDevice(home, "self");
+  expect(readCachedFleet(home)?.policy).toEqual(worker.policy);
+  expect(worker.policy?.priorityDeviceId).toBe("self");
+  // A page opened again saves against what it reads here, and a refused write changes nothing.
+  const { revision } = readCachedFleet(home)!.policy!;
+  await expect(setFleetPolicy(home, policy, { expectedRevision: revision - 1 })).rejects.toMatchObject({ code: "conflict" });
+  expect(readCachedFleet(home)?.policy?.revision).toBe(revision);
+  await setFleetPolicy(home, policy, { expectedRevision: revision });
+});
+
 it("does not label an unclaimed hub as holding a workspace", async () => {
   const ctx = await fixture();
   ctx.worker.unclaimed = true;

@@ -18,7 +18,7 @@ import { ApiError, cancelUpdate, previewUpdate, restartForUpdate, skipUpdate, sn
 import { describeRefusal } from "@/lib/refusal";
 import type { UpdateStep } from "@/lib/shell-events";
 import { andReload, startUpdate, useUpdateState, type UpdateView } from "@/lib/update";
-import { canCancel, versionText } from "@/lib/update-text";
+import { canCancel, isUnmanaged, versionText } from "@/lib/update-text";
 import type { SkillPlanItem } from "@/lib/update-types";
 import { cn } from "@/lib/utils";
 import { Notice } from "@/settings/page/blocks";
@@ -26,7 +26,7 @@ import { BUTTON, SkillDiffDialog } from "./parts";
 import { ProgressStep, progressKind, progressTitle } from "./ProgressStep";
 import { ReviewStep, reviewFootnote, useSkillChoices, type ReviewState } from "./ReviewStep";
 import { noticeFor, settleNotice } from "./UpdateNotice";
-import { WhatsNewStep, whatsNewLine } from "./WhatsNewStep";
+import { WhatsNewStep, showsOffered, whatsNewLine } from "./WhatsNewStep";
 
 const SETTLE_MS = 600;
 
@@ -96,8 +96,8 @@ const hostLine = (hostName: string, remote: boolean): ReactNode => (
   </p>
 );
 
-/** What a page in this state shows for What's new: an update to weigh, or what is already here. */
-export const isReadOnly = ({ state, status }: Pick<UpdateView, "state" | "status">): boolean => state === "updated" || !status?.available;
+/** Whether What's new only tells: the update is already here, or this copy cannot install one. */
+export const isReadOnly = ({ state, status }: Pick<UpdateView, "state" | "status">): boolean => state === "updated" || !status?.available || isUnmanaged({ state, status });
 
 export function UpdateDialog({
   step,
@@ -221,7 +221,7 @@ export function UpdateDialog({
     content = (
       <UpdateDialogFrame
         {...frame}
-        eyebrow={readOnly ? "Installed" : "Update available"}
+        eyebrow={!readOnly ? "Update available" : showsOffered(status, readOnly) ? "Newer than yours" : "Installed"}
         title="What's new in Staple"
         line={whatsNewLine(status, readOnly)}
         host={readOnly ? null : hostLine(hostName, remote)}

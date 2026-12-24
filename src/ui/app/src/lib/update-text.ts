@@ -164,8 +164,13 @@ export function railRow({ state, status, progress, runtime }: UpdateView): RailR
   }
 }
 
+/** Run with npx or from source: it can say what is newer, and only a command in a terminal installs it. */
+export const isUnmanaged = ({ state, status }: Pick<UpdateView, "state" | "status">): boolean => state === "unmanaged" || status?.canSelfUpdate === false;
+
 /** Where the dialog opens for a state nobody named a step for; null when there is no update to open. */
 export function stepFor(view: UpdateView): UpdateStep | null {
+  // Settings has the command that installs a copy the dialog could update.
+  if (isUnmanaged(view)) return null;
   if (view.state === "skipped") return "whats-new";
   if (view.state === "blocked") return "review";
   return railRow(view)?.step ?? (view.status?.available ? "whats-new" : null);
