@@ -24,7 +24,8 @@
  *      mis-dates one.
  *
  * The walk stops at the first line that passes neither test. Nothing after it is
- * skipped, whatever it matches.
+ * skipped, whatever it matches. Token accounting checks the cumulative counts
+ * as well when an ancestor is available.
  */
 import { readdirSync } from "node:fs";
 import { readJsonl } from "../collection/file-cursor.js";
@@ -162,9 +163,11 @@ function canonical(value: unknown): unknown {
   return Object.fromEntries(Object.keys(record).sort().map((key) => [key, canonical(record[key])]));
 }
 
-/** The whole of what "compared whole" compares: `limit_id`, `primary`, `secondary`. */
-function contentKey(rateLimits: Record<string, unknown>): string {
-  return JSON.stringify([rateLimits.limit_id ?? null, canonical(rateLimits.primary ?? null), canonical(rateLimits.secondary ?? null)]);
+/** A fork can spend tokens without changing the account's integer percentage. */
+function contentKey(line: TokenCountLine, includeTokens: boolean): string {
+  if (line.responseId) return `response:${line.responseId}`;
+  const limits = line.rateLimits;
+  return JSON.stringify([includeTokens ? line.counts : null, limits?.limit_id ?? null, canonical(limits?.primary ?? null), canonical(limits?.secondary ?? null)]);
 }
 
 /**
@@ -222,35 +225,32 @@ function preForkAncestorContent(forkedFromId: string, forkInstant: string, root:
     const ancestor = readRollout(path);
     for (const line of ancestor.tokenCounts) {
       if (line.timestamp === null || Date.parse(line.timestamp) >= cutoff) continue;
-      if (line.rateLimits) content.add(contentKey(line.rateLimits));
-      if (line.responseId) content.add(line.responseId);
-      else if (line.counts && !line.rateLimits) content.add(JSON.stringify(line.counts));
+      if (line.rateLimits) content.add(contentKey(line, false));
+      if (line.counts) content.add(contentKey(line, true));
     }
     next = ancestor.meta?.forkedFromId ?? null;
   }
   return content;
 }
 
-/**
- * How many leading token-count lines are fork copies. Zero for a file that is not a
- * fork. The walk stops at the first line neither test marks.
- */
-function leadingCopyCount(rollout: RolloutLines, sessionsRoot: string | null): number {
+/** Limit readings use the opening-burst heuristic. A changed token counter
+ * ends the copied token history even when the percentage still matches. */
+function leadingCopies(rollout: RolloutLines, sessionsRoot: string | null) {
   const meta = rollout.meta;
-  if (meta === null || meta.forkedFromId === null || meta.timestamp === null) return 0;
-  // No sessions tree to look in: the opening burst is the only test.
+  const copies = { limits: 0, tokens: 0 };
+  if (!meta?.forkedFromId || !meta.timestamp) return copies;
   const ancestors = sessionsRoot === null ? new Set<string>() : preForkAncestorContent(meta.forkedFromId, meta.timestamp, sessionsRoot);
   let previous = Date.parse(meta.timestamp);
-  let count = 0;
   for (const line of rollout.tokenCounts) {
     const at = line.timestamp === null ? Number.NaN : Date.parse(line.timestamp);
-    const contentMatch = ancestors.has(line.responseId ?? (line.rateLimits ? contentKey(line.rateLimits) : JSON.stringify(line.counts)));
     const inBurst = Number.isFinite(at) && at - previous <= FORK_BURST_MS;
-    if (!contentMatch && !inBurst) break;
-    count += 1;
+    const tokenMatch = ancestors.has(contentKey(line, true));
+    if (!inBurst && !tokenMatch && !ancestors.has(contentKey(line, false))) break;
+    if (copies.tokens === copies.limits && (!line.counts || tokenMatch || !ancestors.size)) copies.tokens++;
+    copies.limits++;
     if (Number.isFinite(at)) previous = at;
   }
-  return count;
+  return copies;
 }
 
 /** One sub-limit (`primary` or `secondary`) of a token-count line as a reading. */
@@ -371,14 +371,13 @@ export function scanCodexRollout(file: string, options: CodexTailOptions = {}): 
   const meta = rollout.meta;
   const sessionRef = from?.state.sessionRef ?? (meta?.id ? sessionRefOf("codex", meta.id) : null);
   const harnessVersion = from?.state.cliVersion ?? meta?.cliVersion ?? null;
-  const copies = from !== null ? 0 : leadingCopyCount(rollout, options.sessionsRoot !== undefined ? options.sessionsRoot : sessionsRootOf(file));
+  const copies = from !== null ? { limits: 0, tokens: 0 } : leadingCopies(rollout, options.sessionsRoot !== undefined ? options.sessionsRoot : sessionsRootOf(file));
   const isFork = meta !== null && meta.forkedFromId !== null;
-  const leadingRunEnded = from !== null || !isFork || copies < rollout.tokenCounts.length;
+  const leadingRunEnded = from !== null || !isFork || copies.limits < rollout.tokenCounts.length;
 
-  // Some builds emit both per-response records and cumulative token_count mirrors.
-  // On the first explicit record, reproject the session once to retire synthetic deltas.
-  const explicit = from?.state.explicit || rollout.tokenCounts.some((line, i) => i >= copies && line.responseId && line.timestamp);
-  if (from && explicit && !from.state.explicit) return scanCodexRollout(file, { sessionsRoot: options.sessionsRoot });
+  // Earlier cumulative readings may be the only evidence from before a CLI upgrade.
+  // Once a response record arrives, later cumulative readings are mirrors.
+  let explicit = from?.state.explicit ?? false;
   const requests: UsageRequest[] = [];
   let cumulative = from?.state.cumulative ?? null;
   const items: ParsedItem[] = [];
@@ -386,21 +385,23 @@ export function scanCodexRollout(file: string, options: CodexTailOptions = {}): 
   rollout.tokenCounts.forEach((line, index) => {
     const previous = cumulative;
     if (line.responseId === null && line.counts) cumulative = line.counts;
-    if (index < copies) {
-      // Skipped, not deduplicated: a copied line never reaches the dedup key.
+    if (index >= copies.tokens && sessionRef && line.timestamp && line.counts) {
+      if (line.responseId) explicit = true;
+      const counts = line.responseId ? line.counts : explicit || (isFork && !previous) ? null : delta(line.counts, previous);
+      if (counts) requests.push({
+        ...counts, harness: "codex", sessionRef, model: line.model, observedAt: line.timestamp, source: "codex_rollout",
+        tokenSource: line.responseId ? null : "codex_cumulative",
+        requestKey: requestKeyOf("codex", sessionRef, line.responseId ?? `cumulative:${line.timestamp}:${line.counts.totalTokens}`),
+      });
+    }
+    if (index < copies.limits) {
+      // Skipped, not deduplicated: a copied rate-limit reading never reaches the dedup key.
       items.push(skip("fork_copied", null, line.timestamp));
       return;
     }
     if (line.timestamp === null) {
       items.push(skip("parse_error", null, null));
       return;
-    }
-    if (sessionRef && line.counts) {
-      const counts = line.responseId ? line.counts : explicit || (isFork && !previous) ? null : delta(line.counts, previous);
-      if (counts) requests.push({
-        ...counts, harness: "codex", sessionRef, model: line.model, observedAt: line.timestamp, source: "codex_rollout",
-        requestKey: requestKeyOf("codex", sessionRef, line.responseId ?? `cumulative:${line.timestamp}:${line.counts.totalTokens}`),
-      });
     }
     if (line.responseId) return;
     if (line.rateLimits === null) {

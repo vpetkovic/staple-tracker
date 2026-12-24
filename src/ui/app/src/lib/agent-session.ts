@@ -1,5 +1,5 @@
 /** The words for a ticket's agent session, said the same in the task drawer and on a run. */
-import { costText } from "./usage-format";
+import { cacheBreakdown, costText } from "./usage-format";
 import type { AgentSession } from "./types";
 
 type State = AgentSession["state"];
@@ -56,5 +56,7 @@ export function sessionWords(session: { state: string; assist?: Assist }): Words
 export function sessionUsageText(usage: NonNullable<AgentSession["usage"]>): string {
   const scope = usage.shared === undefined ? "Session total" : usage.shared ? "Shared across tickets" : "This attempt";
   const price = costText(usage.costs ?? (usage.cost ? [usage.cost] : []));
-  return `${scope} · ${usage.tokens?.toLocaleString() ?? "—"} tokens · Cost ${price ?? "—"}`;
+  const lifetime = usage.sessionCost && costText([{ ...usage.sessionCost, sessionLifetime: false }]);
+  return [scope, `${usage.tokens?.toLocaleString() ?? "—"} tokens`, cacheBreakdown([usage]),
+    price ? `Cost ${price}` : !lifetime && "Cost —", lifetime && `Session cost ${lifetime}`].filter(Boolean).join(" · ");
 }

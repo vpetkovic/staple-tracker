@@ -31,16 +31,23 @@ and host ingestion, and Usage and ticket detail hide measurements. Turning
 capture off keeps previously stored rows. Account bindings select the account
 for plan-limit readings. Request measurement works without one.
 
-- `usage_requests` holds one row per request. The key is SHA-256 of
+- `usage_requests` holds one row per request. For Claude Code the key is
+  SHA-256 of `claude_code:<message.id>`. A copied message in a fork keeps
+  its original session attribution. Other harnesses use SHA-256 of
   `harness:sessionRef:requestId`, with the hashed [session reference](#privacy).
-  A host event takes precedence over ACP, then native data, for the same key.
-  Replays from the same source keep the largest observed counts. A higher
-  priority source can correct a count downwards.
+  For a matching key, host measurements take precedence over ACP, then
+  native data. A cost-only event preserves counts and permits later token
+  and model updates. Each source's streaming counts keep their maxima.
+  Higher-priority token measurements can correct those counts downwards.
+- Within a session, explicit native requests and host corrections supersede
+  ACP turn totals. Synthetic Codex deltas are a fallback when neither a host
+  nor ACP measures tokens. Hook turns and legacy ACP totals fill gaps only
+  for sessions without ledger counts.
 - `usage_session_costs` keeps the newest cumulative amount for each harness,
-  session reference, source and currency. Usage chooses one cost source for
-  each session and currency. Repeated snapshots replace one another. They
-  never add to the individual requests they cover. The UI marks lifetime
-  amounts as session totals, which can include work before the display window.
+  session reference, source and currency. Usage selects one cost source per
+  session across currencies. A higher-priority source can replace a lifetime
+  snapshot with request costs only when it prices every request. The UI marks
+  lifetime amounts as session totals, which can include earlier work.
 - `reported` means the provider supplied the price, `api_equivalent` is an API
   price equivalent (including Claude's known-model `totalCostUSD`), and
   `model_priced` is a host estimate. Each currency and provenance stays
@@ -50,18 +57,23 @@ for plan-limit readings. Request measurement works without one.
   Ticket detail selects requests with a matching session reference observed
   between the attempt's start and end, inclusive. If another attempt held
   that session at the same instant, the count is marked shared. It is not
-  divided among tickets. A session total remains labelled as such.
+  divided among tickets. Only request costs enter the attempt total. The
+  separate session cost follows the latest lifetime snapshot even after
+  the attempt ends.
 
 Claude Code collection walks `projects/**/*.jsonl` under `CLAUDE_CONFIG_DIR`
 (default `~/.claude`) and bound config directories. Each assistant
 `message.id` identifies one request, including streaming updates. Subagent
 requests contribute tokens. Only parent transcripts supply cumulative
-`cost-state` snapshots, and an unknown model cost makes a snapshot unusable.
+`cost-state` snapshots, using file modification time when the timestamp is
+absent. A newer snapshot with an unknown model cost clears the native total.
 Codex collection walks both `sessions/` and `archived_sessions/` under
 `CODEX_HOME` (default `~/.codex`) and bound homes. It uses
-`token_usage_record.response_id` when available. For rollouts without
-response records it differences cumulative `total_token_usage` readings.
-Copied fork history supplies a baseline only. A counter decrease starts
+`token_usage_record.response_id` when available. Before the first response
+record, it differences cumulative `total_token_usage` readings. Later
+cumulative mirrors add nothing. Copied fork history supplies a baseline
+only. Where ancestor readings are available, matching a copied counter
+requires equal token counts as well as equal rate limits. A counter decrease starts
 a new baseline. Replaying a rewritten rollout replaces its native projection.
 
 A delivered Claude or Codex Stop starts a detached local scan of up to four
@@ -76,8 +88,10 @@ reference, model, version, binding label and numeric counter state.
 ### Host usage on stdin
 
 A host can pipe one JSON object to `staple budget ingest --source host-usage`.
-Use the same canonical harness and provider identifiers as the native source
-(e.g. Claude message id or Codex response id) so matching events deduplicate.
+For `claude_code`, set `requestId` to the exact assistant `message.id` and
+`sessionId` to the originating session. The message ID alone identifies the
+request within Claude Code, including across forks. For `codex`, use the
+rollout session ID and `token_usage_record.response_id` as `requestId`.
 
 ```json
 {

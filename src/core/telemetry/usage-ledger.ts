@@ -28,6 +28,8 @@ export interface TokenCounts {
 }
 export interface UsageRequest extends Observation, TokenCounts {
   requestKey: string;
+  /** Counts may come from a different source than the winning price. */
+  tokenSource?: Observation["source"] | "codex_cumulative" | null;
   model: string | null;
   costAmount?: number | null;
   costCurrency?: string | null;
@@ -39,8 +41,13 @@ export interface UsageSessionCost extends Observation {
   costProvenance: CostProvenance;
 }
 
+/** A newer unknown-model observation invalidates a previously complete snapshot. */
+export type SessionCostUpdate = UsageSessionCost | (Observation & { source: "claude_transcript"; currency: "USD"; costAmount: null });
+
 export function requestKeyOf(harness: string, sessionRef: string, id: string): string {
-  return createHash("sha256").update(`${harness}:${sessionRef}:${id}`).digest("hex");
+  // Claude copies globally identified messages into forked transcripts.
+  const identity = harness === "claude_code" ? `claude_code:${id}` : `${harness}:${sessionRef}:${id}`;
+  return createHash("sha256").update(identity).digest("hex");
 }
 
 export function usageModel(value: unknown): string | null {
@@ -70,27 +77,52 @@ function write(home: string, apply: (db: DatabaseSync) => void): boolean {
 const requestColumns = `request_key AS requestKey, harness, session_ref AS sessionRef, observed_at AS observedAt,
   model, input_tokens AS inputTokens, cache_read_tokens AS cacheReadTokens, cache_write_tokens AS cacheWriteTokens,
   output_tokens AS outputTokens, reasoning_tokens AS reasoningTokens, total_tokens AS totalTokens,
-  source, cost_amount AS costAmount, cost_currency AS costCurrency, cost_provenance AS costProvenance`;
+  source, token_source AS tokenSource, cost_amount AS costAmount, cost_currency AS costCurrency, cost_provenance AS costProvenance`;
 
 function larger(a: number | null, b: number | null) {
   return a === null ? b : b === null ? a : Math.max(a, b);
 }
 
-/** A replay may supply partial counts. A higher-priority correction can also lower a count. */
-function merge(previous: UsageRequest, next: UsageRequest): UsageRequest {
-  const [early, late] = previous.observedAt > next.observedAt ? [next, previous] : [previous, next];
-  const price = late.costAmount == null ? early : late;
-  const inputTokens = larger(early.inputTokens, late.inputTokens);
-  const outputTokens = larger(early.outputTokens, late.outputTokens);
-  const cacheReadTokens = larger(early.cacheReadTokens, late.cacheReadTokens);
-  const cacheWriteTokens = larger(early.cacheWriteTokens, late.cacheWriteTokens);
+export function hasTokens(row: TokenCounts) {
+  return row.totalTokens != null || row.inputTokens != null || row.outputTokens != null ||
+    row.cacheReadTokens != null || row.cacheWriteTokens != null || row.reasoningTokens != null;
+}
+
+function tokenPriority(row: UsageRequest) {
+  if (!hasTokens(row)) return -1;
+  const source = row.tokenSource ?? row.source;
+  return source === "codex_cumulative" ? 0 : sourcePriority[source];
+}
+
+/** Merge streaming counts only within a source. A correction can lower any count. */
+function mergeCounts(previous: UsageRequest, next: UsageRequest): TokenCounts {
+  const inputTokens = larger(previous.inputTokens, next.inputTokens);
+  const outputTokens = larger(previous.outputTokens, next.outputTokens);
+  const cacheReadTokens = larger(previous.cacheReadTokens, next.cacheReadTokens);
+  const cacheWriteTokens = larger(previous.cacheWriteTokens, next.cacheWriteTokens);
   return {
-    ...late, model: late.model ?? early.model,
     inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-    reasoningTokens: larger(early.reasoningTokens, late.reasoningTokens),
-    totalTokens: late.source === "claude_transcript"
+    reasoningTokens: larger(previous.reasoningTokens, next.reasoningTokens),
+    totalTokens: (next.tokenSource ?? next.source) === "claude_transcript"
       ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
-      : larger(early.totalTokens, late.totalTokens),
+      : larger(previous.totalTokens, next.totalTokens),
+  };
+}
+
+function merge(previous: UsageRequest, next: UsageRequest): UsageRequest {
+  const same = previous.source === next.source;
+  const preferNext = same ? next.observedAt >= previous.observedAt : sourcePriority[next.source] > sourcePriority[previous.source];
+  const [winner, other] = preferNext ? [next, previous] : [previous, next];
+  const price = winner.costAmount == null && same ? other : winner;
+  const tokens = tokenPriority(winner) >= tokenPriority(other) ? winner : other;
+  const counts = tokenPriority(winner) === tokenPriority(other) ? mergeCounts(previous, next) : tokens;
+  // Keep the original attribution even when a copied message is re-stamped by a fork.
+  const owner = same && previous.sessionRef !== next.sessionRef ? previous : winner;
+  return {
+    ...winner, sessionRef: owner.sessionRef, observedAt: owner.observedAt, model: winner.model ?? other.model,
+    tokenSource: tokens.tokenSource ?? tokens.source,
+    inputTokens: counts.inputTokens, outputTokens: counts.outputTokens, cacheReadTokens: counts.cacheReadTokens,
+    cacheWriteTokens: counts.cacheWriteTokens, reasoningTokens: counts.reasoningTokens, totalTokens: counts.totalTokens,
     costAmount: price.costAmount, costCurrency: price.costCurrency, costProvenance: price.costProvenance,
   };
 }
@@ -107,24 +139,26 @@ export function recordUsageRequests(home: string, rows: readonly UsageRequest[],
     const get = db.prepare(`SELECT ${requestColumns} FROM usage_requests WHERE request_key = ?`);
     const put = db.prepare(`INSERT OR REPLACE INTO usage_requests
       (request_key, harness, session_ref, observed_at, model, input_tokens, cache_read_tokens, cache_write_tokens,
-       output_tokens, reasoning_tokens, total_tokens, source, cost_amount, cost_currency, cost_provenance)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+       output_tokens, reasoning_tokens, total_tokens, source, token_source, cost_amount, cost_currency, cost_provenance)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const row of rows) {
       assertIdentity(row);
       if (!/^[a-f0-9]{64}$/.test(row.requestKey)) throw new Error("Invalid usage request digest");
       const existing = get.get(row.requestKey) as unknown as UsageRequest | undefined;
-      if (existing && sourcePriority[existing.source] > sourcePriority[row.source]) continue;
-      const r = existing?.source === row.source ? merge(existing, row) : row;
+      const r = existing ? merge(existing, row) : row;
       put.run(r.requestKey, r.harness, r.sessionRef, r.observedAt, usageModel(r.model), r.inputTokens, r.cacheReadTokens,
-        r.cacheWriteTokens, r.outputTokens, r.reasoningTokens, r.totalTokens, r.source, r.costAmount ?? null,
+        r.cacheWriteTokens, r.outputTokens, r.reasoningTokens, r.totalTokens, r.source,
+        hasTokens(r) && r.tokenSource !== r.source ? r.tokenSource ?? null : null, r.costAmount ?? null,
         r.costCurrency ?? null, r.costProvenance ?? null);
     }
   });
 }
 
-export function recordUsageSessionCosts(home: string, rows: readonly UsageSessionCost[]): boolean {
+export function recordUsageSessionCosts(home: string, rows: readonly SessionCostUpdate[]): boolean {
   if (!rows.length) return true;
   return write(home, db => {
+    const clear = db.prepare(`DELETE FROM usage_session_costs
+      WHERE harness=? AND session_ref=? AND source=? AND currency=? AND observed_at <= ?`);
     const put = db.prepare(`INSERT INTO usage_session_costs
       (harness, session_ref, source, currency, observed_at, cost_amount, cost_provenance)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -133,7 +167,8 @@ export function recordUsageSessionCosts(home: string, rows: readonly UsageSessio
       WHERE excluded.observed_at >= observed_at`);
     for (const r of rows) {
       assertIdentity(r);
-      put.run(r.harness, r.sessionRef, r.source, r.currency, r.observedAt, r.costAmount, r.costProvenance);
+      if (r.costAmount === null) clear.run(r.harness, r.sessionRef, r.source, r.currency, r.observedAt);
+      else put.run(r.harness, r.sessionRef, r.source, r.currency, r.observedAt, r.costAmount, r.costProvenance);
     }
   });
 }
@@ -143,7 +178,7 @@ export interface UsageLedger {
   sessionCosts: UsageSessionCost[];
 }
 
-export function readUsageLedger(home: string, filter: { sinceIso?: string; untilIso?: string; sessionRefs?: readonly string[] } = {}): UsageLedger {
+export function readUsageLedger(home: string, filter: { sinceIso?: string; untilIso?: string; sessionRefs?: readonly string[]; lifetimeCosts?: boolean } = {}): UsageLedger {
   const empty = { requests: [], sessionCosts: [] };
   const path = join(home, "hub.db");
   try {
@@ -152,14 +187,15 @@ export function readUsageLedger(home: string, filter: { sinceIso?: string; until
     try {
       const where: string[] = [];
       const params: string[] = [];
+      if (filter.sessionRefs) { where.push("session_ref IN (SELECT value FROM json_each(?))"); params.push(JSON.stringify(filter.sessionRefs)); }
+      const suffix = () => `${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY observed_at`;
+      const costFilter = filter.lifetimeCosts ? { sql: suffix(), params: [...params] } : null;
       if (filter.sinceIso) { where.push("observed_at >= ?"); params.push(filter.sinceIso); }
       if (filter.untilIso) { where.push("observed_at <= ?"); params.push(filter.untilIso); }
-      if (filter.sessionRefs) { where.push("session_ref IN (SELECT value FROM json_each(?))"); params.push(JSON.stringify(filter.sessionRefs)); }
-      const suffix = `${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY observed_at`;
       return {
-        requests: db.prepare(`SELECT ${requestColumns} FROM usage_requests ${suffix}`).all(...params) as unknown as UsageRequest[],
+        requests: db.prepare(`SELECT ${requestColumns} FROM usage_requests ${suffix()}`).all(...params) as unknown as UsageRequest[],
         sessionCosts: db.prepare(`SELECT harness, session_ref AS sessionRef, source, currency, observed_at AS observedAt,
-          cost_amount AS costAmount, cost_provenance AS costProvenance FROM usage_session_costs ${suffix}`).all(...params) as unknown as UsageSessionCost[],
+          cost_amount AS costAmount, cost_provenance AS costProvenance FROM usage_session_costs ${costFilter?.sql ?? suffix()}`).all(...(costFilter?.params ?? params)) as unknown as UsageSessionCost[],
       };
     } finally { db.close(); }
   } catch {

@@ -1,6 +1,6 @@
 import type { AcpUsage } from "./acp-usage.js";
 import type { AgentTurnRecord } from "./agent-turns.js";
-import { sourcePriority, type CostProvenance, type TokenCounts, type UsageRequest, type UsageSessionCost } from "./usage-ledger.js";
+import { hasTokens, sourcePriority, type CostProvenance, type TokenCounts, type UsageRequest, type UsageSessionCost } from "./usage-ledger.js";
 
 export interface UsageCostTotal {
   amount: number;
@@ -37,6 +37,18 @@ export function sumCosts(rows: readonly UsageCostTotal[]): UsageCostTotal[] {
   return [...groups.values()];
 }
 
+/** ACP reports whole turns. Native requests and host corrections have finer granularity. */
+function reconciledRequests(requests: readonly UsageRequest[]) {
+  const sources = new Set(requests.filter(hasTokens).map(r => r.tokenSource ?? r.source));
+  const explicit = sources.has("host") || sources.has("claude_transcript") || sources.has("codex_rollout");
+  return requests.filter(r => {
+    const source = r.tokenSource ?? r.source;
+    if (source === "acp") return !explicit;
+    if (source === "codex_cumulative") return !sources.has("host") && !sources.has("acp");
+    return true;
+  });
+}
+
 /** Fallback is per session. Never add a lifetime snapshot to its underlying requests. */
 export function usageTotals(
   requests: readonly UsageRequest[],
@@ -49,22 +61,34 @@ export function usageTotals(
   const measured = new Set<string>();
   const costs = new Map<string, { priority: number; rows: UsageCostTotal[] }>();
   const add = (ref: string, priority: number, row: UsageCostTotal) => {
-    const key = ref + ":" + row.currency;
-    const prior = costs.get(key);
-    if (!prior || priority > prior.priority) costs.set(key, { priority, rows: [row] });
-    else if (priority === prior.priority && !row.sessionLifetime) prior.rows.push(row);
+    const prior = costs.get(ref);
+    if (!prior || priority > prior.priority) costs.set(ref, { priority, rows: [row] });
+    else if (priority === prior.priority) prior.rows.push(row);
   };
-  for (const r of requests) {
-    if (r.totalTokens != null || r.inputTokens != null || r.outputTokens != null) {
-      counts.push({ ...r, tokens: r.totalTokens });
-      ledgerRefs.add(r.sessionRef);
-    }
-    if (r.costAmount != null && r.costCurrency && r.costProvenance) {
-      add(r.sessionRef, sourcePriority[r.source], { amount: r.costAmount, currency: r.costCurrency, costProvenance: r.costProvenance });
-    }
-  }
   for (const s of snapshots) {
     add(s.sessionRef, sourcePriority[s.source], { amount: s.costAmount, currency: s.currency, costProvenance: s.costProvenance, sessionLifetime: true });
+  }
+  const bySession = new Map<string, UsageRequest[]>();
+  for (const r of requests) {
+    const group = bySession.get(r.sessionRef);
+    if (group) group.push(r);
+    else bySession.set(r.sessionRef, [r]);
+  }
+  for (const [ref, group] of bySession) {
+    const rows = reconciledRequests(group);
+    const snapshot = costs.get(ref);
+    // Partial per-request prices cannot stand in for a lifetime snapshot.
+    const preferSnapshot = snapshot && !rows.every(r => r.source === rows[0]!.source &&
+      sourcePriority[r.source] > snapshot.priority && r.costAmount != null && r.costCurrency && r.costProvenance);
+    for (const r of rows) {
+      if (hasTokens(r)) {
+        counts.push({ ...r, tokens: r.totalTokens });
+        ledgerRefs.add(ref);
+      }
+      if (!preferSnapshot && r.costAmount != null && r.costCurrency && r.costProvenance) {
+        add(ref, sourcePriority[r.source], { amount: r.costAmount, currency: r.costCurrency, costProvenance: r.costProvenance });
+      }
+    }
   }
   for (const t of turns) {
     if (!ledgerRefs.has(t.sessionRef) && t.totalTokens != null) {

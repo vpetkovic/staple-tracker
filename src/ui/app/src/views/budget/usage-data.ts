@@ -9,7 +9,7 @@
 import { seriesColor, type ChartSeries } from "@/components/analytics/chart-parts";
 import type { ColumnPoint } from "@/components/analytics/ColumnChart";
 import { formatCount, formatDay } from "@/components/analytics/format";
-import type { ProxyAccountStatus, ProxySourceStatus, UsageAgentActivity, UsageBreakdown, UsageCostTotal, UsageView } from "@/lib/telemetry-types";
+import type { ProxyAccountStatus, ProxySourceStatus, UsageAgentActivity, UsageCostTotal, UsageView } from "@/lib/telemetry-types";
 import type { BudgetAccountView, BudgetLimitReading, PlanAccountDisplay } from "@/lib/types";
 
 /** Drawn wherever a figure was not measured. */
@@ -28,7 +28,7 @@ export function agentColor(view: Pick<UsageView, "agents">, harness: string): st
   return seriesColor(slot < 0 ? 0 : slot + 1);
 }
 
-export { costText } from "@/lib/usage-format";
+export { cacheBreakdown, costText } from "@/lib/usage-format";
 
 /** A lifetime estimate and a reported request remain separate, even in the same currency. */
 export function sumCosts(costs: readonly UsageCostTotal[]): UsageCostTotal[] {
@@ -38,14 +38,6 @@ export function sumCosts(costs: readonly UsageCostTotal[]): UsageCostTotal[] {
     totals.set(key, { ...cost, amount: (totals.get(key)?.amount ?? 0) + cost.amount });
   }
   return [...totals.values()];
-}
-
-export function cacheBreakdown(rows: readonly UsageBreakdown[]): string | undefined {
-  const sum = (field: keyof UsageBreakdown) => rows.reduce<number | null>((n, r) => r[field] == null ? n : (n ?? 0) + r[field], null);
-  const reads = sum("cacheReadTokens");
-  if (!reads) return;
-  return [`${tokensText(sum("inputTokens")) ?? UNMEASURED} fresh`, `${formatCount(reads)} cache reads`,
-    `${tokensText(sum("outputTokens")) ?? UNMEASURED} output`].join(" · ");
 }
 
 export const tokensText = (tokens: number | null): string | null => (tokens === null ? null : formatCount(tokens));

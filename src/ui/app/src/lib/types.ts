@@ -1278,6 +1278,7 @@ export interface AgentSession {
     reasoningTokens: number | null;
     tokens: number | null;
     cost: SessionUsageCost | null;
+    sessionCost: SessionUsageCost | null;
     costs: SessionUsageCost[];
     shared: boolean;
     observedAt: string;

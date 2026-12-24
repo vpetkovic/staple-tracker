@@ -1,4 +1,14 @@
-import type { UsageCostTotal } from "./telemetry-types";
+import { formatCount } from "@/components/analytics/format";
+import type { UsageBreakdown, UsageCostTotal } from "./telemetry-types";
+
+export function cacheBreakdown(rows: readonly UsageBreakdown[]): string | undefined {
+  const sum = (field: keyof UsageBreakdown) => rows.reduce<number | null>((n, r) => r[field] == null ? n : (n ?? 0) + r[field], null);
+  const reads = sum("cacheReadTokens");
+  if (reads === null) return;
+  const tokensText = (tokens: number | null) => tokens === null ? "—" : formatCount(tokens);
+  return [`${tokensText(sum("inputTokens"))} fresh`, `${formatCount(reads)} cache reads`,
+    `${tokensText(sum("outputTokens"))} output`].join(" · ");
+}
 
 /** "$3.42", "$3.42 + €1.10", or null when no cost was measured. */
 export function costText(costs: readonly UsageCostTotal[]): string | null {

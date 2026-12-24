@@ -152,14 +152,14 @@ export class AcpBridge {
       if (method === "session/close") this.drop(session);
       else if (method === "session/prompt") {
         // v1 completes in the response. v2 only acknowledges here and later emits idle.
-        if (!this.v2 && state.prompts.delete(msg.id) && result.usage != null) this.capture(state, { usage: result.usage }, text(result.turnId) ?? text(result.requestId) ?? text(msg.id));
+        if (!this.v2 && state.prompts.delete(msg.id) && result.usage != null) this.capture(state, { usage: result.usage }, text(result.turnId) ?? text(result.requestId));
       } else this.setModel(state, currentModel(result) ?? pending.model);
     }
   }
 
   private capture(state: Session, event: Parameters<typeof recordAcpUsage>[3], turnId?: string): void {
     try {
-      // Numeric JSON-RPC ids can restart at 1 on reconnect. Prefer the provider's
+      // JSON-RPC ids can repeat on reconnect. Prefer the provider's
       // stable turn id, otherwise mint a local id for this correlated completion.
       const requestId = "usage" in event ? turnId ?? text(object(event.usage).requestId) ?? randomUUID() : undefined;
       recordAcpUsage(this.home, state.identity.harness, state.identity.sessionRef, event, { requestId, model: state.identity.model });

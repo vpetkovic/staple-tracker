@@ -33,6 +33,16 @@ describe("an agent session", () => {
     }
   });
 
+  it("shows cache reads and separates lifetime cost from the attempt on the ticket and run", () => {
+    const sessionCost = { currency: "USD", amount: 3, costProvenance: "api_equivalent", sessionLifetime: true };
+    for (const html of both({ usage: { tokens: 125, inputTokens: 10, cacheReadTokens: 100, outputTokens: 15,
+      cost: null, costs: [], sessionCost, shared: false, observedAt: "2026-12-23T12:00:00Z" } })) {
+      expect(text(html)).toContain("This attempt · 125 tokens · 10 fresh · 100 cache reads · 15 output");
+      expect(text(html)).toContain("Session cost $3.00 (API-equivalent)");
+      expect(text(html)).not.toContain("Cost $3.00");
+    }
+  });
+
   it.each(STATES)("%s (assist %s) reads the same in the drawer and on a run", (state, assist, label, hint) => {
     for (const html of both({ state, assist })) {
       expect(text(html)).toContain(label);

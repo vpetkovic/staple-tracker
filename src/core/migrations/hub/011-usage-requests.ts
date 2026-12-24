@@ -18,6 +18,7 @@ CREATE TABLE usage_requests (
   output_tokens INTEGER,
   reasoning_tokens INTEGER,
   total_tokens INTEGER,
+  token_source TEXT CHECK(token_source IN ('host','acp','claude_transcript','codex_rollout','codex_cumulative')),
   source TEXT NOT NULL CHECK(source IN ('host','acp','claude_transcript','codex_rollout')),
   cost_amount REAL,
   cost_currency TEXT,

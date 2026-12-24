@@ -94,7 +94,9 @@ function readSessions(home: string, refs?: readonly string[], sinceIso?: string,
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acp_usage'").get()) return [];
     const filter = JSON.stringify(refs) ?? null;
     const hasLedger = sinceIso && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_requests'").get();
-    const legacyCheck = hasLedger ? "NOT EXISTS (SELECT 1 FROM usage_requests r WHERE r.session_ref = acp_usage.session_ref AND r.source = 'acp')" : "1";
+    const legacyCheck = hasLedger ? `
+      NOT EXISTS (SELECT 1 FROM usage_requests r WHERE r.session_ref = acp_usage.session_ref AND r.source = 'acp')
+      AND NOT EXISTS (SELECT 1 FROM usage_session_costs c WHERE c.session_ref = acp_usage.session_ref AND c.source = 'acp')` : "1";
     const rows = db.prepare(`SELECT session_ref AS sessionRef, harness, observed_at AS observedAt, ${legacyCheck} AS legacy,
       context, cost, last_turn AS lastTurn, reported_turns AS reportedTurns, total_tokens AS totalTokens
       FROM acp_usage WHERE (? IS NULL OR session_ref IN (SELECT value FROM json_each(?)))
