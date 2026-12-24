@@ -132,7 +132,14 @@ you left, so a rollback taken by mistake is undone by rolling back again.
 **The prior runtime is retained at a path you are told.** Install and rollback
 both print where the previous version lives
 (`<home>/runtime/versions/<previous>/`), and `staple install status` repeats it
-on the `previous` line. Nothing under `versions/` is deleted by an upgrade.
+on the `previous` line. `staple install` does not delete directories under
+`versions/` on its own. Self-updates and explicit version cleanup may prune
+older unreferenced directories under `versions/`, but always keep `current`,
+`previous`, and the `N` newest retained versions (`updates.retainVersions`,
+default `5`, see [updates.md](updates.md#version-retention-and-pruning)),
+skipping busy directories cleanly on Windows. Pre-upgrade database snapshots
+(`.staple/snapshots/`) are never deleted by install, self-update, or retention
+pruning.
 Each of those commands also prints which workspace schema the selected runtime
 understands (`Schema     understands workspace schema 16`), read from the
 payload's declaration; a payload built before the declaration existed is still
@@ -148,18 +155,24 @@ execs that entrypoint. So a home move needs no change to the launcher, and an
 upgrade needs no rewrite of it. It refuses to overwrite a `staple` on the
 launcher path that it did not write.
 
-The runtime runs as the launcher's child with the same stdin, stdout and stderr,
-and the launcher exits with the runtime's exit code. With no runtime installed
-it exits 70. It passes SIGINT, SIGTERM and SIGHUP on to the runtime, so
-`kill <launcher pid>` stops the runtime and frees its port instead of leaving it
-running as an orphan. When the launcher itself was signalled, or the runtime
-died by a signal, the launcher dies by that same signal once the runtime has
-exited, rather than exiting 128 + n. That matters to shells: bash reads a normal
-exit after Ctrl-C as "the program handled it" and runs the next command, so a
-single Ctrl-C would not stop a loop or a `staple … || fallback`. On Windows,
-SIGINT is not forwarded (a console Ctrl-C already reaches the runtime, and
-forwarding would kill it outright mid-shutdown), and the launcher exits with a
-code.
+For short-lived CLI and MCP invocations, the launcher loads the selected
+entrypoint in-process via dynamic `import()` to avoid paying a second Node.js
+startup cost. Under Launcher v2 (`staple-launcher/v2`, see
+[updates.md](updates.md#hybrid-launcher-v2-and-restart-protocol)), `staple open`
+and `staple ui` (or invocations with `STAPLE_SUPERVISE=1`) run the runtime as a
+child process under a supervisor loop: if the runtime exits with reserved code
+`75`, the launcher re-reads `current.json` and respawns the same argv under the
+same supervisor PID so launchd, systemd, and Windows service managers keep one
+stable process. With no runtime installed it exits 70. It passes SIGINT, SIGTERM
+and SIGHUP on to the runtime, so `kill <launcher pid>` stops the runtime and
+frees its port instead of leaving it running as an orphan. When the launcher
+itself was signalled, or the runtime died by a signal, the launcher dies by that
+same signal once the runtime has exited, rather than exiting 128 + n. That
+matters to shells: bash reads a normal exit after Ctrl-C as "the program handled
+it" and runs the next command, so a single Ctrl-C would not stop a loop or a
+`staple … || fallback`. On Windows, SIGINT is not forwarded (a console Ctrl-C
+already reaches the runtime, and forwarding would kill it outright
+mid-shutdown), and the launcher exits with a code.
 
 **PATH is a separate consent.** `--yes` covers the home and the launcher
 directory. Editing a shell profile additionally requires `--update-path`, and
