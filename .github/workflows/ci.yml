@@ -117,7 +117,7 @@ jobs:
         env:
           STAPLE_TEST_SKIP_PACKAGE_PAYLOAD: "1"
           STAPLE_TEST_SKIP_BROWSER_PROBE: "1"
-        run: npm test -- test/install-launcher.test.ts test/updates-engine.test.ts -t "portable update"
+        run: npx vitest run test/install-launcher.test.ts test/updates-engine.test.ts -t "portable.update"
 
   # worker/ is a separate package on its own vitest. Its sources import from the
   # root src/, so the root dependencies are installed too.

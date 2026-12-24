@@ -1,6 +1,5 @@
 /**
- * Vitest globalSetup: build this run's packaged payload before any test file loads
- * (STA-250).
+ * Vitest globalSetup: build this run's packaged payload before any test file loads.
  *
  * `package-tarball`, `install-real-package` and `install-schema-matrix` need the real
  * `staple-cli` artifact. They used to share the repository's `dist-package/`, which
@@ -29,8 +28,6 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { TestProject } from "vitest/node";
-import { buildPackage, removeStaleScratch } from "../../scripts/build-package.js";
-import { buildViews } from "../../scripts/build-views.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -49,6 +46,8 @@ export default async function setup(project: TestProject): Promise<() => void> {
   if (process.env.STAPLE_TEST_SKIP_PACKAGE_PAYLOAD === "1") {
     return () => {};
   }
+  const { buildPackage, removeStaleScratch } = await import("../../scripts/build-package.js");
+  const { buildViews } = await import("../../scripts/build-views.js");
   ensureUiBundle();
   await buildViews();
   // A run stopped by Ctrl-C (or killed) never reaches its teardown, and its
