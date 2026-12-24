@@ -49,6 +49,8 @@ sees only your synced writes.
 | Show what this conversation is tracking, what changed or what needs the person here | `show_thread` with the conversation's `thread` (or `refs`) | none |
 | Follow or stop following work in this conversation | `follow_items`, `unfollow_items` | none |
 | Check version and workspace | `show_about` | `--version`, then `hub ls --json` |
+| Check whether this machine's stop hooks deliver, and which sessions they connected | none | `run hook status --json` |
+| Read what ACP sessions on this machine used (totals for every agent are on the web UI's Usage page) | `list_acp_usage` | `acp usage --json` |
 | Check which Labs experiments are on | `show_about` (its `labs`), `get_setting` with `labs.<id>` | `labs --json` |
 | Select authorized work internally | `next_task` | `queue next --json` |
 | Read full context for a named ticket | `get_task` | `show <ref> --json` |
@@ -148,6 +150,44 @@ An idea's maturity is raw, exploring or shaped (or dropped):
    the worklog to be written during the current session; a headless session fails as
    `no_worklog` without it, and interactive hooks ask for the checkpoint before
    advancing, subject to the usual human-stop and loop-limit controls.
+
+## Session attribution and usage
+
+Staple records which agent session holds a ticket, and what that session used, by
+itself. Your part is to check the ticket out from your own session.
+
+- **Checkout names the session.** It reads `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`
+  (or `CODEX_SESSION_ID`) or `ANTIGRAVITY_CONVERSATION_ID` from the shell and stores
+  only a hash. An MCP checkout does the same when the client passes the
+  variable to its servers. The holder's comment or checkpoint fills in a session the
+  checkout did not know. `--harness` with `--harness-session` (MCP `harness`,
+  `harness_session`) always win. An environment that names two sessions names none, so
+  a worker started inside another agent passes both explicitly.
+- **The first stop connects it.** With an assist hook installed (`claude`, `codex`,
+  `antigravity`), the ticket reads *Identified* after checkout and *Connected* once a turn
+  ends with the ticket still held. A ticket finished before that first stop reads *Last
+  session* (`ended`) and keeps its measured usage. A driven session (`STAPLE_RUN_TICKET`
+  is set) never connects. Both are normal. Never pair a session as a routine step.
+  *Observation only* means the hook just records turns, and *Session not reported* means
+  the checkout named no session. Neither blocks work.
+- **Many sessions are normal.** Each stop connects only the tickets its own session
+  holds, so parallel workers in sibling worktrees stay apart. After a takeover or a
+  second claim the newer session is shown, and a late stop from the old one changes
+  nothing. A manual pairing on the same attempt wins over a second claim until it is
+  unpaired or expires.
+- **Reminders are opt-in.** Only when a person asks for checkpoint prompts, run
+  `staple run hook pair <ref> --provider codex --remind` (or `claude`, `antigravity`) from
+  the session's own shell, within 15 minutes of its last stop. Without `--remind` it
+  attaches a session Staple could not identify. An assist hook also serves a session
+  bound to an Autopilot run with `run hook bind`.
+- **Usage is measured, never typed in.** With capture on, Staple reads tokens from Claude
+  Code transcripts (subagents included) and Codex rollouts (archived ones included), from
+  the ACP bridge, and from hosts that report each request with `budget ingest --source
+  host-usage`, which is how Antigravity usage arrives. It counts the same request once.
+  Never estimate tokens or cost in a comment or worklog, and never read them as what is
+  left of a subscription. A dash means unmeasured, not zero.
+- Installing or changing hooks and turning capture on or off (`staple budget capture`)
+  are the person's decisions.
 
 ## Classify review findings
 

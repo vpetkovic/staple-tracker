@@ -45,7 +45,7 @@ Something has to open a session for each ticket. Pick one:
 | Way | Use it when | How |
 |---|---|---|
 | **`run drive`** | You want it unattended. Each ticket gets a fresh headless session and a clean context | `staple run drive --scope APP-7 --agent claude` (or `codex`, or `custom --command "…"`); it starts the run too |
-| **Stop hook** | You are in a Claude Code, Codex, Gemini CLI, Cursor, Copilot CLI, Droid or Qwen Code session and want it to carry on there | Once: `staple run hook install claude --print`, paste into your settings. Then `run start`, and `staple run hook bind` in the session |
+| **Stop hook** | You are in a Claude Code, Codex, Antigravity, Gemini CLI, Cursor, Copilot CLI, Droid or Qwen Code session and want it to carry on there | Once: `staple run hook install <client> --print`, paste into your settings. An Assist hook you already have works too. Then `run start`, and `staple run hook bind --provider <client>` in the session. [Example](#pairing-a-task-or-driving-a-run) |
 | **Instructions only** | Your agent has neither | `run start`, then tell the agent: "after each ticket, call `staple run continue` and do what it says" |
 
 `run drive` prints each step:
@@ -80,12 +80,23 @@ command and the brief, and starts nothing.
 
 ### Pairing a task or driving a run
 
-Use [`run hook pair`](agent-hooks.md#request-reminders-or-pair-a-session-by-hand)
-with an assist installation to identify the session on an existing claim
-or request checkpoint prompts. Pairing leaves the current attempt and
-saved forecast in place. Use `run hook bind` with an assist or the default
-Autopilot installation to let a session advance a run. Observation leaves
-run bindings alone.
+A session that checks out its own ticket needs no pairing. With an assist
+installation it connects on its next stop. Use
+[`run hook pair`](agent-hooks.md#request-reminders-or-pair-a-session-by-hand)
+to request checkpoint prompts, or to attach a session Staple could not
+identify. Pairing leaves the current attempt and saved forecast in place.
+Use `run hook bind` with an assist or the default Autopilot installation to let
+a session advance a run. Observation leaves run bindings alone. Install and bind with
+the same [client name](agent-hooks.md#choose-what-a-stop-should-do). This is Codex.
+
+```bash
+staple run hook install codex --user      # once, unless an assist hook is installed
+staple run start --scope APP-7
+staple run hook bind --provider codex     # from the session that will do the work
+```
+
+Without `--provider`, `bind` assumes `claude`. In any other client it then waits for a
+Claude Code session, and yours does not advance the run.
 
 ### Scale workers within one initiative
 

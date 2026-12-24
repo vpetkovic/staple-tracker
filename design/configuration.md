@@ -279,7 +279,7 @@ global definitions plus `schemaVersion`, `connectors`, `telemetry` and `labs`
     "exampleFlag": true
   },
   "connectors": {},         // connector receipts; no connector is implemented, doctor lists them unverified
-  "telemetry": {            // provider budget capture: opt-in, off by default
+  "telemetry": {            // provider budget capture; false when absent, but see below for `staple install --yes`
     "budgetCapture": false,
     "livePolling": false,   // absent means false; see "Budget capture and source bindings" below
     "bindings": [],
@@ -329,7 +329,10 @@ a list of bindings is not a shape the settings registry has.
   A hub's management key is kept in `secrets/<id>.key` (mode 0600), never in
   this file. See
   [execution-telemetry.md](execution-telemetry.md#cliproxyapi-hubs).
-- **Off until you turn it on.** With `budgetCapture` false (the default), a
+- **False when unset, turned on by the installer.** `staple install --yes` sets
+  `budgetCapture` to true when `telemetry` is not in the file yet. It leaves an
+  existing `telemetry` alone, and `--no-telemetry` skips the step. It adds no
+  binding and never turns live polling on. While `budgetCapture` is false, a
   harness source is refused and nothing is read from it, and so is any reading an
   agent sends through the MCP tool. The one exception is a reading you type
   yourself, `staple budget ingest --source manual` at the CLI.
@@ -374,7 +377,8 @@ staple budget bind --source codex-rollout --account codex-plus         # binds $
 staple budget bindings
 ```
 
-Or all of it, plus the status-line wrapper and the Codex watcher, as one
+Or all of it, plus the status-line wrapper and the usage watcher (which reads
+Claude transcripts and Codex rollouts, whichever accounts are named), as one
 explicit consent
 ([execution-telemetry.md](execution-telemetry.md#automatic-collection)):
 
@@ -400,8 +404,9 @@ of it in `config.json` and none of it replicated:
 | Path | What |
 |---|---|
 | `telemetry/collection.json` | what setup changed, so `unsetup` can reverse exactly that |
+| `telemetry/claude-cursor.json` | each Claude transcript's size, mtime and where its last read stopped |
 | `telemetry/codex-cursor.json` | each rollout's size, mtime and where its last read stopped, and the last run's summary and error |
-| `telemetry/collect.lock` | held while a collect runs, so the agent and a hand-run collect never overlap |
+| `telemetry/claude-collect.lock`, `telemetry/collect.lock` | held while Claude transcripts or Codex rollouts are read, one lock each, so two scans of the same agent never overlap |
 | `telemetry/usage-poll.json`, `telemetry/poll.lock` | live polling: what each binding was last asked and how it went (no credential, no response body), and the lock that keeps one poll at a time |
 | `telemetry/cliproxy-state.json`, `telemetry/cliproxy.lock` | CLIProxyAPI hubs: when each hub was last asked and each pooled account's outcome (no key, token, email or response body), and the lock that keeps one run at a time |
 | `secrets/<hub id>.key` | a CLIProxyAPI hub's management key, mode 0600 in a 0700 directory; deleted with the hub |

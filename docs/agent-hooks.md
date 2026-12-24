@@ -23,7 +23,10 @@ the client crashes or misses an event.
   The session can take the next ticket under the run’s rules.
 
 Every client below supports observation and Autopilot. **Claude Code, Codex CLI
-and Antigravity** also support assistance. A client connected
+and Antigravity** also support assistance.
+[`staple install`](getting-started.md#2-put-staple-on-your-path-optional) sets up
+a hook for each client it finds, in Assist mode for those three and Observe mode
+for the rest. A client connected
 through [ACP or MCP](connect-your-agent.md) can still work tickets without
 a native hook.
 
@@ -69,32 +72,67 @@ End a turn in Gemini, then run `staple run hook status gemini`. Look for
 
 ## See which session holds a task
 
-With an assist hook there is nothing to pair. Staple reads the session id that
-Claude Code, Codex and Antigravity export to their shells when the agent runs
+With an assist hook there is nothing to pair. The agent checks the ticket out,
+Staple records which session did it, and that session's next stop connects the
+two while the worker still holds the ticket.
+
+Two cases never show **Connected**, and neither needs fixing.
+
+- A worker that finishes or releases the ticket before its first stop. The ticket
+  shows **Last session** (`ended`) with that session's code and the usage measured
+  while it held the ticket.
+- A session [`staple run drive`](runs.md#2-choose-how-it-is-driven) started, which has
+  `STAPLE_RUN_TICKET` set. The driver looks after it, so an assist hook ignores its
+  stops. The next `staple budget collect` reads its usage.
+
+Staple reads the session id each client exports to its shells when the agent runs
 `staple checkout`, or when the holder comments or writes a checkpoint. It stores
-only a hash. Explicit `--harness` and `--harness-session` always win. If the
-environment names two agents, one started inside the other, Staple records
-neither and the checkout goes ahead.
+only a hash.
+
+| Client | Variable |
+| --- | --- |
+| Claude Code | `CLAUDE_CODE_SESSION_ID` |
+| Codex CLI | `CODEX_THREAD_ID`, or `CODEX_SESSION_ID` in some builds |
+| Antigravity | `ANTIGRAVITY_CONVERSATION_ID` |
+
+Explicit `--harness` and `--harness-session` always win. If the environment names
+two sessions, such as one agent started inside another, Staple records neither
+and the checkout goes ahead.
 
 **Task → Details** and the active **Autopilot** run say where the session stands.
 
 | Session | Meaning |
 | --- | --- |
-| **Connected** | Its stop hook has reported a turn. |
+| **Connected** | Its stop hook has reported a turn, or you paired it by hand. |
 | **Identified · waiting for first stop** | Staple knows the session. It connects when the turn ends. |
 | **Identified** | Staple knows the session, but no assist hook is installed to connect it, or the client has none. |
 | **Observation only** | The installed hook only records delivery. For a client that supports assistance, switch it to Assist to connect sessions. |
 | **Session not reported** | A person holds the ticket, or the shell named no session. |
 | **Paused** | The attempt or its run is paused. |
-| **Last session** | Nobody holds the ticket now. |
+| **Last session** | Nobody holds the ticket now. The last session's usage stays on it. |
 
-If the holder checks the ticket out again from another session, the newer
-session is the one shown.
+If another session claims the ticket, that newer session is the one shown. A late
+stop from the old session does not take the ticket back.
+
+A session you [paired by hand](#request-reminders-or-pair-a-session-by-hand) is the
+exception. When the same agent claims the ticket again from a new session, the attempt
+continues, and the paired session stays the one shown until you unpair it or the
+pairing expires. A takeover by another agent starts a new attempt, which the old
+pairing does not cover.
+
+Sessions working in parallel, each on its own ticket and in its own worktree, stay
+apart. Each stop connects only the tickets its own session checked out.
+`staple run hook status` counts them all under **Active**, with nothing for you to
+choose between.
+
+With [usage capture](budget-and-estimates.md#7-see-what-agents-used) on, the same
+line shows the tokens and cost measured for the session.
 
 ## Request reminders or pair a session by hand
 
-Reminders are off by default. Pair a session to turn them on, or to attach one
-that Staple could not identify.
+You need this section for two things only. Reminders are off until you pair a
+session with `--remind`, and a session Staple could not identify has to be
+attached by hand.
 
 This example uses Codex. Replace `codex` with `claude` or `antigravity` for
 those clients. Use one mode per installation. If you already installed an observer for
@@ -179,9 +217,10 @@ reminders. They resume with the worker while the pairing is valid.
 By default the hook can ask twice in a row before it lets the session
 stop. It never writes evidence or marks a task done.
 
-A stop says nothing about remaining quota. Usage capture has its own
-controls. An [ACP session total](budget-and-estimates.md#usage-from-acp-agents)
-can include other tickets worked in the same session.
+A stop says nothing about remaining quota. With usage capture on, a Claude Code or
+Codex stop also starts a short local read of that client's newest session files.
+[See what agents used](budget-and-estimates.md#7-see-what-agents-used) covers what
+is read and how to turn it off.
 
 ## Troubleshoot a missed stop
 

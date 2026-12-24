@@ -262,15 +262,21 @@ STAPLE_AGENT=codex-2 staple start APP-3
 if the client has a different search path. The CLI and the client need the
 same Staple home, normally `~/.staple`.
 
-The home holds installation records, delivery times and errors, and local
-pairings with a hashed session reference and workspace location. Hook
+The home holds installation records, delivery times and errors, and the sessions
+that recently stopped, each with a hashed session reference and the tickets it is
+connected to. A session you paired by hand also keeps the workspace's location. Hook
 diagnostics omit prompts, transcripts and raw event bodies. Existing
 settings files are backed up under `backups/hooks/` before changes.
 
 ## Budget capture
 
-Recording your provider's usage limits is off until you turn it on, and stays on
-this machine. One command does all of it and shows the plan first:
+Capture is one switch, `staple budget capture on` or `off`, and everything it records
+stays on this machine. `staple install --yes` turns it on unless you have already
+chosen or pass `--no-telemetry`. With it on, Staple keeps the
+[tokens and cost of agent sessions](budget-and-estimates.md#7-see-what-agents-used).
+
+Provider limits also need an account name. One command sets that up and shows the
+plan first:
 
 ```bash
 # the plan; changes nothing

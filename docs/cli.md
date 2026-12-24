@@ -547,11 +547,11 @@ Guide: [Budget and estimates](budget-and-estimates.md).
 | `staple acp [--harness ID] [--model M] [--provider P --account A] -- <command> [args...]` | [Connect an installed ACP agent](connect-your-agent.md#use-an-installed-acp-agent) over stdio. |
 | `staple acp usage [--json]` | Latest 100 local sessions with reported context, cumulative cost or turn tokens. |
 | `staple budget` | Each account's usage limits: what is left, when it resets, and your pace. |
-| `staple budget setup --claude-account A --yes` | Turn on capture of Claude Code and Codex usage in one step. Without `--yes` it shows the plan. `budget unsetup --yes` reverses it. |
+| `staple budget setup --claude-account A --yes` | Turn on capture of Claude Code and Codex account limits in one step. Without `--yes` it shows the plan. `budget unsetup --yes` reverses it. |
 | `staple budget status` | Whether capture is working, and what is missing. |
 | `staple budget capture on\|off` | Turn capture on or off by hand. `budget bind` names the account a harness spends from; `budget bindings` lists them and `budget unbind` removes one. |
-| `staple budget ingest --source S` | Record a reading by hand (`manual`), from a Claude Code status line, a Codex session file or a [provider limit report](budget-and-estimates.md#report-a-provider-limit) (`provider`). |
-| `staple budget collect` | Read new Codex session files now; setup runs it every few minutes. |
+| `staple budget ingest --source S` | Record a reading by hand (`manual`), from a Claude Code status line (`claude-statusline`), a Codex session file (`codex-rollout`) or a [provider limit report](budget-and-estimates.md#report-a-provider-limit) (`provider`). `host-usage` reads one request's tokens and cost from [the app running the agent](budget-and-estimates.md#usage-reported-by-a-host). |
+| `staple budget collect` | Read new Claude Code transcripts and Codex session files now for [tokens and cost](budget-and-estimates.md#7-see-what-agents-used). Setup can run it every few minutes. |
 | `staple budget live on --yes` | Also ask the provider for current usage. Off by default. |
 | `staple budget history --account A` | One account's readings. `budget forget <id> --yes` removes a wrong one. |
 

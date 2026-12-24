@@ -28,8 +28,10 @@ session-wide values. Only account-limit readings enter budget forecasts.
 Hub migration 011 adds two machine-local tables behind
 `telemetry.budgetCapture`. With capture off, Staple skips native collection
 and host ingestion, and Usage and ticket detail hide measurements. Turning
-capture off keeps previously stored rows. Account bindings select the account
-for plan-limit readings. Request measurement works without one.
+capture off keeps previously stored rows. The separate `acp_usage` snapshots stay
+readable through `staple acp usage`, `staple attempt` and MCP either way. Account
+bindings select the account for plan-limit readings. Request measurement works
+without one.
 
 - `usage_requests` holds one row per request. For Claude Code the key is
   SHA-256 of `claude_code:<message.id>`. A copied message in a fork keeps
@@ -136,8 +138,13 @@ The schema rejects unknown fields. Only hashes of the two identifiers persist.
   `staple attempts <ref>` (MCP `list_attempts`) and `staple attempt <id>`
   (MCP `get_attempt`). The web UI's task detail shows them on its Analytics tab.
 - **Limit windows and budget samples** are machine-local, in the staple home's
-  `hub.db`, and never replicate. Capture is off until `staple budget capture on`
-  with an explicit account or binding, or the single consent `staple budget setup --yes`.
+  `hub.db`, and never replicate. Every reading needs an account, from a binding or
+  given explicitly. Collected and reported readings also need capture (`staple budget
+  capture on`, or `staple install --yes` where `telemetry` was never set). A reading
+  the operator types at the CLI, `staple budget ingest --source manual`, is stored
+  even with `budgetCapture` false. `staple budget setup --yes` is the single
+  consent for capture and bindings. Live polling is never part of it unless `--live`
+  is passed.
 - Readings arrive through `staple budget ingest` (the Claude Code status line, a
   Codex rollout file, a provider report or a typed reading; MCP `record_budget_sample`), through
   `staple budget collect` (the local watcher), and, with its own consent, through
@@ -1310,12 +1317,17 @@ readings kept joining a window marked superseded.
 
 ### Automatic collection
 
-Capture stays opt-in and off by default. What automatic collection adds is that
-the opt-in is **one explicit action** rather than five manual steps:
-`staple budget setup … --yes` (or, from the web Settings, the consent ticket
+`telemetry.budgetCapture` is false until something sets it. `staple install --yes`
+sets it to true when `config.json` has no `telemetry` key and `--no-telemetry` was not
+passed. It never changes a `telemetry` block that is already there. That turns on
+request measurement and nothing else. It binds no account, so no plan limit is
+collected, and it leaves the status line, the watcher and live polling alone.
+
+Automatic collection makes the rest **one explicit action** rather than five manual
+steps: `staple budget setup … --yes` (or, from the web Settings, the consent ticket
 `POST /api/budget/collection/plan` returned with the plan, sent back to
-`POST /api/budget/collection/setup`). Without that, nothing below is enabled,
-installed or run, and `staple budget setup` alone only prints its plan.
+`POST /api/budget/collection/setup`). Without that, no binding, wrapper or watcher
+below is installed, and `staple budget setup` alone only prints its plan.
 
 Setup does four things, each only when it is not already so, and records what
 it changed in the staple home (`telemetry/collection.json`):
@@ -1348,11 +1360,13 @@ it changed in the staple home (`telemetry/collection.json`):
   ingests only those that are new or whose size or mtime changed since the last
   successful run, newest first and
   at most 100 per provider per run (`--max-files`), so a backlog drains over several runs.
-  A grown file is read from where the last read stopped when its head is
-  unchanged and the last read saw the end of any leading fork-copy run (the
-  copy rule needs nothing before that point); otherwise it is read whole.
+  A grown file is read from where the last read stopped when its first bytes and
+  the bytes just before that point are both unchanged. A Codex rollout must also
+  have ended any leading fork-copy run (the copy rule needs nothing before that
+  point). Otherwise it is read whole.
   Replays store nothing twice, so a lost cursor costs one re-read. One run at a
-  time (`telemetry/collect.lock`). Each run appends one line to
+  time per provider (`telemetry/claude-collect.lock` and `telemetry/collect.lock`
+  for Codex). Each Codex scan appends one line to
   `logs/budget-collect.log`, rotated at 256 KiB. A launch agent another staple
   home loaded under the same label is never touched: setup refuses at plan
   time and names the `launchctl bootout` that frees it.
@@ -1709,6 +1723,7 @@ and the attempt a write returns.
 | `staple forecast <ref> [--reserve P] [--account A] [--model M]` (HTTP `GET /api/forecast?ref=&reserve=&account=&model=`) | `forecast` | `{asOf, subject, filter, snapshot, method, completion, budget}`: remaining work from calibrated durations and, apart from it, what that work costs each provider limit on this machine ([timing semantics](timing-semantics.md#budget)) |
 | `staple timing quality [--kind K] [--parent REF] [--since T] [--include S] [--exclude S] [--exclude-reason R]` | `timing_quality` | Counts and coverage of the timing quality states over the eligible population, the ratio aggregates, and the eligible records, bounded ([timing semantics](timing-semantics.md#cohort-coverage)). HTTP `GET /api/timing/quality` |
 | `staple calibrate [--kind K] [--priority P] [--parent REF] [--since T] [--include reconstructed] [--samples] [--for REF [--model M]]` | `calibration_cohorts` | Calibration cohorts over exact samples (reconstructed as its own set on request), each with its fallback level, coverage, medians, quantiles, intervals and bounds, heavy-tail test, timing floors, warnings and a snapshot id; or the samples, bounded; `--for` adds per-issue duration forecasts ([timing semantics](timing-semantics.md#calibration-cohorts), [confidence ranges](timing-semantics.md#confidence-ranges)). HTTP `GET /api/calibration` |
+| `staple budget ingest --source host-usage` (stdin) | none | `{source: "host", storedCount: 1}` ([host usage](#host-usage-on-stdin)) |
 | `staple budget ingest --source claude-statusline [--tee] [--account A] [--config-dir D]` (stdin), `--source codex-rollout <file> [--account A]`, `--source manual --account A --limit-key K --used P [--resets-at T] [--provider P]` | `record_budget_sample` | The stored sample, or `{stored: false, reason: "unchanged" \| "forgotten" \| "fork_copied"}` |
 
 `--tee` passes the status-line input through to stdout unchanged, so staple can
@@ -1884,9 +1899,12 @@ Each of these had an alternative. The records above follow the choice listed.
 5. **Estimate history is kept twice.** `estimateAtStart` is recorded on every
    attempt, and every estimate change also emits `estimate_changed` with the
    old and new value. The event alone would not cover imported workspaces.
-6. **Budget capture is opt-in**, a machine setting (`telemetry.budgetCapture`)
-   that defaults to off. Nothing is read from a harness until the operator
-   enables it, and live polling needs a second consent.
+6. **Budget capture is one machine setting** (`telemetry.budgetCapture`) that is
+   false when unset. `staple install --yes` turns it on when `telemetry` was never
+   set, unless `--no-telemetry` is passed. Nothing is read from a harness while it is
+   false. A reading typed with `budget ingest --source manual` is the operator's own
+   and is stored either way. Plan limits also need an account binding or an explicit
+   account, and live polling needs a separate consent that install never gives.
 7. **Attempts shipped with protocol 3**, local tables and replicated entities
    together, with the Worker deployed first, following the support boundary
    sync already has. Local-only attempts would have left a history to seed

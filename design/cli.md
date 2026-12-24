@@ -69,6 +69,7 @@ staple run hook install|bind|unbind                 keep an interactive session 
 staple budget ingest --source claude-statusline [--tee] [--account A]   a status-line reading (stdin)
 staple budget ingest --source codex-rollout <file> [--account A]        a Codex rollout's readings
 staple budget ingest --source manual --account A --limit-key K --used P [--resets-at T]
+staple budget ingest --source host-usage                                one request's tokens and cost (stdin)
 staple budget capture on|off | bind --source S --account A | unbind | bindings
 staple budget setup [--claude-account A] [--codex-account B] [--live] [--yes]   one consent: capture, bindings, wrapper, watcher
 staple budget live [on|off] [--yes]                                     live polling: ask each bound provider (opt-in, network)
@@ -583,7 +584,7 @@ staple run hook bind
   brief and claims nothing; `staple run drive --help` lists every option
   ([runs.md](runs.md#run-drive-the-headless-driver)).
 - **`run hook`** installs a stop hook (`claude`, `codex`, `gemini`, `cursor`,
-  `copilot`, `droid`, `qwen`) that hands an interactive session the run's next
+  `copilot`, `droid`, `qwen`, `antigravity`) that hands an interactive session the run's next
   ticket whenever it would end its turn; `run hook bind` ties the session to a
   live run ([runs.md](runs.md#interactive-sessions-stop-hooks)).
 
@@ -1299,8 +1300,8 @@ Provider usage readings, recorded on this machine so a scheduler can reason
 about subscription windows. The contract is
 [execution-telemetry.md](execution-telemetry.md): limit windows, budget
 samples, missingness. Samples live in the staple home's `hub.db` and never
-replicate, and ingestion makes no network request. Capture is opt-in and each
-harness home is bound to an account label first
+replicate, and ingestion makes no network request. Capture must be on, except for a
+manual reading, and each harness home is bound to an account label first
 ([configuration.md](configuration.md#budget-capture-and-source-bindings)).
 
 ```bash
@@ -1413,13 +1414,21 @@ staple budget live                                                              
   edited and the link stays a link. A read-only file or directory is refused.
   A status line that already runs `staple budget ingest` is not wrapped twice.
   With no status line at all, the wrapper records readings and prints nothing.
-- **`collect`** ingests the rollouts under each bound Codex home's `sessions/`
-  that are new or have grown since the last run, newest first, at most
-  `--max-files` (default 100) per run. A grown file is read from where the
-  last read stopped when its first bytes are unchanged and any leading run of
-  fork copies has ended; otherwise it is read whole. One run at a time: a
-  second run while one holds `~/.staple/telemetry/collect.lock` returns
-  `skippedReason: "locked"` and reads nothing. `--quiet` prints nothing but
+- **`collect`** reads the Claude transcripts and Codex rollouts (`sessions/` and
+  `archived_sessions/`) that are new or have grown since the last run, newest first,
+  at most `--max-files` (default 100) per agent and run, into the
+  [usage ledger](execution-telemetry.md#local-request-usage). That needs no binding. Limit
+  readings come only from a bound Codex home; without one the result says
+  `skippedReason: "no_codex_binding"` and still counts tokens. A grown file is read from where the
+  last read stopped when its first 4 KiB and the 4 KiB just before that point are
+  both unchanged (two hashes, or all of it for a shorter file) and, for a Codex
+  rollout, any leading run of fork copies has ended. Otherwise it is read whole.
+  One scan at a time per agent, each with its own lock in `~/.staple/telemetry/`:
+  `claude-collect.lock` for Claude and `collect.lock` for Codex. While another run
+  holds `collect.lock`, the Codex scan reads nothing and the result says
+  `skippedReason: "locked"`. The Claude scan still runs, and its counts are under
+  `claude` in the same result. While another run holds `claude-collect.lock`, those
+  counts are all zero and Codex is unaffected. `--quiet` prints nothing but
   failures, which is how the agent runs it. The agent's `PATH` is the node
   setup ran under, then `/opt/homebrew/bin` and `/usr/local/bin`. Off macOS, schedule it yourself:
   `*/5 * * * * ~/.local/bin/staple budget collect --quiet` (`crontab -e`).
