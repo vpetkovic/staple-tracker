@@ -7,13 +7,13 @@ import type { RestartAnnouncement } from "../../ui/running-server.js";
 import type { BuildIdentity } from "./compare.js";
 import { registryOrigin, updateConsent, type UpdateChannel } from "./config.js";
 import { readUpdateHistory } from "./history.js";
-import { readUpdateLock } from "./lock.js";
+import { readUpdateLock, staleLockReason } from "./lock.js";
 import { computeUpdatePreflight, runtimeInstallMode, runtimeRequirements, type PreflightOptions } from "./preflight.js";
 import { progressPath, readProgress } from "./progress.js";
 import { cachedUpdate } from "./registry.js";
 import { listInstalledVersions } from "./retention.js";
 import { discoverSkills } from "./skills.js";
-import { detectExternalRuntimeSwap, readUpdateState, selectedRuntime } from "./state.js";
+import { detectExternalRuntimeSwap, readUpdateState, sameBuild, selectedRuntime } from "./state.js";
 
 export function manualCommand(channel: UpdateChannel) {
   return "npx -y staple-cli@" + (channel === "stable" ? "latest" : "nightly") + " install --yes";
@@ -42,7 +42,8 @@ function localFacts(home: string, running: BuildIdentity, options: StatusOptions
 function stateOf(facts: ReturnType<typeof localFacts>, blocked: boolean, now = Date.now()) {
   const { progress, latest, downloadedRelease } = facts;
   if (facts.installMode !== "managed") return "unmanaged";
-  if (progress?.state === "running") {
+  const active = facts.lock && !staleLockReason(facts.lock, now);
+  if (progress?.state === "running" && active) {
     switch (progress.phase) {
       case "download": return "downloading";
       case "switch": case "skills": return "switching";
@@ -52,8 +53,9 @@ function stateOf(facts: ReturnType<typeof localFacts>, blocked: boolean, now = D
   }
   if (facts.externalSwap) return "ready";
   if (facts.lastRollback) return "rolled_back";
-  if (progress?.state === "failed") return "failed";
-  if (progress?.state === "waiting" && (facts.lock || downloadedRelease)) return "waiting";
+  if (progress?.state === "failed" && facts.skippedVersion !== progress.targetVersion &&
+      !sameBuild(facts.running, { version: progress.targetVersion })) return "failed";
+  if (progress?.state === "waiting" && (active || downloadedRelease)) return "waiting";
   if (downloadedRelease && downloadedRelease.version !== facts.running.version) return "ready";
   if (facts.updatedBannerUntil && Date.parse(facts.updatedBannerUntil) > now) return "updated";
   if (facts.checkFailed) return "check_failed";

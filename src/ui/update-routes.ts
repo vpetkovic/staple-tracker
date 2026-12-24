@@ -35,8 +35,8 @@ const config = check.extend({
   followHub: z.boolean(), retainVersions: z.number().int(),
 }).partial();
 const confirmation = z.object({
-  ticket: z.union([z.string().min(1), z.object({ id: z.string(), digest: z.string(), expiresAt: z.string() }).strict()]),
-  digest: z.string().min(1),
+  ticket: z.union([z.string().min(1), z.object({ id: z.string().min(1), digest: z.string().min(1), expiresAt: z.string() }).strict()]),
+  digest: z.string().min(1).optional(),
 }).strict();
 const apply = confirmation.extend({
   when: z.enum(["now", "idle"]).optional(),
@@ -46,7 +46,8 @@ const dismiss = z.object({
   version: z.string().optional(), clearUpdated: z.boolean().optional(), clearRollback: z.boolean().optional(),
 }).strict();
 
-function launch(home: string, plan: ReturnType<typeof updatePreview>, request: z.infer<typeof apply>) {
+function launch(home: string, plan: ReturnType<typeof updatePreview>,
+  request: Pick<z.infer<typeof apply>, "when" | "skillChoices">, digest: string) {
   const { targetVersion, operation, blockers } = plan;
   if (!targetVersion || blockers.length) throw new StapleError("conflict", blockers.join("\n") || "No target version.");
   const jobId = randomUUID();
@@ -80,7 +81,7 @@ function launch(home: string, plan: ReturnType<typeof updatePreview>, request: z
     writeProgress(home, initial);
     const child = spawn(process.execPath, args, {
       detached: true, stdio: "ignore",
-      env: { ...process.env, STAPLE_HOME: home, STAPLE_UPDATE_JOB: jobId, STAPLE_UPDATE_DIGEST: request.digest,
+      env: { ...process.env, STAPLE_HOME: home, STAPLE_UPDATE_JOB: jobId, STAPLE_UPDATE_DIGEST: digest,
         STAPLE_UPDATE_SKILLS: JSON.stringify(replaceModified) },
     });
     child.once("error", failed);
@@ -138,10 +139,12 @@ export function updateRoutes(current: BuildIdentity) {
         case "/api/update/apply":
         case "/api/update/rollback/apply": {
           const rollback = path.includes("/rollback/");
-          const request = (rollback ? confirmation : apply).parse(body);
-          const id = typeof request.ticket === "string" ? request.ticket : request.ticket.id;
-          const plan = tickets.redeem(id, request.digest, () => updatePreview(home, current, rollback ? "rollback" : "install"));
-          return launch(home, plan, request);
+          const { ticket, digest: echo, ...choices } = (rollback ? confirmation : apply).parse(body);
+          const { id, digest } = typeof ticket === "string" ? { id: ticket, digest: echo } : ticket;
+          if (!digest) throw new StapleError("validation", "Provide the preview digest with the ticket id.");
+          if (echo !== undefined && echo !== digest) throw new StapleError("validation", "The ticket and confirmation digests differ.");
+          const plan = tickets.redeem(id, digest, () => updatePreview(home, current, rollback ? "rollback" : "install"));
+          return launch(home, plan, choices, digest);
         }
         case "/api/update/cancel": return cancelUpdate(home);
         case "/api/update/prune": return pruneWithLock(home);

@@ -171,7 +171,20 @@ it("expires and bounds single-use tickets and rejects changes to the preview or 
   expect(await (await apply(stale)).json()).toMatchObject({ message: expect.stringContaining("used") });
 });
 
-it("hands a single-flight job to a real detached CLI and reports its verification failure", async () => {
+it.each(["update", "update/rollback"])("requires consistent confirmation digests for %s", async route => {
+  await serve();
+  writeUpdateState(home, { ...readUpdateState(home), latestByChannel: { stable: release } });
+  const preview = async () => (await (await request(route + "/preview", {})).json()).ticket;
+  const confirm = async (body: unknown) => (await request(route + "/apply", body)).json();
+  const ticket = await preview();
+  expect(await confirm({ ticket: ticket.id })).toMatchObject({ code: "validation" });
+  const other = await preview();
+  expect(await confirm({ ticket: { ...other, digest: "changed" }, digest: other.digest })).toMatchObject({ code: "validation" });
+  // On an unmanaged host a valid confirmation reaches the plan's installation blocker.
+  expect(await confirm({ ticket: await preview() })).toMatchObject({ code: "conflict", message: expect.stringMatching(/managed/i) });
+});
+
+it.each(["id", "object"])("hands a single-flight job to a real detached CLI with a ticket %s", async shape => {
   updateConfig(home, { updates: { channel: "stable" } });
   const { versionPath } = installRuntime({ home, binDir: join(home, ".local/bin"), from: testPackageDir() });
   writeUpdateState(home, { ...readUpdateState(home), latestByChannel: { stable: release } });
@@ -185,7 +198,7 @@ it("hands a single-flight job to a real detached CLI and reports its verificatio
     const preview = async () => {
       const { plan, ticket } = await json("/preview", {});
       expect(plan.blockers).toEqual([]);
-      return { ticket: ticket.id, digest: ticket.digest };
+      return shape === "object" ? { ticket, when: "now" } : { ticket: ticket.id, digest: ticket.digest };
     };
     const held = acquireUpdateLock(home, { operation: "install", targetVersion: release.version });
     try { expect((await request("update/apply", await preview())).status).toBe(409); }
