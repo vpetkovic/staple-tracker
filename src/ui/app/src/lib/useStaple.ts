@@ -10,7 +10,8 @@
  * free, and it hands AuthError up to the shell instead of swallowing it.
  */
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AuthError, getPoll } from "./api";
+import { AuthError } from "./api";
+import { pollPage } from "./update";
 
 const POLL_INTERVAL_MS = 1500;
 /**
@@ -310,16 +311,16 @@ export function useDataVersion(onAuthError: (error: AuthError) => void): {
    * fingerprint, and the poll must not refetch for it a second time.
    */
   const bump = useCallback(async () => {
-    await refreshAfterWrite(fingerprint, () => getPoll(AbortSignal.timeout(POLL_TIMEOUT_MS)), advance);
+    await refreshAfterWrite(fingerprint, () => pollPage(AbortSignal.timeout(POLL_TIMEOUT_MS)), advance);
     await tracker.wait();
   }, [advance, tracker]);
 
   useEffect(
-    () => startPolling({ poll: getPoll, fingerprint, onChange: advance, onAuthError: (error) => authRef.current(error) }),
+    () => startPolling({ poll: pollPage, fingerprint, onChange: advance, onAuthError: (error) => authRef.current(error) }),
     [advance],
   );
 
-  const baseline = useCallback((signal?: AbortSignal) => takeBaseline(fingerprint, getPoll, signal), []);
+  const baseline = useCallback((signal?: AbortSignal) => takeBaseline(fingerprint, pollPage, signal), []);
 
   return { version, bump, baseline, track: tracker.track };
 }

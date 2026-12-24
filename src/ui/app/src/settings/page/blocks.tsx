@@ -257,10 +257,12 @@ export function Switch({
   );
 }
 
-export type Tone = "neutral" | "ok" | "warn" | "danger";
+/** `info`: under way or waiting for you, and nothing is wrong. */
+export type Tone = "neutral" | "info" | "ok" | "warn" | "danger";
 
 const TONE_DOT: Record<Tone, string> = {
   neutral: "bg-text-tertiary",
+  info: "bg-[var(--status-task-in_progress)]",
   ok: "bg-[var(--plain-ok-fg)]",
   warn: "bg-[var(--plain-tight-fg)]",
   danger: "bg-[var(--plain-risk-fg)]",
@@ -278,6 +280,7 @@ export function StateChip({ tone = "neutral", children, className }: { tone?: To
 
 const NOTICE_TONE: Record<Tone, string> = {
   neutral: "border-border bg-surface-sunken text-text-secondary",
+  info: "border-border bg-surface-sunken text-text-secondary",
   ok: "border-[var(--plain-ok-border)] bg-[var(--plain-ok-bg)] text-[var(--plain-ok-fg)]",
   warn: "border-[var(--plain-tight-border)] bg-[var(--plain-tight-bg)] text-[var(--plain-tight-fg)]",
   danger: "border-[var(--plain-risk-border)] bg-[var(--plain-risk-bg)] text-[var(--plain-risk-fg)]",

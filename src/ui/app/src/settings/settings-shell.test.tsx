@@ -406,13 +406,14 @@ describe("the sections split out of Cloud", () => {
    * workspace. So the shell files it under "Across all workspaces", after "Workspaces on
    * this computer", with no workspace picker and no "Applies to <workspace> only".
    */
-  it("files Integrations as the computer's, right after General", () => {
+  it("files Integrations as the computer's, after General and Updates", () => {
     const served = [...CATEGORIES, category("integrations", { label: "Integrations", order: 35 }), TELEMETRY_CATEGORY, CLOUD_CATEGORY];
     const merged = withShellCategories(served);
     const integrations = merged.find((c) => c.id === "integrations")!;
     expect(integrations.scope).toBe("global");
     const ids = merged.map((c) => c.id);
-    expect(ids.indexOf("integrations")).toBe(ids.indexOf("machine") + 1);
+    expect(ids.indexOf("integrations")).toBe(ids.indexOf("updates") + 1);
+    expect(ids.indexOf("updates")).toBe(ids.indexOf("machine") + 1);
     expect(needsWorkspaceChoice(integrations, "")).toBe(false);
     expect(withShellCategories(merged)).toEqual(merged);
 
@@ -455,21 +456,21 @@ describe("the navigation is the placement table", () => {
   it("is the approved arrangement: Workspace, Sync & sharing, This computer, Experimental", () => {
     expect(settingsNav(sheet()).map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
       ["workspace", ["statuses", "kinds", "queue"]],
-      ["sync", ["workspace-cloud", "members", "cloud", "hub-registry"]],
-      ["computer", ["machine", "integrations", "telemetry"]],
+      ["sync", ["workspace-cloud", "members", "cloud", "computers", "hub-registry"]],
+      ["computer", ["machine", "updates", "integrations", "telemetry"]],
       // Its own group, last: half of Labs syncs to other people and half never leaves the machine.
       ["labs", ["labs"]],
     ]);
     // And the flat list is the nav read top to bottom, so "the first section" means the first one shown.
     expect(sheet().map((c) => c.id)).toEqual([
       "statuses", "kinds", "queue",
-      "workspace-cloud", "members", "cloud", "hub-registry",
-      "machine", "integrations", "telemetry",
+      "workspace-cloud", "members", "cloud", "computers", "hub-registry",
+      "machine", "updates", "integrations", "telemetry",
       "labs",
     ]);
     expect(settingsNav(sheet())[0]!.group.picker).toBe(true);
     // Scope stays physical inside the mixed group.
-    expect(settingsNav(sheet())[1]!.categories.map((c) => c.scope)).toEqual(["workspace", "workspace", "global", "global"]);
+    expect(settingsNav(sheet())[1]!.categories.map((c) => c.scope)).toEqual(["workspace", "workspace", "global", "global", "global"]);
   });
 
   it("regroups as data: N groups, a mixed-scope group, labels from the table", () => {
@@ -491,7 +492,7 @@ describe("the navigation is the placement table", () => {
       ["workspace", ["statuses", "kinds", "queue", "members"]],
       ["sync", ["cloud", "workspace-cloud"]],
       // No group is called "global" here: unplaced computer sections close the last group.
-      ["computer", ["machine", "hub-registry", "integrations", "telemetry", "labs"]],
+      ["computer", ["machine", "computers", "hub-registry", "integrations", "updates", "telemetry", "labs"]],
     ]);
     // Nothing the registry serves is ever dropped from the nav.
     expect(nav.flatMap(({ categories }) => categories).length).toBe(sheet().length);
@@ -517,7 +518,7 @@ describe("the navigation is the placement table", () => {
     expect(resolveCategory(sheet(), "", false)).toBe("machine");
     expect(resolveCategory(sheet(), "nope", false)).toBe("machine");
     // With nothing in the computer's group, the first section that needs no workspace.
-    expect(landingCategory(sheet().filter((c) => !["machine", "integrations", "telemetry"].includes(c.id)), false)).toBe("cloud");
+    expect(landingCategory(sheet().filter((c) => !["machine", "updates", "integrations", "telemetry"].includes(c.id)), false)).toBe("cloud");
     expect(resolveCategory(sheet(), "nope", true)).toBe("statuses");
     // Before the registry loads there is nothing to land on.
     expect(landingCategory([], true)).toBeNull();

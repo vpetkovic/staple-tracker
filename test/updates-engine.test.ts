@@ -10,7 +10,7 @@ import { openDb } from "../src/core/db.js";
 import { writeDriver } from "../src/core/run-attachment.js";
 import { HUB_SCHEMA_VERSION, WORKSPACE_SCHEMA_VERSION, migrateWorkspace } from "../src/core/schema.js";
 import { computeUpdatePreflight, isHostIdle, runLocalUpdate } from "../src/core/updates/engine.js";
-import { readUpdateHistory } from "../src/core/updates/history.js";
+import { appendUpdateHistory, readUpdateHistory } from "../src/core/updates/history.js";
 import { acquireUpdateLock, readUpdateLock, STALE_LOCK_MS } from "../src/core/updates/lock.js";
 import { listInstalledVersions, pruneRetainedVersions } from "../src/core/updates/retention.js";
 import { cancelUpdate, writeProgress } from "../src/core/updates/progress.js";
@@ -491,4 +491,18 @@ it("retires failed progress after skipping the target or installing it manually"
   writeFileSync(entrypoint, "");
   writeCurrent(home, { ...readCurrent(home)!, version: candidate.version, entrypoint: relativeEntrypoint(candidate.version) });
   expect(buildUpdateStatus(home, candidate, { ...options, entrypoint }).state).toBe("current");
+});
+
+it("keeps the notes of every release the last update crossed, for What's new after it", () => {
+  const home = scratch(), options = installed(home);
+  const running = { ...options.current, version: "2.2.0", channel: "stable" as const };
+  const note = (version: string) => ({ version, date: "2026-12-09", highlights: [], manualActions: [] });
+  writeUpdateState(home, { ...readUpdateState(home), notesByChannel: { stable: ["2.3.0", "2.2.0", "2.1.0", "2.0.0", "1.9.0"].map(note) } });
+  const versions = () => buildUpdateStatus(home, running, options).installedReleases.map(({ version }) => version);
+  // Installed some other way: only its own notes are known to be news.
+  expect(versions()).toEqual(["2.2.0"]);
+  appendUpdateHistory(home, { id: "one", at: new Date().toISOString(), trigger: "settings", fromVersion: "2.0.0", fromCommit: null,
+    toVersion: "2.2.0", toCommit: null, durationMs: 1, outcome: "installed", migratedWorkspaces: [], skillsUpdated: [] });
+  expect(versions()).toEqual(["2.2.0", "2.1.0"]);
+  expect(buildUpdateStatus(home, { ...running, channel: "dev" }, options).installedReleases).toEqual([]);
 });

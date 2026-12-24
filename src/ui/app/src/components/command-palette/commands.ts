@@ -83,6 +83,8 @@ export type CommandAction =
    * two ways in.
    */
   | { type: "settings"; section?: string }
+  /** This computer's Staple: ask the registry now, read what is new, or open the update where it is. */
+  | { type: "update"; what: "check" | "whats-new" | "open" }
   /** A plan write (`/api/plan/<verb>`), one of the actions a plan record's lifecycle state offers. */
   | { type: "plan"; verb: string; body: Record<string, unknown> }
   /** Open a saved filter: go to the view its address names, with its filters and search. */
@@ -503,6 +505,8 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
    */
   for (const [section, label, keywords] of [
     ["telemetry", "Settings: Usage", "usage budget telemetry claude codex plan limits tracking"],
+    ["updates", "Settings: Updates", "update version channel nightly skills history roll back"],
+    ["computers", "Settings: Your computers", "update policy other computers devices machines versions"],
     ["cloud", "Settings: Cloud account", "cloud sync hub connect devices backup"],
     ["statuses", "Settings: Statuses", "statuses status vocabulary workflow states"],
     ["labs", "Settings: Labs", "labs experiments experimental try beta preview features"],
@@ -514,6 +518,14 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
       keywords: `settings ${keywords}`,
       action: { type: "settings", section },
     });
+  }
+
+  for (const [what, label, keywords] of [
+    ["check", "Check for updates", "update version release newer registry upgrade"],
+    ["whats-new", "What's new", "release notes changelog highlights version update"],
+    ["open", "Update Staple…", "upgrade install version release restart"],
+  ] as const) {
+    commands.push({ id: `update:${what}`, group: "view", label, keywords, action: { type: "update", what } });
   }
 
   pushWorkspaceCommands(commands, context);

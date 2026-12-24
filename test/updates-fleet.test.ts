@@ -475,6 +475,10 @@ it("merges a partial CLI policy against the live revision and rejects a stale HT
   const route = updateRoutes(current);
   const url = new URL("http://localhost/api/update/fleet/policy");
   const body = { mode: "off", channel: "stable", target: "latest" };
+  const read = (path: string) => route(home, new URL("http://localhost/api/update/fleet" + path), {});
+  // The page puts this computer first, so both answers say which one it is.
+  expect(await read("/refresh")).toMatchObject({ supported: true, selfDeviceId: "self" });
+  expect(await read("")).toMatchObject({ status: "ok", selfDeviceId: "self" });
   await expect(route(home, url, body, '"1"')).rejects.toMatchObject({ code: "conflict" });
   await expect(route(home, url, body, '"2"')).resolves.toMatchObject({ policy: { revision: 3, mode: "off" } });
   expect(worker.headers).toEqual(['"1"', '"1"', '"2"']);

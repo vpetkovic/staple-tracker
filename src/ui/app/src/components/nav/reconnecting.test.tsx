@@ -25,6 +25,7 @@ const { DEFAULT_SORT } = await import("@/lib/sort-modes");
 const { NavRail, RAIL_ROW_CLASS } = await import("./NavRail");
 const { ViewTabs } = await import("./ViewTabBar");
 const { STALE_MARKS_CLASS } = await import("./nav-shared");
+const { resetUpdateStore } = await import("@/lib/update");
 import type { StapleSession } from "@/lib/session";
 import type { AttentionRow, ProjectRow, RunEntry } from "@/lib/types";
 
@@ -154,6 +155,21 @@ describe("the full rail while reconnecting", () => {
     // Rows are never marks: they stay clickable and at full strength.
     expect(RAIL_ROW_CLASS).not.toContain("data-nav-mark");
     expect(markup).not.toMatch(/<(button|a) [^>]* data-nav-mark="/);
+  });
+});
+
+describe("while the server restarts for an update it announced", () => {
+  it("is Updating, not Reconnecting: the rail says nothing and dims nothing, at either width", () => {
+    resetUpdateStore({ state: "restarting", restart: { targetVersion: "0.4.0", fromVersion: "0.3.0", since: 0 } });
+    try {
+      for (const mode of ["full", "narrow"] as const) {
+        const markup = render(<NavRail mode={mode} />, "reconnecting");
+        expect(markup).not.toContain("Reconnecting");
+        expect(tag(markup, 'aria-label="Primary"')).not.toContain('data-stale=""');
+      }
+    } finally {
+      resetUpdateStore();
+    }
   });
 });
 

@@ -42,6 +42,10 @@ import { isMembersCategory } from "./members-settings";
 import { MembersSection } from "./MembersSection";
 import { isProjectsCategory } from "./projects-settings";
 import { ProjectsSection } from "./ProjectsSection";
+import { isComputersCategory } from "./computers-settings";
+import { ComputersSection } from "./ComputersSection";
+import { isUpdatesCategory } from "./updates-settings";
+import { UpdatesSection } from "./UpdatesSection";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
 import { lazyNamed } from "@/lib/lazy";
 import { LoadingState } from "@/views/ViewChrome";
@@ -125,6 +129,9 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
   if (isMembersCategory(category.id)) return <MembersSection key={ws} ws={ws} />;
   /** the workspace's projects, offered only while the unified workflow is on (projects-settings.ts). */
   if (isProjectsCategory(category.id)) return ws ? <ProjectsSection ws={ws} /> : null;
+  /** Updates of this computer, and the policy for a person's others: `/api/update*`, never `applyTo` (updates-settings.ts). */
+  if (isUpdatesCategory(category.id)) return <UpdatesSection />;
+  if (isComputersCategory(category.id)) return <ComputersSection onDirtyChange={onDirtyChange} />;
   /** "Usage & budget": machine-local like Cloud, matched by id for the same reason (`telemetry-settings.ts`). */
   if (isTelemetryCategory(category.id)) return <TelemetrySection />;
 

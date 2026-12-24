@@ -5,6 +5,9 @@ export const AREAS = [
   "CLI", "MCP", "Web UI", "Plan", "Queue", "Autopilot", "Sync", "Updates", "Integrations", "Analytics", "Core",
 ];
 
+/** Where `docsPath` leads. The page reads it from the server and holds no origin of its own. */
+export const DOCS_ORIGIN = "https://vpetkovic.github.io/staple-tracker";
+
 export function plain(value, field, limit) {
   if (typeof value !== "string" || !value || [...value].length > limit || /[<>\p{Cc}`]|\[.*\]\s*[(\[]|\*\*|__|~~/u.test(value)) {
     throw new Error(`Expected plain text for ${field} (1–${limit} characters)`);
@@ -77,7 +80,7 @@ function escapeMarkdown(text) {
 export function renderReleaseNotes({ version, date, highlights, manualActions }) {
   const lines = ["<!-- manual-release-notes -->", "", `**v${version}** · ${date}`, ""];
   for (const { area, title, summary, docsPath } of highlights) {
-    const docs = docsPath ? ` [Docs](https://vpetkovic.github.io/staple-tracker${docsPath})` : "";
+    const docs = docsPath ? ` [Docs](${DOCS_ORIGIN}${docsPath})` : "";
     lines.push(`- **${area} · ${escapeMarkdown(title)}** — ${escapeMarkdown(summary)}${docs}`);
   }
   if (manualActions.length) {

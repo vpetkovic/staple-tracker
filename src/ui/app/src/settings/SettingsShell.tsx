@@ -35,7 +35,7 @@
  * claims a workspace.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type ElementType, type ReactNode } from "react";
-import { ArrowLeft, ChevronRight, Folder, Maximize2, Minimize2, Monitor, XIcon } from "lucide-react";
+import { ArrowLeft, ChevronRight, Cloud, Folder, Maximize2, Minimize2, Monitor, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { SettingCategoryView } from "@/lib/settings";
 import { cn } from "@/lib/utils";
@@ -49,6 +49,7 @@ import {
   settingsName,
   settingsDescription,
   settingsNav,
+  SETTINGS_PLACEMENT,
   type ScopeSummary,
   type ScrollMemory,
   type ShellLayout,
@@ -269,18 +270,21 @@ export function SettingsShell({
   );
 
   /** What the section applies to, in a chip beside its name: the workspace, or this computer. */
+  const chipWords = current ? SETTINGS_PLACEMENT[current.id]?.chip : undefined;
   const scopeChip = current && showsScopeChip(current.id) ? (
     <span
-      title={appliesToText(current.scope, scope.workspace)}
+      title={chipWords ? undefined : appliesToText(current.scope, scope.workspace)}
       className="inline-flex h-5 max-w-full items-center gap-1 rounded-full border bg-surface-sunken px-2 text-label text-text-secondary"
     >
-      {current.scope === "global" ? (
+      {chipWords ? (
+        <Cloud aria-hidden className="size-3 shrink-0 text-text-tertiary" />
+      ) : current.scope === "global" ? (
         <Monitor aria-hidden className="size-3 shrink-0 text-text-tertiary" />
       ) : (
         <Folder aria-hidden className="size-3 shrink-0 text-text-tertiary" />
       )}
       <span data-settings-category-scope className="truncate">
-        {current.scope === "global" ? "This computer" : scope.workspace || "No workspace chosen"}
+        {chipWords ? chipWords : current.scope === "global" ? "This computer" : scope.workspace || "No workspace chosen"}
       </span>
     </span>
   ) : null;

@@ -37,6 +37,7 @@ import { IssueDetailMount } from "@/detail/IssueDetailMount";
 import { SettingsMount } from "@/settings/SettingsMount";
 import { LinkJoinMount, joinLinkFromSearch } from "@/components/join/LinkJoinMount";
 import { ProjectDialogMount } from "@/components/projects/ProjectDialogMount";
+import { UpdateMount } from "@/components/update/UpdateMount";
 import { WorkspaceDialogMount } from "@/components/workspaces/WorkspaceDialogMount";
 import { announceWorkspaceLeftScreen, onOpenWorkspacesPage } from "@/lib/shell-events";
 import {
@@ -1241,6 +1242,8 @@ export function App() {
         <MountBoundary label="Project settings" placement="overlay"><ProjectDialogMount /></MountBoundary>
         {/* Add, find or locate a workspace: opened from the switcher's footer, the palette and the Workspaces page. */}
         <MountBoundary label="Add workspace" placement="overlay"><WorkspaceDialogMount addFolder={hubMode ? initialAddFolder : null} /></MountBoundary>
+        {/* This computer's Staple update: opened from the rail, the notices, Settings and the palette. */}
+        <MountBoundary label="Update" placement="overlay"><UpdateMount /></MountBoundary>
         {/* `?join=<link>`: join a shared workspace from a link, on any page, even with no workspace. */}
         <LinkJoinMount hubMode={hubMode} />
         {/* The Inbox notification: raises a desktop notification for a new row while its setting is on. */}

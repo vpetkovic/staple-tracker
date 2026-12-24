@@ -102,6 +102,11 @@ export function readCachedFleet(home: string): CachedFleet | null {
   }
 }
 
+/** Which of the listed computers is this one. */
+export function fleetDeviceId(home: string) {
+  return hubConnection(home)?.deviceId ?? null;
+}
+
 function save(home: string, value: CachedFleet) {
   writeFileAtomic(join(home, "updates/fleet.json"), JSON.stringify(value) + "\n", { mode: 0o600, dirMode: 0o700 });
 }

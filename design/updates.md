@@ -588,7 +588,10 @@ All mutating routes enforce the existing loopback-Origin or `X-Staple-Token`
 write rule (allowing tailnet phones to inspect and trigger updates while naming
 the target host computer clearly):
 
-- `GET /api/update` — local state only, zero network.
+- `GET /api/update` — local state only, zero network. Besides the state it carries
+  `installedReleases` (the notes of every release the last update crossed, for
+  What's new after it) and `docsOrigin`: the page resolves a highlight's
+  `docsPath` against that, so the browser bundle holds no external origin.
 - `POST /api/update/check` — explicit one-shot registry check.
 - `POST /api/update/consent` — records `updates.check` decision (`No thanks` or
   `Check daily`).
@@ -596,7 +599,9 @@ the target host computer clearly):
   consent ticket.
 - `POST /api/update/apply` — redeems `{ ticket, when, skillChoices? }` (no
   version field) and spawns detached update runner.
-- `GET /api/update/progress` — reads `<home>/updates/progress.json`.
+- `GET /api/update/progress` — reads `<home>/updates/progress.json`. While
+  downloading it has `receivedBytes` and, when the registry sent a length,
+  `totalBytes`.
 - `POST /api/update/cancel`, `POST /api/update/skip`, `POST /api/update/snooze`.
 - `POST /api/update/rollback/preview`, `POST /api/update/rollback/apply`.
 - `POST /api/update/restart` — loopback + UI token only; announces restart and
@@ -604,7 +609,8 @@ the target host computer clearly):
 - `GET /api/update/skills`, `POST /api/update/skills/scan`,
   `GET /api/update/skills/diff`.
 - `GET /api/update/fleet`, `POST /api/update/fleet/refresh`,
-  `PUT /api/update/fleet/policy`, `POST /api/update/fleet/trigger`.
+  `PUT /api/update/fleet/policy`, `POST /api/update/fleet/trigger`. The first two
+  name this computer in the list as `selfDeviceId`.
 - `GET /api/poll` — extended with
   `runtime: { version, commit, selected, state, restartAnnounced }` for reload
   and overlay coordination.

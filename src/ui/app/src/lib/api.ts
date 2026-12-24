@@ -125,6 +125,22 @@ import type {
 // Type-only, so the cycle with lib/settings.ts (which imports `getSettings`) is erased.
 import type { SettingExpectOp, SettingOp, WorkspaceSettingsEnvelope } from "./settings";
 import type { LabsReport, LabsWrite } from "./types";
+import type {
+  ComputerPolicyAnswer,
+  ComputerPolicyInput,
+  ComputersAnswer,
+  ComputersSnapshot,
+  RollbackPlan,
+  SkillDiff,
+  SkillDiscovery,
+  UpdateApplyRequest,
+  UpdateConfig,
+  UpdateConfigPatch,
+  UpdatePlan,
+  UpdateProgress,
+  UpdateStatus,
+  UpdateTicket,
+} from "./update-types";
 
 const TOKEN_KEY = "staple:token";
 
@@ -1759,3 +1775,56 @@ export const setRelationScope = (body: {
 }) => postJson<{ type: "contract" | "may-affect"; scope: string[] | null; changed?: boolean }>("/api/relations/scope", body);
 export const checkRelation = (input: RelationInput) =>
   postJson<{ existing: RelationInput["type"] | null }>("/api/relations/check", input);
+
+// ---------- updates (`/api/update*`) ----------
+
+/**
+ * Updates of this computer's Staple. Every call is to the server that serves the page; the
+ * registry and the sync service are only ever asked by that server. `getUpdateStatus`,
+ * `getUpdateProgress`, `getSkillDiff` and `getComputers` read local files and ask nobody.
+ * `checkForUpdate` asks the registry once; `refreshComputers`, `saveComputerPolicy` and
+ * `triggerComputerUpdate` ask the sync service. Those four run on a press, never on a mount.
+ */
+const updatePost = <T>(route: string, body: object = {}) => postJson<T>(`/api/update/${route}`, body);
+
+/** Its own request each time (`headers` opts out of sharing one): a read after a write must not join one sent before it. */
+export const getUpdateStatus = () => request<UpdateStatus>("/api/update", { headers: {} });
+export const getUpdateProgress = () => request<UpdateProgress | null>("/api/update/progress");
+
+/** One request to the registry, whatever the daily check is set to. Null: checks are turned off by the environment. */
+export const checkForUpdate = () => updatePost<object | null>("check");
+/** The answer to "Check for updates?", either way. */
+export const answerUpdateChecks = (check: boolean) => updatePost<UpdateConfig>("consent", { check });
+export const saveUpdateConfig = (patch: UpdateConfigPatch) => updatePost<UpdateConfig>("config", patch);
+
+/** What an update would do here, and the one-use ticket that starts exactly that. Changes nothing. */
+export const previewUpdate = () => updatePost<{ plan: UpdatePlan; ticket: UpdateTicket }>("preview");
+export const applyUpdate = (body: UpdateApplyRequest) => updatePost<{ jobId: string; targetVersion: string }>("apply", body);
+export const previewRollback = () => updatePost<{ plan: RollbackPlan; ticket: UpdateTicket }>("rollback/preview");
+export const applyRollback = (ticket: UpdateTicket) => updatePost<{ jobId: string; targetVersion: string }>("rollback/apply", { ticket });
+export const cancelUpdate = () => updatePost<{ cancelled: boolean }>("cancel");
+export const pruneVersions = () => updatePost<{ removed: string[]; skippedBusy: string[] }>("prune");
+
+/** Restart onto the runtime already selected. Only a page open on that computer may ask. */
+export const restartForUpdate = (target: { targetVersion: string; targetCommit: string | null }) =>
+  updatePost<{ restarting: boolean }>("restart", target);
+
+export const skipUpdate = (version: string | null) => updatePost<object>("skip", { version });
+export const snoozeUpdate = (hours: number | null) => updatePost<object>("snooze", { hours });
+export const dismissUpdateNotice = (choice: { version?: string; clearUpdated?: boolean; clearRollback?: boolean }) =>
+  updatePost<object>("dismiss-notice", choice);
+
+export const scanSkills = () => updatePost<SkillDiscovery>("skills/scan");
+export const getSkillDiff = (path: string) => request<SkillDiff>(`/api/update/skills/diff${qs({ path })}`);
+
+export const getComputers = () => request<ComputersSnapshot | null>("/api/update/fleet");
+export const refreshComputers = () => updatePost<ComputersAnswer>("fleet/refresh");
+/** `revision` is the policy the person was looking at (0 when there was none): a newer one refuses the write. */
+export const saveComputerPolicy = (policy: ComputerPolicyInput, revision: number) =>
+  request<ComputerPolicyAnswer>("/api/update/fleet/policy", {
+    method: "PUT",
+    headers: { "content-type": "application/json", "if-match": `"${revision}"` },
+    body: JSON.stringify(policy),
+  });
+export const triggerComputerUpdate = (trigger: { action: "all" } | { action: "prioritize"; deviceId: string }) =>
+  updatePost<ComputerPolicyAnswer>("fleet/trigger", trigger);

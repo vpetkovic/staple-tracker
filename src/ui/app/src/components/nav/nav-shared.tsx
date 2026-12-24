@@ -148,7 +148,7 @@ export function railFocusSelector(element: Pick<Element, "closest">): string {
   if (element.closest("[data-nav-project], [data-nav-project-settings], [data-nav-action]")) return '[data-nav-item="view:tree"]';
   if (element.closest("[data-nav-run], [data-nav-run-more]")) return '[data-nav-item="view:autopilot"]';
   if (element.closest("[data-workspace-switcher]")) return '[data-workspace-switcher="head"]';
-  for (const hook of ["data-nav-settings", "data-nav-integrations", "data-nav-theme"]) {
+  for (const hook of ["data-nav-update", "data-nav-settings", "data-nav-integrations", "data-nav-theme"]) {
     if (element.closest(`[${hook}]`)) return `[${hook}]`;
   }
   return "";
@@ -189,6 +189,19 @@ export const MARK_CLASS = "ml-auto flex shrink-0 items-center gap-1.5 text-label
 /** The 6px accent dot that says "new" or "waiting on you". */
 export function AccentDot({ className, ...rest }: { className?: string } & Record<`data-${string}`, string | boolean>) {
   return <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full bg-[var(--status-task-in_progress)] forced-color-adjust-none", className)} {...rest} />;
+}
+
+/** The dot a narrow icon wears at its top right: a run is live, a connection needs attention, an update waits for a restart. */
+export function CornerDot({ color, ...rest }: { color: string } & Record<`data-${string}`, string | boolean>) {
+  return (
+    <span
+      aria-hidden
+      data-nav-mark
+      className="absolute -top-0.5 -right-0.5 size-2 rounded-full ring-2 ring-sidebar forced-color-adjust-none"
+      style={{ backgroundColor: color }}
+      {...rest}
+    />
+  );
 }
 
 /** How many join requests are waiting, as the dot and the number. Nothing when none. */

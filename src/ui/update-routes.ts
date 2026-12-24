@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { readConfig, updateConfig } from "../config/file.js";
 import {
-  fleetSettings, prioritizeFleetDevice, readCachedFleet, setFleetPolicy, syncFleet,
+  fleetDeviceId, fleetSettings, prioritizeFleetDevice, readCachedFleet, setFleetPolicy, syncFleet,
   triggerFleetUpdateAllNow, withdrawFleetReport,
 } from "../core/cloud/fleet.js";
 import { StapleError } from "../core/types.js";
@@ -170,8 +170,14 @@ export function updateRoutes(current: BuildIdentity) {
         case "/api/update/skills":
         case "/api/update/skills/scan": return discoverSkills();
         case "/api/update/skills/diff": return skillDiff(url.searchParams.get("path"));
-        case "/api/update/fleet": return readCachedFleet(home);
-        case "/api/update/fleet/refresh": return await syncFleet({ home, current });
+        case "/api/update/fleet": {
+          const fleet = readCachedFleet(home);
+          return fleet && { ...fleet, selfDeviceId: fleetDeviceId(home) };
+        }
+        case "/api/update/fleet/refresh": {
+          const answer = await syncFleet({ home, current });
+          return answer.supported ? { ...answer, selfDeviceId: fleetDeviceId(home) } : answer;
+        }
         case "/api/update/fleet/policy": {
           const match = /^(?:"(\d+)"|(\d+))$/.exec(ifMatch ?? "");
           const expectedRevision = Number(match?.[1] ?? match?.[2]);
