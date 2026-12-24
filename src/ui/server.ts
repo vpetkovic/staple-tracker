@@ -945,6 +945,9 @@ export function startUiServer(options: UiOptions): UiHandle {
   const startedAt = new Date().toISOString();
   const build = runningBuild();
   let restartAnnounced: RestartAnnouncement | null = null;
+  let closed = false;
+  /** Drops the restart that is under way, whichever of its two waits it is in. */
+  let cancelRestart: (() => void) | null = null;
   const stores = new Map<string, StoreHandle>();
   /** The list path each hub-mode store was opened from, by slug: what `reconcile` compares. */
   const openedFrom = new Map<string, string>();
@@ -1603,9 +1606,10 @@ export function startUiServer(options: UiOptions): UiHandle {
       restarting: end !== null,
       pid: process.pid,
     };
-    if (end !== null && restartAnnounced === null) {
+    if (end !== null && restartAnnounced === null && !closed) {
       restartAnnounced = { targetVersion, targetCommit, startedAt: asked };
-      setTimeout(() => stopAccepting(end), options.restart?.graceMs ?? RESTART_GRACE_MS);
+      const grace = setTimeout(() => stopAccepting(end), options.restart?.graceMs ?? RESTART_GRACE_MS);
+      cancelRestart = () => clearTimeout(grace);
     }
     json(res, 202, reply);
   }
@@ -1613,15 +1617,20 @@ export function startUiServer(options: UiOptions): UiHandle {
   /** Close the listening socket, let the requests in progress finish within a bound, then `done`. */
   function stopAccepting(done: () => void): void {
     const idle = setInterval(() => server.closeIdleConnections(), 25);
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
+    let settled = false;
+    const settle = () => {
+      settled = true;
       clearInterval(idle);
       clearTimeout(limit);
+    };
+    const finish = () => {
+      if (settled) return;
+      settle();
       done();
     };
     const limit = setTimeout(finish, RESTART_DRAIN_MS);
+    // Closing the server drops its connections, which would otherwise finish the drain.
+    cancelRestart = settle;
     server.close(finish);
   }
 
@@ -7825,6 +7834,8 @@ export function startUiServer(options: UiOptions): UiHandle {
     server,
     restartAnnounced: () => restartAnnounced,
     close() {
+      closed = true;
+      cancelRestart?.();
       startBackground = null;
       clearTimeout(backgroundWait);
       /**

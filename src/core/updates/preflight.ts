@@ -1,5 +1,5 @@
 /// <reference path="./semver.d.ts" />
-import { accessSync, constants, existsSync, readFileSync, statfsSync } from "node:fs";
+import { accessSync, constants, existsSync, statfsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { satisfies } from "semver";
@@ -116,12 +116,15 @@ export function inspectDatabases(home: string, release: RegistryRelease) {
     }
   }
   const hubPath = join(home, "hub.db");
+  /** Set when the inspection stopped early, so `databases` may be missing some. */
+  let inspectionError: string | null = null;
   try {
     if (existsSync(hubPath)) inspect(hubPath, "hub", "hub");
   } catch (error) {
-    blockers.push("Cannot inspect local databases: " + (error as Error).message);
+    inspectionError = "Cannot inspect local databases: " + (error as Error).message;
+    blockers.push(inspectionError);
   }
-  return { databases, liveRuns, blockers, warnings, lastActivityAt: latest ? new Date(latest).toISOString() : null };
+  return { databases, inspectionError, liveRuns, blockers, warnings, lastActivityAt: latest ? new Date(latest).toISOString() : null };
 }
 
 function writable(path: string) {

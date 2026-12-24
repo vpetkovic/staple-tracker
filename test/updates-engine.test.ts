@@ -366,6 +366,27 @@ it("reports a rollback from the restart hook and leaves retained versions alone"
   expect(existsSync(versionDir(home, candidate.version))).toBe(true);
 });
 
+it.each<[string, (db: string) => void, string[], RegExp | null]>([
+  ["none when the failed runtime opened none", () => {}, [], null],
+  ["the ones it migrated", db => { const live = openDb(db); migrateWorkspace(live); live.close(); }, ["demo"], null],
+  ["every rehearsed one when the databases cannot be read", db => writeFileSync(db, "not a database"), ["demo"],
+    /Could not check which workspaces were migrated: Cannot inspect local databases/],
+])("records after a rollback %s", async (_name, touch, migratedWorkspaces, warning) => {
+  const { home, db, options } = await fixture();
+  const previous = readCurrent(home)!;
+  const result = await runLocalUpdate({ ...options, onRestart: async () => {
+    writeCurrent(home, previous);
+    touch(db);
+    return { outcome: "rolled_back", rolledBackTo: previous.version, error: "health check failed" };
+  } });
+  const [row] = readUpdateHistory(home);
+  expect(row).toMatchObject({ outcome: "rolled_back", migratedWorkspaces });
+  expect(readUpdateState(home).lastRollback).toMatchObject({ updateId: result.id, migratedWorkspaces });
+  const warned = row!.warnings!.filter(text => text.startsWith("Could not check"));
+  if (warning) expect(warned).toEqual([expect.stringMatching(warning)]);
+  else expect(warned).toEqual([]);
+});
+
 it("distinguishes a synced checkout from a local claim when deciding whether the host is idle", () => {
   const home = scratch(), options = { ...installed(home), release: candidate };
   const { db } = databases(home);

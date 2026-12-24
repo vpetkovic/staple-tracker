@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { once } from "node:events";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { launchOpen } from "../src/commands/open.js";
@@ -315,6 +315,31 @@ describe("POST /api/update/restart", () => {
     expect(await probeHealth(port, TOKEN)).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(end).toHaveBeenCalledOnce();
+  });
+
+  it("does not end the process once the server is closed while the announcement stands", async () => {
+    const end = vi.fn();
+    const { handle, post } = await server({ supervised: true, plan: () => end, graceMs: 100 });
+    expect((await post({ targetVersion: "2.0.0" })).status).toBe(202);
+    handle.close();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it("does not end the process once the server is closed while requests drain", async () => {
+    const end = vi.fn();
+    const { handle, port, post } = await server({ supervised: true, plan: () => end, graceMs: 50 });
+    // A request whose body never arrives, so the drain has something to wait for.
+    const held = connect(port, "127.0.0.1").on("error", () => {});
+    onTestFinished(() => void held.destroy());
+    held.write(`POST /api/update/restart HTTP/1.1\r\nhost: 127.0.0.1\r\nx-staple-token: ${TOKEN}\r\ncontent-length: 10\r\n\r\n`);
+    await once(handle.server, "request");
+    expect((await post({ targetVersion: "2.0.0" })).status).toBe(202);
+    await until(() => !handle.server.listening);
+    expect(end).not.toHaveBeenCalled();
+    handle.close();
+    await new Promise((resolve) => setTimeout(resolve, 1_300));
+    expect(end).not.toHaveBeenCalled();
   });
 
   it("announces nothing and keeps serving when it cannot restart itself", async () => {

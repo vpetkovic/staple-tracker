@@ -119,11 +119,16 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     phase = next;
     progress("running");
   }
-  /** The workspaces whose schema rose since the plan: what a rollback leaves ahead of its runtime. */
+  /**
+   * The workspaces whose schema rose since the plan: what a rollback leaves ahead of its runtime.
+   * Every one the update could have migrated when the databases cannot be read to tell.
+   */
   function migratedSincePlan() {
     try {
       const before = new Map(planned.map(({ path, fromSchema }) => [path, fromSchema]));
-      return inspectDatabases(home, release).databases
+      const { databases, inspectionError } = inspectDatabases(home, release);
+      if (inspectionError) throw new Error(inspectionError);
+      return databases
         .filter(({ kind, path, fromSchema }) => kind === "workspace" && fromSchema > (before.get(path) ?? fromSchema))
         .map(({ slug }) => slug);
     } catch (error) {
