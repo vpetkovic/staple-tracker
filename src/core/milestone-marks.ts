@@ -1,6 +1,7 @@
 /**
- * A milestone's criterion marks in the database: the one writer and the one reader of
- * `milestone_criterion_marks` (workspace migration 016). Its own module, importing nothing
+ * An issue's criterion marks in the database: the one writer and the one reader of
+ * `milestone_criterion_marks` (workspace migration 016, which named it for the milestones that had
+ * marks first; `milestone_id` is any marked issue's id). Its own module, importing nothing
  * but the pure rules, because the store (`milestone-store.ts`) and the sync appliers
  * (`cloud/apply.ts`, `cloud/conflicts.ts`, `cloud/seed.ts`) both need it, and the store
  * sits above the journal those appliers sit under.

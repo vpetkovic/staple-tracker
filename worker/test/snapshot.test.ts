@@ -187,6 +187,23 @@ describe("GET /v1/repos/{repoId}/snapshot", () => {
   });
 
   /**
+   * A ticket's criteria carry the same marks, under the ticket's own id. Two devices judging two
+   * of them at once fold to the same two marks whichever reaches the log first.
+   */
+  it("folds two devices' marks on a ticket's criteria to one state in either order", async () => {
+    const mark = (criterion: string, verdict: string, markedBy: string) => ({ criterion, verdict, evidence: ["x"], note: null, markedBy, runId: null, markedAt: "2026-10-01T00:00:00.000Z" });
+    const a = { criterion1: mark("Tests pass", "met", "a") };
+    const b = { criterion2: mark("Docs written", "unmet", "b") };
+    await pushOps(
+      [["ticket-1", a], ["ticket-1", b], ["ticket-2", b], ["ticket-2", a]].map(([entityId, payload], index) =>
+        envelope({ clientSeq: index + 1, entity: "milestone", entityId: entityId as string, verb: "update", payload: payload as Record<string, unknown> })),
+      { token },
+    );
+    const body = await jsonOf(await call(`/v1/repos/${REPO}/snapshot`, { token }));
+    expect(body.entities.map((entity: { entityId: string; state: unknown }) => [entity.entityId, entity.state])).toEqual([["ticket-1", { ...a, ...b }], ["ticket-2", { ...a, ...b }]]);
+  });
+
+  /**
    * The other order, which failed differently and is the sharper proof.
    *
    * A later merge landed ON TOP of the fold's private `{ replaced: … }` wrapper, so the

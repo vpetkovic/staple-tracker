@@ -23,7 +23,7 @@ import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { findWorkspaceDb, resolveWorkspace } from "./core/workspace.js";
 import { type NormalizedArgv, normalizeArgv } from "./cli-global-flags.js";
-import { assertNotReservedActor } from "./core/milestones.js";
+import { MILESTONE_KIND, assertNotReservedActor } from "./core/milestones.js";
 import { renderInstructions } from "./core/instructions.js";
 import { ATTEMPT_END_OPTIONS, ATTEMPT_OPEN_OPTIONS, attemptOptionsFrom, withAttempt } from "./commands/attempt.js";
 import { attemptLine } from "./commands/attempts.js";
@@ -2776,13 +2776,12 @@ async function main() {
           throw new StapleError("validation", `--mark takes the criterion's number and a verdict, as in --mark 2 met; usage: ${CRITERIA_USAGE}`);
         }
         await markAnyCriterion(store, ref, Number(position), { verdict: verdict as CriterionVerdict, evidence: values.evidence ?? [], note: values.note ?? null }, agentName(values.agent));
-      } else if (edit === null) {
-        // Reading a milestone's marks weighs its checkpoints, as `milestone show` does.
-        await primeReviewContext(store);
       }
       if (edit === null) {
         // The list as it stands, numbered as --rm and --mark name it, with the marks once there are any.
         const issue = store.getIssue(ref);
+        // A milestone's marks weigh its checkpoints, as `milestone show` does.
+        if (issue.kind === MILESTONE_KIND) await primeReviewContext(store);
         const marks = criteriaMarks(store, issue);
         if (values.json) {
           outJson({ identifier: issue.identifier, acceptanceCriteria: issue.acceptanceCriteria ?? [], ...(marks ? { criteriaMarks: marks } : {}) });
