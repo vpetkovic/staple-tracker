@@ -163,6 +163,14 @@ it("previews schemas and space without creating files or mutating the hub, works
   expect(computeUpdatePreflight({ ...options, entrypoint: "/_npx/staple.mjs", release: candidate }).installMode).toBe("npx");
 });
 
+it("keeps a running managed install after another process switches the selected runtime", () => {
+  const home = scratch(), options = installed(home);
+  writeCurrent(home, { ...readCurrent(home)!, version: "1.0.1", entrypoint: relativeEntrypoint("1.0.1") });
+  const plan = computeUpdatePreflight({ ...options, release: candidate });
+  expect(plan.installMode).toBe("managed");
+  expect(plan.blockers).toEqual([expect.stringMatching(/restart Staple.*1\.0\.1/i)]);
+});
+
 async function fixture(driver = false, includeSkill = true) {
   const registry = await testRegistry((_, res) => res.end(tarball));
   const { home } = registry;
@@ -196,7 +204,7 @@ it.each(["download", "verify", "stage", "rehearse"])("cancels during %s before s
   expect(result.outcome).toBe("cancelled");
   expect(bytes()).toEqual(before);
   expect(readUpdateLock(home)).toBeNull();
-  expect(readUpdateHistory(home)).toMatchObject([{ outcome: "cancelled" }]);
+  expect(readUpdateHistory(home)).toMatchObject([{ outcome: "cancelled", migratedWorkspaces: [] }]);
   expect(readUpdateState(home).downloadedRelease).toBeNull();
 });
 
@@ -227,6 +235,26 @@ it("defers a rising hub schema after rehearsal when a local driver is live", asy
   expect(readdirSync(join(home, "runtime/staging/rehearsal"))).toEqual([]);
   expect(bytes()).toEqual(before);
   expect(readUpdateLock(home)).toBeNull();
+});
+
+it.each(["downloadOnly", "waiting"])("cannot publish %s after another updater takes the lock", async mode => {
+  const { home, options, progress } = await fixture(mode === "waiting");
+  await runLocalUpdate({ ...options, downloadOnly: true });
+  const saved = readUpdateState(home).downloadedRelease!;
+  const takeOver = () => {
+    const row = progress();
+    if (row.phase === "rehearse" && row.state === "running") {
+      acquireUpdateLock(home, { ...operation, now: new Date(Date.now() + STALE_LOCK_MS) });
+      writeFileSync(join(home, "updates/progress.json"), JSON.stringify({ id: "successor" }));
+    }
+    return false;
+  };
+  await expect(runLocalUpdate({ ...options, downloadOnly: mode === "downloadOnly", isCancelled: takeOver }))
+    .rejects.toMatchObject({ code: "conflict", message: "Update lock ownership changed." });
+  expect(progress()).toEqual({ id: "successor" });
+  expect(readUpdateState(home).downloadedRelease).toEqual(saved);
+  expect(existsSync(saved.path)).toBe(true);
+  expect(readUpdateHistory(home)[0]).toMatchObject({ outcome: "failed", migratedWorkspaces: [] });
 });
 
 it("publishes the verified download only after rehearsal and leaves the pointer alone", async () => {
@@ -310,14 +338,19 @@ it("checks cancellation through rehearsal and installs the candidate skill on a 
   expect(readUpdateHistory(home)[0]?.skillsUpdated).toHaveLength(1);
 });
 
-it("rejects a modified prepared tarball before staging", async () => {
+it("discards a modified prepared tarball and downloads a fresh copy on retry", async () => {
   const { home, options, bytes } = await fixture();
   const before = bytes();
   await runLocalUpdate({ ...options, downloadOnly: true });
-  writeFileSync(readUpdateState(home).downloadedRelease!.path, "changed");
+  const saved = readUpdateState(home).downloadedRelease!;
+  writeFileSync(saved.path, "changed");
   await expect(runLocalUpdate(options)).rejects.toThrow(/integrity mismatch/);
   expect(readUpdateHistory(home)[0]).toMatchObject({ outcome: "failed", phaseFailed: "verify" });
   expect(bytes()).toEqual(before);
+  expect(existsSync(saved.path)).toBe(false);
+  expect(readUpdateState(home).downloadedRelease).toBeNull();
+  expect((await runLocalUpdate(options)).outcome).toBe("installed");
+  expect(options.requests).toHaveLength(2);
 });
 
 it("reports a rollback from the restart hook and leaves retained versions alone", async () => {

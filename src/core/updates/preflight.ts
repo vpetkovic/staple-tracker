@@ -131,12 +131,15 @@ export function computeUpdatePreflight(options: PreflightOptions) {
   const { home, release, current = runningBuild(), binDir = defaultBinDir(), entrypoint = process.argv[1] ?? "" } = options;
   const runtime = runtimeDir(home);
   const selected = readCurrent(home);
-  const managed = selected && selected.entrypoint === relativeEntrypoint(current.version) &&
-    selected.version === current.version && resolve(entrypoint) === resolve(runtime, selected.entrypoint) && existsSync(entrypoint);
+  const runningEntry = relativeEntrypoint(current.version);
+  const managed = selected !== null && resolve(entrypoint) === resolve(runtime, runningEntry) && existsSync(entrypoint);
   const installMode: "managed" | "npx" | "source" = managed ? "managed" : entrypoint.endsWith(".mjs") ? "npx" : "source";
   const local = inspectDatabases(home, release);
   const { blockers, warnings } = local;
   if (!managed) blockers.push("A managed install is required. Run npx staple-cli@latest install --yes.");
+  else if (selected.version !== current.version || selected.entrypoint !== runningEntry) {
+    blockers.push("Restart Staple to load the selected runtime " + selected.version + " before updating.");
+  }
   const comparison = compareBuilds(current, release, options);
   if (!comparison.isUpdate) blockers.push("Cannot install this release: " + comparison.relation);
   const launcher = launcherPath(binDir);

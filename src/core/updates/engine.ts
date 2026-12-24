@@ -81,7 +81,7 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
   const warnings: string[] = [], skillsUpdated: string[] = [];
   if (lock.staleBreak) warnings.push("Recovered a stale update lock: " + lock.staleBreak.reason);
   let phase: UpdatePhase | "preflight" = "preflight";
-  let migratedWorkspaces: string[] = [];
+  let rehearsedWorkspaces: string[] = [];
   let staged: StagedPayload | undefined;
   let downloadPath: string | undefined;
   let cancelled = false;
@@ -98,8 +98,19 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
       throw new StapleError("conflict", "Update cancelled.");
     }
   }
-  function begin(next: UpdatePhase) {
+  function assertLockOwnership() {
     if (!lock.ownsLock()) throw new StapleError("conflict", "Update lock ownership changed.");
+  }
+  function clearPrepared(path: string) {
+    if (!lock.ownsLock()) return;
+    try {
+      const state = readUpdateState(home);
+      if (state.downloadedRelease?.path === path) writeUpdateState(home, { ...state, downloadedRelease: null });
+      rmSync(path, { force: true });
+    } catch (error) { warnings.push("Could not clear the prepared download: " + (error as Error).message); }
+  }
+  function begin(next: UpdatePhase) {
+    assertLockOwnership();
     phase = next;
     progress("running");
   }
@@ -108,7 +119,7 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     appendUpdateHistory(home, {
       id, at: new Date().toISOString(), trigger, fromVersion: current.version, fromCommit: current.commit ?? null,
       toVersion: release.version, toCommit: release.commit ?? null, durationMs: Date.now() - started,
-      outcome, phaseFailed, error, migratedWorkspaces, skillsUpdated, rolledBackTo, warnings,
+      outcome, phaseFailed, error, migratedWorkspaces: switched ? rehearsedWorkspaces : [], skillsUpdated, rolledBackTo, warnings,
     });
     recorded = true;
     if (lock.ownsLock()) progress(outcome, { error, rolledBackTo });
@@ -124,6 +135,9 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     const download = await downloadAndVerify({
       ...options, current, deferState: true, preparedTarball: prepared,
       onVerify() { checkCancelled(); begin("verify"); },
+    }).catch((error: unknown) => {
+      if (prepared && !cancelled && error instanceof StapleError && error.code === "validation") clearPrepared(prepared);
+      throw error;
     });
     downloadPath = download.path;
     checkCancelled();
@@ -132,7 +146,7 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     const hashes = checkPayload(staged, plan);
     checkCancelled();
     begin("rehearse");
-    migratedWorkspaces = rehearseMigrations({
+    rehearsedWorkspaces = rehearseMigrations({
       home, stagedEntrypoint: join(staged.path, ENTRYPOINT_FILENAME), databases: plan.databases,
     });
     checkCancelled();
@@ -144,6 +158,7 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     }
     const waiting = plan.schemaRises && latest.liveRuns.length > 0 && !options.force;
     if (options.downloadOnly || waiting) {
+      assertLockOwnership();
       const downloadedRelease = { version: release.version, path: download.path, integrity: download.integrity };
       writeUpdateState(home, { ...readUpdateState(home), downloadedRelease });
       downloadPath = undefined;
@@ -177,13 +192,7 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
       finish("rolled_back", restart.error, restart.rolledBackTo);
       return { ...restart, id, warnings };
     }
-    if (prepared) {
-      try {
-        const state = readUpdateState(home);
-        if (state.downloadedRelease?.path === prepared) writeUpdateState(home, { ...state, downloadedRelease: null });
-        rmSync(prepared, { force: true });
-      } catch (error) { warnings.push("Could not clear the prepared download: " + (error as Error).message); }
-    }
+    if (prepared) clearPrepared(prepared);
     try { pruneRetainedVersions(home); }
     catch (error) { warnings.push("Version pruning failed: " + (error as Error).message); }
     finish("installed");
