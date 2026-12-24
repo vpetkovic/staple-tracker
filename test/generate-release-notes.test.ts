@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseReleaseNotes } from "../src/core/updates/release-notes.mjs";
 import { removeDir, tempDir } from "./fixtures/characterize-support.js";
@@ -261,10 +261,32 @@ describe("structured pre-tag drafts", () => {
   it("drafts from HEAD without a tag or API key and preserves an existing file", () => {
     const dir = tempDir("release-draft");
     try {
+      const repo = join(dir, "repo");
+      const script = join(process.cwd(), "scripts", "generate-release-notes.mjs");
+      const git = (...args: string[]) => {
+        const res = spawnSync("git", args, {
+          cwd: repo,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            GIT_AUTHOR_NAME: "Example",
+            GIT_AUTHOR_EMAIL: "example@example.com",
+            GIT_COMMITTER_NAME: "Example",
+            GIT_COMMITTER_EMAIL: "example@example.com",
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+      };
+      mkdirSync(repo, { recursive: true });
+      git("init");
+      git("commit", "--allow-empty", "-m", "chore: initial release");
+      git("tag", "v0.6.0");
+      git("commit", "--allow-empty", "-m", "feat(updates): show structured release highlights");
+
       const path = join(dir, "999.0.0.md");
       const run = () => spawnSync(process.execPath, [
-        "scripts/generate-release-notes.mjs", "--structured", "--version", "999.0.0", "--output", path,
-      ], { encoding: "utf8", env: { PATH: process.env.PATH } });
+        script, "--structured", "--version", "999.0.0", "--output", path,
+      ], { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH } });
       const draft = run();
       expect(draft.status, draft.stderr).toBe(0);
       const source = readFileSync(path, "utf8");
