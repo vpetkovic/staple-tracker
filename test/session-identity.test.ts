@@ -11,7 +11,7 @@ import { bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js"
 import { startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const RAW = "raw-private-session";
@@ -157,6 +157,54 @@ describe("the CLI and MCP writes", () => {
     } finally {
       await own.close();
     }
+  }, 60_000);
+
+  it("leave a session that re-claimed the ticket as it is", async () => {
+    const ref = await newRef();
+    await cli(["checkout", ref]);
+    await cli(["checkout", ref], { CLAUDE_CODE_SESSION_ID: "reclaimed" });
+    const added = async () => {
+      const { transitions } = await cli(["attempt", (await current(ref)).id]);
+      return transitions.items.filter((t: any) => t.kind === "attempt_session_added").map((t: any) => t.detail.sessionRef);
+    };
+    const reclaimed = [sessionRefOf("claude_code", "reclaimed")];
+    expect(await added()).toEqual(reclaimed);
+    await cli(["comment", ref, "from another shell"], { CLAUDE_CODE_SESSION_ID: "someone-else" });
+    expect(await added()).toEqual(reclaimed);
+  }, 60_000);
+
+  it("do not record a replayed MCP comment's session on a later checkout", async () => {
+    // A session of its own: one that already works another ticket would be refused anyway.
+    const own = await startMcpClient({ home, cwd: home, agent: "worker", env: { CLAUDE_CODE_SESSION_ID: "replaying" } });
+    try {
+      const ref = await newRef();
+      const comment = async (key: string) => toolPayload(await own.call("add_comment", { ref, ws: WS, body: "before", idempotency_key: key })) as Record<string, any>;
+      expect((await comment("once")).replayed).toBe(false);
+      await cli(["checkout", ref]);
+      expect((await comment("once")).replayed).toBe(true);
+      expect((await current(ref)).harness).toBeNull();
+      expect((await comment("twice")).replayed).toBe(false);
+      expect((await current(ref)).harness).toMatchObject(claude("replaying"));
+    } finally {
+      await own.close();
+    }
+  }, 60_000);
+
+  it("land while another writer holds the session lock, and record the session once it is free", async () => {
+    const ref = await newRef();
+    await cli(["checkout", ref]);
+    const lock = join(home, "hook-pairings.json.lock");
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+    const env = { CLAUDE_CODE_SESSION_ID: "patient" };
+    try {
+      expect((await cli(["comment", ref, "still lands"], env)).body).toBe("still lands");
+      expect((await cli(["checkpoint", ref, "--done", "a", "--next", "b", "--files", "c"], env)).key).toBe("worklog");
+    } finally {
+      rmSync(lock);
+    }
+    expect((await current(ref)).harness).toBeNull();
+    await cli(["comment", ref, "again"], env);
+    expect((await current(ref)).harness).toMatchObject(claude("patient"));
   }, 60_000);
 
   it("keep the holder's comment when its session belongs to another worker", async () => {

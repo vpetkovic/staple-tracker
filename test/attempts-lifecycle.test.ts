@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
-import { attemptsOfIssue, transitionsOf } from "../src/core/telemetry/attempt-records.js";
+import { attemptsOfIssue, latestSessionOf, transitionsOf } from "../src/core/telemetry/attempt-records.js";
 import { viewsOfIssue } from "../src/core/telemetry/attempt-derive.js";
 import { StapleError } from "../src/core/types.js";
 
@@ -238,6 +238,13 @@ describe("a re-claim by the holder", () => {
     const added = transitionsOf(store.db, attempt!.id)[1]!.detail.sessionRef;
     expect(added).toMatch(/^[0-9a-f]{16}$/);
     expect(added).not.toBe(attempt!.harness!.sessionRef);
+    // The same session again changes nothing; going back to the first is a change like any other.
+    store.checkoutIssue(issue.id, "claude", undefined, { attempt: { harness: "claude_code", harnessSession: "s2" } });
+    expect(kinds(attempt!.id)).toHaveLength(2);
+    // Transitions are ordered by their instant.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    store.checkoutIssue(issue.id, "claude", undefined, { attempt: { harness: "claude_code", harnessSession: "s1" } });
+    expect(latestSessionOf(attempt!.harness, transitionsOf(store.db, attempt!.id))!.sessionRef).toBe(attempt!.harness!.sessionRef);
   });
 
   it("after a reported interruption opens a new attempt that resumes the interrupted one", () => {
@@ -645,6 +652,24 @@ describe("verified session attachment", () => {
     expect(refusal(() => store.attachHookSession(target, { ...session, sessionRef: "aaaaaaaaaaaaaaaa" })).code).toBe("conflict");
     expect(refusal(() => store.attachHookSession({ ...target, actor: "wrong" }, session)).code).toBe("conflict");
     expect(kinds(target.attemptId)).not.toContain("attempt_session_added");
+  });
+
+  it.each([
+    ["its checkout", (id: string) => store.checkoutIssue(id, "worker", undefined, { attempt: { harness: "codex", harnessSession: "first" } })],
+    ["a later re-claim", (id: string) => {
+      store.checkoutIssue(id, "worker");
+      store.checkoutIssue(id, "worker", undefined, { attempt: { harness: "codex", harnessSession: "first" } });
+    }],
+  ])("fills only a missing identity when asked to, and leaves one named by %s", (_by, claim) => {
+    const task = store.createIssue({ title: "Work" });
+    claim(task.id);
+    const target = store.hookTarget(task.id, "worker");
+    const before = kinds(target.attemptId);
+    expect(store.attachHookSession(target, { ...session, onlyIfMissing: true })).toBe(false);
+    expect(kinds(target.attemptId)).toEqual(before);
+    const unnamed = store.createIssue({ title: "Nobody yet" });
+    store.checkoutIssue(unnamed.id, "worker");
+    expect(store.attachHookSession(store.hookTarget(unnamed.id, "worker"), { ...session, onlyIfMissing: true })).toBe(true);
   });
 
   it("requires the same active run and never takes the next ticket", () => {

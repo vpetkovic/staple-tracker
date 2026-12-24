@@ -11,9 +11,11 @@
  * variables, and which of the two is writing is not ours to guess. Nothing here throws.
  */
 import { agentName, bridgeIdentity } from "./acp.js";
+import { withSessionLock } from "./hook-pairing.js";
 import { HOOK_PROVIDERS, sessionIdsFromEnv } from "./run-hook-providers.js";
 import type { WorkspaceStore } from "./store.js";
 import { observedBinding, type AttemptOptions } from "./telemetry/attempts.js";
+import { latestSessionOf } from "./telemetry/attempt-records.js";
 import { sessionRefOf } from "./telemetry/formats.js";
 
 type SessionIdentity = NonNullable<ReturnType<typeof bridgeIdentity>>;
@@ -65,15 +67,20 @@ export function identityOptions(reported: IdentityOptions = {}, { clientName, en
  * it, when the attempt has none (a checkout made before the session was known, or by a run).
  * The attach guards decide (`AttemptLedger.attachSession`): a session already recorded, a
  * different agent, another worker of the same session and a driven run are all left alone.
- * Best effort, because the write it follows has already landed.
+ * The machine-wide lock keeps two workspaces from both finding the session free. Best effort,
+ * because the write it follows has already landed: a lock it cannot take skips the attribution.
  */
 export function attachHolderSession(store: WorkspaceStore, ref: string, actor: string, source: IdentitySource = {}): void {
   try {
     const { harness, sessionRef, model } = identityOptions({}, source);
     if (harness === undefined || sessionRef === undefined) return;
     const issue = store.getIssue(ref);
-    if (issue.checkoutAgent !== actor || store.attemptSummary(issue.id).current?.harness?.sessionRef) return;
-    store.attachHookSession(store.hookTarget(issue.id, actor), { harness, sessionRef, model, observedBinding: observedBinding(harness) });
+    const current = store.attemptSummary(issue.id).current;
+    // Most writes stop here, without the lock. The attachment checks again under it.
+    if (issue.checkoutAgent !== actor || !current || latestSessionOf(current.harness, store.attemptTransitions(current.id))) return;
+    withSessionLock(() =>
+      store.attachHookSession(store.hookTarget(issue.id, actor), { harness, sessionRef, model, observedBinding: observedBinding(harness), onlyIfMissing: true }),
+    );
   } catch {
     // Attribution never costs the holder its comment or checkpoint.
   }

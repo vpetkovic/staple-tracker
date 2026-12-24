@@ -891,6 +891,39 @@ describe("an assist hook on a session bound to a run", () => {
     expect(claudeStop(dir, {}, { args }).answer?.decision).toBe("block");
   });
 
+  it.each([
+    ["contradicts the exported session", { hook_event_name: "Stop", stop_hook_active: false }, "another-session"],
+    ["is empty", null, "sess-1"],
+    ["is untagged", { stop_hook_active: false }, "sess-1"],
+    ["does not say whether it continues", { hook_event_name: "Stop" }, "sess-1"],
+  ])("neither advances a run nor claims a binding on a stop that %s", (_why, fields, exported) => {
+    const { dir, epic, refs: [ref] } = workspace(["task"]);
+    const args = assist(dir);
+    const stop = () => {
+      const input = JSON.stringify(fields === null ? {} : { session_id: "sess-1", cwd: dir, ...fields });
+      expect(cli(dir, ["run", "hook", "claude-stop", ...args], { input, env: { CLAUDE_CODE_SESSION_ID: exported } })).toMatchObject({ status: 0, stdout: "" });
+    };
+    const untouched = () => {
+      expect(runOf(dir, run).tickets).toEqual([]);
+      expect(issue(dir, ref!).checkoutAgent).toBeNull();
+      expect(ok(dir, ["run", "hook", "status", "claude"]).providers[0]).toMatchObject({ lastDelivery: null, sessions: [] });
+    };
+    const run = startAndBind(dir, epic);
+    const bound = bindingFiles();
+    stop();
+    untouched();
+    expect(bindingFiles()).toEqual(bound);
+
+    ok(dir, ["run", "hook", "unbind", "--session", "sess-1"]);
+    expect(ok(dir, ["run", "hook", "bind"])).toMatchObject({ pending: true });
+    const pending = bindingFiles();
+    stop();
+    untouched();
+    expect(bindingFiles()).toEqual(pending);
+    // The binding is still there for the real stop.
+    expect(claudeStop(dir, {}, { args }).answer).toMatchObject({ decision: "block", reason: expect.stringContaining(ref!) });
+  });
+
   it("binds a Codex session by the id its tool shells export, and by directory when the two names disagree", () => {
     const { dir, epic } = workspace(["task"]);
     ok(dir, ["run", "start", "--scope", epic]);
@@ -921,6 +954,17 @@ describe("Antigravity assistance", () => {
     expect(stop()).toMatchObject({ decision: "continue", reason: expect.stringContaining("staple checkpoint") });
     checkpoint(dir, ref!);
     expect(stop({ continuationActive: true })).toEqual({ decision: "allow" });
+  });
+
+  it.each(["false", 0, null, {}, []])("refuses a stop whose continuationActive is %j", (continuationActive) => {
+    const { dir, epic } = workspace(["task"]);
+    const { command } = ok(dir, ["run", "hook", "install", "antigravity", "--assist", "--user"]);
+    const run = ok(dir, ["run", "start", "--scope", epic]).id as string;
+    ok(dir, ["run", "hook", "bind", "--provider", "antigravity", "--session", "conv-1"]);
+    const input = JSON.stringify({ ...fixture("antigravity-stop.json"), conversationId: "conv-1", cwd: dir, continuationActive });
+    expect(JSON.parse(cli(dir, command.split(" ").slice(1), { input }).stdout)).toEqual({ decision: "allow" });
+    expect(ok(dir, ["run", "hook", "status", "antigravity"]).providers[0]).toMatchObject({ lastDelivery: null, sessions: [] });
+    expect(runOf(dir, run).tickets).toEqual([]);
   });
 
   it("is refused where the provider cannot assist, naming the ones that can", () => {

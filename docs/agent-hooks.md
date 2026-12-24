@@ -82,10 +82,14 @@ neither and the checkout goes ahead.
 | --- | --- |
 | **Connected** | Its stop hook has reported a turn. |
 | **Identified · waiting for first stop** | Staple knows the session. It connects when the turn ends. |
-| **Observation only** | The installed hook only records delivery. Switch it to Assist to connect sessions. |
+| **Identified** | Staple knows the session, but no assist hook is installed to connect it, or the client has none. |
+| **Observation only** | The installed hook only records delivery. For a client that supports assistance, switch it to Assist to connect sessions. |
 | **Session not reported** | A person holds the ticket, or the shell named no session. |
 | **Paused** | The attempt or its run is paused. |
 | **Last session** | Nobody holds the ticket now. |
+
+If the holder checks the ticket out again from another session, the newer
+session is the one shown.
 
 ## Request reminders or pair a session by hand
 
@@ -190,6 +194,7 @@ can include other tickets worked in the same session.
 | **Paired** without a reminder | Check the worklog, the reminder setting and whether the worker is paused. A driver handles its own sessions. |
 | **Manual** | The hook was not installed as a managed one. Adopt it in Settings to manage its mode. |
 | **Failing**, **Changed outside Staple** or **Invalid settings** | Expand the client, inspect its command and settings, and follow the suggested next step. Use `staple run hook status codex --json` for details. |
+| **Invalid settings** naming `hook-pairings.json` | The local session list is damaged. Move the file out of the Staple home and end a turn. Sessions connect again. Repeat any pairing you made by hand. |
 | Pairing refused | Check the holder and attempt. If another workspace may own the session, make it reachable and check its worker before retrying. |
 
 If the client stopped unexpectedly, inspect the ticket with `staple show APP-9`.

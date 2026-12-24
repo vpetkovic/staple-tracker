@@ -1489,13 +1489,14 @@ export class WorkspaceStore {
     return { issueId: issue.id, actor, attemptId: current.id, runId: run?.id ?? null };
   }
 
-  attachHookSession(target: HookTarget, session: { harness: string; sessionRef: string; model?: string; observedBinding?: string | null }): boolean {
+  /** `onlyIfMissing`: add nothing to an attempt that already names a session. */
+  attachHookSession(target: HookTarget, session: { harness: string; sessionRef: string; model?: string; observedBinding?: string | null; onlyIfMissing?: boolean }): boolean {
     return this.journaled(() => {
       const live = this.hookTarget(target.issueId, target.actor);
       if (live.attemptId !== target.attemptId || live.runId !== target.runId) {
         throw new StapleError("conflict", "The claim or run changed. Verify the session again.");
       }
-      return this.attempts().attachSession(live.issueId, live.attemptId, live.actor, session.harness, session.sessionRef, session.model, session.observedBinding);
+      return this.attempts().attachSession(live.issueId, live.attemptId, live.actor, session.harness, session.sessionRef, session.model, session.observedBinding, session.onlyIfMissing);
     });
   }
 

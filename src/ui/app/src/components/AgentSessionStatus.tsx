@@ -1,12 +1,12 @@
 import { CircleCheck, CircleAlert } from "lucide-react";
-import { SESSION_WORDS } from "@/lib/agent-session";
+import { sessionWords } from "@/lib/agent-session";
 import type { AgentSession } from "@/lib/types";
 
 export function AgentSessionStatus({ session }: { session: AgentSession }) {
-  const { provider, model, code, checkpoint, usage, state, seen } = session;
+  const { provider, model, code, checkpoint, usage, seen } = session;
   const needsUpdate = checkpoint && checkpoint !== "current";
   const CheckpointIcon = needsUpdate ? CircleAlert : CircleCheck;
-  const { label, hint } = SESSION_WORDS[state];
+  const { label, hint, live } = sessionWords(session);
   return (
     <section
       data-agent-session=""
@@ -18,7 +18,7 @@ export function AgentSessionStatus({ session }: { session: AgentSession }) {
         {model && <span>{model}</span>}
         {code && <code>…{code}</code>}
         <span className="ml-auto inline-flex items-center gap-1.5 text-caption font-medium">
-          {state === "connected" && <span className="size-1.5 rounded-full bg-[var(--plain-ok-fg)]" aria-hidden />}
+          {live && <span className="size-1.5 rounded-full bg-[var(--plain-ok-fg)]" aria-hidden />}
           {label}
         </span>
       </div>

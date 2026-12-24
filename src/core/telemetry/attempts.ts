@@ -46,6 +46,7 @@ import {
   isWorkerAttempt,
   laneOf,
   openedHere,
+  latestSessionOf,
   openedHereBy,
   readAttempt,
   sessionRefOf,
@@ -498,8 +499,11 @@ export class AttemptLedger {
     this.open(issue, agent, "steal", opts, undefined, issue.updated_at, "worker", before);
   }
 
-  /** Unlike reclaim this can never create or restart an attempt. Called inside the claim check. */
-  attachSession(issueId: string, attemptId: string, actor: string, harness: string, sessionRef: string, model?: string, observed?: string | null): boolean {
+  /**
+   * Unlike reclaim this can never create or restart an attempt. Called inside the claim check.
+   * `onlyIfMissing` leaves an attempt that already names a session, from its checkout or since, as it is.
+   */
+  attachSession(issueId: string, attemptId: string, actor: string, harness: string, sessionRef: string, model?: string, observed?: string | null, onlyIfMissing = false): boolean {
     assertHarness(harness);
     if (!/^[a-f0-9]{16}$/.test(sessionRef)) throw new StapleError("validation", "Expected a hashed session reference.");
     const workers = effectivelyOpen(this.db, issueId, "read");
@@ -509,6 +513,8 @@ export class AttemptLedger {
         worker.claim.fencingToken !== this.host.claimOf(issueId).fencingToken) {
       throw new StapleError("conflict", "Select a running local attempt held by this actor.");
     }
+    const transitions = transitionsOf(this.db, worker.id);
+    if (onlyIfMissing && latestSessionOf(worker.harness, transitions) !== null) return false;
     if (worker.harness && worker.harness.name !== harness) throw new StapleError("conflict", "Different agent at checkout.");
     const otherWorkers = stmt(this.db, `SELECT a.id FROM attempts a
       WHERE a.id <> ? AND a.state <> 'ended' AND COALESCE(a.role, 'worker') = 'worker'
@@ -528,7 +534,7 @@ export class AttemptLedger {
     if (bound && binding && (bound.accountRef !== binding.accountRef || (bound.provider && bound.provider !== binding.provider))) {
       throw new StapleError("conflict", "The configured account differs from checkout.");
     }
-    const sessions = transitionsOf(this.db, worker.id).filter(t => t.kind === "attempt_session_added");
+    const sessions = transitions.filter(t => t.kind === "attempt_session_added");
     if (worker.harness?.sessionRef === sessionRef || sessions.some(t => t.detail.sessionRef === sessionRef && t.detail.harness === harness)) return false;
     if (worker.harness?.sessionRef || sessions.some(t => t.detail.harness !== harness)) {
       throw new StapleError("conflict", "The checkout already identifies a different session.");
@@ -568,8 +574,8 @@ export class AttemptLedger {
     if (opts.harness === undefined) return;
     const sessionRef = opts.harnessSession !== undefined ? sessionRefOf(opts.harness, opts.harnessSession) : opts.sessionRef;
     if (!sessionRef) return;
-    if (open.harness?.sessionRef === sessionRef ||
-        transitionsOf(this.db, open.id).some(t => t.kind === "attempt_session_added" && t.detail.sessionRef === sessionRef)) return;
+    // Against the session it runs in now: going back to an earlier one is a change too.
+    if (latestSessionOf(open.harness, transitionsOf(this.db, open.id))?.sessionRef === sessionRef) return;
     this.transition(open, {
       kind: "attempt_session_added",
       at: this.host.journal.mutationAt(),

@@ -18,13 +18,12 @@ import { basename, join } from "node:path";
 import { writeFileAtomic } from "../config/atomic.js";
 import { readConfig, updateConfig } from "../config/file.js";
 import { forgetInstall, managedEntry, rememberInstall, type HookMode } from "../core/hook-installation.js";
-import { defaultHookModeFor } from "../core/hook-manager.js";
+import { agentInstalled, defaultHookModeFor } from "../core/hook-manager.js";
 import { shellQuote } from "../core/run-driver.js";
-import { HOOK_PROVIDERS, mergeHook, type HookProvider } from "../core/run-hook-providers.js";
+import { HOOK_PROVIDERS, mergeHook } from "../core/run-hook-providers.js";
 import { editTarget } from "../core/telemetry/collection/statusline.js";
 import { livePollingOn } from "../core/telemetry/config.js";
 import { nowIso } from "../core/types.js";
-import { commandOnPath } from "./path.js";
 
 export interface TelemetryDefaultPreview {
   action: "would_enable" | "already_configured" | "skipped";
@@ -72,18 +71,6 @@ export interface InstallDefaultsResult {
 
 function commandWord(value: string): string {
   return /^[A-Za-z0-9_./~-]+$/.test(value) ? value : shellQuote(value);
-}
-
-function directoryExists(path: string): boolean {
-  try {
-    return existsSync(path) && statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-function installed(provider: HookProvider, env: NodeJS.ProcessEnv): boolean {
-  return directoryExists(provider.userRoot(env)) && (provider.executable === undefined || commandOnPath(provider.executable, { env }));
 }
 
 function readSettingsObject(path: string): Record<string, unknown> {
@@ -141,7 +128,7 @@ function previewDetectedUserHooks(home: string, env: NodeJS.ProcessEnv, enabled:
   if (!enabled) return [];
   const results: HookDefaultPreview[] = [];
   for (const provider of Object.values(HOOK_PROVIDERS)) {
-    if (!installed(provider, env)) continue;
+    if (!agentInstalled(provider, env)) continue;
     const settingsPath = provider.settingsPath("user", "", env);
     if (settingsPath === null) continue;
     const mode = defaultHookModeFor(provider);
@@ -174,7 +161,7 @@ function installDetectedUserHooks(home: string, staple: string, env: NodeJS.Proc
   if (!enabled) return [];
   const results: HookDefaultResult[] = [];
   for (const provider of Object.values(HOOK_PROVIDERS)) {
-    if (!installed(provider, env)) continue;
+    if (!agentInstalled(provider, env)) continue;
     const settingsPath = provider.settingsPath("user", "", env);
     if (settingsPath === null) continue;
     const mode = defaultHookModeFor(provider);

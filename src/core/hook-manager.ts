@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../config/atomic.js";
 import { stapleHome, userHome as osUserHome } from "../config/home.js";
 import { defaultBinDir, launcherPath } from "../install/launcher.js";
+import { commandOnPath } from "../install/path.js";
 import { fileDigest, hookReadiness, readHookLog, readSettingsObject, recordProbe, type HookReadinessState, type HookRequirement, type StoredProbe } from "./hook-health.js";
 import { forgetInstall, managedEntry, rememberInstall, type HookMode } from "./hook-installation.js";
 import { shellQuote } from "./run-driver.js";
@@ -108,6 +109,11 @@ function isDir(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Whether this agent CLI is on the machine: its user directory, and its executable where that directory proves nothing. */
+export function agentInstalled(provider: HookProvider, env: NodeJS.ProcessEnv): boolean {
+  return isDir(provider.userRoot(env)) && (provider.executable === undefined || commandOnPath(provider.executable, { env }));
 }
 
 function sha256(text: string): string {
@@ -394,7 +400,7 @@ export function managedHookRow(
 ): ManagedHookRow {
   const home = options.home ?? stapleHome();
   const env = options.env ?? process.env;
-  const detected = isDir(provider.userRoot(env));
+  const detected = agentInstalled(provider, env);
   const settingsPath = provider.settingsPath("user", "", env);
   let read = hookReadiness(provider, settingsPath, home);
   // A probe is kept until the settings file changes, so opening the page again runs nothing.

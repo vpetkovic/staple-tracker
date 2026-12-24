@@ -2968,7 +2968,8 @@ server.registerTool(
       const store = storeFor(ws);
       const who = requireActor(actor, author);
       const { comment, replayed } = store.addCommentResult(ref, body, who, author_type ?? "agent", { idempotencyKey: idempotency_key });
-      attachHolderSession(store, ref, who, { clientName: server.server.getClientVersion()?.name });
+      // A replay writes nothing now, so it says nothing about who holds the ticket now.
+      if (!replayed) attachHolderSession(store, ref, who, { clientName: server.server.getClientVersion()?.name });
       return { ...comment, replayed, ...worklogNudge(store, ref, comment.author) };
     }),
 );

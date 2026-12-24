@@ -151,6 +151,7 @@ export function hookReadiness(provider: HookProvider, path: string | null, home 
     requirements: [],
     next: "",
   };
+  let pairingsUnreadable = false;
   try {
     if (path !== null && existsSync(path)) {
       const settings = readSettingsObject(path);
@@ -159,7 +160,13 @@ export function hookReadiness(provider: HookProvider, path: string | null, home 
         const log = readHookLog(provider, entry.id, home);
         const current = log.lastProbe && [undefined, fileDigest(path)].includes(log.lastProbe.settingsDigest);
         read = { ...read, configured: true, managed: true, mode: entry.mode, log, probe: (current && log.lastProbe) || null };
-        if (entry.mode === "assist") read.sessions = recentSessions(entry.id);
+        if (entry.mode === "assist") {
+          try {
+            read.sessions = recentSessions(entry.id, home);
+          } catch {
+            pairingsUnreadable = true;
+          }
+        }
       } else if (mergeHook(provider, settings, `staple run hook ${provider.command}`) === null) {
         read = { ...read, configured: true, mode: "manual", state: "manual", log: readHookLog(provider, undefined, home) };
       }
@@ -175,13 +182,16 @@ export function hookReadiness(provider: HookProvider, path: string | null, home 
     // Several recent sessions are not a fault of the hook, and which one works a ticket is
     // read from the ticket's own attempt: only `pair` needs a session code (said in `next`).
     read.state =
-      read.probe?.ok === false || lastDeliveryFailed(read.log) ? "failing"
+      pairingsUnreadable ? "invalid"
+      : read.probe?.ok === false || lastDeliveryFailed(read.log) ? "failing"
       : read.sessions.some((session) => session.paired) ? "bound"
       : lastDelivery !== null ? "active"
       : read.requirements.some((requirement) => !requirement.satisfied) ? "needs_trust"
       : "ready";
   }
-  read.next = nextStep(provider, read);
+  read.next = pairingsUnreadable
+    ? "The session list (hook-pairings.json in the Staple home) can't be read, so no session can connect. Move that file aside, then end a turn. Pair again for reminders."
+    : nextStep(provider, read);
   return read;
 }
 

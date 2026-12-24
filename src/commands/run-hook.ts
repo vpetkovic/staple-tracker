@@ -328,7 +328,8 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
     if (values.assist !== undefined) {
       delivered = delivered && event !== null && !event.subagent && !process.env.STAPLE_RUN_TICKET && provider.assistDelivery?.(payload, event, process.env) === true;
     }
-    if (event === null || values.observe !== undefined) {
+    // An assist hook acts only on evidence of a real stop: anything else could claim a pending binding or take a ticket.
+    if (event === null || values.observe !== undefined || (values.assist !== undefined && !delivered)) {
       verdict = { action: "allow", why: "unbound", message: null };
     } else {
       // Assist asks too: a session bound to a run was handed that run's tickets, whatever installed the hook.
@@ -343,7 +344,7 @@ function runStopHook(provider: HookProvider, rest: string[]): void {
           return { store, runs: store.runs() };
         },
       });
-      if (values.assist !== undefined && delivered) {
+      if (values.assist !== undefined) {
         if (verdict.why === "unbound") {
           stage = "pairing";
           verdict = assistStop(provider, values.assist, event, limits, reportedModel);

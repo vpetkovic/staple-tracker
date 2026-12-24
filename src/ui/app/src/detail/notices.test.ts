@@ -10,7 +10,7 @@ const gate: IssueGate = {
 };
 const agentSession: AgentSession = {
   state: "connected", ref: "session", checkpoint: "current", provider: "test", model: null,
-  code: null, reminders: false, seen: null, usage: null,
+  code: null, assist: null, reminders: false, seen: null, usage: null,
 };
 const hold = { owner: "Ada", action: "confirm plan" };
 const feedback = { kind: "refused" as const, refusal: { code: "conflict", message: "busy", blockers: ["A-1"], retryable: true, fromServer: true } };

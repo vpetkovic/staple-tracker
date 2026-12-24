@@ -12,7 +12,7 @@
  * The pieces sit in different places per layout (header or phone dock), so
  * they share one controller from `useIssueActions`: one busy latch and one refusal.
  */
-import { SESSION_WORDS } from "@/lib/agent-session";
+import { sessionWords } from "@/lib/agent-session";
 import { labEnabled } from "@/lib/labs";
 import { openRelate } from "@/lib/shell-events";
 import { Bot, Check, ChevronDown, CircleAlert, Copy, Ellipsis, GitFork, GitMerge, Hand, Hourglass, Info, Loader2, LogOut, MessageSquare, Radio, RotateCcw, ShieldCheck, UserRoundCheck, X } from "lucide-react";
@@ -814,8 +814,8 @@ function AutopilotLine({ mark }: { mark: AutopilotMark }) {
 
 /** The agent session on this ticket: who, whether it is connected, and what its checkpoint still needs. */
 export function SessionLine({ session }: { session: NonNullable<IssueDetail["agentSession"]> }) {
-  const { provider, model, code, checkpoint, usage, state } = session;
-  const { label, hint } = SESSION_WORDS[state];
+  const { provider, model, code, checkpoint, usage } = session;
+  const { label, hint, live } = sessionWords(session);
   const needsCheckpoint = checkpoint && checkpoint !== "current";
   const lines = [
     needsCheckpoint ? `Checkpoint ${checkpoint}: capture Done, Next and Files touched for ${session.ref} (staple checkpoint --help).` : null,
@@ -824,7 +824,7 @@ export function SessionLine({ session }: { session: NonNullable<IssueDetail["age
   ].filter(Boolean);
   return (
     <DetailNotice
-      tone={state === "connected" ? "live" : "neutral"}
+      tone={live ? "live" : "neutral"}
       icon={<Bot />}
       data-agent-session=""
       title={
