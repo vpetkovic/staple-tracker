@@ -507,7 +507,7 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
     ["telemetry", "Settings: Usage", "usage budget telemetry claude codex plan limits tracking"],
     ["updates", "Settings: Updates", "update version channel nightly skills history roll back"],
     ["computers", "Settings: Your computers", "update policy other computers devices machines versions"],
-    ["cloud", "Settings: Cloud account", "cloud sync hub connect devices backup"],
+    ["cloud", "Settings: Sync overview", "cloud sync hub connect devices backup account"],
     ["statuses", "Settings: Statuses", "statuses status vocabulary workflow states"],
     ["labs", "Settings: Labs", "labs experiments experimental try beta preview features"],
   ] as const) {

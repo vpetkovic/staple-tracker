@@ -334,9 +334,8 @@ describe("the Settings nav and the Labs route", () => {
   });
 
   it("never lands on Labs, and opens on it from ?settings=labs with no workspace chosen", () => {
-    expect(landingCategory(categories, true)).not.toBe("labs");
-    expect(landingCategory(categories, false)).not.toBe("labs");
-    expect(resolveCategory(categories, "labs", false)).toBe("labs");
+    expect(landingCategory(categories)).not.toBe("labs");
+    expect(resolveCategory(categories, "labs")).toBe("labs");
     expect(LABS_CATEGORY.scope).toBe("global");
   });
 
@@ -386,10 +385,13 @@ describe("the Settings nav and the Labs route", () => {
 });
 
 describe("the nav's workspace picker", () => {
-  it("shows its value at the rows' 13px on a desk, not the primitive's 14px", async () => {
+  it("shows its value at the rows' own size: 13px on a desk and 14px on a phone, never the primitive's", async () => {
     const { readFileSync } = await import("node:fs");
     const source = readFileSync(new URL("../SettingsDialog.tsx", import.meta.url), "utf8");
-    const trigger = /<SelectTrigger\s+data-settings-target[\s\S]*?className="([^"]+)"/.exec(source)?.[1] ?? "";
-    expect(trigger).toContain("md:text-body");
+    const trigger = /<SelectTrigger\s+data-settings-target[\s\S]*?className=\{cn\(([\s\S]*?)\)\}/.exec(source)?.[1] ?? "";
+    const [phone = "", desk = ""] = trigger.split("stacked")[1]?.split(/\n\s*:/) ?? [];
+    // A size class at `md:` too, so the primitive's `md:text-sm` never wins at either width.
+    expect(desk).toContain("h-8 text-body md:text-body");
+    expect(phone).toContain("h-9 text-[14px] md:text-[14px]");
   });
 });

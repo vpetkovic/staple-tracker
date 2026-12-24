@@ -149,7 +149,7 @@ model, plan files, saved filters) is edited on its own page, and the `labs`
 category holds only the generated `labs.<id>` keys, which the shell draws in its
 own Labs section rather than as fields. The web Settings sheet adds its own
 sections beside them for things that are not registry settings (Sync & sharing's
-*This workspace*, *All workspaces* and *Workspace list backup*, and Usage), and draws the `labs` category
+*Workspace sync*, *Sync overview* and *Workspace list backup*, and Usage), and draws the `labs` category
 as its own Labs section, which also holds this computer's experiments from
 `config.json`, so both scopes are on one page (see
 `src/ui/app/src/settings/settings-shell.ts`). Adding a setting or a registry

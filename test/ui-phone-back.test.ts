@@ -456,6 +456,31 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     await settings.context.close();
   }, 45_000);
 
+  it("Settings in a short window: a deep link to a section low in the list brings its row into view", async () => {
+    const { page: p, context } = await page("/?ws=alpha&view=tasks&settings=labs", { viewport: { width: 1024, height: 480 } });
+    await settle(p, 800);
+    const row = await p.evaluate(() => {
+      const nav = document.querySelector('nav[aria-label="Settings categories"]')!;
+      const labs = nav.querySelector('[data-settings-category="labs"]')!;
+      const list = nav.getBoundingClientRect();
+      const box = labs.getBoundingClientRect();
+      return { focused: document.activeElement === labs, inView: box.top >= list.top && box.bottom <= list.bottom };
+    });
+    expect(row).toEqual({ focused: true, inView: true });
+    await context.close();
+  });
+
+  it("Settings on a phone with no workspace chosen: the page's picker shows its whole prompt", async () => {
+    const { page: p, context } = await page("/?view=tasks&settings=statuses");
+    await settle(p, 800);
+    const prompt = await p.evaluate(() => {
+      const value = document.querySelector("[data-settings-content] [data-settings-target] [data-slot=select-value]")?.parentElement;
+      return value ? { text: value.textContent, clipped: value.scrollWidth > value.clientWidth } : null;
+    });
+    expect(prompt).toEqual({ text: "Choose workspace…", clipped: false });
+    await context.close();
+  });
+
   it("Settings: Back over unsaved edits asks, as the X does; Keep stays, Discard closes and leaves no dead step", async () => {
     const { page: p, context } = await page("/?ws=alpha&view=tasks");
     await tapView(p, "graph");

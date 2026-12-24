@@ -9,10 +9,12 @@
  * ── THE NAV IS THE PLACEMENT TABLE ────────────────────────────────────────────────────
  *
  * Groups and their sections come from `settingsNav` (settings-shell.ts), in its order: the
- * shell never decides where a section sits or what it is called. A group marked `picker`
- * carries the workspace picker in its heading, because that is the group the picker scopes;
- * a per-workspace section sitting in any OTHER group wears the workspace's name on its row,
- * so a mixed group still says which rows follow the picker.
+ * shell never decides where a section sits or what it is called. Every group has a plain
+ * heading that labels it. A group marked `picker` carries the workspace picker on a row of
+ * its own under that heading, because that is the group the picker scopes: beside the
+ * heading it read as a field's label and the group as uncategorized. A per-workspace section
+ * sitting in any OTHER group wears the workspace's name on its row, so a mixed group still
+ * says which rows follow the picker.
  *
  * ── ONE LAYOUT, TWO ARRANGEMENTS ──────────────────────────────────────────────────────
  *
@@ -141,9 +143,10 @@ export function SettingsShell({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const focusActiveNav = () => {
-    navRef.current
-      ?.querySelector<HTMLButtonElement>(`[data-settings-category="${active ?? ""}"]`)
-      ?.focus({ preventScroll: true });
+    const row = navRef.current?.querySelector<HTMLButtonElement>(`[data-settings-category="${active ?? ""}"]`);
+    row?.focus({ preventScroll: true });
+    // The list scrolls in a short window: a row low in it is brought into view, and nothing else moves.
+    row?.scrollIntoView({ block: "nearest" });
   };
   /**
    * On a phone the list opens with nothing focused — a focus ring on the first row of a
@@ -215,19 +218,21 @@ export function SettingsShell({
         </div>
       )}
       {settingsNav(categories).map(({ group, categories: rows }) => (
-        <div key={group.id} data-settings-group={group.id} className="px-2 pt-3">
+        <div key={group.id} data-settings-group={group.id} role="group" aria-labelledby={`settings-group-${group.id}`} className="px-2 pt-3">
           <div className="flex h-7 items-center justify-between gap-2 pr-1 pl-2">
-            <span className="shrink-0 text-label font-medium text-text-tertiary">{group.heading}</span>
-            {group.picker ? (
-              workspacePicker ? (
-                <span data-settings-workspace-picker className="min-w-0 flex-1">
-                  {workspacePicker}
-                </span>
-              ) : scope.workspace ? (
-                <span className="truncate text-label text-text-secondary">{scope.workspace}</span>
-              ) : null
+            <span id={`settings-group-${group.id}`} className="shrink-0 text-label font-medium text-text-tertiary">
+              {group.heading}
+            </span>
+            {/* One workspace, nothing to pick: its name, quietly. */}
+            {group.picker && !workspacePicker && scope.workspace ? (
+              <span className="truncate text-label text-text-secondary">{scope.workspace}</span>
             ) : null}
           </div>
+          {group.picker && workspacePicker ? (
+            <div data-settings-workspace-picker className="mb-1.5">
+              {workspacePicker}
+            </div>
+          ) : null}
           <ul className="m-0 mt-0.5 flex list-none flex-col gap-px p-0">
             {rows.map((category) => {
               const selected = category.id === active;
@@ -306,7 +311,8 @@ export function SettingsShell({
             {settingsName(current)}
           </h3>
           {stacked && current.scope === "workspace" && workspacePicker ? (
-            <span data-settings-workspace-picker className="w-44 max-w-full">
+            // Wide enough for "Choose workspace…" beside its folder and chevron.
+            <span data-settings-workspace-picker className="w-56 max-w-full">
               {workspacePicker}
             </span>
           ) : (
