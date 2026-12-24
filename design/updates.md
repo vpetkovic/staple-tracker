@@ -667,8 +667,8 @@ tailnet phone:
   honestly whether any workspace migrated and that database migrations are not
   undone.
 - **Settings sections:** `Settings → This computer → Updates` (after General)
-  and `Settings → Sync & sharing → Your computers` (between All workspaces and
-  Workspace list backup). Add `info` tone to `StateChip`.
+  and `Settings → Sync & sharing → Your computers` (last, after Workspace list
+  backup). Add `info` tone to `StateChip`.
 - **Phone / tailnet:** The `More` tab shows a dot whenever any row inside More
   carries a mark; `More → This computer` places the update row first; mobile
   What's new names the host computer (`Installs on <host>, the computer this

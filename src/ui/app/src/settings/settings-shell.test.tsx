@@ -159,19 +159,29 @@ describe("the navigation is the registry", () => {
     expect(html).toContain('data-settings-category="machine"');
   });
 
-  it("lists the workspace's sections first, and the computer's under their own heading below", () => {
+  // DELIBERATELY CHANGED: the workspace's sections used to come first. The computer's do now:
+  // they open from anywhere, and the sheet is itself a computer-wide page.
+  it("lists the computer's sections first, and the workspace's under their own heading below", () => {
     const html = render();
-    const workspace = html.indexOf('data-settings-group="workspace"');
     const computer = html.indexOf('data-settings-group="computer"');
-    expect(workspace).toBeGreaterThan(-1);
-    expect(computer).toBeGreaterThan(workspace);
-    // Every workspace section (an unplaced one included) sits under the first group; the
-    // registry's "This machine" reads as "General" under This computer.
+    const workspace = html.indexOf('data-settings-group="workspace"');
+    expect(computer).toBeGreaterThan(-1);
+    expect(workspace).toBeGreaterThan(computer);
+    // The registry's "This machine" reads as "General" under This computer; every workspace
+    // section (an unplaced one included) sits under Workspace.
+    expect(html.indexOf("General")).toBeGreaterThan(computer);
+    expect(html.indexOf("General")).toBeLessThan(workspace);
     for (const label of ["Statuses", "Task types", "Pigeon lofts"]) {
       expect(html.indexOf(label)).toBeGreaterThan(workspace);
-      expect(html.indexOf(label)).toBeLessThan(computer);
     }
-    expect(html.lastIndexOf("General")).toBeGreaterThan(computer);
+  });
+
+  it("labels each group with its heading, for assistive tech", () => {
+    const html = render();
+    for (const [id, heading] of [["computer", "This computer"], ["workspace", "Workspace"]]) {
+      expect(html).toMatch(new RegExp(`<div[^>]*data-settings-group="${id}"[^>]*role="group"[^>]*aria-labelledby="settings-group-${id}"`));
+      expect(html).toMatch(new RegExp(`<span[^>]*id="settings-group-${id}"[^>]*>${heading}</span>`));
+    }
   });
 
   it("marks the selected section and renders only its content, saying which workspace it applies to", () => {
@@ -188,15 +198,22 @@ describe("the navigation is the registry", () => {
     expect(appliesToText("workspace", "")).toBe("Applies to one workspace at a time");
   });
 
-  // DELIBERATELY CHANGED: the picker used to sit inside each per-workspace page. It now sits
-  // where it scopes: the heading of the group marked `picker` on a desk, and the head of a
-  // per-workspace page on a phone, where the list is another screen.
-  it("puts the workspace picker in its group's heading on a desk, and at the head of a per-workspace page on a phone", () => {
+  // DELIBERATELY CHANGED: the picker used to sit inside each per-workspace page, then beside
+  // the heading of the group marked `picker`, where it turned the heading into a field label
+  // and left the group reading as uncategorized. It is now a row of its own under that
+  // heading on a desk, and heads a per-workspace page on a phone, where the list is another screen.
+  it("puts the workspace picker on its own row under its group's heading on a desk, and at the head of a per-workspace page on a phone", () => {
     const picker = <select data-testid="picker" />;
     const page = (html: string) => html.slice(html.indexOf("data-settings-content"));
     const desk = render({ active: "statuses", workspacePicker: picker });
     expect(desk).toMatch(/<nav[\s\S]*data-settings-workspace-picker[\s\S]*<\/nav>/);
     expect(desk.indexOf('data-testid="picker"')).toBeLessThan(desk.indexOf('data-settings-category="statuses"'));
+    // The heading's own row closes before the picker starts: the heading stands alone, like every other group's.
+    const heading = desk.indexOf('id="settings-group-workspace"');
+    expect(heading).toBeGreaterThan(-1);
+    expect(desk.slice(heading, desk.indexOf("data-settings-workspace-picker"))).toContain("</span></div>");
+    // One workspace and no picker: its name sits quietly beside the heading.
+    expect(render({ active: "statuses" })).toMatch(/id="settings-group-workspace"[^>]*>Workspace<\/span><span[^>]*>staple<\/span>/);
     expect(page(desk)).not.toContain("data-settings-workspace-picker");
     const phone = render({ layout: "stacked", pane: "content", active: "statuses", workspacePicker: picker });
     expect(page(phone)).toContain("data-settings-workspace-picker");
@@ -288,11 +305,11 @@ describe("the route", () => {
     });
   });
 
-  it("a deep link focuses its category; an unknown or bare one lands on the first", () => {
+  it("a deep link focuses its category; an unknown or bare one lands on General", () => {
     expect(resolveCategory(CATEGORIES, "kinds")).toBe("kinds");
     expect(resolveCategory(CATEGORIES, "pigeons")).toBe("pigeons");
-    expect(resolveCategory(CATEGORIES, "")).toBe("statuses");
-    expect(resolveCategory(CATEGORIES, "nope")).toBe("statuses");
+    expect(resolveCategory(CATEGORIES, "")).toBe("machine");
+    expect(resolveCategory(CATEGORIES, "nope")).toBe("machine");
     expect(resolveCategory([], "kinds")).toBeNull();
   });
 
@@ -418,9 +435,9 @@ describe("the sections split out of Cloud", () => {
     expect(withShellCategories(merged)).toEqual(merged);
 
     const html = render({ categories: merged, active: "integrations", scope: { ...SCOPE, workspace: "staple" }, workspacePicker: <div data-testid="picker" /> });
-    expect(html).toMatch(/data-settings-group="workspace"[\s\S]*data-settings-group="computer"[\s\S]*data-settings-category="integrations"/);
+    expect(html).toMatch(/data-settings-group="computer"[\s\S]*data-settings-category="integrations"[\s\S]*data-settings-group="workspace"/);
     expect(html).not.toContain("Applies to staple only");
-    // The picker lives in the Workspace group's heading now; Integrations' own page still has none.
+    // The picker lives under the Workspace heading now; Integrations' own page still has none.
     expect(html.slice(html.indexOf("data-settings-content"))).not.toContain("data-settings-workspace-picker");
   });
 });
@@ -453,24 +470,26 @@ describe("the navigation is the placement table", () => {
   ];
   const sheet = () => withShellCategories([...SERVED, CLOUD_CATEGORY, TELEMETRY_CATEGORY]);
 
-  it("is the approved arrangement: Workspace, Sync & sharing, This computer, Experimental", () => {
+  it("is the approved arrangement: This computer, Workspace, Sync & sharing, Experimental", () => {
     expect(settingsNav(sheet()).map(({ group, categories }) => [group.id, categories.map((c) => c.id)])).toEqual([
-      ["workspace", ["statuses", "kinds", "queue"]],
-      ["sync", ["workspace-cloud", "members", "cloud", "computers", "hub-registry"]],
       ["computer", ["machine", "updates", "integrations", "telemetry"]],
+      ["workspace", ["statuses", "kinds", "queue"]],
+      // Directly under Workspace, so the picker sits above every row it governs: the picked
+      // workspace's rows, then this computer's, then the sync service's.
+      ["sync", ["workspace-cloud", "members", "cloud", "hub-registry", "computers"]],
       // Its own group, last: half of Labs syncs to other people and half never leaves the machine.
       ["labs", ["labs"]],
     ]);
     // And the flat list is the nav read top to bottom, so "the first section" means the first one shown.
     expect(sheet().map((c) => c.id)).toEqual([
-      "statuses", "kinds", "queue",
-      "workspace-cloud", "members", "cloud", "computers", "hub-registry",
       "machine", "updates", "integrations", "telemetry",
+      "statuses", "kinds", "queue",
+      "workspace-cloud", "members", "cloud", "hub-registry", "computers",
       "labs",
     ]);
-    expect(settingsNav(sheet())[0]!.group.picker).toBe(true);
+    expect(settingsNav(sheet()).map(({ group }) => group.picker === true)).toEqual([false, true, false, false]);
     // Scope stays physical inside the mixed group.
-    expect(settingsNav(sheet())[1]!.categories.map((c) => c.scope)).toEqual(["workspace", "workspace", "global", "global", "global"]);
+    expect(settingsNav(sheet())[2]!.categories.map((c) => c.scope)).toEqual(["workspace", "workspace", "global", "global", "global"]);
   });
 
   it("always lists Updates and Your computers, with or without a workspace, on a desk and on a phone", () => {
@@ -483,6 +502,15 @@ describe("the navigation is the placement table", () => {
         expect(group("sync")).toContain('data-settings-category="computers"');
       }
     }
+  });
+
+  it("orders Workspace by what the work is, then how it is picked up, and names the sync pages for what they do", () => {
+    const unified = withShellCategories([...SERVED, CLOUD_CATEGORY, TELEMETRY_CATEGORY], { unifiedWorkflow: true });
+    expect(settingsNav(unified)[1]!.categories.map((c) => c.id)).toEqual(["statuses", "kinds", "projects", "queue"]);
+    // A phone shows a section's name with no group heading above it, so the name says sync itself.
+    const names = Object.fromEntries(unified.map((c) => [c.id, settingsName(c)]));
+    expect(names["workspace-cloud"]).toBe("Workspace sync");
+    expect(names.cloud).toBe("Sync overview");
   });
 
   it("regroups as data: N groups, a mixed-scope group, labels from the table", () => {
@@ -522,18 +550,18 @@ describe("the navigation is the placement table", () => {
     expect(placementOf(category("kinds", { order: 20 }), { kinds: { group: "nope", order: 1 } }, groups).group).toBe("workspace");
   });
 
-  it("lands on the first workspace section with a target, else the first section about the computer", () => {
-    expect(landingCategory(sheet(), true)).toBe("statuses");
-    // No workspace: General, the first of This computer, not All workspaces (first in nav
-    // order that needs none, and the heaviest page).
-    expect(landingCategory(sheet(), false)).toBe("machine");
-    expect(resolveCategory(sheet(), "", false)).toBe("machine");
-    expect(resolveCategory(sheet(), "nope", false)).toBe("machine");
+  // DELIBERATELY CHANGED: with a workspace in scope the sheet used to land on Statuses and
+  // without one on General, so it opened on a different page depending on where you were.
+  it("lands on General, the first section about the computer, whether or not a workspace is chosen", () => {
+    expect(landingCategory(sheet())).toBe("machine");
+    expect(resolveCategory(sheet(), "")).toBe("machine");
+    expect(resolveCategory(sheet(), "nope")).toBe("machine");
     // With nothing in the computer's group, the first section that needs no workspace.
-    expect(landingCategory(sheet().filter((c) => !["machine", "updates", "integrations", "telemetry"].includes(c.id)), false)).toBe("cloud");
-    expect(resolveCategory(sheet(), "nope", true)).toBe("statuses");
+    expect(landingCategory(sheet().filter((c) => !["machine", "updates", "integrations", "telemetry"].includes(c.id)))).toBe("cloud");
+    // With nothing about the computer at all, the first section shown.
+    expect(landingCategory(sheet().filter((c) => c.scope === "workspace"))).toBe("statuses");
     // Before the registry loads there is nothing to land on.
-    expect(landingCategory([], true)).toBeNull();
+    expect(landingCategory([])).toBeNull();
   });
 
   it("answers a renamed id with the new one", () => {

@@ -386,9 +386,9 @@ describe("a category nothing was written for reaches the page by being registere
     expect(markup).toContain('data-settings-category="verification"');
     expect(markup).toContain("Verification");
     // A workspace category the placement table does not name closes the Workspace group,
-    // before the computer's sections: registering it is all it takes to be listed.
+    // after the computer's sections: registering it is all it takes to be listed.
+    expect(markup.indexOf('data-settings-group="workspace"')).toBeGreaterThan(markup.indexOf('data-settings-group="computer"'));
     expect(markup.indexOf("Verification")).toBeGreaterThan(markup.indexOf('data-settings-group="workspace"'));
-    expect(markup.indexOf("Verification")).toBeLessThan(markup.indexOf('data-settings-group="computer"'));
     // …selected, with its scope line naming the workspace it applies to…
     expect(markup).toContain('data-settings-category="verification" aria-current="page"');
     // DELIBERATELY CHANGED: the page header names what the section applies to in a chip (the

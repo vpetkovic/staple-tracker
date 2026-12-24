@@ -49,7 +49,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, Folder, RefreshCw } from "lucide-react";
 import { Notice } from "./page/blocks";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiError, putSettings } from "@/lib/api";
@@ -275,7 +275,7 @@ export function SettingsDialog({
    * registry: nothing they hold ever travels on `/api/settings`.
    */
   const categories = withShellCategories(withTelemetryCategory(withCloudCategory(page.registry.categories)), { unifiedWorkflow: unifiedWorkflowOn(session.labs) });
-  const active = resolveCategory(categories, category, target !== "");
+  const active = resolveCategory(categories, category);
 
   const stacked = useStacked();
   const layout = stacked ? "stacked" : "two-pane";
@@ -356,15 +356,28 @@ export function SettingsDialog({
     },
     [guard, onWorkspaceChange, target],
   );
-  // Compact: it sits in the Workspace group's heading on a desk and heads the page on a phone.
+  // A row of the list: under the Workspace heading in the nav, its folder on the section icons'
+  // line, and at the head of the page on a phone. Drawn at the rows' own height and text size
+  // (32px on a desk, 36px on a phone), with 44px of touch through the area round it.
   const workspacePicker = asksForWorkspace(session) ? (
     <Select value={target || undefined} onValueChange={chooseWorkspace}>
       <SelectTrigger
         data-settings-target
         aria-label="Workspace these settings change"
-        className="relative h-7 min-h-0 w-full gap-1 px-2 text-body md:text-body before:absolute before:-inset-y-1 before:inset-x-0 pointer-coarse:before:-inset-y-2 data-[size=default]:h-7"
+        className={cn(
+          "relative min-h-0 w-full gap-2 rounded-lg px-[7px] shadow-none before:absolute before:inset-x-0",
+          stacked
+            ? "h-9 text-[14px] md:text-[14px] before:-inset-y-[5px] data-[size=default]:h-9"
+            : "h-8 text-body md:text-body before:-inset-y-1 pointer-coarse:before:-inset-y-[7px] data-[size=default]:h-8",
+        )}
       >
-        <SelectValue placeholder="Choose…" />
+        <span className="flex min-w-0 items-center gap-2.5">
+          <Folder aria-hidden className="size-4 shrink-0 text-text-tertiary" />
+          {/* Radix drops a class on the value itself, so the wrapper is what truncates a long name. */}
+          <span className="min-w-0 truncate">
+            <SelectValue placeholder="Choose workspace…" />
+          </span>
+        </span>
       </SelectTrigger>
       <SelectContent position="popper" align="start">
         {session.workspaces.map((entry) => (
@@ -414,6 +427,8 @@ export function SettingsDialog({
             if (!button) return;
             event.preventDefault();
             button.focus({ preventScroll: true });
+            // A deep link to a row low in the list, in a short window: bring the row into view.
+            button.scrollIntoView({ block: "nearest" });
           }}
         >
           <SettingsShell
