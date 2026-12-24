@@ -1094,9 +1094,23 @@ Workspace
   migrate [--dir p] [--yes]             move a legacy .tasks/tasks.db workspace to
               .staple/staple.db, or resume one a crash interrupted; previews and
               exits 2 without --yes; the legacy database is retained, never deleted
-  install [status] [--from p] [--yes] [--update-path] [--rollback]
+  install [status] [--from p] [--yes] [--update-path] [--check-updates] [--rollback]
               install/switch a user-owned staple runtime under <home>/runtime;
               previews and exits 2 without --yes; PATH edits need --update-path
+  update status                         local version, consent, releases and blockers (offline)
+  update check [--channel stable|nightly]  check once without enabling daily checks
+  update [--to v] [--channel stable|nightly] [--when-idle] [--no-restart] [--no-skills]
+              [--replace-modified] [--progress-file path] [--trigger settings|rail|cli|policy] [--yes]
+              preview and exit 2, or install with --yes
+  update history [--limit N]            recent updates, newest first
+  update rollback [--no-restart] [--yes]  preview or restore the previous runtime
+  update prune [--yes]                  preview or prune older versions
+  update skip <version|clear>           skip a release or undo a skip
+  update snooze [--for 1d|clear]        pause or resume notifications
+  update cancel                         cancel before the runtime switch
+  update fleet status [--refresh]       cached computers, or contact the service
+  update fleet policy set [--mode off|notify|auto] [--channel stable|nightly]
+              [--target latest|version] [--window HH:MM-HH:MM|none] [--priority deviceId|none] [--trigger-all]
   skill status                          the Staple agent skill in Claude Code, Codex and
               ~/.agents, and in registered repositories (read-only there): managed,
               modified, adoptable, foreign or conflict
@@ -1871,6 +1885,13 @@ async function main() {
   // Behind a Labs experiment that is off: refused before the command runs. Help never acts,
   // so a command with its own help page still answers it.
   if (!asksForHelp(rest)) requireFlag(command, rest);
+
+  // Ticket edits always name a status or paths. Machine updates have no workspace sync trigger.
+  if (command === "update" && !rest.some(arg => /^--(status|paths)(=|$)/.test(arg))) {
+    invocation = null;
+    const { runUpdateCommand } = await import("./commands/update.js");
+    return runUpdateCommand(rest);
+  }
 
   const common = {
     db: { type: "string" as const },

@@ -356,10 +356,12 @@ describe("read shapes", () => {
     });
   });
 
-  it("/api/poll returns an opaque change fingerprint", async () => {
+  it("/api/poll returns an opaque change fingerprint and runtime handshake", async () => {
     const body = (await (await get("/api/poll")).json()) as { fingerprint: string };
     // Single-workspace: no registryVersion (an all-workspaces server adds it).
-    expect(Object.keys(body)).toEqual(["fingerprint"]);
+    expect(Object.keys(body)).toEqual(["fingerprint", "runtime"]);
+    expect(body).toMatchObject({ runtime: { version: expect.any(String), channel: expect.any(String),
+      state: expect.any(String), restartAnnounced: null } });
     expect(typeof body.fingerprint).toBe("string");
   });
 });

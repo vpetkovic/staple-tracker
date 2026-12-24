@@ -13,7 +13,9 @@ import { computeUpdatePreflight, isHostIdle, runLocalUpdate } from "../src/core/
 import { readUpdateHistory } from "../src/core/updates/history.js";
 import { acquireUpdateLock, readUpdateLock, STALE_LOCK_MS } from "../src/core/updates/lock.js";
 import { listInstalledVersions, pruneRetainedVersions } from "../src/core/updates/retention.js";
-import { readUpdateState } from "../src/core/updates/state.js";
+import { cancelUpdate, writeProgress } from "../src/core/updates/progress.js";
+import { buildUpdateStatus } from "../src/core/updates/status.js";
+import { readUpdateState, writeUpdateState } from "../src/core/updates/state.js";
 import { readCurrent, writeCurrent } from "../src/install/current.js";
 import { installLauncher } from "../src/install/launcher.js";
 import { currentPath, relativeEntrypoint, versionDir } from "../src/install/types.js";
@@ -402,4 +404,91 @@ it("distinguishes a synced checkout from a local claim when deciding whether the
     live.exec("UPDATE attempts SET device_id = NULL");
     expect(computeUpdatePreflight(options).isHostIdle).toBe(false);
   } finally { live.close(); }
+});
+
+it("projects consent, availability, preparation, cutover and recovery onto the managed status", () => {
+  const home = scratch(), options = installed(home);
+  const state = () => buildUpdateStatus(home, options.current, options).state;
+  expect(state()).toBe("unasked");
+  updateConfig(home, { updates: { check: false } });
+  expect(state()).toBe("off");
+  updateConfig(home, { updates: { check: true } });
+  expect(state()).toBe("current");
+  const available = { ...readUpdateState(home), latestByChannel: { stable: candidate } };
+  writeUpdateState(home, available);
+  expect(state()).toBe("available");
+  writeUpdateState(home, { ...available, skippedVersion: candidate.version });
+  expect(state()).toBe("skipped");
+  writeUpdateState(home, { ...available, consecutiveFailures: 1 });
+  expect(state()).toBe("check_failed");
+  writeUpdateState(home, { ...available, latestByChannel: { stable: { ...candidate, engines: { node: ">=999" } } } });
+  expect(state()).toBe("blocked");
+  const lock = acquireUpdateLock(home, operation);
+  const job = { id: "job", targetVersion: candidate.version, state: "running" };
+  for (const [phase, expected] of [["download", "downloading"], ["stage", "preparing"], ["switch", "switching"],
+    ["restart", "restarting"]] as const) {
+    writeProgress(home, { ...job, phase });
+    expect(state()).toBe(expected);
+  }
+  writeProgress(home, { ...job, phase: "restart", checkingHealth: true });
+  expect(state()).toBe("checking_health");
+  lock.release();
+  writeProgress(home, { ...job, phase: "rehearse", state: "failed" });
+  expect(state()).toBe("failed");
+  writeProgress(home, { ...job, phase: "rehearse", state: "waiting" });
+  writeUpdateState(home, { ...available, downloadedRelease: { version: candidate.version, path: "test", integrity: "test" } });
+  expect(state()).toBe("waiting");
+  writeProgress(home, { ...job, phase: "rehearse", state: "downloaded" });
+  expect(state()).toBe("ready");
+  writeUpdateState(home, { ...available, updatedBannerUntil: new Date(Date.now() + 60000).toISOString() });
+  expect(state()).toBe("updated");
+  writeUpdateState(home, { ...available, lastRollback: { updateId: job.id, at: new Date().toISOString(),
+    failedVersion: candidate.version, rolledBackTo: options.current.version, error: "health", migratedWorkspaces: [] } });
+  expect(state()).toBe("rolled_back");
+});
+
+it("keeps an idle job cancellable before switching and scopes its sentinel to that job", async () => {
+  const { options, home, progress } = await fixture();
+  const pending = runLocalUpdate({ ...options, waitForIdle: true, canInstall: () => false });
+  await vi.waitFor(() => expect(progress().state).toBe("waiting"), { timeout: 10000 });
+  const cancelled = cancelUpdate(home);
+  expect(await pending).toMatchObject({ id: cancelled.jobId, outcome: "cancelled" });
+  expect(readCurrent(home)?.version).toBe(options.current.version);
+  expect((await runLocalUpdate(options)).outcome).toBe("installed");
+}, 20000);
+
+it("recovers from orphaned running and waiting progress without hiding a pending runtime swap", () => {
+  const home = scratch(), options = installed(home);
+  const state = (now?: Date) => buildUpdateStatus(home, options.current, { ...options, now }).state;
+  const job = { id: "interrupted", targetVersion: candidate.version, phase: "rehearse" } as const;
+  const started = new Date();
+  const expired = new Date(+started + STALE_LOCK_MS);
+  for (const [progress, active] of [["running", "preparing"], ["waiting", "waiting"]] as const) {
+    writeProgress(home, { ...job, state: progress });
+    expect(state()).toBe("unasked");
+    const lock = acquireUpdateLock(home, { ...operation, now: started });
+    expect(state(started)).toBe(active);
+    expect(state(expired)).toBe("unasked");
+    lock.release();
+  }
+  writeProgress(home, { ...job, phase: "switch", state: "running" });
+  writeCurrent(home, { ...readCurrent(home)!, version: candidate.version, entrypoint: relativeEntrypoint(candidate.version) });
+  expect(state()).toBe("ready");
+});
+
+it("retires failed progress after skipping the target or installing it manually", () => {
+  const home = scratch(), options = installed(home);
+  const available = { ...readUpdateState(home), latestByChannel: { stable: candidate } };
+  writeUpdateState(home, available);
+  writeProgress(home, { id: "failed", targetVersion: candidate.version, phase: "download", state: "failed" });
+  expect(buildUpdateStatus(home, options.current, options).state).toBe("failed");
+  writeUpdateState(home, { ...available, skippedVersion: candidate.version });
+  expect(buildUpdateStatus(home, options.current, options).state).toBe("skipped");
+  writeUpdateState(home, available);
+  updateConfig(home, { updates: { check: true } });
+  const entrypoint = join(versionDir(home, candidate.version), "staple.mjs");
+  mkdirSync(versionDir(home, candidate.version));
+  writeFileSync(entrypoint, "");
+  writeCurrent(home, { ...readCurrent(home)!, version: candidate.version, entrypoint: relativeEntrypoint(candidate.version) });
+  expect(buildUpdateStatus(home, candidate, { ...options, entrypoint }).state).toBe("current");
 });

@@ -135,6 +135,7 @@ function parsePackument(raw: unknown, keepVersions: boolean) {
 interface CheckOptions extends RegistryOptions {
   current: BuildIdentity;
   manual?: boolean;
+  channel?: UpdateChannel;
   allowChannelSwitch?: boolean;
   now?: Date;
 }
@@ -188,10 +189,10 @@ export async function checkForUpdates(options: CheckOptions): Promise<ReturnType
     await active;
     const saved = readUpdateState(home);
     if (saved.registry !== registry || (config.followHub && !saved.releasesByVersion)) return checkForUpdates(options);
-    return manual ? cachedUpdate(saved, current, config.channel, options.allowChannelSwitch) : null;
+    return manual ? cachedUpdate(saved, current, options.channel ?? config.channel, options.allowChannelSwitch) : null;
   }
   if (!manual && !reserveCheck(home, now, registry)) return null;
-  const check = fetchUpdates(options, config, registry, now).finally(() => inFlight.delete(home));
+  const check = fetchUpdates(options, { ...config, channel: options.channel ?? config.channel }, registry, now).finally(() => inFlight.delete(home));
   inFlight.set(home, check);
   return check;
 }
@@ -236,4 +237,11 @@ export function startUpdateChecks(home: string, current: BuildIdentity) {
   const timer = setInterval(tick, 60 * 60 * 1000);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+/** A CLI preview may need uncached metadata. Never reserve a check or persist this lookup. */
+export async function lookupRelease(options: RegistryOptions, channel: UpdateChannel, version?: string) {
+  const response = await registryRequest(options, registryFor(options), "/staple-cli");
+  const cache = parsePackument(await registryJson(response, 32 * 1024 * 1024), !!version);
+  return version ? cache.releasesByVersion?.[version] : cache.latestByChannel[channel];
 }

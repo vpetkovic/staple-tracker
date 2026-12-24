@@ -1114,6 +1114,9 @@ describe("the UI server serves the whole page, connected or not, and calls nobod
         "/api/queue",
         "/api/settings",
         "/api/poll",
+        "/api/update",
+        "/api/update/progress",
+        "/api/update/fleet",
         // Budget collection: the status the web Settings reads (local files and hub.db).
         "/api/budget/collection",
         // Budget capture and bindings (config.json).
@@ -1843,4 +1846,12 @@ describe("machine-local fleet consent", () => {
       rmSync(scratch, { recursive: true, force: true });
     }
   });
+});
+
+
+it.each(["status", "history", "fleet status"])("update %s reads only local files", async verb => {
+  const result = await staple(["update", ...verb.split(" "), "--json"]);
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.violations).toEqual([]);
+  JSON.parse(result.stdout);
 });

@@ -31,17 +31,17 @@ const version = z.string().max(64).refine(version => {
   const build = { version, channel: "dev" as const };
   return compareBuilds(build, build).relation === "same";
 });
-const settings = z.object({
+export const fleetSettings = z.object({
   mode: z.enum(["off", "notify", "auto"]), channel: z.enum(["stable", "nightly"]),
   target: z.union([z.literal("latest"), version]),
   installWindow: z.object({ start: clock, end: clock }).nullable().optional(),
   priorityDeviceId: deviceId.nullish(), triggerNonce: counter.optional(),
 });
-const policySchema = settings.extend({
+const policySchema = fleetSettings.extend({
   revision: counter, triggerNonce: counter, updatedAt: z.string(), updatedByDeviceId: deviceId,
 });
 export type FleetPolicy = z.infer<typeof policySchema>;
-export type FleetPolicyInput = z.infer<typeof settings>;
+export type FleetPolicyInput = z.infer<typeof fleetSettings>;
 
 const progress = z.object({
   updateState: z.enum(["current", "available", "downloading", "preparing", "ready", "waiting", "updating",
@@ -198,7 +198,7 @@ export async function withdrawFleetReport(options: { home: string } & RequestOpt
   }
 }
 
-type PolicyChange = { policy: FleetPolicyInput; expectedRevision: number } | ((policy: FleetPolicy) => FleetPolicyInput);
+type PolicyChange = { policy: FleetPolicyInput; expectedRevision: number } | ((policy: FleetPolicy | null) => FleetPolicyInput);
 
 async function writePolicy(home: string, change: PolicyChange) {
   const connection = hubConnection(home);
@@ -207,11 +207,10 @@ async function writePolicy(home: string, change: PolicyChange) {
   if (!session.supported) return session;
   if (typeof change === "function") {
     const { policy } = snapshot.parse(await session.send({ method: "GET", route: "" }));
-    if (!policy) throw new StapleError("not_found", "Set an update policy first.");
-    change = { policy: change(policy), expectedRevision: policy.revision };
+    change = { policy: change(policy), expectedRevision: policy?.revision ?? 0 };
   }
   const result = await session.send({
-    method: "PUT", route: "/policy", body: settings.parse(change.policy), expectedRevision: counter.parse(change.expectedRevision),
+    method: "PUT", route: "/policy", body: fleetSettings.parse(change.policy), expectedRevision: counter.parse(change.expectedRevision),
   });
   return { supported: true, policy: z.object({ policy: policySchema }).parse(result).policy } as const;
 }
@@ -220,12 +219,27 @@ export function setFleetPolicy(home: string, policy: FleetPolicyInput, options: 
   return writePolicy(home, { policy, expectedRevision: options.expectedRevision });
 }
 
+export function patchFleetPolicy(home: string, patch: Partial<FleetPolicyInput>, triggerAll: boolean) {
+  return writePolicy(home, policy => ({
+    mode: "off", channel: "stable", target: "latest", ...policy, ...patch,
+    triggerNonce: (policy?.triggerNonce ?? 0) + (triggerAll ? 1 : 0),
+  }));
+}
+
+function existingPolicy(policy: FleetPolicy | null) {
+  if (!policy) throw new StapleError("not_found", "Set an update policy first.");
+  return policy;
+}
+
 export function triggerFleetUpdateAllNow(home: string) {
-  return writePolicy(home, policy => ({ ...policy, triggerNonce: policy.triggerNonce + 1 }));
+  return writePolicy(home, current => {
+    const policy = existingPolicy(current);
+    return { ...policy, triggerNonce: policy.triggerNonce + 1 };
+  });
 }
 
 export function prioritizeFleetDevice(home: string, deviceId: string) {
-  return writePolicy(home, policy => ({ ...policy, priorityDeviceId: deviceId }));
+  return writePolicy(home, policy => ({ ...existingPolicy(policy), priorityDeviceId: deviceId }));
 }
 
 function advertisedWorkers(home: string, connection: CloudConnection, capabilities: Capabilities) {

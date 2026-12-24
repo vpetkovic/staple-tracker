@@ -137,6 +137,22 @@ export function runtimeInstallMode(home: string, current: BuildIdentity, entrypo
   return entrypoint.endsWith(".mjs") ? "npx" : "source";
 }
 
+/** The machine checks safe to cache for the poll, independent of workspace and skill scans. */
+export function runtimeRequirements(home: string, release: RegistryRelease, binDir = defaultBinDir()) {
+  const runtime = runtimeDir(home);
+  const requirements: string[] = [];
+  const launcher = launcherPath(binDir);
+  const launcherVersion = detectLauncherVersion(launcher);
+  const runtimeWritable = writable(runtime);
+  const launcherWritable = writable(launcher) && writable(binDir);
+  if (!runtimeWritable) requirements.push("Runtime is not writable: " + runtime);
+  if (!launcherWritable || !launcherVersion) requirements.push("Missing, unmanaged or unwritable launcher: " + launcher);
+  const nodeEngine = release.engines?.node ?? release.derived?.nodeEngine;
+  if (nodeEngine && !satisfies(process.version, nodeEngine)) requirements.push("Node " + nodeEngine + " required, running " + process.version);
+
+  return { launcher, launcherVersion, runtimeWritable, launcherWritable, nodeEngine, requirements };
+}
+
 export function computeUpdatePreflight(options: PreflightOptions) {
   const { home, release, current = runningBuild(), binDir = defaultBinDir(), entrypoint = process.argv[1] ?? "" } = options;
   const runtime = runtimeDir(home);
@@ -151,14 +167,9 @@ export function computeUpdatePreflight(options: PreflightOptions) {
   }
   const comparison = compareBuilds(current, release, options);
   if (!comparison.isUpdate) blockers.push("Cannot install this release: " + comparison.relation);
-  const launcher = launcherPath(binDir);
-  const launcherVersion = detectLauncherVersion(launcher);
-  const runtimeWritable = writable(runtime);
-  const launcherWritable = writable(launcher) && writable(binDir);
-  if (!runtimeWritable) blockers.push("Runtime is not writable: " + runtime);
-  if (!launcherWritable || !launcherVersion) blockers.push("Missing, unmanaged or unwritable launcher: " + launcher);
-  const nodeEngine = release.engines?.node ?? release.derived?.nodeEngine;
-  if (nodeEngine && !satisfies(process.version, nodeEngine)) blockers.push("Node " + nodeEngine + " required, running " + process.version);
+  const { launcher, launcherVersion, runtimeWritable, launcherWritable, nodeEngine, requirements } =
+    runtimeRequirements(home, release, binDir);
+  blockers.push(...requirements);
 
   const rising = local.databases.filter(d => d.toSchema > d.fromSchema);
   const rehearsalBytes = rising.reduce((bytes, d) => bytes + d.sizeBytes, 0);

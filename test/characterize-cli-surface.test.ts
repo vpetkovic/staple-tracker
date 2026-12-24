@@ -124,7 +124,7 @@ const COMMANDS: ReadonlyArray<{
   // A8 (STA-38) added `install`, the user-owned runtime installer. Its flags are
   // parsed inside src/install/index.ts (own parseArgs), not the shared `common`
   // set, so the flag row here names the top-level surface only.
-  { name: "install", strings: ["from", "bin-dir", "home", "profile"], booleans: ["json", "yes", "update-path", "rollback"], shorts: [] },
+  { name: "install", strings: ["from", "bin-dir", "home", "profile"], booleans: ["json", "yes", "update-path", "check-updates", "rollback"], shorts: [] },
   // A7 (STA-37) added `doctor`. `--home` and `--dir` scope it (the plan gives
   // `--home` to the configuration and DIAGNOSTIC commands); `--only` names the
   // one check `--fix` may repair, and `--keep` is the extra consent a failed
@@ -217,6 +217,10 @@ const COMMANDS: ReadonlyArray<{
     booleans: ["json", "help", "all", "override"],
     shorts: ["h", "m"],
   },
+  { name: "update",
+    strings: ["to", "channel", "progress-file", "trigger", "limit", "for", "mode", "target", "window", "priority"],
+    booleans: ["json", "yes", "no-restart", "no-skills", "when-idle", "replace-modified", "refresh", "trigger-all"],
+    shorts: [] },
   // `skill status|install|update`: the bundled agent skill in this computer's harnesses.
   // Machine-level like `budget`, so it takes no --db or --ws.
   { name: "skill", strings: ["harness"], booleans: ["json", "yes", "replace-modified"], shorts: [] },
@@ -233,7 +237,7 @@ describe("command inventory", () => {
       "tree", "board", "inbox", "doc", "events", "hub", "ui", "open", "config",
       "migrate", "install", "doctor", "add", "discover", "milestone", "settings", "labs",
       "queue", "budget", "attempt", "attempts", "compare", "timing", "calibrate",
-      "forecast", "run", "skill",
+      "forecast", "run", "update", "skill",
     ]);
     // 32 tokens, 29 distinct behaviours: checkout/start, done/cancel and ui/open
     // each share a case. Was 22 before A3 (STA-33) added `config`, 23 before A5
@@ -254,7 +258,7 @@ describe("command inventory", () => {
     // 39 with `calibrate`, the calibration cohorts read. 40 with `forecast`. 41 with
     // `run`, autopilot runs. 42 with `labs`, the person's experiments. 44 with `skill`,
     // the bundled agent skill.
-    expect(COMMAND_NAMES).toHaveLength(44);
+    expect(COMMAND_NAMES).toHaveLength(45);
   });
 
   it.each(COMMANDS.map((c) => c.name))(

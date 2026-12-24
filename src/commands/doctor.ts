@@ -77,6 +77,11 @@ import {
   planSchemaRepair,
   verifyRuntimeAfterHomeMove,
 } from "../install/index.js";
+import { readUpdateLock, staleLockReason } from "../core/updates/lock.js";
+import { listInstalledVersions } from "../core/updates/retention.js";
+import { discoverSkills } from "../core/updates/skills.js";
+import { detectExternalRuntimeSwap } from "../core/updates/state.js";
+import { runningBuild } from "../package/version.js";
 import { uiBundleExists, UI_DIST_DIR } from "../ui/server.js";
 
 export type CheckStatus = "pass" | "warn" | "fail" | "skip";
@@ -1544,6 +1549,32 @@ function diagnose(options: { dir?: string; db?: string; ws?: string }): { report
     guard("labs", "Experiments", () => checkLabs(dir, find)),
     guard("ui-port", "UI port", checkUiPort),
     guard("runtime", "Installed runtime", checkRuntime),
+    guard("update-lock", "Update lock", () => {
+      const lock = readUpdateLock(resolveHome().path);
+      const stale = lock && staleLockReason(lock);
+      return result("update-lock", "Update lock", stale ? "warn" : "pass",
+        stale ? "Stale update lock (" + stale + "). The next update will recover it."
+          : lock ? "Update in progress." : "No update in progress.", { lock, stale });
+    }),
+    guard("runtime-swap", "Selected runtime", () => {
+      const swap = detectExternalRuntimeSwap(resolveHome().path, runningBuild());
+      return result("runtime-swap", "Selected runtime", swap ? "warn" : "pass",
+        swap ? "Running " + swap.running.version + ". Restart to load " + swap.selected.version + "." : "No pending runtime switch.",
+        { swap });
+    }),
+    guard("skills", "Agent skills", () => {
+      const { skills } = discoverSkills();
+      const conflicts = skills.filter(skill => skill.classification === "conflict");
+      return result("skills", "Agent skills", conflicts.length ? "warn" : "pass",
+        skills.map(skill => skill.harness + " " + skill.classification).join(", ") || "No installed Staple skills.",
+        { skills, conflicts });
+    }),
+    guard("retained-versions", "Runtime versions", () => {
+      const versions = listInstalledVersions(resolveHome().path);
+      const sizeBytes = versions.reduce((sum, item) => sum + item.sizeBytes, 0);
+      return result("retained-versions", "Runtime versions", "pass",
+        versions.length + " installed, " + sizeBytes + " bytes.", { count: versions.length, sizeBytes, versions });
+    }),
     guard("ui-assets", "UI bundle", checkUiAssets),
     guard("harnesses", "Harness connectors", checkHarnesses),
   ];
