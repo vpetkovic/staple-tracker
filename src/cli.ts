@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import { isVersionRequest, printVersion } from "./package/version.js";
 import { relationHelp, relationQuestions } from "./core/coordination/relation-questions.js";
 import { ticketPrefix } from "./core/ids.js";
 import { readWorkspaceIdentity } from "./core/discovery.js";
@@ -1762,8 +1763,10 @@ async function primeCommandReviews(args: string[]) {
 }
 
 async function main() {
+  const argv = process.argv.slice(2);
+  if (isVersionRequest(argv)) return printVersion(argv);
   // The global flags mean the same on either side of the command (src/cli-global-flags.ts).
-  invocation = normalizeArgv(process.argv.slice(2));
+  invocation = normalizeArgv(argv);
   const { command, args: rest } = invocation;
   if (command === "help" || command === "--help" || command === "-h") {
     console.log(HELP);

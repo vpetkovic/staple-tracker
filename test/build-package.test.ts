@@ -30,11 +30,13 @@
  * reads is the defect under test.
  */
 import { afterEach, describe, expect, it } from "vitest";
-import { spawn } from "node:child_process";
+import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
+import { HUB_LATEST_VERSION } from "../src/core/migrations/hub/index.js";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildPackage, promote, resolveBuildIdentity } from "../scripts/build-package.js";
-import { REPO_ROOT, removeDir, tempDir } from "./fixtures/characterize-support.js";
+import { buildMetadata, buildPackage, promote, resolveBuildIdentity } from "../scripts/build-package.js";
+import { REPO_ROOT, removeDir, runCliAt, tempDir } from "./fixtures/characterize-support.js";
 
 const TSX_LOADER = join(REPO_ROOT, "node_modules", "tsx", "dist", "loader.mjs");
 const BUILD_SCRIPT = join(REPO_ROOT, "scripts", "build-package.ts");
@@ -241,5 +243,67 @@ describe("build identity metadata", () => {
   it("rejects invalid channel names or malformed explicit commits", () => {
     expect(() => resolveBuildIdentity("0.7.0", { channel: "canary", commit: SHA })).toThrow(/Invalid RELEASE_CHANNEL/);
     expect(() => resolveBuildIdentity("0.7.0", { channel: "stable", commit: "not-a-sha" })).toThrow(/Invalid release commit/);
+  });
+});
+
+describe("version identity", () => {
+  it("answers from source before resolving a workspace", () => {
+    const cwd = (root = tempDir("source-version"));
+    expect(runCliAt(cwd, ["-v"]).stdout).toBe("0.0.0-dev\n");
+    for (const args of [["--json", "--version"], ["--version", "--json"]]) {
+      expect(JSON.parse(runCliAt(cwd, args).stdout)).toEqual({
+        version: "0.0.0-dev", channel: "dev", commit: null, installMode: "source",
+        workspaceSchema: WORKSPACE_LATEST_VERSION, hubSchema: HUB_LATEST_VERSION,
+      });
+    }
+  });
+
+  it("embeds managed identity even if the package manifest is unavailable", async () => {
+    root = tempDir("managed-version");
+    const target = join(root, "runtime", "versions", "current");
+    const { version } = await buildPackage({ outDir: target });
+    const { staple } = JSON.parse(readFileSync(join(target, "package.json"), "utf8"));
+    writeFileSync(join(target, "package.json"), "{}");
+    const result = spawnSync(process.execPath, [join(target, "staple.mjs"), "--json", "-v"], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      version, channel: staple.channel, commit: staple.commit, installMode: "managed",
+      workspaceSchema: WORKSPACE_LATEST_VERSION, hubSchema: HUB_LATEST_VERSION,
+    });
+  }, BUILD_TIMEOUT);
+});
+
+describe("release metadata", () => {
+  const commit = "a".repeat(40);
+
+  it("uses the preceding stable tag for a stable build even when its own tag exists", () => {
+    const { release } = buildMetadata("0.6.0", { channel: "stable", commit });
+    expect(release.date).toBe("2026-12-17");
+    expect(release.notesUrl).toBe("https://github.com/vpetkovic/staple-tracker/releases/tag/v0.6.0");
+    expect(release.highlights[0]?.area).toBe("Queue");
+    expect(release.derived).toMatchObject({
+      workspaceSchemaFrom: 31, hubSchemaFrom: 9, workspaceSchemaTo: WORKSPACE_LATEST_VERSION,
+      hubSchemaTo: HUB_LATEST_VERSION,
+    });
+    expect(() => buildMetadata("999.0.0", { channel: "stable", commit })).toThrow(/999.0.0.md/);
+  });
+
+  it("requires no notes for nightlies and compares the skill with the last stable version", () => {
+    const version = "0.7.0-nightly.20261224.0";
+    const identity = { channel: "nightly", commit } as const;
+    const baseline = { workspaceSchema: 33, hubSchema: 10, skillSha256: "f".repeat(64) };
+    const { release } = buildMetadata(version, identity, { "v0.6.0": baseline });
+    expect(release.notesUrl).toBe(`https://github.com/vpetkovic/staple-tracker/commit/${commit}`);
+    expect(release.highlights).toEqual([]);
+    expect(release.manualActions).toEqual([]);
+    expect(release.derived.workspaceSchemaFrom).toBe(33);
+    expect(release.derived.hubSchemaFrom).toBe(10);
+    expect(release.derived.skillChanged).toBe(true);
+    expect(release.derived.releasedSkillHashes).toEqual([baseline.skillSha256, release.derived.skillSha256]);
+    const unchanged = buildMetadata(version, identity, {
+      "v0.6.0": baseline, "v0.6.1": { ...baseline, skillSha256: release.derived.skillSha256 },
+    });
+    expect(unchanged.release.derived.skillChanged).toBe(false);
+    expect(unchanged.release.derived.releasedSkillHashes).toEqual(release.derived.releasedSkillHashes);
   });
 });

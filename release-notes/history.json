@@ -1,0 +1,32 @@
+{
+  "v0.2.0": {
+    "workspaceSchema": 21,
+    "hubSchema": 8,
+    "skillSha256": "fc8e33966e3894d4ae5e873850e6fbce5a32b07e7a4bf7c1366f7a2279ebd7fc"
+  },
+  "v0.3.0": {
+    "workspaceSchema": 30,
+    "hubSchema": 8,
+    "skillSha256": "00800d30a4cc2542ff2a65cc9403e52ff828d60902394f35613a9ef904290fb6"
+  },
+  "v0.4.0": {
+    "workspaceSchema": 31,
+    "hubSchema": 8,
+    "skillSha256": "00800d30a4cc2542ff2a65cc9403e52ff828d60902394f35613a9ef904290fb6"
+  },
+  "v0.4.1": {
+    "workspaceSchema": 31,
+    "hubSchema": 8,
+    "skillSha256": "00800d30a4cc2542ff2a65cc9403e52ff828d60902394f35613a9ef904290fb6"
+  },
+  "v0.5.0": {
+    "workspaceSchema": 31,
+    "hubSchema": 9,
+    "skillSha256": "50c7fe511e43b1102b39919e9dae2f03e57f4e3976d09af02e702ef1278f6be8"
+  },
+  "v0.6.0": {
+    "workspaceSchema": 33,
+    "hubSchema": 10,
+    "skillSha256": "2ae8d43e25b6af5915a663184d446f52a79e49c561b85acb1f6b69b5770befa2"
+  }
+}

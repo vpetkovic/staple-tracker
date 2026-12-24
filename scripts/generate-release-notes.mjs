@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { renameSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compareSemver, parseStableTag } from "./plan-nightly.mjs";
+import { AREAS, parseReleaseNotes } from "../src/core/updates/release-notes.mjs";
 
 const SQUASH_PR_RE = /\(#(\d+)\)\s*$/;
 const MERGE_PR_RE = /^Merge pull request #(\d+)\b/i;
@@ -363,10 +364,70 @@ async function summarizeWithAnthropic(input, { apiKey, model, effort }) {
   }
 }
 
+function draftText(text, limit) {
+  const plain = text.replace(SQUASH_PR_RE, "")
+    .replace(/<[^>]*>|\]\([^)]*\)|\b(?:I-)?[A-Z]+-\d+\b/g, "")
+    .replace(/[<>\[\]*_`~#|\p{Cc}]/gu, " ").replace(/\s+/g, " ").trim()
+    .replace(/^(Docs|Command):/i, "$1");
+  const characters = [...plain];
+  if (characters.length <= limit) return plain;
+  const prefix = characters.slice(0, limit - 1).join("");
+  return (prefix.replace(/\s+\S*$/, "") || prefix) + "…";
+}
+
+export function draftReleaseNotes(version, commits, pullRequests = new Map()) {
+  const lines = ["---", `version: ${version}`, `date: ${new Date().toISOString().slice(0, 10)}`, "---"];
+  const aliases = { ui: "Web UI", cloud: "Sync", pickup: "Queue", views: "MCP", telemetry: "Analytics" };
+  const titles = commits.map(commit => ({
+    subject: effectiveCommitTitle(commit, pullRequests),
+    body: pullRequests.get(extractPullRequestNumber(commit.subject))?.body ?? commit.body,
+  }));
+  const changes = titles.filter(({ subject }) => /^(feat|fix|perf)\b/i.test(subject));
+  for (const { subject, body } of (changes.length ? changes : titles).slice(0, 5)) {
+    const [, scope = "", description = subject] = /^\w+(?:\(([^)]*)\))?!?:\s*(.+)$/.exec(subject) ?? [];
+    const key = scope.toLowerCase();
+    const area = AREAS.find(a => a.toLowerCase() === key) ?? (Object.hasOwn(aliases, key) ? aliases[key] : "Core");
+    const title = draftText(description, 60).replace(/[.\s]+$/, "") || "Release update";
+    const summary = draftText(trimPullRequestBody(body), 160) || draftText(description, 160) || title;
+    lines.push("", `## ${area} | ${title}`, "", summary);
+  }
+  const markdown = lines.join("\n") + "\n";
+  parseReleaseNotes(markdown, version);
+  return markdown;
+}
+
+function writeDraft(args, version) {
+  const tag = `v${version}`;
+  if (!parseStableTag(tag)) throw new Error("Expected --version X.Y.Z");
+  const ref = args.ref || "HEAD";
+  const tags = runCommand("git", ["tag", "--merged", ref, "--list", "v*.*.*"]).split(/\r?\n/);
+  const previous = args["previous-tag"] || findPreviousStableTag(tags, tag);
+  // GitHub merge commits carry the PR title in the first line of the body.
+  const history = runCommand("git", ["log", "--first-parent", "--format=%s%x1f%b%x00", "--end-of-options",
+    previous ? `${previous}..${ref}` : ref, "--"]);
+  const commits = history.split("\0").map(row => row.trim()).filter(Boolean).map(row => {
+    const [subject, body = ""] = row.split("\x1f");
+    if (!isMergePullRequestSubject(subject) || !body) return { subject, body };
+    const [title, ...detail] = body.split("\n");
+    return { subject: title, body: detail.join("\n") };
+  });
+  if (!commits.length) throw new Error("No commits to draft from");
+  const markdown = draftReleaseNotes(version, commits);
+  if (args.dryRun) return process.stdout.write(markdown);
+  const output = args.output || `release-notes/${version}.md`;
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, markdown, { flag: "wx" });
+  console.error(`Review and edit ${output} before tagging.`);
+}
+
 function parseCliArgs(argv) {
   const args = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === "--structured") {
+      args.structured = true;
+      continue;
+    }
     if (arg === "--dry-run") {
       args.dryRun = true;
       continue;
@@ -391,6 +452,7 @@ async function main() {
   const tag = args.tag;
   const ref = args.ref || tag;
   const version = args.version || (tag ? tag.replace(/^v/, "") : "");
+  if (args.structured) return writeDraft(args, version);
   const output = args.output;
   const model = args.model || process.env.ANTHROPIC_MODEL || DEFAULT_ANTHROPIC_MODEL;
   const effort = args.effort || process.env.ANTHROPIC_EFFORT || DEFAULT_ANTHROPIC_EFFORT;

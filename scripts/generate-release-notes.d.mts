@@ -4,6 +4,7 @@ export const SUMMARY_INSTRUCTIONS: string;
 
 export interface ReleaseCommit {
   subject: string;
+  body?: string;
   authorName: string;
 }
 
@@ -56,3 +57,8 @@ export function assembleReleaseNotes(
   fullChangelog: string,
 ): string;
 export function parseAnthropicHighlights(response: unknown): ReleaseHighlight[] | null;
+export function draftReleaseNotes(
+  version: string,
+  commits: readonly ReleaseCommit[],
+  pullRequests?: ReadonlyMap<number, PullRequestInfo>,
+): string;
