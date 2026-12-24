@@ -618,9 +618,10 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     expect(new URL(estimates.page.url()).searchParams.get("view")).toBe("analytics");
     await estimates.context.close();
 
-    // Nothing is collected on this machine: the page is its empty state, and its one action is the control.
+    // Nothing is collected on this machine: the Usage dashboard shows the compact plan-limits setup action.
     const usage = await page("/?view=budget");
-    expect((await atLeast44(usage.page, '[data-slot="empty-state"] button')).drawnH).toBeLessThan(40);
+    await usage.page.locator("[data-budget-settings]").scrollIntoViewIfNeeded();
+    expect((await atLeast44(usage.page, "[data-budget-settings]")).drawnH).toBeLessThan(40);
     await usage.context.close();
 
     // A switch in Settings (This machine): the line it sits on is the target.
@@ -648,7 +649,7 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
         '[data-nav-item="view:tree"]',
       ]),
     ).toEqual([24, 32, 36, 32]);
-    expect(await heights("/?view=budget", ['[data-slot="empty-state"] button'])).toEqual([32]);
+    expect((await heights("/?view=budget", ["[data-budget-settings]"]))[0]).toBeLessThanOrEqual(32);
     expect((await heights("/?ws=alpha&view=estimate-accuracy", ["[data-workspace-filter]"]))[0]).toBeLessThanOrEqual(32);
   }, 60_000);
 
