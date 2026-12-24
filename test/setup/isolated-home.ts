@@ -50,7 +50,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { TestProject } from "vitest/node";
 import { scrubInheritedStapleEnv } from "./scrub-env.js";
@@ -285,6 +285,7 @@ function installFakeLaunchctl(root: string): string {
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   const path = join(bin, "launchctl");
+  if (process.platform === "win32") return bin;
   writeFileSync(path, FAKE_LAUNCHCTL);
   chmodSync(path, 0o755);
   return bin;
@@ -339,7 +340,7 @@ export default function setup(project: TestProject): () => void {
   process.env.APPDATA = join(home, "AppData", "Roaming");
   const agentBefore = realCollectAgent();
   const fakeBin = installFakeLaunchctl(root);
-  process.env.PATH = `${fakeBin}:${process.env.PATH ?? ""}`;
+  process.env.PATH = `${fakeBin}${delimiter}${process.env.PATH ?? ""}`;
   process.env.STAPLE_TEST_LAUNCHCTL = join(fakeBin, "launchctl");
   // No database outside this root or the temp directory opens, in a worker or a child it
   // spawns, wherever its working directory is (`src/core/test-sandbox.ts`).

@@ -45,6 +45,7 @@ the reference pages at the end are for looking things up.
 | [Why staple](why-staple.md) | Why staple exists and where it fits next to GitHub, Linear, Azure DevOps, ClickUp, monday.com or Jira |
 | [Install and first workspace](getting-started.md) | Install staple, set up a repository, open the web UI and file your first tickets |
 | [Connect your agent](connect-your-agent.md) | Wire Claude Code, Codex or any MCP client to staple |
+| [Update Staple](updates.md) | Check for releases, update your computers and recover from a failed update |
 
 ## Working with agents
 

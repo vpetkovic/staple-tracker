@@ -152,6 +152,10 @@ staple skill update --yes                    # after updating Staple
 `update` show what they would do and change nothing. Start a new agent session
 afterwards so it loads the new skill.
 
+A [managed Staple update](updates.md#agent-skills) also refreshes eligible global
+skills. Use `staple update --no-skills --yes` to keep the runtime and skill
+updates separate. Restart any running MCP server after a runtime update.
+
 `staple skill status` says what Staple may do with each skill it finds:
 
 | State | Meaning | `staple skill update --yes` |

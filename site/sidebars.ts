@@ -12,7 +12,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: 'Start here',
       collapsible: false,
-      items: ['why-staple', 'getting-started', 'connect-your-agent'],
+      items: ['why-staple', 'getting-started', 'connect-your-agent', 'updates'],
     },
     {
       type: 'category',

@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -80,21 +81,21 @@ function installed(home: string) {
     skillOptions: { homeDir: home } };
 }
 
-it("retains both pointer versions and N more by install time, skipping busy directories and links", () => {
+it.each(["EBUSY", "EPERM"])("portable update: retains both pointer versions and N more, skipping %s and links", code => {
   const home = scratch();
   installed(home);
   updateConfig(home, { updates: { retainVersions: 2 } });
   const snapshots = join(home, ".staple/snapshots");
   mkdirSync(snapshots, { recursive: true });
   writeFileSync(join(snapshots, "keep"), "original");
-  fs.symlinkSync(snapshots, versionDir(home, "linked"), "dir");
+  fs.symlinkSync(snapshots, versionDir(home, "linked"), process.platform === "win32" ? "junction" : "dir");
   for (const [i, version] of ["0.9.0", "0.8.0", "0.7.0", "0.6.0", "0.5.0"].entries()) {
     mkdirSync(versionDir(home, version));
     fs.utimesSync(versionDir(home, version), i + 1, i + 1);
   }
   const remove = fs.rmSync;
-  vi.spyOn(fs, "rmSync").mockImplementation((path, options) => {
-    if (path === versionDir(home, "0.7.0")) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  const busy = vi.spyOn(fs, "rmSync").mockImplementation((path, options) => {
+    if (path === versionDir(home, "0.7.0")) throw Object.assign(new Error("busy"), { code });
     remove(path, options);
   });
   const result = pruneRetainedVersions(home);
@@ -102,8 +103,30 @@ it("retains both pointer versions and N more by install time, skipping busy dire
   expect(result.skippedBusy).toEqual(["0.7.0"]);
   expect(result.removed).toEqual(["0.8.0"]);
   expect(existsSync(versionDir(home, "0.8.0"))).toBe(false);
+  expect(existsSync(versionDir(home, "0.7.0"))).toBe(true);
+  busy.mockRestore();
+  expect(pruneRetainedVersions(home).removed).toEqual(["0.7.0"]);
   expect(readFileSync(join(snapshots, "keep"), "utf8")).toBe("original");
   expect(listInstalledVersions(home).find(v => v.isCurrent)).toMatchObject({ schema: 1, commit: "a".repeat(40) });
+});
+
+it.runIf(process.platform === "win32")("portable update: retries a real Windows directory lock on the next prune", async () => {
+  const home = scratch();
+  installed(home);
+  const cwd = versionDir(home, "0.8.0");
+  mkdirSync(cwd);
+  // Windows holds a process's working directory open until the process exits.
+  const holder = spawn(process.execPath, ["-e", "process.stdin.resume(); console.log('ready')"], { cwd });
+  try {
+    await once(holder.stdout, "data");
+    expect(pruneRetainedVersions(home, { retainCount: 0 }).skippedBusy).toEqual(["0.8.0"]);
+    expect(existsSync(cwd)).toBe(true);
+  } finally {
+    const exited = once(holder, "exit");
+    holder.stdin.end();
+    await exited;
+  }
+  expect(pruneRetainedVersions(home, { retainCount: 0 }).removed).toEqual(["0.8.0"]);
 });
 
 it("uses half-open local idle windows across midnight and recent host activity", () => {

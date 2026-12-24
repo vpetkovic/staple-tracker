@@ -101,6 +101,24 @@ jobs:
           STAPLE_TEST_WORKERS: "2"
         run: env -u STAPLE_DB -u STAPLE_AGENT -u STAPLE_RUN -u STAPLE_RUN_TICKET HOME=$(mktemp -d) npm test -- --shard=${{ matrix.shard }}/3
 
+  windows:
+    name: Windows launcher restart and runtime pruning
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      # Only the native shim restart and retention cases. The full suites also
+      # exercise POSIX signals, file modes and symlinks on Ubuntu.
+      - name: Restart through staple.cmd and prune around locked directories
+        env:
+          STAPLE_TEST_SKIP_PACKAGE_PAYLOAD: "1"
+          STAPLE_TEST_SKIP_BROWSER_PROBE: "1"
+        run: npx vitest run test/install-launcher.test.ts test/updates-engine.test.ts -t "portable.update"
+
   # worker/ is a separate package on its own vitest. Its sources import from the
   # root src/, so the root dependencies are installed too.
   worker:
@@ -169,7 +187,7 @@ jobs:
   gates:
     name: Gates + clean-machine drill
     runs-on: ubuntu-latest
-    needs: [unit, browser, worker, build]
+    needs: [unit, browser, worker, build, windows]
     if: always()
     steps:
       - name: Every job passed

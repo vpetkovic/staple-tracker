@@ -9,12 +9,11 @@
  * that drifts — these tests execute the emitted launcher against each rung of
  * the ladder and compare it to what `src/config/home.ts` answers.
  *
- * Windows is covered structurally, the way A3 covered the locator table:
- * `platform` is injectable, so all three rows are provable on one OS.
+ * The Windows lane also runs the installed .cmd shim through cmd.exe.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   LAUNCHER_MARKER,
@@ -88,6 +87,21 @@ describe("launcher location per platform (plan §2)", () => {
     expect(cmd).toContain('node "%~dp0staple-launcher.mjs" %*');
     expect(cmd).toContain(LAUNCHER_MARKER);
     expect(readFileSync(result.modulePath!, "utf8")).toContain("#!/usr/bin/env node");
+  });
+
+  it("portable update: a Windows shim without its resolver cannot launch an update", () => {
+    const options = { binDir, home, env: { STAPLE_HOME: home }, platform: "win32" as const };
+    installRuntime({ ...options, from: writeFakePayload(join(scratch, "payload"), "1.0.0") });
+    const { path, modulePath } = installLauncher(options);
+    expect(detectLauncherVersion(path)).toBe("v2");
+    rmSync(modulePath!);
+    expect(detectLauncherVersion(path)).toBeNull();
+    expect(verifyLauncherTarget(options).ok).toBe(false);
+    installLauncher(options);
+    expect(verifyLauncherTarget(options).ok).toBe(true);
+    writeFileSync(modulePath!, "// user-owned file");
+    expect(() => installLauncher(options)).toThrow(/not written by staple/);
+    expect(readFileSync(modulePath!, "utf8")).toBe("// user-owned file");
   });
 
   it("POSIX writes one executable file and no sidecar", () => {
@@ -265,8 +279,7 @@ describe("ownership and verification", () => {
 describe("what the launcher does with signals (STA-255)", () => {
   /**
    * The POSIX behaviour is proven end to end in install-real-package.test.ts.
-   * There is no Windows runner, so the Windows row is pinned here as a table,
-   * and the second case proves the emitted launcher is driven by that table.
+   * The second case proves the emitted launcher is driven by the signal table.
    */
   it("forwards SIGINT on POSIX but never on Windows, where a console Ctrl-C already reaches the runtime", () => {
     const listen = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -398,14 +411,25 @@ describe("running a server under the launcher", () => {
     expect(run!.parent === pid).toBe(supervised);
   });
 
-  it("starts the newly selected runtime under the same pid when the runtime exits 75", () => {
+  it("portable update: starts the newly selected runtime under the same pid on exit 75", () => {
+    binDir = join(scratch, "bin with spaces");
     runtime("2.0.0", "process.exit(3);");
     runtime("1.0.0", `select("2.0.0"); process.exit(${RESTART_EXIT_CODE});`);
     const args = ["--ws", "foo", "open", "--port", "4400"];
     // The exit code of a runtime that fails with no rollback in sight comes through.
-    const { status, pid } = launch(args, { STAPLE_UPDATE_ROLLBACK_WINDOW_MS: "200" });
-    expect(status).toBe(3);
-    expect(runs()).toMatchObject([
+    const env = { STAPLE_UPDATE_ROLLBACK_WINDOW_MS: "200" };
+    const result = process.platform === "win32"
+      ? spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", "staple.cmd", ...args], {
+          cwd: binDir, encoding: "utf8", timeout: 15_000, env: { ...process.env, STAPLE_HOME: home, ...env },
+        })
+      : launch(args, env);
+    expect(result.status, result.stderr).toBe(3);
+    const calls = runs();
+    // cmd.exe stays above the Node supervisor throughout the restart.
+    const pid = process.platform === "win32" ? calls[0]!.parent : result.pid;
+    expect(pid).toBeGreaterThan(0);
+    expect(calls[0]!.pid).not.toBe(calls[1]!.pid);
+    expect(calls).toMatchObject([
       { version: "1.0.0", args, parent: pid, launcher: "2", restarted: null },
       { version: "2.0.0", args, parent: pid, launcher: "2", restarted: "1" },
     ]);
