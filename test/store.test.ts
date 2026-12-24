@@ -541,6 +541,9 @@ describe("schema migration against a live database", () => {
       legacyDb.exec("ALTER TABLE issues DROP COLUMN gate_recalled_by");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN pickup_hold");
       legacyDb.exec("ALTER TABLE issues DROP COLUMN plan_explored");
+      // 039's columns.
+      for (const column of ["voided_at", "voided_by", "void_reason", "void_root", "void_prior", "scaffold_generation", "scaffold_promoted"]) legacyDb.exec(`ALTER TABLE issues DROP COLUMN ${column}`);
+      legacyDb.exec("ALTER TABLE document_revisions DROP COLUMN retracted; ALTER TABLE comments DROP COLUMN retracted_by; ALTER TABLE comments DROP COLUMN retraction_reason");
       // 030's table.
       legacyDb.exec("DROP TABLE IF EXISTS plan_blockers");
       legacyDb.prepare("UPDATE meta SET value = '1' WHERE key = 'schema_version'").run();
