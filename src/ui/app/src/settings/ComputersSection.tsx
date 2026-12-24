@@ -21,13 +21,13 @@ import { useUpdateState } from "@/lib/update";
 import type { BuildIdentity, ComputerPolicyAnswer, ComputersRefusal, ComputersSnapshot, UpdateChannel } from "@/lib/update-types";
 import { cn } from "@/lib/utils";
 import {
-  askedText, behindCount, computerRows, draftOf, draftProblem, pausedText, policyInput, policySentence, refusalText, samePolicy,
+  askedText, behindCount, computerRows, draftOf, draftProblem, pausedText, policyInput, policySentence, refusalText, samePolicy, withVersion, VERSION_EXAMPLE,
   type ComputerRow, type PolicyDraft,
 } from "./computers-settings";
 import { EmptyState, Notice, PageGroup, Rows, StateChip } from "./page/blocks";
 
 /** The command that brings a computer too old to follow, or one without a managed copy, up to date. */
-export const BOOTSTRAP_COMMAND = "npx -y staple-cli@latest install --yes";
+export const bootstrapCommand = (channel: UpdateChannel): string => `npx -y staple-cli@${channel === "nightly" ? "nightly" : "latest"} install --yes`;
 
 export type ComputersBusy = "refresh" | "policy" | "all" | string | null;
 
@@ -54,6 +54,7 @@ export function PolicyBar({
 }) {
   const invalid = draftProblem(draft);
   const locked = disabled || busy;
+  const nightly = draft.channel === "nightly";
   const label = "text-label text-text-tertiary";
   return (
     <PageGroup title="Update policy">
@@ -74,8 +75,22 @@ export function PolicyBar({
             </span>
           </div>
           <div className="flex min-w-0 flex-col gap-1">
+            <span className={label}>Channel</span>
+            <span className="flex min-h-8 min-w-0 items-center">
+              <Segmented
+                label="Channel"
+                hook="channel"
+                wide
+                value={draft.channel}
+                disabled={locked}
+                options={[{ value: "stable", label: "Stable" }, { value: "nightly", label: "Nightly" }]}
+                onChange={(channel) => onDraft({ ...draft, channel })}
+              />
+            </span>
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
             <span className={label}>Version</span>
-            <span className="flex min-h-8 min-w-0 items-center gap-2">
+            <span className="flex min-h-8 min-w-0 flex-wrap items-center gap-2">
               <Segmented
                 label="Version"
                 hook="version"
@@ -89,15 +104,16 @@ export function PolicyBar({
                 <Input
                   aria-label="Pinned version"
                   data-policy-version=""
-                  placeholder="0.4.0"
-                  inputMode="decimal"
+                  placeholder={VERSION_EXAMPLE[draft.channel]}
+                  // A number pad has no letters, and a nightly's version needs them.
+                  inputMode={nightly ? "text" : "decimal"}
                   autoComplete="off"
                   spellCheck={false}
                   maxLength={64}
                   value={draft.version}
                   disabled={locked}
-                  onChange={(event) => onDraft({ ...draft, version: event.target.value })}
-                  className={cn(FIELD_TEXT, "w-32 shrink-0")}
+                  onChange={(event) => onDraft(withVersion(draft, event.target.value))}
+                  className={cn(FIELD_TEXT, "shrink-0", nightly ? "w-full md:w-52" : "w-32")}
                 />
               ) : null}
             </span>
@@ -177,6 +193,8 @@ export interface ComputersViewProps {
   /** What the last press did, when the list alone does not show it. */
   said: string | null;
   draft: PolicyDraft;
+  /** This computer's own channel, which the bar starts on before there is a policy. */
+  localChannel: UpdateChannel;
   onDraft: (draft: PolicyDraft) => void;
   onSave: () => void;
   onDiscard: () => void;
@@ -187,7 +205,7 @@ export interface ComputersViewProps {
 
 /** The page, from what it is given. */
 export function ComputersView(props: ComputersViewProps) {
-  const { snapshot, refusal, running, now, busy, problem, said, draft } = props;
+  const { snapshot, refusal, running, now, busy, problem, said, draft, localChannel } = props;
   const policy = snapshot?.policy ?? null;
   // With no list at all there is nothing to manage: what is missing, and the one press that may help.
   const blocked = refusal === "disconnected" || refusal === "worker_lacks_fleet" || (refusal !== null && !snapshot?.devices.length);
@@ -215,7 +233,7 @@ export function ComputersView(props: ComputersViewProps) {
       {refusal ? <Notice tone="warn" icon={TriangleAlert} data-computers-stale=""><span className="font-medium">{refusalText(refusal).title}.</span> {refusalText(refusal).text}</Notice> : null}
       <PolicyBar
         draft={draft}
-        dirty={!samePolicy(draft, policy)}
+        dirty={!samePolicy(draft, policy, localChannel)}
         busy={busy === "policy"}
         problem={problem?.where === "policy" ? problem.message : null}
         onDraft={props.onDraft}
@@ -253,7 +271,7 @@ export function ComputersView(props: ComputersViewProps) {
           <p className="m-0 text-body text-text-secondary">
             {count(silent, "computer")} {silent === 1 ? "shares" : "share"} no version. To follow the policy, turn on Follow my update policy there, in Settings under Updates. A Staple too old to have that setting has to be updated once by hand:
           </p>
-          <CopyBlock text={BOOTSTRAP_COMMAND} />
+          <CopyBlock text={bootstrapCommand(policy?.channel ?? localChannel)} />
         </div>
       ) : null}
     </div>
@@ -268,11 +286,12 @@ export function ComputersSection({ onDirtyChange }: { onDirtyChange: (dirty: boo
   const [busy, setBusy] = useState<ComputersBusy>(null);
   const [problem, setProblem] = useState<ComputersViewProps["problem"]>(null);
   const [said, setSaid] = useState<string | null>(null);
-  const [draft, setDraft] = useState<PolicyDraft>(() => draftOf(null));
+  /** Null until the bar is touched: the draft is then the saved policy. */
+  const [edited, setEdited] = useState<PolicyDraft | null>(null);
 
   const take = useCallback((next: ComputersSnapshot | null) => {
     setSnapshot(next);
-    setDraft(draftOf(next?.policy ?? null));
+    setEdited(null);
     setRefusal(next && next.status !== "ok" ? next.status : null);
   }, []);
 
@@ -290,7 +309,10 @@ export function ComputersSection({ onDirtyChange }: { onDirtyChange: (dirty: boo
     };
   }, [take]);
 
-  const dirty = snapshot !== null && !samePolicy(draft, snapshot.policy);
+  const policy = snapshot?.policy ?? null;
+  const localChannel: UpdateChannel = status?.config.channel ?? "stable";
+  const draft = edited ?? draftOf(policy, localChannel);
+  const dirty = snapshot !== null && !samePolicy(draft, policy, localChannel);
   useEffect(() => {
     onDirtyChange(dirty);
     return () => onDirtyChange(false);
@@ -324,8 +346,6 @@ export function ComputersSection({ onDirtyChange }: { onDirtyChange: (dirty: boo
   };
 
   if (!loaded) return <p role="status" className="m-0 text-body text-text-secondary">Reading the last list…</p>;
-  const policy = snapshot?.policy ?? null;
-  const channel: UpdateChannel = status?.config.channel ?? "stable";
   return (
     <ComputersView
       snapshot={snapshot}
@@ -336,13 +356,14 @@ export function ComputersSection({ onDirtyChange }: { onDirtyChange: (dirty: boo
       problem={problem}
       said={said}
       draft={draft}
-      onDraft={setDraft}
-      onDiscard={() => setDraft(draftOf(policy))}
+      localChannel={localChannel}
+      onDraft={setEdited}
+      onDiscard={() => setEdited(null)}
       onSave={() =>
         press("policy", "policy", async () => {
           try {
-            const answer = await saveComputerPolicy(policyInput(draft, policy, channel), policy?.revision ?? 0);
-            if (kept(answer) && answer.supported) setDraft(draftOf(answer.policy));
+            const answer = await saveComputerPolicy(policyInput(draft, policy), policy?.revision ?? 0);
+            if (kept(answer)) setEdited(null);
           } catch (error) {
             if (!(error instanceof ApiError) || error.detail?.["currentRevision"] === undefined) throw error;
             // Another computer saved one first. Show that one; this edit has to be made on top of it.

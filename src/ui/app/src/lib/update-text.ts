@@ -336,6 +336,7 @@ export function updatedLine(status: UpdateStatus): string {
   const last = status.history.find((entry) => entry.outcome === "installed" && entry.toVersion === status.running.version);
   const parts: string[] = [];
   if (last?.trigger === "policy") parts.push("Your update policy started this.");
+  if (last?.trigger === "auto") parts.push("Staple installed it while this computer was idle.");
   if (last?.migratedWorkspaces.length) parts.push(`${count(last.migratedWorkspaces.length, "workspace")} upgraded to schema ${status.running.workspaceSchema ?? "of this version"}.`);
   const updated = status.skills.skills.filter((skill) => last?.skillsUpdated.includes(skill.path));
   if (updated.length > 0) parts.push(`The agent skill in ${names(updated)} is current.`);
@@ -361,11 +362,20 @@ export const CHANNEL_NAME: Record<UpdateChannel | "dev", string> = { stable: "st
 export const MODE_TEXT: Record<UpdateConfig["mode"], { label: string; what: string }> = {
   notify: { label: "Ask first", what: "Staple tells you. Nothing is downloaded until you say so." },
   download_then_ask: { label: "Download, then ask", what: "Staple downloads and checks it, then asks you." },
-  auto_idle: { label: "Install when idle", what: "Staple installs it by itself when nothing is running." },
+  auto_idle: { label: "Install when idle", what: "Staple checks its signature and provenance, rehearses database migrations on copies, installs it and restarts, all by itself. It waits until this computer has been idle for 15 minutes with no live Autopilot run." },
 };
 
+/** What "Install when idle" does from here on, or null while it is not the choice. */
+export function autoInstallLine({ mode, check, idleWindow }: Pick<UpdateConfig, "mode" | "check" | "idleWindow">): string | null {
+  if (mode !== "auto_idle") return null;
+  if (!check) return "Nothing installs yet: turn on Check for updates, so Staple can find one.";
+  return idleWindow
+    ? `Automatic installs are on, between ${idleWindow.start} and ${idleWindow.end}, once this computer is idle.`
+    : "Automatic installs are on, at any time of day, once this computer is idle.";
+}
+
 const TRIGGER: Record<UpdateHistoryEntry["trigger"], string> = {
-  settings: "From the app", rail: "From the app", cli: "From a terminal", policy: "Update policy", rollback: "Rolled back by you",
+  settings: "From the app", rail: "From the app", cli: "From a terminal", policy: "Update policy", rollback: "Rolled back by you", auto: "Automatic",
 };
 
 /** "From the app · 41 s · 3 workspaces upgraded". */

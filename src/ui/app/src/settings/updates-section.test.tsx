@@ -58,6 +58,19 @@ describe("the status band", () => {
     expect(at("off", { available: false }).chip).toBe("Up to date");
   });
 
+  it("does not call a channel up to date before anybody asked about it", () => {
+    const unknown = { state: "current" as const, status: updateStatus({ state: "current", latest: null, releases: [], available: false, config: { ...updateStatus().config, channel: "nightly" } }) };
+    expect(words(band({ ...unknown, checking: true }))).toContain("Latest on nightly Unknown Checking…");
+    expect(words(band(unknown))).toContain("Latest on nightly Unknown Not checked");
+    // What an update already did here is still the news.
+    expect(bandState(updateViewOf({ ...unknown, state: "failed", checking: true })).chip).toBe("Update failed");
+  });
+
+  it("says why a stable release older than the nightly here is no update", () => {
+    const status = updateStatus({ state: "current", available: false, releases: [], running: { version: "0.5.0-nightly.20261201.1", channel: "nightly" } });
+    expect(bandState(updateViewOf({ status }))).toEqual({ chip: "Nothing newer", tone: "ok", reason: "You run v0.5.0-nightly.20261201.1. Staple moves to stable when it has a newer release." });
+  });
+
   it("says the day of the last check", () => {
     const now = new Date(2026, 11, 10, 12);
     expect(lastCheckText(null, now)).toEqual({ figure: "Never", day: "" });
@@ -103,7 +116,31 @@ describe("checking and installing", () => {
     expect(start).toContain('value="02:00"');
     expect(start).toContain("text-base");
     expect(start).toContain("md:text-body");
-    expect(words(controls({ idleWindow: null }))).toContain("Any time this computer is idle.");
+    expect(words(controls({ idleWindow: null }))).toContain("Any time of day.");
+  });
+
+  it("says what Install when idle does, and when it is on, how it works with the window", () => {
+    const said = words(controls({ mode: "notify" }));
+    expect(said).toContain("Staple checks its signature and provenance, rehearses database migrations on copies, installs it and restarts, all by itself. It waits until this computer has been idle for 15 minutes with no live Autopilot run.");
+    expect(controls({ mode: "notify" })).not.toContain("data-auto-install");
+    expect(controls({ mode: "notify" })).toContain('data-idle-window="unused"');
+    expect(said).toContain("Only for Install when idle, which is not chosen above.");
+    const on = controls({ mode: "auto_idle" });
+    expect(on).toContain('data-auto-install="on"');
+    expect(on).toContain('data-idle-window="used"');
+    expect(words(on)).toContain("Automatic installs are on, between 02:00 and 05:00, once this computer is idle.");
+    expect(words(controls({ mode: "auto_idle", idleWindow: null }))).toContain("Automatic installs are on, at any time of day, once this computer is idle.");
+    // Nothing is found while nothing is asked for.
+    const off = controls({ mode: "auto_idle", check: false });
+    expect(off).toContain('data-auto-install="off"');
+    expect(words(off)).toContain("Nothing installs yet: turn on Check for updates");
+  });
+
+  it("points at Check now for a channel nobody has asked about while daily checks are off", () => {
+    const at = (check: boolean, latest: UpdateStatus["latest"]) => words(draw(<UpdateControls status={updateStatus({ latest, config: { ...updateStatus().config, check, channel: "nightly" } })} write={write} />));
+    expect(at(false, null)).toContain("Choose Check now to look for a nightly release.");
+    expect(at(true, null)).not.toContain("Choose Check now");
+    expect(at(false, updateStatus().latest)).not.toContain("Choose Check now");
   });
 
   it("links the policy switch to Your computers, and shows a refusal at its own setting", () => {
@@ -176,6 +213,11 @@ describe("history", () => {
     expect(all).toContain("From a terminal · 30 s · Tarball sha512 integrity mismatch. Failed");
     expect(words(draw(<HistoryGroup status={updateStatus({ history: [] })} />))).toContain("No updates yet");
   });
+
+  it("marks the ones Staple installed by itself", () => {
+    const [entry] = updateStatus().history;
+    expect(words(draw(<HistoryGroup status={updateStatus({ history: [{ ...entry!, trigger: "auto" }] })} />))).toContain("Automatic · 41 s · 3 workspaces upgraded Installed");
+  });
 });
 
 it("has an icon of its own", () => {
@@ -211,12 +253,47 @@ describe.skipIf(reason !== "")("in a browser", () => {
       await page.locator('[data-window="start"]').fill("03:30");
       // Not between the two fields: only once the pair is left.
       await page.locator('[data-window="end"]').focus();
+      expect((await sent("POST /api/update/check")).map((request) => request.body)).toEqual([{ channel: "nightly" }]);
       expect((await sent("config")).map((request) => request.body)).toEqual([{ channel: "nightly" }, { mode: "auto_idle" }, { followHub: true }]);
       await page.locator("#updates-check").focus();
       await page.waitForFunction(() => window.requests.filter((request) => request.path.endsWith("/config")).length === 4);
       expect((await sent("config")).at(-1)!.body).toEqual({ idleWindow: { start: "03:30", end: "05:00" } });
       await page.click("[data-updates-check]");
+      await page.waitForFunction(() => window.requests.filter((request) => request.path.endsWith("/check")).length === 2);
+      expect((await sent("POST /api/update/check"))[1]!.body).toEqual({});
+    });
+  }, 30_000);
+
+  it("checks a newly chosen channel once it is saved, and shows what it found", async () => {
+    const config = { ...updateStatus().config, channel: "nightly" as const };
+    const switched = updateStatus({ state: "current", latest: null, releases: [], available: false, config });
+    const found = updateStatus({ config, latest: { ...updateStatus().latest!, version: "0.5.0-nightly.20261209.1", channel: "nightly" }, releases: [] });
+    const reads = { "GET /api/update": [answers["GET /api/update"] as { body: unknown }, { body: switched }, { body: found }] };
+    await surfaces.onSurface({ surface: "updates", answers: { ...answers, ...reads } }, async (page, sent) => {
+      await page.getByText("Latest on stable").waitFor();
+      await page.click('[data-option="nightly"]');
+      await page.getByText("Latest on nightly").waitFor();
+      await page.getByText("v0.5.0-nightly.20261209.1").waitFor();
+      expect((await sent("POST")).map((request) => [request.path, request.body])).toEqual([["/api/update/config", { channel: "nightly" }], ["/api/update/check", { channel: "nightly" }]]);
+    });
+  }, 30_000);
+
+  it("saves the channel and asks nobody while daily checks are off, or when saving was refused", async () => {
+    const config = { ...updateStatus().config, check: false };
+    const off = updateStatus({ state: "off", consent: "off", config });
+    const after = updateStatus({ state: "off", consent: "off", latest: null, releases: [], available: false, config: { ...config, channel: "nightly" } });
+    await surfaces.onSurface({ surface: "updates", answers: { ...answers, "GET /api/update": [{ body: off }, { body: after }] } }, async (page, sent) => {
+      await page.click('[data-option="nightly"]');
+      await page.getByText("Choose Check now to look for a nightly release.").waitFor();
+      expect((await sent("POST")).map((request) => request.path)).toEqual(["/api/update/config"]);
+      await page.click("[data-updates-check]");
       await page.waitForFunction(() => window.requests.some((request) => request.path.endsWith("/check")));
+    });
+    const refused = { status: 400, body: { code: "validation", message: "Not now." } };
+    await surfaces.onSurface({ surface: "updates", answers: { ...answers, "POST /api/update/config": refused } }, async (page, sent) => {
+      await page.click('[data-option="nightly"]');
+      await page.getByText("Not now.").waitFor();
+      expect(await sent("POST /api/update/check")).toHaveLength(0);
     });
   }, 30_000);
 

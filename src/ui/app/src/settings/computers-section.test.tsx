@@ -7,8 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { COMPUTERS, NOW, updateStatus } from "@/components/update/update-fixture";
 import { PHONE, browserSkipReason, startSurfaces, type Answers, type Surfaces } from "@/components/update/updates-browser";
 import type { ComputersSnapshot } from "@/lib/update-types";
-import { BOOTSTRAP_COMMAND, ComputersView, type ComputersViewProps } from "./ComputersSection";
-import { OFFLINE_AFTER_MS, behindCount, computerRow, computerRows, draftOf, draftProblem, policyInput, policySentence, samePolicy, type PolicyDraft } from "./computers-settings";
+import { ComputersView, bootstrapCommand, type ComputersViewProps } from "./ComputersSection";
+import { OFFLINE_AFTER_MS, behindCount, computerRow, computerRows, draftOf, draftProblem, policyInput, policySentence, samePolicy, withVersion, type PolicyDraft } from "./computers-settings";
 
 const noop = () => {};
 const words = (markup: string) => markup.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ").trim();
@@ -18,7 +18,7 @@ const view = (over: Partial<ComputersViewProps> = {}) => {
   const snapshot = over.snapshot === undefined ? COMPUTERS : over.snapshot;
   return renderToStaticMarkup(
     <ComputersView
-      snapshot={snapshot} refusal={null} running={running} now={NOW} busy={null} problem={null} said={null} draft={draftOf(snapshot?.policy ?? null)}
+      snapshot={snapshot} refusal={null} running={running} now={NOW} busy={null} problem={null} said={null} draft={draftOf(snapshot?.policy ?? null, "stable")} localChannel="stable"
       onDraft={noop} onSave={noop} onDiscard={noop} onRefresh={noop} onAll={noop} onFirst={noop} {...over}
     />,
   );
@@ -26,24 +26,32 @@ const view = (over: Partial<ComputersViewProps> = {}) => {
 const rows = (snapshot: ComputersSnapshot = COMPUTERS) => computerRows(snapshot.devices, { selfDeviceId: snapshot.selfDeviceId, running, policy: snapshot.policy, now: NOW });
 const following = COMPUTERS.devices.find((device) => device.deviceId === "tower")!;
 
+const NIGHTLY = "0.5.0-nightly.20261223.0";
+
 describe("the policy bar", () => {
-  const draft = (over: Partial<PolicyDraft> = {}): PolicyDraft => ({ mode: "auto", pinned: false, version: "", window: { start: "", end: "" }, ...over });
+  const draft = (over: Partial<PolicyDraft> = {}): PolicyDraft => ({ mode: "auto", channel: "stable", pinned: false, version: "", window: { start: "", end: "" }, ...over });
 
   it("shows the saved policy, and what it does in one sentence", () => {
     const markup = view();
     expect(tag(markup, 'data-option="auto"')).toContain('aria-checked="true"');
     expect(tag(markup, 'data-option="pin"')).toContain('aria-checked="true"');
     expect(tag(markup, "data-policy-version")).toContain('value="0.4.0"');
-    expect(words(markup)).toContain("Each computer that follows downloads v0.4.0, checks its npm signature and provenance, and installs between 02:00 and 05:00, its own time, when nothing is running.");
+    expect(words(markup)).toContain("Each computer that follows downloads the stable release v0.4.0, checks its npm signature and provenance, and installs between 02:00 and 05:00, its own time, when nothing is running.");
+    expect(tag(markup, 'data-option="stable"')).toContain('aria-checked="true"');
+    // Policy, then channel, then version: the channel says which releases the version is picked from.
+    expect([...markup.matchAll(/data-segmented="([a-z]+)"/g)].map((match) => match[1])).toEqual(["policy", "channel", "version"]);
     // Nothing to save, so nothing asks to be saved.
     expect(markup).not.toContain("data-policy-save");
   });
 
   it("follows the bar as it is edited", () => {
     expect(policySentence(draft({ mode: "off" }))).toBe("Each computer updates on its own. The ones that follow only report their version here.");
-    expect(policySentence(draft({ mode: "notify" }))).toBe("Each computer that follows says when it is not on the latest version, and waits for you.");
-    expect(policySentence(draft())).toBe("Each computer that follows downloads the latest version, checks its npm signature and provenance, and installs when nothing is running.");
-    expect(policySentence(draft({ pinned: true, version: "0." }))).toContain("the version you pin");
+    expect(policySentence(draft({ mode: "notify" }))).toBe("Each computer that follows says when it is not on the latest stable release, and waits for you.");
+    expect(policySentence(draft())).toBe("Each computer that follows downloads the latest stable release, checks its npm signature and provenance, and installs when nothing is running.");
+    expect(policySentence(draft({ channel: "nightly" }))).toBe("Each computer that follows downloads the latest nightly release, checks its npm signature and provenance, and installs when nothing is running.");
+    expect(policySentence(draft({ mode: "notify", channel: "nightly" }))).toContain("the latest nightly release");
+    expect(policySentence(draft({ channel: "nightly", pinned: true, version: NIGHTLY }))).toContain(`downloads the nightly release v${NIGHTLY},`);
+    expect(policySentence(draft({ pinned: true, version: "0." }))).toContain("the stable release you pin");
   });
 
   it("refuses a version that is none and half a window, and says so instead of saving", () => {
@@ -55,15 +63,30 @@ describe("the policy bar", () => {
     expect(tag(markup, "data-policy-save")).toContain("disabled");
   });
 
+  it("chooses Nightly for a nightly's version, and refuses a pin from the other channel", () => {
+    expect(withVersion(draft({ pinned: true }), NIGHTLY)).toMatchObject({ channel: "nightly", version: NIGHTLY });
+    // Half of a nightly's version reads as a stable one, so typing never moves the channel back.
+    expect(withVersion(draft({ pinned: true, channel: "nightly" }), "0.5.0")).toMatchObject({ channel: "nightly" });
+    expect(draftProblem(draft({ pinned: true, channel: "nightly", version: NIGHTLY }))).toBeNull();
+    expect(draftProblem(draft({ pinned: true, channel: "nightly", version: "0.4.0" }))).toBe("v0.4.0 is a stable release. Choose Stable, or pin a nightly one.");
+    expect(draftProblem(draft({ pinned: true, version: NIGHTLY }))).toBe(`v${NIGHTLY} is a nightly release. Choose Nightly, or pin a stable one.`);
+    expect(draftProblem(draft({ pinned: true, channel: "nightly", version: "" }))).toBe(`Enter the version to pin, like ${NIGHTLY}.`);
+    // A phone's number pad cannot type a nightly.
+    expect(tag(view({ draft: draft({ pinned: true, channel: "nightly" }) }), "data-policy-version")).toContain('inputMode="text"');
+  });
+
   it("saves the whole policy, keeping what the bar does not show", () => {
     const saved = { ...COMPUTERS.policy!, priorityDeviceId: "home", channel: "nightly" as const };
-    expect(policyInput(draft({ window: { start: "01:00", end: "02:00" } }), saved, "stable")).toEqual({
+    expect(policyInput(draft({ channel: "nightly", window: { start: "01:00", end: "02:00" } }), saved)).toEqual({
       mode: "auto", channel: "nightly", target: "latest", installWindow: { start: "01:00", end: "02:00" }, priorityDeviceId: "home", triggerNonce: 3,
     });
-    expect(policyInput(draft({ pinned: true, version: " v0.5.0 " }), saved, "stable")).toMatchObject({ target: "0.5.0", channel: "stable", installWindow: null });
-    expect(policyInput(draft(), null, "nightly")).toEqual({ mode: "auto", channel: "nightly", target: "latest", installWindow: null, priorityDeviceId: null });
-    expect(samePolicy(draftOf(COMPUTERS.policy), COMPUTERS.policy)).toBe(true);
-    expect(samePolicy(draft(), COMPUTERS.policy)).toBe(false);
+    expect(policyInput(draft({ pinned: true, version: " v0.5.0 " }), saved)).toMatchObject({ target: "0.5.0", channel: "stable", installWindow: null });
+    // The first policy starts on this computer's own channel.
+    expect(policyInput(draftOf(null, "nightly"), null)).toEqual({ mode: "off", channel: "nightly", target: "latest", installWindow: null, priorityDeviceId: null });
+    expect(samePolicy(draftOf(null, "nightly"), null, "nightly")).toBe(true);
+    expect(samePolicy(draftOf(COMPUTERS.policy, "nightly"), COMPUTERS.policy, "nightly")).toBe(true);
+    expect(samePolicy({ ...draftOf(COMPUTERS.policy, "stable"), channel: "nightly" }, COMPUTERS.policy, "stable")).toBe(false);
+    expect(samePolicy(draft(), COMPUTERS.policy, "stable")).toBe(false);
   });
 });
 
@@ -98,6 +121,12 @@ describe("the list", () => {
     expect(own).toMatchObject({ group: "self", name: "This computer", version: "v0.4.0", chip: "Not following" });
   });
 
+  it("says when a computer is held back by running the other channel", () => {
+    const at = (errorCode: string | null) => computerRow({ ...following, runtime: { ...following.runtime!, updateState: "blocked", errorCode } }, { self: false, running, auto: true, now: NOW });
+    expect(at("channel_mismatch")).toMatchObject({ chip: "On another channel", group: "problem" });
+    expect(at("preflight")).toMatchObject({ chip: "Cannot update", group: "problem" });
+  });
+
   it("counts a computer offline after a day of silence, and a problem stays a problem", () => {
     const at = (lastSeenAt: number, over = {}) => computerRow({ ...following, lastSeenAt, runtime: { ...following.runtime!, ...over } }, { self: false, running, auto: true, now: NOW }).group;
     expect(at(NOW - OFFLINE_AFTER_MS)).toBe("healthy");
@@ -128,8 +157,8 @@ describe("the list", () => {
   it("gives a computer too old to follow the one command that brings it along, in neutral", () => {
     const markup = view();
     const callout = markup.slice(markup.indexOf("data-computers-bootstrap"));
-    expect(BOOTSTRAP_COMMAND).toBe("npx -y staple-cli@latest install --yes");
-    expect(callout).toContain(BOOTSTRAP_COMMAND);
+    expect(callout).toContain("npx -y staple-cli@latest install --yes");
+    expect(bootstrapCommand("nightly")).toBe("npx -y staple-cli@nightly install --yes");
     expect(callout).not.toContain("--plain-tight");
     expect(view({ snapshot: { ...COMPUTERS, devices: COMPUTERS.devices.filter((device) => device.runtime) } })).not.toContain("data-computers-bootstrap");
   });
@@ -190,6 +219,44 @@ describe.skipIf(reason !== "")("in a browser", () => {
       const [put] = await sent("PUT");
       expect(put).toMatchObject({ ifMatch: '"7"', body: { mode: "notify", target: "0.4.0", triggerNonce: 3 } });
       expect(await page.evaluate(() => window.dirty)).toBe(false);
+    });
+  }, 30_000);
+
+  it("sends the channel with the policy, and lets it be discarded", async () => {
+    const latest = { ...COMPUTERS, policy: { ...COMPUTERS.policy!, target: "latest" } };
+    const put = { body: { supported: true, policy: { ...latest.policy, channel: "nightly", revision: 8 } } };
+    await surfaces.onSurface({ surface: "computers", answers: answers({ "GET /api/update/fleet": { body: latest }, "PUT /api/update/fleet/policy": put }) }, async (page, sent) => {
+      const nightly = page.locator('[data-segmented="channel"] [data-option="nightly"]');
+      await nightly.click();
+      expect(await page.evaluate(() => window.dirty)).toBe(true);
+      await page.getByText("downloads the latest nightly release").waitFor();
+      await page.click("[data-policy-discard]");
+      expect(await page.evaluate(() => window.dirty)).toBe(false);
+      await nightly.click();
+      expect(await sent("PUT")).toHaveLength(0);
+      await page.click("[data-policy-save]");
+      await page.locator("[data-policy-save]").waitFor({ state: "detached" });
+      expect((await sent("PUT"))[0]).toMatchObject({ ifMatch: '"7"', body: { mode: "auto", channel: "nightly", target: "latest" } });
+      expect(await nightly.getAttribute("aria-checked")).toBe("true");
+      // The same press asked the registry nothing: the policy is a wish, and each computer looks for itself.
+      expect(await sent("POST")).toHaveLength(0);
+    });
+  }, 30_000);
+
+  it("moves to Nightly as a nightly's version is typed, and says why a stable one is refused there", async () => {
+    await surfaces.onSurface({ surface: "computers", answers: answers(), context: PHONE }, async (page) => {
+      const pin = page.locator("[data-policy-version]");
+      await pin.fill("");
+      await pin.pressSequentially(NIGHTLY);
+      expect(await pin.inputValue()).toBe(NIGHTLY);
+      expect(await page.locator('[data-segmented="channel"] [data-option="nightly"]').getAttribute("aria-checked")).toBe("true");
+      expect(await page.locator("[data-policy-save]").isEnabled()).toBe(true);
+      // The long version sits under Latest and Pin rather than squeezing their names away.
+      expect(await page.locator('[data-option="latest"] span').evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+      await page.locator('[data-segmented="channel"] [data-option="stable"]').click();
+      await page.getByText("is a nightly release. Choose Nightly, or pin a stable one.").waitFor();
+      expect(await page.locator("[data-policy-save]").isDisabled()).toBe(true);
     });
   }, 30_000);
 
