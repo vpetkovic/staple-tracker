@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { createReadStream, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -68,9 +68,9 @@ async function verifySignatures(options: VerificationOptions, origin: string, in
   }
 }
 
-async function streamTarball(response: Response, path: string, integrity: string) {
+async function streamTarball(response: Response | ReturnType<typeof createReadStream>, path: string, integrity: string, onVerify?: () => void) {
   const tooLarge = () => new StapleError("validation", "Update tarball exceeds the 50 MB download limit.");
-  if (Number(response.headers.get("content-length")) > MAX_TARBALL_BYTES) {
+  if (response instanceof Response && Number(response.headers.get("content-length")) > MAX_TARBALL_BYTES) {
     await response.body?.cancel();
     throw tooLarge();
   }
@@ -79,7 +79,8 @@ async function streamTarball(response: Response, path: string, integrity: string
   let size = 0;
   const file = await open(path, "wx", 0o600);
   try {
-    for await (const chunk of responseChunks(response)) {
+    const chunks = response instanceof Response ? responseChunks(response) : response;
+    for await (const chunk of chunks) {
       size += chunk.byteLength;
       if (size > MAX_TARBALL_BYTES) throw tooLarge();
       sha512.update(chunk);
@@ -89,6 +90,7 @@ async function streamTarball(response: Response, path: string, integrity: string
   } finally {
     await file.close();
   }
+  onVerify?.();
   const digest = sha512.digest();
   const expected = Buffer.from(integrity.slice(7), "base64");
   if (expected.length !== digest.length || "sha512-" + expected.toString("base64") !== integrity ||
@@ -97,7 +99,13 @@ async function streamTarball(response: Response, path: string, integrity: string
 }
 
 /** The only successful return is a verified file ready for stagePayload. */
-export async function downloadAndVerify(options: VerificationOptions) {
+export async function downloadAndVerify(options: VerificationOptions & {
+  onVerify?: () => void;
+  /** Re-read a prepared download into a fresh file, with all the same checks. */
+  preparedTarball?: string;
+  /** The update engine publishes only after rehearsal. */
+  deferState?: boolean;
+}) {
   const { version, channel, dist } = options.release;
   assertReleaseVersion(version, channel);
   const origin = registryFor(options);
@@ -111,13 +119,13 @@ export async function downloadAndVerify(options: VerificationOptions) {
   const target = join(directory, `staple-cli-${version}-${randomUUID()}.tgz`);
   const temp = target + ".part";
   try {
-    const response = await registryRequest(options, origin, path);
-    const digests = await streamTarball(response, temp, dist.integrity);
+    const response = options.preparedTarball ? createReadStream(options.preparedTarball) : await registryRequest(options, origin, path);
+    const digests = await streamTarball(response, temp, dist.integrity, options.onVerify);
     if (required || dist.signatures?.length) await verifySignatures(options, origin, dist.integrity);
     if (required || dist.attestations) await verifyProvenance(options, origin, digests);
     renameSync(temp, target);
     const downloadedRelease = { path: target, version, integrity: dist.integrity };
-    writeUpdateState(options.home, { ...readUpdateState(options.home), downloadedRelease });
+    if (!options.deferState) writeUpdateState(options.home, { ...readUpdateState(options.home), downloadedRelease });
     return { ...downloadedRelease, ...digests };
   } catch (error) {
     rmSync(temp, { force: true });
