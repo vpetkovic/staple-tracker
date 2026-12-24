@@ -13,9 +13,10 @@
  *     follows the claim-time convention (`Branch pointer: branch feat/x, base 3f2a1bc.`,
  *     docs/working-a-ticket.md), or the shorter `working on branch feat/x (off main 3f2a1bc)`,
  *     read apart by `branchPointer` (core/ticket-branch.ts);
- *   - a criterion's MARK is the milestone goal check's verdict on a milestone, and on any
- *     other ticket "met" once it is done and "open" before (the tracker keeps no tick per
- *     criterion; the web UI's Done when list reads it the same way).
+ *   - a criterion's MARK is the milestone goal check's verdict on a milestone; on any other
+ *     ticket it is the check's verdict once a criterion was marked (`staple criteria --mark`),
+ *     and until then "met" when the ticket is done and "open" before. The web UI's Done when
+ *     list reads it the same way.
  *
  * The card's "Open in Staple" link is the web UI's deep link, `?ws=<slug>&issue=<REF>`, on
  * every destination this machine is told about (core/ui-destinations.ts): `STAPLE_UI_URL` when
@@ -26,6 +27,7 @@
 import { readConfig } from "./config/file.js";
 import { stapleHome } from "./config/home.js";
 import { isIdeaNumber } from "./core/idea-numbers.js";
+import { criteriaMarks } from "./core/criterion-marks.js";
 import { MILESTONE_KIND } from "./core/milestones.js";
 import { IDEA_KIND } from "./core/plan.js";
 import type { WorkspaceStore } from "./core/store.js";
@@ -224,15 +226,18 @@ export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestination
   const category = status?.category ?? issue.status;
   const texts = issue.acceptanceCriteria ?? [];
   let criteria: TicketCard["criteria"] = texts.map((text) => ({ text, mark: category === "done" ? "met" : "open" }));
-  if (issue.kind === MILESTONE_KIND && texts.length > 0) {
+  if (texts.length > 0) {
     try {
-      const goal = store.milestones().get(issue.id).goal;
-      criteria = goal.criteria.map((criterion) => ({
-        text: criterion.text,
-        mark: criterion.verdict === "met" ? "met" : criterion.verdict === "unmet" ? "unmet" : "open",
-      }));
+      // A milestone's criteria are always its goal check; a ticket's are its marks, once it has one.
+      const check = issue.kind === MILESTONE_KIND ? store.milestones().get(issue.id).goal : criteriaMarks(store, issue);
+      if (check) {
+        criteria = check.criteria.map((criterion) => ({
+          text: criterion.text,
+          mark: criterion.verdict === "met" ? "met" : criterion.verdict === "unmet" ? "unmet" : "open",
+        }));
+      }
     } catch {
-      // A milestone whose plan cannot be read still shows its criteria, unmarked.
+      // A check that cannot be read still leaves the criteria, unmarked.
     }
   }
   const gate = store.gate(issue.id);

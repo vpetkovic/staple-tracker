@@ -798,25 +798,27 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
   const milestones = db.prepare(`${milestoneOwners} ORDER BY id`).all() as Array<{ id: string }>;
   for (const { id: milestoneId } of milestones) {
     /**
-     * An idea holds links and breakdown rows and nothing else of this entity: it is seeded as
-     * those fields alone, so a receiver writes no membership or metadata row for it.
+     * An idea holds links and breakdown rows and nothing else of this entity, and a ticket only the
+     * marks on its criteria: each is seeded as those fields alone, so a receiver writes no
+     * membership or metadata row for it.
      */
     const coordination = milestoneCoordination(db, milestoneId);
     const holdsMilestoneRows =
       db
-        .prepare(
-          "SELECT 1 FROM milestone_meta WHERE issue_id = ? UNION SELECT 1 FROM milestone_members WHERE milestone_id = ? UNION SELECT 1 FROM milestone_criterion_marks WHERE milestone_id = ?",
-        )
-        .get(milestoneId, milestoneId, milestoneId) !== undefined;
+        .prepare("SELECT 1 FROM milestone_meta WHERE issue_id = ? UNION SELECT 1 FROM milestone_members WHERE milestone_id = ?")
+        .get(milestoneId, milestoneId) !== undefined;
+    // One field each (`criterion<n>`), as a mark is journaled.
+    const marks = criterionMarkFields(db, milestoneId);
     if (!holdsMilestoneRows) {
       const links = planLinkFields(db, milestoneId);
+      const judged = Object.values(marks);
       out.push({
         entity: "milestone",
         entityId: milestoneId,
         label: identifierOf(db, milestoneId),
-        payload: { ...coordination, ...links, ...planRowFields(db, milestoneId), ...planBlockerFields(db, milestoneId) },
-        actor: Object.values(links).at(-1)?.linkedBy ?? null,
-        at: latest(Object.values(links).map((link) => link.linkedAt), now),
+        payload: { ...coordination, ...marks, ...links, ...planRowFields(db, milestoneId), ...planBlockerFields(db, milestoneId) },
+        actor: Object.values(links).at(-1)?.linkedBy ?? judged.at(-1)?.markedBy ?? null,
+        at: latest([...Object.values(links).map((link) => link.linkedAt), ...judged.map((mark) => mark.markedAt)], now),
       });
       continue;
     }
@@ -837,8 +839,7 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
       // When it last changed, as this device holds it (`applyMilestone`).
       payload.updatedAt = meta.updated_at;
     }
-    // Its criterion marks, one field each (`criterion<n>`), as a mark is journaled.
-    Object.assign(payload, criterionMarkFields(db, milestoneId));
+    Object.assign(payload, marks);
     Object.assign(payload, planLinkFields(db, milestoneId));
     Object.assign(payload, planRowFields(db, milestoneId));
     Object.assign(payload, planBlockerFields(db, milestoneId));
