@@ -186,6 +186,7 @@ import { createMemberRoutes, MEMBER_POST_ROUTES } from "./cloud-members-routes.j
 import { BodyError, createWorkspaceRoutes, inventoryRow, WORKSPACE_SETUP_POST_ROUTES } from "./workspace-routes.js";
 import { membersCachePath, readMembersCache } from "../core/cloud/members-cache.js";
 import { runningBuild } from "../package/version.js";
+import { startFleetSyncLoop } from "../core/cloud/fleet.js";
 import { startUpdateChecks } from "../core/updates/registry.js";
 import { DEFAULT_CONFIG, configFileFingerprint, configPath, readConfig, stapleHome, updateConfig } from "../config/index.js";
 import { attemptLinkerFor } from "../core/telemetry/attempt-link.js";
@@ -7671,6 +7672,7 @@ export function startUiServer(options: UiOptions): UiHandle {
   server.keepAliveTimeout = KEEP_ALIVE_MS;
   server.headersTimeout = KEEP_ALIVE_MS + 1_000;
 
+  let stopFleetSync: (() => void) | undefined;
   let stopUpdateChecks: (() => void) | undefined;
   server.listen(options.port, "127.0.0.1", () => {
     /**
@@ -7684,6 +7686,7 @@ export function startUiServer(options: UiOptions): UiHandle {
      */
     autoSync.startup();
     autoSync.startSession();
+    stopFleetSync = startFleetSyncLoop(stapleHome(), runningBuild());
     stopUpdateChecks = startUpdateChecks(stapleHome(), runningBuild());
     incoming.refresh.start(incoming.preferences().minutes);
     const mode = describeMode();
@@ -7707,6 +7710,7 @@ export function startUiServer(options: UiOptions): UiHandle {
        * which a `close()` would leave a timer firing at a resolver whose stores
        * are gone.
        */
+      stopFleetSync?.();
       stopUpdateChecks?.();
       incoming.refresh.close();
       autoSync.stop();

@@ -100,6 +100,7 @@ async function streamTarball(response: Response | ReturnType<typeof createReadSt
 
 /** The only successful return is a verified file ready for stagePayload. */
 export async function downloadAndVerify(options: VerificationOptions & {
+  requireSignatures?: boolean;
   onVerify?: () => void;
   /** Re-read a prepared download into a fresh file, with all the same checks. */
   preparedTarball?: string;
@@ -113,7 +114,7 @@ export async function downloadAndVerify(options: VerificationOptions & {
   if (dist.tarball !== undefined) assertRegistryUrl(origin, path, dist.tarball);
   if (!dist.integrity?.startsWith("sha512-")) throw new StapleError("validation", "Missing sha512 tarball integrity.");
   const publicRegistry = new URL(origin).hostname.replace(/\.$/, "") === new URL(DEFAULT_UPDATES.registry).hostname;
-  const required = publicRegistry || readConfig(options.home).config.updates.requireSignatures;
+  const required = options.requireSignatures || publicRegistry || readConfig(options.home).config.updates.requireSignatures;
   const directory = join(options.home, "runtime", "downloads");
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const target = join(directory, `staple-cli-${version}-${randomUUID()}.tgz`);

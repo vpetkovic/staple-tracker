@@ -440,8 +440,8 @@ export class Hub {
    * are all `SELECT *`, and `doctor` wraps each check so an old hub degrades to
    * one failed check instead of a failed run.
    */
-  static openReadOnly(): Hub {
-    const path = Hub.hubPath();
+  static openReadOnly(home = stapleHome()): Hub {
+    const path = join(home, "hub.db");
     assertInTestSandbox(path, "hub database");
     if (!existsSync(path)) {
       throw new StapleError("not_found", `No hub database at ${path}.`);

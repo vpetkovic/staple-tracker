@@ -15,8 +15,8 @@ export function npmSigner(keyid: string) {
   const key = publicKey.export({ format: "der", type: "spki" }).toString("base64");
   return {
     key: { keyid, key, keytype: "ecdsa-sha2-nistp256", expires: null },
-    signature(v: string = version) {
-      const message = Buffer.from("staple-cli@" + v + ":" + integrity);
+    signature(v: string = version, hash = integrity) {
+      const message = Buffer.from("staple-cli@" + v + ":" + hash);
       return { keyid, sig: sign("sha256", message, privateKey).toString("base64") };
     },
   };

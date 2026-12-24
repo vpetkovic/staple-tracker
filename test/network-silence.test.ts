@@ -1805,3 +1805,42 @@ describe("machine-local update checks", () => {
     }
   });
 });
+
+describe("machine-local fleet consent", () => {
+  it.each([
+    { connected: false, followHub: true, expected: [] },
+    { connected: true, followHub: false, expected: [] },
+    { connected: true, followHub: true, expected: ["hub.example.invalid"] },
+  ])("only probes a connected, consented hub on startup %#", async ({ connected, followHub, expected }) => {
+    const scratch = mkdtempSync(join(tmpdir(), "staple-fleet-silence-"));
+    const spy = installNetworkSpy();
+    try {
+      spy.selfCheck();
+      const { Hub } = await import("../src/core/hub.js");
+      const { updateConfig } = await import("../src/config/file.js");
+      const { fileCredentialStore } = await import("../src/core/cloud/credential-store.js");
+      const { writeConnection } = await import("../src/core/cloud/connection.js");
+      const { readCachedFleet, startFleetSyncLoop, syncFleet } = await import("../src/core/cloud/fleet.js");
+      const hub = Hub.openAt(scratch);
+      const id = hub.hubId();
+      hub.close();
+      const repositoryId = connected ? id : "workspace";
+      writeConnection(scratch, {
+        schemaVersion: 1, repositoryId, deviceId: "self", endpoint: "https://hub.example.invalid", credentialMechanism: "file",
+        connectedAt: new Date().toISOString(), protocol: 6, auto: false, backup: false, label: null,
+      });
+      fileCredentialStore(scratch).write(repositoryId, "test-token");
+      updateConfig(scratch, { updates: { followHub } });
+      const current = { version: "1.0.0", channel: "stable" as const };
+      if (!connected) expect(await syncFleet({ home: scratch, current })).toMatchObject({ reason: "disconnected" });
+      const stop = startFleetSyncLoop(scratch, current);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      stop();
+      expect(readCachedFleet(scratch)?.status ?? null).toBe(expected.length ? "offline" : null);
+      expect(spy.violations.map(v => v.destination)).toEqual(expected);
+    } finally {
+      spy.restore();
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+});

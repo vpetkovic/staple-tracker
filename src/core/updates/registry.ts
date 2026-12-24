@@ -95,10 +95,11 @@ function releaseNotes(version: string, raw: unknown): RegistryNotes | null {
   }
 }
 
-function parsePackument(raw: unknown) {
+function parsePackument(raw: unknown, keepVersions: boolean) {
   const parsed = packument.safeParse(raw);
   if (!parsed.success) throw new StapleError("validation", "Invalid staple-cli packument.");
   const latestByChannel: UpdateState["latestByChannel"] = {};
+  const releasesByVersion: UpdateState["releasesByVersion"] = keepVersions ? {} : undefined;
   const notesByChannel: UpdateState["notesByChannel"] = {};
   for (const channel of ["stable", "nightly"] as const) {
     const tag = parsed.data["dist-tags"][channel === "stable" ? "latest" : "nightly"];
@@ -112,11 +113,13 @@ function parsePackument(raw: unknown) {
       const { staple, dist, engines, version: declared } = result.data;
       if ((declared !== undefined && declared !== version) || (staple?.channel && staple.channel !== channel)) continue;
       const { release, ...identity } = staple ?? {};
-      if (version === tag) {
+      if (version === tag || releasesByVersion) {
         const derived = z.object({ derived: impact }).safeParse(release);
-        latestByChannel[channel] = {
+        const candidate = {
           ...identity, version, channel, dist, engines, derived: derived.success ? derived.data.derived : undefined,
         };
+        if (version === tag) latestByChannel[channel] = candidate;
+        if (releasesByVersion) releasesByVersion[version] = candidate;
       }
       const note = releaseNotes(version, release);
       if (note) releases.push(note);
@@ -126,7 +129,7 @@ function parsePackument(raw: unknown) {
       return order.isUpdate ? 1 : order.relation === "same" ? 0 : -1;
     });
   }
-  return { latestByChannel, notesByChannel };
+  return { latestByChannel, notesByChannel, releasesByVersion };
 }
 
 interface CheckOptions extends RegistryOptions {
@@ -177,11 +180,11 @@ export async function checkForUpdates(options: CheckOptions) {
   if (!manual && (!config.check || !reserveCheck(home, now))) return null;
   const state = readUpdateState(home);
   const registry = registryFor(options);
-  const etag = registry === state.registry ? state.etag : null;
+  const etag = registry === state.registry && (!config.followHub || state.releasesByVersion) ? state.etag : null;
   try {
     const response = await registryRequest(options, registry, "/staple-cli", etag);
-    const cache = response.status === 304 ? { latestByChannel: state.latestByChannel, notesByChannel: state.notesByChannel }
-      : parsePackument(await registryJson(response, 32 * 1024 * 1024));
+    const cache = response.status === 304 ? { latestByChannel: state.latestByChannel, notesByChannel: state.notesByChannel, releasesByVersion: state.releasesByVersion }
+      : parsePackument(await registryJson(response, 32 * 1024 * 1024), config.followHub);
     const next = {
       ...readUpdateState(home), ...cache, registry,
       etag: response.headers.get("etag") ?? (response.status === 304 ? etag : null),

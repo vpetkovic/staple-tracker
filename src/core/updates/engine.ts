@@ -36,6 +36,8 @@ export type RestartResult =
 export interface LocalUpdateOptions extends PreflightOptions, Pick<VerificationOptions, "loopbackRegistry" | "trustedRoots"> {
   trigger?: UpdateHistoryEntry["trigger"];
   force?: boolean;
+  /** A policy may waive its clock window, never the activity check before cutover. */
+  canInstall?: (local: ReturnType<typeof inspectDatabases>) => boolean;
   downloadOnly?: boolean;
   isCancelled?: () => boolean;
   onRestart?: (ctx: RestartContext) => Promise<RestartResult>;
@@ -133,7 +135,7 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     begin("download");
     const prepared = preparedTarball(home, release);
     const download = await downloadAndVerify({
-      ...options, current, deferState: true, preparedTarball: prepared,
+      ...options, current, requireSignatures: trigger === "policy", deferState: true, preparedTarball: prepared,
       onVerify() { checkCancelled(); begin("verify"); },
     }).catch((error: unknown) => {
       if (prepared && !cancelled && error instanceof StapleError && error.code === "validation") clearPrepared(prepared);
@@ -156,7 +158,8 @@ export async function runLocalUpdate(options: LocalUpdateOptions): Promise<Updat
     if (latest.blockers.length || schemaFacts(latest) !== schemaFacts(plan) || readCurrent(home)?.version !== current.version) {
       throw new StapleError("conflict", "Local schema or runtime changed during preparation. Preview the update again.");
     }
-    const waiting = plan.schemaRises && latest.liveRuns.length > 0 && !options.force;
+    const waiting = (plan.schemaRises && latest.liveRuns.length > 0 && !options.force) ||
+      (options.canInstall && !options.canInstall(latest));
     if (options.downloadOnly || waiting) {
       assertLockOwnership();
       const downloadedRelease = { version: release.version, path: download.path, integrity: download.integrity };

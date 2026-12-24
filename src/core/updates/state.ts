@@ -17,6 +17,8 @@ export interface UpdateState {
   nextAllowedCheckAt: string | null;
   backoffMs: number;
   consecutiveFailures: number;
+  /** Pinned targets come from the same daily packument as the dist-tags. */
+  releasesByVersion?: Record<string, RegistryRelease>;
   latestByChannel: Partial<Record<UpdateChannel, RegistryRelease>>;
   notesByChannel: Partial<Record<UpdateChannel, RegistryNotes[]>>;
   skippedVersion: string | null;
