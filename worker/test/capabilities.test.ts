@@ -34,6 +34,12 @@ describe("GET /v1/capabilities", () => {
     expect(body.orphanEndReasons).toEqual(expect.arrayContaining(["issue_resolved", "superseded_by_newer", "claim_moved", "left_active"]));
   });
 
+  it("advertises the fleet routes without moving the protocol range", async () => {
+    const body = await jsonOf(await call("/v1/capabilities"));
+    expect(body.fleet).toBe(true);
+    expect(body.protocol).toEqual({ min: 1, max: 6 });
+  });
+
   it("is answerable without a credential", async () => {
     // The only unscoped route, deliberately: a client calls it precisely because it
     // does not yet know how to talk to this server.

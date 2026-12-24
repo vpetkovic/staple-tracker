@@ -1497,6 +1497,8 @@ export async function purgeRepository(
     env.DB.prepare(`DELETE FROM repos WHERE repo_id = ?1`).bind(session.repoId),
     env.DB.prepare(`DELETE FROM join_requests WHERE repo_id = ?1`).bind(session.repoId),
     env.DB.prepare(`DELETE FROM members WHERE repo_id = ?1`).bind(session.repoId),
+    env.DB.prepare(`DELETE FROM device_runtime WHERE repo_id = ?1`).bind(session.repoId),
+    env.DB.prepare(`DELETE FROM fleet_policy WHERE repo_id = ?1`).bind(session.repoId),
     env.DB.prepare(`DELETE FROM devices WHERE repo_id = ?1`).bind(session.repoId),
   ]);
 

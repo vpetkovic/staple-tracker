@@ -143,6 +143,12 @@ export interface Capabilities {
    */
   members: true;
   /**
+   * This Worker serves a hub's fleet routes (`fleet.ts`). Additive, like `members`: the
+   * protocol range does not move, and a client reports to and reads from only a service that
+   * says this.
+   */
+  fleet: true;
+  /**
    * The blob store for attachment bytes (`blobs.ts`), present only when the Worker has its
    * bucket. A client uploads every file before pushing its create, and fetches the bytes of a
    * create that arrives without them, only from a service that says this. Additive, like
@@ -161,6 +167,7 @@ export function capabilities(env: Env): Capabilities {
     maxSnapshotPageSize: MAX_SNAPSHOT_PAGE,
     orphanEndReasons: [...ORPHAN_END_REASONS].sort(),
     members: true,
+    fleet: true,
     ...(env.BLOBS ? { blobs: { maxBytes: BLOB_MAX_BYTES } } : {}),
   };
 }

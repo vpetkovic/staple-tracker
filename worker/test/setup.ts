@@ -50,6 +50,8 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM fold_marks"),
     env.DB.prepare("DELETE FROM join_requests"),
     env.DB.prepare("DELETE FROM members"),
+    env.DB.prepare("DELETE FROM device_runtime"),
+    env.DB.prepare("DELETE FROM fleet_policy"),
     env.DB.prepare("DELETE FROM devices"),
     env.DB.prepare("DELETE FROM repos"),
   ]);
