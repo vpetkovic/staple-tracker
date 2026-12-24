@@ -143,6 +143,16 @@ try {
             health: {health: connected ? [DEMO_GITHUB_CONNECTION.health] : [], pollIntervalSeconds: 60}, counts: {},
           })) node.reads[demoReadKey('/api/integrations/read', {action})] = data({status: 200, body});
           node.reads['/api/cloud/workspace/join/offer'] = data({status: 200, body: {slug: 'launchpad', repositoryId: null, endpoint: null, connected: false, removedBy: null}});
+          node.reads['/api/update'] = data({status: 200, body: {
+            state: 'unmanaged', running: {version: '0.6.0', commit: null, channel: 'stable'}, selected: null, externalSwap: null,
+            installMode: 'source', canSelfUpdate: false, manualCommand: 'npx -y staple-cli@latest install --yes', hostName: 'demo',
+            nodeVersion: '22.0.0', config: {check: false, checkAnsweredAt: null, checkConsentedAt: null, channel: 'stable', mode: 'ask', idleWindow: null, followHub: false, retainVersions: 5, registry: 'https://registry.npmjs.org', requireSignatures: true},
+            consent: 'unanswered', latest: null, releases: [], installedReleases: [], docsOrigin: 'https://staple.build', available: false,
+            progress: null, lock: null, lastRollback: null, skippedVersion: null, snoozedUntil: null, dismissedNoticeVersion: null,
+            updatedBannerUntil: null, downloadedRelease: null, lastCheckedAt: null, checkFailed: false, preflightSummary: null,
+            blockers: [], warnings: [], skills: {bundled: {version: '0.6.0'}, skills: [], repoLocal: []}, installedVersions: [], history: [],
+          }});
+          node.reads['/api/update/fleet'] = data({status: 200, body: null});
           writeFileSync(join(output, 'nodes', `${id}.json`), JSON.stringify(node));
           finished.add(id);
         }
