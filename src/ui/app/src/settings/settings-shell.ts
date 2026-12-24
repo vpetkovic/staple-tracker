@@ -298,7 +298,7 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     group: "computer",
     order: 30,
     label: "Usage",
-    description: "Whether this computer tracks how much of your Claude and Codex plans your agents use.",
+    description: "The hooks that tell Staple what your agents are doing, and optional plan-limit tracking from CLIProxyAPI hubs.",
   },
   labs: {
     group: "labs",

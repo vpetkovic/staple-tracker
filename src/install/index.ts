@@ -35,6 +35,7 @@ import { defaultBinDir } from "./launcher.js";
 import { installRuntime, installStatus, rollbackRuntime } from "./runtime.js";
 import { applyPathUpdate, previewPathUpdate } from "./path.js";
 import { resolvePayloadSource } from "./payload.js";
+import { applyInstallDefaults, previewInstallDefaults } from "./defaults.js";
 
 export * from "./types.js";
 export {
@@ -114,6 +115,18 @@ export {
   type SelectedRuntime,
 } from "./schema-repair.js";
 
+export {
+  applyInstallDefaults,
+  defaultHookMode,
+  previewInstallDefaults,
+  type HookDefaultPreview,
+  type HookDefaultResult,
+  type InstallDefaultsPreview,
+  type InstallDefaultsResult,
+  type TelemetryDefaultPreview,
+  type TelemetryDefaultResult,
+} from "./defaults.js";
+
 function out(payload: unknown, json: boolean | undefined): boolean {
   if (!json) return false;
   console.log(JSON.stringify(payload));
@@ -128,7 +141,7 @@ function schemaLine(workspaceSchema: number | null): string {
 }
 
 const USAGE = [
-  "usage: staple install [--from <dir|tarball>] [--bin-dir <dir>] [--update-path] --yes",
+  "usage: staple install [--from <dir|tarball>] [--bin-dir <dir>] [--update-path] [--no-telemetry] [--no-hooks] --yes",
   "       staple install status [--json]",
   "       staple install rollback --yes    (alias: staple install --rollback --yes)",
 ].join("\n");
@@ -150,6 +163,8 @@ export function runInstallCommand(argv: string[]): void {
       from: { type: "string" },
       "bin-dir": { type: "string" },
       "update-path": { type: "boolean" },
+      "no-telemetry": { type: "boolean" },
+      "no-hooks": { type: "boolean" },
       // The plan gives --home to the configuration and diagnostic commands;
       // install is one, and it is what makes the whole command testable against
       // a throwaway home.
@@ -229,9 +244,12 @@ export function runInstallCommand(argv: string[]): void {
   // the real problem instead of "you forgot --yes".
   const source = resolvePayloadSource(values.from);
   const pathPlan = previewPathUpdate({ binDir, profile: values.profile ?? undefined });
+  const enableTelemetry = values["no-telemetry"] !== true;
+  const enableHooks = values["no-hooks"] !== true;
 
   if (!values.yes) {
     const status = installStatus({ home, binDir });
+    const defaultsPreview = previewInstallDefaults({ home, telemetry: enableTelemetry, hooks: enableHooks });
     const preview = {
       wouldInstall: { from: source.path, kind: source.kind },
       home,
@@ -243,7 +261,10 @@ export function runInstallCommand(argv: string[]): void {
         wouldEdit: values["update-path"] ? pathPlan.profile : null,
         line: pathPlan.line,
       },
+      telemetry: defaultsPreview.telemetry,
+      hooks: defaultsPreview.hooks,
     };
+    const hooksToInstall = defaultsPreview.hooks.filter((hook) => hook.action === "would_install");
     // The preview is the payload of the refusal, so --json callers can read the
     // plan off the error path without a second, differently-shaped command.
     throw new StapleError(
@@ -252,6 +273,12 @@ export function runInstallCommand(argv: string[]): void {
         `  payload   ${source.path}\n` +
         `  runtime   ${status.runtimeDir}\n` +
         `  launcher  ${binDir}\n` +
+        (defaultsPreview.telemetry.action === "would_enable"
+          ? `  usage     would enable local usage tracking in ${home}/config.json\n`
+          : "") +
+        (hooksToInstall.length > 0
+          ? `  hooks     would install user hooks for ${hooksToInstall.map((h) => `${h.label} (${h.mode})`).join(", ")}\n`
+          : "") +
         (values["update-path"]
           ? `  PATH      would append to ${pathPlan.profile ?? "(no profile identified)"}: ${pathPlan.line}\n`
           : "") +
@@ -261,6 +288,12 @@ export function runInstallCommand(argv: string[]): void {
   }
 
   const result = installRuntime({ home, binDir, from: values.from });
+  const defaults = applyInstallDefaults({
+    home,
+    staple: result.launcher.path,
+    telemetry: enableTelemetry,
+    hooks: enableHooks,
+  });
 
   let pathResult: ReturnType<typeof applyPathUpdate> | null = null;
   if (values["update-path"]) {
@@ -270,6 +303,8 @@ export function runInstallCommand(argv: string[]): void {
   const payload = {
     ...result,
     path: pathResult ?? { ...pathPlan, changed: false, reason: "not-requested" as const },
+    telemetry: defaults.telemetry,
+    hooks: defaults.hooks,
   };
   if (out(payload, values.json)) return;
 
@@ -284,6 +319,16 @@ export function runInstallCommand(argv: string[]): void {
         `retained at ${result.previousVersionPath}.`,
     );
   }
+  if (defaults.telemetry.action === "enabled") {
+    console.log("Usage      enabled local usage tracking by default");
+  }
+  const installedHooks = defaults.hooks.filter((hook) => hook.action === "installed");
+  const existingHooks = defaults.hooks.filter((hook) => hook.action === "already_installed");
+  if (installedHooks.length > 0) {
+    console.log(`Hooks      installed for ${installedHooks.map((h) => `${h.label} (${h.mode})`).join(", ")}`);
+  } else if (existingHooks.length > 0) {
+    console.log(`Hooks      already configured for ${existingHooks.map((h) => `${h.label} (${h.mode})`).join(", ")}`);
+  }
 
   if (pathResult?.changed) {
     console.log(`PATH       added to ${pathResult.profile} — open a new shell, or run: ${pathResult.line}`);
@@ -295,9 +340,17 @@ export function runInstallCommand(argv: string[]): void {
     console.log(`           or re-run with --update-path --yes. Until then: ${result.launcher.path}`);
   }
 
-  // Anything wrong with the launcher goes to stderr so the stdout summary above
+  // Anything wrong with the launcher or defaults goes to stderr so the stdout summary above
   // stays parseable, matching how `config show` reports unknown keys.
   for (const problem of result.launcherTarget.problems) {
     console.error(`warning: ${problem}`);
+  }
+  if (defaults.telemetry.action === "skipped" && defaults.telemetry.reason && defaults.telemetry.reason !== "opted out") {
+    console.error(`warning: usage defaults skipped: ${defaults.telemetry.reason}`);
+  }
+  for (const hook of defaults.hooks) {
+    if (hook.action === "skipped" && hook.reason) {
+      console.error(`warning: ${hook.label} hook skipped: ${hook.reason}`);
+    }
   }
 }

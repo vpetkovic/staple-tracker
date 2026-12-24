@@ -499,6 +499,18 @@ describe("KNOWN: logical errors this surface cannot project", () => {
        */
       "/api/budget/live",
       "/api/budget/polling",
+      /**
+       * CLIProxyAPI hubs: the GET reads config.json, whether each key file exists and the
+       * poll state file (never a key); the four POSTs are named in `BUDGET_PROXY_WRITES`,
+       * Origin-checked, machine-local and never arm the sync trigger. `save` and `delete`
+       * write config.json and the hub's key file; `test` and `refresh` ask the hub the
+       * operator saved or typed. `test/cliproxy-usage.test.ts` pins them.
+       */
+      "/api/budget/proxies",
+      "/api/budget/proxies/delete",
+      "/api/budget/proxies/refresh",
+      "/api/budget/proxies/save",
+      "/api/budget/proxies/test",
       // `staple calibrate` / MCP `calibration_cohorts`: GET-only, a read.
       "/api/calibration",
       /**
@@ -671,6 +683,11 @@ describe("KNOWN: logical errors this surface cannot project", () => {
        * the page for every workspace. GET-only; opens no database. `test/ui-running-server.test.ts`.
        */
       "/api/health",
+      // User-level agent hook management and local verification (machine-local, never synced).
+      "/api/hooks",
+      "/api/hooks/apply",
+      "/api/hooks/plan",
+      "/api/hooks/verify",
       /**
        * S21 (STA-282) — the only `/api/hub/` route, and it is under `/api/hub/`
        * rather than `/api/cloud/` because it is NOT a cloud operation.
@@ -980,6 +997,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // The updater's request to make way for the selected runtime: this computer only, with the
       // token in the header (test/updates-restart.test.ts).
       "/api/update/restart",
+      // Harness-agnostic machine usage activity, ACP sessions, and optional plan limits.
+      "/api/usage",
     ]);
   });
 

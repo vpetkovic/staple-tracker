@@ -46,7 +46,7 @@ interface Result {
 function env(extra: Record<string, string> = {}): Record<string, string> {
   const base = bareEnv({ STAPLE_HOME: join(home, ".staple"), HOME: home, STAPLE_AGENT: ACTOR, ...extra });
   // This suite may itself run inside an agent CLI's session: its variables must not leak in.
-  for (const key of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_SESSION_ID"]) if (!(key in extra)) delete base[key];
+  for (const key of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GEMINI_SESSION_ID", "ANTIGRAVITY_GEMINI_DIR", "GEMINI_DIR", "GEMINI_HOME"]) if (!(key in extra)) delete base[key];
   return base;
 }
 
@@ -447,6 +447,18 @@ const PROVIDERS: Array<{
     eventPath: name === "droid" ? ["Stop"] : ["hooks", "Stop"],
   })),
   {
+    name: "antigravity",
+    fixture: "antigravity-stop.json",
+    session: (payload, id) => void (payload.conversationId = id),
+    continuing: (payload, on) => {
+      payload.continuationActive = on;
+      payload.executionNum = on ? 1 : 0;
+    },
+    block: (answer) => (answer?.decision === "continue" ? String(answer.reason) : undefined),
+    allowed: (answer) => answer?.decision === "allow",
+    eventPath: ["staple", "Stop"],
+  },
+  {
     name: "gemini",
     fixture: "gemini-after-agent.json",
     session: (payload, id) => void (payload.session_id = id),
@@ -538,6 +550,25 @@ describe("provider specifics", () => {
     const local = cli(dir, ["run", "hook", "install", "codex", "--local"]);
     expect(local.status).toBe(2);
     expect(local.stderr).toContain("has no local settings file");
+  });
+
+  it("antigravity: strict protojson output, stops on cancel/error, and installs into hooks.json", () => {
+    const { dir, epic, refs } = workspace(["one"]);
+    ok(dir, ["run", "start", "--scope", epic]);
+    ok(dir, ["run", "hook", "bind", "--provider", "antigravity", "--session", "conv-ag"]);
+    for (const terminationReason of ["USER_CANCELED", "ERROR"]) {
+      const result = cli(dir, ["run", "hook", "antigravity-stop"], {
+        input: JSON.stringify({ ...fixture("antigravity-stop.json"), conversationId: "conv-ag", terminationReason }),
+      });
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ decision: "allow" });
+    }
+    expect(issue(dir, refs[0]!).checkoutAgent).toBeNull();
+    expect(JSON.parse(cli(dir, ["run", "hook", "install", "antigravity"]).stdout)).toEqual({
+      staple: { Stop: [{ type: "command", command: "staple run hook antigravity-stop", timeout: 60 }] },
+    });
+    expect(ok(dir, ["run", "hook", "install", "antigravity", "--project"]).path).toBe(join(dir, ".agents", "hooks.json"));
+    expect(ok(dir, ["run", "hook", "install", "antigravity", "--user"]).path).toBe(join(home, ".gemini", "config", "hooks.json"));
   });
 });
 
@@ -644,7 +675,7 @@ describe("hook health", () => {
     const { dir, epic } = workspace(["untouched"]);
     const id = startAndBind(dir, epic);
     const report = ok(dir, ["run", "hook", "status", "--check"]);
-    expect(report.providers).toHaveLength(7);
+    expect(report.providers).toHaveLength(8);
     for (const row of report.providers) {
       expect(row).toMatchObject({ check: "passed", state: "absent", lastDelivery: null, trust: "unknown" });
       expect(row.next).toBeTruthy();

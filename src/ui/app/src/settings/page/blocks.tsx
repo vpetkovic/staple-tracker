@@ -29,6 +29,9 @@ export const ICON_BUTTON =
 /** Grows the tap area without growing the control. The element must be `relative`. */
 export const TAP = "relative before:absolute before:-inset-y-1 before:inset-x-0 pointer-coarse:before:-inset-y-2";
 
+/** A button in a row: the desk's size at every width, the tap grown on touch. */
+export const ROW_BUTTON = `${CONTROL} ${TAP}`;
+
 export function PageGroup({
   title,
   hint,

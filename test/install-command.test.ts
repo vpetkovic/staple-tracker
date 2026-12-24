@@ -20,7 +20,9 @@ import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runInstallCommand } from "../src/install/index.js";
-import { clearHomeOverride } from "../src/config/index.js";
+import { clearHomeOverride, readConfig } from "../src/config/index.js";
+import { hookOverview } from "../src/core/hook-health.js";
+import { setBudgetCapture, setLivePolling } from "../src/core/telemetry/budget-config.js";
 import { WORKSPACE_LATEST_VERSION } from "../src/core/migrations/workspace/index.js";
 import { StapleError } from "../src/core/types.js";
 import { removeDir, tempDir } from "./fixtures/characterize-support.js";
@@ -28,6 +30,7 @@ import { writeFakePayload } from "./fixtures/install-support.js";
 import { FIXTURES, fixturePath, rawMeta } from "./fixtures/schema/support.js";
 
 let scratch: string;
+let userHome: string;
 let home: string;
 let binDir: string;
 let payloads: string;
@@ -36,10 +39,19 @@ let stderr: string[];
 
 beforeEach(() => {
   scratch = tempDir("install-cmd");
+  userHome = join(scratch, "userhome");
   home = join(scratch, "home");
   binDir = join(scratch, "bin");
   payloads = join(scratch, "payloads");
+  mkdirSync(userHome, { recursive: true });
   mkdirSync(payloads, { recursive: true });
+  vi.stubEnv("HOME", userHome);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", "");
+  vi.stubEnv("CODEX_HOME", "");
+  vi.stubEnv("COPILOT_HOME", "");
+  vi.stubEnv("ANTIGRAVITY_GEMINI_DIR", "");
+  vi.stubEnv("GEMINI_DIR", "");
+  vi.stubEnv("GEMINI_HOME", "");
   stdout = [];
   stderr = [];
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -51,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   // --home sets a process-level override in the config module; leaking it into
   // a later suite would repoint that suite at a deleted temp directory.
@@ -321,5 +334,155 @@ describe("PATH handling", () => {
     install("1.0.0", ["--update-path", "--profile", path]);
 
     expect(readFileSync(path, "utf8").startsWith(original)).toBe(true);
+  });
+});
+
+describe("default usage tracking, live checks, and agent hooks", () => {
+  it("enables local usage tracking by default on install (keeping live checks opt-in), and respects later user opt-out", () => {
+    install("1.0.0");
+
+    expect(stdout.join("\n")).toContain("Usage      enabled local usage tracking by default");
+    const first = readConfig(home).config.telemetry;
+    expect(first.budgetCapture).toBe(true);
+    expect(first.livePolling).toBeUndefined();
+
+    // Turning either off persists an explicit telemetry block; upgrading must preserve it.
+    setBudgetCapture(home, false);
+    setLivePolling(home, false);
+    stdout.length = 0;
+
+    install("2.0.0", ["--json"]);
+    const payloadJson = lastJson();
+    expect(payloadJson.telemetry).toEqual({
+      action: "already_configured",
+      budgetCapture: false,
+      livePolling: false,
+    });
+    const after = readConfig(home).config.telemetry;
+    expect(after.budgetCapture).toBe(false);
+    expect(after.livePolling).toBeUndefined();
+  });
+
+  it("installs user hooks for detected CLIs only (assist for Claude/Codex, observe for others) and is idempotent", () => {
+    const claudeDir = join(userHome, ".claude");
+    const codexDir = join(userHome, ".codex");
+    const geminiDir = join(userHome, ".gemini");
+    mkdirSync(claudeDir, { recursive: true });
+    mkdirSync(codexDir, { recursive: true });
+    mkdirSync(geminiDir, { recursive: true });
+    writeFileSync(join(claudeDir, "settings.json"), `${JSON.stringify({ idleCompaction: false }, null, 2)}\n`);
+
+    install("1.0.0", ["--json"]);
+    const firstJson = lastJson();
+    expect(firstJson.hooks).toEqual([
+      expect.objectContaining({ provider: "claude", mode: "assist", action: "installed", path: join(claudeDir, "settings.json") }),
+      expect.objectContaining({ provider: "codex", mode: "assist", action: "installed", path: join(codexDir, "hooks.json") }),
+      expect.objectContaining({ provider: "gemini", mode: "observe", action: "installed", path: join(geminiDir, "settings.json") }),
+    ]);
+
+    // Existing Claude settings are preserved alongside the new hook, and absent CLIs are never created.
+    const claudeSettings = JSON.parse(readFileSync(join(claudeDir, "settings.json"), "utf8"));
+    expect(claudeSettings.idleCompaction).toBe(false);
+    expect(claudeSettings.hooks.Stop).toHaveLength(1);
+    expect(claudeSettings.hooks.Stop[0].hooks[0].command).toContain(`${join(binDir, "staple")} run hook claude-stop --assist `);
+    expect(existsSync(join(userHome, ".cursor"))).toBe(false);
+    expect(existsSync(join(userHome, ".qwen"))).toBe(false);
+
+    // hookOverview recognizes every installed hook against this home.
+    const overview = hookOverview(scratch, "user");
+    expect(overview.find((row) => row.provider === "claude")).toMatchObject({ configured: true, mode: "assist", state: "unverified" });
+    expect(overview.find((row) => row.provider === "codex")).toMatchObject({ configured: true, mode: "assist", state: "unverified" });
+    expect(overview.find((row) => row.provider === "gemini")).toMatchObject({ configured: true, mode: "observe", state: "unverified" });
+    expect(overview.find((row) => row.provider === "cursor")).toMatchObject({ configured: false, state: "absent" });
+
+    // Re-running install is idempotent: no duplicate entries.
+    const claudeBefore = readFileSync(join(claudeDir, "settings.json"), "utf8");
+    const codexBefore = readFileSync(join(codexDir, "hooks.json"), "utf8");
+    stdout.length = 0;
+    install("2.0.0", ["--json"]);
+    const secondJson = lastJson();
+    expect(secondJson.hooks).toEqual([
+      expect.objectContaining({ provider: "claude", mode: "assist", action: "already_installed" }),
+      expect.objectContaining({ provider: "codex", mode: "assist", action: "already_installed" }),
+      expect.objectContaining({ provider: "gemini", mode: "observe", action: "already_installed" }),
+    ]);
+    expect(readFileSync(join(claudeDir, "settings.json"), "utf8")).toBe(claudeBefore);
+    expect(readFileSync(join(codexDir, "hooks.json"), "utf8")).toBe(codexBefore);
+  });
+
+  it("previews usage and detected hooks without mutating anything when --yes is omitted", () => {
+    const claudeDir = join(userHome, ".claude");
+    mkdirSync(claudeDir, { recursive: true });
+
+    let caught: StapleError | null = null;
+    try {
+      run(["--from", payload("1.0.0")]);
+    } catch (error) {
+      caught = error as StapleError;
+    }
+    expect(caught).toBeInstanceOf(StapleError);
+    expect(caught!.message).toContain("would enable local usage tracking");
+    expect(caught!.message).toContain("would install user hooks for Claude Code (assist)");
+    const detail = caught!.detail as Record<string, any>;
+    expect(detail.telemetry).toEqual({ action: "would_enable", budgetCapture: true, livePolling: false });
+    expect(detail.hooks).toEqual([
+      expect.objectContaining({ provider: "claude", mode: "assist", action: "would_install" }),
+    ]);
+    expect(existsSync(join(home, "config.json"))).toBe(false);
+    expect(existsSync(join(claudeDir, "settings.json"))).toBe(false);
+  });
+
+  it("warns and continues when one detected provider has invalid settings JSON", () => {
+    const claudeDir = join(userHome, ".claude");
+    const codexDir = join(userHome, ".codex");
+    mkdirSync(claudeDir, { recursive: true });
+    mkdirSync(codexDir, { recursive: true });
+    writeFileSync(join(claudeDir, "settings.json"), "{ not json");
+
+    install("1.0.0");
+
+    expect(stderr.join("\n")).toContain("Claude Code hook skipped");
+    expect(stdout.join("\n")).toContain("Hooks      installed for Codex CLI (assist)");
+    expect(existsSync(join(codexDir, "hooks.json"))).toBe(true);
+  });
+
+  it("detects Antigravity under both T3 provider dirs and ~/.gemini/config", () => {
+    const t3ConfigDir = join(userHome, ".t3", "userdata", "providers", "antigravity", "abc123", "config");
+    mkdirSync(t3ConfigDir, { recursive: true });
+
+    install("1.0.0", ["--json"]);
+    const firstJson = lastJson();
+    expect(firstJson.hooks).toEqual([
+      expect.objectContaining({
+        provider: "antigravity",
+        mode: "observe",
+        action: "installed",
+        path: join(t3ConfigDir, "hooks.json"),
+      }),
+    ]);
+    const written = JSON.parse(readFileSync(join(t3ConfigDir, "hooks.json"), "utf8"));
+    expect(written.staple.Stop).toHaveLength(1);
+    expect(written.staple.Stop[0]).toMatchObject({
+      type: "command",
+      timeout: 60,
+      command: expect.stringContaining(`${join(binDir, "staple")} run hook antigravity-stop --observe `),
+    });
+    const overview = hookOverview(scratch, "user");
+    expect(overview.find((row) => row.provider === "antigravity")).toMatchObject({
+      configured: true,
+      mode: "observe",
+      state: "unverified",
+    });
+  });
+
+  it("supports --no-telemetry and --no-hooks opt-outs", () => {
+    mkdirSync(join(userHome, ".claude"), { recursive: true });
+
+    install("1.0.0", ["--no-telemetry", "--no-hooks", "--json"]);
+    const payloadJson = lastJson();
+    expect(payloadJson.telemetry).toEqual({ action: "skipped", budgetCapture: null, livePolling: null, reason: "opted out" });
+    expect(payloadJson.hooks).toEqual([]);
+    expect(existsSync(join(home, "config.json"))).toBe(false);
+    expect(existsSync(join(userHome, ".claude", "settings.json"))).toBe(false);
   });
 });

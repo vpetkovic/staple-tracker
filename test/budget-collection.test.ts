@@ -53,6 +53,8 @@ import {
   unwrapCommand,
   wrapperCommand,
 } from "../src/core/telemetry/collection/statusline.js";
+import { runProxyPollers } from "../src/core/telemetry/polling/cliproxy-run.js";
+import { saveProxySource } from "../src/core/telemetry/proxy-sources.js";
 import { StapleError } from "../src/core/types.js";
 import { CLI_ENTRY, REPO_ROOT, TSX_CLI, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { after, epoch, sessionMetaLine, statusline, tokenCountLine, writeRollout } from "./fixtures/budget-support.js";
@@ -667,6 +669,30 @@ describe("budget status", () => {
     const status = budgetCollectionStatus(deps());
     expect(status.statusline).toEqual([expect.objectContaining({ state: "not_installed", recorded: false })]);
     expect(status.problems.map((problem) => problem.code)).toEqual(["no_reading", "statusline_not_installed"]);
+  });
+
+  it("counts a saved, enabled CLIProxyAPI hub as a source, so a hub-only setup is not missing a link", async () => {
+    setBudgetCapture(home, true);
+    // A hub-only machine: no harness home bound, and the schedule's Codex scan skipped for it.
+    collectBudget({}, deps());
+    expect(readCursor(home).lastRun?.skippedReason).toBe("no_codex_binding");
+    expect(budgetCollectionStatus(deps()).problems.map((problem) => problem.code)).toEqual(["no_binding"]);
+
+    const hub = saveProxySource(home, { label: "NAS", url: "http://100.64.0.1:8317", managementKey: "test-key" });
+    expect(budgetCollectionStatus(deps()).problems).toEqual([]);
+
+    // A hub that cannot be asked is said, so the page does not call tracking "working".
+    const down: typeof fetch = async () => {
+      throw new TypeError("fetch failed");
+    };
+    await runProxyPollers({ manual: true }, { home, fetch: down, now: () => clock });
+    const status = budgetCollectionStatus(deps());
+    expect(status.problems.map((problem) => problem.code)).toEqual(["hub_failed"]);
+    expect(JSON.stringify(status)).not.toContain("test-key");
+
+    // Turned off, it is no source at all.
+    saveProxySource(home, { id: hub.id, enabled: false });
+    expect(budgetCollectionStatus(deps()).problems.map((problem) => problem.code)).toEqual(["no_binding"]);
   });
 
   it("the CLI's status --json is the service's value", () => {

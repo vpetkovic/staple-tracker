@@ -282,7 +282,8 @@ global definitions plus `schemaVersion`, `connectors`, `telemetry` and `labs`
   "telemetry": {            // provider budget capture: opt-in, off by default
     "budgetCapture": false,
     "livePolling": false,   // absent means false; see "Budget capture and source bindings" below
-    "bindings": []
+    "bindings": [],
+    "proxySources": []      // CLIProxyAPI hubs; absent means none. Never a management key
   }
 }
 ```
@@ -323,6 +324,11 @@ a list of bindings is not a shape the settings registry has.
   `staple budget live on --yes`, or `budget setup --live`) is the one budget
   setting that makes a network call: each collect asks each bound provider for
   the account's current usage. It is off by default, and absent means off.
+- **CLIProxyAPI hubs are a consent of their own.** `proxySources` lists hubs as
+  `{ id, kind: "cliproxy", label, url, enabled }`, added under Settings → Usage.
+  A hub's management key is kept in `secrets/<id>.key` (mode 0600), never in
+  this file. See
+  [execution-telemetry.md](execution-telemetry.md#cliproxyapi-hubs).
 - **Off until you turn it on.** With `budgetCapture` false (the default), a
   harness source is refused and nothing is read from it, and so is any reading an
   agent sends through the MCP tool. The one exception is a reading you type
@@ -397,6 +403,8 @@ of it in `config.json` and none of it replicated:
 | `telemetry/codex-cursor.json` | each rollout's size, mtime and where its last read stopped, and the last run's summary and error |
 | `telemetry/collect.lock` | held while a collect runs, so the agent and a hand-run collect never overlap |
 | `telemetry/usage-poll.json`, `telemetry/poll.lock` | live polling: what each binding was last asked and how it went (no credential, no response body), and the lock that keeps one poll at a time |
+| `telemetry/cliproxy-state.json`, `telemetry/cliproxy.lock` | CLIProxyAPI hubs: when each hub was last asked and each pooled account's outcome (no key, token, email or response body), and the lock that keeps one run at a time |
+| `secrets/<hub id>.key` | a CLIProxyAPI hub's management key, mode 0600 in a 0700 directory; deleted with the hub |
 | `logs/budget-collect.log`, `logs/budget-collect.agent.log` | one line per collect run, and the launch agent's own output; each rotated at 256 KiB |
 | `backups/claude-settings/` | a copy of `settings.json` before each edit; the newest 10 are kept |
 

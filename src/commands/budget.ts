@@ -202,6 +202,11 @@ function sayCollect(result: CollectNowResult): void {
     for (const error of result.errors) console.log(`  ! ${error.file}: ${error.message}`);
   }
   sayPoll(result.poll);
+  for (const hub of result.proxies.outcomes) {
+    const word = { polled: `${hub.accounts} account(s) checked, ${hub.readingsAdded} reading(s) stored`, failed: "failed", fresh: "not asked (checked recently)", busy: "not asked (another check is running)" }[hub.outcome];
+    console.log(`cliproxy: ${hub.label} (${hub.id}) ${word}${hub.accountsFailed > 0 ? `, ${hub.accountsFailed} could not be read` : ""}`);
+    if (hub.message !== null) console.log(`  ! ${hub.message}`);
+  }
 }
 
 const POLL_WORD: Record<string, string> = {
@@ -679,6 +684,9 @@ export function runBudgetCommand(argv: string[]): void {
             for (const error of result.errors) console.error(`budget collect: ${error.file}: ${error.message}`);
             for (const outcome of result.poll.outcomes) {
               if (outcome.outcome === "failed" && outcome.failure !== null) console.error(`budget collect: ${outcome.name} (${outcome.accountRef}): ${outcome.failure.message}`);
+            }
+            for (const hub of result.proxies.outcomes) {
+              if (hub.outcome === "failed" && hub.message !== null) console.error(`budget collect: cliproxy ${hub.id}: ${hub.message}`);
             }
             return;
           }
