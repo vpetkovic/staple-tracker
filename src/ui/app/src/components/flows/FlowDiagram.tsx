@@ -163,7 +163,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
     <Instance value={instance}>
       <div ref={host} className={cn("staple-flow", className)} data-flow-diagram="" data-editing={editing ? "" : undefined} onKeyDown={onKeyDown} onPointerLeave={() => onPeek?.(null)}>
         <Twin flow={flow} at={at} />
-        <Markers id={marker} />
+        <Markers id={marker} editing={editing} />
         <div role="application" aria-label={`${flow.name}, diagram`} className="size-full">
           <ReactFlow<Node<StageData>, Edge<WayData>>
             nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
@@ -179,7 +179,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
           <button type="button" aria-label="Zoom out" title="Zoom out (-)" onClick={controls.zoomOut}><Minus aria-hidden /></button>
           <button type="button" aria-label="Fit the flow" title="Fit the flow (0)" onClick={controls.fit}><Maximize aria-hidden /></button>
         </div>
-        {hint ? <p className="staple-flow-hint">{hint}</p> : null}
+        {hint ? <p className="staple-flow-hint" style={covered ? { maxWidth: `calc(100% - ${covered + 32}px)` } : undefined}>{hint}</p> : null}
         {asking}
         {lines.length > 1 ? (
           <ul role="list" aria-label="What the lines mean" className="staple-flow-legend">
@@ -314,11 +314,11 @@ function arrowed(event: KeyboardEvent, stages: readonly LaidStage[], host: HTMLE
   return true;
 }
 
-function Markers({ id }: { id: string }) {
+function Markers({ id, editing }: { id: string; editing: boolean }) {
   return (
     <svg aria-hidden className="absolute size-0">
       <defs>
-        {(["rest", "lit", "dim", "risk"] as const).map((strength) => (
+        {["rest", "lit", "dim", ...(editing ? ["risk"] : [])].map((strength) => (
           <marker key={strength} id={`${id}-${strength}`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse">
             <path d="M2 1L8 5L2 9" className="staple-flow-arrow" data-strength={strength} />
           </marker>

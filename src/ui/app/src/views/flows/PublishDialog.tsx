@@ -141,9 +141,9 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         data-publish-dialog="" onKeyDown={onKeyDown}
-        className="flex h-[580px] [&>[data-slot=dialog-close]]:top-3 max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 max-md:top-0 max-md:left-0 max-md:h-dvh max-md:max-h-none max-md:max-w-none max-md:translate-x-0 max-md:rounded-none max-md:border-0 sm:max-w-[calc(100vw-2rem)] lg:max-w-[920px]"
+        className="flex h-[580px] md:[&>[data-slot=dialog-close]]:top-3 max-md:[&>[data-slot=dialog-close]]:top-[calc(env(safe-area-inset-top)+6px)] max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 max-md:top-0 max-md:left-0 max-md:h-dvh max-md:max-h-none max-md:max-w-none max-md:translate-x-0 max-md:rounded-none max-md:border-0 sm:max-w-[calc(100vw-2rem)] lg:max-w-[920px]"
       >
-        <DialogTitle className="flex h-14 shrink-0 items-center border-b pr-14 pl-5 max-md:pt-[env(safe-area-inset-top)]"><span className="truncate">Publish {next.name} {version}</span></DialogTitle>
+        <DialogTitle className="flex h-14 shrink-0 items-center border-b pr-14 pl-5 max-md:box-content max-md:pt-[env(safe-area-inset-top)]"><span className="truncate">Publish {next.name} {version}</span></DialogTitle>
         <DialogDescription className="sr-only">Say what changed and which tickets move to the new version.</DialogDescription>
         <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
           <div className="grid min-h-0 flex-1 max-md:overflow-y-auto md:grid-cols-2 md:divide-x">
@@ -156,7 +156,7 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
               {first ? <AppliesTo value={scope} onChange={(next) => { onScope(next); setRefusal(null); }} kinds={kinds} problem={isPlace(scope) ? failure : null} help="Tickets claimed there from now on follow it." /> : null}
               <section className="flex min-w-0 flex-col gap-2">
                 <h3 className="m-0 text-body font-medium">{first ? "What it says" : `Changes since v${detail.published!.number}`}</h3>
-                <ChangeList changes={changes} label="What changed" />
+                <ChangeList changes={changes} label="Changes" />
                 <StoredDiff from={detail.stored} to={next.stored} fromLabel={first ? "nothing" : `v${detail.published!.number}`} toLabel={version} />
               </section>
               <section className="flex flex-col gap-1.5">
@@ -181,9 +181,9 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
             </div>
           </div>
           <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-2.5 max-md:pb-[max(0.625rem,env(safe-area-inset-bottom))]">
-            <p ref={foot} id={said} role={refusal ? "alert" : undefined} className={cn("m-0 min-w-0 flex-1 basis-60 text-label wrap-anywhere", refusal ? "text-[var(--plain-risk-fg)]" : "text-muted-foreground")}>{refusal?.message ?? sentence}</p>
-            <Button type="button" variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
-            <Button type="submit" size="sm" disabled={!ready || busy} aria-describedby={said} data-publish-now="">Publish {version}{refusal?.replace ? " and take its place" : moves.length ? ` and move ${moves.length}` : ""}</Button>
+            <p ref={foot} id={said} role={refusal ? "alert" : undefined} className={cn("m-0 min-w-0 flex-1 basis-60 text-label max-md:basis-full wrap-anywhere", refusal ? "text-[var(--plain-risk-fg)]" : "text-muted-foreground")}>{refusal?.message ?? sentence}</p>
+            <Button type="button" variant="ghost" size="sm" className="max-md:h-11 max-md:border" onClick={onClose}>Cancel</Button>
+            <Button type="submit" size="sm" className="max-md:h-11 max-md:flex-1" disabled={!ready || busy} aria-describedby={said} data-publish-now="">Publish {version}{refusal?.replace ? " and take its place" : moves.length ? ` and move ${moves.length}` : ""}</Button>
           </div>
         </form>
       </DialogContent>
@@ -205,23 +205,24 @@ function MoveTable({ moves: { tickets, stages }, choice, left, targets, version,
     <div className="min-h-0 overflow-y-auto rounded-lg border">
       <table className="w-full table-fixed border-collapse text-body" data-move-table="">
         <thead className="sticky top-0 z-[1] bg-surface-overlay text-left text-label text-text-tertiary [&_th]:h-8 [&_th]:border-b [&_th]:font-normal">
-          <tr><th scope="col" className="pl-3">Ticket</th><th scope="col" className="w-14">On</th><th scope="col" className="w-[22%]">At</th><th scope="col" className="w-[36%] pr-3">Moves to</th></tr>
+          <tr><th scope="col" className="pl-3">Ticket</th><th scope="col" className="w-14 max-md:hidden">On</th><th scope="col" className="w-[22%] max-md:hidden">At</th><th scope="col" className="w-[36%] pr-3 max-md:w-[45%]">Moves to</th></tr>
         </thead>
         <tbody>
           {tickets.map(({ ref, title, from, to }) => {
             const goes = choice === "all" || (choice === "choose" && !left.has(ref));
             const missing = goes && to === null && !targets[ref];
+            const [on, stage] = from ? [from.number === null ? "older" : `v${from.number}`, from.stageName ?? from.stage] : ["no flow", "no stage"];
             const gone = from ? `${from.stageName ?? from.stage} is not in ${version}` : "Its work began on no flow";
             return (
               <tr key={ref} data-move-row={ref} aria-invalid={missing || undefined} aria-describedby={to === null ? `${id}-${ref}` : undefined} className="border-b align-top last:border-b-0 [&>td]:py-2">
                 <td className="pr-2 pl-3">
                   <label className="flex items-start gap-2">
                     {choice === "choose" ? <input type="checkbox" checked={goes} onChange={() => toggle(ref)} aria-label={`Move ${ref}`} className="mt-0.5 size-4 shrink-0 accent-foreground" /> : null}
-                    <span className="min-w-0"><span className="block font-mono text-[11px] leading-[18px]">{ref}</span><span className="block truncate text-label text-text-tertiary" title={title}>{title}</span></span>
+                    <span className="min-w-0"><span className="block font-mono text-[11px] leading-[18px]">{ref}</span><span className="block truncate text-label text-text-tertiary" title={title}>{title}</span><span className="block truncate text-label text-text-secondary md:hidden">{[on, stage].join(" · ")}</span></span>
                   </label>
                 </td>
-                <td className="text-text-secondary">{from ? from.number === null ? "older" : `v${from.number}` : "none"}</td>
-                <td className="truncate pr-2 text-text-secondary">{from?.stageName ?? from?.stage ?? "—"}</td>
+                <td className="text-text-secondary max-md:hidden">{on}</td>
+                <td className="truncate pr-2 text-text-secondary max-md:hidden">{stage}</td>
                 <td className="pr-3">
                   {!goes ? <span className="text-text-tertiary">Stays</span>
                     : to !== null ? <span className="flex min-w-0 items-center gap-1.5"><ArrowRight aria-hidden className="size-3.5 shrink-0 text-text-tertiary" /><span className="truncate">{stages.find((stage) => stage.id === to)?.name ?? to}</span></span>

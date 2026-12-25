@@ -12,9 +12,10 @@ import { serializeFlow } from "../../../../../../core/flows/stored-form";
 import { validateFlow, type FlowProblem } from "../../../../../../core/flows/validate";
 import { readFlow } from "@/components/flows/flow-words";
 import { ApiError, discardFlowDraft, duplicateFlow, isRevisionConflict, removeFlow, saveFlowDraft } from "@/lib/api";
-import { openIds, overlayEntryIsOpen, popOverlay, pushOverlayEntry, traversalKind, whenHistoryIsFree } from "@/lib/back-to-close";
+import { openIds, overlayEntryIsOpen, popOverlay, pushOverlayEntry, replaceUrl, traversalKind, whenHistoryIsFree } from "@/lib/back-to-close";
 import { NOTHING_OPEN, setFlowsPlace } from "@/lib/flows-place";
 import { holdLeaving } from "@/lib/leave-guard";
+import { FLOWS_PARAMS } from "@/lib/session-url";
 import { flowName } from "../flows-model";
 import { renameFlow, type Selection } from "./flow-edits";
 
@@ -279,8 +280,16 @@ function useEditEntry(editing: boolean, leave: () => void): void {
     const enter = () => whenHistoryIsFree(() => {
       if (done) return;
       const held = openIds(window.history.state).at(-1);
-      const here = new URL(window.location.href).searchParams;
-      id = held !== undefined && here.get("mode") === "edit" && here.get("view") === "flows" ? held : pushOverlayEntry();
+      const here = new URL(window.location.href);
+      if (held !== undefined && here.searchParams.get(FLOWS_PARAMS.mode) === "edit") {
+        id = held;
+        return;
+      }
+      // The page beneath is the flow as it is read, whatever the link that opened this said.
+      here.searchParams.delete(FLOWS_PARAMS.mode);
+      replaceUrl(here.toString());
+      here.searchParams.set(FLOWS_PARAMS.mode, "edit");
+      id = pushOverlayEntry(here.toString());
     });
     const onPop = () => {
       if (id === null || overlayEntryIsOpen(id)) return;

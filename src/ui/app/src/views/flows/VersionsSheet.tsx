@@ -111,7 +111,7 @@ export function VersionsSheet({ workspace, detail, version, onClose, onOpenDraft
                 <h3 className="m-0 text-label font-medium text-text-tertiary">{words(older!)} → {words(newer!)}</h3>
                 {compared.data ? (
                   <>
-                    <ChangeList changes={compared.data.from.versionId === compared.data.to.versionId ? ["They say the same."] : changesBetween(compared.data.from.text, compared.data.to.text)} label="What changed" />
+                    <ChangeList changes={compared.data.from.versionId === compared.data.to.versionId ? ["They say the same."] : changesBetween(compared.data.from.text, compared.data.to.text)} label="Changes" />
                     <StoredDiff key={pair.join()} open from={compared.data.from.text} to={compared.data.to.text} fromLabel={compared.data.from.label} toLabel={compared.data.to.label} />
                   </>
                 ) : compared.error ? <p role="alert" className="m-0 text-label text-[var(--plain-risk-fg)]">{compared.error.message}</p> : <LoadingState rows={3} label="Comparing" />}

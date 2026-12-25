@@ -61,8 +61,8 @@ export function Problems({ editor }: { editor: FlowEditor }) {
 export function EditToolbar({ editor, onPanel }: { editor: FlowEditor; /** Opens the panel where there is no room for it beside the canvas. */ onPanel?: () => void }) {
   return (
     <div className="staple-flow-mode flex h-11 shrink-0 items-center gap-2 border-b px-page" data-edit-toolbar="">
-      <div role="toolbar" aria-label="Add a stage" className="flex min-w-0 items-center gap-2 overflow-x-auto py-1 [scrollbar-width:none]">
-        <span className="shrink-0 text-label text-text-tertiary" aria-hidden>Add</span>
+      <div role="toolbar" aria-label="Add a stage" className="flex min-w-0 items-center gap-2 overflow-x-auto py-1 [scrollbar-width:none] max-[900px]:gap-1.5">
+        <span className="shrink-0 text-label text-text-tertiary max-[900px]:hidden" aria-hidden>Add</span>
         {stageEntries().map((entry) => {
           const Icon = stageIcon(entry.block.kind);
           return (
@@ -76,7 +76,7 @@ export function EditToolbar({ editor, onPanel }: { editor: FlowEditor; /** Opens
             </button>
           );
         })}
-        <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-border" />
+        <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-border max-[900px]:mx-0" />
         <Button variant="ghost" size="icon-sm" className={cn(TAP, "size-7 shrink-0")} aria-label="Undo" title="Undo (⌘Z)" disabled={!editor.canUndo} onClick={editor.undo}><Undo2 aria-hidden /></Button>
         <Button variant="ghost" size="icon-sm" className={cn(TAP, "size-7 shrink-0")} aria-label="Redo" title="Redo (⇧⌘Z)" disabled={!editor.canRedo} onClick={editor.redo}><Redo2 aria-hidden /></Button>
       </div>

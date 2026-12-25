@@ -424,6 +424,9 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     expect(await name.evaluate((input) => getComputedStyle(input).fontSize)).toBe("16px");
     await name.fill("Docs and chores");
     await page.getByRole("button", { name: "Create draft" }).tap();
+    // The copy opens to be edited, and is a flow like the others once that is left.
+    await page.locator("[data-flow-outline]").waitFor();
+    await page.getByRole("button", { name: "Stop editing" }).tap();
     await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Docs and chores");
     expect(await page.locator("[data-empty-state]").innerText()).toContain("This flow is a draft");
     expect(errors).toEqual([]);

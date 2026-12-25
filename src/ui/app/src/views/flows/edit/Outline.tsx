@@ -39,7 +39,7 @@ export function Outline(parts: PanelParts) {
             return (
               <li key={each.id}>
                 <Row
-                  onClick={() => editor.select({ stage: each.id, outcome: null })} icon={<Icon aria-hidden />} name={each.name || "No name"} line={stageRole(each) === undefined ? stageLine(facts) : facts.kind}
+                  onClick={() => editor.select({ stage: each.id, outcome: null })} icon={<Icon aria-hidden />} name={each.name || "No name"} line={stageRole(each) === undefined ? stageLine(facts) : stageRole(each) === "entry" ? "Start" : "End"}
                   flag={wrong && flagWords(flow, wrong)} added={editor.added.has(each.id)} data-outline-stage={each.id}
                 >
                   {each.outcomes.length ? (
