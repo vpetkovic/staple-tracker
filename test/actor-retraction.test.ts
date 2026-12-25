@@ -545,6 +545,16 @@ describe("taking it back", () => {
     expect(everything()).toBe(before);
   });
 
+  it("is stopped by a record of theirs that one device voided and another has open", () => {
+    const { lone, ours } = mess();
+    // As a sync leaves it: the void's mark beside a status that moved on.
+    store.db.prepare("UPDATE issues SET voided_at = ?, void_root = id WHERE id = ?").run(SINCE, lone.id);
+    const blocked = preview().blockers;
+    expect(blocked).toEqual([{ identifier: lone.identifier, title: lone.title, problems: [expect.stringContaining("voided on one device")] }]);
+    expect(refused(() => retract(), "validation").message).toContain(lone.identifier);
+    expect(store.listComments(ours.id)).toHaveLength(1);
+  });
+
   it("leaves standing what the person names, with everything above it, and takes the rest", () => {
     const { ours, epic, child, lone } = mess();
     const id = shaped();
@@ -571,6 +581,8 @@ describe("taking it back", () => {
       [lone.identifier, "you left it standing"],
       [first!.identifier, "you left it standing"],
     ]);
+    // The scaffold stands, so what it made of the epic beside its tasks is said to.
+    expect(shown.changes.items.filter((item) => item.identifier === store.getIssue(id).identifier).map((item) => item.kind).sort()).toEqual(["criteria_changed", "idea_promoted"]);
     // It stands without what they wrote on it.
     expect(shown.comments.map((item) => item.identifier)).toEqual([ours.identifier, lone.identifier]);
     expect(actorPreviewText(shown)).toContain(`--except ${blocked.join(",")} --confirm`);

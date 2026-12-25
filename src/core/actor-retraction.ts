@@ -158,8 +158,10 @@ const NOT_A_CHANGE = [
   "milestone_joined", "milestone_left", "run_ticket_taken", "run_ticket_recorded",
 ];
 const MEASURING = "attempt_*";
-/** What making a record, or a scaffold of them, says of the others it touches, in the same instant. */
-const OF_A_MAKING = ["blockers_changed", "criteria_changed", "idea_promoted", "status_changed"];
+/** What making a record says of the others it touches, in the same instant; a void takes that back with it. */
+const OF_A_MAKING = ["blockers_changed", "status_changed"];
+/** What a scaffold says of its epic, in the instant it makes the tasks; undoing it takes that back. */
+const OF_A_SCAFFOLD = ["idea_promoted", "criteria_changed"];
 
 interface IssueColumns {
   id: string;
@@ -174,6 +176,7 @@ interface Created extends IssueColumns {
   origin_kind: string;
   origin_id: string | null;
   created_at: string;
+  conflicted: number;
 }
 
 interface Written extends GateComment, Pick<IssueColumns, "title"> {
@@ -316,13 +319,14 @@ export class ActorRetractionStore {
       entry.problems.push(...problems.filter((problem) => !entry.problems.includes(problem)));
       blockers.set(identifier, entry);
     };
+    for (const row of created) if (row.conflicted === 1) refuse(conflicted(row));
     for (const entry of [...voids.blockers, ...undos.flatMap((undo) => undo.preview.blockers)]) refuse(entry);
 
     const comments = this.commentItems(window, gone, left, refuse);
     const documents = this.documentItems(wrote, window.actor, by, gone, undonePlans, left, refuse);
     const records = this.recordItems(voids, roots, window.actor);
-    const instants = created.filter((row) => reversed.has(row.id)).map((row) => row.created_at);
-    const { lines, ...changes } = this.changes(window, gone, instants);
+    const undone = undos.flatMap(({ preview: { root, subIdeas } }) => [root, ...subIdeas].map((record) => record.id));
+    const { lines, ...changes } = this.changes(window, gone, undone, created.map((row) => row.created_at));
 
     const preview = {
       actor: window.actor,
@@ -371,7 +375,7 @@ export class ActorRetractionStore {
 
   /** Every record they created in the window that is still there, oldest first. */
   private created(window: Bounds): Created[] {
-    return this.store.stmt(`SELECT id, identifier, title, kind, parent_id, plan_rank, origin_kind, origin_id, created_at FROM issues
+    return this.store.stmt(`SELECT id, identifier, title, kind, parent_id, plan_rank, origin_kind, origin_id, created_at, voided_at IS NOT NULL AS conflicted FROM issues
         WHERE created_by = ? AND ${within("issues")} AND ${visibleSql(this.db)} ORDER BY created_at, rowid`)
       .all(window.actor, window.since, window.until, window.until) as unknown as Created[];
   }
@@ -571,18 +575,20 @@ export class ActorRetractionStore {
 
   /**
    * What else they did, out of this device's event log, by kind and record. Leaves out what is on a
-   * record that goes, and what the making of one did to others (a dependency it was given, the
-   * promotion a scaffold makes): those share its instant and are taken back with it.
+   * record that goes, and what the making of one did to others, which shares its instant and is taken
+   * back with it: a dependency it was given, and the promotion of an epic whose scaffold is undone.
    */
-  private changes(window: Bounds, gone: ReadonlySet<string>, instants: readonly string[]): ActorRetractionPreview["changes"] & { lines: unknown[] } {
+  private changes(window: Bounds, gone: ReadonlySet<string>, undone: readonly string[], instants: readonly string[]): ActorRetractionPreview["changes"] & { lines: unknown[] } {
     const rows = this.store.stmt(`SELECT e.kind, i.identifier, i.title, COUNT(*) AS count, MAX(e.created_at) AS at
         FROM events e LEFT JOIN issues i ON i.id = e.issue_id
         WHERE e.actor = ? AND ${within("e")} AND e.kind NOT IN (SELECT value FROM json_each(?)) AND e.kind NOT GLOB '${MEASURING}'
           AND (e.issue_id IS NULL OR e.issue_id NOT IN (SELECT value FROM json_each(?)))
-          AND NOT (e.kind IN (SELECT value FROM json_each(?)) AND e.created_at IN (SELECT value FROM json_each(?)))
+          AND NOT (e.created_at IN (SELECT value FROM json_each(?)) AND (e.kind IN (SELECT value FROM json_each(?))
+            OR (e.kind IN (SELECT value FROM json_each(?)) AND e.issue_id IN (SELECT value FROM json_each(?)))))
           AND (i.id IS NULL OR ${visibleSql(this.db, "i")})
         GROUP BY e.kind, e.issue_id ORDER BY at DESC, e.kind, i.identifier`)
-      .all(window.actor, window.since, window.until, window.until, JSON.stringify(NOT_A_CHANGE), JSON.stringify([...gone]), JSON.stringify(OF_A_MAKING), JSON.stringify([...new Set(instants)])) as unknown as ActorChange[];
+      .all(window.actor, window.since, window.until, window.until, JSON.stringify(NOT_A_CHANGE), JSON.stringify([...gone]),
+        JSON.stringify([...new Set(instants)]), JSON.stringify(OF_A_MAKING), JSON.stringify(OF_A_SCAFFOLD), JSON.stringify(undone)) as unknown as ActorChange[];
     return {
       items: rows.slice(0, CHANGES_LISTED).map((row) => ({ ...row })),
       groups: rows.length,
