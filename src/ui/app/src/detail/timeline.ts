@@ -92,7 +92,7 @@ export interface TimelineEntry {
   status?: string;
   /** The status a status entry moved FROM, when the event recorded it. */
   from?: string;
-  /** Set on revision and checkpoint entries: which document, at which revision. */
+  /** Set on revision and checkpoint entries, and on a document taken back: which document, at which revision. */
   document?: { key: string; revision: number };
   /** Distinguish e.g. checkout from release, both lifecycle events. */
   eventKind?: string;
@@ -151,7 +151,7 @@ export function describeEvent(
   event: TimelineEvent,
   /** What the record is called: an unpromoted idea is captured, not created as a task. */
   noun: "task" | "idea" = "task",
-): Pick<TimelineEntry, "kind" | "summary" | "status" | "from" | "chips"> | null {
+): Pick<TimelineEntry, "kind" | "summary" | "status" | "from" | "chips" | "document"> | null {
   const payload = event.payload ?? {};
   switch (event.kind) {
     // Dropped: the comment thread and the revision list carry more than these do.
@@ -214,9 +214,11 @@ export function describeEvent(
       const key = asString(payload.key);
       const reason = asString(payload.reason);
       if (key === null) return { kind: "lifecycle", summary: event.kind.replace(/_/g, " ") };
-      if (event.kind === "document_retracted") return { kind: "lifecycle", summary: retractedWords(key, reason) };
+      // Named, so the row is found among the documents as its revision's is.
+      const document = typeof payload.revision === "number" ? { document: { key, revision: payload.revision } } : {};
+      if (event.kind === "document_retracted") return { kind: "lifecycle", summary: retractedWords(key, reason), ...document };
       const summary = event.kind === "document_reverted" ? `reverted ${key} to revision ${String(payload.to)}` : `restored ${key}`;
-      return { kind: "lifecycle", summary: `${summary}${reason ? `: ${reason}` : ""}` };
+      return { kind: "lifecycle", summary: `${summary}${reason ? `: ${reason}` : ""}`, ...document };
     }
 
     // The rest of the log, in words a reader who never saw the event table can follow.

@@ -21,11 +21,10 @@ export const ACTIVITY_FILTERS = [
   { id: "docs", label: "Documents and files" },
 ] as const;
 
-function category(entry: TimelineEntry): Exclude<Filter, "all"> | null {
+export function activityCategory(entry: TimelineEntry): Exclude<Filter, "all"> | null {
   if (entry.kind === "comment") return "comments";
   if (entry.kind === "status") return "status";
   if (entry.document || entry.eventKind === "file_attached" || entry.eventKind === "file_removed") return "docs";
-  if (entry.eventKind === "document_retracted" || entry.eventKind === "document_reverted") return "docs";
   return null;
 }
 
@@ -108,13 +107,13 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
   const counts = useMemo(() => {
     const result = { all: timeline.length, comments: 0, status: 0, docs: 0 };
     for (const entry of timeline) {
-      const key = category(entry);
+      const key = activityCategory(entry);
       if (key) result[key]++;
     }
     return result;
   }, [timeline]);
   const days = useMemo(() => {
-    const visible = filter === "all" ? timeline : timeline.filter(entry => category(entry) === filter);
+    const visible = filter === "all" ? timeline : timeline.filter(entry => activityCategory(entry) === filter);
     return groupActivityDays(visible, { now, order });
   }, [timeline, filter, now, order]);
 
