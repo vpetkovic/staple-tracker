@@ -1025,7 +1025,8 @@ export class QueueStore {
     // scanning worklogs for every such leaf (legacy branch pointers live in comments).
     const checkPaths = !milestones || overlapPolicy === "hold";
     const evidence = new Set(checkPaths ? this.store.stmt(`SELECT id FROM issues WHERE paths IS NOT NULL OR branch IS NOT NULL
-      UNION SELECT issue_id FROM documents WHERE key='worklog'
+      UNION SELECT d.issue_id FROM documents d JOIN document_revisions r ON r.issue_id=d.issue_id AND r.key=d.key
+        AND r.revision=d.current_revision WHERE d.key='worklog' AND r.retracted=0
       UNION SELECT issue_id FROM comments WHERE deleted_at IS NULL AND lower(body) LIKE '%branch%'`).all().map(row => row.id) : []);
     const deferredIds = new Set(this.store.stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL")
       .all().map(row => row.issue_id));
