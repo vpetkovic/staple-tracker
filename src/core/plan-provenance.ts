@@ -19,7 +19,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isIdeaNumber } from "./idea-numbers.js";
-import { MATURITY_READ } from "./plan.js";
+import { IDEA_KIND, MATURITY_READ } from "./plan.js";
+import { MAX_TREE_DEPTH } from "./types.js";
 import { visibleSql } from "./visibility.js";
 
 export const SCAFFOLD_ORIGIN_KIND = "plan-row";
@@ -123,6 +124,8 @@ interface OriginRow {
   parent_id: string | null;
   origin_kind: string;
   origin_id: string | null;
+  /** The record it was voided with, where a task an earlier build made is also looked for. */
+  void_root?: string | null;
 }
 
 const RECORD_COLUMNS = `id, identifier, title, kind, status, ${MATURITY_READ} AS plan_maturity, plan_idea_number`;
@@ -167,11 +170,14 @@ export function scaffoldedFromOf(db: DatabaseSync, issue: OriginRow, options: { 
   if (issue.origin_kind === SCAFFOLD_ORIGIN_KIND) {
     const both = pair(issue.origin_id);
     if (both) [ideaId, rowId] = both;
-  } else if (issue.origin_kind === "manual" && issue.parent_id !== null) {
-    const rows = db.prepare("SELECT row_id FROM plan_rows WHERE idea_id = ?").all(issue.parent_id) as Array<{ row_id: string }>;
-    // Such a build knew one scaffold only, the first.
-    const match = rows.find((row) => scaffoldTaskId(issue.parent_id!, row.row_id, 0) === issue.id);
-    if (match) [ideaId, rowId] = [issue.parent_id, match.row_id];
+  } else if (issue.origin_kind === "manual") {
+    for (const candidate of new Set([issue.parent_id, issue.void_root ?? null])) {
+      if (candidate === null || candidate === issue.id || ideaId !== null) continue;
+      const rows = db.prepare("SELECT row_id FROM plan_rows WHERE idea_id = ?").all(candidate) as Array<{ row_id: string }>;
+      // Such a build knew one scaffold only, the first.
+      const match = rows.find((row) => scaffoldTaskId(candidate, row.row_id, 0) === issue.id);
+      if (match) [ideaId, rowId] = [candidate, match.row_id];
+    }
   }
   if (ideaId === null || rowId === null) return null;
   const idea = db.prepare(`SELECT ${RECORD_COLUMNS} FROM issues WHERE id = ?${options.voided ? "" : ` AND ${visibleSql(db)}`}`).get(ideaId) as RecordRow | undefined;
@@ -185,6 +191,70 @@ export function scaffoldedFromOf(db: DatabaseSync, issue: OriginRow, options: { 
     rowKey: rowKeyOf(db, idea.id, rowId),
     parentUnsettled: null,
   };
+}
+
+/**
+ * The idea whose scaffold made this ticket and was undone since (`unscaffold.ts`), or null: the
+ * ticket is of an earlier generation than the idea is at. No restore brings such a ticket back.
+ * Decided by the generations alone, never by what is voided now: the idea may be voided itself,
+ * and the ticket may have been voided on its own before the undo.
+ */
+export function undoneScaffoldOf(db: DatabaseSync, issue: OriginRow): ScaffoldedFrom | null {
+  const from = scaffoldedFromOf(db, issue, { voided: true });
+  if (from === null) return null;
+  const { generation } = db.prepare("SELECT COALESCE(scaffold_generation, 0) AS generation FROM issues WHERE id = ?").get(from.ideaId) as { generation: number };
+  return scaffoldGenerationOf(issue.origin_id) < generation ? from : null;
+}
+
+/** What the scope of an undo is decided from: one plan record. */
+export interface ScopeRecord {
+  id: string;
+  kind: string;
+  /** Non-null on a plan record. */
+  plan_maturity: string | null;
+  plan_idea_number: string | null;
+  scaffold_promoted: number | null;
+}
+
+/** Whether undoing its scaffold returns this record to being an idea: Scaffold made it an epic. */
+export function returnsToIdea(row: ScopeRecord): boolean {
+  return row.kind !== IDEA_KIND && row.scaffold_promoted === 1 && row.plan_idea_number !== null;
+}
+
+/**
+ * What undoing a record's scaffold reaches: the one decision behind the offer (`IdeaView.scaffolded`)
+ * and the undo's own preview (`unscaffold.ts`), so what is offered is what works.
+ *
+ * `records` are the record and, beneath an epic, each child epic a scaffold made: one it promoted,
+ * one that has a scaffold's tasks, and, scaffolded before the promotion was recorded, one with no
+ * rows of its own above such an epic. `strays` are the epics' other children, sub-ideas left out:
+ * the caller sorts the scaffold's own tasks from somebody's work. `undoable` is false when there is
+ * nothing to undo.
+ */
+export function scaffoldScope<R extends ScopeRecord>(
+  root: R,
+  facts: { childrenOf: (id: string) => readonly R[]; hasTasks: (id: string) => boolean; hasRows: (id: string) => boolean },
+): { records: R[]; strays: R[]; undoable: boolean } {
+  const seen = new Set<string>();
+  const made = (row: R, depth = 0): boolean =>
+    row.kind !== IDEA_KIND && row.plan_maturity !== null &&
+    (row.scaffold_promoted === 1 || facts.hasTasks(row.id) || (depth < MAX_TREE_DEPTH && !facts.hasRows(row.id) && facts.childrenOf(row.id).some((child) => made(child, depth + 1))));
+  const records: R[] = [];
+  const strays: R[] = [];
+  const level = [root];
+  while (level.length > 0) {
+    const row = level.shift()!;
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    records.push(row);
+    if (row.kind === IDEA_KIND) continue;
+    for (const child of facts.childrenOf(row.id)) {
+      if (child.kind === IDEA_KIND) continue;
+      if (made(child)) level.push(child);
+      else strays.push(child);
+    }
+  }
+  return { records, strays, undoable: returnsToIdea(root) || records.some((row) => facts.hasTasks(row.id)) };
 }
 
 /**

@@ -95,7 +95,7 @@ interface Card {
   /** The ticket's own pull requests, drawn when it has no subtree set. Read defensively. */
   pullRequests?: unknown;
   /** Set on a voided record; absent from an older server's card. */
-  voided?: { by: string | null; at: string; reason: string | null; root: string; scaffoldUndone?: boolean; restorable: boolean } | null;
+  voided?: { by: string | null; at: string; reason: string | null; root: string; scaffoldUndone?: string | null; restorable: boolean } | null;
   /** What was retracted here, on a card read with `retracted`. Read defensively (retracted.ts). */
   retracted?: unknown;
   /** When the card was read; absent from an older server's card. */
@@ -424,7 +424,7 @@ function voidSection(card: Card, host: ViewHost): HTMLElement | null {
       { class: "view-band ticket-void", "data-void": "voided", "aria-label": "Voided" },
       h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "Voided"), ` by ${voided.by ?? "somebody"} · ${when(voided.at, host)}`, ...(voided.root === card.identifier ? [] : [" with ", h("span", { class: "view-ref" }, voided.root)]))),
       h("p", { class: "view-band-detail" }, voided.reason ?? "No reason recorded."),
-      voided.scaffoldUndone ? h("p", { class: "view-band-detail" }, `Its scaffold was undone. Scaffold ${voided.root} again to make the task afresh.`) : null,
+      voided.scaffoldUndone ? h("p", { class: "view-band-detail" }, `Its scaffold was undone. Scaffold ${voided.scaffoldUndone} again to make the task afresh.`) : null,
       voided.restorable && !state.stale ? h("div", { class: "view-buttons" }, restore) : null,
     );
   }

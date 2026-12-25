@@ -80,7 +80,7 @@ const READS: Record<StoreName, readonly string[]> = {
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
     "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage",
     "getDocument", "listDocuments", "listDocumentRevisions", "retractedDocuments", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
-    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids", "unscaffolds",
+    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids", "unscaffolds", "scaffoldUndone",
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
     "attempts",
     // The attempt read surfaces: pure reads, which write no stored orphan end either.

@@ -1544,7 +1544,7 @@ const ticketCardShape = {
       at: z.string(),
       reason: z.string().nullable(),
       root: z.string().describe("The record to restore: this one, or the one it was voided with"),
-      scaffoldUndone: z.boolean().describe("The scaffold that made it was undone: root is the idea to scaffold again, and no restore brings it back"),
+      scaffoldUndone: z.string().nullable().describe("The idea to scaffold again when the scaffold that made it was undone, and no restore brings it back; else null"),
       restorable: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on, and a restore brings it back"),
     })
     .nullable()

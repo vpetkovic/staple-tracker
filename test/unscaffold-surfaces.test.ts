@@ -200,7 +200,7 @@ describe("MCP", () => {
     expect(store.getIssue(tasks[0]!.id).voided).toMatchObject({ by: PERSON });
     // A voided task's card offers no Restore: scaffolding again is the way back.
     const card = await mcp.call("show_ticket", { ws: WS, ref: tasks[0]!.identifier });
-    expect((card.structuredContent as { ticket: { voided: unknown } }).ticket.voided).toMatchObject({ root: number, scaffoldUndone: true, restorable: false });
+    expect((card.structuredContent as { ticket: { voided: unknown } }).ticket.voided).toMatchObject({ root: number, scaffoldUndone: number, restorable: false });
     expect((card.content as Array<{ text: string }>)[0]!.text).toContain(`scaffolding ${number} again makes the task afresh`);
   }, 60_000);
 });
@@ -221,7 +221,12 @@ describe("the web UI's routes", () => {
     expect(undone.status, JSON.stringify(undone.body)).toBe(200);
     expect(store.getIssue(id)).toMatchObject({ kind: "idea", identifier: number });
     const task = (await http(`/api/issue?ws=${WS}&ref=${tasks[0]!.identifier}`)).body;
-    expect(task.voidedWith).toEqual({ id, identifier: number, title: "Checkout", scaffoldUndone: true });
+    expect(task).toMatchObject({ voidedWith: { id, identifier: number, title: "Checkout" }, scaffoldUndone: number });
+    // Whatever is voided now: the idea too, which a restore brings back without its undone tasks.
+    store.voids().void(id, { reason: "not ours" }, PERSON, { person: { via: "ui" } });
+    expect((await http(`/api/issue?ws=${WS}&ref=${tasks[0]!.identifier}`)).body.scaffoldUndone).toBe(number);
+    expect((await http("/api/void/restore", { ref: number })).body.records).toMatchObject([{ id }]);
+    expect((await http(`/api/issue?ws=${WS}&ref=${epic}`)).body.scaffoldUndone).toBeUndefined();
     expect((await http("/api/unscaffold", {})).body).toMatchObject({ code: "validation" });
     expect((await http(`/api/unscaffold?ws=${WS}`)).status).toBe(405);
   }, 60_000);

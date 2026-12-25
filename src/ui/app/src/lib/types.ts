@@ -1628,13 +1628,9 @@ export interface IssueDetail {
    */
   childrenQueued: GateQueueEntry[];
   /** The record another's void took this one along with; absent when its own void, or none, is on it. */
-  voidedWith?: {
-    id: string;
-    identifier: string;
-    title: string;
-    /** That record is an idea whose scaffold was undone: scaffolding it again is the way back, not a restore. */
-    scaffoldUndone?: true;
-  };
+  voidedWith?: { id: string; identifier: string; title: string };
+  /** The idea to scaffold again when the scaffold that made this voided ticket was undone: that is the way back, not a restore. */
+  scaffoldUndone?: string;
   gateReleases?: GateRelease[];
   /**
    * The milestone this issue counts toward: its own membership, else the nearest

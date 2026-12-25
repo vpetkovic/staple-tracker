@@ -29,7 +29,7 @@ import { withHub } from "./hub-read.js";
 import type { MilestoneHoldings } from "./milestone-store.js";
 import type { ListPlace } from "./milestones.js";
 import { IDEA_KIND, displayRef, isPlanKind } from "./plan.js";
-import { scaffoldGenerationOf, scaffoldedFromOf } from "./plan-provenance.js";
+import { scaffoldedFromOf, undoneScaffoldOf } from "./plan-provenance.js";
 import type { PlanHoldings } from "./plan-store.js";
 import type { WorkspaceStore } from "./store.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
@@ -495,8 +495,9 @@ export class VoidStore {
         );
       }
       if (!options.person) throw personOnly("Restoring a voided record", `staple void restore ${ref.trim()} --person`);
-      const rows = this.subtree([id], (row) => row.voided_at !== null && row.void_root === root.void_root);
-      this.assertRestorable(root, rows);
+      // A task whose scaffold was undone stays voided: it may share this root, and it is no part of what was voided now.
+      const rows = this.subtree([id], (row) => row.voided_at !== null && row.void_root === root.void_root && (row.id === id || undoneScaffoldOf(this.db, row) === null));
+      this.assertRestorable(root);
       const notes: string[] = [];
       const priors = new Map(rows.map((row) => [row.id, priorOf(row)]));
       const records = rows.map((row) => this.revive(row, priors.get(row.id) ?? null, root, actor, options.person!, notes));
@@ -513,7 +514,7 @@ export class VoidStore {
   }
 
   /** Refuse a restore that would leave a record where it cannot stand. */
-  private assertRestorable(root: Row, rows: readonly Row[]): void {
+  private assertRestorable(root: Row): void {
     const parent = root.parent_id === null ? undefined : this.row(root.parent_id);
     if (parent !== undefined && parent.voided_at !== null) {
       const above = parent.void_root === null ? parent : (this.row(parent.void_root) ?? parent);
@@ -532,15 +533,12 @@ export class VoidStore {
         { identifier: root.identifier, parent: parent.identifier },
       );
     }
-    for (const row of rows) {
-      const from = scaffoldedFromOf(this.db, row, { voided: true });
-      if (from === null) continue;
-      const { scaffold_generation: now } = this.store.stmt("SELECT scaffold_generation FROM issues WHERE id = ?").get(from.ideaId) as { scaffold_generation: number | null };
-      if (scaffoldGenerationOf(row.origin_id) === (now ?? 0)) continue;
+    const undone = undoneScaffoldOf(this.db, root);
+    if (undone !== null) {
       throw new StapleError(
         "validation",
-        `${row.identifier} "${row.title}" was made by a scaffold of "${from.title}" that has been undone since. Scaffold ${from.identifier ?? from.ideaNumber ?? "the idea"} again instead: that makes the task afresh from its breakdown.`,
-        { identifier: row.identifier, ideaId: from.ideaId },
+        `${root.identifier} "${root.title}" was made by a scaffold of "${undone.title}" that has been undone since. Scaffold ${undone.identifier ?? undone.ideaNumber ?? "the idea"} again instead: that makes the task afresh from its breakdown.`,
+        { identifier: root.identifier, ideaId: undone.ideaId },
       );
     }
   }

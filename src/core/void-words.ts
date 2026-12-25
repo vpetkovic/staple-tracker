@@ -44,10 +44,10 @@ export function voidedLine(store: WorkspaceStore, issue: Pick<Issue, "id" | "ide
   if (!issue.voided) return null;
   const { at, by, reason, root } = issue.voided;
   const above = root === issue.id ? undefined : store.issuesById([root]).get(root);
+  const undone = store.scaffoldUndone(issue.id);
   return (
     `VOIDED by ${by ?? "somebody"} on ${at.slice(0, 10)}${above ? ` with ${above.identifier}` : ""}: ${reason ?? "no reason recorded"}\n` +
     `  It should never have existed: do not work on it or read it as context. ` +
-    // Voided with a record that stands: its scaffold was undone.
-    (above && !above.voided ? `Its scaffold was undone; scaffolding ${above.identifier} again makes the task afresh` : `A person restores it with staple void restore ${(above ?? issue).identifier} --person`)
+    (undone !== null ? `Its scaffold was undone; scaffolding ${undone} again makes the task afresh` : `A person restores it with staple void restore ${(above ?? issue).identifier} --person`)
   );
 }

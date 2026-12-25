@@ -61,7 +61,7 @@ describe("a voided record", () => {
   });
 
   it("sends the reader to the idea, not to a restore, when its scaffold was undone", () => {
-    const html = render(of({ voided: { ...VOIDED, root: "root" } }, { voidedWith: { id: "root", identifier: "I-APP-8", title: "Checkout", scaffoldUndone: true } }), true);
+    const html = render(of({ voided: { ...VOIDED, root: "root" } }, { voidedWith: { id: "root", identifier: "I-APP-8", title: "Checkout" }, scaffoldUndone: "I-APP-8" }), true);
     expect(html).toContain("Its scaffold was undone. Scaffold I-APP-8 again to make this task afresh.");
     expect(html).not.toContain('data-action="restore"');
   });

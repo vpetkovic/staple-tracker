@@ -135,7 +135,7 @@ import {
 import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRunGate } from "./milestones.js";
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
-import { scaffoldedFromOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
+import { scaffoldedFromOf, undoneScaffoldOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
 import { isHidden, standingDocumentSql, visibleSql, voidedSql } from "./visibility.js";
 import { UnscaffoldStore } from "./unscaffold.js";
 import { VoidStore } from "./void-store.js";
@@ -3168,14 +3168,24 @@ export class WorkspaceStore {
     if (!row.voided_at) return;
     const root = row.void_root && row.void_root !== row.id ? this.lookupRow(row.void_root) : undefined;
     const back = root ?? row;
+    const undone = this.scaffoldUndone(row.id);
     throw new StapleError(
       "validation",
       `${row.identifier} "${row.title}" was voided by ${row.voided_by ?? "somebody"} on ${row.voided_at.slice(0, 10)}${root ? ` with ${root.identifier}` : ""}: ${row.void_reason ?? "no reason recorded"}. ` +
         `It should never have existed, so nothing is written to it. Stop any work on it. ` +
-        // Voided with a record that stands: its scaffold was undone, and no restore brings it back.
-        (root && !root.voided_at ? `Its scaffold was undone: scaffolding ${back.identifier} again makes the task afresh.` : `Only a person brings it back: staple void restore ${back.identifier} --person.`),
+        (undone !== null ? `Its scaffold was undone: scaffolding ${undone} again makes the task afresh.` : `Only a person brings it back: staple void restore ${back.identifier} --person.`),
       { voided: { identifier: row.identifier, at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: back.identifier } },
     );
+  }
+
+  /**
+   * The idea to scaffold again when the scaffold that made this voided ticket was undone, by the
+   * number it goes by now; null when a restore brings the ticket back.
+   */
+  scaffoldUndone(id: string): string | null {
+    const row = this.stmt("SELECT id, parent_id, origin_kind, origin_id, void_root, voided_at FROM issues WHERE id = ?").get(id) as (Pick<IssueRow, "id" | "parent_id" | "origin_kind" | "origin_id"> & { void_root: string | null; voided_at: string | null }) | undefined;
+    const from = row?.voided_at ? undoneScaffoldOf(this.db, row) : null;
+    return from === null ? null : (from.identifier ?? from.ideaNumber ?? `the idea "${from.title}"`);
   }
 
   /** The issue a write names that never goes through a renumber guard of its own (a branch, a link): refused when voided. */

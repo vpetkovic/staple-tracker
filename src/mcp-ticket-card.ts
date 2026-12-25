@@ -108,8 +108,8 @@ export interface TicketCard {
     reason: string | null;
     /** The record to restore: this one, or the one it was voided with. */
     root: string;
-    /** The scaffold that made it was undone: `root` is the idea to scaffold again, and no restore brings it back. */
-    scaffoldUndone: boolean;
+    /** The idea to scaffold again when the scaffold that made it was undone, and no restore brings it back; else null. */
+    scaffoldUndone: string | null;
     /** Whether the card offers Restore: the retraction experiment is on, and a restore brings it back. */
     restorable: boolean;
   } | null;
@@ -330,8 +330,8 @@ function decidedFrom(card: TicketCard): string {
 
 function cardVoid(store: WorkspaceStore, issue: Issue, { by, at, reason, root: rootId }: NonNullable<Issue["voided"]>): NonNullable<TicketCard["voided"]> {
   const root = store.issuesById([rootId]).get(rootId);
-  const scaffoldUndone = root !== undefined && !root.voided;
-  return { by, at, reason, root: root?.identifier ?? issue.identifier, scaffoldUndone, restorable: !scaffoldUndone && store.labFlagState("retraction").effective };
+  const scaffoldUndone = store.scaffoldUndone(issue.id);
+  return { by, at, reason, root: root?.identifier ?? issue.identifier, scaffoldUndone, restorable: scaffoldUndone === null && store.labFlagState("retraction").effective };
 }
 
 /** Text on one line, cut at `max` characters with an ellipsis. */
@@ -348,7 +348,7 @@ export function ticketCardText(card: TicketCard): string {
     lines.push(
       `VOIDED by ${by ?? "somebody"} on ${at.slice(0, 10)}${root === card.identifier ? "" : ` with ${root}`}: ${reason ?? "no reason recorded"}. ` +
         `It should never have existed: do not work on it. ` +
-        (scaffoldUndone ? `Its scaffold was undone; scaffolding ${root} again makes the task afresh.` : `A person restores it on the card, in the web UI or with staple void restore ${root} --person.`),
+        (scaffoldUndone !== null ? `Its scaffold was undone; scaffolding ${scaffoldUndone} again makes the task afresh.` : `A person restores it on the card, in the web UI or with staple void restore ${root} --person.`),
     );
   }
   lines.push(

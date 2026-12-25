@@ -201,15 +201,15 @@ export function VoidedNotice({ detail, controller, className }: { detail: IssueD
       }
       detail={voided.reason ?? "No reason recorded."}
       actions={
-        retractionOn(session, detail) && !root?.scaffoldUndone ? (
+        retractionOn(session, detail) && !detail.scaffoldUndone ? (
           <Button variant="outline" size="sm" disabled={controller.busy} data-action="restore" onClick={() => void controller.restore({ ws: detail.workspace, ref: voided.root })}>
             {root ? `Restore ${target}` : "Restore"}
           </Button>
         ) : undefined
       }
     >
-      {root?.scaffoldUndone ? (
-        <p className="m-0 mt-0.5 text-label text-text-secondary">Its scaffold was undone. Scaffold {root.identifier} again to make this task afresh.</p>
+      {detail.scaffoldUndone ? (
+        <p className="m-0 mt-0.5 text-label text-text-secondary">Its scaffold was undone. Scaffold {detail.scaffoldUndone} again to make this task afresh.</p>
       ) : retractionOn(session, detail) ? null : (
         <p className="m-0 mt-0.5 text-label text-text-secondary">To restore it, turn on Retract mistaken output in Settings → Labs.</p>
       )}

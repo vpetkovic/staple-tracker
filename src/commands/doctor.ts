@@ -67,6 +67,7 @@ import { QUARANTINE_DIVERGENCE_MS, divergedQuarantine, readQuarantine } from "..
 import { recordedRepositoryPrefix } from "../core/cloud/repository-prefix.js";
 import { readMeta, snapshotPathFor } from "../core/open.js";
 import { WorkspaceStore } from "../core/store.js";
+import { undoneScaffoldOf } from "../core/plan-provenance.js";
 import { hasColumn, voidConflictSql, voidedSql } from "../core/visibility.js";
 import { LAB_ID_PATTERN, LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labsEnvironment, retiredFlag, type LabScope } from "../core/labs-registry.js";
 import { settingKeyFromMetaKey, settingMetaKey } from "../core/settings-registry.js";
@@ -1215,17 +1216,17 @@ function checkVoidConflicts(dir: string, find: FindWorkspace): CheckResult {
         `SELECT identifier, title, status, checkout_agent AS checkedOutBy, voided_by AS voidedBy, void_reason AS reason,
                 EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.entity = 'issue' AND c.entity_id = issues.id AND c.field = 'status' AND c.resolved_at IS NULL) AS contested,
                 status IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled') AS settled,
-                (SELECT r.identifier FROM issues r WHERE r.id = issues.void_root AND r.id <> issues.id AND r.voided_at IS NULL) AS undone
+                id, parent_id, origin_kind, origin_id, void_root
            FROM issues WHERE ${voidConflictSql(db)} ORDER BY created_at, rowid`,
       )
-      .all() as Array<{ identifier: string; title: string; status: string; checkedOutBy: string | null; voidedBy: string | null; reason: string | null; contested: number; settled: number; undone: string | null }>;
+      .all() as Array<{ identifier: string; title: string; status: string; checkedOutBy: string | null; voidedBy: string | null; reason: string | null; contested: number; settled: number; id: string; parent_id: string | null; origin_kind: string; origin_id: string | null; void_root: string | null }>;
     const beneath = db
       .prepare(
         `SELECT i.identifier, i.title, i.status, p.identifier AS parent FROM issues i JOIN issues p ON p.id = i.parent_id
           WHERE i.voided_at IS NULL AND ${voidedSql(db, "p")} ORDER BY i.created_at, i.rowid`,
       )
       .all() as Array<{ identifier: string; title: string; status: string; parent: string }>;
-    const data = { dbPath: found.dbPath, open: open.map(({ settled: _settled, undone: _undone, ...row }) => ({ ...row, contested: row.contested === 1 })), beneath };
+    const data = { dbPath: found.dbPath, open: open.map(({ identifier, title, status, checkedOutBy, voidedBy, reason, contested }) => ({ identifier, title, status, checkedOutBy, voidedBy, reason, contested: contested === 1 })), beneath };
     if (open.length + beneath.length === 0) return result(id, title, "pass", "No voided record is open, claimed or above one that is not voided.", data);
     return result(
       id,
@@ -1233,11 +1234,11 @@ function checkVoidConflicts(dir: string, find: FindWorkspace): CheckResult {
       "warn",
       [
         "Two devices disagreed about a void, so these stay in sight until a person decides:",
-        ...open.map(
+        ...open.map((row) => ({ ...row, undone: undoneScaffoldOf(db, row) })).map(
           (row) =>
             `    ${row.identifier} "${row.title}" was voided by ${row.voidedBy ?? "somebody"} (${row.reason ?? "no reason recorded"}) and is ${row.status}${row.checkedOutBy ? `, checked out by ${row.checkedOutBy}` : ""}. ` +
-            // Voided because its scaffold was undone: no restore brings it back under an idea.
-            `Keep the work: ${row.undone === null ? `staple void restore ${row.identifier} --person` : `scaffold ${row.undone} again and carry it over to the fresh task`}.${row.contested === 1 ? " Keep the void: settle its status with staple cloud conflicts." : row.settled === 1 ? ` Keep the void: staple release ${row.identifier} --if-stale 1m.` : ""}`,
+            // Its scaffold was undone: no restore brings it back under an idea.
+            `Keep the work: ${row.undone === null ? `staple void restore ${row.identifier} --person` : `scaffold ${row.undone.identifier ?? row.undone.ideaNumber ?? row.undone.title} again and carry it over to the fresh task`}.${row.contested === 1 ? " Keep the void: settle its status with staple cloud conflicts." : row.settled === 1 ? ` Keep the void: staple release ${row.identifier} --if-stale 1m.` : ""}`,
         ),
         ...beneath.map(
           (row) =>

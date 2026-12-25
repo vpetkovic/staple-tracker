@@ -880,11 +880,12 @@ function personActor(body: Record<string, unknown>): string {
   return actor;
 }
 
-/** The record this one was voided with, when it is another's void that took it along. */
-function voidedWith(store: WorkspaceStore, issue: Pick<Issue, "id" | "voided">): { voidedWith?: { id: string; identifier: string; title: string; scaffoldUndone?: true } } {
+/** The record this one was voided with, when it is another's void that took it along, and whether a restore brings it back. */
+function voidedWith(store: WorkspaceStore, issue: Pick<Issue, "id" | "voided">): { voidedWith?: { id: string; identifier: string; title: string }; scaffoldUndone?: string } {
   const root = issue.voided && issue.voided.root !== issue.id ? store.issuesById([issue.voided.root]).get(issue.voided.root) : undefined;
-  // One that stands is the idea whose scaffold was undone: scaffolding it again is the way back, not a restore.
-  return root ? { voidedWith: { id: root.id, identifier: root.identifier, title: root.title, ...(root.voided ? {} : { scaffoldUndone: true as const }) } } : {};
+  // The idea to scaffold again, when that and not a restore is the way back.
+  const undone = issue.voided ? store.scaffoldUndone(issue.id) : null;
+  return { ...(root ? { voidedWith: { id: root.id, identifier: root.identifier, title: root.title } } : {}), ...(undone === null ? {} : { scaffoldUndone: undone }) };
 }
 
 /** A required string field of a POST body, refused as `validation` when it is missing. */
