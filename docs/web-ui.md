@@ -354,7 +354,11 @@ back with a note. See [Approval gates](approval-gates.md).
 With the `retraction` [Labs experiment](configuration.md#labs-experiments) on, `⋯`
 also has **Void…**, for a ticket, epic or idea that should never have existed. It shows
 what goes with it and what changes elsewhere, or what stops it, and asks for a reason.
-A voided ticket leaves every list, and opens from its link with who voided it, when and why, and **Restore**.
+A voided ticket leaves every list and count, and opens from its link with who voided it, when and why, and **Restore**.
+**Show voided** (⊘, beside Done on Tasks and beside the filter on Plan) lists what was voided above
+the rest, each with a badge and who, when and why. On a phone it is the last row of Tasks' Filter
+menu and, with the unified workflow, of Features' **⋯** menu. It is off each time the page loads,
+and is there whether or not the experiment is on.
 To drop real work, cancel it instead ([Void a mistake](cli.md#void-a-mistake)).
 
 With the [unified workflow](unified-workflow.md#a-features-or-a-milestones-page)

@@ -639,19 +639,25 @@ costs no statement of its own, and none writes its own `voided_at IS NULL`.
   progress, pace, references, criterion evidence) and runs (the scope, and the tickets a goal
   run created, whose place under its cap comes back); of thread cards, project counts,
   `show_about`, usage by harness, the poll fingerprint's count, and the check for work an
-  external issue already has.
+  external issue already has; of the plan (its records, rollups, horizons and their steps,
+  features, and the plan files, where a voided import reads as never imported) and of plan
+  comparison, forecasts, calibration, timing quality and analytics, which take a voided ticket's
+  attempts, comments, documents and files out with it.
 - **An open or claimed row is shown.** `voided_at` beside an open status is two devices
   disagreeing, and somebody may be working on it. It is listed like any other and handed to
   nobody. A row that is not voided but sits under one
-  that is (filed there on another device) is shown too: the tree puts it under the nearest
-  ancestor shown, or at the top.
-- **By its own ref it still reads.** `show`, `get_task`, `/api/issue` and the ticket card answer
+  that is (filed there on another device) is shown too: the tree and the plan put it under the
+  nearest ancestor shown, or at the top.
+- **By its own ref it still reads.** `show`, `idea show`, `get_task`, `get_idea`, `/api/issue`,
+  `/api/plan-idea` and the ticket card answer
   for a voided record that is named, lead with the void, and offer the restore: hiding it
   there would leave a person no way back. What they list beside it is filtered as anywhere else.
 - **`--voided` asks for them.** `ls`, `tree`, `board` and `inbox`, and `voided` on `list_tasks`,
   list the voided records instead of the rest, whatever their status and ideas included, each
-  with who, when, why and with which record. `--all` keeps its meaning, done and cancelled
-  work, and never lists one.
+  with who, when, why and with which record. `idea ls --voided` and `voided` on `list_ideas` list
+  the voided plan records; `/api/issues?voided=1` the voided tickets and `/api/plan?voided=1` the
+  voided plan records, which is what the web UI's **Show voided** draws. `--all` keeps its
+  meaning, done and cancelled work, and never lists one.
 - **Feeds keep the void.** `events`, `events_since` and `/api/events` leave out what happened to
   a voided record, all but `issue_voided`, which tells a reader that already took it in to drop
   it. The rows stay, and a record's own timeline shows them. The hub's feed and its list of
@@ -660,6 +666,9 @@ costs no statement of its own, and none writes its own `voided_at IS NULL`.
   position, a reorder does not ask for it, and removing it (or pruning the queue) still works.
 - **Older databases.** A sibling workspace opened read-only may predate `voided_at`. The
   predicate is then true of every row: nothing there is voided.
+
+`test/voided-read-channels.test.ts` holds every reader to this at once. It takes the commands, the
+read-only tools and the GET routes from the code, so a new one fails it until it is classified there.
 
 What counts rows to protect them still counts these: how many tickets hold a status or a kind,
 before one is removed.
