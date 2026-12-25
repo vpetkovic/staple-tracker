@@ -511,7 +511,7 @@ describe("not testable", () => {
     await say(id, "done");
     await say(id, "pass");
     await say(id, "pass", SAM);
-    draft(buildAndReview);
+    write("restore", { flow, version: "1", baseRevision: revision() });
     const moved = only();
     expect(moved).toMatchObject({ result: "not_testable", why: "A person put it at Make, which the draft does not have, so where it would have gone cannot be told." });
   });
@@ -559,6 +559,25 @@ it("says that the draft was begun before the version in effect", async () => {
   // Kept by another device through the publish, on the version it was made from.
   store.db.prepare("UPDATE flows SET draft = ? WHERE id = ?").run(held, flow);
   expect(test().draft.behind).toBe(2);
+});
+
+it("tests a version a person brought back as the draft, with the stage it had and the one in effect does not", async () => {
+  publish(buildAndReview);
+  await finished("On the first");
+  draft(without("checks", withStage("build", { outcomes: [path("pass", "security", { name: "done", when: [label("security")] }), path("pass", "approval", { name: "done" })] })));
+  write("publish", { flow, note: "No checks", baseRevision: revision() });
+  const second = claimed("On the second");
+  await say(second, "done");
+  await say(second, "pass", SAM);
+  write("restore", { flow, version: "1", baseRevision: revision() });
+  const { draft: held } = store.db.prepare("SELECT draft FROM flows WHERE id = ?").get(flow) as { draft: string };
+  expect(JSON.parse(held).restored).toEqual(expect.any(String));
+  const answer = test();
+  expect(answer.draft.behind).toBeNull();
+  expect(answer.tickets.map(({ title, version, result, why, path: steps }) => [title, version, result, why, way(steps)])).toEqual([
+    ["On the second", 2, "different", "In the draft done from Build goes to Checks, not to Approval.", "Build (Checks) Approval Finished"],
+    ["On the first", 1, "same", null, "Build Checks Approval Finished"],
+  ]);
 });
 
 describe("what it costs and keeps", () => {
