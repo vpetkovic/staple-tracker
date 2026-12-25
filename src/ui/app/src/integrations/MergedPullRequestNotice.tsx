@@ -30,6 +30,24 @@ export function mergedOffer(detail: Pick<IssueDetail, "externalLinks">, ctx: Act
   return merged.length && done?.call ? { merged, done } : null;
 }
 
+/**
+ * What the notice says under "Pull request #7 merged.". While someone holds the ticket or its
+ * session is connected, the merged pull request is one step of work still going on, so the line
+ * says that instead of reading as finished work nobody closed.
+ */
+export function mergedWords(detail: Pick<IssueDetail, "claim" | "agentSession">, ctx: ActionContext): { working: boolean; text: string } {
+  // When the primary action already is Mark done, the line points at it instead of drawing a second one.
+  const primaryIsDone = primaryItem(ctx)?.id === "done";
+  const holder = ctx.categoryOf(ctx.issue.status) === "active" ? detail.claim?.heldBy : undefined;
+  if (holder || detail.agentSession?.state === "connected") {
+    return {
+      working: true,
+      text: `Work is still in progress${holder ? ` (${holder})` : ""}. ${primaryIsDone ? "Use Mark done" : "Mark done"} only once remaining work is finished.`,
+    };
+  }
+  return { working: false, text: primaryIsDone ? "If the work is finished, Mark done finishes the ticket." : "If the work is finished, mark it done." };
+}
+
 export function MergedPullRequestNotice({
   detail,
   controller,
@@ -42,7 +60,6 @@ export function MergedPullRequestNotice({
   const ctx = contextOf(detail, controller);
   const offer = mergedOffer(detail, ctx);
   if (!offer) return null;
-  // When the primary action already is Mark done, the line points at it instead of drawing a second one.
   const primaryIsDone = primaryItem(ctx)?.id === "done";
   const keys = offer.merged.map((link) => link.resource.key.slice(link.resource.key.lastIndexOf("#")));
   const sentence = offer.merged.length === 1 ? `Pull request ${keys[0]} merged.` : `Pull requests ${keys.join(", ")} merged.`;
@@ -51,7 +68,7 @@ export function MergedPullRequestNotice({
       {/* The glyph stays with the first line of the sentence when it wraps on a phone. */}
       <span className="flex min-w-0 items-start gap-2">
         <LinkGlyph kind="pull_request" tone="merged" className="mt-1 size-3.5" />
-        <span className="min-w-0">{sentence} {primaryIsDone ? "If the work is finished, Mark done finishes the ticket." : "If the work is finished, mark it done."}</span>
+        <span className="min-w-0">{sentence} {mergedWords(detail, ctx).text}</span>
       </span>
       {primaryIsDone ? null : <Button
         variant="outline"
