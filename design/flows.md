@@ -128,7 +128,8 @@ head and the draft, and a stale one is refused with `revision_conflict`. An agen
 person's draft or another agent's. A draft also names the version it was begun from. When a newer version is
 published, the draft is stale and is not published until it is saved again on the version in effect. The
 editor does that explicitly: the draft's own changes go on top of the newer version, and a stage both
-changed is flagged (`flow-merge.ts`).
+changed is flagged (`flow-merge.ts`). A stage the newer version removed and the draft changed is kept as a new
+one, with an id of its own.
 
 **A proposal** waits beside the draft, any number of them. A person publishes it as it stands, adopts it into
 the draft or dismisses it. One made from a version since replaced has to be adopted first.
@@ -139,8 +140,10 @@ published.
 
 **Stage ids carry a ticket across versions**, so an id is never used again for another stage. Otherwise a
 ticket left at a removed stage would be taken for one at the new stage. The editor gives a new stage an id that
-no version, draft or proposal of the flow ever had. Saving a draft and publishing refuse a removed stage that
-comes back under its old id, so a text written by hand is held to the same rule.
+no version, draft or proposal of the flow ever had. The core holds every surface to it (`assertNoStageReused`):
+saving a draft, proposing, adopting and publishing refuse a stage with the id of one a published version had and
+a later one removed. Only a person's `restore` brings such a stage back, as the stage it was, and the draft
+keeps the version it came from in `restored`.
 
 **Removing** a flow retires it. Its versions stay for the tickets pinned to them, its waiting proposals are
 dismissed, and the settings that named it are cleared.
