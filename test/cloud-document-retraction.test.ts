@@ -1,0 +1,193 @@
+/**
+ * A document reverted, retracted or restored on one device reads the same on every other,
+ * whichever way that device learns of it: the ordered tail, or a snapshot, which carries no
+ * events (`design/sync.md`). The commands' own writes, end to end; `cloud-retraction.test.ts`
+ * holds the columns and the events they are made of.
+ */
+import { afterEach, describe, expect, it } from "vitest";
+import { StapleError } from "../src/core/types.js";
+import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
+import { Fleet, type Machine } from "./fixtures/sync-machines.js";
+import { differences, stateOf } from "./fixtures/synchronized-state.js";
+
+const REPO = "5eed0000-0000-4000-8000-000000000391";
+const PERSON = { person: { via: "test" } } as const;
+
+let fleet: Fleet | null = null;
+afterEach(() => {
+  fleet?.close();
+  fleet = null;
+});
+
+function start(options: { maxSnapshotFoldOps?: number } = {}): Fleet {
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO, ...options }), REPO);
+  return fleet;
+}
+
+async function sync(...machines: Machine[]): Promise<void> {
+  for (const machine of machines) await machine.sync();
+}
+
+/** One write on a machine, at an instant no other shares. */
+function on<T>(machine: Machine, write: (store: Machine["store"]) => T): T {
+  machine.use();
+  const until = Date.now() + 2;
+  while (Date.now() < until) {
+    /* a millisecond or two */
+  }
+  return write(machine.store);
+}
+
+function expectSame(writer: Machine, ...others: Machine[]): void {
+  for (const other of others) expect(differences(other.label, stateOf(writer.db), stateOf(other.db))).toEqual([]);
+}
+
+function code(run: () => unknown): string {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof StapleError) return error.code;
+    throw error;
+  }
+  return "written";
+}
+
+const bodies = (machine: Machine, ref: string) => on(machine, (store) => store.instructions(ref).map((entry) => entry.body));
+const events = (machine: Machine, kind: string) =>
+  on(machine, (store) => store.listEvents(0, 1000).filter((event) => event.kind === kind).map((event) => ({ actor: event.actor, payload: event.payload as Record<string, unknown> })));
+
+/** An epic whose `rules` instruct the ticket beneath it, on every machine; the second revision is wrong. */
+async function world(a: Machine, ...others: Machine[]): Promise<{ epic: string; child: string }> {
+  const made = on(a, (store) => {
+    store.setSetting("labs.retraction", true, "vp", { via: "settings" });
+    const epic = store.createIssue({ title: "Epic", kind: "epic" }).id;
+    const child = store.createIssue({ title: "Child", parent: epic }).id;
+    store.putDocument(epic, "rules", "agreed", { author: "vp", instructions: true });
+    store.putDocument(epic, "rules", "never agreed", { author: "agent", instructions: true });
+    return { epic, child };
+  });
+  await sync(a, ...others);
+  return made;
+}
+
+for (const fold of ["service", "tail"] as const) {
+  describe(`a document taken back on one device (${fold} fold)`, () => {
+    it("is absent on the others, stops instructing there and says so, and comes back from any of them", async () => {
+      const machines = start(fold === "tail" ? { maxSnapshotFoldOps: 3 } : {});
+      const a = machines.machine("a");
+      const b = machines.machine("b");
+      await sync(a, b);
+      const { epic, child } = await world(a, b);
+      expect(bodies(b, child)).toEqual(["never agreed"]);
+
+      on(a, (store) => store.retractDocument(epic, "rules", { reason: "nobody agreed", ...PERSON }, "vp"));
+      await sync(a, b);
+      const fresh = machines.machine("fresh");
+      await sync(fresh);
+      expectSame(a, b, fresh);
+      for (const machine of [b, fresh]) {
+        expect(code(() => on(machine, (store) => store.getDocument(epic, "rules"))), machine.label).toBe("not_found");
+        expect(on(machine, (store) => store.listDocuments(epic)), machine.label).toEqual([]);
+        expect(bodies(machine, child), machine.label).toEqual([]);
+        expect(on(machine, (store) => store.retractedDocuments(epic)), machine.label).toMatchObject([{ key: "rules", revision: 3, by: "vp", reason: "nobody agreed", restores: 2 }]);
+      }
+      // A run working under those rules on B hears that they are gone, and B's log says who took them back.
+      expect(events(b, "instructions_changed").at(-1)!.payload).toMatchObject({ key: "rules", revision: 3, instructions: false, was: true });
+      expect(events(b, "document_retracted")).toMatchObject([{ actor: "vp", payload: { key: "rules", revision: 3, reason: "nobody agreed" } }]);
+
+      // The device that joined from the snapshot never saw an event of it, and restores it all the same.
+      expect(events(fresh, "document_retracted")).toEqual([]);
+      on(fresh, (store) => store.restoreDocument(epic, "rules", PERSON, "vp"));
+      await sync(fresh, a, b);
+      const later = machines.machine("later");
+      await sync(later);
+      expectSame(fresh, a, b, later);
+      for (const machine of [a, b, later]) expect(bodies(machine, child), machine.label).toEqual(["never agreed"]);
+      expect(events(b, "instructions_changed").at(-1)!.payload).toMatchObject({ revision: 4, instructions: true, was: false });
+      expect(events(b, "retraction_restored")).toMatchObject([{ payload: { key: "rules", revision: 4, from: 2 } }]);
+
+      on(b, (store) => store.revertDocument(epic, "rules", 1, { reason: "as agreed", ...PERSON }, "vp"));
+      await sync(b, a, fresh);
+      const last = machines.machine("last");
+      await sync(last);
+      expectSame(b, a, fresh, last);
+      for (const machine of [a, fresh, last]) expect(bodies(machine, child), machine.label).toEqual(["agreed"]);
+      expect(events(a, "document_reverted")).toMatchObject([{ actor: "vp", payload: { key: "rules", revision: 5, to: 1, reason: "as agreed" } }]);
+    }, 60_000);
+  });
+}
+
+describe("a document taken back while another device writes it", () => {
+  for (const first of ["the retraction", "the other write"] as const) {
+    it(`is what the log says last, on every device, when ${first} is sent first`, async () => {
+      const machines = start();
+      const a = machines.machine("a");
+      const b = machines.machine("b");
+      await sync(a, b);
+      const { epic } = await world(a, b);
+      on(a, (store) => store.retractDocument(epic, "rules", { reason: "nobody agreed", ...PERSON }, "vp"));
+      on(b, (store) => store.putDocument(epic, "rules", "written since", { author: "bob" }));
+      await sync(...(first === "the retraction" ? [a, b, a] : [b, a, b]));
+      const fresh = machines.machine("fresh");
+      await sync(fresh);
+      expectSame(a, b, fresh);
+      for (const machine of [a, b, fresh]) {
+        const listed = on(machine, (store) => store.listDocuments(epic).map((doc) => [doc.key, doc.currentRevision]));
+        const retracted = on(machine, (store) => store.retractedDocuments(epic));
+        if (first === "the retraction") {
+          // A newer document on the key takes its place; the retraction stays in the history.
+          expect([listed, retracted], machine.label).toEqual([[["rules", 4]], []]);
+        } else {
+          expect(listed, machine.label).toEqual([]);
+          // The reason is what was written, not what the renumbering added to it.
+          expect(retracted, machine.label).toMatchObject([{ revision: 4, reason: "nobody agreed", restores: 3 }]);
+        }
+        expect(on(machine, (store) => store.listDocumentRevisions(epic, "rules").filter((rev) => rev.retracted)), machine.label).toHaveLength(1);
+      }
+    }, 60_000);
+  }
+});
+
+describe("a revert naming a revision this device has not sent", () => {
+  it("is refused while its number may still change, and written once it cannot", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    await sync(a, b);
+    const { epic } = await world(a, b);
+    on(b, (store) => store.putDocument(epic, "rules", "B's third", { author: "bob" }));
+    on(a, (store) => {
+      store.putDocument(epic, "rules", "A's third", { author: "alice" });
+      store.putDocument(epic, "rules", "A's fourth", { author: "alice" });
+    });
+    // On A "revision 3" is A's text; the log is about to give that number to B's.
+    const revert = (machine: Machine, revision: number) => on(machine, (store) => store.revertDocument(epic, "rules", revision, { reason: "r", ...PERSON }, "vp"));
+    expect(code(() => revert(a, 3))).toBe("conflict");
+    // A revision the log holds keeps its number, so it can be named.
+    await sync(b, a);
+    expect(on(a, (store) => store.getDocument(epic, "rules", 3).body)).toBe("B's third");
+    expect(on(a, (store) => store.getDocument(epic, "rules", 4).body)).toBe("A's third");
+    expect(revert(a, 4)).toMatchObject({ revision: 6, revertedTo: 4 });
+    await sync(a, b);
+    expectSame(a, b);
+    expect(on(b, (store) => store.getDocument(epic, "rules").body)).toBe("A's third");
+  }, 60_000);
+});
+
+describe("the experiment turned off on every device", () => {
+  it("still replicates a retraction written before it was, and keeps it hidden", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    await sync(a, b);
+    const { epic, child } = await world(a, b);
+    on(a, (store) => store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, "vp"));
+    on(a, (store) => store.setSetting("labs.retraction", false, "vp", { via: "settings" }));
+    await sync(a, b);
+    expect(on(b, (store) => store.labFlagState("retraction").effective)).toBe(false);
+    expect(on(b, (store) => store.listDocuments(epic))).toEqual([]);
+    expect(bodies(b, child)).toEqual([]);
+    expect(code(() => on(b, (store) => store.restoreDocument(epic, "rules", PERSON, "vp")))).toBe("feature_off");
+    expectSame(a, b);
+  }, 60_000);
+});
