@@ -8,7 +8,7 @@
  *
  * The order of the checks in `handle` is the security design, not an accident:
  *
- *   TLS -> protocol -> route -> body size -> authenticate -> repo scope -> rate limit
+ *   TLS -> discovery -> protocol -> route -> body size -> authenticate -> repo scope -> rate limit
  *          -> parse -> act
  *
  * Every step is cheaper than the one after it and refuses without touching anything
@@ -105,7 +105,6 @@ export default {
 
 async function handle(request: Request, env: Env, startedAt: number): Promise<Response> {
   assertTls(request, env);
-  const protocol = negotiateProtocol(request);
 
   const url = new URL(request.url);
   const segments = url.pathname.split("/").filter((s) => s.length > 0);
@@ -131,6 +130,7 @@ async function handle(request: Request, env: Env, startedAt: number): Promise<Re
     return json(capabilities(env));
   }
 
+  const protocol = negotiateProtocol(request);
   if (segments[1] !== "repos" || segments.length < 3) {
     throw new SyncError("not_found", "unknown route");
   }

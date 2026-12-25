@@ -25,7 +25,7 @@ import type { Env, Plan } from "./env.js";
  * entity it does not know and the pull loop defers only `ReferentMissing`, so an
  * older device handed a `registration` operation fails the page and stops
  * converging — with a message about an unknown entity, which reads as corruption
- * rather than as "upgrade". See `envelope.ts` for the full reasoning and
+ * rather than as "upgrade". See `src/core/cloud/protocol.ts` for the reasoning and
  * `design/sync.md`, "Protocol evolution", which has been corrected to match.
  *
  * What the bump buys is one specific thing: a protocol-1 client cannot PUSH a
@@ -34,10 +34,8 @@ import type { Env, Plan } from "./env.js";
  * the client will throw on. The failure moves from the applying device's fold, deep
  * inside a transaction, to the request boundary, with the remedy in the response.
  *
- * The client does NOT raise its floor to match. `CLIENT_PROTOCOL` stays 1 for
- * workspace traffic and only the hub registry leg declares 2, because a client that
- * sent 2 for everything would be refused outright by any Worker not yet redeployed
- * — turning a hub feature into a total sync outage on every repository.
+ * The hub registry declares 2. Workspace sync negotiates down to the service's
+ * ceiling when every pending entity fits, including on protocol-1 Workers.
  */
 /**
  * Protocol 3 adds the execution attempts (`attempt`, `attemptTransition` —
