@@ -887,6 +887,14 @@ export const SCAFFOLDED_SUMMARY = "scaffolded from the idea";
 /** What a proposal says when its author gave no reason. */
 const PROPOSAL_DEFAULT_NOTE = "Ready to be marked shaped.";
 
+/**
+ * The summary of a plan document written by a scaffold that also gave the epic its acceptance
+ * criteria. It is the one record of that which every device holds: `idea_scaffolded` is an event,
+ * and an epic whose criteria were there already looks the same. It names the generation, so a
+ * document that outlived an undo says nothing about a later scaffold.
+ */
+export const scaffoldedCriteriaSummary = (generation: number | null): string => `${SCAFFOLDED_SUMMARY}, acceptance criteria included${(generation ?? 0) > 0 ? ` (scaffold ${generation! + 1})` : ""}`;
+
 export { scaffoldTaskId };
 
 /** A short digest of a value, as previews and the breakdown name what they showed. */
@@ -3505,8 +3513,11 @@ export class PlanStore {
     // Said on the record, so undoing this scaffold returns it to an idea; an epic Promote made stays one.
     if (row.kind === IDEA_KIND) this.promoteRecord(row.id, preview.epic.kind, actor, true);
     const epic = this.store.getIssue(row.id);
-    if (this.documentBody(row.id, "plan") === null) this.store.putDocument(row.id, "plan", preview.epic.planDocument, { author: actor, changeSummary: SCAFFOLDED_SUMMARY });
-    if (preview.epic.acceptance.length > 0 && (epic.acceptanceCriteria ?? []).length === 0) {
+    const givesCriteria = preview.epic.acceptance.length > 0 && (epic.acceptanceCriteria ?? []).length === 0;
+    if (this.documentBody(row.id, "plan") === null) {
+      this.store.putDocument(row.id, "plan", preview.epic.planDocument, { author: actor, changeSummary: givesCriteria ? scaffoldedCriteriaSummary(row.scaffold_generation) : SCAFFOLDED_SUMMARY });
+    }
+    if (givesCriteria) {
       this.store.updateIssue(row.id, { acceptanceCriteria: preview.epic.acceptance }, actor);
     }
     const idOf = new Map(preview.tasks.map((task) => [task.key, scaffoldTaskId(row.id, task.rowId, row.scaffold_generation)]));

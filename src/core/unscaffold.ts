@@ -25,7 +25,7 @@ import { IDEA_KIND, displayRef } from "./plan.js";
 import { planLinksOf } from "./plan-links.js";
 import { SCAFFOLD_ORIGIN_KIND, scaffoldTaskId } from "./plan-provenance.js";
 import { readSection, SECTION_KEYS } from "./plan-sections.js";
-import { SCAFFOLDED_SUMMARY } from "./plan-store.js";
+import { SCAFFOLDED_SUMMARY, scaffoldedCriteriaSummary } from "./plan-store.js";
 import type { WorkspaceStore } from "./store.js";
 import { MAX_TREE_DEPTH, StapleError, type PersonDecision } from "./types.js";
 import { visibleSql } from "./visibility.js";
@@ -96,7 +96,8 @@ interface Scaffolded {
   becomesIdea: boolean;
   /** The plan document's head revision, when it is the scaffold's own text. */
   planRevision: number | null;
-  clearAcceptance: boolean;
+  /** Its acceptance criteria: the scaffold's and unchanged, somebody else's, or nothing records whose. */
+  criteria: "none" | "scaffolded" | "changed" | "unrecorded";
 }
 
 interface Planned {
@@ -148,9 +149,9 @@ export class UnscaffoldStore {
         );
       }
       const root = preview.root.becomesIdea ? preview.root.number! : nameOf(preview.root);
-      for (const { row, becomesIdea, planRevision, clearAcceptance } of scope) {
+      for (const { row, becomesIdea, planRevision, criteria } of scope) {
         if (planRevision !== null) this.store.retractDocument(row.id, PLAN_KEY, { reason, baseRevision: planRevision, person }, actor);
-        this.store.undoScaffold(row.id, { toIdea: becomesIdea, clearAcceptance, event: { reason, root, rootId: preview.root.id, tasks: preview.records.length, via: person.via } }, actor);
+        this.store.undoScaffold(row.id, { toIdea: becomesIdea, clearAcceptance: criteria === "scaffolded", event: { reason, root, rootId: preview.root.id, tasks: preview.records.length, via: person.via } }, actor);
       }
       this.store.voids().write(set, { id: preview.root.id, identifier: root }, reason, actor, person);
       return { result: { ...undone, reason, warnings: [] as string[] }, set };
@@ -207,15 +208,15 @@ export class UnscaffoldStore {
       becomesIdea,
     }));
     const removes = [
-      ...scope.flatMap(({ row, planRevision, clearAcceptance }) => {
-        const written = [planRevision === null ? null : "plan document", clearAcceptance ? "acceptance criteria" : null].filter((part) => part !== null);
+      ...scope.flatMap(({ row, planRevision, criteria }) => {
+        const written = [planRevision === null ? null : "plan document", criteria === "scaffolded" ? "acceptance criteria" : null].filter((part) => part !== null);
         return written.length === 0 ? [] : [`${name(row)} loses the ${written.join(" and ")} the scaffold wrote`];
       }),
       ...set.removes,
     ];
     const keeps = scope.flatMap((entry) => this.kept(entry));
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify([set.fingerprint, scope.map(({ row, becomesIdea, planRevision, clearAcceptance }) => [row.id, row.identifier, row.status_version, row.scaffold_generation, becomesIdea, planRevision, clearAcceptance]), keeps, [...blockers.keys()]]))
+      .update(JSON.stringify([set.fingerprint, scope.map(({ row, becomesIdea, planRevision, criteria }) => [row.id, row.identifier, row.status_version, row.scaffold_generation, becomesIdea, planRevision, criteria]), keeps, [...blockers.keys()]]))
       .digest("hex")
       .slice(0, 16);
     return { scope, set, preview: { root: root!, subIdeas, records: set.records, blockers: [...blockers.values()], removes, keeps, fingerprint } };
@@ -270,7 +271,7 @@ export class UnscaffoldStore {
       row,
       becomesIdea: row.kind !== IDEA_KIND && row.scaffold_promoted === 1 && row.plan_idea_number !== null,
       planRevision: this.scaffoldedPlan(row.id),
-      clearAcceptance: this.wroteAcceptance(row),
+      criteria: this.criteriaOf(row),
     };
   }
 
@@ -284,14 +285,19 @@ export class UnscaffoldStore {
   }
 
   /**
-   * Whether the epic's acceptance criteria are what a scaffold copied from its plan. The plan may
-   * have been corrected since, so they are held against every revision of its acceptance section.
+   * Whose the epic's acceptance criteria are. The scaffold's only when the plan document it wrote
+   * says it wrote them too (`scaffoldedCriteriaSummary`): a ticket turned into an idea may have had
+   * the very ones its plan repeats. Unchanged while they read as some revision of the plan's
+   * acceptance section did, since the plan may have been corrected since.
    */
-  private wroteAcceptance(row: Row): boolean {
+  private criteriaOf(row: Row): Scaffolded["criteria"] {
     const held = JSON.parse(row.acceptance_criteria ?? "[]") as string[];
-    if (row.kind === IDEA_KIND || held.length === 0) return false;
-    const revisions = this.store.stmt("SELECT body FROM document_revisions WHERE issue_id = ? AND key = ?").all(row.id, SECTION_KEYS.acceptance) as Array<{ body: string }>;
-    return revisions.some(({ body }) => JSON.stringify(readSection("acceptance", body)) === JSON.stringify(held));
+    if (row.kind === IDEA_KIND || held.length === 0) return "none";
+    const bodies = this.store.stmt("SELECT body, change_summary FROM document_revisions WHERE issue_id = ? AND key = ?");
+    const read = (key: string) => bodies.all(row.id, key) as Array<{ body: string; change_summary: string | null }>;
+    if (!read(SECTION_KEYS.acceptance).some(({ body }) => JSON.stringify(readSection("acceptance", body)) === JSON.stringify(held))) return "changed";
+    const wrote = scaffoldedCriteriaSummary(row.scaffold_generation);
+    return read(PLAN_KEY).some((revision) => writtenSummary(revision.change_summary) === wrote) ? "scaffolded" : "unrecorded";
   }
 
   /** Why one record's scaffold may not be undone, beside what the void guards ask of it. */
@@ -317,12 +323,13 @@ export class UnscaffoldStore {
   }
 
   /** What the scaffold touched on one record and this leaves, with why. */
-  private kept({ row, becomesIdea, planRevision, clearAcceptance }: Scaffolded): string[] {
+  private kept({ row, becomesIdea, planRevision, criteria }: Scaffolded): string[] {
     const out: string[] = [];
     if (row.kind !== IDEA_KIND && !becomesIdea) out.push(`${name(row)} stays an epic: it was promoted on its own, or scaffolded before that was recorded`);
     const holds = this.store.stmt("SELECT 1 AS hit FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision WHERE d.issue_id = ? AND d.key = ? AND r.retracted = 0");
     if (planRevision === null && holds.get(row.id, PLAN_KEY) !== undefined) out.push(`The plan document of ${name(row)} stays: it was written or changed by somebody else`);
-    if (!clearAcceptance && row.kind !== IDEA_KIND && row.acceptance_criteria !== null && row.acceptance_criteria !== "[]") out.push(`The acceptance criteria of ${name(row)} stay: they are not the ones the scaffold wrote`);
+    if (criteria === "changed") out.push(`The acceptance criteria of ${name(row)} stay: they are not the ones the scaffold wrote`);
+    if (criteria === "unrecorded") out.push(`The acceptance criteria of ${name(row)} stay: nothing records that the scaffold wrote them`);
     return out;
   }
 }
