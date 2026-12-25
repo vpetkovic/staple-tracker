@@ -42,7 +42,7 @@ export class ExternalWork {
       UNION ALL SELECT id, 'source-url', origin_id FROM issues WHERE origin_kind=? AND instr(lower(origin_id),lower(?))>0
       UNION ALL SELECT id, 'source-url', description FROM issues WHERE instr(lower(description),lower(?))>0
       UNION ALL SELECT r.issue_id, 'source-url', r.body FROM document_revisions r JOIN documents d
-        ON d.issue_id=r.issue_id AND d.key=r.key AND d.current_revision=r.revision WHERE instr(lower(r.body),lower(?))>0
+        ON d.issue_id=r.issue_id AND d.key=r.key AND d.current_revision=r.revision WHERE r.retracted=0 AND instr(lower(r.body),lower(?))>0
       UNION ALL SELECT issue_id, 'source-url', body FROM comments WHERE deleted_at IS NULL AND instr(lower(body),lower(?))>0
       LIMIT 501`).all(item.ref.providerId, identity, `${resourceId}/`, item.ref.providerId, url, url, url, url) as Array<{id:string;reason:"scoped-origin"|"source-url";body:string|null}>;
     for (const row of rows.slice(0,500)) {

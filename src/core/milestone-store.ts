@@ -1155,8 +1155,7 @@ export class MilestoneStore {
     // A mark cites only what exists, so a cited issue that is gone was there and has lapsed.
     if (issue === null) return { ...parsed, status: null, holds: false, problem: `${parsed.ref} is not an issue in this workspace`, lapsed: true };
     if (parsed.kind === "document") {
-      const exists = this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
-        .get(issue.id, parsed.document!.toLowerCase());
+      const exists = this.hasDocument(issue.id, parsed.document!);
       return exists
         ? { ...parsed, ref: issue.identifier, status: issue.status, holds: true, problem: null, lapsed: false }
         : { ...parsed, ref: issue.identifier, status: issue.status, holds: false, problem: `${issue.identifier} has no document "${parsed.document}"`, lapsed: true };
@@ -1170,6 +1169,13 @@ export class MilestoneStore {
       problem: done ? null : `${issue.identifier} is ${issue.status}, not done`,
       lapsed: !done && this.leftDoneSince(issue.id, markedAt),
     };
+  }
+
+  /** Whether an issue has this document standing: one that is retracted is evidence of nothing. */
+  private hasDocument(issueId: string, key: string): boolean {
+    return this.store.stmt(`SELECT 1 AS hit FROM documents d
+         JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
+        WHERE d.issue_id = ? AND d.key = ? AND r.retracted = 0`).get(issueId, key.toLowerCase()) !== undefined;
   }
 
   /**
@@ -1432,7 +1438,7 @@ export class MilestoneStore {
       this.assertLocalRef(parsed.ref!);
       const issue = this.evidenceIssue(parsed.ref!);
       if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
-      if (parsed.kind === "document" && !this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
+      if (parsed.kind === "document" && !this.hasDocument(issue.id, parsed.document!)) {
         throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
       }
     }

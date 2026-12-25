@@ -1,5 +1,5 @@
 /**
- * The two writes the tabs make — a comment, and restoring an old document revision — as
+ * The writes the tabs make — a comment, and taking a document back to what it was — as
  * plain descriptors, so who a write is signed with is decided in one tested place.
  *
  * The rule is the detail's: the person's own name (`personActor()` from ../parts, the
@@ -38,4 +38,19 @@ export function restoreWrite(
   person: string | null | undefined,
 ): TabWrite {
   return { target: signed(ws, issueId, person), payload: { type: "doc_restore", key, revision, baseRevision } };
+}
+
+/** Revert `key` to `revision`: the same write with a reason, which makes it a recorded one. */
+export function revertWrite(ws: string, issueId: string, key: string, revision: number, baseRevision: number, reason: string, person: string | null | undefined): TabWrite {
+  return { target: signed(ws, issueId, person), payload: { type: "doc_restore", key, revision, baseRevision, reason } };
+}
+
+/** Retract `key`: out of everything that reads it, kept in its history. */
+export function retractWrite(ws: string, issueId: string, key: string, baseRevision: number, reason: string, person: string | null | undefined): TabWrite {
+  return { target: signed(ws, issueId, person), payload: { type: "doc_retract", key, baseRevision, reason } };
+}
+
+/** Bring a retracted `key` back; `baseRevision` is the revision that retracted it. */
+export function unretractWrite(ws: string, issueId: string, key: string, baseRevision: number, reason: string, person: string | null | undefined): TabWrite {
+  return { target: signed(ws, issueId, person), payload: { type: "doc_unretract", key, baseRevision, ...(reason ? { reason } : {}) } };
 }

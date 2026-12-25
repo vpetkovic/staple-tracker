@@ -475,7 +475,8 @@ describe("the installed binary, run from outside this repository", () => {
     // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
     // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
     // STA-780 added catch_up (110).
-      expect(tools).toHaveLength(119);
+    // Taking a document back added revert_document, retract_document and restore_document (122).
+      expect(tools).toHaveLength(122);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

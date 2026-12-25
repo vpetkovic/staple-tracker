@@ -558,10 +558,53 @@ Documents are keyed per issue (`plan`, `notes`, `worklog`, …) and revisioned.
 Writes take a `baseRevision` for optimistic concurrency; a stale base is a
 `revision_conflict`, the one tracker-write error worth retrying (the others are
 cloud sync's `rate_limited`, `unavailable` and `offline`; see
-[sync.md](sync.md#error-taxonomy)). Any revision can be restored.
+[sync.md](sync.md#error-taxonomy)). Any revision can be restored: its body and its
+`instructions` flag are written forward as a new revision.
 
 This is the `plan.md` replacement: the plan lives *with* the ticket, so the
 agent that inherits the ticket inherits the plan.
+
+### Taking a document back
+
+Revert, retract and restore (`src/core/document-retraction.ts`, the Labs experiment
+`retraction`) each write **one new revision and change no old one**. Every read and every device
+learns of them as it learns of any revision, and the history keeps what was wrong.
+
+- **Revert** copies revision N's body and `instructions` flag forward, with a reason.
+- **Retract** writes an empty body with `retracted = 1` and `instructions = 0`; the change summary is
+  the reason. **A document is retracted while its head revision is**, and then it reads as absent:
+  no `get_document`, no list, no search, no plan section, no milestone evidence, no instruction
+  for anything beneath. A scaffold writes a retracted `plan` anew. Reading an old revision by its
+  number still works, and says the document is retracted.
+- **Restore** copies the newest revision that is not a retraction, forward. The record may have
+  changed under it (a ticket became an idea, whose `questions` are a checklist): a text that no longer
+  fits is refused and stays retracted. Retracting one is always allowed. It reads the revisions,
+  never the events: a device that joined from a snapshot has none.
+
+**Sync first.** Connected, a device refuses one of these (`validation`, `assertPlaced`) while its own
+work on the key is unplaced: not sent, or sent and not read back past
+([Two revisions written as one number](sync.md#conflicts-are-preserved-never-resolved-silently)).
+It may not name such a revision, whose number can still move. And it may not write the body and
+author one already has: the log takes the two for one sent twice, and every retraction by one person
+is the same empty body, so a second retraction was dropped and the text instructed again.
+`sameRevision` stays as it is, on the client and in the service.
+
+A later write on the key is a new head, so it takes the retracted document's place. It is a new
+document: it starts without the old one's title, sent as `""` because a null title keeps the title
+a device holds. That holds
+across devices too: of a retraction and a revision written at the same time, the one the log
+places last is the head on every device.
+
+**Whose it is.** The person may do all three; a restore is only theirs. An agent may revert or
+retract on a ticket it holds, when it wrote the head revision, and never undo another's work: every
+revision a revert would pass over, or every revision of a retracted key, must be its own. Nobody
+holds an idea, so an idea's documents are the person's. The keys the plan layer writes itself are
+refused for everybody (`PlanStore.assertDocumentWrite`).
+
+**The experiment gates the writes only.** Reading, hiding, sync and `--retracted` are the same
+with it off, so turning it off never shows a retracted document again. The plain restore of an
+old revision, which takes no reason, predates the experiment and is behind none; it refuses a
+document that is retracted.
 
 ## Duplicate and replay guards
 

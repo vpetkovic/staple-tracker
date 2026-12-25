@@ -23,6 +23,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { StatusCategory } from "../types.js";
 import { attemptsOfIssue } from "../telemetry/attempt-records.js";
 import { issueEffort } from "../telemetry/effort.js";
+import { hasColumn } from "../visibility.js";
 
 export interface AnalyticsIssue {
   readonly id: string;
@@ -180,6 +181,12 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
       .prepare(
         `SELECT d.key AS key, MIN(r.created_at) AS createdAt
            FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key
+          ${
+            // Not one that is retracted now. A sibling workspace nobody migrated has retracted nothing.
+            hasColumn(db, "document_revisions", "retracted")
+              ? `WHERE NOT EXISTS (SELECT 1 FROM document_revisions h WHERE h.issue_id = d.issue_id AND h.key = d.key AND h.revision = d.current_revision AND h.retracted = 1)`
+              : ""
+          }
           GROUP BY d.issue_id, d.key`,
       )
       .all() as Array<{ key: string; createdAt: string }>,

@@ -19,6 +19,9 @@
  * Details, which opens without a tool call. The snapshot time in the bar is Refresh: it reads
  * the card again through `show_ticket`, on a click only.
  *
+ * A card read with `retracted` also lists what was retracted on the ticket (`retracted.ts`), each
+ * with Restore, the app-only `restore_document`: the person's, like the gate.
+ *
  * Under the facts the card lists the ticket's pull requests (`pull-requests.ts`): a parent's
  * with its descendants', a leaf's its own. A row asks the host to open the pull request.
  */
@@ -42,6 +45,7 @@ import {
 } from "../shared/runtime.js";
 import { openInStaple } from "../shared/open-in-staple.js";
 import { pullRequestsSection } from "./pull-requests.js";
+import { retractedSection } from "./retracted.js";
 
 type Mark = "met" | "unmet" | "open";
 
@@ -86,6 +90,8 @@ interface Card {
   subtreePullRequests?: unknown;
   /** The ticket's own pull requests, drawn when it has no subtree set. Read defensively. */
   pullRequests?: unknown;
+  /** What was retracted here, on a card read with `retracted`. Read defensively (retracted.ts). */
+  retracted?: unknown;
   /** When the card was read; absent from an older server's card. */
   asOf?: string;
 }
@@ -104,7 +110,15 @@ const root = document.getElementById("view")!;
 /** The app-only tools the buttons call; the server records the person, not the agent. */
 const APPROVE_TOOL = "approve_gate_from_view";
 const SEND_BACK_TOOL = "request_changes_from_view";
-type GateTool = typeof APPROVE_TOOL | typeof SEND_BACK_TOOL;
+const RESTORE_TOOL = "restore_document";
+
+/** What the card says while a write is out, and the word for it when it did not go through. */
+const WRITES = {
+  [APPROVE_TOOL]: { asking: "Asking the host to approve the gate…", failed: "Approve" },
+  [SEND_BACK_TOOL]: { asking: "Asking the host to send it back…", failed: "Request changes" },
+  [RESTORE_TOOL]: { asking: "Asking the host to restore the document…", failed: "Restore" },
+} as const;
+type WriteTool = keyof typeof WRITES;
 
 /** `from the card`, `from the queue`: where a person decided, as the card says it. */
 function viaWords(via: string | null | undefined): string | null {
@@ -112,10 +126,11 @@ function viaWords(via: string | null | undefined): string | null {
   return via === "ticket_card" ? "from the card" : `from the ${via.replace(/_/g, " ")}`;
 }
 
-/** The person a view decision was recorded under, from the tool's answer. */
+/** The person a view's write was recorded under, from the tool's answer: a gate decision's, or a restore's. */
 function decidedBy(result: CallToolResult): string | null {
-  const decision = (result.structuredContent as { decision?: { by?: unknown } } | undefined)?.decision;
-  return typeof decision?.by === "string" && decision.by !== "" ? decision.by : null;
+  const answer = result.structuredContent as { by?: unknown; decision?: { by?: unknown } } | undefined;
+  const by = answer?.decision?.by ?? answer?.by;
+  return typeof by === "string" && by !== "" ? by : null;
 }
 
 /** What survives a re-render (a theme change re-renders): per ticket, the open form and notes. */
@@ -169,9 +184,9 @@ function rerender(host: ViewHost): void {
   if (lastShown) render(lastShown, host);
 }
 
-async function act(host: ViewHost, card: Card, tool: GateTool, args: Record<string, unknown>, done: string): Promise<void> {
+async function act(host: ViewHost, card: Card, tool: WriteTool, args: Record<string, unknown>, done: string): Promise<void> {
   state.busy = true;
-  state.note = tool === APPROVE_TOOL ? "Asking the host to approve the gate…" : "Asking the host to send it back…";
+  state.note = WRITES[tool].asking;
   state.noteTone = "info";
   rerender(host);
   try {
@@ -200,7 +215,7 @@ async function act(host: ViewHost, card: Card, tool: GateTool, args: Record<stri
     host.show(result);
   } catch (error) {
     state.busy = false;
-    state.note = `${tool === APPROVE_TOOL ? "Approve" : "Request changes"} did not go through: ${errorText(error)}`;
+    state.note = `${WRITES[tool].failed} did not go through: ${errorText(error)}`;
     state.noteTone = "error";
     rerender(host);
   }
@@ -213,7 +228,7 @@ async function refresh(host: ViewHost, card: Card): Promise<void> {
   state.refreshing = true;
   rerender(host);
   try {
-    const result = await host.callTool("show_ticket", { ref: identifier, ...wsArgument(host) });
+    const result = await host.callTool("show_ticket", { ref: identifier, ...(card.retracted ? { retracted: true } : {}), ...wsArgument(host) });
     state.refreshing = false;
     // Another ticket arrived while this read was out: it is already on screen.
     if (identifier !== state.identifier) return;
@@ -474,6 +489,11 @@ function renderCard(card: Card, host: ViewHost): void {
           criteriaSection(card),
           pullRequestsSection(card, (url) => void openLink(host, url)),
           detailsSection(card, host),
+          retractedSection(card.retracted, {
+            when: (iso) => when(iso, host),
+            busy: state.busy || state.stale,
+            onRestore: (row) => void act(host, card, RESTORE_TOOL, { key: row.key, base_revision: row.revision }, `Restored ${row.key}.`),
+          }),
         ),
       ),
       state.note || open.note

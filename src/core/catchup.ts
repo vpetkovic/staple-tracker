@@ -395,7 +395,7 @@ function readDocs(store: WorkspaceStore, issueIds: readonly string[]): Map<strin
            FROM documents d
            JOIN document_revisions v
              ON v.issue_id = d.issue_id AND v.key = d.key AND v.revision = d.current_revision
-          WHERE d.key IN (?, ?) AND d.issue_id IN (${chunk.map(() => "?").join(",")})`,
+          WHERE v.retracted = 0 AND d.key IN (?, ?) AND d.issue_id IN (${chunk.map(() => "?").join(",")})`,
       )
       .all(WORKLOG_KEY, PLAN_KEY, ...chunk) as Array<{
       issue_id: string;

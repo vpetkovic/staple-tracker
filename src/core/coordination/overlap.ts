@@ -12,6 +12,7 @@ import type { WorkspaceStore } from "../store.js";
 import { ticketBranches } from "../ticket-branch.js";
 import { normalizePaths } from "../ticket-paths.js";
 import { StapleError, type Issue, type PersonDecision } from "../types.js";
+import { hasColumn } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
 import { branchReader, gitDirectory, sameCheckout } from "./overlap-git.js";
 import { isPattern, pathsOverlap, worklogPaths } from "./overlap-paths.js";
@@ -129,11 +130,13 @@ type ClaimRow = {
 
 function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir: string | null,
   includeReview: boolean, unchecked: UncheckedBranch[], candidate?: Issue): Claim[] {
+  // A retracted worklog names no files. A peer nobody migrated has no such mark, and has retracted nothing.
+  const standing = hasColumn(db, "document_revisions", "retracted") ? "AND r.retracted=0" : "";
   const rows = stmt(db, `SELECT i.id, i.identifier, i.title, i.checkout_agent, i.checkout_at, i.paths,
       s.category, r.body, r.created_at AS worklog_at
     FROM issues i JOIN workspace_statuses s ON s.id=i.status
     LEFT JOIN documents d ON d.issue_id=i.id AND d.key='worklog'
-    LEFT JOIN document_revisions r ON r.issue_id=i.id AND r.key=d.key AND r.revision=d.current_revision
+    LEFT JOIN document_revisions r ON r.issue_id=i.id AND r.key=d.key AND r.revision=d.current_revision ${standing}
     WHERE ${candidate ? "i.id=?" : `s.category='active' OR (s.category='review' AND ?)
       OR (i.checkout_agent IS NOT NULL AND s.category NOT IN ('done','cancelled','review'))`}
     ORDER BY i.rowid`).all(candidate?.id ?? Number(includeReview)) as ClaimRow[];
