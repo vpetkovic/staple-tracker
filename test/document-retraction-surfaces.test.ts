@@ -245,7 +245,28 @@ describe("the web UI's server", () => {
     expect((await http("/api/action", { ref, type: "doc_restore", key: "notes", revision: 1, baseRevision: 2 })).body).toEqual({ key: "notes", revision: 3, instructions: true });
   });
 
-  it("refuses a revert with a blank reason rather than taking it for the plain restore", async () => {
-    expect((await http("/api/action", { ref, type: "doc_restore", key: "notes", revision: 1, reason: " " })).body).toMatchObject({ code: "validation" });
+  it("refuses a revert or a retraction whose reason is blank, null or not text, and writes nothing", async () => {
+    for (const reason of [" ", null, 7, { why: "x" }]) {
+      for (const action of [{ type: "doc_restore", revision: 1 }, { type: "doc_retract" }]) {
+        const { status, body } = await http("/api/action", { ref, key: "notes", reason, ...action });
+        // Text that says nothing is the store's refusal; what is not text is a malformed request.
+        const wanted = reason === null || typeof reason === "string" ? 409 : 400;
+        expect([status, body.code], `${action.type} ${JSON.stringify(reason)}`).toEqual([wanted, "validation"]);
+      }
+    }
+    store((s) => s.retractDocument(ref, "notes", { reason: "r" }, AGENT));
+    expect(await http("/api/action", { ref, key: "notes", type: "doc_unretract", reason: 7 })).toMatchObject({ status: 400, body: { code: "validation" } });
+    // A restore's reason is optional, and null is none.
+    expect((await http("/api/action", { ref, key: "notes", type: "doc_unretract", reason: null })).body).toMatchObject({ revision: 4 });
+    expect(store((s) => s.listDocumentRevisions(ref, "notes")).map((rev) => rev.changeSummary)).toEqual(["restore revision 2", "r", null, null]);
+  });
+
+  it("refuses a missing or malformed key as a bad request, not a server error", async () => {
+    for (const key of [undefined, null, 7, " "]) {
+      for (const action of [{ type: "doc_restore", revision: 1 }, { type: "doc_restore", revision: 1, reason: "r" }, { type: "doc_retract", reason: "r" }, { type: "doc_unretract" }]) {
+        const { status, body } = await http("/api/action", { ref, key, ...action });
+        expect([status, body.code], `${action.type} ${String(key)}`).toEqual([400, "validation"]);
+      }
+    }
   });
 });

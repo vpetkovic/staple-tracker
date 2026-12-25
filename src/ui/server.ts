@@ -769,6 +769,13 @@ function optionalBase(value: unknown): number | undefined {
   return Number(value);
 }
 
+/** What is malformed in a document take-back's body, or null: a key is a name, and a reason is text or null for none. */
+function documentBodyProblem(body: Record<string, unknown>): string | null {
+  if (typeof body.key !== "string" || body.key.trim() === "") return "key must name the document.";
+  if (body.reason !== undefined && body.reason !== null && typeof body.reason !== "string") return "reason must be text, or null for none.";
+  return null;
+}
+
 /**
  * `estimateSeconds` off a JSON body.
  *
@@ -6688,6 +6695,13 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           const completion = await checkCompletion(handle.store, ref, body.status, (body.behindReason ?? body.reason) as string | undefined);
           return writeRowStatus(handle, ref, body.status, body.comment as string | undefined, actor, undefined, { ...patch, ...completion });
         };
+        if (type === "doc_restore" || type === "doc_retract" || type === "doc_unretract") {
+          const problem = documentBodyProblem(body);
+          if (problem !== null) {
+            deny(res, 400, "validation", problem);
+            return;
+          }
+        }
         let result: unknown;
         if (type === "status") {
           const updated = await statusWrite();
@@ -6746,10 +6760,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           const baseRevision = optionalBase(body.baseRevision);
           result = body.reason === undefined
             ? handle.store.restoreDocumentRevision(ref, key, revision, actor, { baseRevision })
-            : handle.store.revertDocument(ref, key, revision, { reason: String(body.reason), baseRevision, person: { via: "ui" } }, actor);
+            : handle.store.revertDocument(ref, key, revision, { reason: body.reason as string | null, baseRevision, person: { via: "ui" } }, actor);
         } else if (type === "doc_retract" || type === "doc_unretract") {
           // The page is a person's: either is theirs to do, whoever wrote the document.
-          const options = { reason: body.reason == null ? null : String(body.reason), baseRevision: optionalBase(body.baseRevision), person: { via: "ui" } };
+          const options = { reason: body.reason as string | null | undefined, baseRevision: optionalBase(body.baseRevision), person: { via: "ui" } };
           result = type === "doc_retract"
             ? handle.store.retractDocument(ref, body.key as string, options, actor)
             : handle.store.restoreDocument(ref, body.key as string, options, actor);
