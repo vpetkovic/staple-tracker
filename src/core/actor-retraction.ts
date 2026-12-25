@@ -7,9 +7,10 @@
  * document reverted or retracted (`document-retraction.ts`). So each comes back on its own
  * afterwards, by its own restore, and nothing here remembers a batch.
  *
- * What a void or an undone scaffold takes covers what is under it and what is written on it: a
- * record's own children, comments and documents leave with it and come back with it, and are not
- * taken back a second time.
+ * What a void takes covers what is under it and what is written on it: a record's own children,
+ * comments and documents leave with it and come back with it, and are not taken back a second time.
+ * What is on the tasks of an undone scaffold leaves with them too, and does not come back: scaffolding
+ * again makes the tasks afresh. So a record of theirs under such a task is in the way, not covered.
  *
  * All of it or none. A guard of any one inverse refuses the whole write and names the record. Some
  * guards never lift (a ticket once started is no longer a mistake nobody acted on), so the person
@@ -34,7 +35,7 @@ import { MAX_TREE_DEPTH, StapleError, nowIso, type PersonDecision } from "./type
 import type { TakenBeside, UnscaffoldPreview } from "./unscaffold.js";
 import { nameOf } from "./unscaffold.js";
 import { visibleSql } from "./visibility.js";
-import type { VoidPreview, VoidSet, VoidedRecord } from "./void-store.js";
+import { CONTESTED, type VoidPreview, type VoidSet, type VoidedRecord } from "./void-store.js";
 
 /** Whose work, and when it was written. Both ends are in the window. */
 export interface ActorWindow {
@@ -92,6 +93,15 @@ export interface RetractedDocumentItem extends Named {
   restore: string;
 }
 
+/** Something on a record that goes which is not theirs from the window. */
+export interface HiddenItem extends Named {
+  kind: "comment" | "document" | "file";
+  /** A comment's first words, a document's key, a file's name. */
+  what: string;
+  by: string | null;
+  at: string;
+}
+
 /** Something they wrote in the window that nothing here takes back, and why. */
 export interface LeftItem extends Named {
   what: string;
@@ -134,6 +144,10 @@ export interface ActorRetractionPreview {
   documents: RetractedDocumentItem[];
   /** Their comments and documents on what is voided: out of sight with it, and back with it. */
   covered: { comments: number; documents: number };
+  /** Theirs on the tasks of an undone scaffold, which do not come back: scaffolding again makes them afresh. */
+  onTasks: { comments: number; documents: number };
+  /** What else is on the records that go, by somebody else or from outside the window: hidden with them. */
+  hidden: HiddenItem[];
   /** Why it is refused, by record; empty when all of it may be taken back. */
   blockers: ActorBlocker[];
   /** What the voids take out of the rest of the workspace, as sentences. */
@@ -184,6 +198,7 @@ interface Created extends IssueColumns {
   kind: string;
   parent_id: string | null;
   plan_rank: number | null;
+  plan_maturity: string | null;
   origin_kind: string;
   origin_id: string | null;
   created_at: string;
@@ -335,7 +350,8 @@ export class ActorRetractionStore {
     const planDocuments = wrote.filter((row) => row.key === "plan" && this.stays(row, window.actor) === null).map((row) => row.id);
     const beside: TakenBeside = { records: voided, planDocuments: new Set(planDocuments) };
     const undos = scaffolds.map(({ id }) => ({ id, ...this.store.unscaffolds().gather(id, beside) }));
-    const gone = new Set([...voided, ...undos.flatMap((undo) => undo.preview.records.map((record) => record.id))]);
+    const scaffolded = new Set(undos.flatMap((undo) => undo.preview.records.map((record) => record.id)));
+    const gone = new Set([...voided, ...scaffolded]);
     const undonePlans = new Set(undos.flatMap((undo) => undo.planDocuments));
 
     const blockers = new Map<string, ActorBlocker>();
@@ -358,9 +374,15 @@ export class ActorRetractionStore {
     for (const { identifier } of [...blockers.values()]) for (const { needs, ...entry } of stuck(this.store.getIssue(identifier).id)) refuse({ ...entry, problems: [] }, needs);
     for (const id of new Set([...comments.contested.keys(), ...documents.on.keys()])) if (!gone.has(id)) for (const { needs, ...entry } of stuck(id)) refuse(entry, needs);
 
-    const records = this.recordItems(voids, roots, window.actor);
+    const scope = undos.flatMap(({ preview: { root, subIdeas } }) => [root, ...subIdeas]);
+    const ideasAgain = new Map(scope.flatMap((record) => (record.becomesIdea ? [[record.id, record.number!]] : [])));
+    const records = this.recordItems(voids, roots, window.actor, ideasAgain, new Map(created.map((row) => [row.id, row])));
     // What a scaffold made of its epic goes with the undo, or stands with the scaffold.
-    const undone = undos.flatMap(({ preview: { root, subIdeas } }) => [root, ...subIdeas].map((record) => record.id));
+    const undone = scope.map((record) => record.id);
+    /** One count on what is voided for itself, one on what a scaffold's undo takes. */
+    const apart = (ids: readonly string[]): [number, number] => [ids.filter((id) => !scaffolded.has(id)).length, ids.filter((id) => scaffolded.has(id)).length];
+    const [commentsWith, commentsOnTasks] = apart(comments.covered);
+    const [documentsWith, documentsOnTasks] = apart(documents.covered);
     const { lines, ...changes } = this.changes(window, gone, [...undone, ...members], mine.filter((row) => !stands.has(row.id) || (members.has(row.id) && row.origin_kind === SCAFFOLD_ORIGIN_KIND)).map((row) => row.created_at));
 
     const preview = {
@@ -382,7 +404,9 @@ export class ActorRetractionStore {
       })),
       comments: comments.items,
       documents: documents.items,
-      covered: { comments: comments.covered, documents: documents.covered },
+      covered: { comments: commentsWith, documents: documentsWith },
+      onTasks: { comments: commentsOnTasks, documents: documentsOnTasks },
+      hidden: this.hidden(window, gone),
       blockers: [...blockers.values()],
       removes: voids.removes,
       left,
@@ -397,7 +421,7 @@ export class ActorRetractionStore {
           undos.map((undo) => [undo.id, undo.preview.fingerprint]),
           preview.comments.map((comment) => [comment.commentId, comment.warning]),
           preview.documents.map((doc) => [doc.issueId, doc.key, doc.revision, doc.to]),
-          preview.covered,
+          this.contents([...gone, ...undone]),
           preview.blockers,
           left,
           lines,
@@ -408,9 +432,43 @@ export class ActorRetractionStore {
     return { preview: { ...preview, fingerprint }, voids, roots, beside };
   }
 
+  /**
+   * Everything these records hold, whoever wrote it: the records as they stand, their comments, the
+   * head of each document and their files. What the counts and lists of a preview say of them follows
+   * from this and the window, so the fingerprint names this and not those.
+   */
+  private contents(ids: readonly string[]): unknown[] {
+    const list = JSON.stringify(ids);
+    const on = "IN (SELECT value FROM json_each(?))";
+    return [
+      this.store.stmt(`SELECT id, status_version, updated_at FROM issues WHERE id ${on} ORDER BY id`).all(list),
+      this.store.stmt(`SELECT id FROM comments WHERE issue_id ${on} AND deleted_at IS NULL ORDER BY id`).all(list),
+      this.store.stmt(`SELECT issue_id, key, current_revision FROM documents WHERE issue_id ${on} ORDER BY issue_id, key`).all(list),
+      this.store.stmt(`SELECT id FROM attachments WHERE issue_id ${on} ORDER BY id`).all(list),
+    ];
+  }
+
+  /** What is on these records and is not theirs from the window, record by record. A document counts when somebody else, or they at another time, wrote any of it. */
+  private hidden(window: Bounds, gone: ReadonlySet<string>): HiddenItem[] {
+    const other = (alias: string): string => `${alias}.issue_id IN (SELECT value FROM json_each(:gone)) AND NOT (${alias}.author IS :actor AND ${alias}.created_at >= :since AND (:until IS NULL OR ${alias}.created_at <= :until))`;
+    const found = this.store.stmt(`SELECT i.id AS issueId, i.identifier, i.title, x.kind, x.what, x.by, x.at FROM (
+          SELECT c.issue_id, 'comment' AS kind, substr(c.body, 1, 120) AS what, c.author AS by, c.created_at AS at, c.rowid AS place FROM comments c WHERE ${other("c")} AND c.deleted_at IS NULL
+          UNION ALL
+          SELECT r.issue_id, 'document', r.key, r.author, r.created_at, 0 FROM document_revisions r
+            JOIN (SELECT r.issue_id, r.key, MAX(r.revision) AS revision FROM document_revisions r WHERE ${other("r")} AND r.retracted = 0 GROUP BY r.issue_id, r.key) n
+              ON n.issue_id = r.issue_id AND n.key = r.key AND n.revision = r.revision
+            JOIN documents d ON d.issue_id = r.issue_id AND d.key = r.key
+            JOIN document_revisions h ON h.issue_id = d.issue_id AND h.key = d.key AND h.revision = d.current_revision AND h.retracted = 0
+          UNION ALL
+          SELECT a.issue_id, 'file', a.filename, a.author, a.created_at, a.rowid FROM attachments a WHERE ${other("a")}
+        ) x JOIN issues i ON i.id = x.issue_id ORDER BY i.created_at, i.rowid, x.kind, x.at, x.place, x.what`)
+      .all({ gone: JSON.stringify([...gone]), actor: window.actor, since: window.since, until: window.until }) as unknown as HiddenItem[];
+    return found.map((row) => ({ ...row }));
+  }
+
   /** Every record they created in the window that is still there, oldest first. */
   private created(window: Bounds): Created[] {
-    return this.store.stmt(`SELECT id, identifier, title, kind, parent_id, plan_rank, origin_kind, origin_id, created_at, voided_at IS NOT NULL AS conflicted FROM issues
+    return this.store.stmt(`SELECT id, identifier, title, kind, parent_id, plan_rank, plan_maturity, origin_kind, origin_id, created_at, voided_at IS NOT NULL AS conflicted FROM issues
         WHERE created_by = ? AND ${within("issues")} AND ${visibleSql(this.db)} ORDER BY created_at, rowid`)
       .all(window.actor, window.since, window.until, window.until) as unknown as Created[];
   }
@@ -452,10 +510,11 @@ export class ActorRetractionStore {
       const identifier = cause.get(hit)!;
       const why = hit === next.id && window.stands.has(hit) ? "you left it standing" : `you left ${identifier} standing, ${next.tasks.includes(hit) && window.stands.has(hit) ? "which it made" : "which is under it"}`;
       standing.push({ ...next, why });
-      for (const id of [...next.records, ...next.tasks]) {
-        hold(id, identifier, why);
-        for (const over of above.get(id) ?? []) hold(over, identifier, `you left ${identifier} standing, and a task of the same scaffold is under it`);
-      }
+      // Its epics may be somebody else's, under a record of theirs, and its tasks moved elsewhere: what is above any of it stands.
+      const over = this.ancestors([...next.records, ...next.tasks]);
+      for (const id of [...next.records, ...next.tasks]) hold(id, identifier, why);
+      for (const id of next.records) for (const higher of over.get(id) ?? []) hold(higher, identifier, `you left ${identifier} standing, and its scaffold is under it`);
+      for (const id of next.tasks) for (const higher of over.get(id) ?? []) hold(higher, identifier, `you left ${identifier} standing, and a task of the same scaffold is under it`);
     }
     return { stands, standing };
   }
@@ -525,17 +584,22 @@ export class ActorRetractionStore {
     return [...roots.values()];
   }
 
-  private recordItems(voids: VoidSet, roots: readonly string[], actor: string): RetractedRecordItem[] {
+  /** `ideasAgain` are the epics the same write returns to being ideas, by their number: such a one holds no ticket until it is scaffolded again. */
+  private recordItems(voids: VoidSet, roots: readonly string[], actor: string, ideasAgain: ReadonlyMap<string, string>, created: ReadonlyMap<string, Created>): RetractedRecordItem[] {
     const creators = new Map(
       (this.store.stmt("SELECT id, created_by FROM issues WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(voids.rows.map((row) => row.id))) as Array<{ id: string; created_by: string | null }>)
         .map((row) => [row.id, row.created_by]),
     );
+    const wait = (row: { id: string; parent_id: string | null }): string => {
+      const idea = row.parent_id === null || created.get(row.id)?.plan_maturity !== null ? undefined : ideasAgain.get(row.parent_id);
+      return idea === undefined ? "" : `staple idea scaffold ${idea}, then `;
+    };
     const items = new Map<string, RetractedRecordItem>();
     const holder = new Map<string, string>();
     voids.rows.forEach((row, index) => {
       const root = roots.includes(row.id) ? row.id : holder.get(row.parent_id!)!;
       holder.set(row.id, root);
-      if (root === row.id) items.set(root, { ...named(row), kind: row.kind, records: [], others: [], restore: `staple void restore ${row.identifier} --person` });
+      if (root === row.id) items.set(root, { ...named(row), kind: row.kind, records: [], others: [], restore: `${wait(row)}staple void restore ${row.identifier} --person` });
       const item = items.get(root)!;
       item.records.push(voids.records[index]!);
       const createdBy = creators.get(row.id) ?? null;
@@ -544,7 +608,7 @@ export class ActorRetractionStore {
     return [...items.values()];
   }
 
-  private commentItems(window: Bounds, gone: ReadonlySet<string>, left: LeftItem[]): { items: RetractedCommentItem[]; covered: number; contested: Map<string, { identifier: string; title: string }> } {
+  private commentItems(window: Bounds, gone: ReadonlySet<string>, left: LeftItem[]): { items: RetractedCommentItem[]; covered: string[]; contested: Map<string, { identifier: string; title: string }> } {
     const rows = this.store.stmt(`SELECT c.id, c.issue_id, c.author, c.created_at, c.idempotency_key, substr(c.body, 1, 120) AS excerpt,
              i.identifier, i.title, i.gate_state, i.gate_resolved_at, i.gate_resolved_by, i.voided_at IS NOT NULL AS conflicted
         FROM comments c JOIN issues i ON i.id = c.issue_id
@@ -569,7 +633,7 @@ export class ActorRetractionStore {
         });
       }
     }
-    return { items, covered: rows.length - standing.length, contested };
+    return { items, covered: rows.filter((row) => gone.has(row.issue_id)).map((row) => row.issue_id), contested };
   }
 
   /**
@@ -598,7 +662,7 @@ export class ActorRetractionStore {
       .all({ actor: window.actor, since: window.since, until: window.until, members: JSON.stringify([...members]) }) as unknown as HeadRow[];
   }
 
-  private documentItems(rows: readonly HeadRow[], actor: string, gone: ReadonlySet<string>, undonePlans: ReadonlySet<string>, left: LeftItem[]): { items: RetractedDocumentItem[]; covered: number; on: Map<string, HeadRow[]> } {
+  private documentItems(rows: readonly HeadRow[], actor: string, gone: ReadonlySet<string>, undonePlans: ReadonlySet<string>, left: LeftItem[]): { items: RetractedDocumentItem[]; covered: string[]; on: Map<string, HeadRow[]> } {
     const standing = rows.filter((row) => !gone.has(row.id) && !(row.key === "plan" && undonePlans.has(row.id)));
     const on = new Map<string, HeadRow[]>();
     for (const row of rows) if (this.stays(row, actor) === null && !(row.key === "plan" && undonePlans.has(row.id))) on.set(row.id, [...(on.get(row.id) ?? []), row]);
@@ -622,7 +686,7 @@ export class ActorRetractionStore {
         restore: to === null ? `staple doc ${row.identifier} ${row.key} --restore --person` : `staple doc ${row.identifier} ${row.key} --revert ${row.head} --reason "…" --person`,
       });
     }
-    return { items, covered: rows.filter((row) => gone.has(row.id)).length, on };
+    return { items, covered: rows.filter((row) => gone.has(row.id)).map((row) => row.id), on };
   }
 
   /** Why one of their documents cannot be taken back now, and what has to happen first; nothing when it can. */
@@ -698,7 +762,7 @@ const SETTLE = "settle which device was right (staple doctor says how)";
 const conflicted = (row: { identifier: string; title: string }): VoidPreview["blockers"][number] => ({
   identifier: row.identifier,
   title: row.title,
-  problems: ["was voided on one device and worked on on another (staple doctor says how to settle it)"],
+  problems: [CONTESTED],
 });
 
 /** How many things one confirmation takes back. */

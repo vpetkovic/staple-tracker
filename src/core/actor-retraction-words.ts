@@ -1,5 +1,5 @@
 /** How taking an actor's work back reads as text: on the terminal, and over MCP where a host draws no view. */
-import { countItems, windowWords, type ActorChange, type ActorRetractionPreview, type ActorRetractionResult, type RetractedDocumentItem } from "./actor-retraction.js";
+import { countItems, windowWords, type ActorChange, type ActorRetractionPreview, type ActorRetractionResult, type HiddenItem, type RetractedDocumentItem } from "./actor-retraction.js";
 import { becomes } from "./unscaffold-words.js";
 import { recordLines } from "./void-words.js";
 
@@ -73,9 +73,16 @@ function itemLines(preview: Omit<ActorRetractionPreview, "blockers" | "fingerpri
     ...(preview.covered.comments + preview.covered.documents > 0
       ? [`${plural(preview.covered.comments, "comment")} and ${plural(preview.covered.documents, "document")} of theirs on what is voided ${done ? "went" : "go"} out of sight with it, and come back with it.`]
       : []),
+    ...(preview.onTasks.comments + preview.onTasks.documents > 0
+      ? [`${plural(preview.onTasks.comments, "comment")} and ${plural(preview.onTasks.documents, "document")} of theirs on the scaffold's tasks ${done ? "went" : "go"} with them and do not come back: scaffolding again makes the tasks and their context afresh.`]
+      : []),
+    ...section(`Also hidden with it, and not theirs from this window: ${plural(preview.hidden.length, "thing")}`, preview.hidden.map((item) => `${item.identifier.padEnd(9)} ${hiddenWords(item)}`), listed),
     ...section("From the rest of the workspace, until each is restored:", preview.removes, listed),
   ];
 }
+
+/** `mira's comment "I need this"`. */
+const hiddenWords = ({ kind, what, by }: HiddenItem): string => `${by === null ? "somebody" : by}'s ${kind} ${kind === "comment" ? `"${oneLine(what)}"` : what}`;
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 

@@ -102,7 +102,7 @@ interface Scaffolded {
 
 /** What the write that undoes a scaffold takes beside it (`actor-retraction.ts`): it stands in no undo's way, and stays in no preview. */
 export interface TakenBeside {
-  /** Records it voids. One under a task the scaffold made goes with that task. */
+  /** Records it voids for themselves. One under a task the scaffold made is still in the undo's way. */
   readonly records: ReadonlySet<string>;
   /** Records whose plan document it takes back. */
   readonly planDocuments: ReadonlySet<string>;
@@ -231,7 +231,7 @@ export class UnscaffoldStore {
     }
     // A task moved out from under its epic since is still the scaffold's; one somebody added is theirs.
     for (const row of strays) if (!made.has(row.id)) refuse(row, `is under ${nameIn(scope, row.parent_id)} and the scaffold did not make it (move it out or void it first)`);
-    for (const row of this.addedUnder(made, beside)) refuse(row, "was added under a task the scaffold made (move it out or void it first)");
+    for (const row of this.addedUnder(made)) refuse(row, "was added under a task the scaffold made (move it out or void it first)");
     for (const entry of scope) for (const problem of this.problems(entry)) refuse(entry.row, problem);
 
     const going = scope.filter((entry) => entry.becomesIdea).map((entry) => entry.row.id);
@@ -282,15 +282,15 @@ export class UnscaffoldStore {
     return [...rows, ...unnamed].filter((row) => !beside.records.has(row.id));
   }
 
-  /** What is under the made tasks and no scaffold here made: somebody's own. What is under one the same write takes is asked all the same. */
-  private addedUnder(made: ReadonlyMap<string, Row>, beside: TakenBeside): Row[] {
+  /** What is under the made tasks and no scaffold here made: somebody's own. What the same write would take for itself is no exception: voided with its task, it would never come back. */
+  private addedUnder(made: ReadonlyMap<string, Row>): Row[] {
     const out: Row[] = [];
     const seen = new Set(made.keys());
     let level = [...made.keys()];
     for (let depth = 0; level.length > 0 && depth <= MAX_TREE_DEPTH; depth += 1) {
       const under = level.flatMap((id) => this.childrenOf(id, NOTHING_BESIDE)).filter((row) => !seen.has(row.id));
       for (const row of under) seen.add(row.id);
-      out.push(...under.filter((row) => !beside.records.has(row.id)));
+      out.push(...under);
       level = under.map((row) => row.id);
     }
     return out;
