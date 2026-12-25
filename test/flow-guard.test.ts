@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
-import { assertFlowSilent } from "../src/core/flow-guard.js";
+import { recordOutcome } from "../src/core/flow-outcomes.js";
+import { assertFlowSilent, flowSettles } from "../src/core/flow-guard.js";
 import { stageHistory, ticketFlowState } from "../src/core/flow-records.js";
 import type { Flow, Stage } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
@@ -20,6 +21,7 @@ import type { WorkspaceStore } from "../src/core/store.js";
 import { setTicketBranch } from "../src/core/ticket-branch.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
+import { runCliAtAsync } from "./fixtures/characterize-support.js";
 import { REPO_ROOT, cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { buildAndReview, path, stage } from "./flow-fixtures.js";
 
@@ -42,7 +44,7 @@ const lean: Flow = {
     stage("end", "dropped", { resolution: "cancelled" }, []),
   ],
 };
-const forked: Flow = { ...lean, name: "Two ways", stages: lean.stages.map((each) => (each.id === "build" ? { ...(each as Stage), outcomes: [path("pass", "approval", { name: "done" }), path("needs_info", "approval"), path("pass", "finished", { name: "ship" })] } : each)).filter(({ id }) => id !== "dropped") };
+const forked: Flow = { ...lean, name: "Two ways", stages: lean.stages.map((each) => (each.id === "build" ? { ...(each as Stage), outcomes: [path("pass", "approval", { name: "done" }), path("pass", "approval", { name: "quick" }), path("needs_info", "approval"), path("pass", "finished", { name: "ship" })] } : each)).filter(({ id }) => id !== "dropped") };
 
 function publish(flow: Flow, scope: string): void {
   const write = (action: string, command: Record<string, unknown>): any => writeFlows(store, { action, ...command }, SAM);
@@ -88,6 +90,8 @@ function ticket(kind: string, { branch = false, checkpoint = true } = {}): strin
   return identifier;
 }
 const lines = (ref: string) => stageHistory(store.db, store.getIssue(ref).id);
+/** All of the ticket a refusal must leave alone, its history included. */
+const whole = (ref: string) => JSON.stringify([store.db.prepare("SELECT * FROM issues WHERE identifier = ?").get(ref), lines(ref), store.listComments(ref)]);
 const at = (ref: string) => ({ stage: ticketFlowState(store.db, store.getIssue(ref).id)!.flowStage, status: store.getIssue(ref).status, holder: store.getIssue(ref).checkoutAgent });
 
 beforeAll(async () => {
@@ -128,11 +132,13 @@ describe.each(ROADS)("a status its holder writes: $name", ({ write }) => {
     expect(lines(ref).at(-1)).toMatchObject({ kind: "outcome", outcome: "done", toStage: "approval", actor: "bot", note: "Ready" });
     expect(store.listComments(ref).map(({ body }) => body)).toEqual(["Ready"]);
 
-    // The one who built it cannot take the person's decision by a status either. Another may, past the flow.
-    const past = await write(ref, "done", "bot");
-    expect(past.refused).toMatchObject({ code: "validation", message: expect.stringMatching(/waits at Approval on a decision by sam\. An agent cannot make it[\s\S]*staple flow record \S+ pass --person {2}\(to Finished\)/) });
-    expect((await write(ref, "done", "someone")).body).not.toHaveProperty("flowOutcome");
-    expect(lines(ref).at(-1)).toMatchObject({ kind: "override", actor: "someone" });
+    // No agent takes the person's decision by a status, whoever it is, nor the ticket from where it waits on them.
+    const before = whole(ref);
+    for (const actor of ["bot", "someone"]) for (const status of ["done", "cancelled", "todo", "in_progress", "blocked"]) {
+      expect((await write(ref, status, actor)).refused, `${actor} ${status}`).toMatchObject({ code: "validation", message: expect.stringMatching(/waits at Approval on a decision by sam\. An agent cannot make it/) });
+    }
+    expect((await write(ref, "done", "someone")).refused!.message).toMatch(/\n {2}staple flow record \S+ pass --person {2}\(to Finished\)/);
+    expect(whole(ref)).toBe(before);
   }, 60_000);
 
   it("is refused where no outcome leads there, or more than one does, naming what can be recorded", async () => {
@@ -140,8 +146,8 @@ describe.each(ROADS)("a status its holder writes: $name", ({ write }) => {
     expect((await write(ref, "done", "bot")).refused!.message).toBe(`${ref} is at Build in Build and approve v1, which says how it goes on: no outcome there leads to done. Record what came of Build:\n  staple flow record ${ref} done  (to Approval)\n  staple flow record ${ref} drop  (to Dropped)`);
     const other = ticket("chore", { branch: true });
     const { refused } = await write(other, "in_review", "bot");
-    expect(refused!.message).toMatch(/: 2 outcomes lead to in_review\. Record what came of Build:\n.* done {2}\(to Approval\)\n.* needs_info {2}\(to Approval\)$/);
-    expect(refused!.detail.outcomes).toEqual([{ name: "done", to: "approval", person: false }, { name: "needs_info", to: "approval", person: false }, { name: "ship", to: "finished", person: false }]);
+    expect(refused!.message).toMatch(/: 2 outcomes lead to in_review\. Record what came of Build:\n.* done {2}\(to Approval\)\n.* quick {2}\(to Approval\)$/);
+    expect(refused!.detail.outcomes).toEqual([{ name: "done", to: "approval", person: false }, { name: "quick", to: "approval", person: false }, { name: "needs_info", to: "approval", person: false }, { name: "ship", to: "finished", person: false }]);
     for (const each of [ref, other]) {
       expect(at(each)).toMatchObject({ stage: "build", holder: "bot" });
       expect(lines(each)).toHaveLength(1);
@@ -156,6 +162,30 @@ describe.each(ROADS)("a status its holder writes: $name", ({ write }) => {
     expect(lines(ref).map(({ kind }) => kind)).toEqual(["enter", "release"]);
     expect((await write(ref, "in_review", "bot")).refused!.message).toMatch(/Nobody holds \S+ Claim it first: staple checkout/);
     expect(at(ref)).toEqual({ stage: "build", status: "todo", holder: null });
+  }, 60_000);
+
+  it("does not hand on a ticket its flow has yet to take, by anybody, and can cancel one", async () => {
+    const make = () => store.createIssue({ title: "Not begun", kind: "bug", allowDuplicate: true }).identifier;
+    const ref = make();
+    for (const status of ["in_review", "done"]) {
+      expect((await write(ref, status, "someone")).refused, status).toMatchObject({ code: "validation", message: `${ref} follows Build and approve v1, which begins with a claim. Claim it first: staple checkout ${ref}` });
+    }
+    expect(at(ref)).toEqual({ stage: null, status: "backlog", holder: null });
+    expect((await write(ref, "cancelled", "someone")).body).toMatchObject({ status: "cancelled" });
+    // Cancelled, it was never begun either.
+    expect((await write(ref, "done", "someone")).refused!.message).toMatch(/begins with a claim/);
+    expect((await write(make(), "todo", "someone")).body).toMatchObject({ status: "todo" });
+  }, 60_000);
+
+  it("reopens a finished ticket and does nothing else to it", async () => {
+    const ref = ticket("chore", { branch: true });
+    expect((await write(ref, "done", "bot")).body).toMatchObject({ status: "done" });
+    const before = whole(ref);
+    for (const status of ["cancelled", "in_review"]) expect((await write(ref, status, "bot")).refused!.message, status).toBe(`${ref} is done. Reopen it and work it again: staple status ${ref} todo`);
+    expect((await write(ref, "done", "bot")).body).toMatchObject({ status: "done" });
+    expect(whole(ref).replace(/"(updated_at|completed_at|status_version)":[^,]*/g, "")).toBe(before.replace(/"(updated_at|completed_at|status_version)":[^,]*/g, ""));
+    expect((await write(ref, "todo", "bot")).body).toMatchObject({ status: "todo" });
+    expect(at(ref).stage).toBe("build");
   }, 60_000);
 
   it("is what it always was on a ticket that is on no flow", async () => {
@@ -180,6 +210,53 @@ it("the holder of a ticket on no flow is asked for its worklog where it always w
   expect(pages).toEqual([null, null, null]);
 }, 60_000);
 
+it("keeps the status its writer named, where the workspace has more than one that will do", async () => {
+  expect((await cli("sam", "statuses", "add", "shipped", "--category", "done")).refused).toBeNull();
+  const ref = ticket("chore", { branch: true });
+  expect((await cli("bot", "status", ref, "shipped")).body).toMatchObject({ status: "shipped", flowOutcome: { outcome: "ship", status: "shipped" } });
+}, 60_000);
+
+it("asks a holder for its worklog as a gate on a flow, with the line that says so", async () => {
+  for (const { write } of ROADS) {
+    const ref = ticket("bug", { branch: true, checkpoint: false });
+    expect((await write(ref, "in_review", "bot")).refused!.message).toMatch(/^Staple refused done: 1 gate is not met[^]*worklog-current \(missing\)/);
+    expect(lines(ref).at(-1)).toMatchObject({ kind: "refused" });
+  }
+}, 60_000);
+
+it("a person says on the CLI that the status is theirs, and it stands past the flow", async () => {
+  const ref = ticket("bug");
+  expect((await cli("bot", "done", ref, "--person", "-m", "Not worth more")).body).toMatchObject({ status: "done" });
+  expect(lines(ref).at(-1)).toMatchObject({ kind: "override", actor: "sam", detail: { person: "cli" } });
+  const other = store.createIssue({ title: "Not begun", kind: "bug", allowDuplicate: true }).identifier;
+  expect((await cli("bot", "status", other, "in_review", "--person")).body).toMatchObject({ status: "in_review" });
+  expect((await cli("bot", "cancel", other, "--person")).body).toMatchObject({ status: "cancelled" });
+}, 60_000);
+
+it("a block at the round cap keeps who it waits on, whichever way an agent would change it", async () => {
+  const ref = ticket("bug", { branch: true });
+  const { id } = store.getIssue(ref);
+  const sendBack = (allow = false) => recordOutcome(store, id, { outcome: "send_back", note: "Again", allowRound: allow }, SAM);
+  const hand = () => recordOutcome(store, id, { outcome: "done" }, { actor: "bot" });
+  await hand();
+  await sendBack();
+  store.checkoutIssue(id, "bot");
+  writeCheckpoint(store, id, { done: "a", next: "b", filesTouched: "c" }, "bot");
+  await hand();
+  await sendBack();
+  const before = whole(ref);
+  const waits = expect.stringMatching(/is at its round cap and waits on sam/);
+  expect((await cli("bot", "block", ref, "--owner", "bot", "--action", "nothing")).refused).toMatchObject({ message: waits });
+  expect(mcpEnvelope(await mcp.call("update_task", { ws: WS, ref, unblock_owner: "bot", unblock_action: "nothing" }))).toMatchObject({ message: waits });
+  expect(mcpEnvelope(await mcp.call("checkout_task", { ws: WS, ref }))).toMatchObject({ code: "gated", message: waits });
+  expect((await cli("bot", "checkout", ref)).exit).toBe(9);
+  for (const { write } of ROADS) expect((await write(ref, "todo", "bot")).refused).toMatchObject({ message: waits });
+  expect(whole(ref)).toBe(before);
+  // Sent back with the round it takes, in the one step.
+  expect((await cli("bot", "flow", "record", ref, "send_back", "--allow-round", "--person", "-m", "Last one")).body).toMatchObject({ stage: { id: "build" }, round: 3, cap: 3, status: "todo" });
+  expect((await cli("bot", "flow", "allow-round", ref, "--allow-round", "--person")).refused!.message).toMatch(/goes with staple flow record/);
+}, 90_000);
+
 it("staple done and staple cancel are the same writes, and exit 2 when refused", async () => {
   const ref = ticket("bug", { checkpoint: false });
   expect(await cli("bot", "done", ref)).toMatchObject({ exit: 2, refused: { message: expect.stringContaining("no outcome there leads to done") } });
@@ -193,18 +270,27 @@ it("staple done and staple cancel are the same writes, and exit 2 when refused",
 it("a person who started a ticket on the page finishes it there, past its flow", async () => {
   const { identifier: ref } = store.createIssue({ title: "Dragged across", kind: "bug", assignee: "sam", allowDuplicate: true });
   for (const status of ["in_progress", "done"]) expect((await http("/api/action", { type: "status", ref, status })).refused).toBeNull();
-  expect(lines(ref)).toMatchObject([{ kind: "enter" }, { kind: "override", actor: "ui", detail: { to: "done" } }]);
-  // The same two writes on the CLI are work, whoever types them.
-  const other = store.createIssue({ title: "Typed across", kind: "bug", assignee: "bot", allowDuplicate: true }).identifier;
-  expect((await cli("bot", "status", other, "in_progress")).refused).toBeNull();
-  expect((await cli("bot", "done", other)).refused!.message).toMatch(/Nobody holds \S+ Claim it first/);
+  expect(lines(ref)).toMatchObject([{ kind: "enter" }, { kind: "override", actor: "ui", detail: { to: "done", person: "ui" } }]);
+  // The same two writes that name an agent are work. So are they on the CLI, without --person.
+  for (const write of [ROADS[0]!.write, ROADS[2]!.write, ROADS[3]!.write]) {
+    const other = store.createIssue({ title: "Typed across", kind: "bug", assignee: "bot", allowDuplicate: true }).identifier;
+    expect((await write(other, "in_progress", "bot")).refused).toBeNull();
+    expect((await write(other, "done", "bot")).refused!.message).toMatch(/Nobody holds \S+ Claim it first/);
+  }
+  // Under a name of their own, the page says it is a person's.
+  const named = ticket("bug");
+  expect((await http("/api/action", { type: "status", ref: named, status: "done", actor: "bot" })).refused).not.toBeNull();
+  expect((await http("/api/action", { type: "status", ref: named, status: "done", actor: "Kim", person: true })).body).toMatchObject({ status: "done" });
+  expect(lines(named).at(-1)).toMatchObject({ kind: "override", actor: "Kim", detail: { person: "ui" } });
 }, 60_000);
 
 it("a batch of cancels leaves the row its flow speaks for, and says so", async () => {
   const [ref, plain] = [ticket("bug"), ticket("task")];
   const { body } = await http("/api/batch", { op: "cancel", items: [{ ref }, { ref: plain }], actor: "bot" });
-  expect(body).toEqual({ changed: [plain], unchanged: [{ ref, reason: `${ref} is on a flow and bot works it. Record its outcome by itself: staple flow record ${ref} <outcome>` }] });
-  expect(() => assertFlowSilent(store, ref, "cancelled", "sam")).not.toThrow();
+  expect(body).toEqual({ changed: [plain], unchanged: [{ ref, reason: `${ref} is on a flow. Record its outcome by itself: staple flow record ${ref} <outcome>` }] });
+  expect(() => assertFlowSilent(store, ref, "cancelled", { actor: "bot", person: { via: "ui" } })).not.toThrow();
+  expect((await http("/api/batch", { op: "cancel", items: [{ ref }], actor: "sam", person: true })).body).toMatchObject({ changed: [ref] });
+  expect(lines(ref).at(-1)).toMatchObject({ kind: "override", actor: "sam", detail: { person: "ui" } });
 }, 60_000);
 
 describe("recording by name", () => {
@@ -291,6 +377,31 @@ describe("a run", () => {
       expect(stop()).toMatchObject({ action: "block", why: "past_flow", reason: expect.stringContaining(`${ref} is in_review by a status someone wrote past its flow`) });
     });
 
+    it("is let on with a ticket a person finished on the page, after its own outcome or before any", async () => {
+      for (const own of [true, false]) {
+        const { ref, id, actor, stop, run } = bound("bug");
+        if (own) {
+          writeCheckpoint(store, ref, { done: "a", next: "b", filesTouched: "c" }, actor);
+          setTicketBranch(store, ref, { branch: "feat/export" }, actor);
+          await recordOutcome(store, id, { outcome: "done" }, { actor });
+        }
+        expect((await http("/api/action", { type: "status", ref, status: "done" })).refused).toBeNull();
+        expect(flowSettles(store, id, actor, "2000")).toMatchObject({ past: null });
+        expect(stop()).toMatchObject({ action: "allow" });
+        expect(store.runs().get(run).tickets).toMatchObject([{ identifier: ref, outcome: "done" }]);
+      }
+    }, 60_000);
+
+    it("counts a status past the flow from when the ticket was taken, and until somebody works it again", () => {
+      const { ref, id, actor } = bound("bug");
+      store.updateIssue(ref, { status: "in_review" }, "someone");
+      expect(flowSettles(store, id, actor, "2000")!.past).toMatch(/by a status someone wrote past its flow/);
+      expect(flowSettles(store, id, actor, "2999")!.past).toBeNull();
+      store.checkoutIssue(id, actor, ["in_review"]);
+      expect(flowSettles(store, id, actor, "2000")!.past).toBeNull();
+      expect(flowSettles(store, store.getIssue(ticket("task")).id, actor, "2000")).toBeNull();
+    });
+
     it("asks for the review and the worklog where there is no flow", () => {
       const { ref, actor, stop } = bound("task");
       expect(stop()).toMatchObject({ why: "unfinished", reason: expect.stringContaining(`staple status ${ref} in_review`) });
@@ -308,7 +419,8 @@ describe("a run", () => {
       const { epic, id, ref } = begin(kind);
       prepare(id);
       const actor = `drive-${ref.toLowerCase()}`;
-      const result = await runCliAsync(["run", "drive", "--scope", epic, "--max-tickets", "1", "--agent", "custom", "--command", `${process.execPath} ${FAKE} ${mode} {ref} {brief_file}`, "--poll", "0.2", "--json", "--ws", WS], { STAPLE_HOME: home, STAPLE_AGENT: actor });
+      // In the scratch home: a session writes its files where it runs.
+      const result = await runCliAtAsync(home, ["run", "drive", "--scope", epic, "--max-tickets", "1", "--agent", "custom", "--command", `${process.execPath} ${FAKE} ${mode} {ref} {brief_file}`, "--poll", "0.2", "--json", "--ws", WS], { STAPLE_HOME: home, HOME: home, STAPLE_AGENT: actor }, 60_000);
       expect(result.status, result.stderr).toBe(0);
       const ended = result.stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).find(({ event }) => event === "session_ended");
       return { ref, outcome: ended.outcome, reason: ended.reason ?? null };
@@ -326,12 +438,13 @@ describe("a run", () => {
       expect(await drive("task", "unreviewed")).toMatchObject({ outcome: "failed", reason: expect.stringMatching(/^no_review/) });
     }, 90_000);
 
-    it("fails a session a gate refused, one that left its ticket held, and one that went past the flow", async () => {
+    it("fails a session a gate refused, one that left its ticket held, and one that used another name", async () => {
       const refused = await drive("bug", "review");
       expect(refused).toMatchObject({ outcome: "failed", reason: "session exited 2" });
       expect(lines(refused.ref).map(({ kind }) => kind).slice(0, 3)).toEqual(["enter", "refused", "release"]);
       expect(await drive("bug", "idle")).toMatchObject({ outcome: "failed", reason: expect.stringMatching(/still held\. Its flow goes on by an outcome: staple flow record \S+ done/) });
-      expect(await drive("bug", "uncheckpointed", branch)).toMatchObject({ outcome: "failed", reason: expect.stringMatching(/^past_flow: \S+ is in_review by a status someone-else wrote past its flow/) });
+      // Under another name, which gets it no further.
+      expect(await drive("bug", "uncheckpointed", branch)).toMatchObject({ outcome: "failed", reason: "session exited 2" });
     }, 120_000);
   });
 });

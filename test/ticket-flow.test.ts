@@ -269,16 +269,21 @@ describe("what happens to a ticket outside its flow", () => {
     expect(held()).toEqual(before);
   });
 
-  it("logs a gate parking it and the answer, on a ticket that has work beneath it", () => {
+  it("takes no parent gate, which would ask again what its flow decides", () => {
     ticket({ title: "Child", parent: issue.id });
-    store.gateIssue(issue.id, { owner: "sam" }, "bot");
-    expect(last()).toMatchObject({ kind: "release", detail: { to: "awaiting_approval", holder: "bot" } });
-    store.requestChanges(issue.id, { comment: "Not yet" }, "sam");
-    store.gateIssue(issue.id, { owner: "sam" }, "bot");
-    store.approveGate(issue.id, {}, "sam");
-    expect(history(issue).slice(2)).toMatchObject([
-      { kind: "override", actor: "sam", detail: { to: "todo" } }, { kind: "override", actor: "bot", detail: { to: "awaiting_approval" } }, { kind: "override", actor: "sam" },
-    ]);
+    const elsewhere = new RegExp(`${issue.identifier} is on a flow, which says who approves it.*staple flow record ${issue.identifier}`);
+    expect(() => store.gateIssue(issue.id, { owner: "sam" }, "bot")).toThrow(elsewhere);
+    expect(() => store.approveGate(issue.id, {}, "sam")).toThrow(elsewhere);
+    expect(() => store.requestChanges(issue.id, { comment: "Not yet" }, "sam")).toThrow(elsewhere);
+    expect(kinds(issue)).toEqual(["enter"]);
+  });
+
+  it("opens to be worked when a gate it had before it was put on a flow is answered, whatever its children did", () => {
+    const child = ticket({ title: "Child", parent: issue.id });
+    store.db.prepare("UPDATE issues SET status = 'awaiting_approval', checkout_agent = NULL, checkout_at = NULL, gate_state = 'pending', gate_owner = 'sam' WHERE id = ?").run(issue.id);
+    store.updateIssue(child.id, { status: "done" }, "sam", undefined, { person: { via: "cli" } });
+    expect(store.approveGate(issue.id, {}, "sam").status).toBe("todo");
+    expect(last()).toMatchObject({ kind: "override", actor: "sam", detail: { to: "todo" } });
   });
 
   it("writes no line for an edit that moves nothing", () => {

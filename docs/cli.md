@@ -496,7 +496,7 @@ horizons and ideas follow none.
 | `staple flow list [--all]` | Every flow: where it applies, its published version, its draft and waiting proposals. `--all` adds removed ones. |
 | `staple flow show <flow\|ticket>` | A flow and its `revision`, or the flow a ticket follows, the ones a nearer flow hides, and any setting that names a flow with nothing to follow. For a claimed ticket, also its stage, its round of the cap and its history. A ticket's reference wins over a flow's name. `--stored` prints the text to edit, `--stored --draft` the draft's. |
 | `staple flow gates <ticket>` | What a claimed ticket needs to leave the stage it is in. See [The gates of a stage](#the-gates-of-a-stage). |
-| `staple flow record <ticket> <outcome> [-m <note>]` | Record what came of the stage a ticket is in, and take it on. `--person` at a stage that waits on one. See [Leave a stage](#leave-a-stage). |
+| `staple flow record <ticket> <outcome> [-m <note>]` | Record what came of the stage a ticket is in, and take it on. `--person` at a stage that waits on one, with `--allow-round` to send a ticket back past its round cap. See [Leave a stage](#leave-a-stage). |
 | `staple flow allow-round <ticket> [-m <note>] --person` | One more round for a ticket at its flow's round cap. |
 | `staple flow versions <flow>` / `diff <flow> [<from> [<to>]]` | What was published, by whom and why; a line diff of two versions, `current`, `draft` or a proposal. |
 | `staple flow moves <flow> [--proposal <id>] [--scope W]` | The active tickets publishing the draft could move to the new version, and the stage each would keep. With no draft, those the published version could take. |
@@ -588,18 +588,27 @@ staple flow record APP-12 send_back -m "Name the columns" --person
   end.
 - **Rounds.** `changes`, `fail` and `send_back` begin the next round, unless the flow says otherwise.
   `needs_info` and `escalate` do not. At the cap the ticket takes the stage's `escalate` path, or is
-  blocked on the flow's escalation owner, who sees it in the Inbox. `allow-round` raises the cap by
-  one for that ticket and sends a blocked one where it was going.
+  blocked on the flow's escalation owner, who sees it in the Inbox. No agent lifts that block: a claim
+  exits 9 and any status is refused. `allow-round` raises the cap by one for that ticket and sends a
+  blocked one where it was going. `send_back --allow-round` does both at once.
 - **Merging.** Only a person records `merged`, unless the flow's merge setting is
   `agent-when-gates-pass`. Then an agent may, once every gate is met and the pull request on the
   ticket's branch reads as merged. Staple merges nothing itself.
 
-**A status goes through the flow too**, on the CLI, over MCP and over HTTP. When whoever works the
-ticket writes a review, done or cancelled status, and one outcome leads there, that outcome is
-recorded, gates and all, and the answer carries `flowOutcome`. With none or several it is refused, and
-the refusal lists what can be recorded. This holds after giving the claim back as well. A status that
-puts the ticket back or blocks it ends the claim and moves nothing. Anyone else's status stands, as a
-line that says it was written past the flow.
+**A status goes through the flow too**, on the CLI, over MCP and over HTTP, whoever writes it.
+
+- A review, done or cancelled status is recorded as the one outcome that takes the work there, gates and
+  all, and the answer carries `flowOutcome`. With none or several it is refused, and the refusal lists
+  what can be recorded. `needs_info` and `escalate` are only recorded by name.
+- A status that puts the ticket back or blocks it ends the claim and moves nothing. A ticket that waits
+  on a person takes none from an agent.
+- A ticket that a flow will take at its first claim is not reviewed or done before that. It can be
+  cancelled.
+- A person's own status stands, as a line that says it was written past the flow: one set on the web
+  page, or with `--person` on `staple status`, `update`, `done` and `cancel`.
+- Reopened, a finished ticket is back at the last stage an agent worked, in the same round. Reopened for
+  review, it waits on the person again.
+- Finishing the tickets under it does not finish it, and it takes no `staple gate`.
 
 `flows.defaultsForNew` sets what a copy of Staple's own flow starts with:
 

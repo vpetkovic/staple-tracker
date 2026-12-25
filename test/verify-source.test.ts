@@ -6,16 +6,24 @@ import { mkdtempSync, rmSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { updateConfig } from "../src/config/file.js";
+import { writeCheckpoint } from "../src/core/checkpoint.js";
+import { reconcileSourceReviewTasks } from "../src/core/coordination/review-tasks.js";
 import { answerSource, assertCloseBehindReason, bulkAnswerSource, verifySource } from "../src/core/coordination/verify.js";
+import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
+import { recordOutcome } from "../src/core/flow-outcomes.js";
+import type { Flow } from "../src/core/flows/model.js";
+import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { heldMarks } from "../src/core/milestone-marks.js";
 import { bumpSource, editSource } from "../src/core/sources.js";
 import { listVerdicts, recordVerdict } from "../src/core/source-verdicts.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
+import { setTicketBranch } from "../src/core/ticket-branch.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
 import { runCliAsync, startMcpClient } from "./fixtures/contract-support.js";
+import { buildAndReview, path, stage } from "./flow-fixtures.js";
 
 let home: string;
 const workspace = (slug: string) => {
@@ -344,4 +352,57 @@ it("ignores a disconnected source and disabled coordination when deciding whethe
   await expect(assertCloseBehindReason(store, consumer)).resolves.toBeUndefined();
   expect(store.updateIssue(consumer, { status: "done" }).status).toBe("done");
   expect(store.listEvents().some(e => e.kind === "closed_behind_source")).toBe(false);
+});
+
+describe("a ticket on a flow", () => {
+  /** Build, held to a named branch, straight to the end; claimed and with its worklog. */
+  function onFlow(ref: string): string {
+    const person: FlowActor = { actor: "sam", person: { via: "cli" } };
+    const write = (action: string, command: object): any => writeFlows(store, { action, ...command }, person);
+    const flow: Flow = { ...buildAndReview, stages: [
+      buildAndReview.stages[0]!, { ...stage("agent", "build", {}, [path("pass", "finished", { name: "done" })]), gates: [{ kind: "worklog-current", fields: {} }, { kind: "branch-set", fields: {} }] }, stage("end", "finished", {}, []),
+    ] };
+    const made = write("duplicate", { flow: "staple-default" }).flow;
+    write("publish", { flow: made.id, baseRevision: write("draft", { flow: made.id, stored: serializeFlow(flow), baseRevision: made.revision }).flow.revision, note: "First", scope: "workspace" });
+    store.checkoutIssue(ref, "sam");
+    writeCheckpoint(store, ref, { done: "a", next: "b", filesTouched: "c" }, "sam");
+    return ref;
+  }
+
+  it("is asked for its gates first, and why it is finished behind a source once they are met", async () => {
+    const { consumer, behind } = setup();
+    onFlow(consumer);
+    behind();
+    // Whatever surface it comes by: the gate is what it says, not the source it never got to.
+    for (const args of [["done", consumer], ["flow", "record", consumer, "done"]]) expect((await cli(...args)).stderr).toMatch(/branch-set \(missing\)/);
+    const { post, close } = await http();
+    try {
+      expect((await (await post("issue/status", { ref: consumer, status: "done", actor: "sam" })).json() as { message: string }).message).toMatch(/branch-set \(missing\)/);
+    } finally { close(); }
+    setTicketBranch(store, consumer, { branch: "feat/schema" }, "sam");
+    await expect(recordOutcome(store, consumer, { outcome: "done" }, { actor: "sam" })).rejects.toMatchObject({ code: "conflict", message: expect.stringMatching(/API/) });
+    expect(store.getIssue(consumer).status).toBe("in_progress");
+    expect((await cli("done", consumer, "--behind-reason", "rolled back")).status).toBe(0);
+    expect(store.listEvents(0, 200).filter(({ kind }) => kind === "closed_behind_source").map(({ payload }) => payload)).toEqual([{ reason: "rolled back", sources: [expect.stringContaining("API")] }]);
+  }, 60_000);
+
+  it("that asks for a source's answer is not closed by the answer, and is finished with it", async () => {
+    const { source, consumer, producer } = setup();
+    const git = taggedSource(source);
+    git("tag", "v1.20");
+    recordVerdict(store, { consumer, kind: "pin", tag: "v1.20", commit: git("rev-parse", "HEAD"), source: { repositoryId: readStoredRepositoryId(store.db)!, issueId: producer.id, identifier: source } }, "sam");
+    git("-c", "user.name=Tester", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "--allow-empty", "-m", "next");
+    git("tag", "v1.21");
+    const { created } = await reconcileSourceReviewTasks(store);
+    expect(created).toHaveLength(1);
+    const review = onFlow(created[0]!);
+    setTicketBranch(store, review, { branch: "feat/schema" }, "sam");
+    // Its source is in git, which a command that has read nothing yet cannot tell it is behind.
+    expect((await cli("done", review)).stderr).toMatch(/before closing this review/);
+    await verifySource(store, { consumer, source, evidence: [ci] }, "sam");
+    expect(store.getIssue(review).status).toBe("in_progress");
+    expect(store.listComments(review).at(-1)!.body).toMatch(/^Verified for .* by sam\.$/);
+    expect((await cli("flow", "record", review, "done")).status).toBe(0);
+    expect(store.getIssue(review).status).toBe("done");
+  }, 60_000);
 });

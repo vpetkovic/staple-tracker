@@ -5,10 +5,10 @@
  *   or the review category. It pins the version in effect and enters that version's first stage. A
  *   ticket that follows Staple's own flow is on none, and writes nothing. Neither does one that was
  *   ever started before a flow applied: a person moves that one (`flow-moves.ts`).
- * - **Nothing but an outcome or a person's move changes its place.** A release, a steal, a block, a
- *   cancel, a reopen, a new parent or another task type leaves the version, the stage and the round
- *   as they were. A claim that ends and a status written past the flow are one line of history each.
- * - **A status derivation gives a parent is no line of history.** Every device derives it for itself.
+ * - **Nothing but an outcome or a person's move changes its place**, and a reopen, which takes a
+ *   finished ticket back to work. A release, a steal, a block, a cancel, a new parent or another task
+ *   type leaves the version, the stage and the round as they were. A claim that ends and a status written past the flow are one line of history each.
+ * - **The tickets under it do not give it its status**, and it takes no parent gate.
  *
  * The store calls the first half inside the mutation it describes; the reads are the second half.
  */
@@ -28,7 +28,7 @@ import { pathTests, stageRole } from "./flows/validate.js";
 import type { SessionStamp } from "./session-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { attemptsOfIssue, laneOf, latestSessionOf, transitionsOf } from "./telemetry/attempt-records.js";
-import { StapleError } from "./types.js";
+import { StapleError, type PersonDecision } from "./types.js";
 
 /** The columns of an issue's row this file reads. */
 export interface FlowRow {
@@ -142,15 +142,63 @@ export function noteRelease(store: WorkspaceStore, before: FlowRow, to: string, 
 
 /**
  * A status written with no outcome behind it. The holder putting its ticket back, or setting it
- * aside, is giving up the claim; anything else is somebody deciding past the flow.
+ * aside, is giving up the claim; anything else is somebody deciding past the flow, a `person` where
+ * the surface says so. One that reopens a finished ticket takes it back into the flow.
  */
-export function noteStatusWrite(store: WorkspaceStore, before: FlowRow, to: string, actor: string | null): void {
+export function noteStatusWrite(store: WorkspaceStore, before: FlowRow, to: string, actor: string | null, person?: PersonDecision): void {
   if (!onFlow(before)) return;
   const toCategory = store.categoryOf(to);
   const holder = before.checkout_agent;
   if (holder !== null && actor === holder && ["ready", "unstarted", "blocked", "gated"].includes(toCategory!)) return noteRelease(store, before, to, actor);
-  addLine(store, before.id, "override", actor, holder, { from: before.status, to, toCategory, holder });
+  const back = store.isResolvedStatus(before.status) && !store.isResolvedStatus(to) ? stageToReopen(store, before.id, toCategory === "review") : null;
+  if (back) {
+    const { flowStateVersion, ...held } = ticketFlowState(store.db, before.id)!;
+    setTicketFlow(store, before.id, { ...held, flowStage: back.to.id }, flowStateVersion, actor ?? "unknown");
+  }
+  addLine(store, before.id, "override", actor, holder, {
+    from: before.status, to, toCategory, holder, ...(person ? { person: person.via } : {}), ...(back ? askedAtEntry(back.to, factsOf(flowRow(store.db, before.id))) : {}),
+  }, back ? { stage: back.from, toStage: back.to.id } : {});
 }
+
+/**
+ * Where a ticket at the end of its flow goes when it is reopened: the stage it left last where an
+ * agent works, or, reopened for review, where a person decides. Null for one that was finished past
+ * its flow and never left its stage, and where this build cannot read the flow.
+ */
+function stageToReopen(store: WorkspaceStore, issueId: string, forReview: boolean): { from: string; to: StageBlock } | null {
+  const at = ticketFlowState(store.db, issueId)!;
+  const { flow } = placeOf(store.db, at.flowId!, at.flowVersionId!, at.flowStage!);
+  const stageOf = (id: string) => flow?.stages.find((stage) => stage.id === id);
+  const end = stageOf(at.flowStage!);
+  if (!end || stageRole(end) !== "exit") return null;
+  const left = stageHistory(store.db, issueId).filter((line) => line.kind !== "refused" && line.toStage !== null && line.toStage !== line.stage)
+    .flatMap(({ stage }) => stageOf(stage) ?? []).filter((stage) => stageRole(stage) === undefined).reverse();
+  const to = left.find((stage) => (stage.kind === "person") === forReview) ?? left[0];
+  return to ? { from: end.id, to } : null;
+}
+
+/** What a ticket blocked at its round cap waits on, and the stage its outcome was leading to. */
+export interface CapBlock {
+  readonly waitsOn: string;
+  readonly to: string;
+}
+
+/**
+ * The round cap's block, while it stands: the last thing that happened to the ticket, with it blocked
+ * as it was then. Only a person lifts it, and any line since says that one did: agents are refused a
+ * claim (`checkoutIssue`) and every status (`flow-guard.ts`). A line of a device that had not seen
+ * the block is of an earlier state, and so before it.
+ */
+export function capBlock(store: WorkspaceStore, row: FlowRow): CapBlock | null {
+  if (!onFlow(row) || store.categoryOf(row.status) !== "blocked") return null;
+  const at = ticketFlowState(store.db, row.id)!;
+  const last = stageHistory(store.db, row.id).filter(({ kind }) => kind !== "refused").at(-1);
+  const cap = last?.kind === "cap" && last.toStage === null && last.stage === at.flowStage && last.stateVersion === at.flowStateVersion ? last.detail?.cap : undefined;
+  return (cap as CapBlock | undefined) ?? null;
+}
+
+export const capWords = (ref: string, { waitsOn }: CapBlock): string =>
+  `${ref} is at its round cap and waits on ${waitsOn}. Only a person takes it on: staple flow allow-round ${ref} --person`;
 
 /** A claim of a ticket that is not its first start. Only one that reopens a finished ticket is a line: elsewhere the next holder goes on. */
 export function noteClaim(store: WorkspaceStore, before: FlowRow, to: string, agent: string): void {
@@ -328,6 +376,10 @@ function flowMoved(db: DatabaseSync, row: FlowRow): FlowMoved | null {
     to: placeName(db, last.flowId, last.versionId, last.toStage!),
   };
 }
+
+/** A parent gate asks for a second word on what the ticket's flow already decides. */
+export const flowDecidesRefusal = ({ identifier }: Pick<FlowRow, "identifier">): StapleError =>
+  new StapleError("validation", `${identifier} is on a flow, which says who approves it. An outcome takes it on, not a gate: staple flow record ${identifier} <outcome>`, { ref: identifier });
 
 /** The lines that say where a ticket is. */
 const PLACED: ReadonlySet<string> = new Set(["enter", "outcome", "move"]);

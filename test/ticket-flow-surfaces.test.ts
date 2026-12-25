@@ -99,7 +99,7 @@ describe("a claimed ticket", () => {
 describe("a first start that is no claim", () => {
   it("puts the ticket on its flow from each, and so does the claim of one in an unusual status", async () => {
     const starts: Array<[string, (ref: string) => Promise<unknown>]> = [
-      ["staple status", (ref) => cliJson("status", ref, "in_review")],
+      ["staple status", (ref) => cliJson("status", ref, "in_review", "--person")],
       ["update_task", (ref) => tool("update_task", { ref, status: "in_progress", assignee: "agent-x" })],
       ["checkout_task", (ref) => tool("checkout_task", { ref, expected_statuses: ["backlog"] })],
       ["POST /api/issue/status", (ref) => http("/api/issue/status", { ref, status: "in_review" })],
@@ -110,7 +110,7 @@ describe("a first start that is no claim", () => {
       expect(await cliJson("show", identifier), road).not.toHaveProperty("flow");
       await start(identifier);
       expect((await cliJson("show", identifier)).flow, road).toMatchObject({ stage: "build", round: 1, stateVersion: 1 });
-      await cliJson("status", identifier, "cancelled", "--agent", "pat");
+      await cliJson("status", identifier, "cancelled", "--person");
     }
   }, 90_000);
 });

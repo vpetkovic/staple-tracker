@@ -27,7 +27,7 @@ import { compareWorkspaceGuide } from "./core/guide-check.js";
 import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS } from "./core/coordination/flow-gates.js";
 import { markAnyCriterion, primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
-import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } from "./core/coordination/verify.js";
+import { answerRefs, bulkAnswerSource, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
 import { CRITERION_VERDICTS, EVIDENCE_KINDS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
@@ -2280,7 +2280,7 @@ server.registerTool(
   "update_task",
   {
     description:
-      "Patch an issue. Guards: in_progress needs an assignee and zero unresolved blockers; unblock_owner/unblock_action only with status blocked, and together: both non-blank (a missing, null or blank half is refused with validation; the descriptor clears when the ticket leaves blocked); pass expected_status_version for optimistic concurrency. Optional comment lands in the same transaction. When scope changes, edit the ticket rather than recreating it: acceptance_criteria replaces the criteria whole, or remove_criteria (1-based positions) then add_criteria edit them in place (criteriaChange {from, to, changed, marks} says what changed; a milestone criterion's met/unmet mark follows its words, and marks.cleared names any the change removed); parent moves the ticket and its subtree under another parent, or to the top level with null (parentChange {from, to, changed}); a loop, the depth cap, an idea and the tree of a pending gate are refused. The claim holder moving its ticket out of active work (except to a cancelled status) is refused with validation until its worklog is current (checkpoint). On a ticket that is on a flow, a review, done or cancelled status from whoever works it is recorded as the one outcome that leads there (flowOutcome), or refused naming the outcomes there are: use record_flow_outcome. After you hand a ticket on for review (in_review), show_ticket shows the person what waits on them.",
+      "Patch an issue. Guards: in_progress needs an assignee and zero unresolved blockers; unblock_owner/unblock_action only with status blocked, and together: both non-blank (a missing, null or blank half is refused with validation; the descriptor clears when the ticket leaves blocked); pass expected_status_version for optimistic concurrency. Optional comment lands in the same transaction. When scope changes, edit the ticket rather than recreating it: acceptance_criteria replaces the criteria whole, or remove_criteria (1-based positions) then add_criteria edit them in place (criteriaChange {from, to, changed, marks} says what changed; a milestone criterion's met/unmet mark follows its words, and marks.cleared names any the change removed); parent moves the ticket and its subtree under another parent, or to the top level with null (parentChange {from, to, changed}); a loop, the depth cap, an idea and the tree of a pending gate are refused. The claim holder moving its ticket out of active work (except to a cancelled status) is refused with validation until its worklog is current (checkpoint). On a ticket that is on a flow, a review, done or cancelled status is recorded as the one outcome that takes the work there (flowOutcome), or refused naming the outcomes there are: use record_flow_outcome. One that waits on a person, or is blocked at its round cap, takes no status from an agent. After you hand a ticket on for review (in_review), show_ticket shows the person what waits on them.",
     inputSchema: {
       ref: refSchema,
       title: z.string().optional(),
@@ -2336,17 +2336,19 @@ server.registerTool(
     try {
       const actor = requireActor(input.actor);
       const store = storeFor(input.ws);
-      if (!flowDecides(store, input.ref, input.status, actor)) assertHandoffStatus(store, input.ref, input.status, actor);
-      if (input.status && store.categoryOf(input.status) === "done") await primeReviewContext(store, input.ref);
-      const completion = await checkCompletion(store, input.ref, input.status, input.behind_reason);
-      const { written: { issue: updated, criteriaChange, parentChange }, outcome } = await throughFlow(store,
-        { ref: input.ref, status: input.status, note: input.comment, behindReason: input.behind_reason }, recorderFor(store, actor), (flow) => store.updateIssueResult(
+      const change = {
+        ref: input.ref, status: input.status, unblocks: input.unblock_owner !== undefined || input.unblock_action !== undefined, note: input.comment, behindReason: input.behind_reason,
+      };
+      if (!flowDecides(store, change, { actor })) {
+        assertHandoffStatus(store, input.ref, input.status, actor);
+        if (input.status && store.categoryOf(input.status) === "done") await primeReviewContext(store, input.ref);
+      }
+      const { written: { issue: updated, criteriaChange, parentChange }, outcome } = await throughFlow(store, change, recorderFor(store, actor), (flow) => store.updateIssueResult(
         input.ref,
         {
           title: input.title,
           description: input.description,
           status: input.status,
-          ...completion,
           kind: input.kind,
           parent: input.parent,
           priority: input.priority,
@@ -2368,7 +2370,7 @@ server.registerTool(
         attemptOptionsFromInput(input, server.server.getClientVersion()?.name),
         flow.internal,
       ));
-      notifyHubIfResolved(store, input.ref, updated.status === input.status ? input.status : undefined);
+      notifyHubIfResolved(store, input.ref, input.status);
       return ok(withAttemptResult(store, {
         ...updated,
         ...(outcome ? { flowOutcome: outcome } : {}),
