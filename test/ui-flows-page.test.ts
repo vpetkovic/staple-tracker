@@ -286,7 +286,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     const { page, errors, close } = await open(`ws=willow&view=flows&ticket=${refs["Sent ahead"]}`);
     await soon(() => page.locator("[data-flow-undrawn]").innerText()).toContain("has not synced to this computer yet");
     expect(await page.locator("body").innerText()).not.toContain("A newer Staple");
-    expect(await page.locator(`[data-flow-row="${refs["Sent ahead"]}"]`).count()).toBe(1);
+    await soon(() => page.locator(`[data-flow-row="${refs["Sent ahead"]}"]`).count()).toBe(1);
     await soon(() => panel(page).innerText()).toContain("Sent ahead");
     expect(param(page, "flow") ?? refs.far).toBe(refs.far);
     expect(errors).toEqual([]);
@@ -389,7 +389,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
 
   it("draws a ticket on a phone along the version it is on, until a person moves it to the published one", async () => {
     const { page, errors, close } = await open("ws=willow&view=flows", PHONE);
-    expect(await page.locator("[data-strip-stage]").evaluateAll((stages) => stages.map((each) => each.getAttribute("data-strip-stage")))).toEqual(["build", "review", "approval"]);
+    await soon(() => page.locator("[data-strip-stage]").evaluateAll((stages) => stages.map((each) => each.getAttribute("data-strip-stage")))).toEqual(["build", "review", "approval"]);
     await page.locator(`[data-flow-row="${refs["On the first"]}"]`).tap();
     const sheet = page.locator('[data-sheet="flow-details"]');
     const stages = () => sheet.locator(".staple-stepper-kind").count();
