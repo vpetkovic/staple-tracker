@@ -137,9 +137,10 @@ the draft or dismisses it. One made from a version since replaced has to be adop
 and moves the tickets that were named, in one mutation. If one ticket moved since it was listed, nothing is
 published.
 
-**Stage ids carry a ticket across versions**, so the editor gives a new stage an id that no version, draft or
-proposal of the flow ever had. Otherwise a ticket left at a removed stage would be taken for one at the new
-stage. That rule is the editor's. A text written by hand is not checked for it.
+**Stage ids carry a ticket across versions**, so an id is never used again for another stage. Otherwise a
+ticket left at a removed stage would be taken for one at the new stage. The editor gives a new stage an id that
+no version, draft or proposal of the flow ever had. Saving a draft and publishing refuse a removed stage that
+comes back under its old id, so a text written by hand is held to the same rule.
 
 **Removing** a flow retires it. Its versions stay for the tickets pinned to them, its waiting proposals are
 dismissed, and the settings that named it are cleared.
@@ -329,7 +330,7 @@ Flows stop accidents. They do not stop somebody who means to get past them.
 |---|---|---|
 | CLI | `staple flow list`, `show`, `gates`, `versions`, `diff`, `moves`, `test` | `duplicate`, `draft`, `discard`, `propose`, `record`, `review`, `evidence`, `finding`; with `--person` also `publish`, `restore`, `adopt`, `dismiss`, `scope`, `remove`, `move`, `allow-round` |
 | MCP | `flow_read`, `check_flow_gate`, `get_task` | `flow_write`, `record_flow_outcome`, `record_flow_evidence` |
-| HTTP | `/api/flows`, `/api/flow`, `/api/flow/resolve`, `versions`, `version`, `compare`, `moves`, `test`, `tests`, `editor`, `tickets`, `trail`, `/api/flows/waiting` | `/api/flow/write`, `/api/flow/record`, `/api/flow/allow-round` |
+| HTTP | `/api/flows`, `/api/flow`, `/api/flow/resolve`, `versions`, `version`, `compare`, `moves`, `test`, `tests`, `editor`, `tickets`, `trail`, `/api/flows/waiting`, `/api/flow-settings`, `/api/analytics/flows`, `/api/analytics/flows/tickets` | `/api/flow/write`, `/api/flow/record`, `/api/flow/allow-round` |
 
 Events: `flow_changed` (an action on a flow), `flow_outcome`, `flow_round_allowed`, `flow_moved`, and
 `review_recorded`, `evidence_recorded`, `finding_recorded` on the ticket. `flow_history_refused` says a device
