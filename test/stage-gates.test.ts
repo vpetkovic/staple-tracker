@@ -385,11 +385,13 @@ describe("an independent review", () => {
     review(claude("critic"), {}, "bot");
     expect(independent().state).toBe("met");
 
-    // Nobody who worked for the run said who they are, so nobody can tell it from the review.
+    // Nobody who worked for the run said who they are, whoever took the work on from them.
     ticket = store.createIssue({ title: "Print the report" });
     store.checkoutIssue(ticket.id, "bot", undefined, run);
-    go("security", { source: NOBODY });
-    review(claude("critic"), {}, "bot");
+    store.releaseIssue(ticket.id, "bot");
+    claim("second", "builder");
+    go("security", { actor: "second" });
+    review(claude("critic"));
     expect(independent().state).toBe("unverifiable");
   });
 
