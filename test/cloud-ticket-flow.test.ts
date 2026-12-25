@@ -115,6 +115,20 @@ describe("what happens to a ticket on a flow", () => {
     }, 60_000);
   }
 
+  it("reaches every device with a ticket born under way, in the create itself", async () => {
+    const { server, a, b } = await twoDevices();
+    a.use();
+    const { id } = a.store.createIssue({ title: "Born under way", status: "in_progress", assignee: "bot", createdBy: "sam" });
+    await sync(a, b);
+    expect(server.ops.filter(({ entityId }) => entityId === id).map(({ verb }) => verb)).toEqual(["create"]);
+    for (const machine of [b, fleet!.machine("joined")]) {
+      await machine.sync();
+      expect(place(machine, id)).toEqual(place(a, id));
+      expect(stageHistory(machine.db, id)).toEqual(stageHistory(a.db, id));
+      expect(stageHistory(machine.db, id)).toMatchObject([{ kind: "enter", stage: "build", detail: { from: null, to: "in_progress" } }]);
+    }
+  }, 60_000);
+
   it("agrees on one place when both devices make the first claim", async () => {
     const { a, b } = await twoDevices();
     a.use();
@@ -137,7 +151,7 @@ describe("moving a ticket to another version", () => {
   for (const first of ["a", "b"] as const) {
     it(`travels whole, and keeps the pin when a release lands around it (${first} first)`, async () => {
       const { server, repo, a, b, flow, ticket, ref } = await twoDevices();
-      publish(a, flow, rebuilt, { moves: [{ ref, stage: "make" }] });
+      publish(a, flow, rebuilt, { moves: [{ ref, stage: "make", stateVersion: 1 }] });
       b.use();
       b.store.releaseIssue(ticket, "bot");
       await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
@@ -153,8 +167,8 @@ describe("moving a ticket to another version", () => {
       const { server, repo, a, b, flow, ticket, ref } = await twoDevices();
       publish(a, flow, rebuilt);
       await sync(a, b);
-      write(a, "move", { version: "2", moves: [{ ref, stage: "make" }] });
-      write(b, "move", { version: "2", moves: [{ ref, stage: "checks" }] });
+      write(a, "move", { version: "2", moves: [{ ref, stage: "make", stateVersion: 1 }] });
+      write(b, "move", { version: "2", moves: [{ ref, stage: "checks", stateVersion: 1 }] });
       await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
       for (const [machine, stage] of [[a, "make"], [b, "checks"]] as const) {
         expect(listConflicts(machine.db).map(({ field }) => field)).toEqual(["flow"]);
@@ -175,7 +189,7 @@ describe("moving a ticket to another version", () => {
       const { server, repo, a, b, flow, ticket, ref } = await twoDevices();
       publish(a, flow, rebuilt);
       await sync(a, b);
-      write(a, "move", { version: "2", moves: [{ ref, stage: "make" }] });
+      write(a, "move", { version: "2", moves: [{ ref, stage: "make", stateVersion: 1 }] });
       b.use();
       b.store.updateIssue(ticket, { status: "cancelled" }, "sam");
       await sync(...(first === "a" ? [a, b, a] : [b, a, b]));

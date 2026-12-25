@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
+import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { mcpEnvelope, runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { buildAndReview } from "./flow-fixtures.js";
@@ -95,6 +96,25 @@ describe("a claimed ticket", () => {
   }, 90_000);
 });
 
+describe("a first start that is no claim", () => {
+  it("puts the ticket on its flow from each, and so does the claim of one in an unusual status", async () => {
+    const starts: Array<[string, (ref: string) => Promise<unknown>]> = [
+      ["staple status", (ref) => cliJson("status", ref, "in_review")],
+      ["update_task", (ref) => tool("update_task", { ref, status: "in_progress", assignee: "agent-x" })],
+      ["checkout_task", (ref) => tool("checkout_task", { ref, expected_statuses: ["backlog"] })],
+      ["POST /api/issue/status", (ref) => http("/api/issue/status", { ref, status: "in_review" })],
+      ["POST /api/action", (ref) => http("/api/action", { type: "status", ref, status: "in_review" })],
+    ];
+    for (const [road, start] of starts) {
+      const { identifier } = await cliJson("new", `Started by ${road}`);
+      expect(await cliJson("show", identifier), road).not.toHaveProperty("flow");
+      await start(identifier);
+      expect((await cliJson("show", identifier)).flow, road).toMatchObject({ stage: "build", round: 1, stateVersion: 1 });
+      await cliJson("status", identifier, "cancelled");
+    }
+  }, 90_000);
+});
+
 describe("moving tickets", () => {
   it("shows what a publish could take along, the same on each, and publishes and moves in one go", async () => {
     const base = await draft(rebuilt);
@@ -121,7 +141,7 @@ describe("moving tickets", () => {
   }, 60_000);
 
   it("is a person's on each, and moves one ticket to the version in effect", async () => {
-    const command = { action: "move", version: "current", moves: [{ ref: begun, stage: "make" }] };
+    const command = { action: "move", version: "current", moves: [{ ref: begun, stage: "make", stateVersion: 0 }] };
     const agent = mcpEnvelope(await mcp.call("flow_write", { ws: WS, ...command }));
     expect(agent).toMatchObject({ code: "validation", message: expect.stringMatching(/^Only a person can move a ticket to another version/) });
     expect((await http("/api/flow/write", { ...command, actor: "agent-x" })).body.message).toBe(agent.message);
@@ -131,6 +151,9 @@ describe("moving tickets", () => {
     await cliJson("flow", "publish", flow, "--base", await draft({ ...rebuilt, name: "Third" }), "-m", "Third", "--person");
     const moved = await http("/api/flow/write", { ...command, moves: [{ ref: begun, stateVersion: 1 }], person: true });
     expect(moved).toMatchObject({ status: 200, body: { moved: [{ ref: begun, to: { number: 3, stage: "make" }, stateVersion: 2 }] } });
+    const unread = await http("/api/flow/write", { ...command, moves: [{ ref: begun }], person: true });
+    expect(unread).toMatchObject({ status: 409, body: { code: "validation", message: expect.stringMatching(/stateVersion: say where you read the ticket/) } });
+    expect((await mcp.call("flow_write", { ws: WS, ...command, moves: [{ ref: begun }] })).isError).toBe(true);
     expect((await cli("flow", "move", "=make", "--to-version", "3", "--person")).status).toBe(2);
     expect((await cli("flow", "move", "--person")).stderr).toMatch(/needs a ticket/);
   }, 90_000);
@@ -149,6 +172,30 @@ it("a write that brings another flow to a ticket says which, on each", async () 
   expect((await tool("update_task", { ref: ticket, parent: epic })).flowChanged).toMatchObject(expected);
   await cliJson("move", ticket, "--none");
   expect((await http("/api/issue/update", { ref: ticket, parent: epic })).body.flowChanged).toMatchObject(expected);
+  // A ticket under the one that moved is named too, and `--flow` says whose version is meant.
+  await cliJson("move", ticket, "--none");
+  const middle = (await cliJson("new", "Middle", "--kind", "epic")).identifier;
+  await cliJson("move", ticket, "--parent", middle);
+  expect(await said("move", middle, "--parent", epic)).toContain(`\n  ${ticket} keeps Make and review v2; Hotfix v1 applies now`);
+  await cliJson("move", middle, "--none");
+  expect(await tool("update_task", { ref: middle, parent: epic })).toMatchObject({ flowChangedBelow: [{ ref: ticket }], flowChangedBelowTotal: 1 });
+  expect(await said("flow", "move", ticket, "--to-version", "current", "--flow", flow, "--person")).toContain("to Make in Third v3");
+  expect(await said("flow", "move", ticket, "--to-version", "current", "--person")).toContain("to Make in Hotfix v1");
+  await cliJson("flow", "scope", other.id, "none", "--person");
+  await cliJson("flow", "move", ticket, "--to-version", "current", "--person");
+  await cliJson("flow", "scope", other.id, epic, "--person");
   expect(await said("flow", "scope", other.id, "none", "--person")).not.toContain(" keeps ");
-  expect(await said("flow", "scope", other.id, epic, "--person")).toMatch(new RegExp(`\n${ticket} keeps Make and review v2; Hotfix v1 applies now`));
+  expect(await said("flow", "scope", other.id, epic, "--person")).toMatch(new RegExp(`\n${ticket} keeps Third v3; Hotfix v1 applies now`));
 }, 90_000);
+
+it("reads a ticket pinned to a version this build cannot", async () => {
+  const { store } = resolveWorkspace({ ws: WS });
+  const pinned = store.context(store.getIssue(ticket).id).flow!.versionId;
+  for (const stored of ['{"schema":99,"name":"Later","stages":[{"id":"make"}]}', '{"schema":99,"stages":7}', '{"schema":1}', "not a flow"]) {
+    store.db.prepare("UPDATE flow_versions SET stored = ? WHERE version_id = ?").run(stored, pinned);
+    const shown = await cli("flow", "show", ticket);
+    expect([shown.status, shown.stdout], stored).toEqual([0, expect.stringMatching(/ v3[\s\S]*at (?:make|Unknown block) · round 1\n[\s\S]*history:/)]);
+    expect((await cli("show", ticket)).status, stored).toBe(0);
+  }
+  store.db.close();
+}, 60_000);

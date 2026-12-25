@@ -71,15 +71,66 @@ describe("the first claim under a flow", () => {
     expect(store.getIssue(issue.id)).toEqual(issue);
   });
 
-  it("leaves work already under way when the flow came on no flow, through a steal and a re-claim", () => {
-    const [active, reviewed] = [claimed(), claimed()];
-    store.updateIssue(reviewed.id, { status: "in_review" }, "bot");
+  it("leaves out for good what was ever started before the flow came, whatever happens to it since", () => {
+    const review = (issue: Issue) => store.updateIssue(issue.id, { status: "in_review" }, "bot");
+    const to = (status: string, by = "sam") => (issue: Issue) => store.updateIssue(issue.id, { status }, by);
+    const routes: Array<[string, (issue: Issue) => unknown, (issue: Issue) => unknown]> = [
+      ["released", () => undefined, (issue) => store.releaseIssue(issue.id, "bot")],
+      ["blocked", to("blocked", "bot"), () => undefined],
+      ["sent back", review, to("todo")],
+      ["finished and reopened", to("done"), to("todo")],
+      ["stolen", () => undefined, (issue) => store.checkoutIssue(issue.id, "thief", undefined, { stealIfIdleSeconds: 0 })],
+    ];
+    const begun = routes.map(([, before]) => {
+      const issue = claimed();
+      before(issue);
+      return issue;
+    });
+    // Neither of these has a start the ticket itself records.
+    const reviewed = ticket();
+    review(reviewed);
+    store.updateIssue(reviewed.id, { status: "todo" }, "sam");
+    const born = ticket({ status: "in_review" });
+    // A device that joined from a snapshot has no timeline to read it off.
+    store.db.prepare("DELETE FROM events WHERE issue_id = ?").run(born.id);
     published();
-    store.checkoutIssue(active.id, "bot");
-    store.checkoutIssue(active.id, "other", undefined, { stealIfIdleSeconds: 0 });
+    routes.forEach(([, , after], index) => after(begun[index]!));
+    for (const issue of [...begun, reviewed]) if (store.getIssue(issue.id).status !== "in_progress") store.checkoutIssue(issue.id, "other");
+    store.checkoutIssue(born.id, "other", ["in_review"]);
+    [...routes.map(([what]) => what), "reviewed and sent back", "born in review"].forEach((what, index) => {
+      const issue = [...begun, reviewed, born][index]!;
+      expect([store.getIssue(issue.id).status, state(issue), history(issue)], what).toEqual(["in_progress", OFF, []]);
+    });
+  });
+
+  it("is the first start by any road, and one no claim made says which status it wrote", () => {
+    published();
+    const [active, reviewed, expected] = [ticket(), ticket(), ticket({ status: "todo" })];
+    store.updateIssue(active.id, { status: "in_progress", assignee: "bot" }, "sam");
+    store.updateIssue(reviewed.id, { status: "in_review" }, "bot");
+    store.checkoutIssue(expected.id, "bot", ["todo"]);
+    const born = ["in_progress", "in_review"].map((status) => ticket({ status, assignee: "bot", createdBy: "sam" }));
+    const reopened = ticket();
+    store.updateIssue(reopened.id, { status: "done" }, "sam");
+    expect(state(reopened)).toEqual(OFF);
+    store.checkoutIssue(reopened.id, "bot", ["done"]);
+    for (const [issue, detail] of [
+      [active, { from: "backlog", to: "in_progress" }], [reviewed, { from: "backlog", to: "in_review" }], [expected, null],
+      [born[0]!, { from: null, to: "in_progress" }], [born[1]!, { from: null, to: "in_review" }], [reopened, null],
+    ] as const) {
+      expect(state(issue)).toMatchObject({ flowStage: "build", flowRound: 1, flowStateVersion: 1 });
+      expect(history(issue)).toMatchObject([{ kind: "enter", stage: "build", detail }]);
+    }
+    // It is on it already: a later claim adds nothing.
     store.checkoutIssue(reviewed.id, "other", ["in_review"]);
-    store.updateIssue(active.id, { status: "done" }, "sam");
-    for (const issue of [active, reviewed]) expect([state(issue), history(issue)]).toEqual([OFF, []]);
+    expect(kinds(reviewed)).toEqual(["enter"]);
+  });
+
+  it("is not a parent's, whose status its tickets give it", () => {
+    published();
+    const parent = ticket({ title: "Epic", kind: "epic" });
+    claimed({ parent: parent.id });
+    expect([store.getIssue(parent.id).status, state(parent), history(parent)]).toEqual(["in_progress", OFF, []]);
   });
 });
 
@@ -156,6 +207,27 @@ describe("what happens to a ticket outside its flow", () => {
     }
     vi.useRealTimers();
     expect(history(issue).slice(1).map(({ round }) => round)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
+  });
+
+  it("logs no release where nobody held it, and the claim that reopens it", () => {
+    store.releaseIssue(issue.id, "bot");
+    store.updateIssue(issue.id, { status: "in_progress" }, "sam");
+    store.releaseIssue(issue.id, "zed");
+    expect(last()).toMatchObject({ kind: "override", actor: "zed", detail: { from: "in_progress", to: "todo", holder: null } });
+    store.updateIssue(issue.id, { status: "done" }, "sam");
+    const lines = kinds(issue).length;
+    store.checkoutIssue(issue.id, "other", ["done"]);
+    expect(kinds(issue)).toHaveLength(lines + 1);
+    expect(last()).toMatchObject({ kind: "override", actor: "other", detail: { from: "done", to: "in_progress", toCategory: "active", holder: null } });
+  });
+
+  it("names the session its holder worked in, not one that coordinated", () => {
+    store.releaseIssue(issue.id, "bot");
+    store.checkoutIssue(issue.id, "bot", undefined, { attempt: { harness: "claude_code", harnessSession: "worked" } });
+    const worked = store.attemptSummary(issue.id).current!.harness!.sessionRef;
+    store.openOrchestratorAttempt(issue.id, "bot", "orchestrator", { harness: "claude_code", harnessSession: "coordinated" });
+    store.releaseIssue(issue.id, "bot");
+    expect(last().session).toBe(worked);
   });
 
   it("logs a steal and a stale release as the holder's release, by whoever did it", () => {
@@ -241,6 +313,31 @@ describe("a ticket whose nearest flow changed", () => {
     expect(store.updateIssue(issue.id, { kind: "task" }, "sam")).not.toHaveProperty("flowChanged");
     expect(state(issue)).toEqual(before);
     expect(kinds(issue)).toEqual(["enter"]);
+  });
+
+  it("is not said of a ticket the same write finishes", () => {
+    published();
+    const epic = ticket({ title: "Epic", kind: "epic" });
+    published(epic.identifier, { ...buildAndReview, name: "Hotfix" });
+    expect(store.updateIssue(claimed().id, { status: "done", parent: epic.identifier }, "sam")).not.toHaveProperty("flowChanged");
+  });
+
+  it("is said of the tickets under one that moved, the first fifty and how many there were", () => {
+    published();
+    const [top, epic, target] = ["Top", "Epic", "Target"].map((title) => ticket({ title, kind: "epic" })) as [Issue, Issue, Issue];
+    store.updateIssue(epic.id, { parent: top.id }, "sam");
+    const other = published(target.identifier, { ...buildAndReview, name: "Hotfix" });
+    const below = Array.from({ length: 51 }, () => claimed({ parent: epic.id }));
+    const [unstarted, done] = [ticket({ parent: epic.id }), claimed({ parent: epic.id })];
+    store.updateIssue(done.id, { status: "done" }, "sam");
+    const answer = store.updateIssue(top.id, { parent: target.id }, "sam");
+    expect(answer).not.toHaveProperty("flowChanged");
+    expect(answer.flowChangedBelowTotal).toBe(51);
+    expect(answer.flowChangedBelow!.map(({ ref }) => ref)).toEqual(below.slice(0, 50).map(({ identifier }) => identifier));
+    expect(answer.flowChangedBelow![0]).toMatchObject({ to: { flowId: other.id }, source: { kind: "parent", ref: target.identifier } });
+    expect(JSON.stringify(answer)).not.toContain(unstarted.identifier + '"');
+    expect(write("scope", { flow: other.id, scope: "none" })).not.toHaveProperty("flowChangedTotal");
+    expect(write("scope", { flow: other.id, scope: target.identifier })).toMatchObject({ flowChangedTotal: 51, flowChanged: { length: 50 } });
   });
 
   it("says so on each read while it lasts, and in the answer of the write that brought the flow", () => {

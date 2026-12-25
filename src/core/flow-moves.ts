@@ -13,7 +13,7 @@ import { FLOWLESS_KINDS, resolveFlow, type FlowTrial, type PublishedFlow } from 
 import type { Flow } from "./flows/model.js";
 import { stageRole } from "./flows/validate.js";
 import type { WorkspaceStore } from "./store.js";
-import { movePlace, onFlow, placeName, placeWords, readableFlow, versionWords, flowRow, type FlowPlaceName, type FlowRow } from "./ticket-flow.js";
+import { everStarted, movePlace, onFlow, placeName, placeWords, readableFlow, versionWords, flowRow, type FlowPlaceName, type FlowRow } from "./ticket-flow.js";
 import { StapleError } from "./types.js";
 
 export interface MoveRequest {
@@ -21,7 +21,7 @@ export interface MoveRequest {
   /** The stage it goes to, where the version has none of the ticket's. */
   readonly stage?: string;
   /** What the caller read it at; 0 on no flow. A ticket that moved since is refused. */
-  readonly stateVersion?: number;
+  readonly stateVersion: number;
 }
 
 /** A ticket a version could take, and what would become of it. */
@@ -57,7 +57,7 @@ const stagesOf = (flow: Flow | null): StageName[] =>
 export function movableTickets(store: WorkspaceStore, trial: FlowTrial): { stages: StageName[]; tickets: MovableTicket[] } {
   const { flowId, versionId, stored } = trial.flow;
   const stages = stagesOf(readableFlow(stored));
-  const open = store.db.prepare(`SELECT * FROM issues WHERE status IN (SELECT value FROM json_each(?)) AND (flow_id IS NOT NULL OR started_at IS NOT NULL) ORDER BY created_at, id`)
+  const open = store.db.prepare(`SELECT * FROM issues WHERE status IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid`)
     .all(JSON.stringify(store.openStatusOrder())) as unknown as FlowRow[];
   const tickets = open.flatMap((row): MovableTicket[] => {
     const at = ticketFlowState(store.db, row.id)!;
@@ -75,11 +75,12 @@ export function movableTickets(store: WorkspaceStore, trial: FlowTrial): { stage
 }
 
 /** Why a ticket moves to no version at all; null when it can. */
-function refusal(store: WorkspaceStore, row: FlowRow & { readonly started_at?: string | null; readonly derived_status?: string | null }): string | null {
+function refusal(store: WorkspaceStore, row: FlowRow & { readonly derived_status?: string | null }): string | null {
+  if (row.voided_at) return "was voided";
   if (FLOWLESS_KINDS.includes(row.kind)) return "holds work and follows no flow itself";
   if (store.isResolvedStatus(row.status)) return `is ${row.status}, and a finished ticket keeps the version it was finished under`;
   if (onFlow(row)) return null;
-  if (!row.started_at) return "has not been started. It gets the version in effect when an agent claims it";
+  if (!everStarted(store, row)) return "has not been started. It gets the version in effect when it is";
   // A parent whose status its children give it: nobody works it.
   return row.checkout_agent === null && row.derived_status === row.status ? "is only worked through the tickets in it" : null;
 }
@@ -92,7 +93,7 @@ export function moveTicket(store: WorkspaceStore, { ref, stage, stateVersion }: 
   const from = at.flowId === null ? null : placeName(store.db, at.flowId, at.flowVersionId!, at.flowStage!);
   const why = refusal(store, row);
   if (why !== null) throw new StapleError("conflict", `${identifier} ${why}.`, { ref: identifier, status: row.status });
-  if (stateVersion !== undefined && stateVersion !== (at.flowStateVersion ?? 0)) {
+  if (stateVersion !== (at.flowStateVersion ?? 0)) {
     throw new StapleError("revision_conflict", `${identifier} moved since you read it: it is ${from ? `at ${placeWords(from)}` : "on no flow"} now. Look at it again. Nothing was changed.`, { ref: identifier, from, stateVersion: at.flowStateVersion ?? 0, read: stateVersion });
   }
   if (at.flowId !== target.flowId && resolveFlow(store, id).flow?.flowId !== target.flowId) {

@@ -121,7 +121,8 @@ function targetProblems(stage: StageBlock, outcome: OutcomeBlock, flow: Flow): F
   if (outcome.to === null) return [{ field: "to", message: `${from} has no target. Drag it to a stage, or choose one.` }];
   const target = flow.stages.find((other) => other.id === outcome.to);
   if (!target) return [{ field: "to", message: `${from} goes to ${outcome.to}, which is not a stage of this flow.` }];
-  return stageRole(target) === "entry" ? [{ field: "to", message: `${from} goes to ${target.name}, which only a claim enters.` }] : [];
+  if (stageRole(target) === "entry") return [{ field: "to", message: `${from} goes to ${target.name}, which only a claim enters.` }];
+  return stageRole(stage) === "entry" && stageRole(target) === "exit" ? [{ field: "to", message: `${from} goes to ${target.name}, so a ticket would be finished before anyone worked it. Send it to a stage with work.` }] : [];
 }
 
 function outcomeProblems(stage: Stage, outcome: OutcomeBlock, index: number, context: FlowContext): FieldProblem[] {

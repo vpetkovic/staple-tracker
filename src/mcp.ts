@@ -1321,7 +1321,7 @@ const ticketFlowField = {
   flowChanged: z.object({ from: z.object(flowVersionShape), to: z.object(flowVersionShape), source: flowSourceShape }).optional()
     .describe("Another flow applies to the ticket now. It stays on `from` until a person moves it"),
   flowMoved: z.object({ by: z.string(), at: z.string(), from: flowPlaceShape.nullable(), to: flowPlaceShape }).optional()
-    .describe("A person moved the ticket while you hold it: work from `to`"),
+    .describe("A person moved the ticket while you held it: work from `to`"),
 };
 
 /** One plan step (design/plan.md, "Plan steps"): derived, never claimed. */

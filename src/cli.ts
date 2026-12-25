@@ -1209,7 +1209,7 @@ Workspace
   flow duplicate|draft|discard|propose <flow> ...
               write a draft, or propose a version for a person to publish
   flow publish|restore|adopt|dismiss|scope|remove <flow> ... --person
-  flow move <ref> --to-version V [--stage S] --person
+  flow move <ref> --to-version V [--stage S] [--flow F] --person
               what agents follow is a person's to decide
 
 Cloud (optional, off until you turn it on — see staple cloud --help)
@@ -2805,7 +2805,12 @@ async function main() {
       const change = parentChange!;
       const said = (identifier: string | null) => identifier ?? "top level";
       console.log(line(issue, change.changed ? `  parent ${said(change.from)} -> ${said(change.to)}` : `  parent ${said(change.to)} (unchanged)`));
-      if (issue.flowChanged) console.log(`  ${(await import("./commands/flow.js")).changedWords(issue.flowChanged)}`);
+      const { flowChanged, flowChangedBelow = [], flowChangedBelowTotal = 0 } = issue;
+      if (flowChanged || flowChangedBelowTotal) {
+        const { changedLines, changedWords } = await import("./commands/flow.js");
+        if (flowChanged) console.log(`  ${changedWords(flowChanged)}`);
+        for (const line of changedLines(flowChangedBelow, flowChangedBelowTotal)) console.log(`  ${line}`);
+      }
       break;
     }
 

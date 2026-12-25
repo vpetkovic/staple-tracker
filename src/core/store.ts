@@ -123,7 +123,7 @@ import {
 } from "./labs-registry.js";
 import { assertFlag } from "./labs-gates.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
-import { enterOnClaim, noteRelease, noteStatusWrite, readTicketFlow, watchFlow, type FlowChanged, type TicketFlowRead } from "./ticket-flow.js";
+import { flowsBelow, noteClaim, noteRelease, noteStatusWrite, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
@@ -354,8 +354,11 @@ export interface ParentChange {
 
 /** `updateIssueResult`: the issue, and what the update said about its criteria and parent. */
 export interface UpdateIssueResult {
-  /** `flowChanged`: the write brought the ticket under another flow, and it keeps the one it is on. */
-  issue: Issue & { flowChanged?: FlowChanged };
+  /**
+   * `flowChanged`: the write brought the ticket under another flow, and it keeps the one it is on.
+   * `flowChangedBelow`: the same of the tickets under it, the first of `flowChangedBelowTotal`.
+   */
+  issue: Issue & { flowChanged?: FlowChanged; flowChangedBelow?: FlowChangedTicket[]; flowChangedBelowTotal?: number };
   criteriaChange: CriteriaChange | null;
   parentChange: ParentChange | null;
 }
@@ -3607,6 +3610,7 @@ export class WorkspaceStore {
       if (statusCategory === "active") {
         this.attempts().statusMoved(row, { exists: true, active: false, checkoutAgent: null }, null, "active", input.createdBy ?? null);
       }
+      watchStart(this, null, status)(id, input.createdBy ?? null);
       if (parent) {
         this.recomputeAncestorStatuses(row, input.createdBy ?? null);
       }
@@ -6046,6 +6050,8 @@ export class WorkspaceStore {
       }
 
       const flowChange = move?.changed || (patch.kind !== undefined && patch.kind !== row.kind) ? watchFlow(this, row) : null;
+      const changesBelow = move?.changed ? watchFlows(this, flowsBelow(this.db, row.id)) : null;
+      const start = statusChanging ? watchStart(this, row, patch.status!) : null;
       const reportInstructions = move?.changed ? trackInstructionMoves(this, [row.id], actor ?? null) : null;
       const columns = Object.keys(next);
       let updated = this.db
@@ -6143,7 +6149,7 @@ export class WorkspaceStore {
           payload: { identifier: row.identifier, from: row.status, to: patch.status },
         });
         this.attempts().statusMoved(updated, this.factsOf(row), categoryBefore, categoryAfter, actor ?? null, attempt);
-        if (!internal.flowOutcome) noteStatusWrite(this, row, patch.status!, actor ?? null);
+        if (!start!(row.id, actor ?? null) && !internal.flowOutcome) noteStatusWrite(this, row, patch.status!, actor ?? null);
         // Work started by a status move pins its sources as a checkout does (`source-verdicts.ts`).
         if (categoryAfter === "active" && categoryBefore !== "active") {
           pinAtCheckout(this, row.id, actor ?? updated.assignee ?? "staple", now);
@@ -6173,8 +6179,9 @@ export class WorkspaceStore {
         this.insertComment(row.id, actor ?? "unknown", actor ? "agent" : "system", patch.comment);
       }
       const flowChanged = flowChange?.();
+      const below = changesBelow?.();
       return {
-        issue: { ...this.toIssue(this.requireRow(row.id)), ...(flowChanged ? { flowChanged } : {}) },
+        issue: { ...this.toIssue(this.requireRow(row.id)), ...(flowChanged ? { flowChanged } : {}), ...(below?.total ? { flowChangedBelow: below.tickets, flowChangedBelowTotal: below.total } : {}) },
         criteriaChange: criteria === null ? null : { from: criteria.from, to: criteria.to, changed: criteria.changed, marks: marks ?? NO_MARK_MOVES },
         parentChange:
           move === null ? null : { from: move.from?.identifier ?? null, to: move.to?.identifier ?? null, changed: move.changed },
@@ -8524,6 +8531,7 @@ export class WorkspaceStore {
       // Contracts this checkout steps over with an override: their pins wait for the agreement.
       const awaitingAgreement = new Set(overrideReason !== undefined ? (contracts ?? []).map(hold => hold.producer) : []);
       const placeholders = expected.map(() => "?").join(",");
+      const start = watchStart(this, row, activeStatus);
       const claimed = this.db
         .prepare(
           `UPDATE issues SET
@@ -8693,7 +8701,7 @@ export class WorkspaceStore {
        */
       pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
-      enterOnClaim(this, row, agent);
+      if (!start(row.id, agent)) noteClaim(this, row, activeStatus, agent);
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have
