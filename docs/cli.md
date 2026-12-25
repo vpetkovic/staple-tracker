@@ -442,16 +442,32 @@ horizons and ideas follow none.
 | Command | What it does |
 |---|---|
 | `staple flow list [--all]` | Every flow: where it applies, its published version, its draft and waiting proposals. `--all` adds removed ones. |
-| `staple flow show <flow\|ticket>` | A flow and its `revision`, or the flow a ticket follows, the ones a nearer flow hides, and any setting that names a flow with nothing to follow. A ticket's reference wins over a flow's name. `--stored` prints the text to edit, `--stored --draft` the draft's. |
+| `staple flow show <flow\|ticket>` | A flow and its `revision`, or the flow a ticket follows, the ones a nearer flow hides, and any setting that names a flow with nothing to follow. For a claimed ticket, also its stage, its round of the cap and its history. A ticket's reference wins over a flow's name. `--stored` prints the text to edit, `--stored --draft` the draft's. |
 | `staple flow versions <flow>` / `diff <flow> [<from> [<to>]]` | What was published, by whom and why; a line diff of two versions, `current`, `draft` or a proposal. |
+| `staple flow moves <flow> [--proposal <id>] [--scope W]` | The active tickets publishing the draft could move to the new version, and the stage each would keep. With no draft, those the published version could take. |
 | `staple flow duplicate <flow> [--name N]` | Copy a flow into a new draft. `staple-default` is protected, and this is how to start from it. The copy applies nowhere until it is published. |
 | `staple flow draft <flow> --put <file\|-> --base <revision>` / `discard` | Save the one draft, or drop it. Nobody follows a draft. A stale `--base` is refused with `revision_conflict` (exit 7), and an agent cannot replace a person's draft or another agent's. |
 | `staple flow propose <flow> --put <file\|-> -m <why>` | Suggest a version. Any number wait beside the draft. `--base-version` names the version it changes, when that is not the published one. |
-| `staple flow publish <flow> --base <revision> -m <what changed> --person` | Make the draft, or `--proposal <id>`, the version tickets follow. A version never changes once published. Refused while the flow has problems, or when a newer version came first. `--scope` says where it applies, as `scope` does. |
+| `staple flow publish <flow> --base <revision> -m <what changed> --person` | Make the draft, or `--proposal <id>`, the version tickets follow. A version never changes once published. Refused while the flow has problems, or when a newer version came first. `--scope` says where it applies, as `scope` does. `--move <ref[@N][=stage]>`, repeated, takes active tickets along: the version is published and every ticket moved, or nothing is. |
+| `staple flow move <ref[@N]> --to-version V [--stage S] --person` | Move one active ticket to a newer version. |
 | `staple flow restore <flow> <version>` / `adopt <flow> <proposal> --base <revision> --person` | Put an older version or a proposal in the draft. `--replace` drops the draft there. |
 | `staple flow dismiss <flow> <proposal> [-m <why>] --person` | Turn a proposal down. |
 | `staple flow scope <flow> <ref\|kind:TYPE\|workspace\|none> --person` | Where a published flow applies. `--replace` takes the place of the flow already there. |
 | `staple flow remove <flow> --person` | Nothing follows it any more. Its versions stay. |
+
+The first claim puts a ticket on its flow: it is pinned to the version in effect and starts at that
+version's first stage. A ticket that follows Staple's own flow is on none and reads as it always
+did, and so does one whose work was under way before a flow applied, until a person moves it.
+
+Publishing changes nothing for a ticket on an older version, and neither does a new parent, another
+task type, a release, a steal, a block or a reopen: it keeps its version, stage and round. Each
+release, and each status written past the flow, is a line of its history. When another flow applies
+to it now, the answer of the write and every later read carry `flowChanged`.
+
+A move keeps the ticket's stage where the new version has one of that id, and otherwise needs a
+stage named. `@N` is the number `moves` printed: a ticket that moved since is refused with
+`revision_conflict` (exit 7). The holder reads `flowMoved` on the ticket until it goes on from
+there. A finished ticket keeps the version it was finished under.
 
 ## Autopilot runs
 

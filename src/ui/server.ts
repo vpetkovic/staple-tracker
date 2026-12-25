@@ -407,6 +407,7 @@ const FLOW_READS: Readonly<Record<string, (typeof FLOW_READ_ACTIONS)[number]>> =
   "/api/flow/versions": "versions",
   "/api/flow/version": "version",
   "/api/flow/compare": "compare",
+  "/api/flow/moves": "moves",
 };
 
 /**

@@ -107,7 +107,7 @@ export function moveTicket(store: WorkspaceStore, { ref, stage, stateVersion }: 
   }
   const to = kept ?? stages.find((each) => each.id === stage);
   if (!to) {
-    const gone = stage !== undefined ? `${versionWords(target)} has no stage "${stage}"` : from ? `${identifier} is at ${from.stageName ?? from.stage}, which ${versionWords(target)} does not have` : `${identifier} is on no flow yet, so nothing says which stage it is at`;
+    const gone = stage !== undefined ? `${identifier} cannot go to "${stage}", which ${versionWords(target)} does not have as a stage` : from ? `${identifier} is at ${from.stageName ?? from.stage}, which ${versionWords(target)} does not have` : `${identifier} is on no flow yet, so nothing says which stage it is at`;
     throw new StapleError("validation", `${gone}. Choose its stage: ${stages.map((each) => `${each.id} (${each.name})`).join(", ")}. Nothing was changed.`, { ref: identifier, field: "stage", stages });
   }
 

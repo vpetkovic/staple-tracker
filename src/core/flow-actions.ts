@@ -307,13 +307,13 @@ function resolved(store: WorkspaceStore, ref: string): (FlowResolution & { reado
 }
 
 /** What publishing the draft or a proposal could move, or the published version when there is neither: each ticket, and the stage it would keep. */
-function moves(store: WorkspaceStore, flow: Held, command: Command): { flow: string; versionId: string; stages: Array<{ id: string; name: string }>; tickets: MovableTicket[] } {
+function moves(store: WorkspaceStore, flow: Held, command: Command): { flow: string; revision: string; versionId: string; stages: Array<{ id: string; name: string }>; tickets: MovableTicket[] } {
   assertEditable(store, flow);
   const stored = (command.proposal === undefined ? flow.draft : findProposal(store, flow, command.proposal))?.stored ?? storedOf(store, flow, flow.headVersionId);
   if (stored === null) throw new StapleError("validation", `${titleOf(flow)} has nothing a ticket could move to.`, { flowId: flow.id });
   const versionId = flowVersionId(stored);
   const version = { flowId: flow.id, name: flowNameIn(stored), versionId, number: 0, stored };
-  return { flow: flow.id, versionId, ...movableTickets(store, { flow: version, ...(command.scope === undefined ? {} : { target: targetIn(store, command.scope) }) }) };
+  return { flow: flow.id, revision: revisionOf(flow), versionId, ...movableTickets(store, { flow: version, ...(command.scope === undefined ? {} : { target: targetIn(store, command.scope) }) }) };
 }
 
 // ----------------------------------------------------------------------- finding

@@ -31,6 +31,7 @@ import { planLines } from "./commands/compare.js";
 import type { AttemptOptions } from "./core/telemetry/attempts.js";
 import { checksPhrase, subtreePullRequests, subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch, ticketBranch } from "./core/ticket-branch.js";
+import { versionWords } from "./core/ticket-flow.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
 import { assertFeatureGate, featureGate } from "./core/labs-gates.js";
 import { CLI_COMMAND_TRIGGERS, runCommandTrigger } from "./core/cloud/auto-triggers.js";
@@ -1203,11 +1204,12 @@ Workspace
               turn an experiment on or off, or back to its default, in its own
               store (a workspace's synced settings, or this computer's
               config.json); a person's decision only, agents read experiments
-  flow [list|show|versions|diff] ...    the process agents follow on a ticket: every flow,
+  flow [list|show|versions|diff|moves] ...    the process agents follow on a ticket: every flow,
               one of them, or the one a ticket follows (staple flow --help)
   flow duplicate|draft|discard|propose <flow> ...
               write a draft, or propose a version for a person to publish
   flow publish|restore|adopt|dismiss|scope|remove <flow> ... --person
+  flow move <ref> --to-version V [--stage S] --person
               what agents follow is a person's to decide
 
 Cloud (optional, off until you turn it on — see staple cloud --help)
@@ -2190,6 +2192,13 @@ async function main() {
         console.log(`path   ${[...ctx.ancestors.map((a) => a.identifier), i.identifier].join(" > ")}`);
       }
       // The branch the work lives on (`staple branch`, `staple checkpoint --branch`), only when one is recorded.
+      // Where the ticket is in its flow, only once it is on one.
+      if (ctx.flow) {
+        const { ticketFlowLines } = await import("./commands/flow.js");
+        const [place, ...notices] = ticketFlowLines({ ...ctx, flow: ctx.flow });
+        console.log(`flow   ${versionWords(ctx.flow)} · ${place}`);
+        for (const notice of notices) console.log(`       ${notice}`);
+      }
       const branch = ticketBranch(store, i.id);
       if (branch) console.log(`branch ${branch.name}${branch.base ? ` · base ${branch.base}` : ""}${branch.source === "comment" ? " (from a comment)" : ""}`);
       // A parent's pull requests and its descendants', each with the tickets it is recorded on.
@@ -2796,6 +2805,7 @@ async function main() {
       const change = parentChange!;
       const said = (identifier: string | null) => identifier ?? "top level";
       console.log(line(issue, change.changed ? `  parent ${said(change.from)} -> ${said(change.to)}` : `  parent ${said(change.to)} (unchanged)`));
+      if (issue.flowChanged) console.log(`  ${(await import("./commands/flow.js")).changedWords(issue.flowChanged)}`);
       break;
     }
 

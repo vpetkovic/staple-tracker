@@ -1308,6 +1308,22 @@ const instructionsField = {
     ),
 };
 
+const flowVersionShape = { flowId: z.string(), name: z.string().nullable(), versionId: z.string(), number: z.number().nullable() };
+const flowPlaceShape = z.object({ ...flowVersionShape, stage: z.string(), stageName: z.string().nullable() });
+const flowSourceShape = z.object({ kind: z.string(), ref: z.string().nullable() });
+/** A ticket's place in its flow (`core/ticket-flow.ts`). Absent on a ticket that is on none. */
+const ticketFlowField = {
+  flow: flowPlaceShape.extend({
+    source: flowSourceShape.nullable(),
+    shadowed: z.array(z.object({ ...flowVersionShape, source: flowSourceShape })),
+    round: z.number(), cap: z.number().nullable(), capExtra: z.number(), stateVersion: z.number(),
+  }).optional().describe("Where the ticket is in the flow it is on: the pinned version, its stage and its round of the cap. Absent on a ticket that is on none"),
+  flowChanged: z.object({ from: z.object(flowVersionShape), to: z.object(flowVersionShape), source: flowSourceShape }).optional()
+    .describe("Another flow applies to the ticket now. It stays on `from` until a person moves it"),
+  flowMoved: z.object({ by: z.string(), at: z.string(), from: flowPlaceShape.nullable(), to: flowPlaceShape }).optional()
+    .describe("A person moved the ticket while you hold it: work from `to`"),
+};
+
 /** One plan step (design/plan.md, "Plan steps"): derived, never claimed. */
 const planStepShape = {
   ideaId: z.string(),
@@ -1805,6 +1821,7 @@ server.registerTool(
         .array(z.object(attachmentMetaShape))
         .describe("Files on this issue. Metadata only; the bytes are a separate call."),
       ...instructionsField,
+      ...ticketFlowField,
       crossBlockers: z
         .array(z.object(crossBlockerShape))
         .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),

@@ -3010,6 +3010,21 @@ place that names a flow without a version to give, as one device's removal and a
 can leave, is passed over, and the answer says so. Two flows set on one issue apart both stay: the one
 created first is followed, and the other is reported as hidden.
 
+**What puts a line in a ticket's history.** `stage` and `round` are where the ticket is as the line
+is written, `stateVersion` the version of that place, `session` that of whoever held it, or null.
+
+| `kind` | Written when | `detail` |
+|---|---|---|
+| `enter` | The first claim pins a version and enters its first stage | null |
+| `release` | A claim ends with no outcome: released, stolen, or put back to a ready, unstarted, blocked or gated status by its holder | `from` and `to`, the statuses, and `holder` |
+| `override` | Any other status written past the flow: finished, cancelled, reopened, sent back, a gate answered | the same and `toCategory`; `done` and `cancelled` end the stage |
+| `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, and `holder` |
+
+Only `enter` and `move` write the ticket's flow state; an outcome does as well, once there is one. A
+status that derivation gives a parent writes no line, because every device derives it for itself. A
+new parent, another task type and a blocker leave no line either. Two devices that make the first
+claim apart each keep theirs, and agree on the place.
+
 `refused` rows replicate like any other stage row. A local event does not travel, so without them
 no other device could count refusals.
 
