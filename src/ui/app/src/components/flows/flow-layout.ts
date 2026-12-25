@@ -7,7 +7,8 @@
  *              person gave it (`position`), and only one without a place is given one.
  *   forward    along the row, or over it past the stages it skips.
  *   back       out of the bottom of a stage into one lane under the row, and up into the stage it goes
- *              back to. Every way back to the same stage shares that lane, drawn once.
+ *              back to. Every way back to the same stage shares that lane, drawn once. One out of a stage
+ *              that stands over another goes up and round it instead.
  *   exit       over the row, or under it to an end that sits below. Over a raised stage too, where the
  *              way forward already comes down from it to the same place.
  *
@@ -185,10 +186,13 @@ function crosses(stages: readonly LaidStage[], from: LaidStage, to: LaidStage): 
   return stages.some((stage) => stage !== from && stage !== to && stage.x < right && stage.x + stage.width > left && stage.y < y && bottom(stage) > y);
 }
 
+/** Whether a stage has another straight under it: a line down out of it would run through that one. */
+const stands = (stages: readonly LaidStage[], stage: LaidStage): boolean => stages.some((other) => other !== stage && other.y > stage.y && other.x < centre(stage) && other.x + other.width > centre(stage));
+
 function wayOf(stages: readonly LaidStage[], from: LaidStage, to: LaidStage, line: EdgeLine, joined: boolean): Way {
   const [here, there] = [portY(from), portY(to)];
   const level = Math.abs(here - there) < 4;
-  if (to.x <= from.x) return line === "exit" ? "over" : "under";
+  if (to.x <= from.x) return line === "exit" || stands(stages, from) ? "over" : "under";
   if (level) {
     const between = stages.some((stage) => stage.x > from.x && stage.x < to.x && Math.abs(portY(stage) - here) < 4);
     return line === "exit" || between || joined ? "over" : "straight";
@@ -416,7 +420,12 @@ function labelAt(edge: Edge, points: readonly Point[], ports: Ports, start?: num
   const [first, second, third] = points as [Point, Point, Point | undefined];
   if (way === "straight") return { x: (first.x + second.x) / 2, y: first.y - 11, anchor: "middle", width: to.x - from.x - from.width, tight: true };
   if (way === "drop") return { x: start!, y: first.y - 11, anchor: "start", width };
-  if (way === "rise") return { x: first.x - 6, y: (first.y + second.y) / 2, anchor: "end", width: Math.min(width, 132 + chipWidth(wayChip(edge))) };
+  if (way === "rise") {
+    const room = Math.min(width, 132 + chipWidth(wayChip(edge)));
+    // Another line at the top of the stage, close on the left, would run through the words.
+    const crowded = [...ports].some(([key, x]) => key.startsWith(`${from.id}:top:`) && x < first.x && x > first.x - 6 - room);
+    return { x: first.x + (crowded ? 6 : -6), y: (first.y + second.y) / 2, anchor: crowded ? "start" : "end", width: room };
+  }
   if (way === "over") return { x: (second.x + third!.x) / 2, y: second.y, anchor: "middle", width };
   // Another line down the same side, close on the right, would run through the words.
   const crowded = [...ports].some(([key, x]) => key.startsWith(`${from.id}:bottom:`) && x > first.x && x < first.x + 7 + width);

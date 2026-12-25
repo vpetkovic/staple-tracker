@@ -81,7 +81,7 @@ export function EditToolbar({ editor, onPanel }: { editor: FlowEditor; /** Opens
       </div>
       <span className="ml-auto flex shrink-0 items-center gap-2.5">
         <Problems editor={editor} />
-        {editor.unsaved ? <span className="text-label text-text-tertiary max-lg:hidden" data-unsaved="">Unsaved changes</span> : null}
+        {editor.unsaved ? <span className="text-label text-text-tertiary max-xl:hidden" data-unsaved="">Unsaved changes</span> : null}
         {onPanel ? <Button variant="ghost" size="icon-sm" className={cn(TAP, "size-7")} aria-label="Show the settings" title="Show the settings" onClick={onPanel}><PanelRight aria-hidden /></Button> : null}
       </span>
     </div>
