@@ -758,19 +758,6 @@ export function App() {
   const showAllTasks = useCallback(() => showTasksOf([]), [showTasksOf]);
 
   /**
-   * A saved filter opened from the palette (lib/session.ts `openAddress`): its filters replace
-   * that view's in this workspace, then the page goes there. Through `goToView`, so the trip
-   * is the same navigation any view switch is (a history step when the view changes).
-   */
-  const openAddress = useCallback(
-    (target: { view: ViewName; filters: FilterState }) => {
-      setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, filterScopeView(target.view, unified)), target.filters));
-      goToView(target.view);
-    },
-    [ws, goToView, unified],
-  );
-
-  /**
    * SWITCHING WORKSPACE KEEPS THE PAGE — `afterWorkspaceSwitch` in lib/session-url.ts. The
    * view stays (except Usage, which is in no workspace and gives way to Tasks); the milestone
    * focus (a milestone of the workspace being left) does not; the filters are the target
@@ -793,6 +780,22 @@ export function App() {
     if (switchFrom.current.hubMode) rememberLastWorkspace(landing.ws);
     if (next) rememberWorkspace(next);
   }, []);
+
+  /**
+   * A saved filter opened from the palette, or the tickets behind a figure (lib/session.ts
+   * `openAddress`): its filters replace that view's in this workspace, or in the one it names,
+   * then the page goes there. Through `goToView`, so the trip
+   * is the same navigation any view switch is (a history step when the view changes).
+   */
+  const openAddress = useCallback(
+    (target: { view: ViewName; filters: FilterState; ws?: string }) => {
+      const scope = target.ws ?? ws;
+      if (scope !== ws) setWs(scope);
+      setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(scope, filterScopeView(target.view, unified)), target.filters));
+      goToView(target.view);
+    },
+    [ws, setWs, goToView, unified],
+  );
 
   /**
    * lib/session.ts `openHorizon`: Plan's Horizons lens, landing on the horizon. Planning is the

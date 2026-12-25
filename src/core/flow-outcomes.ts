@@ -317,12 +317,14 @@ function noteIn(note: string | null | undefined): string | null {
   return text === "" ? null : text;
 }
 
-function failing({ place, kind, target }: Plan, { gates }: StageEvaluation): GateResult[] {
-  const open = gates.filter(({ state }) => state !== "met");
-  const forward = flowBlock("outcome", kind)?.line === "forward" || (target !== null && categoryAt(target) === "done");
-  if (forward) return open;
-  const mandatory = mandatoryGates(place.stage.kind).map(({ id }) => id);
-  return open.filter(({ gate }) => mandatory.includes(gate));
+const failing = ({ place, kind, target }: Plan, { gates }: StageEvaluation): GateResult[] =>
+  gatesHolding(kind, place.stage.kind, target, gates).filter(({ state }) => state !== "met");
+
+/** Which of the gates judged at a stage hold an outcome of this kind that leads to `target`. */
+export function gatesHolding<G extends { readonly gate: string }>(kind: string, stageKind: string, target: StageBlock | null, gates: readonly G[]): readonly G[] {
+  if (flowBlock("outcome", kind)?.line === "forward" || (target !== null && categoryAt(target) === "done")) return gates;
+  const mandatory = mandatoryGates(stageKind).map(({ id }) => id);
+  return gates.filter(({ gate }) => mandatory.includes(gate));
 }
 
 function refusalFor({ place: { row, stage }, name, refused }: Plan, { round }: StageEvaluation, failed: readonly GateResult[]): StapleError {

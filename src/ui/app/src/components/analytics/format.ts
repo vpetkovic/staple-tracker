@@ -27,6 +27,15 @@ export function formatHours(hours: number): string {
   return `${formatNumber(hours / 24)} days`;
 }
 
+/** Hours to the minute, as a clock says them: "6m", "3h 40m", "2d 4h". */
+export function formatSpan(hours: number): string {
+  const minutes = Math.round(hours * 60);
+  if (minutes < 1) return "under 1m";
+  if (minutes < 60) return `${minutes}m`;
+  const [whole, rest, units] = minutes < 24 * 60 ? [Math.floor(minutes / 60), minutes % 60, ["h", "m"]] as const : [Math.floor(Math.round(hours) / 24), Math.round(hours) % 24, ["d", "h"]] as const;
+  return `${whole}${units[0]}${rest ? ` ${rest}${units[1]}` : ""}`;
+}
+
 /** Agent-hours and effort totals never switch to days: "633 h", "1,619 h". */
 export function formatEffortHours(hours: number): string {
   return `${hours < 10 ? formatNumber(hours, 1) : Math.round(hours).toLocaleString("en-US")} h`;

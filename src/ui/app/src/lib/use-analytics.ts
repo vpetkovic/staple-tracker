@@ -18,6 +18,7 @@ import { useResource, type Resource } from "./useStaple";
 import {
   fetchAnalytics,
   fetchCostModel,
+  fetchFlowInsights,
   fetchRoi,
   fetchRoiTickets,
   saveCostModel as postCostModel,
@@ -25,6 +26,8 @@ import {
   type AnalyticsReport,
   type CostModelResponse,
   type CostModelWrite,
+  type FlowAsk,
+  type FlowsReport,
   type RoiResponse,
   type RoiTicketsResponse,
 } from "./analytics-api";
@@ -82,6 +85,11 @@ function useLiveRead<T>(fetcher: () => Promise<T>, key: string, onAuthError: (er
 
 export function useAnalytics(query: AnalyticsQuery, onAuthError: (error: AuthError) => void): Resource<AnalyticsReport> {
   return useLiveRead(() => fetchAnalytics(query), keyOf(query), onAuthError);
+}
+
+/** The Flows lens' figures. Pass `ask: null` while the lens is closed, and nothing is fetched. */
+export function useFlowInsights(ask: FlowAsk | null, query: AnalyticsQuery, onAuthError: (error: AuthError) => void): Resource<FlowsReport | null> {
+  return useLiveRead(() => (ask === null ? Promise.resolve(null) : fetchFlowInsights(query, ask)), `${JSON.stringify(ask)}|${keyOf(query)}`, onAuthError);
 }
 
 export function useRoi(query: AnalyticsQuery, onAuthError: (error: AuthError) => void): Resource<RoiResponse> {

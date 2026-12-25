@@ -49,7 +49,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
-import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
+import { readAnalytics, readFlowInsights, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
 import { withRenumberAcknowledged } from "../core/identifier-moves.js";
@@ -6101,6 +6101,18 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // The person's agent-type rules come from the one cost model, wherever it is saved.
         const rules = costModelFor(scope).model.roleMapping.rules;
         json(res, 200, readAnalytics(scope, analyticsQuery(url.searchParams), rules));
+        return;
+      }
+
+      /**
+       * How tickets moved through the flows people made (`FlowsReport`): the lens's query, and `flow`
+       * (`<workspace>:<flow id>`) and `version` to narrow it. Replicated stage history and attempts only.
+       */
+      if (url.pathname === "/api/analytics/flows") {
+        const { searchParams } = url;
+        json(res, 200, readFlowInsights(analyticsScope(searchParams.get("scope")), {
+          ...analyticsQuery(searchParams), flow: searchParams.get("flow") ?? undefined, version: searchParams.get("version") ?? undefined,
+        }));
         return;
       }
 

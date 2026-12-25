@@ -376,9 +376,10 @@ export interface StapleSession {
    * Open a saved filter (lib/saved-filters.ts): go to `view` with exactly these filters and
    * this search, in the workspace on screen. The filters are written into that view's scope
    * whichever view is on screen, as `focusProject` writes the Tasks scope, and the trip is a
-   * history step when it changes the view, like any other view switch.
+   * history step when it changes the view, like any other view switch. `ws` goes to another
+   * workspace with it ("" for all of them).
    */
-  openAddress: (target: { view: ViewName; filters: FilterState }) => void;
+  openAddress: (target: { view: ViewName; filters: FilterState; ws?: string }) => void;
 
   /**
    * "" means every workspace, and is only reachable in hub mode. It is its OWN state:

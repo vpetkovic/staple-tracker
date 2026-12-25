@@ -80,6 +80,7 @@ import { labEnabled } from "@/lib/labs";
 import { ReviewTasksToggle, useHideReviewTasks, withoutReviewTasks } from "@/components/review/ReviewTasksToggle";
 import { isReviewTask } from "@/components/review/review-task";
 import { useFilterLeadSlot } from "@/lib/filter-lead-slot";
+import { TICKETS_DIMENSION } from "@/lib/ticket-set";
 import { applyMine, otherMembersRule, useMembersCache, useMineReason, useMineToggle } from "@/lib/members";
 
 export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
@@ -528,14 +529,16 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
    * left out of the list. Only where coordination is on and some are listed (progressive disclosure).
    */
   const [hideReview, setHideReview] = useHideReviewTasks(session.ws);
+  // A figure's own tickets are all shown: neither of the two standing choices below takes one out.
+  const exact = (filters.dims[TICKETS_DIMENSION]?.length ?? 0) > 0;
   const reviewCount = useMemo(
     () => (labEnabled(session.labs, "coordination", session.ws) ? filtered.filter((row) => isReviewTask(row.issue)).length : 0),
     [filtered, session.labs, session.ws],
   );
-  const listed = useMemo(() => withoutReviewTasks(filtered, hideReview && reviewCount > 0).rows, [filtered, hideReview, reviewCount]);
+  const listed = useMemo(() => withoutReviewTasks(filtered, hideReview && reviewCount > 0 && !exact).rows, [filtered, hideReview, reviewCount, exact]);
 
   const [mine, setMine] = useMineToggle(session.ws);
-  const mineReason = useMineReason(members, session.issues.data, filters.showDone);
+  const mineReason = useMineReason(members, session.issues.data, filters.showDone) && !exact;
   // The switch leads the filter line: the desk's Toolbar, or the phone's quick-filter strip.
   const mineSlot = useFilterLeadSlot();
   const mineSplit = useMemo(() => applyMine(members, mineReason, mine, listed), [members, mineReason, mine, listed]);

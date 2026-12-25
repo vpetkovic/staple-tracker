@@ -3,16 +3,17 @@
  *
  * It reads every workspace registered here, so it sits at the foot of the rail with the other
  * things about the computer, and it carries its OWN two filters: the period (presets or a custom
- * range) and the workspace (all, or one). Three lenses beside the page name, the way Plan has
- * them: OVERVIEW (delivery, capacity, speed, reliability), RETURN (the return on AI spend) and
- * ESTIMATES (how estimates compare with the time work took).
+ * range) and the workspace (all, or one). Four lenses beside the page name, the way Plan has
+ * them: OVERVIEW (delivery, capacity, speed, reliability), RETURN (the return on AI spend),
+ * ESTIMATES (how estimates compare with the time work took) and FLOWS (how tickets move through the
+ * flows people made), which adds a control of its own: the flow and its version.
  *
  * On a phone the lenses and both filters live in the shell's header row, beside the page name,
- * and stay there while the page scrolls. Switching lens keeps each lens's own scroll position.
+ * and stay there while the page scrolls; the flow leads its own lens. Switching lens keeps each lens's own scroll position.
  *
  * Every lens reads the real routes for one query (`period.ts`, `toQuery`): the shell reads
- * `/api/analytics` (`useAnalytics`) for the period picker and the empty state, and the Overview
- * adds `/api/analytics/roi` (`useRoi`) for its Return tile. A new period or workspace keeps the
+ * `/api/analytics` (`useAnalytics`) for the period picker and the empty state, the Overview
+ * adds `/api/analytics/roi` (`useRoi`) for its Return tile, and Flows `/api/analytics/flows`. A new period or workspace keeps the
  * previous figures on screen, dimmed, until the new ones land.
  */
 import { CalendarRange, Check, ChevronDown, Layers } from "lucide-react";
@@ -26,25 +27,31 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenu
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tabs } from "@/components/ui/tabs";
 import { DetailTabStrip } from "@/detail/tabs/DetailTabStrip";
-import type { AnalyticsQuery, AnalyticsReport } from "@/lib/analytics-api";
+import type { AnalyticsQuery, AnalyticsReport, FlowAsk } from "@/lib/analytics-api";
 import type { AuthError } from "@/lib/api";
 import { replaceUrl, whenHistoryIsFree } from "@/lib/back-to-close";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { useSession, type AnalyticsLanding } from "@/lib/session";
-import { useAnalytics, useRoi } from "@/lib/use-analytics";
+import { emptyFilters, withDimension, withShowDone } from "@/lib/filters";
+import { TICKETS_DIMENSION, ticketSetValue } from "@/lib/ticket-set";
+import { useAnalytics, useFlowInsights, useRoi } from "@/lib/use-analytics";
 import { cn } from "@/lib/utils";
 import { EstimatesLens } from "./EstimatesLens";
+import { answersFlows } from "./flows-data";
+import { FlowPicker } from "./FlowPicker";
+import { FlowsLens } from "./FlowsLens";
 import { OverviewBoard } from "./OverviewBoard";
 import { answers, isEmptyScope } from "./overview-data";
 import { isRange, toQuery, todayKey, type PeriodAsk, type PeriodPreset } from "./period";
 import { ReturnLens } from "./ReturnLens";
 
-export type Lens = "overview" | "return" | "estimates";
+export type Lens = "overview" | "return" | "estimates" | "flows";
 
 const LENSES: readonly { id: Lens; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "return", label: "Return" },
   { id: "estimates", label: "Estimates" },
+  { id: "flows", label: "Flows" },
 ];
 const PRESETS: readonly { id: Exclude<PeriodPreset, "custom">; label: string; short: string }[] = [
   { id: "7d", label: "Last 7 days", short: "7d" },
@@ -82,6 +89,15 @@ export function openingLens(search: string, landing: AnalyticsLanding | null): L
   return LENSES.some((item) => item.id === value) ? (value as Lens) : "overview";
 }
 
+/** The Flows lens' flow and version in the address. */
+const FLOW_PARAMS = { flow: "lens-flow", version: "lens-version" } as const;
+function openingFlow(search: string): FlowAsk {
+  const params = new URLSearchParams(search);
+  const flow = params.get(FLOW_PARAMS.flow);
+  const version = params.get(FLOW_PARAMS.version);
+  return flow ? { flow, ...(version ? { version } : {}) } : {};
+}
+
 /** The workspace to open on: the landing's, else the address's, when this hub has it; otherwise every workspace. */
 export function openingWorkspace(search: string, landing: AnalyticsLanding | null, workspaces: readonly { slug: string }[], hub: boolean): string {
   const value = landing ? landing.workspace : (new URLSearchParams(search).get("workspace") ?? "");
@@ -95,6 +111,12 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
   const [lens, setLens] = useState<Lens>(() => openingLens(window.location.search, landing));
   const [period, setPeriod] = useState<PeriodAsk>(readPeriod);
   const [ws, setWs] = useState<string>(() => openingWorkspace(window.location.search, landing, session.workspaces, hub));
+  const [flow, setFlow] = useState<FlowAsk>(() => openingFlow(window.location.search));
+  /** Another workspace's flow is not one of this one's. */
+  const chooseWorkspace = (next: string) => {
+    setWs(next);
+    if (next && !flow.flow?.startsWith(`${next}:`)) setFlow({});
+  };
   // A landing asked for while the page is already open (the palette's "Go to Estimates" from Analytics).
   const landed = useRef(landing?.seq ?? 0);
   useEffect(() => {
@@ -118,10 +140,11 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
       url.searchParams.set("period", period.preset);
       for (const key of ["from", "to"] as const) period.preset === "custom" && period[key] ? url.searchParams.set(key, period[key]) : url.searchParams.delete(key);
       ws ? url.searchParams.set("workspace", ws) : url.searchParams.delete("workspace");
+      for (const key of ["flow", "version"] as const) lens === "flows" && flow[key] ? url.searchParams.set(FLOW_PARAMS[key], flow[key]) : url.searchParams.delete(FLOW_PARAMS[key]);
       for (const stale of ["overview-layout", "return-layout"]) url.searchParams.delete(stale);
       replaceUrl(url.toString());
     });
-  }, [lens, period, ws]);
+  }, [lens, period, ws, flow]);
 
   const key = periodKey(period);
   // The same period and workspace, as the query the routes take. A page left open past midnight moves on to the new day.
@@ -132,7 +155,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
 
   // Each lens keeps its own place: switching away and back lands where you were.
   const scroller = useRef<HTMLDivElement>(null);
-  const places = useRef<Record<Lens, number>>({ overview: 0, return: 0, estimates: 0 });
+  const places = useRef<Record<Lens, number>>({ overview: 0, return: 0, estimates: 0, flows: 0 });
   const chooseLens = (next: Lens) => {
     if (scroller.current) places.current[lens] = scroller.current.scrollTop;
     setLens(next);
@@ -167,19 +190,33 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
   const slot = usePhoneHeaderSlot();
   const hubMode = session.mode === "hub";
   const data = report.data;
-  const stale = data !== undefined && !answers(data, query, hubMode);
+  const insights = useFlowInsights(lens === "flows" ? flow : null, query, onAuthError);
+  const flows = insights.data ?? undefined;
+  const flowsStale = flows !== undefined && !answersFlows(flows, query, flow, hubMode);
+  const reportStale = data !== undefined && !answers(data, query, hubMode);
+  const stale = lens === "flows" ? flowsStale : reportStale;
 
   const compact = slot !== null;
+  const flowPicker = lens === "flows" && flows?.flows.length ? <FlowPicker flows={flows.flows} value={flow} onChange={setFlow} className={cn(CONTROL, "max-w-[min(18rem,100%)]")} /> : null;
   const tabs = <DetailTabStrip sheet={compact} compact label="Analytics lens" items={LENSES} active={lens} />;
   const filters = (
     <>
-      {hub ? <WorkspaceFilter value={ws} onChange={setWs} workspaces={session.workspaces} compact={compact} /> : null}
-      {lens === "estimates" ? null : <PeriodPicker value={period} onChange={setPeriod} compact={compact} resolved={data && !stale ? { from: data.period.from, to: data.period.to } : null} />}
+      {hub ? <WorkspaceFilter value={ws} onChange={chooseWorkspace} workspaces={session.workspaces} compact={compact} /> : null}
+      {compact ? null : flowPicker}
+      {lens === "estimates" ? null : <PeriodPicker value={period} onChange={setPeriod} compact={compact} resolved={data && !reportStale ? { from: data.period.from, to: data.period.to } : null} />}
     </>
   );
 
+  /** Tasks with exactly these tickets, in a workspace that has them all. */
+  const openTickets = (label: string, tickets: readonly string[]) => {
+    const covers = !hub || session.ws === "" || session.ws === ws;
+    session.openAddress({ view: "tree", filters: withDimension(withShowDone(emptyFilters(), true), TICKETS_DIMENSION, [ticketSetValue(label, tickets)]), ...(covers ? {} : { ws }) });
+  };
+
   const body: ReactNode =
-    lens === "estimates" ? (
+    lens === "flows" ? (
+      <FlowsLens report={flows} problem={insights.error && (!flows || flowsStale) ? insights.error : null} onRetry={insights.reload} period={period} onOpenTickets={openTickets} onOpenTicket={session.open} />
+    ) : lens === "estimates" ? (
       <EstimatesLens workspace={ws} workspaces={session.workspaces} onChooseWorkspace={setWs} onAuthError={onAuthError} version={session.version} />
     ) : (
       <PageState report={data} error={report.error} stale={stale} onRetry={report.reload}>
@@ -208,8 +245,12 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
             <div className="ml-auto flex min-w-0 items-center gap-2">{filters}</div>
           </div>
         )}
-        <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto transition-opacity", stale && lens !== "estimates" && "opacity-60")} aria-busy={stale || report.loading} data-analytics-scroll>
-          <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">{body}</div>
+        <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto transition-opacity", stale && lens !== "estimates" && "opacity-60")} aria-busy={stale || (lens === "flows" ? insights : report).loading} data-analytics-scroll>
+          <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">
+            {/* The header row of a phone has no room for a third control: it leads the lens, and stays while the page scrolls. */}
+            {compact && flowPicker ? <div className="sticky top-0 z-10 -mx-3 -mt-3 mb-3 flex border-b bg-card px-3 py-2">{flowPicker}</div> : null}
+            {body}
+          </div>
         </div>
       </div>
     </Tabs>

@@ -37,6 +37,7 @@ import {
 import { clearFilters, UNASSIGNED, withDimension, type FilterState } from "@/lib/filters";
 import { useSession } from "@/lib/session";
 import { configuredKindOrder, configuredStatusOrder, statusCategory } from "@/lib/settings";
+import { TICKETS_DIMENSION } from "@/lib/ticket-set";
 import type { IssueRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { chipPhrase } from "./chip-words";
@@ -381,8 +382,8 @@ export function FilterChipStrip({
             data-filter-chip={chip.dimension}
             className="flex shrink-0 items-center rounded-full border bg-surface-selected max-md:h-9"
           >
-            {chip.dimension === "text" ? (
-              // The search chip has no menu to reopen: the search box is already on screen.
+            {chip.dimension === "text" || chip.dimension === TICKETS_DIMENSION ? (
+              // Neither has a menu to reopen: the search box is on screen, and a set of tickets came as it is.
               <span className="flex h-7 items-center pl-3 text-[12px] max-md:h-11 max-md:text-[14px]">{body}</span>
             ) : (
               <FilterMenu rows={rows} state={filters} context={context} onChange={setFilters} openAt={chip.dimension}>

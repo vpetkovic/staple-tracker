@@ -16,8 +16,11 @@
  * and End jump to the ends, Escape clears it. The readout is said once, through one polite live
  * region beside the plot; the visible tooltip is hidden from assistive technology so it is not
  * read a second time.
+ *
+ * `onOpen` makes a column with something in it open what is behind it: a click, a second tap (the
+ * first one reads it), or Enter on the active slot.
  */
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ChartLegend, ChartTooltip, tooltipAnchor, type ChartSeries } from "./chart-parts";
 import { formatNumber, niceTicks } from "./format";
@@ -39,6 +42,8 @@ export function ColumnChart({
   totalLabel = "Total",
   ariaLabel,
   legend = true,
+  onOpen,
+  openHint = "Press Enter to open one.",
   className,
 }: {
   series: readonly ChartSeries[];
@@ -50,10 +55,15 @@ export function ColumnChart({
   /** The chart in a sentence, for a screen reader: what it shows and its headline. */
   ariaLabel: string;
   legend?: boolean;
+  onOpen?: (point: ColumnPoint) => void;
+  /** How a keyboard opens a column, said after how it reads one. */
+  openHint?: string;
   className?: string;
 }) {
   const [active, setActive] = useState<number | null>(null);
   const hintId = useId();
+  /** The slot a finger has read, so its next tap there opens it. */
+  const tapped = useRef<number | null>(null);
   const totals = points.map((point) => series.reduce((sum, item) => sum + (point.values[item.id] ?? 0), 0));
   // A chart of counts gets whole-number ticks; any other axis gets as many decimals as its step needs,
   // so two gridlines never wear the same label.
@@ -64,6 +74,9 @@ export function ColumnChart({
   const current = active !== null ? points[active] : undefined;
   const tickOrder = new Map(points.flatMap((point, index) => (point.tick ? [index] : [])).map((index, order) => [index, order]));
   const crowded = tickOrder.size > 6;
+  const open = (index: number | null): void => {
+    if (onOpen && index !== null && (totals[index] ?? 0) > 0) onOpen(points[index]!);
+  };
   const readout =
     current && active !== null
       ? {
@@ -90,7 +103,7 @@ export function ColumnChart({
         </div>
         <div className="min-w-0 flex-1">
           <div
-            role="img"
+            role={onOpen ? "group" : "img"}
             aria-label={ariaLabel}
             aria-describedby={hintId}
             tabIndex={0}
@@ -101,8 +114,12 @@ export function ColumnChart({
             onPointerLeave={(event) => {
               if (event.pointerType !== "touch") setActive(null);
             }}
-            onBlur={() => setActive(null)}
+            onBlur={() => {
+              tapped.current = null;
+              setActive(null);
+            }}
             onKeyDown={(event) => {
+              if (event.key === "Enter") open(active);
               const next = stepSlot(active, event.key, points.length);
               if (next === undefined) return;
               event.preventDefault();
@@ -116,9 +133,14 @@ export function ColumnChart({
               {points.map((point, index) => (
                 <div
                   key={point.key}
-                  className={cn("relative flex h-full min-w-0 flex-1 items-end justify-center", active === index && "bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)]")}
+                  className={cn("relative flex h-full min-w-0 flex-1 items-end justify-center", onOpen && (totals[index] ?? 0) > 0 && "cursor-pointer", active === index && "bg-[color-mix(in_oklab,var(--foreground)_5%,transparent)]")}
                   onPointerEnter={() => setActive(index)}
                   onPointerDown={() => setActive(index)}
+                  onClick={(event) => {
+                    const touch = (event.nativeEvent as PointerEvent).pointerType === "touch";
+                    if (!touch || tapped.current === index) open(index);
+                    tapped.current = index;
+                  }}
                   data-slot-index={index}
                   data-active={active === index ? "" : undefined}
                 >
@@ -140,7 +162,7 @@ export function ColumnChart({
             </div>
             {readout && active !== null ? <ChartTooltip {...readout} className="top-1" style={tooltipAnchor(active, points.length)} /> : null}
           </div>
-          <p id={hintId} className="sr-only">Use the left and right arrow keys to read each column.</p>
+          <p id={hintId} className="sr-only">Use the left and right arrow keys to read each column.{onOpen ? ` ${openHint}` : ""}</p>
           <p aria-live="polite" className="sr-only" data-chart-readout>
             {readout ? slotReadout(readout) : ""}
           </p>
