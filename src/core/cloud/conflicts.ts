@@ -142,7 +142,8 @@ import { resourcePayload, stackPayload, type ResourceRow } from "../integrations
 import { settleIncomingAttempt } from "./apply-attempts.js";
 import { ATTEMPT_END_FIELDS, settledByApplyRule } from "./attempt-ends.js";
 import { TICKET_FLOW_FIELDS } from "./flow-fold.js";
-import { isFlowEntity, readFlowRow, ticketFlowFrom, ticketFlowUnit } from "../flow-records.js";
+import { isFlowEntity, readFlowRow, ticketFlowFrom, ticketFlowUnit, type TicketFlowState } from "../flow-records.js";
+import { settlePlace } from "../ticket-flow.js";
 import { positionOf } from "./quarantine.js";
 import type { RemoteOperation } from "./wire.js";
 
@@ -1734,6 +1735,13 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
         payload,
         actor,
       });
+    }
+
+    const [here, there] = ticketFlow ? [conflict.localValue, conflict.remoteValue].map(ticketFlowFrom) : [];
+    if (here?.flowStage && there?.flowStage) {
+      const { flowVersionId, flowStage } = chosen as TicketFlowState;
+      const choseHere = here.flowVersionId === flowVersionId && here.flowStage === flowStage;
+      settlePlace(new WorkspaceStore(db, "", ""), conflict.entityId, choseHere ? there : here, actor);
     }
 
     let resolution: ResolutionEvent | null = null;

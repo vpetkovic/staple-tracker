@@ -259,6 +259,20 @@ export function movePlace(store: WorkspaceStore, before: FlowRow, next: { flowId
   return state;
 }
 
+/**
+ * A person chose between two places the ticket reached apart. The choice is a move from the one turned
+ * down: a change of place without a line would read, on every device, as one still on its way.
+ */
+export function settlePlace(store: WorkspaceStore, issueId: string, turnedDown: TicketFlowState, actor: string | null): void {
+  const row = flowRow(store.db, issueId);
+  if (!onFlow(row)) return;
+  const { flowId, flowVersionId, flowStage } = ticketFlowState(store.db, issueId)!;
+  const to = placeOf(store.db, flowId!, flowVersionId!, flowStage!).flow?.stages.find(({ id }) => id === flowStage);
+  addHeldLine(store, row, "move", actor, {
+    from: { flowId: turnedDown.flowId, versionId: turnedDown.flowVersionId, stage: turnedDown.flowStage }, settled: true, ...askedAtEntry(to, factsOf(row)),
+  }, { stage: turnedDown.flowStage!, toStage: flowStage! });
+}
+
 // ------------------------------------------------------------------------- reads
 
 /** A version as a person names it. The number and the name are null while this device does not hold the version. */

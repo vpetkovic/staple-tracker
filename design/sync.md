@@ -3026,9 +3026,11 @@ is written, `stateVersion` the version of that place, `session` that of whoever 
 | `enter` | The first start pins a version and enters its first stage: a claim, or a status in the active or review category | null for a claim, else `from` (null for a ticket born so) and `to`, the statuses |
 | `release` | A claim ends with no outcome: released, stolen, or put back to a ready, unstarted, blocked or gated status by its holder | `from` and `to`, the statuses, and `holder` |
 | `override` | Any other status written past the flow: finished, cancelled, reopened (by a claim too), sent back, a gate answered, or given back with nobody holding it | the same and `toCategory`; `done` and `cancelled` end the stage |
-| `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, and `holder` |
+| `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at. Deciding a contested place writes one too, from the place turned down | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, `holder`, and `settled` for a decision |
+| `claim` | An agent takes the ticket after its first start: another one, a takeover, or its holder in another session | null, or the session's stamp |
 
-Only `enter` and `move` write the ticket's flow state; an outcome does as well, once there is one. A
+Every line about a holder carries what is known of its session: `process`, `sharedSession` and
+`provider`. Only `enter` and `move` write the ticket's flow state; an outcome does as well, once there is one. A
 status that derivation gives a parent writes no line, because every device derives it for itself. A
 new parent, another task type and a blocker leave no line either. Two devices that start a ticket
 apart each keep their line, and agree on the place. A ticket was started before when it has a

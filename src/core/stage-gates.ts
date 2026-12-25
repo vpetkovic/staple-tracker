@@ -137,9 +137,11 @@ const stays = (line: Line): boolean => line.kind === "move" && line.stage === li
  */
 function visitOf(history: readonly Line[], { flowStage: stage, flowRound: round, flowStateVersion }: TicketFlowState): Visit | null {
   const arrivals = history.filter(arrives);
-  const last = arrivals.at(-1);
-  if (!last || (last.toStage ?? last.stage) !== stage || history.at(-1)!.stateVersion < flowStateVersion!) return null;
-  const entry = arrivals.filter((line) => !stays(line)).at(-1) ?? last;
+  // Two devices can each have taken it somewhere from the same place: the line that led here is the one.
+  const here = arrivals.filter((line) => (line.toStage ?? line.stage) === stage);
+  const last = here.at(-1);
+  if (!last || last.stateVersion < arrivals.at(-1)!.stateVersion || history.at(-1)!.stateVersion < flowStateVersion!) return null;
+  const entry = here.filter((line) => !stays(line)).at(-1) ?? last;
   const left = arrivals.some((line) => line.kind !== "enter" && line !== entry && line.stage === stage && line.toStage !== stage && line.round === round);
   return {
     since: entry.at, detail: last.detail,
