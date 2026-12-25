@@ -300,8 +300,8 @@ Only a person can withdraw a verdict. Before advancing a gated flow,
 read `check_flow_gate` for blockers and skipped checks.
 
 Record a review, a check you ran or the answer to a finding with
-`record_flow_evidence` (`staple flow review|evidence|finding`), on any
-ticket, held or not. A reviewer records its own review. The record carries
+`record_flow_evidence` (on the CLI, `staple flow --help`), on any ticket,
+held or not. A reviewer records its own review. The record carries
 the session that wrote it, so a review from your own sub-agent reads as
 yours. A finding you file as a ticket still needs `create_task` with
 `found_in`; name that ticket in the finding's `ticket`.

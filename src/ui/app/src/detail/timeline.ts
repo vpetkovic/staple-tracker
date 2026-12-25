@@ -439,6 +439,9 @@ function runSummary(entries: TimelineEntry[]): string {
   return `${first.summary} × ${entries.length}`;
 }
 
+/** A recorded review, check or answer says what it came to, so only two that came to the same fold. */
+const sameOutcome = (one: TimelineEntry, other: TimelineEntry): boolean => !one.eventKind?.endsWith("_recorded") || one.summary === other.summary;
+
 /** Fold one day at a time. A comment always breaks a run, even from the same person. */
 export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun[] {
   const groups: TimelineEntry[][] = [];
@@ -447,7 +450,7 @@ export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun
     const previous = group?.[0];
     if (
       group && previous && entry.kind !== "comment" &&
-      previous.kind === entry.kind && previous.eventKind === entry.eventKind &&
+      previous.kind === entry.kind && previous.eventKind === entry.eventKind && sameOutcome(previous, entry) &&
       previous.actor === entry.actor && previous.member?.memberId === entry.member?.memberId
     ) {
       group.push(entry);

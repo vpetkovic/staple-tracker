@@ -41,7 +41,9 @@ describe("timeline runs", () => {
     const events = ([["review_recorded", { verdict: "pass" }], ["review_recorded", { verdict: "changes" }], ["evidence_recorded", { exitCode: 0 }],
       ["evidence_recorded", { exitCode: 2 }], ["finding_recorded", { number: 3, disposition: "fix-here" }]] as const)
       .map(([kind, payload], seq) => ({ kind, seq, actor: "Ada", createdAt: entry("11").at, payload }));
-    expect(buildTimeline({ comments: [], revisions: [], events }).map((item) => item.summary)).toEqual([
+    const items = buildTimeline({ comments: [], revisions: [], events });
+    // One person's, one after the other: a failed check never folds into a passed one.
+    expect(foldTimelineRuns(items).map((run) => run.summary)).toEqual([
       "recorded a review: pass", "recorded a review: changes needed", "recorded a check that passed", "recorded a check that failed (exit 2)",
       "answered finding 3 of a review: fix here",
     ]);

@@ -3461,9 +3461,9 @@ async function main() {
     /** `staple flow` — a ticket's reviews, checks and findings (src/commands/flow-records.ts). */
     case "flow": {
       const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
-      const [verb, ...args] = rest;
+      const [verb = "", ...args] = rest;
       if (isFlowRecordVerb(verb)) return runFlowRecordCommand(verb, args);
-      throw new StapleError("validation", `${verb === undefined || verb.startsWith("-") ? "staple flow needs a subcommand" : `Unknown subcommand "${verb}"`}. Use: review, evidence, finding. See staple flow --help.`);
+      throw new StapleError("validation", `${verb === "" || verb.startsWith("-") ? "staple flow needs a subcommand" : `Unknown subcommand "${verb}"`}. Use: review, evidence, finding. See staple flow --help.`);
     }
 
     case "branch": {

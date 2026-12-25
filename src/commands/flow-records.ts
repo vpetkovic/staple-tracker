@@ -48,7 +48,7 @@ const VERBS: Readonly<Record<string, Verb>> = {
   },
 };
 
-export const isFlowRecordVerb = (verb: string | undefined): verb is string => verb !== undefined && Object.hasOwn(VERBS, verb);
+export const isFlowRecordVerb = (verb: string): boolean => Object.hasOwn(VERBS, verb);
 
 export function runFlowRecordCommand(verb: string, rest: string[]): void {
   const { usage, required, options, write } = VERBS[verb]!;
