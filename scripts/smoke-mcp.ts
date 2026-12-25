@@ -118,7 +118,8 @@ try {
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
   // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
-  assert(tools.tools.length === 119, `tools/list exposes ${tools.tools.length} tools`);
+  // Taking back a mistaken comment adds retract_comment and the app-only restore_comment: 121.
+  assert(tools.tools.length === 121, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -1016,7 +1017,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 119,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 121,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 

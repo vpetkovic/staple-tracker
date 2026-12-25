@@ -191,7 +191,9 @@ function RailIcon({ entry }: { entry: TimelineEntry }) {
                     ? ShieldCheck
                     : entry.summary.includes("queue")
                       ? ListOrdered
-                      : Sparkles));
+                      : entry.summary.includes("comment")
+                        ? MessageSquare
+                        : Sparkles));
   return <Icon aria-hidden className={cn("size-3.5", entry.kind === "checkpoint" ? "text-foreground" : "text-text-tertiary")} />;
 }
 
