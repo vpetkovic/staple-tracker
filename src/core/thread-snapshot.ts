@@ -475,7 +475,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
         .prepare(
           `SELECT d.issue_id, v.body FROM documents d
              JOIN document_revisions v ON v.issue_id = d.issue_id AND v.key = d.key AND v.revision = d.current_revision
-            WHERE d.key = 'questions' AND d.issue_id IN (SELECT value FROM json_each(?))`,
+            WHERE d.key = 'questions' AND v.retracted = 0 AND d.issue_id IN (SELECT value FROM json_each(?))`,
         )
         .all(ids) as Array<{ issue_id: string; body: string }>
     ).map((row) => [row.issue_id, row.body]),

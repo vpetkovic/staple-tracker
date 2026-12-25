@@ -438,8 +438,15 @@ leaves out as null. Two devices that void one record offline hold one conflict, 
 and each keeps its own void whole until it is decided. `cancelled_at`, which a void sets too, is
 withheld and settled with it there, and is an ordinary field anywhere else. The record keeps both
 sides' companions, and the decision writes back the chosen side's on every device. A comment's
-`deleted_at` works the same way. `scaffold_generation` and `scaffold_promoted` are facts of their
-own, and are contested on their own.
+`deleted_at` works the same way. `scaffold_promoted` is a fact of
+its own, and is contested on its own.
+
+**`scaffold_generation` only goes up.** It counts how often a scaffold was undone and is part of the
+ids of the next one's tasks, so a lower count arriving later writes nothing and is no conflict
+(`keepHighestGeneration`, `src/core/cloud/apply.ts`). The service folds the last write, so the
+device whose lower write is last in the log states the higher count again once it reads it
+(`settleOne`, `claims.ts`), and a device that joins reads what every other holds. A restored
+backup's count is taken as it stands.
 
 A restore of a backup taken before the retraction [rewinds](#a-restore-rewinds) it: the epoch's
 row does not name these fields, so each device clears them, a unit at a time. A unit with

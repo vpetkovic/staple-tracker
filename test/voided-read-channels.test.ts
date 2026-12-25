@@ -156,7 +156,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
     ...verbs("idea new|task|import|propose|promote|convert|adopt|unlink|block|unblock|ask|resolve|defer|decide|reset-baseline", "idea files import|ignore|unignore", "idea task add|set|rm"),
     ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt"),
   ],
-  "a void's preview, which names what it would take": ["void"],
+  "a void's preview, or an undone scaffold's, which names what it would take": ["void", "idea unscaffold"],
   "a file's bytes, by its id": ["file get"],
   "a comparison with another revision of a source": ["source change"],
   "the vocabulary and who holds it: a status a voided ticket is in is still held": verbs("statuses ls|add|rename|recategorize|reorder|rm", "kinds ls|add|rename|reorder|rm"),
@@ -250,16 +250,16 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
 };
 const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   "writes, each answering about the record it wrote": [
-    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "put_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
+    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "put_document", "revert_document", "retract_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
     ...["link_tasks", "relate", "cross_link", "cross_unlink", "verify_source", "answer_source", "reconcile_reviews", "overlap_decide", "dismiss_attention", "conflict_resolve"],
     ...["create_milestone", "update_milestone", "mark_milestone_criterion", "add_milestone_member", "remove_milestone_member", "move_milestone_member", "reorder_milestone_members", "enqueue_task", "dequeue_task", "move_queue_entry", "reorder_queue", "prune_queue"],
     ...["capture_idea", "import_idea", "update_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline", "start_run", "stop_run", "pause_run", "resume_run", "continue_run", "follow_items", "unfollow_items", "mark_thread_read"],
     ...["update_statuses", "update_kinds", "set_setting", "init", "hub_unregister", "hub_prune", "configure_integration", "integration_write", "record_budget_sample", "forget_budget_samples"],
   ],
   "a card's button, for the person alone": [
-    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
+    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "unscaffold_from_view", "restore_document", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
   ],
-  "a void's preview, which names what it would take": ["void_issue"],
+  "a void's preview, or an undone scaffold's, which names what it would take": ["void_issue", "unscaffold_idea"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],
   "this machine, its accounts and services": ["integration_read", "check_guide", "cloud_status", "get_budget", "list_budget_samples", "list_acp_usage"],
   "what two devices disagree on, a void among it, which a person must see to settle": ["conflict_list"],

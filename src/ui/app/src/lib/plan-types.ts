@@ -109,6 +109,8 @@ export interface IdeaData {
   number: string | null;
   /** Promoted in place: the record is an epic in the tracker now. */
   promoted: boolean;
+  /** There is a scaffold of it to undo. Optional so fixtures need not care. */
+  scaffolded?: boolean;
   kind: string;
   title: string;
   description: string | null;

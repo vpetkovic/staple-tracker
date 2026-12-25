@@ -436,6 +436,42 @@ its own). A parent scaffolded with no rows of its own can be scaffolded again wh
 rowless; once it gains rows of its own, it offers Scaffold again only after a task of one of them
 exists, so until then scaffold the new sub-idea on its own.
 
+#### Undo a scaffold
+
+The breakdown was wrong, or the idea was not ready? Undo the scaffold instead of cancelling its
+tasks one by one. It is part of the Labs experiment `retraction`
+(`staple labs on retraction --person`), and it is yours to do: an agent can only propose it.
+
+```bash
+staple idea unscaffold APP-12                                     # what it would take; nothing written, exit 2
+staple idea unscaffold APP-12 --reason "wrong breakdown" --person
+```
+
+In the web UI it is **Undo scaffold…** in the epic's `⋯` menu, with the same preview and a reason.
+
+- **What goes.** Every task the scaffold made is [voided](cli.md#void-a-mistake), wherever it was
+  moved since, and so are the tasks of the sub-ideas scaffolded with it. The epic's plan document
+  is [retracted](cli.md#take-a-document-back) and its acceptance criteria cleared, if the scaffold
+  wrote them and nobody changed them. The epic also leaves the pickup queue, milestones and dependencies.
+- **What comes back.** The epic is the idea it was, shaped, under its idea number, and so is each
+  sub-idea. Its plan, horizon, dates, baseline, comments and files stay. Its ticket number still
+  opens it.
+- **What stays.** A plan document or criteria that somebody changed, and criteria staple has no
+  record of writing: a ticket you turned into an idea may have had its own. An epic you promoted yourself
+  stays an epic and only loses its tasks, as does one scaffolded before staple recorded who
+  promoted it. The preview names each of these.
+- **What refuses it.** A task that is claimed, started, done, gated, on a branch or linked to an
+  external issue or pull request. Work somebody added under the epic, or under one of its tasks.
+  Work the idea was linked to for delivery. Every reason is named, and nothing is written.
+
+Then correct the plan and scaffold it again. The epic takes the ticket number it had and the tasks
+are new tickets. The voided ones do not come back: `staple void restore` refuses them and says so,
+and restoring the idea or its epic after a void of its own leaves them voided.
+
+Two devices may undo and scaffold one idea at once, offline. Its idea number names it throughout. If
+one ends with an idea and the other with an epic, `staple cloud conflicts` asks which it is, and its
+number follows your answer.
+
 Two alternatives:
 
 - **Promote to epic** turns the idea into the epic without creating tasks. Break it down as you
@@ -726,6 +762,7 @@ what it offers.
 | `staple idea files import <path>... --person`, `ignore`, `unignore` | | Import plan files one or many at a time, or ignore one (the person's) |
 | `staple idea set --classified` | `update_idea` (`classified`) | Settle an import's classify step: it stays raw on purpose |
 | `staple idea scaffold [--confirm FP]` | `scaffold_idea` | Preview, then create the epic and its tasks |
+| `staple idea unscaffold [--reason R --person]` | `unscaffold_idea` | [Undo a scaffold](#undo-a-scaffold) made by mistake. Over MCP an agent proposes it and the person confirms on the card |
 | `staple idea promote`, `adopt` | `start_idea` | Promote the idea in place, or adopt a ticket |
 | `staple idea adopt --research` | `start_idea` (`research`) | Link a research or POC ticket; it does not start the idea |
 | `staple idea unlink` | `unlink_idea` | Remove a link, work or research |

@@ -137,7 +137,7 @@ import type {
 } from "./types";
 // Type-only, so the cycle with lib/settings.ts (which imports `getSettings`) is erased.
 import type { SettingExpectOp, SettingOp, WorkspaceSettingsEnvelope } from "./settings";
-import type { LabsReport, LabsWrite, VoidPreview } from "./types";
+import type { LabsReport, LabsWrite, UnscaffoldPreview, VoidPreview } from "./types";
 import type {
   ComputerPolicyAnswer,
   ComputerPolicyInput,
@@ -1247,6 +1247,13 @@ export const voidRecord = (body: { ws: string; ref: string; reason: string; expe
 
 /** Bring a voided record back with everything voided with it; `notes` is what could not come back. */
 export const restoreVoided = (body: { ws: string; ref: string; actor?: string }) => postJson<{ notes: string[] }>("/api/void/restore", body);
+
+/** What undoing a scaffold would take, what it leaves, and every reason it is refused. Writes nothing. */
+export const previewUnscaffold = (body: { ws: string; ref: string }) => postJson<UnscaffoldPreview>("/api/unscaffold/preview", body);
+
+/** Undo a scaffold made by mistake, as the preview `expect` names showed it. */
+export const unscaffold = (body: { ws: string; ref: string; reason: string; expect: string; actor?: string }) =>
+  postJson<{ warnings: string[] }>("/api/unscaffold", body);
 
 /** Raise a manual source's revision by hand, with a note (`staple source bump`). */
 export const bumpSource = (target: { ws: string; ref: string; message: string; actor?: string }) =>

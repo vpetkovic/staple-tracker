@@ -226,7 +226,10 @@ migration **020** (`020-plan-fields.ts`), one by **021** (`021-plan-delivered.ts
 | `plan_rank` | both | order of records, and of horizons; a ranked milestone is a horizon |
 | `plan_run_mode` | horizon | its run setting: `work`, `goal`, `epic` or NULL |
 | `plan_delivered_on` | plan record | the day the person marked it delivered outside the tracker, `YYYY-MM-DD`, or NULL (below) |
-| `plan_idea_number` | promoted record | the idea number it kept when it was promoted, `I-<PREFIX>-<n>`; NULL on an unpromoted idea, which holds it as its identifier |
+| `plan_idea_number` | promoted record | the idea number it kept when it was promoted, `I-<PREFIX>-<n>`; for good; NULL on an idea never promoted, which holds it as its identifier |
+| `plan_ticket_number` | plan record | the ticket number it had: one converted into an idea keeps it, and so does one whose scaffold was undone |
+| `scaffold_generation` | plan record | how often its scaffold was undone, only ever going up; NULL and 0 are never ([Undoing a scaffold](#undoing-a-scaffold)) |
+| `scaffold_promoted` | plan record | 1 while it is an epic because Scaffold made it one; NULL on one a person promoted or an earlier build scaffolded; 0 once undone |
 | `plan_explored` | plan record | 1 once a write made it more complete while raw, never cleared; a raw record holding it reads `exploring` ([Maturity moves by enrichment](#maturity-moves-by-enrichment)) |
 
 A horizon's date is its milestone's `target_date`, and its goal is the milestone's acceptance
@@ -330,7 +333,8 @@ where a list belongs, an unknown section, a row without a key or a title) is ref
 before anything is written. A raw document write on a plan record (`put_document`, `staple doc
 put`, a restore) is held to the same shapes: the breakdown is not a document and is refused there,
 and a list section or the questions checklist must read as the list it holds, so a body can never
-read back as fewer items than it was given.
+read back as fewer items than it was given. A section whose document is
+[retracted](semantics.md#taking-a-document-back) is an empty section.
 
 **The gate** (`shapedGate`). An idea is shaped only with a goal; a task breakdown of at least one
 row, every row titled, no two rows on one key, no row depending on a key the breakdown does not
@@ -410,15 +414,16 @@ rows' depends-on name to a task that exists, and never removes a blocker someone
 
 *Scaffolded before.* A started record offers Scaffold again, preview included, only if it was
 scaffolded: it is promoted and a task of one of its rows exists, or it is promoted, has no rows of
-its own and has a sub-idea that is not dropped. The second is an umbrella. Its Scaffold made the
+its own and has a sub-idea that is not dropped, or its scaffold was [undone](#undoing-a-scaffold)
+and it stayed an epic. The second is an umbrella. Its Scaffold made the
 same epic Promote makes and nothing of its own, so the two are not told apart, and either way a
 Scaffold of it builds only its sub-ideas. Both read facts every device holds after a sync, so no
 marker is stored. A record started by linked work alone, or a promoted record with rows and no
 task of theirs, offers no Scaffold.
 
 *Provenance.* Each task Scaffold makes keeps the idea and row it came from on its origin columns:
-`origin_kind` `plan-row`, `origin_id` `<idea id>/<row id>` (`core/plan-provenance.ts`), written in
-its own create. Its id follows from the same pair, so two devices scaffolding offline send one
+`origin_kind` `plan-row`, `origin_id` `<idea id>/<row id>` (`core/plan-provenance.ts`; with `#g<n>`
+after it once the scaffold was [undone](#undoing-a-scaffold)), written in its own create. Its id follows from the same pair, so two devices scaffolding offline send one
 identical value and no origin claim contends with another record's. Its `context` document opens
 with "Scaffolded from idea I-STA-n, breakdown row K, as numbered at scaffold": a snapshot, written
 once, so a number sync later moves or a key renamed since is not rewritten there (a document
@@ -428,6 +433,60 @@ so `staple show`, `get_task` and the drawer) answers `scaffoldedFrom`: the idea'
 number and ticket number as they stand now, and the row's key as the breakdown holds it now (null
 once the row is removed). A task an earlier build scaffolded has no such origin; the read matches
 its id against `scaffoldTaskId` of its parent's rows instead, while the row is still there.
+
+<a id="undoing-a-scaffold"></a>*Undoing a scaffold* (`src/core/unscaffold.ts`, behind the Labs
+experiment `retraction`) is one write, a person's, with a reason. In one transaction:
+
+- **Every task the scaffold made is voided** ([semantics.md](semantics.md#voided-records)): found by
+  its origin, of any generation and wherever it was moved, or by its id where an earlier build
+  recorded no origin. They share one `void_root`, the idea. The tasks of each sub-idea scaffolded
+  under it as a child epic go too.
+- **What the scaffold wrote on the epic goes while it still says it.** The `plan` document is
+  retracted when its head's text is one written with Scaffold's change summary and nobody made it an
+  instruction. The acceptance criteria are cleared when Scaffold wrote them and they still equal some
+  revision of the plan's acceptance section, so a plan corrected since does not hide what was copied
+  from it. That Scaffold wrote them is said by the change summary of the plan document it wrote in the
+  same scaffold (`scaffoldedCriteriaSummary`), which every device holds: a ticket converted into an
+  idea may have had the very criteria its plan repeats. With no such record they stay. Otherwise
+  each stays, and the preview says why.
+- **The epic is an idea again only if Scaffold promoted it** (`scaffold_promoted`, set by the
+  promotion inside Scaffold and by nothing else). It goes by `plan_idea_number` again, with the kind
+  `idea` and an idea's status, and gives up `derived_status`. The number stays in the column, so it
+  survives a promotion another device made meanwhile, and `numberIdeas` never gives another to a
+  record that keeps one. An epic a person
+  promoted, or one scaffolded before the column existed, stays one. Maturity, horizon, dates,
+  `plan_baseline_*`, rank and links to research are the plan's and stay.
+- **`scaffold_generation` goes up by one** on the idea and on each sub-idea undone with it. It is
+  part of `scaffoldTaskId` and `scaffoldOriginId` from 1 on (`<idea>/<row>#g<n>`), and 0 leaves both
+  as they always were. So a new scaffold makes new tasks, two devices that make it offline still make
+  one per row, and `issues_live_origin_uq`, which knows only the built-in `done` and `cancelled`,
+  never meets the voided ones. `void restore` refuses a task of an earlier generation.
+
+*Its ticket number waits for it.* The number the epic gives up is kept in `plan_ticket_number`,
+unless a conversion's number is there already; then the epic's own is an alias on the devices that
+saw it move. `promoteInPlace` takes the kept number back when no issue holds it, and lets go of it when one does. So scaffolding
+again burns no number, two devices that do it offline claim the same one, and the renumber guard,
+which stops writes through a number that names a different issue than it did, has nothing to stop:
+it is the same record throughout.
+
+*Its scope* is one decision (`scaffoldScope`), behind both the preview and the offer on the page
+(`IdeaView.scaffolded`). A child epic is in it when Scaffold promoted it, when a scaffold's tasks
+stand under it, or when it has no rows of its own above such an epic. One a person promoted is not,
+whatever was undone before. A scaffold that would leave no task standing is refused, not made empty.
+
+*What refuses it*, each named by record: a void guard on any of those tasks; anything under the
+epic or under a task that no scaffold in scope made; a delivery link of the epic; and, on an epic
+that would become an idea, what an idea cannot have: a claim, a gate, a branch, a run, a typed
+dependency, another idea's link to it, a parent outside the plan, a hold on pickup, or an idea
+number that is contested. Its queue entry, `blocks` edges and milestone memberships are taken out
+and listed. What derivation reports on the epic is asked of the tasks under it, not of the epic.
+
+*Across devices* it is ordinary fields, voids and a document revision, so both folds carry it and a
+device that hydrated can undo what another scaffolded. Two devices that undo one scaffold offline
+hold the same idea, and each task holds one conflict on `voided_at`, as any record voided twice
+does. When one of them scaffolded it again, its `kind` is in conflict, and the decision carries the
+number that goes with it (`numberForKind`, `conflicts.ts`). A task another device claimed meanwhile is shown, not hidden, and `staple doctor` names it.
+Tasks another device added meanwhile are left standing under the idea; undoing again takes them.
 
 *Sparked ideas.* An idea captured with `sparkedBy` (`staple idea new --sparked-by`, `capture_idea`
 `sparked_by`) keeps that ticket the way a finding keeps where it was found: `origin_kind`

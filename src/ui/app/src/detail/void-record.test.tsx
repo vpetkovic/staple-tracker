@@ -60,6 +60,12 @@ describe("a voided record", () => {
     expect(html).toMatch(/data-action="restore"[^>]*>Restore APP-80</);
   });
 
+  it("sends the reader to the idea, not to a restore, when its scaffold was undone", () => {
+    const html = render(of({ voided: { ...VOIDED, root: "root" } }, { voidedWith: { id: "root", identifier: "I-APP-8", title: "Checkout" }, scaffoldUndone: "I-APP-8" }), true);
+    expect(html).toContain("Its scaffold was undone. Scaffold I-APP-8 again to make this task afresh.");
+    expect(html).not.toContain('data-action="restore"');
+  });
+
   it("offers no other action, edit of its title or status", () => {
     const d = of({ voided: VOIDED, status: "cancelled" });
     const ctx = actionContextOf(d, { worker: "bot", person: "Ada" });
@@ -119,5 +125,7 @@ describe("the activity thread", () => {
     expect(event("issue_voided", { reason: "Filed twice", from: "todo", to: "cancelled" })?.summary).toBe("voided it: Filed twice");
     expect(event("retraction_restored", { from: "cancelled", to: "todo" })?.summary).toBe("restored it after a void");
     expect(event("retraction_restored", { commentId: "c" })?.summary).toBe("restored something that was retracted");
+    expect(event("retraction_restored", { key: "notes", revision: 3, reason: "it was right" })?.summary).toBe("restored notes: it was right");
+    expect(event("idea_unscaffolded", { reason: "wrong breakdown" })?.summary).toBe("undid its scaffold: wrong breakdown");
   });
 });

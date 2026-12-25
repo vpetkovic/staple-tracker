@@ -68,6 +68,11 @@ export function visibleSql(db: DatabaseSync, alias = "issues"): string {
   return hasColumn(db, "issues", "voided_at") ? `NOT ${voidedSql(db, alias)}` : "(1)";
 }
 
+/** The documents that stand: every one whose head revision, `alias`, is no retraction (`document-retraction.ts`). All of them in a database without the column. */
+export function standingDocumentSql(db: DatabaseSync, alias = "r"): string {
+  return hasColumn(db, "document_revisions", "retracted") ? `COALESCE(${alias}.retracted, 0) = 0` : "(1)";
+}
+
 /** {@link voidedSql} of a record already read. `category` is its status's. */
 export function isHidden(issue: Pick<Issue, "kind" | "voided" | "checkoutAgent">, category: StatusCategory | null): boolean {
   return issue.voided !== undefined && issue.checkoutAgent === null && (issue.kind === "idea" || category === "cancelled");

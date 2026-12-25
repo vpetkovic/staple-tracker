@@ -329,7 +329,7 @@ adds **Plan** after Overview. An unpromoted idea starts on Plan and skips Overvi
 | **Overview** | Read the description, criteria, latest worklog, blockers, code and latest comment. |
 | **Plan** | Check the schedule, decisions and proposed work where a plan exists. |
 | **Activity** | Write a comment at the top. Events and comments start newest first. Your preferred order is remembered. An unsent comment stays with this ticket for the browser session and clears when sent. |
-| **Documents** | Read a document, compare revisions or restore a version. |
+| **Documents** | Read a document, compare revisions or restore a version. With the Labs experiment *Retract mistaken output* on, **Revert** goes back to a revision and asks why, and a document can be retracted: agents, search and the plan stop reading it. **Retracted** lists those with who, when and why, and **Restore** brings one back if it still fits the ticket ([the rules](cli.md#take-a-document-back)). |
 | **Files** | Images load as you scroll through the grid. Open an image in the lightbox or a supported file in the preview panel. Tab stays inside the viewer. Escape closes it and returns focus to the file. |
 | **Connections** | Follow parent and child tasks, dependencies, pull requests and issues. Old **External links** and **Map** links still take you to the matching section or map here. |
 | **Time** | Compare estimates with actual work and check the [forecast](budget-and-estimates.md). |
@@ -355,6 +355,8 @@ With the `retraction` [Labs experiment](configuration.md#labs-experiments) on, `
 also has **Void…**, for a ticket, epic or idea that should never have existed. It shows
 what goes with it and what changes elsewhere, or what stops it, and asks for a reason.
 A voided ticket leaves every list and count, and opens from its link with who voided it, when and why, and **Restore**.
+On an epic that Scaffold made, `⋯` has **Undo scaffold…** too: it voids the tasks the scaffold made
+and makes the epic an idea again, at the same address ([Undo a scaffold](plan.md#undo-a-scaffold)).
 **Show voided** (⊘, beside Done on Tasks and beside the filter on Plan) lists what was voided above
 the rest, each with a badge and who, when and why. On a phone it is the last row of Tasks' Filter
 menu and beside Plan's open filter (with the unified workflow, in Features' **⋯** menu). It is off each time the page loads,

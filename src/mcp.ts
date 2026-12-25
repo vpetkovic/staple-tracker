@@ -41,6 +41,7 @@ import { stapleHome } from "./config/home.js";
 import { readWorkspaceManifest } from "./core/repo-identity.js";
 import { SurfaceAutoSync } from "./core/cloud/auto-triggers.js";
 import { VIEWS, RESOURCE_MIME_TYPE, linkToolView, readViewHtml, viewToolMeta, viewUri } from "./mcp-views.js";
+import { unscaffoldPreviewText } from "./core/unscaffold-words.js";
 import { previewText } from "./core/void-words.js";
 import { ticketCard, ticketCardText, type TicketCard } from "./mcp-ticket-card.js";
 import { subtreePullRequestsField } from "./core/subtree-pull-requests.js";
@@ -1448,6 +1449,21 @@ const openDestinationsShape = z
   })
   .describe("This item's link on every Open in Staple destination this machine is configured with");
 
+/** What was retracted on a ticket, as `staple show --retracted` lists it. */
+const retractedShape = {
+  documents: z.array(
+    z.object({
+      key: z.string(),
+      title: z.string().nullable(),
+      revision: z.number().int().describe("The revision that retracted it"),
+      by: z.string().nullable(),
+      at: z.string(),
+      reason: z.string().nullable(),
+      restores: z.number().int().nullable().describe("The revision a restore copies forward"),
+    }),
+  ),
+};
+
 /** The ticket card. show_ticket answers with it; checkout_task and the from-view gate tools carry it too, so the view never reads it back. */
 const ticketCardShape = {
   workspace: z.string().describe("The workspace slug: the web UI's ws parameter"),
@@ -1528,10 +1544,15 @@ const ticketCardShape = {
       at: z.string(),
       reason: z.string().nullable(),
       root: z.string().describe("The record to restore: this one, or the one it was voided with"),
-      restorable: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on"),
+      scaffoldUndone: z.string().nullable().describe("The idea to scaffold again when the scaffold that made it was undone, and no restore brings it back; else null"),
+      restorable: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on, and a restore brings it back"),
     })
     .nullable()
     .describe("Set on a voided record: a person declared it should never have existed. Do not work on it"),
+  retracted: z
+    .object({ ...retractedShape, restore: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on") })
+    .optional()
+    .describe("What was retracted on the ticket; only when asked for with retracted"),
   asOf: z.string().describe("When the card was read: the snapshot time the card shows as its Refresh control"),
 };
 type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof ticketCardShape>>>, Published<TicketCard>>>;
@@ -1795,6 +1816,7 @@ server.registerTool(
         .string()
         .optional()
         .describe("A run (full id or 8+ character prefix): its own instructions are added to `instructions`, last. continue_run's take already carries them"),
+      retracted: z.boolean().optional().describe("true: also list what was retracted on this issue, with who, when and why. Retracted output is wrong output: read it only when you are asked about it"),
       ws: wsSchema,
     },
     outputSchema: {
@@ -1872,10 +1894,11 @@ server.registerTool(
         .array(subtreePullRequestShape)
         .optional()
         .describe(`${subtreePullRequestsDescription}. Absent on an issue with no children`),
+      retracted: z.object(retractedShape).optional().describe("What was retracted here; only when asked for with retracted"),
     },
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, include_documents, run_id, ws }) =>
+  ({ ref, include_documents, run_id, retracted, ws }) =>
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);
@@ -1908,6 +1931,7 @@ server.registerTool(
         orchestration: store.orchestrationSummary(context.issue.id),
         planSummary: store.planSummary(context.issue.id),
         ...subtreePullRequestsField(store, context.issue.id),
+        ...(retracted ? { retracted: { documents: store.retractedDocuments(context.issue.id) } } : {}),
       };
     }),
 );
@@ -2936,6 +2960,84 @@ server.registerTool(
 );
 
 /**
+ * Undoing a scaffold made by mistake (`core/unscaffold.ts`). As for a void: the agent's half reads
+ * what it would take and draws it, on a view of its own, and the person's half is that view's
+ * button, app-only and recorded under the machine's humanName.
+ */
+const unscaffoldedRecordShape = z.object({
+  id: z.string(),
+  title: z.string(),
+  identifier: z.string().nullable().describe("Its ticket number before; null on an idea that holds none"),
+  number: z.string().nullable().describe("Its permanent idea number, which it goes back to"),
+  becomesIdea: z.boolean().describe("Scaffold made it an epic, so it goes back to being an idea; false: it stays an epic and loses its tasks"),
+});
+const unscaffoldShape = {
+  root: unscaffoldedRecordShape,
+  subIdeas: z.array(unscaffoldedRecordShape).describe("The sub-ideas scaffolded under it as child epics, undone with it"),
+  records: z.array(voidedRecordShape).describe("Every task the scaffolds made, voided"),
+  removes: z.array(z.string()).describe("What else goes: the documents and criteria the scaffold wrote, and what named its work elsewhere"),
+  keeps: z.array(z.string()).describe("What the scaffold touched and this leaves, each with why"),
+};
+const scaffoldedRefSchema = refSchema.describe("The scaffolded idea: its epic's ticket number, its idea number (I-APP-12) or its id");
+const unscaffoldReasonSchema = z.string().describe("What was wrong with the scaffold. Required; the person reads it, and may change it, before they confirm");
+
+server.registerTool(
+  "unscaffold_idea",
+  {
+    description:
+      "Propose undoing a scaffold made by mistake (the wrong breakdown, or an idea that was not ready). It voids every task the scaffold made, here and under the sub-ideas scaffolded with it, takes back the plan document and acceptance criteria it wrote unless somebody changed them, and makes the epic the idea it was, under its idea number, so its plan can be corrected and scaffolded again into fresh tickets. This call writes NOTHING: it answers what would go (`preview.records`, `preview.removes`), what stays (`preview.keeps`) and, in `preview.blockers`, every reason it is refused (a task claimed, started, done, gated, on a branch or linked to an external issue or pull request; work somebody added under the epic; delivery links). Only the person undoes it: a host with MCP Apps draws a card with your reason and an Undo button; in any other host tell them to do it in the epic's ⋯ menu in the web UI or with the command in the text. Never cancel a scaffold's tasks as a substitute.",
+    inputSchema: { ref: scaffoldedRefSchema, reason: unscaffoldReasonSchema, ws: wsSchema },
+    outputSchema: {
+      reason: z.string(),
+      preview: z.object({
+        ...unscaffoldShape,
+        blockers: z.array(z.object({ identifier: z.string(), title: z.string(), problems: z.array(z.string()) })).describe("Why it is refused, by record; [] when the person may undo it"),
+        fingerprint: z.string().describe("Names this preview: the confirmation is refused if anything in it changed since"),
+      }),
+      person: z.string().nullable().describe("The person on this machine (config humanName) the undo is recorded under; null when unset, and then it is refused"),
+    },
+    annotations: { title: "Propose undoing a scaffold", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    _meta: viewToolMeta("unscaffold"),
+  },
+  ({ ref, reason, ws }) => {
+    try {
+      const store = storeFor(ws);
+      if (!reason?.trim()) throw new StapleError("validation", "Say what was wrong with it: undoing a scaffold needs a reason.");
+      const preview = store.unscaffolds().preview(ref);
+      const answer = { reason: reason.trim(), preview, person: configuredHumanName() };
+      const confirm = preview.blockers.length > 0 ? "" : `\nYour reason: ${answer.reason}\nThe person confirms it on this card where the host draws one, else in the epic's ⋯ menu in the web UI or with that command.`;
+      return { content: [{ type: "text" as const, text: `${unscaffoldPreviewText(preview)}${confirm}` }], structuredContent: { ...answer } };
+    } catch (error) {
+      return fail(error);
+    }
+  },
+);
+
+server.registerTool(
+  "unscaffold_from_view",
+  {
+    description:
+      "App-only: the Undo scaffold button on the card unscaffold_idea draws. Undoes the scaffold of `ref`, recorded under the person on this machine (config humanName; refused while unset), never the agent. `expect` is the preview's fingerprint: refused with revision_conflict when anything in it changed since. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: scaffoldedRefSchema, reason: unscaffoldReasonSchema, expect: z.string().min(1).describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
+    outputSchema: {
+      by: z.string().describe("The person it is recorded under"),
+      reason: z.string(),
+      ...unscaffoldShape,
+      notes: z.array(z.string()).describe("What could not be done as asked, each as a sentence; [] when all of it was"),
+    },
+    annotations: { title: "Undo a scaffold (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, reason, expect, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { warnings, ...undone } = store.unscaffolds().unscaffold(ref, { reason, expect }, by, { person: { via: "unscaffold_card" } });
+      return { by, ...undone, notes: warnings };
+    }),
+);
+
+/**
  * A person's comment and edit from the In this thread card. App-only like the gate tools above,
  * and recorded under the machine's humanName (refused while it is unset: there is no gate owner to
  * fall back on), never STAPLE_AGENT. Both are safe to retry: a comment names an idempotency key, so
@@ -3246,6 +3348,7 @@ server.registerTool(
           author: z.string().nullable(),
           changeSummary: z.string().nullable(),
           createdAt: z.string(),
+          retracted: z.boolean().describe("This revision retracted the document; its changeSummary is the reason"),
         }),
       ),
     },
@@ -3255,6 +3358,97 @@ server.registerTool(
     run(() => {
       if (!key.trim()) throw new StapleError("validation", "list_document_revisions needs a document key.");
       return { revisions: storeFor(ws).listDocumentRevisions(ref, key) };
+    }),
+);
+
+const takeBackShape = {
+  ref: refSchema,
+  key: z.string().describe("Document key (e.g. 'plan', 'notes')"),
+};
+const readRevisionSchema = z.number().int().optional().describe("The revision you read: a newer one refuses the write with revision_conflict");
+
+server.registerTool(
+  "revert_document",
+  {
+    description:
+      "Put a document of yours back to an earlier revision: writes that revision's text and its instruction flag forward as a new revision, with your reason, and keeps every revision in the history. For your own wrong document only: on a ticket you hold, whose current revision you wrote, and with no revision of anyone else's after the one you name. Anything else is refused with validation and is the person's to do. Retracting the document altogether is retract_document. A document the plan writes itself (breakdown, shape-proposal, classify, import-source, delivered-note) is refused. In a synced workspace a refusal may ask for a sync first (detail.syncFirst); nothing was written, so sync and try again. Same as `staple doc <ref> <key> --revert N --reason R`.",
+    inputSchema: {
+      ...takeBackShape,
+      revision: z.number().int().min(1).describe("The revision to go back to (list_document_revisions)"),
+      reason: z.string().describe("Why the current text is wrong. Required"),
+      base_revision: readRevisionSchema,
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: { key: z.string(), revision: z.number().int(), instructions: z.boolean(), revertedTo: z.number().int(), ...worklogField },
+    // Append-only, but it changes what every reader takes the document to say.
+    annotations: { title: "Revert document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, key, revision, reason, base_revision, actor, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const who = requireActor(actor);
+      return { ...store.revertDocument(ref, key, revision, { reason, baseRevision: base_revision }, who), ...worklogNudge(store, ref, who) };
+    }),
+);
+
+server.registerTool(
+  "retract_document",
+  {
+    description:
+      "Take a document of yours that should not exist out of everything that reads it: get_task, search, the plan, and the instructions of every ticket beneath. It writes an empty revision marked retracted, with your reason; the history keeps the text. Only on a ticket you hold, and only a document whose every revision is yours: when someone else wrote part of it, use revert_document to go back to theirs. Anything else is refused with validation and is the person's to do. Only the person can restore it, and only if it still fits the record: show_ticket with retracted: true gives them a Restore button, or they run `staple doc <ref> <key> --restore --person`. In a synced workspace a refusal may ask for a sync first (detail.syncFirst); nothing was written, so sync and try again. Same as `staple doc <ref> <key> --retract --reason R`.",
+    inputSchema: {
+      ...takeBackShape,
+      reason: z.string().describe("Why the document is wrong. Required"),
+      base_revision: readRevisionSchema,
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      key: z.string(),
+      revision: z.number().int().describe("The revision that retracted it"),
+      restores: z.number().int().describe("The revision a restore copies forward"),
+      ...worklogField,
+    },
+    annotations: { title: "Retract document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, key, reason, base_revision, actor, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const who = requireActor(actor);
+      return { ...store.retractDocument(ref, key, { reason, baseRevision: base_revision }, who), ...worklogNudge(store, ref, who) };
+    }),
+);
+
+server.registerTool(
+  "restore_document",
+  {
+    description:
+      "App-only: the Restore button beside a retracted document on the ticket card. Brings the document back as it last read, instruction flag included, recorded under the person on this machine (config humanName; refused while unset), never the agent. Hosts hide it from the model: restoring is the person's, here, on the Documents tab in the web UI, or with staple doc <ref> <key> --restore --person.",
+    inputSchema: {
+      ...takeBackShape,
+      base_revision: z.number().int().optional().describe("The retraction the card showed: a newer revision refuses the write with revision_conflict"),
+      view: viewSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      key: z.string(),
+      revision: z.number().int(),
+      instructions: z.boolean(),
+      restoredFrom: z.number().int(),
+      by: z.string().describe("The person the restore is recorded under"),
+      via: z.enum(DECISION_VIEW_IDS),
+      ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it with retracted"),
+    },
+    annotations: { title: "Restore document (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, key, base_revision, view, ws }) =>
+    run(() => {
+      const person = personForWrite(undefined, "A restore from a card");
+      const store = storeFor(ws);
+      const restored = store.restoreDocument(ref, key, { baseRevision: base_revision, person: { via: view } }, person);
+      return { ...restored, by: person, via: view, ticket: ticketCard(store, ref, undefined, undefined, { retracted: true }) };
     }),
 );
 
@@ -5742,14 +5936,18 @@ server.registerTool(
   {
     description:
       "Show one ticket to the person in the thread: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer, estimate against time spent, and a link to it in the web UI. In a host with MCP Apps it renders as the ticket card, with the decision beside the criteria and the snapshot time as a Refresh button; its Approve and Request changes buttons (shown while a gate is pending) are the person's: the host asks them first and the decision is recorded under their name, not yours, marked as from the card. To decide a gate yourself, call approve_task or request_changes. Any other host gets the same facts as text. Display only. Call it once right after you claim a ticket with the CLI (staple checkout); do not follow checkout_task with it, since that claim already drew this card. Call it when work waits on the person (a ticket you hand on for review, a parent you gate), and when a person asks to see a ticket. Not for reading a ticket yourself: get_task has the full context.",
-    inputSchema: { ref: refSchema, ws: wsSchema },
+    inputSchema: {
+      ref: refSchema,
+      retracted: z.boolean().optional().describe("true: the card also lists what was retracted on the ticket, with a Restore button for the person"),
+      ws: wsSchema,
+    },
     outputSchema: { ticket: z.object(ticketCardShape) },
     annotations: { title: "Show ticket", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     _meta: viewToolMeta("ticket"),
   },
-  ({ ref, ws }) => {
+  ({ ref, retracted, ws }) => {
     try {
-      const card = ticketCard(storeFor(ws), ref);
+      const card = ticketCard(storeFor(ws), ref, undefined, undefined, { retracted });
       // The text is the whole answer for a host without MCP Apps, so it is prose, not JSON.
       return { content: [{ type: "text" as const, text: ticketCardText(card) }], structuredContent: { ticket: card } };
     } catch (error) {

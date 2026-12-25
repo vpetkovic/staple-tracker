@@ -73,6 +73,7 @@ import { usePropertiesOpen } from "./properties-pref";
 import { Properties, PropertiesPanel, PropertiesRail, PropertiesSheet, planWindowWords } from "./PropertyGrid";
 import { CompactTrack } from "./record/CompactTrack";
 import { openDetailTab } from "./tabs/open-tab";
+import { UnscaffoldDialog } from "./UndoScaffold";
 import { VoidDialog, VoidedNotice } from "./VoidRecord";
 import { useHeaderOutOfView } from "./use-header-out-of-view";
 import { contextOf, openBlockerCount, type IssueActionsController } from "./use-issue-actions";
@@ -681,6 +682,7 @@ export function DetailContent({
           )}
           <VoidedNotice detail={detail} controller={controller} className="mt-4" />
           <VoidDialog detail={detail} controller={controller} />
+          <UnscaffoldDialog detail={detail} controller={controller} />
           {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
           <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
         </div>
@@ -711,6 +713,7 @@ export function DetailContent({
         <CoordinationNotices detail={detail} refresh={refresh} className="mt-3" />
         <CloseBehindDialog controller={controller} />
         <VoidDialog detail={detail} controller={controller} />
+        <UnscaffoldDialog detail={detail} controller={controller} />
 
         {planRecordOf(detail)?.idea.promoted ? (
           <a

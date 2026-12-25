@@ -48,6 +48,7 @@ const SOURCES = {
   ProjectStore: "src/core/project-store.ts",
   PlanStore: "src/core/plan-store.ts",
   VoidStore: "src/core/void-store.ts",
+  UnscaffoldStore: "src/core/unscaffold.ts",
 } as const;
 type StoreName = keyof typeof SOURCES;
 
@@ -78,8 +79,8 @@ const READS: Record<StoreName, readonly string[]> = {
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
     "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage",
-    "getDocument", "listDocuments", "listDocumentRevisions", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
-    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids",
+    "getDocument", "listDocuments", "listDocumentRevisions", "retractedDocuments", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
+    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids", "unscaffolds", "scaffoldUndone",
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
     "attempts",
     // The attempt read surfaces: pure reads, which write no stored orphan end either.
@@ -117,7 +118,9 @@ const READS: Record<StoreName, readonly string[]> = {
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
   PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "voidedEpics", "plainEpicState", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices", "holdingsOf"],
   // What a void would take, and why it may not.
-  VoidStore: ["preview"],
+  // `cutCrossLinks` writes only this machine's hub, after the workspace's own write.
+  VoidStore: ["preview", "gather", "cutCrossLinks"],
+  UnscaffoldStore: ["preview"],
 };
 
 /** A workspace root holding plan files, made once: the plan-file scenarios read it on device A. */
@@ -425,6 +428,18 @@ const SCENARIOS: readonly Scenario[] = [
     },
   },
   { method: "WorkspaceStore.restoreDocumentRevision", name: "restore a revision", run: (w) => void w.a.store.restoreDocumentRevision(w.ids["Everything"]!, "spec", 1, "carol") },
+  {
+    method: "WorkspaceStore.revertDocument",
+    name: "revert a document, instruction flag and all",
+    prep: (w) => {
+      w.a.store.setSetting("labs.retraction", true, "alice", { via: "settings" });
+      w.a.store.putDocument(w.ids["Everything"]!, "house-rules", "agreed", { author: "alice", instructions: true });
+      w.a.store.putDocument(w.ids["Everything"]!, "house-rules", "not agreed", { author: "bob", instructions: false });
+    },
+    run: (w) => void w.a.store.revertDocument(w.ids["Everything"]!, "house-rules", 1, { reason: "not agreed", person: { via: "test" } }, "alice"),
+  },
+  { method: "WorkspaceStore.retractDocument", name: "retract a document", run: (w) => void w.a.store.retractDocument(w.ids["Everything"]!, "house-rules", { reason: "wrong ticket", person: { via: "test" } }, "alice") },
+  { method: "WorkspaceStore.restoreDocument", name: "restore a retracted document", run: (w) => void w.a.store.restoreDocument(w.ids["Everything"]!, "house-rules", { person: { via: "test" } }, "alice") },
 
   // ---- the plan layer: every write is issue fields, documents or a new issue
   { method: "PlanStore.migrateLegacyLater", name: "upgrade the undated Later bucket without losing hand membership", run: (w) => {
@@ -884,6 +899,30 @@ const SCENARIOS: readonly Scenario[] = [
     run: (w) => voidIt(w, "Mistaken idea"),
   },
   { method: "PlanStore.putBack", name: "restore an idea with links and idea blockers", run: (w) => restoreIt(w, "Mistaken idea") },
+  // Undoing a scaffold is one write in three stores: the epic's row, its tasks' voids and its plan document.
+  ...(["UnscaffoldStore.unscaffold", "WorkspaceStore.undoScaffold", "VoidStore.write"] as const).map((method, index): Scenario => {
+    const title = `Scaffolded by mistake ${index + 1}`;
+    const confirm = (w: World): void => {
+      const plan = w.a.store.plan();
+      plan.scaffold(w.ids[title]!, plan.scaffoldPreview(w.ids[title]!).fingerprint, "vp", PERSON);
+    };
+    return {
+      method,
+      name: `undo a scaffold${["", " and scaffold it again", " whose epic was queued and waited on"][index]!}`,
+      prep: (w) => {
+        w.a.store.setSetting("labs.retraction", true, "vp", PERSON.person);
+        w.ids[title] = w.a.store.plan().capture({ title, maturity: "shaped", plan: READY_PLAN }, "vp", PERSON).id;
+        confirm(w);
+        if (index < 2) return;
+        w.a.store.queue().enqueue(w.ids[title]!, {}, "vp");
+        w.a.store.setBlockedBy(issue(w, "Waits for the epic"), [w.ids[title]!], "vp");
+      },
+      run: (w) => {
+        w.a.store.unscaffolds().unscaffold(w.ids[title]!, { reason: "a mistake" }, "vp", PERSON);
+        if (index === 1) confirm(w);
+      },
+    };
+  }),
   {
     method: "PlanStore.settle",
     name: "rebuild a horizon's members after a restored idea",

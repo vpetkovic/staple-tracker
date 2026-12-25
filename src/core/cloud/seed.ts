@@ -1187,7 +1187,8 @@ function yieldToRepository(
       const kept = claims.keptIdeaNumbers.get(number);
       return kept !== undefined && kept !== issue.id ? kept : undefined;
     };
-    if (issue.plan_idea_number !== null && ideaHolder(issue.plan_idea_number) !== undefined) {
+    // An idea that was an epic once holds it both ways: one number, settled as its identifier below.
+    if (issue.plan_idea_number !== null && issue.plan_idea_number !== issue.identifier && ideaHolder(issue.plan_idea_number) !== undefined) {
       for (const number of [...claims.identifiers.keys(), ...claims.keptIdeaNumbers.keys()]) advanceIdeaPast(db, number);
       const from = issue.plan_idea_number;
       const to = nextIdeaNumber(db, parseIdeaNumber(from)?.prefix ?? localPrefix(db) ?? "WS");

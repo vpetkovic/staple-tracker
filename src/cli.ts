@@ -614,6 +614,47 @@ function agentName(explicit?: string): string {
   return explicit ?? process.env.STAPLE_AGENT ?? process.env.USER ?? "user";
 }
 
+/** `staple doc --revert N | --retract | --restore`: as the agent, or as the person with `--person`. */
+function takeBackDocument(
+  store: WorkspaceStore,
+  ref: string,
+  key: string,
+  values: { revert?: string; retract?: boolean; restore?: boolean; reason?: string; base?: string; person?: boolean; json?: boolean },
+): void {
+  const number = (raw: string, flag: string): number => {
+    if (!/^[1-9]\d*$/.test(raw)) throw new StapleError("validation", `${flag} takes a revision number, got "${raw}".`);
+    return Number(raw);
+  };
+  // Asked before the name: with the experiment off, setting a name first would be for nothing.
+  store.assertLabFlag("retraction");
+  const name = values.person ? configuredHumanName() : null;
+  if (values.person && name === null) {
+    throw new StapleError("validation", '--person records this as yours, so it needs your name: run `staple config set humanName "Your Name"` first.');
+  }
+  const actor = name ?? agentName();
+  const options = {
+    reason: values.reason,
+    baseRevision: values.base === undefined ? undefined : number(values.base, "--base"),
+    ...(name === null ? {} : { person: { via: "cli" } }),
+  };
+  const [result, text] = (() => {
+    if (values.revert !== undefined) {
+      const reverted = store.revertDocument(ref, key, number(values.revert, "--revert"), options, actor);
+      return [reverted, `${reverted.key} @ revision ${reverted.revision}: reverted to revision ${reverted.revertedTo}${reverted.instructions ? " (instructions)" : ""}`] as const;
+    }
+    if (values.retract) {
+      const retracted = store.retractDocument(ref, key, options, actor);
+      return [retracted, `${retracted.key} retracted @ revision ${retracted.revision}. The person can restore it if it still fits this record: staple doc ${ref} ${retracted.key} --restore --person`] as const;
+    }
+    const restored = store.restoreDocument(ref, key, options, actor);
+    return [restored, `${restored.key} @ revision ${restored.revision}: restored from revision ${restored.restoredFrom}${restored.instructions ? " (instructions)" : ""}`] as const;
+  })();
+  const nudge = worklogNudge(store, ref, actor);
+  if (values.json) return outJson({ ...result, ...nudge });
+  console.log(text);
+  printWorklogNudge(nudge);
+}
+
 /**
  * The issue reference a verb was given, or a validation refusal that names it. An absent
  * or blank positional used to reach the store as `undefined` and crash in its lookup.
@@ -1268,6 +1309,7 @@ Tasks
               why. Nothing else lists one, --all included; tree, board and inbox
               take it too
   show <ref> [--comments-before N]      context with the newest 20 comments or an earlier page
+              --retracted also lists what was retracted on it: who, when and why
   tree [ref] [--voided]                 subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
               of each named issue, side by side, with no tree dump: every planned
@@ -1558,6 +1600,14 @@ Next, which are milestones, are set up when a workspace is first opened)
               parent" and may still be scheduled on any horizon. A parent going back to
               exploring or dropped flags the tickets already scaffolded beneath it, never
               cancels them
+  idea unscaffold <ref> [--reason R --person [--expect FINGERPRINT]]
+              undo a scaffold made by mistake: void every task it made, here and under
+              the sub-ideas scaffolded with it, take back the plan document and
+              acceptance criteria it wrote unless somebody changed them, and make the
+              epic the idea it was, under its idea number. Without --person: what it
+              would take and what refuses it, nothing written, exit 2. Scaffolding
+              again makes fresh tickets under the epic's old number; the voided ones do
+              not come back. Labs experiment "retraction"
   idea convert <ref>                    a ticket that should have been an idea becomes a raw idea
               on the same record: its comments, documents, files and history stay, and its
               ticket number still names it. Its children become its sub-ideas. Refused,
@@ -1654,7 +1704,17 @@ Documents & events
               --instructions makes it an instruction document, delivered to every
               ticket beneath <ref> and to runs that take them; --no-instructions
               stops it being one; neither keeps what the current revision says
-  doc <ref> <key> --revisions           history
+  doc <ref> <key> --revisions           history, a retraction marked
+  doc <ref> <key> --revert N --reason R [--base N] [--person]
+              write revision N forward as the current one, its instruction flag included
+  doc <ref> <key> --retract --reason R [--base N] [--person]
+              take the document out of everything that reads it, instructions too; the
+              history keeps it. An agent reverts or retracts only its own document, on
+              a ticket it holds; --person does it as you (needs humanName)
+  doc <ref> <key> --restore [--reason R] --person
+              bring a retracted document back as it last read, if it still fits the
+              record. In a synced workspace these three may ask for a sync first. They are the
+              Labs experiment retraction (exit 22 while it is off)
   instructions <ref> [--run <id>]       the instructions that apply to a ticket, nearest
               first: its own, its parents', its milestone's, then the run's
   events [--since N]                    workspace event log (blockers_resolved, ...)
@@ -2058,7 +2118,7 @@ async function main() {
     case "show": {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" } },
+        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, retracted: { type: "boolean" } },
       });
       const ref = requireRef(positionals[0], "show");
       const raw = values["comments-before"];
@@ -2072,6 +2132,8 @@ async function main() {
         commentsBefore: raw === undefined ? undefined : Number(raw),
       });
       const dependencies = store.agentContextCoordination(ctx.issue);
+      // What was retracted here, only when asked for: hidden from every default read.
+      const retracted = values.retracted ? { documents: store.retractedDocuments(ctx.issue.id) } : null;
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -2108,6 +2170,7 @@ async function main() {
           planSummary: store.planSummary(ctx.issue.id),
           // A parent's pull requests and every descendant's, as get_task carries them; absent on a leaf.
           ...subtreePullRequestsField(store, ctx.issue.id),
+          ...(retracted ? { retracted } : {}),
         });
         break;
       }
@@ -2304,6 +2367,13 @@ async function main() {
       }
       if (ctx.documents.length) {
         console.log(`\ndocuments: ${ctx.documents.map((d) => `${d.key}@r${d.currentRevision}`).join(", ")}`);
+      }
+      if (retracted) {
+        console.log("\nretracted:");
+        if (retracted.documents.length === 0) console.log("  nothing");
+        for (const doc of retracted.documents) {
+          console.log(`  document ${doc.key}@r${doc.revision}  [${doc.at.slice(0, 16)}] ${doc.by ?? "?"}: ${doc.reason ?? "no reason given"}`);
+        }
       }
       if (ctx.attachments.length) {
         console.log("\nfiles:");
@@ -3556,6 +3626,11 @@ async function main() {
           revisions: { type: "boolean" },
           instructions: { type: "boolean" },
           "no-instructions": { type: "boolean" },
+          revert: { type: "string" },
+          retract: { type: "boolean" },
+          restore: { type: "boolean" },
+          reason: { type: "string" },
+          person: { type: "boolean" },
         },
       });
       const ref = requireRef(positionals[0], "doc");
@@ -3568,13 +3643,24 @@ async function main() {
       if ((values.instructions === true || values["no-instructions"] === true) && values.put === undefined) {
         throw new StapleError("validation", "--instructions and --no-instructions set the flag on a new revision: pass them with --put <file|->.");
       }
+      const takesBack = [values.revert !== undefined && "--revert", values.retract && "--retract", values.restore && "--restore"].filter((flag) => typeof flag === "string");
+      if (takesBack.length === 0 && (values.reason !== undefined || values.person)) {
+        throw new StapleError("validation", "--reason and --person go with --revert N, --retract or --restore.");
+      }
+      if (takesBack.length > 0) {
+        if (takesBack.length > 1 || values.put !== undefined || values.revisions) {
+          throw new StapleError("validation", "Pass one of --put, --revisions, --revert, --retract and --restore.");
+        }
+        takeBackDocument(store, ref, key, values);
+        break;
+      }
       if (values.revisions) {
         if (values.json) {
           outJson(store.listDocumentRevisions(ref, key));
           break;
         }
         for (const rev of store.listDocumentRevisions(ref, key)) {
-          console.log(`r${rev.revision}  ${rev.createdAt.slice(0, 16)}  ${rev.author ?? "?"}  ${rev.changeSummary ?? ""}`);
+          console.log(`r${rev.revision}  ${rev.createdAt.slice(0, 16)}  ${rev.author ?? "?"}  ${rev.retracted ? "[retracted] " : ""}${rev.changeSummary ?? ""}`);
         }
         break;
       }

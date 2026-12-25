@@ -208,7 +208,7 @@ describe("Scaffold again", () => {
     const id = shaped("Identity");
     const made = confirm(id);
     const rows = plan.detail(id).plan.breakdown;
-    expect(made.tasks.map((task) => store.getIssue(task.existing!).id)).toEqual(rows.map((row) => scaffoldTaskId(id, row.id)));
+    expect(made.tasks.map((task) => store.getIssue(task.existing!).id)).toEqual(rows.map((row) => scaffoldTaskId(id, row.id, 0)));
   });
 });
 

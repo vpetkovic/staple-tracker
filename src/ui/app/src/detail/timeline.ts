@@ -57,6 +57,8 @@ export interface TimelineRevision {
   author: string | null;
   changeSummary: string | null;
   createdAt: string;
+  /** This revision retracted the document; its summary is the reason. */
+  retracted?: boolean;
 }
 
 export type TimelineKind = "comment" | "status" | "blocker" | "revision" | "checkpoint" | "lifecycle";
@@ -90,7 +92,7 @@ export interface TimelineEntry {
   status?: string;
   /** The status a status entry moved FROM, when the event recorded it. */
   from?: string;
-  /** Set on revision and checkpoint entries: which document, at which revision. */
+  /** Set on revision and checkpoint entries, and on a document taken back: which document, at which revision. */
   document?: { key: string; revision: number };
   /** Distinguish e.g. checkout from release, both lifecycle events. */
   eventKind?: string;
@@ -125,6 +127,11 @@ export function humanizeStatus(id: string): string {
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : id;
 }
 
+/** The events that narrate one document revision each: an ordinary write, or one that takes the document back. */
+const WROTE_A_REVISION: ReadonlySet<string> = new Set(["doc_updated", "document_reverted", "document_retracted", "retraction_restored"]);
+
+const retractedWords = (key: string, reason: string | null): string => `retracted ${key}${reason ? `: ${reason}` : ""}`;
+
 /** An estimate in words: `8 hours`, `90 minutes`, `2½ hours` — the way it was typed, near enough. */
 function estimateWords(seconds: number): string {
   if (seconds < 3600 || seconds % 1800 !== 0) {
@@ -144,7 +151,7 @@ export function describeEvent(
   event: TimelineEvent,
   /** What the record is called: an unpromoted idea is captured, not created as a task. */
   noun: "task" | "idea" = "task",
-): Pick<TimelineEntry, "kind" | "summary" | "status" | "from" | "chips"> | null {
+): Pick<TimelineEntry, "kind" | "summary" | "status" | "from" | "chips" | "document"> | null {
   const payload = event.payload ?? {};
   switch (event.kind) {
     // Dropped: the comment thread and the revision list carry more than these do.
@@ -170,9 +177,10 @@ export function describeEvent(
       const reason = asString(payload.reason);
       return { kind: "lifecycle", summary: reason ? `voided it: ${reason}` : "voided it" };
     }
-    case "retraction_restored":
-      // The same event says a comment or a document came back, and names it.
-      return { kind: "lifecycle", summary: payload.to === undefined ? "restored something that was retracted" : "restored it after a void" };
+    case "idea_unscaffolded": {
+      const reason = asString(payload.reason);
+      return { kind: "lifecycle", summary: reason ? `undid its scaffold: ${reason}` : "undid its scaffold" };
+    }
 
     case "issue_created":
       return { kind: "lifecycle", summary: noun === "idea" ? "captured this idea" : "created this task" };
@@ -208,6 +216,23 @@ export function describeEvent(
         summary: "all sub-tasks are finished",
         chips: children,
       };
+    }
+
+    case "document_reverted":
+    case "document_retracted":
+    case "retraction_restored": {
+      const key = asString(payload.key);
+      const reason = asString(payload.reason);
+      if (key === null) {
+        // The same event says a voided record or a comment came back: a void's names the status it returned to.
+        if (event.kind !== "retraction_restored") return { kind: "lifecycle", summary: event.kind.replace(/_/g, " ") };
+        return { kind: "lifecycle", summary: payload.to === undefined ? "restored something that was retracted" : "restored it after a void" };
+      }
+      // Named, so the row is found among the documents as its revision's is.
+      const document = typeof payload.revision === "number" ? { document: { key, revision: payload.revision } } : {};
+      if (event.kind === "document_retracted") return { kind: "lifecycle", summary: retractedWords(key, reason), ...document };
+      const summary = event.kind === "document_reverted" ? `reverted ${key} to revision ${String(payload.to)}` : `restored ${key}`;
+      return { kind: "lifecycle", summary: `${summary}${reason ? `: ${reason}` : ""}`, ...document };
     }
 
     // The rest of the log, in words a reader who never saw the event table can follow.
@@ -276,7 +301,7 @@ export function buildTimeline(input: {
       const commentId = asString(event.payload?.commentId);
       if (commentId) commentMembers.set(commentId, event.member);
     }
-    if (event.kind !== "doc_updated") continue;
+    if (!WROTE_A_REVISION.has(event.kind)) continue;
     const key = asString(event.payload?.key);
     const revision = event.payload?.revision;
     if (!key || typeof revision !== "number") continue;
@@ -301,7 +326,11 @@ export function buildTimeline(input: {
     });
   }
 
+  // A document taken back is one row: its revision's, or its event's when the revision is not
+  // listed, which is while the document is retracted.
+  const listed = new Set(input.revisions.map((revision) => `${revision.key}@${revision.revision}`));
   for (const event of input.events) {
+    if (WROTE_A_REVISION.has(event.kind) && listed.has(`${asString(event.payload?.key)}@${String(event.payload?.revision)}`)) continue;
     const described = describeEvent(event, input.noun);
     if (!described) continue;
     entries.push({
@@ -335,11 +364,17 @@ export function buildTimeline(input: {
     const written = revision.changeSummary ?? `wrote ${revision.key}`;
     entries.push({
       id: `revision:${id}`,
-      kind: isCheckpoint ? "checkpoint" : "revision",
       at: revision.createdAt,
       actor: revision.author ?? revisionActors.get(id) ?? null,
-      summary: isCheckpoint ? `checkpoint · ${written}` : written,
-      chips: [`${revision.key} r${revision.revision}`],
+      // A retraction is what happened to the document, not one more edit of it: a row of its own,
+      // never folded into "updated 3 revisions".
+      ...(revision.retracted
+        ? { kind: "lifecycle" as const, summary: retractedWords(revision.key, revision.changeSummary) }
+        : {
+            kind: isCheckpoint ? ("checkpoint" as const) : ("revision" as const),
+            summary: isCheckpoint ? `checkpoint · ${written}` : written,
+            chips: [`${revision.key} r${revision.revision}`],
+          }),
       document: { key: revision.key, revision: revision.revision },
       ...(revisionMembers.has(id) ? { member: revisionMembers.get(id)! } : {}),
       // Same slot as any revision: promotion changes how a row reads, not when it

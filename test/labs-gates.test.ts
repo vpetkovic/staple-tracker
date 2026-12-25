@@ -185,12 +185,29 @@ describe("the feature_off refusal", () => {
 });
 
 describe("the gate tables", () => {
-  it("gate the guided link tool on coordination, and voiding and restoring on retraction", () => {
+  it("gate the guided link tool on coordination, and voiding, taking a document back and undoing a scaffold on retraction", () => {
     // Read before any test in this file registers a fixture gate (tests in a file run in order).
     expect(featureGates()).toEqual({
-      mcp: { link_tasks: "coordination", relate: "coordination", void_issue: "retraction", void_from_view: "retraction", restore_from_view: "retraction" },
+      mcp: {
+        link_tasks: "coordination",
+        relate: "coordination",
+        void_issue: "retraction",
+        void_from_view: "retraction",
+        restore_from_view: "retraction",
+        revert_document: "retraction",
+        retract_document: "retraction",
+        restore_document: "retraction",
+        unscaffold_idea: "retraction",
+        unscaffold_from_view: "retraction",
+      },
       cli: { void: "retraction" },
-      http: { "/api/void": "retraction", "/api/void/preview": "retraction", "/api/void/restore": "retraction" },
+      http: {
+        "/api/void": "retraction",
+        "/api/void/preview": "retraction",
+        "/api/void/restore": "retraction",
+        "/api/unscaffold": "retraction",
+        "/api/unscaffold/preview": "retraction",
+      },
     });
   });
 

@@ -20,6 +20,7 @@ import { EVENT_ORDER, EVENT_ORDER_DESC, insertEvent } from "./event-log.js";
 import { canonicalIdeaRef, isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
 import { guardedFormerHolders, aliasedIssueId, removedByRestore, formerHolderOf, formerHolders, formerMove, noteRenumber, recordIdentifierMove, renumbersAcknowledged } from "./identifier-moves.js";
 import { connectionPath } from "./cloud/connection.js";
+import { assertPlaced, isRetracted, isRetraction, noLongerFits, restoreDraft, retractDraft, retractedDocumentsOf, revertDraft, type RetractedDocument, type RevisionDraft, type TakeBackOptions } from "./document-retraction.js";
 import { MemberLens, withEventMembers } from "./cloud/member-lens.js";
 import { readMembersCache } from "./cloud/members-cache.js";
 import { REPOSITORY_PREFIX_SETTING } from "./cloud/repository-prefix.js";
@@ -134,8 +135,9 @@ import {
 import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRunGate } from "./milestones.js";
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
-import { scaffoldedFromOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
-import { isHidden, visibleSql, voidedSql } from "./visibility.js";
+import { scaffoldedFromOf, undoneScaffoldOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
+import { isHidden, standingDocumentSql, visibleSql, voidedSql } from "./visibility.js";
+import { UnscaffoldStore } from "./unscaffold.js";
 import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
@@ -399,7 +401,7 @@ const TEXT_MATCH_SQL = `(
     OR EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = issues.id AND c.deleted_at IS NULL AND c.body LIKE ? ESCAPE '\\')
     OR EXISTS (SELECT 1 FROM documents d JOIN document_revisions r
                  ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-               WHERE d.issue_id = issues.id AND r.body LIKE ? ESCAPE '\\')
+               WHERE d.issue_id = issues.id AND r.retracted = 0 AND r.body LIKE ? ESCAPE '\\')
 )`;
 const TEXT_MATCH_PARAMS = TEXT_MATCH_SQL.split("?").length - 1;
 
@@ -514,6 +516,9 @@ interface IssueRow {
   plan_idea_number?: string | null;
   /** The ticket number a ticket converted into an idea keeps (migration 028); absent on a database from before it. */
   plan_ticket_number?: string | null;
+  /** Migration 039: how often its scaffold was undone, and whether a scaffold promoted it. */
+  scaffold_generation?: number | null;
+  scaffold_promoted?: number | null;
   /** When it was voided, by whom, why, and with which record (migration 039); absent on a database from before it. */
   voided_at?: string | null;
   voided_by?: string | null;
@@ -568,7 +573,8 @@ function rowToIssue(row: IssueRow): Issue {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...ideaNumberOf(row),
-    ...(row.plan_ticket_number ? { ticketNumber: row.plan_ticket_number } : {}),
+    // The number it had before; an epic scaffolded again holds it once more.
+    ...(row.plan_ticket_number && row.plan_ticket_number !== row.identifier ? { ticketNumber: row.plan_ticket_number } : {}),
     ...(row.voided_at ? { voided: { at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: row.void_root ?? row.id } } : {}),
   };
 }
@@ -3162,12 +3168,24 @@ export class WorkspaceStore {
     if (!row.voided_at) return;
     const root = row.void_root && row.void_root !== row.id ? this.lookupRow(row.void_root) : undefined;
     const back = root ?? row;
+    const undone = this.scaffoldUndone(row.id);
     throw new StapleError(
       "validation",
       `${row.identifier} "${row.title}" was voided by ${row.voided_by ?? "somebody"} on ${row.voided_at.slice(0, 10)}${root ? ` with ${root.identifier}` : ""}: ${row.void_reason ?? "no reason recorded"}. ` +
-        `It should never have existed, so nothing is written to it. Stop any work on it. Only a person brings it back: staple void restore ${back.identifier} --person.`,
+        `It should never have existed, so nothing is written to it. Stop any work on it. ` +
+        (undone !== null ? `Its scaffold was undone: scaffolding ${undone} again makes the task afresh.` : `Only a person brings it back: staple void restore ${back.identifier} --person.`),
       { voided: { identifier: row.identifier, at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: back.identifier } },
     );
+  }
+
+  /**
+   * The idea to scaffold again when the scaffold that made this voided ticket was undone, by the
+   * number it goes by now; null when a restore brings the ticket back.
+   */
+  scaffoldUndone(id: string): string | null {
+    const row = this.stmt("SELECT id, parent_id, origin_kind, origin_id, void_root, voided_at FROM issues WHERE id = ?").get(id) as (Pick<IssueRow, "id" | "parent_id" | "origin_kind" | "origin_id"> & { void_root: string | null; voided_at: string | null }) | undefined;
+    const from = row?.voided_at ? undoneScaffoldOf(this.db, row) : null;
+    return from === null ? null : (from.identifier ?? from.ideaNumber ?? `the idea "${from.title}"`);
   }
 
   /** The issue a write names that never goes through a renumber guard of its own (a branch, a link): refused when voided. */
@@ -6518,7 +6536,7 @@ export class WorkspaceStore {
    * which revision is current or how old it is — a disagreement that would otherwise
    * appear as the list and the drawer telling you different things about one ticket.
    *
-   * An issue with no worklog is **absent from the map**, not present with a null value —
+   * An issue with no worklog, or a retracted one, is **absent from the map**, not present with a null value —
    * identical to `claimActivityFor`, so callers already know the shape. Routes turn that
    * absence into an explicit `worklog: null` on the wire; the map itself stays honest.
    *
@@ -6544,7 +6562,7 @@ export class WorkspaceStore {
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND d.issue_id IN (${placeholders})`,
+          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND COALESCE(r.retracted, 0) = 0`,
       )
       .all(WORKLOG_KEY, ...(issueIds as never[])) as Array<{
       issue_id: string;
@@ -9022,90 +9040,121 @@ export class WorkspaceStore {
         this.assertIdeaContentWrite(row);
         this.plan().assertDocumentWrite(row.id, cleanKey, body);
       }
-      const current = this.stmt(`SELECT d.current_revision, COALESCE(r.instructions, 0) AS instructions
-             FROM documents d
-             LEFT JOIN document_revisions r
-               ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-            WHERE d.issue_id = ? AND d.key = ?`)
-        .get(row.id, cleanKey) as { current_revision: number; instructions: number } | undefined;
-      const currentRevision = current?.current_revision ?? 0;
-      const wasInstructions = current?.instructions === 1;
-      const instructions = opts.instructions ?? wasInstructions;
-      if (opts.baseRevision != null && opts.baseRevision !== currentRevision) {
-        throw new StapleError(
-          "revision_conflict",
-          `Document "${cleanKey}" is at revision ${currentRevision}, not ${opts.baseRevision}. Re-read it and merge before writing.`,
-          { currentRevision },
-        );
-      }
-      const revision = currentRevision + 1;
-      const now = this.journal.mutationAt();
-      this.stmt(`INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions)
-           VALUES (?,?,?,?,?,?,?,?)`)
-        .run(row.id, cleanKey, revision, body, opts.author ?? null, opts.changeSummary ?? null, now, instructions ? 1 : 0);
-      this.stmt(`INSERT INTO documents (issue_id, key, current_revision, title, updated_at)
-           VALUES (?,?,?,?,?)
-           ON CONFLICT(issue_id, key) DO UPDATE SET
-             current_revision = excluded.current_revision,
-             title = COALESCE(excluded.title, documents.title),
-             updated_at = excluded.updated_at`)
-        .run(row.id, cleanKey, revision, opts.title ?? null, now);
-      this.emitEvent({
-        kind: "doc_updated",
-        issueId: row.id,
-        actor: opts.author ?? null,
-        payload: { key: cleanKey, revision, changeSummary: opts.changeSummary ?? null, instructions },
-      });
-      if (instructions || wasInstructions) {
-        /**
-         * Every ticket beneath this issue now reads different instructions, and a live run
-         * reports it on its next take (`RunStore.continue`). Raised for a document that is
-         * or was instructions, so turning the flag off is news too.
-         */
-        this.emitEvent({
-          kind: "instructions_changed",
-          issueId: row.id,
-          actor: opts.author ?? null,
-          payload: { key: cleanKey, revision, instructions, was: wasInstructions },
-        });
-      }
-      /**
-       * ONE operation, on the revision, not two.
-       *
-       * The write touches two tables, and the split is a pointer and its target:
-       * `document_revisions` holds the immutable body and `documents.current_revision`
-       * points at it. Journalling both would let a receiver apply the pointer
-       * before the body and expose a head revision whose content had not arrived.
-       * The revision carries the head it establishes, so applying it moves both.
-       *
-       * The entity id is `<issueId>/<key>/<revision>`, which is the natural key —
-       * `document_revisions` has no surrogate and, unlike `documents`, no foreign
-       * key to `issues`.
-       */
-      this.journal.record({
-        entity: "documentRevision",
-        entityId: `${row.id}/${cleanKey}/${revision}`,
-        verb: "create",
-        payload: {
-          issueId: row.id,
-          key: cleanKey,
-          revision,
-          body,
-          title: opts.title ?? null,
-          changeSummary: opts.changeSummary ?? null,
-          // For the same reason a comment carries `createdAt`: a snapshot has no
-          // operation to take them from. See `applyDocumentRevision`.
-          author: opts.author ?? null,
-          createdAt: now,
-          // Migration 019. An operation without it, from an older device, reads as false.
-          instructions,
-        },
-        actor: opts.author ?? null,
-      });
+      const result = this.writeRevision(row, cleanKey, { ...opts, body });
       // A plan section, questions or decisions written on a raw idea move it to exploring (design/plan.md).
       if (!internal.plan && row.kind === IDEA_KIND) this.plan().noteDocumentWrite(row.id, cleanKey, opts.author ?? null);
-      return { key: cleanKey, revision, instructions };
+      return result;
     });
+  }
+
+  /**
+   * The next revision of a document, whatever writes it: an ordinary write, or one that takes
+   * the document back (`document-retraction.ts`), which names its own event. Inside the caller's
+   * mutation, which has checked that the write is allowed.
+   */
+  private writeRevision(
+    row: Pick<IssueRow, "id">,
+    cleanKey: string,
+    opts: {
+      body: string;
+      baseRevision?: number | null;
+      author?: string | null;
+      changeSummary?: string | null;
+      title?: string | null;
+      instructions?: boolean;
+      retracted?: boolean;
+      event?: { kind: RevisionDraft["event"]; detail: Record<string, unknown> };
+    },
+  ): { key: string; revision: number; instructions: boolean } {
+    const { body, retracted = false } = opts;
+    const current = this.stmt(`SELECT d.current_revision, COALESCE(r.instructions, 0) AS instructions, COALESCE(r.retracted, 0) AS retracted
+           FROM documents d
+           LEFT JOIN document_revisions r
+             ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
+          WHERE d.issue_id = ? AND d.key = ?`)
+      .get(row.id, cleanKey) as { current_revision: number; instructions: number; retracted: number } | undefined;
+    /**
+     * An ordinary write on a retracted key starts a new document, which has no title until it is
+     * given one. Said as "", not null: here and on every device a null title keeps the one held.
+     */
+    const title = opts.title ?? (current?.retracted === 1 && opts.event === undefined ? "" : null);
+    const currentRevision = current?.current_revision ?? 0;
+    const wasInstructions = current?.instructions === 1;
+    const instructions = opts.instructions ?? wasInstructions;
+    if (opts.baseRevision != null && opts.baseRevision !== currentRevision) {
+      throw new StapleError(
+        "revision_conflict",
+        `Document "${cleanKey}" is at revision ${currentRevision}, not ${opts.baseRevision}. Re-read it and merge before writing.`,
+        { currentRevision },
+      );
+    }
+    const revision = currentRevision + 1;
+    const now = this.journal.mutationAt();
+    this.stmt(`INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions, retracted)
+         VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run(row.id, cleanKey, revision, body, opts.author ?? null, opts.changeSummary ?? null, now, instructions ? 1 : 0, retracted ? 1 : 0);
+    this.stmt(`INSERT INTO documents (issue_id, key, current_revision, title, updated_at)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(issue_id, key) DO UPDATE SET
+           current_revision = excluded.current_revision,
+           title = COALESCE(excluded.title, documents.title),
+           updated_at = excluded.updated_at`)
+      .run(row.id, cleanKey, revision, title, now);
+    this.emitEvent({
+      kind: opts.event?.kind ?? "doc_updated",
+      issueId: row.id,
+      actor: opts.author ?? null,
+      payload: opts.event ? { key: cleanKey, revision, ...opts.event.detail } : { key: cleanKey, revision, changeSummary: opts.changeSummary ?? null, instructions },
+    });
+    if (instructions || wasInstructions) {
+      /**
+       * Every ticket beneath this issue now reads different instructions, and a live run
+       * reports it on its next take (`RunStore.continue`). Raised for a document that is
+       * or was instructions, so turning the flag off is news too.
+       */
+      this.emitEvent({
+        kind: "instructions_changed",
+        issueId: row.id,
+        actor: opts.author ?? null,
+        payload: { key: cleanKey, revision, instructions, was: wasInstructions },
+      });
+    }
+    /**
+     * ONE operation, on the revision, not two.
+     *
+     * The write touches two tables, and the split is a pointer and its target:
+     * `document_revisions` holds the immutable body and `documents.current_revision`
+     * points at it. Journalling both would let a receiver apply the pointer
+     * before the body and expose a head revision whose content had not arrived.
+     * The revision carries the head it establishes, so applying it moves both.
+     *
+     * The entity id is `<issueId>/<key>/<revision>`, which is the natural key —
+     * `document_revisions` has no surrogate and, unlike `documents`, no foreign
+     * key to `issues`.
+     */
+    this.journal.record({
+      entity: "documentRevision",
+      entityId: `${row.id}/${cleanKey}/${revision}`,
+      verb: "create",
+      payload: {
+        issueId: row.id,
+        key: cleanKey,
+        revision,
+        body,
+        title,
+        changeSummary: opts.changeSummary ?? null,
+        // For the same reason a comment carries `createdAt`: a snapshot has no
+        // operation to take them from. See `applyDocumentRevision`.
+        author: opts.author ?? null,
+        createdAt: now,
+        // Migration 019. An operation without it, from an older device, reads as false.
+        instructions,
+        // Migration 039: only a retraction names it.
+        ...(retracted ? { retracted: true } : {}),
+      },
+      actor: opts.author ?? null,
+    });
+    return { key: cleanKey, revision, instructions };
   }
 
   getDocument(
@@ -9121,13 +9170,22 @@ export class WorkspaceStore {
     createdAt: string;
     /** Whether THIS revision is an instruction document. */
     instructions: boolean;
+    /** The document is retracted and this is its history, read by number. Absent otherwise. */
+    retracted?: true;
   } {
     const row = this.requireRow(ref);
-    const meta = this.stmt("SELECT * FROM documents WHERE issue_id = ? AND key = ?")
+    const meta = this.stmt(`SELECT d.key, d.current_revision, NULLIF(d.title, '') AS title, COALESCE(r.retracted, 0) AS retracted
+           FROM documents d
+           LEFT JOIN document_revisions r
+             ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
+          WHERE d.issue_id = ? AND d.key = ?`)
       .get(row.id, key.trim().toLowerCase()) as
-      | { key: string; current_revision: number; title: string | null }
+      | { key: string; current_revision: number; title: string | null; retracted: number }
       | undefined;
     if (!meta) throw new StapleError("not_found", `No document "${key}" on ${row.identifier}`);
+    if (meta.retracted === 1 && revision === undefined) {
+      throw new StapleError("not_found", `No document "${key}" on ${row.identifier}: it was retracted (staple show ${row.identifier} --retracted says by whom and why).`, { key: meta.key, retracted: true });
+    }
     const target = revision ?? meta.current_revision;
     const rev = this.stmt("SELECT * FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
       .get(row.id, meta.key, target) as
@@ -9142,16 +9200,17 @@ export class WorkspaceStore {
       author: rev.author,
       createdAt: rev.created_at,
       instructions: rev.instructions === 1,
+      ...(meta.retracted === 1 ? { retracted: true as const } : {}),
     };
   }
 
   listDocuments(ref: string): IssueDocumentMeta[] {
     const row = this.requireRow(ref);
-    const rows = this.stmt(`SELECT d.*, COALESCE(r.instructions, 0) AS instructions
+    const rows = this.stmt(`SELECT d.issue_id, d.key, d.current_revision, NULLIF(d.title, '') AS title, d.updated_at, COALESCE(r.instructions, 0) AS instructions
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.issue_id = ? ORDER BY d.key`)
+          WHERE d.issue_id = ? AND ${standingDocumentSql(this.db)} ORDER BY d.key`)
       .all(row.id) as Array<{
       issue_id: string;
       key: string;
@@ -9173,23 +9232,37 @@ export class WorkspaceStore {
   listDocumentRevisions(
     ref: string,
     key: string,
-  ): Array<{ revision: number; author: string | null; changeSummary: string | null; createdAt: string }> {
+  ): Array<{
+    revision: number;
+    author: string | null;
+    changeSummary: string | null;
+    createdAt: string;
+    /** This revision retracted the document. */
+    retracted: boolean;
+  }> {
     const row = this.requireRow(ref);
     return (
-      this.stmt(`SELECT revision, author, change_summary, created_at FROM document_revisions
+      this.stmt(`SELECT revision, author, change_summary, created_at, retracted FROM document_revisions
            WHERE issue_id = ? AND key = ? ORDER BY revision DESC`)
         .all(row.id, key.trim().toLowerCase()) as Array<{
         revision: number;
         author: string | null;
         change_summary: string | null;
         created_at: string;
+        retracted: number;
       }>
     ).map((r) => ({
       revision: r.revision,
       author: r.author,
       changeSummary: r.change_summary,
       createdAt: r.created_at,
+      retracted: r.retracted === 1,
     }));
+  }
+
+  /** The documents of `ref` that are retracted now, with who, when and why. Read whatever `labs.retraction` says. */
+  retractedDocuments(ref: string): RetractedDocument[] {
+    return retractedDocumentsOf(this.db, this.requireRow(ref).id);
   }
 
   // ---------- files (typed attachments, migration 018) ----------
@@ -9386,26 +9459,94 @@ export class WorkspaceStore {
   }
 
   /**
-   * Restore an old revision by writing its body as a new one.
+   * Restore an old revision by writing its body and its instruction flag as a new one.
    *
-   * The read and the write are now in ONE transaction. They were not: `getDocument`
-   * took no transaction, `putDocument` took its own, and no `baseRevision` was
-   * passed — so a concurrent write landing between the two was silently
-   * clobbered. It never bit only because nothing called this; the HTTP
-   * `doc_restore` route composes `getDocument` + `putDocument` itself precisely
-   * so it can thread a `baseRevision` through, which is the mitigation this had
-   * no equivalent of.
+   * The read and the write are in ONE transaction, so no write lands between them. `baseRevision`
+   * is the revision the caller read, as on `putDocument`.
    *
-   * Wrapping it closes the window without needing the token: inside one
-   * transaction there is no interleaving to lose.
+   * The plain form, without a reason and behind no experiment. `revertDocument` is the recorded
+   * one. Neither brings a retracted document back: that is `restoreDocument`, the person's.
    */
-  restoreDocumentRevision(ref: string, key: string, revision: number, author?: string): { key: string; revision: number } {
+  restoreDocumentRevision(
+    ref: string,
+    key: string,
+    revision: number,
+    author?: string,
+    opts: { baseRevision?: number | null } = {},
+  ): { key: string; revision: number; instructions: boolean } {
     return this.journaled(() => {
-      const old = this.getDocument(ref, key, revision);
+      const { id, identifier } = this.requireRow(ref);
+      const old = this.getDocument(id, key, revision);
+      if (old.retracted) throw isRetracted(identifier, old.key);
+      if (this.listDocumentRevisions(id, key).some((held) => held.revision === revision && held.retracted)) throw isRetraction(identifier, old.key, revision);
       return this.putDocument(ref, key, old.body, {
+        baseRevision: opts.baseRevision,
         author: author ?? null,
         changeSummary: `restore revision ${revision}`,
+        // Left out, the write would keep what the head says, and an ordinary revision would go on instructing.
+        instructions: old.instructions,
       });
+    });
+  }
+
+  /** Revert a document to an earlier revision, with a reason (`document-retraction.ts`). */
+  revertDocument(ref: string, key: string, revision: number, opts: TakeBackOptions, actor: string | null): { key: string; revision: number; instructions: boolean; revertedTo: number } {
+    return { ...this.takeBack(ref, key, opts, actor, (row, cleanKey) => revertDraft(this.db, row, cleanKey, revision, opts, actor)), revertedTo: revision };
+  }
+
+  /** Retract a document, with a reason: it reads as absent everywhere until it is restored. */
+  retractDocument(ref: string, key: string, opts: TakeBackOptions, actor: string | null): { key: string; revision: number; restores: number } {
+    return this.journaled(() => {
+      const { key: cleanKey, revision } = this.takeBack(ref, key, opts, actor, (row, clean) => retractDraft(this.db, row, clean, opts, actor));
+      // What it held is the revision under the retraction, which is never one itself.
+      return { key: cleanKey, revision, restores: revision - 1 };
+    });
+  }
+
+  /** Bring a retracted document back as it last read. The person's. */
+  restoreDocument(ref: string, key: string, opts: TakeBackOptions, actor: string | null): { key: string; revision: number; instructions: boolean; restoredFrom: number } {
+    let from = 0;
+    const written = this.takeBack(ref, key, opts, actor, (row, cleanKey) => {
+      const draft = restoreDraft(this.db, row, cleanKey, opts);
+      from = draft.detail.from as number;
+      return draft;
+    });
+    return { ...written, restoredFrom: from };
+  }
+
+  /**
+   * One of the three writes above: refused while the experiment is off, on a document the plan
+   * writes itself and on an idea that takes no edit, then the revision its rules drafted.
+   */
+  private takeBack(
+    ref: string,
+    key: string,
+    opts: TakeBackOptions,
+    actor: string | null,
+    draft: (row: IssueRow, key: string) => RevisionDraft,
+  ): { key: string; revision: number; instructions: boolean } {
+    return this.journaled(() => {
+      this.assertLabFlag("retraction");
+      const cleanKey = key.trim().toLowerCase();
+      const row = this.requireTarget(ref);
+      this.assertIdeaContentWrite(row);
+      this.plan().assertDocumentWrite(row.id, cleanKey, "");
+      const { event, detail, from, ...revision } = draft(row, cleanKey);
+      assertPlaced(this.db, row, cleanKey, { body: revision.body, from }, actor);
+      try {
+        this.plan().assertDocumentWrite(row.id, cleanKey, revision.body);
+      } catch (error) {
+        throw event === "retraction_restored" && error instanceof StapleError ? noLongerFits(row.identifier, cleanKey, error) : error;
+      }
+      const written = this.writeRevision(row, cleanKey, {
+        ...revision,
+        baseRevision: opts.baseRevision,
+        author: actor,
+        event: { kind: event, detail: { ...detail, ...(opts.person ? { via: opts.person.via } : {}) } },
+      });
+      // Text put back on a raw idea makes it more complete, as any write of it does.
+      if (!revision.retracted && row.kind === IDEA_KIND) this.plan().noteDocumentWrite(row.id, cleanKey, actor);
+      return written;
     });
   }
 
@@ -9939,20 +10080,29 @@ export class WorkspaceStore {
    * issue, which is a claim like a create's: two devices that promote offline settle by the log,
    * the earlier claim keeps the number and the later device renumbers its own (`claims.ts`).
    * Only the plan layer calls this, after its own rules (shaped, person, parent promoted).
+   *
+   * An idea whose scaffold was undone (`returnToIdea`) takes the ticket number it had, kept in
+   * `plan_ticket_number`, while no issue holds it: scaffolding it again burns no number, two
+   * devices that do so offline write the same one, and what was written about the epic by that
+   * number still names it. A number held elsewhere since is let go, so the record never claims
+   * another's. `scaffolding` says Scaffold promotes it (`scaffold_promoted`).
    */
-  promoteInPlace(issueId: string, kind: string, actor: string | null): Issue {
+  promoteInPlace(issueId: string, kind: string, actor: string | null, options: { scaffolding?: boolean } = {}): Issue {
     this.assertConfiguredKind(kind);
     return this.journaled(() => {
       const row = this.requireRow(issueId);
       const now = this.journal.mutationAt();
-      const identifier = `${this.prefix}-${this.nextIssueNumber()}`;
+      const released = (row.scaffold_generation ?? 0) > 0 ? (row.plan_ticket_number ?? null) : null;
+      const free = released !== null && this.stmt("SELECT 1 AS hit FROM issues WHERE identifier = ? OR (plan_ticket_number = ? AND id <> ?)").get(released, released, row.id) === undefined;
+      const identifier = free ? released! : `${this.prefix}-${this.nextIssueNumber()}`;
       /**
        * Its idea number stays on the row (`idea-numbers.ts`), written with the move in one
        * journaled update, so every device that receives the promotion, or hydrates after it,
        * reads the same number beside the ticket's. The alias below is this device's only.
        */
       const kept = row.plan_idea_number ?? (isIdeaNumber(row.identifier) ? row.identifier : null);
-      this.stmt("UPDATE issues SET identifier = ?, kind = ?, plan_idea_number = ?, updated_at = ? WHERE id = ?").run(identifier, kind, kept, now, row.id);
+      this.stmt("UPDATE issues SET identifier = ?, kind = ?, plan_idea_number = ?, scaffold_promoted = CASE WHEN ? THEN 1 ELSE scaffold_promoted END, plan_ticket_number = ?, updated_at = ? WHERE id = ?")
+        .run(identifier, kind, kept, options.scaffolding ? 1 : 0, released !== null && !free ? null : (row.plan_ticket_number ?? null), now, row.id);
       recordIdentifierMove(this.db, { issueId: row.id, from: row.identifier, to: identifier, at: now });
       // The kept number travels with the update as the column it is (`cloud/row-diff.ts`).
       this.journal.record({ entity: "issue", entityId: row.id, verb: "update", payload: { identifier, kind, updatedAt: now }, actor: actor ?? null });
@@ -9996,6 +10146,54 @@ export class WorkspaceStore {
         actor: actor ?? null,
       });
       this.emitEvent({ kind: "ticket_converted", issueId: row.id, actor, payload: { from: kept, identifier, kind: row.kind } });
+      return this.toIssue(this.requireRow(row.id));
+    });
+  }
+
+  /**
+   * Undo what a scaffold made of one record (`unscaffold.ts`, which asked everything first): the
+   * next scaffold is another generation, and the acceptance criteria it wrote go. `toIdea`, on a
+   * record Scaffold promoted, is that promotion run backwards: the same row takes back the idea
+   * number it kept, the kind `idea` and the status a captured idea has. No number is minted, and
+   * the kept one stays kept: it is the record's for good, so a promotion another device makes
+   * meanwhile finds it still there whichever write of the kind wins. The ticket number it gives up is kept in `plan_ticket_number`, for the next scaffold
+   * (`promoteInPlace`) and so that every device resolves it, unless a conversion's number is
+   * there already: that one stays, and this one is an alias on the devices that saw it move.
+   * What a person decided about the plan (its horizon, dates, baseline and maturity) stays.
+   */
+  undoScaffold(issueId: string, input: { toIdea: boolean; clearAcceptance: boolean; event: Record<string, unknown> }, actor: string | null): Issue {
+    return this.journaled(() => {
+      const row = this.requireRow(issueId);
+      const now = this.journal.mutationAt();
+      const columns: Record<string, unknown> = { scaffold_generation: (row.scaffold_generation ?? 0) + 1, updated_at: now };
+      if (input.clearAcceptance) columns.acceptance_criteria = null;
+      const number = row.plan_idea_number ?? null;
+      if (input.toIdea) {
+        if (number === null) throw new StapleError("conflict", `${row.identifier} keeps no idea number to go back to.`, { identifier: row.identifier });
+        const status = this.primaryStatusFor("unstarted");
+        Object.assign(columns, {
+          identifier: number,
+          kind: IDEA_KIND,
+          plan_ticket_number: row.plan_ticket_number ?? row.identifier,
+          scaffold_promoted: 0,
+          derived_status: null,
+          started_at: null,
+          completed_at: null,
+          cancelled_at: null,
+          blocked_transition_at: null,
+          unblock_owner: null,
+          unblock_action: null,
+          ...(status === row.status ? {} : { status, status_version: row.status_version + 1 }),
+        });
+      }
+      const names = Object.keys(columns);
+      this.db.prepare(`UPDATE issues SET ${names.map((name) => `${name} = ?`).join(", ")} WHERE id = ?`).run(...(names.map((name) => columns[name]) as never[]), row.id);
+      if (input.toIdea) recordIdentifierMove(this.db, { issueId: row.id, from: row.identifier, to: number!, at: now });
+      this.journal.record({ entity: "issue", entityId: row.id, verb: "update", payload: columns, actor });
+      if (typeof columns.status === "string") {
+        this.emitEvent({ kind: "status_changed", issueId: row.id, actor, payload: { identifier: number, from: row.status, to: columns.status } });
+      }
+      this.emitEvent({ kind: "idea_unscaffolded", issueId: row.id, actor, payload: { identifier: row.identifier, generation: columns.scaffold_generation, ...input.event } });
       return this.toIssue(this.requireRow(row.id));
     });
   }
@@ -10075,6 +10273,13 @@ export class WorkspaceStore {
     }
     this.maybeEmitBlockersResolved(row);
   }
+
+  /** Undoing a scaffold: its tasks voided, its epic an idea again (`unscaffold.ts`). Built on first use. */
+  unscaffolds(): UnscaffoldStore {
+    return (this.unscaffoldStore ??= new UnscaffoldStore(this));
+  }
+
+  private unscaffoldStore: UnscaffoldStore | null = null;
 
   /**
    * A child left this parent, moved away or voided. A milestone a child leaves reports and never

@@ -55,6 +55,12 @@ export const VIEWS: readonly ViewDefinition[] = [
       "The pickup queue in lanes: Ready in pickup order, Gated with the gate's owner, In progress with each holder and its attempt. Take posts \"Work <REF>\" into the thread; Approve on a gated row calls the app-only approve_gate_from_view through the host, recorded under the person. Shows the one row checkout accepts under a strict queue.",
   },
   {
+    name: "unscaffold",
+    title: "Undo a scaffold",
+    description:
+      "What undoing an idea's scaffold would take: the tasks it voids, what it takes back and what it leaves, or every reason it cannot. The person changes the reason and confirms (the app-only unscaffold_from_view, recorded under the person, not the agent).",
+  },
+  {
     name: "thread",
     title: "In this thread",
     description:

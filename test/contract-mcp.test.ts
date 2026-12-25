@@ -344,7 +344,9 @@ describe("tool inventory", () => {
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
   // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view: 119 -> 122.
-  it("exposes exactly these 122 tools with these annotations and output schemas", async () => {
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 122 -> 125.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 125 -> 127.
+  it("exposes exactly these 127 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -600,6 +602,17 @@ describe("tool inventory", () => {
         annotations: { title: "Restore (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
         hasOutputSchema: true,
       },
+      // Undoing a scaffold: the agent's proposal reads; the undo card's button is the person's, app-only.
+      {
+        name: "unscaffold_idea",
+        annotations: { title: "Propose undoing a scaffold", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "unscaffold_from_view",
+        annotations: { title: "Undo a scaffold (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
       /**
        * A person's comment and edit from the In this thread card: app-only, recorded under the
        * person. Idempotent: a comment names its retry key, an edit the values it started from.
@@ -690,6 +703,21 @@ describe("tool inventory", () => {
       {
         name: "list_document_revisions",
         annotations: { title: "List document revisions", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "revert_document",
+        annotations: { title: "Revert document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "retract_document",
+        annotations: { title: "Retract document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "restore_document",
+        annotations: { title: "Restore document (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
         hasOutputSchema: true,
       },
       {
@@ -1338,8 +1366,9 @@ describe("tool inventory", () => {
       "forecast",
       "source_change",
       "check_flow_gate",
-      // What a void would take: a read.
+      // What a void, and undoing a scaffold, would take: reads.
       "void_issue",
+      "unscaffold_idea",
       "list_comments",
       "get_document",
       "list_document_revisions",
@@ -2278,6 +2307,9 @@ describe("tool response shapes (31/31)", () => {
       "void_issue",
       "void_from_view",
       "restore_from_view",
+      // Undoing a scaffold: pinned in test/unscaffold-surfaces.test.ts.
+      "unscaffold_idea",
+      "unscaffold_from_view",
       // A person's comment and edit from the In this thread card: pinned in
       // test/mcp-view-thread-actions.test.ts (actor, retry, stale base, visibility).
       "comment_from_view",
@@ -2383,6 +2415,11 @@ describe("tool response shapes (31/31)", () => {
       "list_settings",
       "dismiss_attention",
       "list_acp_usage",
+      // Taking a document back: pinned in test/document-retraction-surfaces.test.ts, and the
+      // card's Restore through the view in test/mcp-views-ticket.test.ts.
+      "revert_document",
+      "retract_document",
+      "restore_document",
     ]);
     expect([...covered].sort()).toEqual([...tools].sort());
   });

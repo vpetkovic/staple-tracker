@@ -30,7 +30,7 @@ import { insertEvent } from "./event-log.js";
 import { moveIdentifier } from "./identifier-moves.js";
 import { isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
 import { newId } from "./ids.js";
-import { SCAFFOLD_ORIGIN_KIND, SPARKED_ORIGIN_KIND, scaffoldOriginId, scaffoldTaskId, sparkedByOf, sparkedIdeasOf, sparkedOriginId, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
+import { SCAFFOLD_ORIGIN_KIND, SPARKED_ORIGIN_KIND, scaffoldOriginId, scaffoldScope, scaffoldTaskId, sparkedByOf, sparkedIdeasOf, sparkedOriginId, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
 import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, rankBetween, renumberedRanks } from "./milestones.js";
 import {
   DEFAULT_HORIZONS,
@@ -280,6 +280,8 @@ export interface IdeaView {
   number: string | null;
   /** Promoted in place: this record is now an epic in the tracker. */
   promoted: boolean;
+  /** There is a scaffold of it to undo (`scaffoldScope`), as `unscaffold.ts` decides it too. */
+  scaffolded: boolean;
   /** Its kind: `idea`, or the kind it was promoted to. */
   kind: string;
   title: string;
@@ -799,7 +801,7 @@ interface PlanRow {
   plan_rank: number | null;
   plan_run_mode: string | null;
   plan_delivered_on: string | null;
-  /** The idea number a promoted record kept (migration 026); null on an unpromoted idea, which holds it as its identifier. */
+  /** The idea number a promoted record kept (migration 026), for good; null on an idea never promoted, which holds it as its identifier. */
   plan_idea_number: string | null;
   /** 1 once a write made it more complete while raw (migration 029); `plan_maturity` already reads it (`MATURITY_READ`). */
   plan_explored: number | null;
@@ -808,6 +810,10 @@ interface PlanRow {
   voided_by: string | null;
   void_reason: string | null;
   void_root: string | null;
+  /** How often its scaffold was undone (`unscaffold.ts`); null and 0 are never. The tasks Scaffold makes carry it. */
+  scaffold_generation: number | null;
+  /** 1 while it is an epic because Scaffold made it one, and only then does undoing the scaffold return it to an idea. */
+  scaffold_promoted: number | null;
 }
 
 interface HorizonRow extends PlanRow {
@@ -830,6 +836,9 @@ interface WorkRow {
   plan_horizon_id: string | null;
   /** Who holds it checked out, or null: a claimed ticket is work moving (`allStartedFeatures`). */
   checkout_agent: string | null;
+  /** Where it came from: a task a scaffold made names its idea there (`plan-provenance.ts`). */
+  origin_kind: string;
+  origin_id: string | null;
   voided_at: string | null;
   voided_by: string | null;
   void_reason: string | null;
@@ -840,7 +849,7 @@ const RANK_STEP = 1024;
 // `plan_maturity` is read as every surface sees it: a raw record made more complete reads exploring.
 const PLAN_COLUMNS = `id, identifier, title, description, kind, status, parent_id, depth, created_at, updated_at,
   ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored,
-  voided_at, voided_by, void_reason, void_root`;
+  voided_at, voided_by, void_reason, void_root, scaffold_generation, scaffold_promoted`;
 
 /** Column name to the payload field the issue entity carries it as. */
 const FIELD_OF: Record<string, string> = {
@@ -874,6 +883,17 @@ export interface ShapeProposal {
   at: string;
   note: string | null;
 }
+
+/** The change summary of every document Scaffold writes, which is how undoing it knows its own (`unscaffold.ts`). */
+export const SCAFFOLDED_SUMMARY = "scaffolded from the idea";
+
+/**
+ * The summary of a plan document written by a scaffold that also gave the epic its acceptance
+ * criteria. It is the one record of that which every device holds: `idea_scaffolded` is an event,
+ * and an epic whose criteria were there already looks the same. It names the generation, so a
+ * document that outlived an undo says nothing about a later scaffold.
+ */
+export const scaffoldedCriteriaSummary = (generation: number | null): string => `${SCAFFOLDED_SUMMARY}, acceptance criteria included${(generation ?? 0) > 0 ? ` (scaffold ${generation! + 1})` : ""}`;
 
 /** What a proposal says when its author gave no reason. */
 const PROPOSAL_DEFAULT_NOTE = "Ready to be marked shaped.";
@@ -1310,7 +1330,8 @@ export class PlanStore {
    * Journaled by `staple`, as a settlement is: a renumber `staple` writes is a claim on the
    * number, settled by the log like a create's (`claims.ts`), so two devices that number before
    * hearing of each other converge on one number per idea with no conflict left open; the kept
-   * number is exempt from field contests for the same reason (`conflicts.ts`). A connected
+   * number is exempt from field contests for the same reason (`conflicts.ts`). A record that keeps
+   * a number has one for good and is never given another, whatever it is now. A connected
    * workspace whose device is not bound yet waits, as `migrateLegacyLater` does. Idempotent: a
    * workspace with nothing to number costs one indexed-free read.
    */
@@ -1318,9 +1339,9 @@ export class PlanStore {
     if (!this.enabled()) return;
     const owed = this.store.stmt(`SELECT id, identifier, kind, plan_idea_number FROM issues
           WHERE plan_maturity IS NOT NULL
-            AND ((kind = ? AND identifier NOT GLOB 'I-[A-Z]*-[0-9]*') OR (kind <> ? AND plan_idea_number IS NULL))
+            AND plan_idea_number IS NULL AND (kind <> ? OR identifier NOT GLOB 'I-[A-Z]*-[0-9]*')
           ORDER BY created_at, id`)
-      .all(IDEA_KIND, IDEA_KIND) as Array<{ id: string; identifier: string; kind: string; plan_idea_number: string | null }>;
+      .all(IDEA_KIND) as Array<{ id: string; identifier: string; kind: string; plan_idea_number: string | null }>;
     if (owed.length === 0) return;
     const sync = this.store.stmt("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
     if ((sync?.epoch ?? 0) > 0 && !this.store.journal.deviceIdentity()) return;
@@ -1781,7 +1802,7 @@ export class PlanStore {
    * that sits there all the same names the nearest ancestor that stands as its parent.
    */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]>; voided: Map<string, string | null> } {
-    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
+    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, origin_kind, origin_id, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as unknown as Array<WorkRow & { hidden: number }>;
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
@@ -2008,7 +2029,7 @@ export class PlanStore {
     const out = new Map<string, string>();
     for (const row of this.store.stmt(`SELECT d.issue_id, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND trim(r.body) <> ''`)
+          WHERE d.key = ? AND r.retracted = 0 AND trim(r.body) <> ''`)
       .all(CLASSIFY_KEY) as Array<{ issue_id: string; body: string }>) {
       out.set(row.issue_id, row.body.trim());
     }
@@ -2020,7 +2041,7 @@ export class PlanStore {
     const out = new Map<string, ShapeProposal>();
     for (const row of this.store.stmt(`SELECT d.issue_id, r.body, r.author, r.created_at FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND trim(r.body) <> ''`)
+          WHERE d.key = ? AND r.retracted = 0 AND trim(r.body) <> ''`)
       .all(SHAPE_PROPOSAL_KEY) as Array<{ issue_id: string; body: string; author: string | null; created_at: string }>) {
       out.set(row.issue_id, { by: row.author, at: row.created_at, note: row.body.trim() === PROPOSAL_DEFAULT_NOTE ? null : row.body.trim() });
     }
@@ -2050,7 +2071,7 @@ export class PlanStore {
       .prepare(
         `SELECT d.issue_id, d.key, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key IN (${keys.map(() => "?").join(", ")}) AND d.issue_id IN (SELECT id FROM issues WHERE plan_maturity IS NOT NULL)`,
+          WHERE d.key IN (${keys.map(() => "?").join(", ")}) AND r.retracted = 0 AND d.issue_id IN (SELECT id FROM issues WHERE plan_maturity IS NOT NULL)`,
       )
       .all(...keys) as Array<{ issue_id: string; key: string; body: string }>) {
       const docs = heads.get(row.issue_id) ?? new Map<string, string>();
@@ -2185,6 +2206,19 @@ export class PlanStore {
     return { rolledWork: (id) => rolledWork(id), rolledPlanned: (id) => rolledPlanned(id), rolledDelivered: (id) => rolledDelivered(id) };
   }
 
+  /** What {@link scaffoldScope} asks, from the facts and sections already read: the offer costs no statement. */
+  private scaffoldFacts(facts: PlanFacts, rowsOf: (id: string) => ReadonlyArray<{ id: string }>): Parameters<typeof scaffoldScope<PlanRow>>[1] {
+    const { work, byId } = facts;
+    const named = new Set<string>();
+    for (const row of work.rows.values()) if (row.origin_kind === SCAFFOLD_ORIGIN_KIND && row.origin_id !== null) named.add(row.origin_id.slice(0, row.origin_id.indexOf("/")));
+    return {
+      childrenOf: (id) => (work.children.get(id) ?? []).flatMap((child) => byId.get(child) ?? []),
+      // One an earlier build made carries no origin: its id says so.
+      hasTasks: (id) => named.has(id) || rowsOf(id).some((row) => work.rows.get(scaffoldTaskId(id, row.id, 0))?.origin_kind === "manual"),
+      hasRows: (id) => rowsOf(id).length > 0,
+    };
+  }
+
   /** The views of the records that stand, or of the voided ones alone: a read that leaves those out pays nothing for them. */
   private buildIdeaViews(today: string, facts: PlanFacts, voidedOnes = false): IdeaView[] {
     const { byId, childIds, horizonDates, work, categoryOf, records, sizes } = facts;
@@ -2196,6 +2230,7 @@ export class PlanStore {
       rows.map((row) => ({ id: row.id, identifier: shownIdentifier(row.identifier), title: row.title, rowKeys: sectionsOf.get(row.id)!.breakdown.map((entry) => entry.key), parentId: row.parent_id })),
     );
     const steps = this.stepsOn(facts, today);
+    const scaffoldFacts = this.scaffoldFacts(facts, (id) => sectionsOf.get(id)?.breakdown ?? []);
     return rows.map((row) => {
       const { promoted, voided, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
       const sized = sizes.get(row.id)!;
@@ -2224,12 +2259,13 @@ export class PlanStore {
       // An umbrella: a sub-idea that is not dropped stands in for its own rows.
       const subIdea = sizes.get(row.id)!.size.liveSubRecords;
       // Scaffolded before: a started record scaffolds again only then, to add new rows and sub-ideas
-      // shaped since. A task of one of its rows exists, or it is a promoted umbrella with no rows,
-      // whose Scaffold made the same epic Promote makes and builds nothing but its sub-ideas.
+      // shaped since, or to make afresh the tasks of a scaffold undone on a record that stayed an
+      // epic. A task of one of its rows exists, or it is a promoted umbrella with no rows, whose
+      // Scaffold made the same epic Promote makes and builds nothing but its sub-ideas.
+      const hasScaffoldTasks =
+        state === "started" && promoted && sections.breakdown.length > 0 && planRowsOf(this.db, row.id).some((planRow) => this.issueExists(scaffoldTaskId(row.id, planRow.id, row.scaffold_generation)));
       const scaffolded =
-        state === "started" &&
-        promoted &&
-        (sections.breakdown.length === 0 ? subIdea : planRowsOf(this.db, row.id).some((planRow) => this.issueExists(scaffoldTaskId(row.id, planRow.id))));
+        state === "started" && promoted && (hasScaffoldTasks || (row.scaffold_generation ?? 0) > 0 || (sections.breakdown.length === 0 && subIdea));
       // A shaped plan is held to the gate again before anything is built from it.
       const planIncomplete = maturity === "shaped" && (state === "shaped" || scaffolded) ? this.gateOf(row.id, undefined, subIdea) : [];
       const heldBy = facts.held.get(row.id) ?? null;
@@ -2255,6 +2291,7 @@ export class PlanStore {
         identifier: shownIdentifier(row.identifier),
         number: ideaNumberOf(row),
         promoted: row.kind !== IDEA_KIND,
+        scaffolded: !voided && row.voided_at === null && scaffoldScope(row, scaffoldFacts).undoable,
         kind: row.kind,
         title: row.title,
         description: row.description,
@@ -2495,12 +2532,12 @@ export class PlanStore {
   }
 
   /**
-   * A document's head body by the record's id, or null when it has none. One indexed read: the
+   * A document's head body by the record's id, or null when it has none or it is retracted. One indexed read: the
    * plan reads several documents of every record it shows, so this never resolves a reference.
    */
   private documentBody(id: string, key: string): string | null {
     this.headBody ??= this.store.stmt(`SELECT r.body FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-        WHERE d.issue_id = ? AND d.key = ?`);
+        WHERE d.issue_id = ? AND d.key = ? AND r.retracted = 0`);
     const row = this.headBody.get(id, key) as { body: string } | undefined;
     return row === undefined ? null : row.body;
   }
@@ -3002,8 +3039,8 @@ export class PlanStore {
    * The record becomes its epic in place, and sub-records promoted before it now hang under that
    * epic, which derives its status from theirs in the same write. Promotion and Scaffold share it.
    */
-  private promoteRecord(id: string, kind: string, actor: string | null): void {
-    this.store.promoteInPlace(id, kind, actor);
+  private promoteRecord(id: string, kind: string, actor: string | null, scaffolding = false): void {
+    this.store.promoteInPlace(id, kind, actor, { scaffolding });
     const promotedChildren = this.store.stmt("SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND kind <> ?")
       .all(id, IDEA_KIND) as Array<{ id: string }>;
     if (promotedChildren.length > 0) this.store.rederiveParents(promotedChildren.map((child) => child.id), "plan", actor);
@@ -3194,7 +3231,7 @@ export class PlanStore {
     const rows = this.store.stmt(`SELECT i.id, i.identifier, i.plan_idea_number, i.title, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
            JOIN issues i ON i.id = d.issue_id
-          WHERE d.key = ? AND trim(r.body) <> '' AND ${visibleSql(this.db, "i")}
+          WHERE d.key = ? AND r.retracted = 0 AND trim(r.body) <> '' AND ${visibleSql(this.db, "i")}
           ORDER BY r.created_at, i.id`)
       .all(IMPORT_SOURCE_KEY) as Array<{ id: string; identifier: string | null; plan_idea_number: string | null; title: string; body: string }>;
     const out: ImportSource[] = [];
@@ -3438,7 +3475,7 @@ export class PlanStore {
           acceptance: task.acceptance ? [task.acceptance] : [...sections.acceptance],
           acceptanceInherited: inherited,
           context: taskContextDocument(row.title, ideaNumberOf(row), sections, task, titles),
-          existing: identifierOf(scaffoldTaskId(row.id, task.id)),
+          existing: identifierOf(scaffoldTaskId(row.id, task.id, row.scaffold_generation)),
         };
       }),
       children,
@@ -3481,19 +3518,47 @@ export class PlanStore {
         fingerprint: preview.fingerprint,
       });
     }
-    this.store.journaled(() => this.build(row, preview, actor, options));
+    this.store.journaled(() => {
+      this.build(row, preview, actor, options);
+      this.assertMadeWork(row, preview);
+    });
     return this.previewOf(this.row(row.id, false));
+  }
+
+  /**
+   * A scaffold that leaves no task standing made an epic with nothing to work on: every task its
+   * rows name was made before and voided. Undone, so nothing is written. The count of undone
+   * scaffolds, which keeps the ids of the next one new, only goes up (`cloud/apply.ts`), so this is
+   * reached when each task was voided by itself, or the count is wrong.
+   */
+  private assertMadeWork(row: PlanRow, preview: ScaffoldPreview): void {
+    const all = (entry: ScaffoldPreview): string[] => {
+      const { generation } = this.store.stmt("SELECT scaffold_generation AS generation FROM issues WHERE id = ?").get(entry.idea.id) as { generation: number | null };
+      return [...entry.tasks.map((task) => scaffoldTaskId(entry.idea.id, task.rowId, generation)), ...entry.children.flatMap(all)];
+    };
+    const ids = all(preview);
+    if (ids.length === 0 || ids.some((id) => !this.isVoided(id))) return;
+    throw new StapleError(
+      "conflict",
+      `Scaffolding ${displayRef(row)} would make no task: every one of its breakdown was made before and voided. ` +
+        `Restore the ones that were right (staple void restore <ref> --person), or undo the scaffold and scaffold it again. If it was undone already, sync first (staple cloud sync).`,
+      { voided: ids.length },
+    );
   }
 
   /** Make what a checked preview shows, its sub-ideas' after its own. */
   private build(row: PlanRow, preview: ScaffoldPreview, actor: string | null, options: PlanWriteOptions): void {
-    if (row.kind === IDEA_KIND) this.promoteRecord(row.id, preview.epic.kind, actor);
+    // Said on the record, so undoing this scaffold returns it to an idea; an epic Promote made stays one.
+    if (row.kind === IDEA_KIND) this.promoteRecord(row.id, preview.epic.kind, actor, true);
     const epic = this.store.getIssue(row.id);
-    if (this.documentBody(row.id, "plan") === null) this.store.putDocument(row.id, "plan", preview.epic.planDocument, { author: actor, changeSummary: "scaffolded from the idea" });
-    if (preview.epic.acceptance.length > 0 && (epic.acceptanceCriteria ?? []).length === 0) {
+    const givesCriteria = preview.epic.acceptance.length > 0 && (epic.acceptanceCriteria ?? []).length === 0;
+    if (this.documentBody(row.id, "plan") === null) {
+      this.store.putDocument(row.id, "plan", preview.epic.planDocument, { author: actor, changeSummary: givesCriteria ? scaffoldedCriteriaSummary(row.scaffold_generation) : SCAFFOLDED_SUMMARY });
+    }
+    if (givesCriteria) {
       this.store.updateIssue(row.id, { acceptanceCriteria: preview.epic.acceptance }, actor);
     }
-    const idOf = new Map(preview.tasks.map((task) => [task.key, scaffoldTaskId(row.id, task.rowId)]));
+    const idOf = new Map(preview.tasks.map((task) => [task.key, scaffoldTaskId(row.id, task.rowId, row.scaffold_generation)]));
     const byKey = new Map(preview.tasks.map((task) => [task.key, task]));
     let made = 0;
     // Each after the tasks it waits on, so its blockers ride in its own create.
@@ -3515,11 +3580,11 @@ export class PlanStore {
             allowDuplicate: true,
             // Its provenance rides in its own create: every device reads the idea and row it came from.
             originKind: SCAFFOLD_ORIGIN_KIND,
-            originId: scaffoldOriginId(row.id, planned.rowId),
+            originId: scaffoldOriginId(row.id, planned.rowId, row.scaffold_generation),
           },
           { plan: true, id },
         );
-        this.store.putDocument(id, "context", planned.context, { author: actor, changeSummary: "scaffolded from the idea" });
+        this.store.putDocument(id, "context", planned.context, { author: actor, changeSummary: SCAFFOLDED_SUMMARY });
         made += 1;
         continue;
       }

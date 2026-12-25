@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { personActor } from "../parts";
-import { commentWrite, restoreWrite } from "./writes";
+import { commentWrite, restoreWrite, retractWrite, revertWrite, unretractWrite } from "./writes";
 
 const store = (entries: Record<string, string>) => ({
   getItem: (key: string) => entries[key] ?? null,
@@ -33,6 +33,18 @@ describe("tab writes", () => {
       payload: { type: "doc_restore", key: "plan", revision: 2, baseRevision: 5 },
     });
     expect(restoreWrite("staple", "id-1", "plan", 2, 5, null).target).not.toHaveProperty("actor");
+  });
+
+  it("sends a revert as a restore with its reason, and a retraction and its restore against the revision the page read", () => {
+    expect(revertWrite("staple", "id-1", "plan", 2, 5, "wrong text", "VP")).toEqual({
+      target: { ws: "staple", ref: "id-1", actor: "VP" },
+      payload: { type: "doc_restore", key: "plan", revision: 2, baseRevision: 5, reason: "wrong text" },
+    });
+    expect(retractWrite("staple", "id-1", "plan", 5, "wrong ticket", null)).toEqual({
+      target: { ws: "staple", ref: "id-1" },
+      payload: { type: "doc_retract", key: "plan", baseRevision: 5, reason: "wrong ticket" },
+    });
+    expect(unretractWrite("staple", "id-1", "plan", 6, "", "VP").payload).toEqual({ type: "doc_unretract", key: "plan", baseRevision: 6 });
   });
 
   it("takes the person's own name, never the working name", () => {

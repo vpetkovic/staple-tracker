@@ -64,9 +64,20 @@ const gatedBy: Record<GateSurface, Record<string, string>> = {
     void_issue: "retraction",
     void_from_view: "retraction",
     restore_from_view: "retraction",
+    revert_document: "retraction",
+    retract_document: "retraction",
+    restore_document: "retraction",
+    unscaffold_idea: "retraction",
+    unscaffold_from_view: "retraction",
   },
   cli: { void: "retraction" },
-  http: { "/api/void": "retraction", "/api/void/preview": "retraction", "/api/void/restore": "retraction" },
+  http: {
+    "/api/void": "retraction",
+    "/api/void/preview": "retraction",
+    "/api/void/restore": "retraction",
+    "/api/unscaffold": "retraction",
+    "/api/unscaffold/preview": "retraction",
+  },
 };
 
 const NAME_PATTERN: Record<GateSurface, RegExp> = {
