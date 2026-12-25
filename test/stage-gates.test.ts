@@ -420,6 +420,11 @@ describe("an independent review", () => {
   it.each([
     ["claimed it and gave it back", () => store.releaseIssue(ticket.id, "two")],
     ["was taken over", () => claim("three", "three", { stealIfIdleSeconds: 0 })],
+    ["had taken it over", () => {
+      claim("three", "three", { stealIfIdleSeconds: 0 });
+      claim("two", "again", { stealIfIdleSeconds: 0 });
+      store.releaseIssue(ticket.id, "two");
+    }, "again"],
     ["a person moved it from under", () => {
       const { flowId } = ticketFlowState(store.db, ticket.id)!;
       const renamed = JSON.parse(JSON.stringify(gated()).replaceAll('"build"', '"make"')) as Flow;
@@ -427,16 +432,43 @@ describe("an independent review", () => {
       write("publish", { flow: flowId, note: "Next", baseRevision: revision, moves: [{ ref: ticket.identifier, stage: "security", stateVersion: ticketFlowState(store.db, ticket.id)!.flowStateVersion! }] });
     }],
     ["somebody closed it over", () => store.updateIssue(ticket.id, { status: "done" }, "sam")],
-  ])("is not that of a second holder who only had it at the build: %s", (_, then) => {
+  ])("is not that of a second holder who only had it at the build: %s", (_, then, session = "two") => {
     claimed(claude("one"));
     store.releaseIssue(ticket.id, "bot");
     claim("two", "two");
     then();
     if (ticketFlowState(store.db, ticket.id)!.flowStage !== "security") go("security", { source: claude("one") });
-    review(claude("two"), {}, "two");
+    review(claude(session), {}, "two");
     expect(independent().state).toBe("missing");
     review(claude("critic"));
     expect(independent().state).toBe("met");
+  });
+
+  it("is not that of a session that checked the work, nor of one that recorded something for the holder in an earlier round", () => {
+    claimed(claude("one"));
+    evidence("npm test", 0, claude("aside"));
+    go("checks", { source: claude("one") });
+    store.releaseIssue(ticket.id, "bot");
+    claim("checker", "checker");
+    store.releaseIssue(ticket.id, "checker");
+    go("build", { source: claude("one"), again: true });
+    go("security", { source: claude("one") });
+    for (const session of ["checker", "aside"]) {
+      review(claude(session));
+      expect(independent().state, session).toBe("missing");
+    }
+    review(claude("critic"));
+    expect(independent().state).toBe("met");
+  });
+
+  it("is not that of who worked it before it was on a flow", () => {
+    write("scope", { flow: store.getSetting("flows.default"), scope: "none" });
+    claimed(claude("one"));
+    expect(judged()).toBeNull();
+    const flow = publish(gated());
+    write("move", { flow, version: "current", moves: [{ ref: ticket.identifier, stage: "security", stateVersion: 0 }] });
+    review(claude("one"));
+    expect(independent()).toMatchObject({ state: "missing", facts: { builders: [{ session: sessionStamp(claude("one")).session }] } });
   });
 
   it("is judged by the same agent's next session too, when it claims its ticket again", () => {
@@ -490,12 +522,12 @@ describe("an independent review", () => {
     expect(independent().state).toBe("met");
   });
 
-  it("is not judged by a person who takes the work on at the round cap", () => {
-    built();
+  it("is not judged by a person who allows one more round", () => {
+    claimed();
     const at = ticketFlowState(store.db, ticket.id)!;
-    setTicketFlow(store, ticket.id, { ...at, flowStage: "build" }, at.flowStateVersion, "sam");
+    setTicketFlow(store, ticket.id, { ...at, flowCapExtra: 1 }, at.flowStateVersion, "sam");
     addStageEntry(store, {
-      issueId: ticket.id, flowId: at.flowId!, versionId: at.flowVersionId!, stage: "build", round: 1, kind: "cap", outcome: null, toStage: "build", stateVersion: at.flowStateVersion! + 1, session: null,
+      issueId: ticket.id, flowId: at.flowId!, versionId: at.flowVersionId!, stage: "build", round: 1, kind: "cap", outcome: null, toStage: null, stateVersion: at.flowStateVersion! + 1, session: null,
       gates: null, conditions: null, evidenceIds: null, reviewIds: null, note: null, detail: { person: "cli" },
     }, "sam");
     go("security");
@@ -700,15 +732,17 @@ describe("the pull request", () => {
   it("merged, is judged by the checks its head had, however old the copy", () => {
     setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
     const merged = (checks: Parameters<typeof pr>[1]) => { link(pr(1, { state: "merged", minutesOld: 600, ...checks })); return gate("checks-passing", now); };
+    expect(merged({ checks: { state: "pending", failing: [], completedAt: null }, minutesOld: 601 }).state).toBe("unverifiable");
     expect(merged({ checks: { state: "failing", failing: [], completedAt: null } })).toMatchObject({ state: "missing", message: "A check fails on acme/api#1 at aaaaaaa. Fix it and push." });
     expect(merged({})).toMatchObject({ state: "met", facts: { prs: [{ merged: true, headSha: "a".repeat(40), state: "passing", staleMinutes: null }] } });
     expect(merged({ checks: null, noChecks: "none", minutesOld: 0 })).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/^No check ran on acme\/api#1/) });
     expect(merged({ checks: null, noChecks: "unreadable", minutesOld: 0 })).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/may not read the checks/) });
-    expect(merged({ checks: { state: "pending", failing: [], completedAt: null } }).state).toBe("unverifiable");
   });
 
   it("passes every check on its head commit, by a copy fresh enough to go by", () => {
     setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
+    link(pr(1, { minutesOld: 11, checks: { state: "failing", failing: ["test"], completedAt: null } }));
+    expect(gate("checks-passing", now)).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/is 11 minutes old/) });
     link(pr(1, { minutesOld: 9 }));
     expect(gate("checks-passing", now)).toMatchObject({ state: "met", facts: { prs: [{ pr: "https://github.com/acme/api/pull/1", headSha: "a".repeat(40), state: "passing", failing: [], fetchedAt: "2026-12-01T11:51:00.000Z" }] } });
     expect(gate("checks-passing", { now: AT + 61_000 })).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/is 10 minutes old/) });
