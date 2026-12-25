@@ -484,6 +484,16 @@ describe("milestones and runs", () => {
     expect(parentOf()).toBeNull();
   });
 
+  it("tells who owns a milestone that its work landed, naming no voided member", () => {
+    const { milestone } = store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string; identifier: string } };
+    const [wrong, right] = [task("Wrong"), task("Right")];
+    for (const id of [wrong.id, right.id]) store.milestones().addMember(milestone.id, id, {}, "alice");
+    voidedElsewhere(wrong.id);
+    store.updateIssue(right.id, { status: "done" }, "bot");
+    const landed = store.listEvents(0, 1000).filter((event) => event.kind === "children_complete" && event.issueId === milestone.id);
+    expect(landed.map((event) => titles(event.payload.children as Array<{ title: string }>))).toEqual([["Right"]]);
+  });
+
   it("a horizon lists no voided ticket the plan put on it", () => {
     const plan = store.plan();
     const horizon = plan.view().horizons[0]!.id;
