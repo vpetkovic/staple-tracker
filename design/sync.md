@@ -2910,7 +2910,7 @@ A workspace that defines no flow writes none of this: no entity, and no new key 
 
 | Entity | `entityId` | Verbs | Holds |
 |---|---|---|---|
-| `flow` | UUID | `create`, `update` | `scope` (`{ kind: "issue" \| "kind" \| "workspace", id }`, or null while none is chosen), `draft` (`{ stored, baseVersionId, author, person, savedAt }` or null; `person` when a person's decision saved it), `headVersionId` (the published version in effect, or null), `protected`, `settings` (a JSON object or null), `retiredAt`, `createdBy`, `createdAt`, `updatedAt` |
+| `flow` | UUID | `create`, `update` | `scope` (`{ kind: "issue" \| "kind" \| "workspace", id }`, or null while none is chosen), `draft` (`{ stored, baseVersionId, author, person, savedAt }` or null; `person` when a person's decision saved it; `restored`, only after a restore, the older version brought back, whose stages keep their ids), `headVersionId` (the published version in effect, or null), `protected`, `settings` (a JSON object or null), `retiredAt`, `createdBy`, `createdAt`, `updatedAt` |
 | `flowVersion` | `<flow id>/<version id>` | `create` | `flowId`, `versionId`, `number`, `stored`, `author`, `note`, `publishedAt` |
 | `flowPublication` | UUID | `create` | `flowId`, `versionId`, `author`, `note`, `publishedAt` |
 | `flowProposal` | UUID | `create`, `update` | `flowId`, `baseVersionId`, `stored`, `note`, `proposedBy`, `createdAt`, `updatedAt`, and `decision` (`{ state: "adopted" \| "published" \| "dismissed", by, at, note }`, or null while it waits; the note of a dismissal is why) |

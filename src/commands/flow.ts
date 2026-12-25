@@ -67,6 +67,7 @@ staple flow discard <flow> --base <revision>
   revision show printed; a stale one is refused (exit 7) and nothing is overwritten.
   --base-version says which version the text was made from, when that is not the published
   one: such a draft is not published until it is saved again on the version in effect.
+  A new stage never has the id of one a version removed: restore brings that one back.
 staple flow propose <flow> --put <file|-> -m <why> [--base-version V]
   An agent's way to change a flow: the proposal waits for a person beside any draft.
 

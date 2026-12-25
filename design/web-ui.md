@@ -1478,7 +1478,8 @@ still follow the published version. Staple default is duplicated to be edited.
   (`src/core/flow-merge.ts`): its own changes go on top, and a stage both changed is flagged. A save keeps
   the version it was begun from, so it never takes back what was published since.
 - *A new stage* gets an id no version, draft or proposal of the flow ever used, so a ticket left at a stage
-  that is gone is asked about, whatever the new one is called.
+  that is gone is asked about, whatever the new one is called. The core refuses a removed stage's id on
+  every surface; only `restore`, a person's, brings the stage itself back.
 
 **Testing** (`views/flows/edit/TestResults.tsx`, `use-draft-test.ts`) saves what is unsaved and runs the
 draft against finished tickets (`GET /api/flow/test`, `src/core/flow-test.ts` and `flow-replay.ts`): four

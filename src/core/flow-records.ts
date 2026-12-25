@@ -56,7 +56,8 @@ export const FLOW_PAYLOADS = {
   flow: z.object({
     scope: z.object({ kind: z.enum(["issue", "kind", "workspace"]), id }).nullable(),
     /** `person`: a person's decision saved it, and only another replaces it. The author's name alone proves nothing. */
-    draft: z.object({ stored: z.string().min(1), baseVersionId: id.nullable(), author: id, person: z.boolean(), savedAt: instant }).nullable(),
+    /** `restored`: the older version a person brought back into it, whose stages are that version's own and not new ones under an old id. */
+    draft: z.object({ stored: z.string().min(1), baseVersionId: id.nullable(), author: id, person: z.boolean(), savedAt: instant, restored: id.optional() }).nullable(),
     headVersionId: id.nullable(),
     protected: z.boolean(),
     settings: object.nullable(),
