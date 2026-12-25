@@ -38,13 +38,15 @@ export function FlowPanel({ crumbs, onOpenTicket, onClose, children, focusKey, o
   over: boolean;
 }) {
   const host = useRef<HTMLElement>(null);
+  const opener = useRef<Element | null>(null);
   useEffect(() => {
-    const from = document.activeElement as HTMLElement | null;
+    // One thing opened from inside another's panel goes back to what opened the first.
+    if (!host.current?.contains(document.activeElement)) opener.current = document.activeElement;
     host.current?.querySelector<HTMLElement>("[data-panel-title]")?.focus({ preventScroll: true });
-    return () => {
-      if (from?.isConnected && (document.activeElement === document.body || host.current?.contains(document.activeElement))) from.focus({ preventScroll: true });
-    };
   }, [focusKey]);
+  useEffect(() => () => {
+    if (document.activeElement === document.body && opener.current instanceof HTMLElement && opener.current.isConnected) opener.current.focus({ preventScroll: true });
+  }, []);
   return (
     <aside ref={host} aria-label="Details" data-flow-panel="" data-over={over ? "" : undefined} className="staple-flow-panel flex min-h-0 flex-col border-l bg-card">
       <nav aria-label="Where this is" className="flex h-11 shrink-0 items-center gap-1 pr-2 pl-4 text-label text-text-tertiary">

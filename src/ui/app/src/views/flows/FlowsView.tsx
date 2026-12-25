@@ -20,7 +20,7 @@ import { EmptyState, EmptyStateAction, LoadingState, ProblemState, StaleLine } f
 import { useNow } from "@/detail/parts/RelativeTime";
 import { getFlow, getFlows, getFlowTickets, type AuthError } from "@/lib/api";
 import { replaceUrl, useBackToClose, whenHistoryIsFree } from "@/lib/back-to-close";
-import { readFlowsPlace, setFlowsPlace, useFlowsPlace, withFlowsPlace } from "@/lib/flows-place";
+import { setFlowsPlace, useFlowsPlace, withFlowsPlace } from "@/lib/flows-place";
 import { useFlowsWaiting } from "@/lib/flows-waiting";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
@@ -50,16 +50,6 @@ export function FlowsView({ onAuthError }: { onAuthError: (error: AuthError) => 
     const href = withFlowsPlace(window.location.href, { ...place, workspace: workspace ?? "" }, all);
     if (href !== window.location.href) replaceUrl(href);
   }), [place, workspace, all]);
-  // Back or Forward to another place on this page.
-  useEffect(() => {
-    const onPop = () => {
-      if (new URLSearchParams(window.location.search).get("view") === "flows") setFlowsPlace(readFlowsPlace(window.location.search));
-    };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
-  // What was open is not carried to the next visit. The flow and the workspace are.
-  useEffect(() => () => setFlowsPlace({ stage: null, ticket: null }), []);
 
   const { ref, width } = useElementWidth<HTMLDivElement>();
   return (

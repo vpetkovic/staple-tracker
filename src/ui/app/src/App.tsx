@@ -57,6 +57,7 @@ import {
 } from "@/lib/api";
 import { buildRunsState, RunsContext } from "@/lib/runs";
 import { AttentionContext } from "@/lib/attention";
+import { readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
 import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
@@ -678,6 +679,8 @@ export function App() {
     (next: ViewName) => {
       setMilestoneFocus(null);
       setRun(null);
+      // Flows opens on the flow it was on, with nothing beside it.
+      setFlowsPlace({ stage: null, ticket: null });
       const landing = viewLanding(next, ws, (landingSeq.current += 1));
       setAnalyticsLanding(landing.analytics);
       setView(landing.view);
@@ -1038,6 +1041,7 @@ export function App() {
       }
       setWsState(next.ws);
       setView(next.view);
+      if (next.view === "flows") setFlowsPlace(readFlowsPlace(window.location.search));
       setMilestoneFocus(next.focus);
       setRun(next.run);
       setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(next.ws, filterScopeView(next.view, unified)), next.filters));

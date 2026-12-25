@@ -174,6 +174,12 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     const { page, close } = await open(`ws=orchard&view=flows&ticket=${refs["A bug"]}`);
     await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Bug fix");
     expect(await panel(page).innerText()).toContain("A bug");
+    // Leaving by the menu forgets what was open; Back returns to it.
+    await page.locator('[data-nav-item="view:queue"]').click();
+    await soon(() => param(page, "view")).toBe("queue");
+    await page.goBack();
+    await soon(() => panel(page).innerText()).toContain("A bug");
+    expect(param(page, "ticket")).toBe(refs["A bug"]);
     await close();
   });
 
