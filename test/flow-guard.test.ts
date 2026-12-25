@@ -14,6 +14,7 @@ import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
 import { recordOutcome } from "../src/core/flow-outcomes.js";
 import { assertFlowSilent, flowSettles } from "../src/core/flow-guard.js";
 import { stageHistory, ticketFlowState } from "../src/core/flow-records.js";
+import { setTicketFlow } from "../src/core/flow-store.js";
 import type { Flow, Stage } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { bindSession, stopHook, type HookVerdict } from "../src/core/run-hook.js";
@@ -135,7 +136,7 @@ describe.each(ROADS)("a status its holder writes: $name", ({ write }) => {
     // No agent takes the person's decision by a status, whoever it is, nor the ticket from where it waits on them.
     const before = whole(ref);
     for (const actor of ["bot", "someone"]) for (const status of ["done", "cancelled", "todo", "in_progress", "blocked"]) {
-      expect((await write(ref, status, actor)).refused, `${actor} ${status}`).toMatchObject({ code: "validation", message: expect.stringMatching(/waits at Approval on a decision by sam\. An agent cannot make it/) });
+      expect((await write(ref, status, actor)).refused, `${actor} ${status}`).toMatchObject({ code: status === "in_progress" ? "gated" : "validation", message: expect.stringMatching(/waits at Approval on a decision by sam\. An agent cannot make it/) });
     }
     expect((await write(ref, "done", "someone")).refused!.message).toMatch(/\n {2}staple flow record \S+ pass --person {2}\(to Finished\)/);
     expect(whole(ref)).toBe(before);
@@ -262,6 +263,48 @@ it("a ticket begun before a flow applied to it is on none, and is finished as it
   store.updateIssue(ref, { kind: "bug" }, "bot");
   expect((await cli("someone", "done", ref)).body).toMatchObject({ status: "done" });
   expect(lines(ref)).toEqual([]);
+}, 60_000);
+
+it("a ticket that waits on a person is claimed by no agent, by any road, and is still the person's to decide", async () => {
+  const waiting = async (): Promise<string> => {
+    const ref = ticket("bug", { branch: true });
+    await recordOutcome(store, store.getIssue(ref).id, { outcome: "done" }, { actor: "bot" });
+    return ref;
+  };
+  const refusedAsHeld = (ref: string) => ({ code: "gated", message: expect.stringContaining(`${ref} waits at Approval on a decision by sam. An agent cannot make it.`) });
+  const ref = await waiting();
+  const before = whole(ref);
+  const tool = async (input: object) => mcpEnvelope(await mcp.call("checkout_task", { ws: WS, ref, actor: "other", ...input }));
+  for (const input of [{}, { expected_statuses: ["in_review"] }, { override_reason: "In a hurry" }, { expected_statuses: ["in_review"], steal_if_idle_seconds: 0 }]) expect(await tool(input), JSON.stringify(input)).toMatchObject(refusedAsHeld(ref));
+  for (const args of [["checkout", ref], ["checkout", ref, "--steal-if-stale", "0s"], ["checkout", ref, "--override", "-m", "In a hurry"], ["status", ref, "in_progress"], ["update", ref, "--status", "in_progress"]]) {
+    expect(await cli("other", ...args), args.join(" ")).toMatchObject({ exit: 9, refused: refusedAsHeld(ref) });
+  }
+  expect(mcpEnvelope(await mcp.call("update_task", { ws: WS, ref, status: "in_progress", assignee: "other" }))).toMatchObject(refusedAsHeld(ref));
+  expect((await http("/api/action", { type: "checkout", ref, actor: "other" })).refused).toMatchObject(refusedAsHeld(ref));
+  expect(whole(ref)).toBe(before);
+
+  // Put back in the queue by a person it still waits on them, and no pickup is handed it.
+  expect((await cli("bot", "status", ref, "todo", "--person")).refused).toBeNull();
+  expect((await cli("other", "checkout", ref)).exit).toBe(9);
+  expect(store.queue().effectiveQueue().rows.find(({ identifier }) => identifier === ref)).toMatchObject({ eligibility: "unavailable", reason: refusedAsHeld(ref).message });
+  expect((await cli("bot", "flow", "record", ref, "pass", "--person")).body).toMatchObject({ status: "done" });
+
+  // Moved there under its holder, it is not taken over from them.
+  const held = ticket("bug");
+  const { id } = store.getIssue(held);
+  const { flowStateVersion, ...place } = ticketFlowState(store.db, id)!;
+  setTicketFlow(store, id, { ...place, flowStage: "approval" }, flowStateVersion, "sam");
+  expect(await cli("other", "checkout", held, "--steal-if-stale", "0s")).toMatchObject({ exit: 9, refused: refusedAsHeld(held) });
+  expect(at(held).holder).toBe("bot");
+}, 90_000);
+
+it("one a person finished on the page as it waited on them is worked again once it is reopened", async () => {
+  const ref = ticket("bug", { branch: true });
+  await recordOutcome(store, store.getIssue(ref).id, { outcome: "done" }, { actor: "bot" });
+  for (const status of ["done", "todo"]) expect((await http("/api/action", { type: "status", ref, status })).refused).toBeNull();
+  expect(at(ref)).toEqual({ stage: "build", status: "todo", holder: null });
+  expect(lines(ref).at(-1)).toMatchObject({ kind: "override", stage: "approval", toStage: "build", round: 1 });
+  expect((await cli("bot", "checkout", ref)).exit).toBe(0);
 }, 60_000);
 
 it("staple done and staple cancel are the same writes, and exit 2 when refused", async () => {

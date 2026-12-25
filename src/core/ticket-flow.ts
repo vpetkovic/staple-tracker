@@ -167,15 +167,16 @@ export function noteStatusWrite(store: WorkspaceStore, before: FlowRow, to: stri
 
 /**
  * Where a ticket at the end of its flow goes when it is reopened: the stage it left last where an
- * agent works, or, reopened for review, where a person decides. Null for one that was finished past
- * its flow and never left its stage, and where this build cannot read the flow.
+ * agent works, or, reopened for review, where a person decides. One a person finished past its flow
+ * as it waited on them goes back to work alike: no agent claims it there. Null for any other finished
+ * past its flow, which never left its stage, and where this build cannot read the flow.
  */
 function stageToReopen(store: WorkspaceStore, issueId: string, forReview: boolean): { from: string; to: StageBlock } | null {
   const at = ticketFlowState(store.db, issueId)!;
   const { flow } = placeOf(store.db, at.flowId!, at.flowVersionId!, at.flowStage!);
   const stageOf = (id: string) => flow?.stages.find((stage) => stage.id === id);
   const end = stageOf(at.flowStage!);
-  if (!end || stageRole(end) !== "exit") return null;
+  if (!end || (stageRole(end) !== "exit" && (end.kind !== "person" || forReview))) return null;
   const left = stageHistory(store.db, issueId).filter((line) => line.kind !== "refused" && line.toStage !== null && line.toStage !== line.stage)
     .flatMap(({ stage }) => stageOf(stage) ?? []).filter((stage) => stageRole(stage) === undefined).reverse();
   const to = left.find((stage) => (stage.kind === "person") === forReview) ?? left[0];
@@ -442,6 +443,17 @@ function flowMoved(db: DatabaseSync, row: FlowRow): FlowMoved | null {
     to: placeName(db, last.flowId, last.versionId, last.toStage!),
   };
 }
+
+/** Why no agent takes an open ticket that waits on a person's decision; null for one that does not. */
+export function personStageWords(store: WorkspaceStore, row: FlowRow): string | null {
+  if (!onFlow(row) || store.isResolvedStatus(row.status)) return null;
+  const at = ticketFlowState(store.db, row.id)!;
+  const stage = placeOf(store.db, at.flowId!, at.flowVersionId!, at.flowStage!).flow?.stages.find(({ id }) => id === at.flowStage);
+  return stage?.kind === "person" ? decisionWords(row.identifier, stage) : null;
+}
+
+export const decisionWords = (ref: string, stage: StageBlock): string =>
+  `${ref} waits at ${stage.name} on a decision by ${(stage.unknown ? "" : String(stage.fields.owner ?? "").trim()) || "a person"}. An agent cannot make it.`;
 
 /** A parent gate asks for a second word on what the ticket's flow already decides. */
 export const flowDecidesRefusal = ({ identifier }: Pick<FlowRow, "identifier">): StapleError =>
