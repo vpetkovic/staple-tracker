@@ -56,6 +56,13 @@ describe("describeEvent", () => {
     expect(describeEvent(event(1, "comment_added", "2026-09-01T10:00:00Z", { preview: "hi" }))).toBeNull();
   });
 
+  it("says a comment was retracted or restored, never its raw kind", () => {
+    const at = "2026-09-01T10:00:00Z";
+    expect(describeEvent(event(1, "comment_retracted", at, { commentId: "c-1", reason: "wrong" }))?.summary).toBe("retracted a comment");
+    expect(describeEvent(event(2, "retraction_restored", at, { commentId: "c-1" }))?.summary).toBe("restored a retracted comment");
+    expect(describeEvent(event(3, "retraction_restored", at, { key: "plan", revision: 3 }))?.summary).toBe("restored what was retracted");
+  });
+
   it("drops doc_updated — the revision row carries the change summary and the author", () => {
     expect(describeEvent(event(1, "doc_updated", "2026-09-01T10:00:00Z", { key: "plan", revision: 2 }))).toBeNull();
   });

@@ -23,7 +23,7 @@
  * Times are relative inside today ("12 min ago") and a clock time on older days, where
  * the day heading already says the date. The exact instant is always in the tooltip.
  */
-import { memo, useRef, type ChangeEventHandler, type KeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useRef, type ChangeEventHandler, type KeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref } from "react";
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
@@ -56,6 +56,7 @@ import type { TimelineEntry, TimelineRun } from "../timeline";
 import { useFileBytes } from "./file-bytes";
 import { fileGroupId } from "./files";
 import { openDetailTab } from "./open-tab";
+import { RetractCommentDialog } from "./RetractCommentDialog";
 import { ACTIVITY_FILTERS, useActivityTab, useCommentComposer, type ActivityProps, type ComposerProps } from "./use-activity-tab";
 import "./tabs.css";
 
@@ -421,11 +422,44 @@ export function RunRow({
   );
 }
 
-/** A comment: a filled bubble with the person and the time on top, the words at reading size. */
-export const CommentRow = memo(function CommentRow({ entry, today, now }: { entry: TimelineEntry; today: boolean; now: Date }) {
-  const kind = personKind(entry);
+/** Retract or Restore on a comment: quiet words at the bubble's top right, reached at 44px under a finger. */
+function CommentAction({ label, onClick, disabled, ...data }: { label: string; onClick: () => void; disabled?: boolean } & { [key: `data-${string}`]: string }) {
   return (
-    <li data-timeline-kind="comment" className="relative flex items-start gap-2.5 py-2">
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={cn("focus-ring ml-auto shrink-0 rounded-[4px] text-label text-text-tertiary hover:text-foreground disabled:opacity-50", REACH)}
+      {...data}
+    >
+      {label}
+    </button>
+  );
+}
+
+/**
+ * A comment: a filled bubble with the person and the time on top, the words at reading size.
+ * A retracted one is outlined instead of filled, its words struck through, and says under them
+ * who retracted it, when and why.
+ */
+export const CommentRow = memo(function CommentRow({
+  entry,
+  today,
+  now,
+  action,
+  disabled,
+}: {
+  entry: TimelineEntry;
+  today: boolean;
+  now: Date;
+  /** Retract on a comment that stands, Restore on a retracted one. Absent while the experiment is off. */
+  action?: (entry: TimelineEntry) => void;
+  disabled?: boolean;
+}) {
+  const kind = personKind(entry);
+  const { retraction } = entry;
+  return (
+    <li data-timeline-kind="comment" data-retracted={retraction ? "" : undefined} className="relative flex items-start gap-2.5 py-2">
       <span className="relative z-[1] flex size-6 shrink-0 rounded-full bg-card shadow-[0_0_0_3px_var(--card)]">
         {isWebAppActor(entry.actor) ? (
           // The web app's own actor is not a person with initials: the same device mark
@@ -441,7 +475,7 @@ export const CommentRow = memo(function CommentRow({ entry, today, now }: { entr
           <PersonDisc name={entry.actor ?? "?"} kind={kind} size="md" />
         )}
       </span>
-      <article className="min-w-0 flex-1 rounded-[10px] bg-surface-sunken px-3.5 py-2.5">
+      <article className={cn("min-w-0 flex-1 rounded-[10px] px-3.5 py-2.5", retraction ? "border border-dashed border-border-strong" : "bg-surface-sunken")}>
         <header className="mb-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-text-secondary">
           {entry.member ? <MemberChip member={entry.member} /> : null}
           <span className="min-w-0 truncate text-body font-semibold text-foreground">{actorLabel(entry.actor)}</span>{" "}
@@ -454,9 +488,32 @@ export const CommentRow = memo(function CommentRow({ entry, today, now }: { entr
           ) : null}
           <span className="sr-only">commented </span>
           <When iso={entry.at} today={today} now={now} />
+          {retraction ? (
+            <span className="inline-flex h-4 items-center rounded-[4px] border border-border bg-card px-1.5 text-caption text-text-secondary">retracted</span>
+          ) : null}
+          {action ? (
+            retraction ? (
+              <CommentAction label="Restore" data-comment-restore="" onClick={() => action(entry)} disabled={disabled} />
+            ) : (
+              <CommentAction label="Retract" data-comment-retract="" onClick={() => action(entry)} disabled={disabled} />
+            )
+          ) : null}
         </header>
         {entry.body ? (
-          <Markdown text={entry.body} className="activity-comment-body max-w-readable text-reading text-pretty text-foreground [overflow-wrap:anywhere]" />
+          <Markdown
+            text={entry.body}
+            className={cn(
+              "activity-comment-body max-w-readable text-reading text-pretty [overflow-wrap:anywhere]",
+              retraction ? "text-text-tertiary line-through" : "text-foreground",
+            )}
+          />
+        ) : null}
+        {retraction ? (
+          <p className="m-0 mt-2 border-t border-border pt-2 text-label text-text-secondary [overflow-wrap:anywhere]">
+            Retracted by <span className="font-medium text-foreground">{actorLabel(retraction.by)}</span>{" "}
+            <RelativeTime iso={retraction.at} now={now} inSentence />
+            {retraction.reason ? `: ${retraction.reason}` : ""}
+          </p>
         ) : null}
       </article>
     </li>
@@ -519,9 +576,17 @@ const FILTER_WORDS: Record<string, string> = { comments: "comments", status: "st
 
 export function ActivityTab(props: ActivityProps) {
   const { detail, workspace } = props;
-  const { now, days, filter, setFilter, order, setOrder, counts, loading, empty, eventsError, revisionsError, composerProps } =
+  const { now, days, filter, setFilter, order, setOrder, counts, loading, empty, eventsError, revisionsError, retraction, composerProps } =
     useActivityTab(props);
   const attachments = detail.attachments ?? [];
+  // Stable while the experiment stays on, so a keystroke or a poll redraws no comment.
+  const latest = useRef(retraction);
+  latest.current = retraction;
+  const act = useCallback((entry: TimelineEntry) => {
+    if (!entry.retraction) latest.current.ask(entry);
+    else if (entry.commentId) void latest.current.restore(entry.commentId);
+  }, []);
+  const onComment = retraction.enabled ? act : undefined;
   const OrderIcon = order === "newest" ? ArrowDownWideNarrow : ArrowUpNarrowWide;
 
   return (
@@ -531,6 +596,9 @@ export function ActivityTab(props: ActivityProps) {
           {ACTIVITY_FILTERS.map(({ id, label }) => (
             <FilterChip key={id} data-activity-filter={id} label={label} count={counts[id]} pressed={filter === id} onClick={() => setFilter(id)} />
           ))}
+          {retraction.count > 0 ? (
+            <FilterChip data-activity-retracted="" label="Show retracted" count={retraction.count} pressed={retraction.shown} onClick={retraction.toggle} />
+          ) : null}
         </div>
         <button
           type="button"
@@ -564,6 +632,14 @@ export function ActivityTab(props: ActivityProps) {
         </div>
       ) : null}
 
+      {/* A failed Restore has no dialog to show in; a failed Retract shows in its own. */}
+      {retraction.error && !retraction.pending ? (
+        <div className="mt-4">
+          <DetailNotice role="alert" tone="blocked" title="The comment was not restored." detail={retraction.error} />
+        </div>
+      ) : null}
+      {retraction.pending ? <RetractCommentDialog entry={retraction.pending} retraction={retraction} /> : null}
+
       {loading ? (
         <div className="mt-4">
           <LoadingState rows={3} />
@@ -589,7 +665,9 @@ export function ActivityTab(props: ActivityProps) {
           <ol className="activity-rail">
             {day.runs.map((run) => {
               const first = run.entries[0]!;
-              if (first.kind === "comment") return <CommentRow key={first.id} entry={first} today={day.today} now={now} />;
+              if (first.kind === "comment") {
+                return <CommentRow key={first.id} entry={first} today={day.today} now={now} action={onComment} disabled={retraction.busy} />;
+              }
               if (run.entries.length === 1) {
                 return <EventRow key={first.id} entry={first} today={day.today} now={now} workspace={workspace} attachments={attachments} />;
               }

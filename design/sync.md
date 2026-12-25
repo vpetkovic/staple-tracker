@@ -430,6 +430,11 @@ revisions, because a device that joined from a snapshot has no events. `sameRevi
 compare the flag, as it does not compare `instructions`: the service places revisions with the
 same function, so comparing it on the client alone would number them differently.
 
+A comment a gate decision wrote cannot be retracted, since that would leave the decision
+standing without its words, and every device has to know which those are. The gate's columns
+name only the newest decision and its events stay where it was made, so the comment says it
+itself: its `idempotency_key` is `gate-decision:<uuid>`.
+
 Who, why and what to put back are **derived from the mark** (`COMPANIONS`,
 `src/core/cloud/conflicts.ts`): two devices that void one record offline hold one conflict, on
 `voided_at`, and each keeps its own void whole until it is decided. The record keeps both sides'

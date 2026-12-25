@@ -164,7 +164,8 @@ describe("a server started with no workspace in reach", () => {
     // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
     // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
     // STA-780 added catch_up (110).
-    expect(tools).toHaveLength(119);
+    // Taking back a mistaken comment added retract_comment and the app-only restore_comment (121).
+    expect(tools).toHaveLength(121);
   });
 
   it("pins the not_found guidance a read tool returns instead of an empty result", async () => {
