@@ -133,7 +133,7 @@ function Step({ step, time, trail }: { step: TrailStep; time: string; trail: Tra
   );
 }
 
-export const refusalTitle = (outcome: string | null, open: number): string =>
+const refusalTitle = (outcome: string | null, open: number): string =>
   `Staple refused ${outcome}: ${open === 0 ? "no path takes it" : `${open} ${open === 1 ? "gate" : "gates"} missing`}`;
 
 /** Findings a review counted that nobody has answered. */

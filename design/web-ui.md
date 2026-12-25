@@ -41,6 +41,7 @@ surfaces that open on top of any of them.
 | [Estimates](#estimates) | A lens of Analytics: how long work took against its estimate | The *Estimates* tab of Analytics; "Go to Estimates"; `?view=analytics&lens=estimates` (`?view=estimate-accuracy` lands there) |
 | [Workspaces](#workspaces) | This computer's list of workspaces: what needs attention (missing, absent, unreadable) and what is here, with Add workspace, Find in a folder, Locate and Remove from list; the first-run page when the list is empty | *Workspaces*, first at the rail's foot and under *This computer* in More; the switcher's *Manage workspaces*; "Manage workspaces" in the palette; `?view=workspaces`. All-workspaces page only: a one-workspace page sends it to Tasks |
 | [Usage](#usage) | This computer's provider limits and the pace against each one | *Usage* at the rail's foot and under *This computer* in More; "Go to Usage"; `?view=budget` |
+| [Flows](#flows) | One workspace's flows: the stages drawn, the tickets on them by who has to move, and what happened to each | *Flows* under *Usage* at the rail's foot, and with the workspace's pages in More; "Go to Flows"; `?view=flows` (with `workspace` on *All workspaces*, `flow`, `flow-stage`, `flow-ticket`) |
 | [Task detail](#task-detail) | One issue with its overview, activity, documents, files, connections, time and context | Click or Enter on any row, node or reference |
 | [Settings](#settings) | Statuses, kinds, workflow settings, cloud, usage capture | *Settings* at the rail's foot and in More; the palette; `?settings` |
 
@@ -90,9 +91,10 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
   *Graph*, *Milestones* and *Plan* (only with planning on).
 - **The foot**, above a hairline at the bottom: *Workspaces* (all-workspaces
   page only, with an amber dot and a count when a workspace needs attention),
-  *Usage*, *Integrations*, *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
+  *Usage*, *Flows* (`WORKSPACE_FOOT_VIEWS`: a workspace's page, with a purple dot and a count while
+  tickets wait on a person), *Integrations*, *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
   sits under Integrations) and *Settings*, with the dark-mode switch beside
-  Settings (`role="switch"`). They read the same whichever workspace is chosen. The page follows the system's
+  Settings (`role="switch"`). All but *Flows* read the same whichever workspace is chosen. The page follows the system's
   light or dark setting until someone uses the switch, and only that pick is
   remembered (`staple:theme:v2`, `lib/theme.ts`). The old `staple:theme` key,
   which earlier builds wrote on every load, is never read as a pick and is
@@ -206,7 +208,9 @@ head names the scope beside it. While the rail is narrow it says "All workspaces
 › Tasks" or "staple › Tasks", where the scope opens the workspace list in hub
 mode. A view about this computer says "This computer › Usage" at either width,
 and names the host instead ("devbox › Workspaces") when the page is open from
-another device (`host.remote` in `/api/bootstrap`). On Workspaces the top bar
+another device (`host.remote` in `/api/bootstrap`). On Flows it names the
+workspace at either width, with its tile, and has the flow picker beside the
+page's name. On Workspaces the top bar
 trades **New task** for *Find in folder* and a filled **Add workspace**.
 Beside it sits the sync pill (below), then, on the right, the palette field
 (*Find a task or command*, `⌘K`) and the **New task** button (`c`). The browser
@@ -263,7 +267,8 @@ live (green working, amber paused or waiting), *Queue*, *Tasks*, and *More*.
 
 *More* is a bottom sheet with the rest of the rail, in 48px rows:
 
-- the scope's other views: *Graph*, *Milestones* and *Plan* (planning on);
+- the scope's other views: *Graph*, *Milestones*, *Plan* (planning on) and
+  *Flows*, with its count;
 - **Projects**: each project of the scope with its open count and a settings
   gear, captioned with its workspace when the rows span several, then *New
   project*. Tapping one narrows Tasks to it, and it is marked while Tasks shows
@@ -1403,6 +1408,42 @@ whose clock is off still counts right; the forecast figures stay as of the
 read. At 390 px the two blocks stack, labels keep a fixed column and long
 values wrap; nothing scrolls sideways, and the controls keep the app's touch
 rules (the chips at 24 px).
+
+## Flows
+
+*Flows*, under *Usage* at the rail's foot, draws how a workspace's tickets move from a claim to
+done, and lists the ones on their way. It belongs to a workspace, so the top bar always names one. On
+*All workspaces* that crumb chooses the workspace for this page alone (*Show flows for*, kept in
+`?workspace=`): it opens on the one last shown, else the first with a ticket that waits on a person
+(`lib/flows-place.ts`).
+
+**Beside the page's name** are the flow picker (Staple default first, protected; then the
+workspace's flows with their version, where each applies, a count of the tickets that wait on a person
+and a *Draft* or *Proposal* tag), a tag for the draft or proposal that waits, and the flow's menu:
+its round cap and who merges, *Duplicate* and *Show the stored form*.
+
+**The band** draws the flow (`components/flows/FlowDiagram.tsx`; where things go is
+`flow-layout.ts`, which is pure). Stages stand on one row; one reached only on a condition is raised
+above the gap it branches from, and a stage a person placed stays there. Solid is forward, dashed goes
+back through one lane shared by every way back to the same stage, dotted is an exit. Colour is a
+ticket's state and nothing else. The drawing is at its own size where there is room and smaller where
+there is not, until someone moves or zooms it (`+`, `-`, `0` to fit).
+
+**The list** under it groups tickets by who has to move: *Needs you*, *Working*, *Waiting*, and
+folded, *Finished today*. The chips over the band pick one state and dim the others on the drawing.
+
+**One panel** opens beside both, closed until something is pressed: a stage (what its agent is told,
+its gates, where its outcomes lead, who is there) or a ticket (what its holder is told now, then every
+round: what was recorded, what Staple refused and why, and what became of each finding; the way it took
+is lit on the drawing). A ticket on an older version can be moved to the published one, and one that
+waits on a person is approved or sent back, with a note, from the panel's foot. Where the page is under
+860px wide the panel lies over it.
+
+A workspace nobody made a flow in shows Staple default, drawn, with no tickets: they carry no stage.
+On a phone the band is a strip of stages, and the panel is a sheet.
+
+The page reads `GET /api/flows`, `/api/flow`, `/api/flow/tickets` and `/api/flow/trail`; the mark reads
+`/api/flows/waiting`. A person's decision is `POST /api/flow/record` or `/api/flow/allow-round`.
 
 ## Task detail
 

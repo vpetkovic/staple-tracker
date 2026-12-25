@@ -256,8 +256,8 @@ function StageNode({ data }: NodeProps<Node<StageData>>) {
 }
 
 const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
-export const stageName = (name: string, kind: string, gates: number, tickets: number): string => `${name}, ${kind.toLowerCase()} stage, ${plural(gates, "gate")}, ${plural(tickets, "ticket")}`;
-export const tokenName = (ticket: FlowTicket): string =>
+const stageName = (name: string, kind: string, gates: number, tickets: number): string => `${name}, ${kind.toLowerCase()} stage, ${plural(gates, "gate")}, ${plural(tickets, "ticket")}`;
+const tokenName = (ticket: FlowTicket): string =>
   [ticket.ref, ticket.stage.name, ticket.round > 1 && `round ${ticket.round}${ticket.cap === null ? "" : ` of ${ticket.cap}`}`, stateSentence(ticket)].filter(Boolean).join(", ");
 
 function TerminalNode({ data }: NodeProps<Node<StageData>>) {

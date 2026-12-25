@@ -277,7 +277,7 @@ function Decision({ trail: { ticket, decisions, roundsSpent }, workspace, onChan
   const back = decisions.filter(({ kind }) => kind === "send_back");
   const button = "max-md:h-11 max-md:flex-1";
   return (
-    <footer className="flex shrink-0 flex-col gap-2 border-t bg-card px-4 py-2.5 max-md:sticky max-md:bottom-0 max-md:z-10 max-md:bg-popover" data-flow-decision="">
+    <footer className="flex shrink-0 flex-col gap-2 border-t bg-card px-4 py-2.5 max-md:sticky max-md:-bottom-[max(0.75rem,env(safe-area-inset-bottom))] max-md:z-10 max-md:bg-popover max-md:pb-[calc(0.625rem+max(0.75rem,env(safe-area-inset-bottom)))]" data-flow-decision="">
       {roundsSpent ? <p className="m-0 text-label text-text-tertiary">Round {ticket.round} of {ticket.cap}. {back.length ? "Sending it back needs one more round." : "It goes on once a person allows one more."}</p> : null}
       {sending !== null ? (
         <form

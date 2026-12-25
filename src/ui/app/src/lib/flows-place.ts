@@ -7,7 +7,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { FLOWS_PARAMS } from "./session-url";
-import { currentWorkspace, isAllWorkspaces, type StapleSession, type WorkspaceScope } from "./session";
+import { currentWorkspace, isAllWorkspaces, type WorkspaceScope } from "./session";
 
 export interface FlowsPlace {
   /** The page's own workspace on All workspaces; "" until one is chosen. */
@@ -64,7 +64,7 @@ function lastWorkspace(): string {
   }
 }
 
-export const currentFlowsPlace = (): FlowsPlace => place;
+const currentFlowsPlace = (): FlowsPlace => place;
 
 export function useFlowsPlace(): FlowsPlace {
   return useSyncExternalStore((listener) => {
@@ -84,11 +84,4 @@ export function flowsWorkspace(scope: WorkspaceScope, chosen: string, waiting: R
   if (known !== undefined) return known;
   if (waiting === undefined) return null;
   return (scope.workspaces.find(({ slug }) => (waiting.get(slug) ?? 0) > 0) ?? scope.workspaces[0])?.slug ?? null;
-}
-
-/** Go to a flow, or a ticket in it, from anywhere. */
-export function openInFlows(session: Pick<StapleSession, "setView" | "mode" | "ws">, target: { workspace: string; flow: string; ticket?: string; stage?: string }): void {
-  if (isAllWorkspaces(session)) chooseFlowsWorkspace(target.workspace);
-  setFlowsPlace({ flow: target.flow, stage: target.stage ?? null, ticket: target.ticket ?? null });
-  session.setView("flows");
 }

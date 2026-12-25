@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { duplicateFlow } from "@/lib/api";
 import { needsYouWords } from "@/lib/flows-waiting";
+import { settingCategories } from "@/lib/settings";
 import { openSettings } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
 import { dayWords, flowName, ruleWords, scopeWords } from "./flows-model";
@@ -23,7 +24,7 @@ export type FlowDialog = { readonly kind: "new"; readonly from: string } | { rea
 
 const TAG = "inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[5px] border px-1.5 text-[11px] leading-none text-text-secondary";
 /** A sentence at the top of a menu, not a heading over it. */
-export const MENU_LABEL = "text-label font-normal tracking-normal normal-case";
+const MENU_LABEL = "text-label font-normal tracking-normal normal-case";
 const PURPLE_DOT = <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--status-task-in_review)] forced-color-adjust-none" />;
 
 export function FlowControls({ flows, flow, detail, text, waiting, workspace, compact, onChoose, onDialog }: {
@@ -39,7 +40,10 @@ export function FlowControls({ flows, flow, detail, text, waiting, workspace, co
 }) {
   const Icon = flow.builtIn ? Lock : Workflow;
   const proposal = detail?.proposals.filter(({ decision }) => decision === null).at(-1);
-  const settings = <DropdownMenuItem className="text-body" onSelect={() => openSettings({ section: "flows", workspace })}><Settings2 aria-hidden />Flow settings</DropdownMenuItem>;
+  // Settings has a section for flows once the server lists it among those it draws (`settingRegistryView`).
+  const settings = settingCategories("workspace").some(({ id }) => id === "flows") ? (
+    <DropdownMenuItem className="text-body" onSelect={() => openSettings({ section: "flows", workspace })}><Settings2 aria-hidden />Flow settings</DropdownMenuItem>
+  ) : null;
   return (
     <>
       <DropdownMenu>
@@ -98,8 +102,7 @@ export function FlowControls({ flows, flow, detail, text, waiting, workspace, co
           {compact && flow.draft ? <DropdownMenuLabel className={MENU_LABEL}>Draft saved {dayWords(flow.draft.savedAt)}</DropdownMenuLabel> : null}
           <DropdownMenuItem className="text-body" onSelect={() => onDialog({ kind: "new", from: flow.id })}><CopyPlus aria-hidden />{flow.builtIn ? "Duplicate to edit" : "Duplicate"}</DropdownMenuItem>
           <DropdownMenuItem className="text-body" disabled={!detail} onSelect={() => onDialog({ kind: "stored" })}><Braces aria-hidden />Show the stored form</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          {settings}
+          {settings ? <><DropdownMenuSeparator />{settings}</> : null}
         </DropdownMenuContent>
       </DropdownMenu>
     </>
