@@ -7,7 +7,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { runDiagnostics } from "../src/commands/doctor.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
+import { releaseClaim } from "../src/core/cloud/lease.js";
 import { voidConflictSql, voidedSql } from "../src/core/visibility.js";
+import { assertHandoffWorklog } from "../src/core/worklog-standing.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
@@ -226,6 +228,83 @@ describe("a void one device makes while another works", () => {
     expect(voidCheck(b).detail).toContain(`staple void restore ${b.store.getIssue(id).identifier} --person`);
     expect(voidCheck(a).status).toBe("pass");
     expect(() => on(b, (store) => store.addComment(id, "still going", "bot", "agent"))).toThrow(/was voided by Ada Person/);
+  }, 60_000);
+
+  it("is offered to nobody while the two disagree, and holds up nothing queued behind it", async () => {
+    const { a, b, id } = await pair();
+    voidOn(a, id);
+    const next = on(b, (store) => {
+      store.queue().enqueue(id, {}, "bot");
+      const other = store.createIssue({ title: "Behind it", status: "todo" });
+      store.queue().enqueue(other.id, {}, "bot");
+      store.setSetting("queue.policy", "strict", VP, PERSON.person);
+      // Moved, not taken: open on B, voided on A, and no one's.
+      store.updateIssue(id, { title: "Contested, renamed", status: "backlog" }, "bot");
+      return other.id;
+    });
+    await sync(a, b, a);
+    expect(reads(b, id)).toEqual({ voided: 0, conflict: 1 });
+    on(b, (store) => {
+      const { identifier } = store.getIssue(id);
+      const answer = store.queue().effectiveQueue({ actor: "bot" });
+      expect(answer.next?.issueId).toBe(next);
+      expect(answer.skipped).toMatchObject([{ issueId: id, eligibility: "unavailable", detail: { conflict: "voided_conflict" } }]);
+      expect(answer.skipped[0]!.reason).toMatch(new RegExp(`^${identifier} was voided while it was open on another device: a person restores it`));
+      const inbox = store.inbox();
+      expect(inbox.ready.map((entry) => entry.id)).not.toContain(id);
+      expect(inbox.blocked.map((entry) => entry.id)).toContain(id);
+      const run = store.runs().start({ actor: "bot", scope: "queue" });
+      expect(store.runs().facts(run).waiting).toMatchObject([{ issueId: id, eligibility: "voided_conflict" }]);
+      // Strict order steps over it as well: what is behind it is what comes first.
+      expect(store.runs().continue({ actor: "bot" })).toMatchObject({ action: "take", issueId: next });
+      expect(store.getIssue(next)).toMatchObject({ status: "in_progress", checkoutAgent: "bot" });
+    });
+  }, 60_000);
+
+  it("ends the run that was working it: the claim is given back, and nothing is resumed", async () => {
+    for (const [scope, how] of [["queue", "continue"], ["queue", "stop"], ["epic", "continue"], ["queue", "done"]] as const) {
+      const machines = start();
+      const [a, b] = [machines.machine("a"), machines.machine("b")];
+      enable(a);
+      const epic = on(a, (store) => store.createIssue({ title: "Epic", kind: "epic" }).id);
+      const id = on(a, (store) => store.createIssue({ title: "Contested", status: "todo", parent: epic }).id);
+      const after = on(a, (store) => store.createIssue({ title: "After it", parent: epic }).id);
+      await sync(a, b);
+      const run = on(b, (store) => {
+        const started = store.runs().start({ actor: "bot", scope: scope === "epic" ? epic : "queue" });
+        expect(store.runs().continue({ actor: "bot" })).toMatchObject({ action: "take", issueId: id });
+        return started.id;
+      });
+      voidOn(a, id);
+      await sync(a, b);
+      expect(reads(b, id), how).toEqual({ voided: 0, conflict: 1 });
+      on(b, (store) => {
+        // Its worklog cannot be written any more, so letting it go does not ask for one.
+        expect(() => assertHandoffWorklog(store, id, "bot", "release")).not.toThrow();
+        if (how === "stop") {
+          expect(store.runs().stop(run, VP)).toMatchObject({ state: "stopped", tickets: [{ issueId: id, outcome: "failed" }] });
+        } else {
+          expect(store.runs().facts(store.runs().get(run)).workable.map((row) => row.issueId)).not.toContain(id);
+          const answer = store.runs().continue({ actor: "bot", ...(how === "done" ? { outcome: "done" as const } : {}) });
+          expect(answer).toMatchObject({ action: "take", issueId: after, recorded: { outcome: "failed", reason: expect.stringMatching(/was voided by Ada Person while bot worked it/) } });
+        }
+        expect(store.getIssue(id)).toMatchObject({ checkoutAgent: null, voided: { by: VP } });
+      });
+    }
+  }, 120_000);
+
+  it("is given back by its holder, lease and claim, and by nothing else", async () => {
+    const { a, b, id } = await pair();
+    voidOn(a, id);
+    on(b, (store) => store.checkoutIssue(id, "bot"));
+    await sync(a, b);
+    on(b, (store) => {
+      expect(() => store.updateIssue(id, { status: "todo" }, "bot")).toThrow(/was voided by/);
+      expect(() => store.checkoutIssue(id, "bot")).toThrow(/was voided by/);
+    });
+    const answer = await releaseClaim(b.store, REPO, id, { home: b.home });
+    expect(answer.issue).toMatchObject({ checkoutAgent: null, voided: { by: VP } });
+    expect(() => on(b, (store) => store.checkoutIssue(id, "bot"))).toThrow(/was voided by/);
   }, 60_000);
 
   for (const decision of ["void", "claim"] as const) {

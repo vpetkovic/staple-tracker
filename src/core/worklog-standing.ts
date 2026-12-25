@@ -39,10 +39,13 @@ export interface WorklogStanding {
   action: string | null;
 }
 
-/** The worklog standing of `actor`'s claim on `ref`, or null when `actor` does not hold it. */
+/**
+ * The worklog standing of `actor`'s claim on `ref`, or null when `actor` does not hold it. A
+ * voided ticket has none: nothing may be written on it, and its holder may only let it go.
+ */
 export function holderWorklog(store: WorkspaceStore, ref: string, actor: string | null | undefined): WorklogStanding | null {
   const issue = store.getIssue(ref);
-  if (!actor || issue.checkoutAgent !== actor || !issue.checkoutAt) return null;
+  if (!actor || issue.voided || issue.checkoutAgent !== actor || !issue.checkoutAt) return null;
   return standingOf(store, issue, issue.checkoutAt);
 }
 

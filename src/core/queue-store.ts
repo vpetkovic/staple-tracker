@@ -587,7 +587,7 @@ export class QueueStore {
    */
   private unestimatedLeaves(issueId: string): string[] {
     // `nodes()` and the estimates in one scan of `issues`.
-    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, estimated_seconds FROM issues")
+    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, voided_at, estimated_seconds FROM issues")
       .all() as unknown as Array<IssueNode & { estimated_seconds: number | null }>;
     const nodes = new Map<string, IssueNode>();
     const estimates = new Map<string, number | null>();
@@ -618,7 +618,8 @@ export class QueueStore {
         for (const child of children) walk(child, depth + 1);
         return;
       }
-      if (!this.store.isResolvedStatus(node.status) && (estimates.get(node.id) ?? null) === null) unestimated.push(node.identifier);
+      // One a person voided is handed to nobody, and takes no estimate.
+      if (node.voided_at === null && !this.store.isResolvedStatus(node.status) && (estimates.get(node.id) ?? null) === null) unestimated.push(node.identifier);
     };
     const root = nodes.get(issueId);
     if (root) walk(root, 0);
@@ -837,7 +838,7 @@ export class QueueStore {
   /** Every issue in the file, keyed by id: the tree the expansion walks. */
   private nodes(): ReadonlyMap<string, IssueNode> {
     return this.store.inScope("queue.nodes", () => {
-      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, priority, created_at, origin_kind, origin_id, plan_rank FROM issues")
+      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, voided_at, priority, created_at, origin_kind, origin_id, plan_rank FROM issues")
         .all() as unknown as IssueNode[];
       // The resolver never sees a plan: no idea or horizon is ever an effective row.
       return new Map(rows.filter((row) => !isPlanKind(row.kind)).map((row) => [row.id, row]));
@@ -1134,6 +1135,15 @@ export class QueueStore {
         eligibility = "resolved";
         reason = `${node.identifier} is ${node.status}.`;
         detail = { status: node.status };
+      } else if (node.voided_at !== null && node.checkout_agent === null) {
+        /**
+         * Voided on one device while another took it or moved it (`visibility.ts`). It is shown,
+         * for a person to settle, and every write to it is refused until they do: handing it out
+         * would answer with a ticket whose checkout fails, for good.
+         */
+        eligibility = "unavailable";
+        reason = `${node.identifier} ${VOIDED_CONFLICT_REASON}`;
+        detail = { status: node.status, conflict: VOIDED_CONFLICT };
       } else if (gate !== null || category === "gated") {
         // The gate is named BEFORE the blocker, as the inbox does: a blocker
         // cannot even be worked until a human opens the gate above it.
@@ -1165,7 +1175,8 @@ export class QueueStore {
       } else if (node.checkout_agent !== null) {
         eligibility = "claimed";
         reason = `${node.identifier} is held by ${node.checkout_agent}.`;
-        detail = { heldBy: node.checkout_agent, idleSeconds: claim?.idleSeconds ?? null };
+        detail = { heldBy: node.checkout_agent, idleSeconds: claim?.idleSeconds ?? null, ...(node.voided_at !== null ? { conflict: VOIDED_CONFLICT } : {}) };
+        if (node.voided_at !== null) reason = `${node.identifier} ${VOIDED_CONFLICT_REASON} ${node.checkout_agent} still holds it.`;
       } else if (contracts.has(node.id)) {
         const holds = contracts.get(node.id)!;
         eligibility = "blocked";
@@ -1682,6 +1693,10 @@ export class QueueStore {
  * ────────────────────────────────────────────────────────────────────────────
  */
 
+/** `detail.conflict` of a row a person voided that is open all the same: nobody may take it, nor carry on with it. */
+export const VOIDED_CONFLICT = "voided_conflict";
+const VOIDED_CONFLICT_REASON = "was voided while it was open on another device: a person restores it, or voids it again.";
+
 /** The eligibility ladder, in order. The first rule that matches wins. */
 export type QueueEligibility =
   | "resolved"
@@ -1881,4 +1896,6 @@ interface IssueNode {
   checkout_agent: string | null;
   pickup_hold: string | null;
   assignee: string | null;
+  /** Set on an open row where two devices disagree: one voided it while the other took or moved it. */
+  voided_at: string | null;
 }

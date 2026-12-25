@@ -8731,7 +8731,8 @@ export class WorkspaceStore {
     const ifIdleSeconds = assertIdleThreshold(opts.ifIdleSeconds, "ifIdleSeconds");
     assertAttemptOptions(opts.attempt);
     return this.journaled(() => {
-      const row = this.requireTarget(ref);
+      // A voided record too: a release only gives up a claim, and one a run holds must end with the run.
+      const row = this.requireTarget(ref, { voided: true });
       if (!this.isActiveStatus(row.status)) {
         throw new StapleError("conflict", `Cannot release: status is "${row.status}"`);
       }
@@ -9635,7 +9636,8 @@ export class WorkspaceStore {
        */
       const category = this.categoryOf(issue.status);
       if (entry.queuedBy || category === "gated") queued.push(entry);
-      else if (row?.eligibility === "blocked" || issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
+      // `issue.voided` on an open row: a person has to settle it before anyone may take it.
+      else if (issue.voided || row?.eligibility === "blocked" || issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
       else ready.push(entry);
     }
     // Stable by construction: equal ranks fall back to the index `issuesQuery`
