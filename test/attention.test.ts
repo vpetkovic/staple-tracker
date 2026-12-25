@@ -449,6 +449,11 @@ describe("a live run whose driver stopped", () => {
       { runId: run.id, ref: epic, since: "2026-11-26T10:05:00.000Z", dismissible: false, action: { verb: "inspect", command: `staple run status ${run.id} --ws app` } },
     ]);
     expect(stalled()[0]!.title).toBe("Checkout");
+    // Voided on another device, what it is over is not named; the run is live, and still wants stopping.
+    const voidedAt = (at: string | null) => store.db.prepare("UPDATE issues SET status = ?, voided_at = ? WHERE identifier = ?").run(at ? "cancelled" : "in_progress", at, epic);
+    voidedAt("2026-12-01T00:00:00.000Z");
+    expect(stalled()).toMatchObject([{ runId: run.id, ref: null, title: "A voided record" }]);
+    voidedAt(null);
     // Stopping the run is the person's answer: the row goes.
     store.runs().stop(run.id, "vp");
     expect(stalled()).toEqual([]);

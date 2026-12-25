@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { isIdeaNumber } from "./idea-numbers.js";
 import { MATURITY_READ } from "./plan.js";
+import { visibleSql } from "./visibility.js";
 
 export const SCAFFOLD_ORIGIN_KIND = "plan-row";
 export const SPARKED_ORIGIN_KIND = "sparked";
@@ -150,8 +151,9 @@ function rowKeyOf(db: DatabaseSync, ideaId: string, rowId: string): string | nul
  * The idea and row a ticket was scaffolded from, or null. Read from its origin; a ticket an
  * earlier build scaffolded carries none, so its parent record's rows are matched to its id
  * instead (the id follows from the idea and the row), while that row is still in the breakdown.
+ * Null when that idea is voided, except to a restore, which asks for it with `voided`.
  */
-export function scaffoldedFromOf(db: DatabaseSync, issue: OriginRow): ScaffoldedFrom | null {
+export function scaffoldedFromOf(db: DatabaseSync, issue: OriginRow, options: { voided?: boolean } = {}): ScaffoldedFrom | null {
   let ideaId: string | null = null;
   let rowId: string | null = null;
   if (issue.origin_kind === SCAFFOLD_ORIGIN_KIND) {
@@ -163,7 +165,7 @@ export function scaffoldedFromOf(db: DatabaseSync, issue: OriginRow): Scaffolded
     if (match) [ideaId, rowId] = [issue.parent_id, match.row_id];
   }
   if (ideaId === null || rowId === null) return null;
-  const idea = db.prepare(`SELECT ${RECORD_COLUMNS} FROM issues WHERE id = ?`).get(ideaId) as RecordRow | undefined;
+  const idea = db.prepare(`SELECT ${RECORD_COLUMNS} FROM issues WHERE id = ?${options.voided ? "" : ` AND ${visibleSql(db)}`}`).get(ideaId) as RecordRow | undefined;
   if (!idea) return null;
   return {
     ideaId: idea.id,
@@ -202,12 +204,12 @@ export function unsettledParentOf(db: DatabaseSync, parent: { id: string; maturi
   return { ideaId: row.id, ideaNumber: ideaNumberOf(row), identifier: ticketNumberOf(row), title: row.title, maturity: parent.maturity };
 }
 
-/** The ticket whose work sparked this idea, or null (none was named, or it is gone from this device). */
+/** The ticket whose work sparked this idea, or null (none was named, or it is voided or gone from this device). */
 export function sparkedByOf(db: DatabaseSync, record: OriginRow): SparkedBy | null {
   if (record.origin_kind !== SPARKED_ORIGIN_KIND) return null;
   const both = pair(record.origin_id);
   if (!both) return null;
-  const ticket = db.prepare(`SELECT ${RECORD_COLUMNS} FROM issues WHERE id = ?`).get(both[0]) as RecordRow | undefined;
+  const ticket = db.prepare(`SELECT ${RECORD_COLUMNS} FROM issues WHERE id = ? AND ${visibleSql(db)}`).get(both[0]) as RecordRow | undefined;
   return ticket ? { identifier: ticket.identifier, title: ticket.title, status: ticket.status } : null;
 }
 
@@ -215,7 +217,7 @@ export function sparkedByOf(db: DatabaseSync, record: OriginRow): SparkedBy | nu
 export function sparkedIdeasOf(db: DatabaseSync, ticketId: string): SparkedIdea[] {
   const prefix = `${ticketId}/`;
   const rows = db
-    .prepare(`SELECT ${RECORD_COLUMNS} FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, id`)
+    .prepare(`SELECT ${RECORD_COLUMNS} FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? AND ${visibleSql(db)} ORDER BY created_at, id`)
     .all(SPARKED_ORIGIN_KIND, prefix.length, prefix) as unknown as RecordRow[];
   return rows.map((row) => ({
     id: row.id,

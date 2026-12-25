@@ -63,7 +63,7 @@ import { insertEvent } from "./event-log.js";
 import { Hub } from "./hub.js";
 import { isGoalRunGate } from "./milestones.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
-import { runName } from "./run-references.js";
+import { runSubject } from "./run-references.js";
 import { LIVE_RUN_STATES } from "./run-store.js";
 import type { Run, RunStopReason } from "./run-store.js";
 import type { WorkspaceStore } from "./store.js";
@@ -554,11 +554,14 @@ export const ATTENTION_KINDS = [
           (other) => other.id !== run.id && other.actor === run.actor && scopeKey(other) === scopeKey(run) && other.startedAt >= run.endedAt!,
         );
         if (superseded || context.dismissed.has(`run_stopped/${run.id}`)) continue;
+        const { title, ref, voided } = runSubject(context.store, run);
+        // Whatever it stopped on went with the record it was over: nothing is left to look at.
+        if (voided) continue;
         rows.push({
           id: run.id,
           runId: run.id,
-          ref: "identifier" in run.scope ? run.scope.identifier : null,
-          title: runName(context.store, run),
+          ref,
+          title,
           detail: remaining ? `Completed with ${remaining} parked follow-up${remaining === 1 ? "" : "s"} still open` : `stopped: ${REASON_WORDS[run.stop.reason] ?? run.stop.reason} · run by ${run.actor}`,
           since: run.endedAt,
           action: { verb: "inspect", label: "Inspect", command: `staple run status ${run.id} ${ws(context)}` },
@@ -585,12 +588,14 @@ export const ATTENTION_KINDS = [
         .flatMap((run) => {
           const driver = readDriver(dbFile, run.id);
           if (driver?.alive !== false) return [];
+          // Over a voided record too: it is still live, and somebody has to stop it.
+          const { title, ref } = runSubject(context.store, run);
           return [
             {
               id: run.id,
               runId: run.id,
-              ref: "identifier" in run.scope ? run.scope.identifier : null,
-              title: runName(context.store, run),
+              ref,
+              title,
               detail: `its ${driver.agent} driver stopped responding; it takes nothing until a driver attaches or it is stopped · run by ${run.actor}`,
               since: driver.heartbeatAt || run.updatedAt,
               action: { verb: "inspect" as const, label: "Inspect", command: `staple run status ${run.id} ${ws(context)}` },

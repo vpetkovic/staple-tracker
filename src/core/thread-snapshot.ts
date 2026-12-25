@@ -48,6 +48,7 @@ import {
   type ThreadSelections,
 } from "./thread-selections.js";
 import { StapleError, nowIso, type StatusCategory } from "./types.js";
+import { visibleSql, voidedSql } from "./visibility.js";
 
 /** Presentation order: what needs the person, what is held back, what changed, the rest, then what is gone. */
 export const THREAD_GROUPS = ["needs_you", "blocked", "changed", "unchanged", "missing"] as const;
@@ -319,6 +320,7 @@ interface IssueRow {
   plan_idea_number: string | null;
   plan_maturity: string | null;
   plan_delivered_on: string | null;
+  hidden: number;
 }
 
 type LinkedPullRequestFacts = PullRequestRow & { state: string | null; checks: ThreadPullRequest["checks"]; headSha: string | null };
@@ -418,7 +420,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
       store.db
         .prepare(
           `SELECT id, identifier, title, kind, status, assignee, checkout_agent, gate_state, gate_owner, gate_requested_by, gate_requested_at,
-                  gate_resolved_by, gate_resolved_at, unblock_owner, acceptance_criteria, plan_idea_number, plan_maturity, plan_delivered_on
+                  gate_resolved_by, gate_resolved_at, unblock_owner, acceptance_criteria, plan_idea_number, plan_maturity, plan_delivered_on, ${voidedSql(store.db)} AS hidden
              FROM issues WHERE id IN (SELECT value FROM json_each(?))`,
         )
         .all(ids) as unknown as IssueRow[]
@@ -459,7 +461,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
                 ROW_NUMBER() OVER (PARTITION BY c.parent_id ORDER BY c.created_at, c.identifier) AS n,
                 COUNT(*) OVER (PARTITION BY c.parent_id) AS total,
                 SUM(CASE WHEN c.status IN (SELECT value FROM json_each(?)) THEN 1 ELSE 0 END) OVER (PARTITION BY c.parent_id) AS resolved
-           FROM issues c WHERE c.parent_id IN (SELECT value FROM json_each(?)))
+           FROM issues c WHERE c.parent_id IN (SELECT value FROM json_each(?)) AND ${visibleSql(store.db, "c")})
         WHERE n <= ? ORDER BY parent_id, n`,
     )
     .all(resolvedStatuses, ids, CHILDREN_SHOWN) as Array<{ parent_id: string; id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null; total: number; resolved: number }>) {
@@ -520,7 +522,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
     for (const row of store.db
       .prepare(
         `SELECT l.resource_id, i.id, i.identifier, i.title, i.kind, i.status, i.gate_state, i.plan_idea_number FROM external_links l JOIN issues i ON i.id = l.issue_id
-          WHERE l.resource_id IN (SELECT value FROM json_each(?)) ORDER BY l.created_at, i.identifier`,
+          WHERE l.resource_id IN (SELECT value FROM json_each(?)) AND ${visibleSql(store.db, "i")} ORDER BY l.created_at, i.identifier`,
       )
       .all(JSON.stringify(resourceIds)) as Array<{ resource_id: string; id: string; identifier: string; title: string; kind: string; status: string; gate_state: string | null; plan_idea_number: string | null }>) {
       const pr = pullRequests.get(row.resource_id);
@@ -561,6 +563,7 @@ function describe(store: WorkspaceStore, scope: string, item: Held, facts: PageF
   if (ref.kind === "issue") {
     const row = facts.issues.get(ref.id);
     if (!row) return missingItem(item, "removed", "It is no longer in this workspace.");
+    if (row.hidden === 1) return missingItem(item, "removed", `${row.identifier} was voided: it should never have existed. Drop what you read of it.`);
     const category = store.categoryOf(row.status);
     const gate = row.gate_state
       ? { state: row.gate_state, owner: row.gate_owner, requestedBy: row.gate_requested_by, requestedAt: row.gate_requested_at, resolvedBy: row.gate_resolved_by }

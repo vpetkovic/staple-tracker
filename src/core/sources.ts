@@ -9,6 +9,7 @@ import { repositoryName } from "./repository-name.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
+import { visibleSql } from "./visibility.js";
 import { readRegistered } from "./workspace-tickets.js";
 import { settleLocalAgreement } from "./source-verdicts.js";
 
@@ -73,7 +74,7 @@ function consumers(db: DatabaseSync, slug: string, id: string, repository?: stri
     : "relations r JOIN issues i ON i.id=r.blocked_id WHERE r.blocker_id=?";
   return db.prepare("SELECT ? AS workspace, i.id AS issueId, i.identifier, i.title, i.status, i.checkout_agent AS claimedBy, " +
     "(SELECT category FROM workspace_statuses WHERE id=i.status) AS category FROM " + query +
-    " AND r.type='contract' ORDER BY i.identifier").all(slug, id, ...(repository ? [repository] : [])) as Consumer[];
+    " AND r.type='contract' AND " + visibleSql(db, "i") + " ORDER BY i.identifier").all(slug, id, ...(repository ? [repository] : [])) as Consumer[];
 }
 
 /** Only a producer detail read scans the reverse direction. Edges belong to their consumers. */

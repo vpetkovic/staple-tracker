@@ -62,7 +62,9 @@ const voided = (ref: string) => store.voids().void(ref, WHY, VP, PERSON);
 const restore = (ref: string) => store.voids().restore(ref, VP, PERSON);
 const statusOf = (id: string) => store.getIssue(id).status;
 const prior = (id: string) => JSON.parse((store.db.prepare("SELECT void_prior AS p FROM issues WHERE id = ?").get(id) as { p: string }).p) as Record<string, unknown>;
-const blockers = (id: string) => store.blockersOf(id).map((row) => row.id);
+/** The stored edges, whatever a reader shows of them. */
+const blockers = (id: string) =>
+  (store.db.prepare("SELECT r.blocker_id AS id FROM relations r JOIN issues i ON i.id = r.blocker_id WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY i.identifier").all(id) as Array<{ id: string }>).map((row) => row.id);
 const queued = () => store.queue().entries({ all: true }).map((entry) => entry.issueId);
 const events = (kind: string) => store.listEvents(0, 5000).filter((event) => event.kind === kind);
 /** Everything a void may write, but what counts writes: what a refused one must leave as it was. */
@@ -400,7 +402,7 @@ describe("a voided record", () => {
     plan.update(idea.id, { maturity: "shaped" }, VP, PERSON);
     const scaffold = () => plan.scaffold(idea.id, plan.scaffoldPreview(idea.id).fingerprint, VP, PERSON);
     scaffold();
-    const byTitle = (title: string) => store.listIssues({ parent: idea.id, includeResolved: true }).find((issue) => issue.title.endsWith(title))!;
+    const byTitle = (title: string) => [false, true].flatMap((voided) => store.listIssues({ parent: idea.id, includeResolved: true, voided })).find((issue) => issue.title.endsWith(title))!;
     voided(byTitle("Row 2").id);
     plan.update(idea.id, { plan: { breakdown: [row("1", []), row("2", ["1"]), row("3", ["2", "1"])] } }, "agent");
     scaffold();

@@ -35,6 +35,7 @@ import {
   type Issue,
   type StatusCategory,
 } from "./types.js";
+import { visibleSql } from "./visibility.js";
 import { WORKLOG_BEHIND_SECONDS, type WorklogState } from "./worklog-standing.js";
 
 const PLAN_KEY = "plan";
@@ -429,7 +430,7 @@ function readParentIdentifiers(store: WorkspaceStore, issues: readonly Issue[]):
   for (let at = 0; at < parentIds.length; at += 500) {
     const chunk = parentIds.slice(at, at + 500);
     const rows = store.db
-      .prepare(`SELECT id, identifier FROM issues WHERE id IN (${chunk.map(() => "?").join(",")})`)
+      .prepare(`SELECT id, identifier FROM issues WHERE id IN (${chunk.map(() => "?").join(",")}) AND ${visibleSql(store.db)}`)
       .all(...chunk) as Array<{ id: string; identifier: string }>;
     for (const row of rows) map.set(row.id, row.identifier);
   }

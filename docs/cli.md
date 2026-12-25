@@ -112,11 +112,11 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple create <title> --paths p1,p2` | Declare the files a ticket may change. `new` accepts the same flags. |
 | `staple update <ref> --paths p1,p2` | Replace the list for [overlap checks](#file-overlaps). Pass `--paths ""` to clear it. |
 | `staple new <title> --found-in R [--blocks [S]]` | File a review finding. `--found-in R` records the ticket it was found in: `staple show` lists it under that ticket's findings and names R as its found-in ticket. `--blocks` also makes it a blocker of R, in the same write; `--blocks S` blocks S instead (an identifier such as `APP-1`), which must be R's parent, an ancestor or its milestone. A finding is a blocker while it blocks one of those, and a follow-up otherwise. Blocking a finished ticket is refused, naming the open parent or milestone to block instead. |
-| `staple ls` | List open tickets. `--status s1,s2`, `--kind k`, `--assignee A`, `-q text`; `--all` includes finished ones. |
+| `staple ls` | List open tickets. `--status s1,s2`, `--kind k`, `--assignee A`, `-q text`; `--all` includes finished ones. `--voided` lists the [voided](#void-a-mistake) ones instead. |
 | `staple show <ref> [--comments-before N]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). |
-| `staple tree [ref]` | Tickets as a tree under their epics. |
-| `staple board` | A kanban board in the terminal. |
-| `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. |
+| `staple tree [ref]` | Tickets as a tree under their epics. `--voided` shows the voided ones instead. |
+| `staple board` | A kanban board in the terminal. `--voided` as for `tree`. |
+| `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. `--voided` lists what was voided instead. |
 | `staple attention` | The work waiting on a person, one row each: pending and resubmitted gates, blockers whose owner is a person, tickets in review, pull requests with failing checks on open tickets, open tickets whose pull request merged, tickets made ready because their blockers in other workspaces closed, stopped autopilot runs, live runs whose `staple run drive` process on this machine stopped without detaching, claims silent past `queue.silentClaimMinutes`, revoked agreements, [file overlaps](#file-overlaps), [tickets behind a source](#verify-consumers) grouped by revision, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers come first; within a kind the longest waiting comes first. A ready ticket is never listed only because it is in the pickup queue. A blocker's owner counts as a person unless the workspace has only seen that name act as an agent (holding a claim, an attempt or a run, or writing agent comments); members, your `humanName` and gate owners always count. `--hub` covers every workspace; `--json` prints the rows. The web UI's Inbox and the `attention` MCP tool show the same rows. |
 | `staple attention dismiss <ref\|run-id>` | Dismiss a row for a ticket made ready by closed cross-workspace blockers, a stopped run or an overlap. |
 | `staple catchup [<ref>] [--all] [--behind N]` | Read-only, zero-network catch-up briefing for one ticket, an epic/parent with its open descendants, or the whole workspace. Reports linked pull-request state (merged, closed without merging, failing checks), local git drift and overlapping files against the default branch, silent claims, worklog standing, unresolved blockers, open `blocks` dependents, signals, and triage posture (`likely_done`, `review_drop`, `needs_reconcile`, `resume`, `fresh`). `--all` includes tickets with no signals in workspace mode; `--behind N` sets the branch-drift threshold (default 5); `--json` matches MCP `catch_up`. |
@@ -178,9 +178,14 @@ staple void restore APP-12 --person                      # bring all of it back
   review gate, on a branch, linked to an external issue or pull request, part of a typed
   dependency, depended on by another workspace, held by a live run or with an open attempt.
   Every reason is named. Cancel work somebody started. Horizons and milestones are never voided.
-- **After it.** Nothing can be written to a voided record, by anyone, until it is restored.
-  Whoever still holds it can only release it.
-  `staple show` still reads it and leads with the void. Its parent no longer counts it.
+- **After it.** Lists, searches, the queue, other tickets' context, inherited instructions,
+  milestones, runs and the event feed leave it out, on every surface, and `--all` does not
+  bring it back. Nothing can be written to it, by anyone, until it is restored. Whoever still
+  holds it can only release it. `staple show` still reads it by its number and leads with the
+  void. Its parent no longer counts it.
+- **Finding it again.** `staple ls --voided` lists what was voided, with who, when and why.
+  `tree`, `board` and `inbox` take `--voided` too, and `list_tasks` takes `voided` over MCP.
+  It works whether or not the experiment is on.
 - **Restoring.** Restore the record that was voided, not one under it. Each ticket returns to
   the status it had, and everything taken out goes back where both ends still exist. What
   cannot come back is listed. A task whose idea's scaffold was undone since is refused:
@@ -190,9 +195,10 @@ staple void restore APP-12 --person                      # bring all of it back
 
 `--expect <fingerprint>` (from the preview's `--json`) refuses with `revision_conflict` if
 anything it would take changed since. Turning the experiment off hides the command and the
-buttons; what is voided stays voided and protected. If another device claimed a ticket while
-yours voided it, both stand until you decide: the ticket stays in sight,
-`staple doctor` names it, and no agent is handed it.
+buttons; what is voided stays voided, hidden and protected. If another device claimed a ticket
+while yours voided it, both stand until you decide: the ticket stays in sight,
+`staple doctor` names it, and no agent is handed it. Once you decide for the void, release
+the claim (`staple release APP-12`) and it leaves every list.
 
 ## Planning
 
