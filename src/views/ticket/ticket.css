@@ -261,3 +261,27 @@
   margin: 0;
   font-size: 12px;
 }
+
+/* What was retracted (retracted.ts): one row each, its Restore at the end. */
+.ticket-retracted-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ticket-retracted-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.ticket-retracted-what {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ticket-retracted-line,
+.ticket-retracted-reason {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

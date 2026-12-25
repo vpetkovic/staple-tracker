@@ -762,6 +762,13 @@ function optionalSeconds(value: unknown, name: string): number | undefined {
   return seconds;
 }
 
+/** The document revision a page believed current, off a JSON body. Absent and null both leave it unchecked. */
+function optionalBase(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isInteger(Number(value))) throw new StapleError("validation", "baseRevision must be an integer when provided");
+  return Number(value);
+}
+
 /**
  * `estimateSeconds` off a JSON body.
  *
@@ -2148,6 +2155,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
     };
     const externalLinks = handle.store.externalLinks().list(context.issue.id);
+    const retracted = handle.store.retractedDocuments(context.issue.id);
     const branch = ticketBranch(handle.store, context.issue.id);
     // Why the branch has no pull request, from the poll's last discovery run; absent when there is
     // nothing to explain. Discovery reads open tickets only, so a finished one is never explained.
@@ -2191,6 +2199,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       attempts: handle.store.attemptSummary(context.issue.id),
       orchestration: handle.store.orchestrationSummary(context.issue.id),
       planSummary: handle.store.planSummary(context.issue.id),
+      // What was retracted here, who by and why, for the person to read and restore; absent when nothing was.
+      ...(retracted.length ? { retracted: { documents: retracted } } : {}),
       // A parent's pull requests and every descendant's, for its Pull requests row; absent on a leaf.
       ...subtreePullRequestsField(handle.store, context.issue.id),
       /**
@@ -6720,30 +6730,29 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           result = handle.store.updateIssue(ref, { assignee: (body.assignee as string) || null }, actor);
         } else if (type === "doc_restore") {
           /**
-           * Restore an old revision by writing its body forward as a NEW revision.
+           * Restore an old revision by writing it forward as a NEW revision.
            * History is append-only: the restore itself shows up in the event log and
-           * in the timeline, which is the point.
+           * in the timeline, which is the point. A stale base throws revision_conflict,
+           * which the catch below already maps to 409 / retryable.
            *
-           * store.restoreDocumentRevision() exists but takes no baseRevision, so it
-           * cannot express optimistic concurrency. Composing the two public store
-           * methods does, and a stale base throws revision_conflict, which the catch
-           * below already maps to 409 / retryable.
+           * With a `reason` it is the recorded revert, a write of the `retraction`
+           * experiment; without one it is the plain restore, behind none.
            */
           const key = body.key as string;
           const revision = Number(body.revision);
           if (!Number.isInteger(revision) || revision < 1) {
             throw new StapleError("validation", "doc_restore requires an integer revision >= 1");
           }
-          const base = body.baseRevision;
-          if (base != null && !Number.isInteger(Number(base))) {
-            throw new StapleError("validation", "baseRevision must be an integer when provided");
-          }
-          const old = handle.store.getDocument(ref, key, revision);
-          result = handle.store.putDocument(ref, key, old.body, {
-            baseRevision: base == null ? undefined : Number(base),
-            author: actor,
-            changeSummary: `restore revision ${revision}`,
-          });
+          const baseRevision = optionalBase(body.baseRevision);
+          result = body.reason === undefined
+            ? handle.store.restoreDocumentRevision(ref, key, revision, actor, { baseRevision })
+            : handle.store.revertDocument(ref, key, revision, { reason: String(body.reason), baseRevision, person: { via: "ui" } }, actor);
+        } else if (type === "doc_retract" || type === "doc_unretract") {
+          // The page is a person's: either is theirs to do, whoever wrote the document.
+          const options = { reason: body.reason == null ? null : String(body.reason), baseRevision: optionalBase(body.baseRevision), person: { via: "ui" } };
+          result = type === "doc_retract"
+            ? handle.store.retractDocument(ref, body.key as string, options, actor)
+            : handle.store.restoreDocument(ref, body.key as string, options, actor);
         } else if (type === "create") {
           /**
            * The first write on this surface that does not start from a ref.
