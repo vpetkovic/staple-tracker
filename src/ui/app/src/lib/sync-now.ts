@@ -134,5 +134,8 @@ export function syncFailingSentence(failing: AutoSyncFailing, now: number = Date
       ? `Automatic sync failed ${age(failing.at)} ago`
       : `Automatic sync has been failing for ${age(failing.since)} (${failing.attempts} tries in a row)`;
   const cause = failing.message.replace(/\.$/, "");
+  if (failing.code === "protocol_unsupported" || failing.code === "schema_ahead") {
+    return `${what}: ${cause}. Your changes are safe here. Sync again after the upgrade.`;
+  }
   return `${what}: ${cause}. Your changes are safe here and go out with the first sync that works. Sync now tries again.`;
 }

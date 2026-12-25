@@ -50,6 +50,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { SyncOptions, SyncReport } from "./sync.js";
 import {
+  AUTO_SYNC_BACKOFF_CAP_MS,
   AUTO_SYNC_MAX_RETRY_AFTER_MS,
   autoSyncBackoffMs,
   autoSyncGate,
@@ -344,7 +345,10 @@ export class AutoSyncScheduler {
         : controller.signal.reason === budgetElapsed
           ? { status: "timeout", ms }
           : { status: "cancelled", ms };
-      const asked = retryAfterFrom(error, this.now());
+      // Another attempt cannot repair a version mismatch. Allow time for an upgrade.
+      const incompatible = stopped.status === "failed" &&
+        (stopped.code === "protocol_unsupported" || stopped.code === "schema_ahead");
+      const asked = incompatible ? AUTO_SYNC_BACKOFF_CAP_MS : retryAfterFrom(error, this.now());
 
       /**
        * A run the budget or the service stopped part-way, having moved this device's reading

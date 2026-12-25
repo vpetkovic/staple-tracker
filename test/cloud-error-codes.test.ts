@@ -36,7 +36,7 @@ import { StapleError, errorEnvelope, isRetryableErrorCode } from "../src/core/ty
 import { EXIT_CODES } from "../src/commands/exit-codes.js";
 import { CLOUD_ERROR_CODES } from "../src/core/cloud/errors.js";
 import { deleteBackup, listBackups, setBackupConsent } from "../src/core/cloud/backup.js";
-import { acquireRemoteLease, isVocabularyRefusal } from "../src/core/cloud/client.js";
+import { CLIENT_PROTOCOL, acquireRemoteLease, isVocabularyRefusal } from "../src/core/cloud/client.js";
 import { fetchDevices, performConnect } from "../src/core/cloud/connect.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
 import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
@@ -431,11 +431,13 @@ describe("sync: the refusals a sync meets in use", () => {
   });
 
   it("a service that no longer speaks this protocol is `protocol_unsupported`, exit 18", async () => {
-    const s = scenario("protocol", { server: { protocol: { min: 2, max: 2 } } });
+    const protocol = { min: CLIENT_PROTOCOL + 1, max: CLIENT_PROTOCOL + 2 };
+    const s = scenario("protocol", { server: { protocol } });
     // Refused by the handshake, before a write: the client's own reading of capabilities.
     const error = await refusal(() => syncOnce(s));
     expect(inProcess(error)).toEqual(expected("protocol_unsupported"));
-    expect(error.detail).toMatchObject({ min: 2, max: 2 });
+    expect(error.detail).toMatchObject(protocol);
+    expect(error.message).toContain("Upgrade Staple");
     expect(await fromCli(s, "cloud", "sync")).toEqual(expectedCli("protocol_unsupported"));
     // And the service's own 426, on a route with no handshake in front of it.
     expect(inProcess(await refusal(() => fetchDevices(s.home, s.repositoryId)))).toEqual(

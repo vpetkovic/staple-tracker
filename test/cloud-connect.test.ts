@@ -191,8 +191,30 @@ describe("connect shows before it asks, and nothing precedes consent", () => {
       "GET /v1/capabilities",
       `POST /v1/repos/${REPO_ID}/connect`,
     ]);
+    expect(server.calls.map(c => c.headers["staple-protocol"])).toEqual([undefined, "1"]);
     // And capabilities carried no credential — it is the one unscoped route.
     expect(server.calls[0]!.headers.authorization).toBeUndefined();
+  });
+
+  it("requires a client upgrade before enrolling on a newer service", async () => {
+    const server = fakeServer({
+      "GET /v1/capabilities": () => ({ status: 200, body: { ...CAPABILITIES, protocol: { min: 7, max: 8 } } }),
+    });
+    await expect(connect(server)).rejects.toMatchObject({ code: "protocol_unsupported", message: expect.stringContaining("Upgrade Staple") });
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it.each([
+    { min: 1, max: 5, remedy: "Deploy a newer Worker" },
+    { min: 7, max: 8, remedy: "Upgrade Staple" },
+  ])("explains a changed service range of $min–$max after discovery", async ({ min, max, remedy }) => {
+    const server = fakeServer({
+      "GET /v1/capabilities": () => ({ status: 200, body: { ...CAPABILITIES, protocol: { min: 1, max: 6 } } }),
+      [`POST /v1/repos/${REPO_ID}/connect`]: () => ({
+        status: 426, body: { code: "protocol_unsupported", message: "Protocol out of range.", min, max },
+      }),
+    });
+    await expect(connect(server)).rejects.toMatchObject({ code: "protocol_unsupported", message: expect.stringContaining(remedy) });
   });
 
   it("presents the ENROLLMENT credential on connect, in the Authorization header only", async () => {

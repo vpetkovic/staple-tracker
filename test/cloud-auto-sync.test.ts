@@ -636,6 +636,12 @@ describe("the last failure, kept on the clock", () => {
     });
   });
 
+  it.each(["protocol_unsupported", "schema_ahead"] as const)("waits for an upgrade after %s", async code => {
+    const start = clock;
+    await fail(failing(cloudError(code, "upgrade required")));
+    expect(clock - start).toBeGreaterThanOrEqual(AUTO_SYNC_BACKOFF_CAP_MS);
+  });
+
   it("reports a non-retryable failure on its first run", async () => {
     await fail(failing(cloudError("auth", "the credential was rejected")));
     expect(autoSyncFailing(readAutoSyncState(home, REPO))).toMatchObject({ attempts: 1, code: "auth" });

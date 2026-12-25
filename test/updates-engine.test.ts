@@ -6,6 +6,9 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { updateConfig } from "../src/config/index.js";
+import { fetchCapabilities } from "../src/core/cloud/client.js";
+import { parseEndpoint } from "../src/core/cloud/endpoint.js";
+import { readWorkerStatus } from "../src/core/cloud/worker-status.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
 import { openDb } from "../src/core/db.js";
 import { writeDriver } from "../src/core/run-attachment.js";
@@ -318,6 +321,35 @@ it("installs despite a missing skill, restarts after cutover and tolerates corru
   ]);
   expect(readUpdateHistory(home, { limit: 1 })).toHaveLength(1);
   expect(readUpdateLock(home)).toBeNull();
+});
+
+it("shares observations only across the same origin, with explicit status taking priority and no preflight traffic", async () => {
+  const home = scratch(), options = installed(home);
+  const endpoint = parseEndpoint("https://WORKER.invalid:443/");
+  const release = { ...candidate, derived: { workerProtocolMin: 6, workerCapabilities: ["members", "fleet", "blobs"] } };
+  for (const repositoryId of ["one", "two", "other"]) {
+    writeConnection(home, { schemaVersion: 1, repositoryId, deviceId: "here", label: null,
+      endpoint: repositoryId === "other" ? "https://other.invalid" : endpoint.origin, connectedAt: new Date().toISOString(),
+      protocol: 4, credentialMechanism: "file", backup: false, auto: false });
+  }
+  await fetchCapabilities(endpoint, { home, fetchImpl: async () => Response.json({
+    protocol: { min: 1, max: 6 }, members: true, fleet: true, blobs: { maxBytes: 500 },
+  }) });
+  expect(readWorkerStatus(home)[endpoint.origin]).toMatchObject({
+    protocolMin: 1, protocolMax: 6, capabilities: ["members", "fleet", "blobs"], checkedAt: expect.any(String),
+  });
+  const network = vi.spyOn(globalThis, "fetch");
+  const plan = computeUpdatePreflight({ ...options, release,
+    workerStatus: { two: { protocol: 5, capabilities: ["members", "blobs"] } } });
+  expect(plan.workers).toEqual(expect.arrayContaining([
+    { repositoryId: "one", protocol: 6, workerProtocolMin: 6, missing: [] },
+    { repositoryId: "two", protocol: 5, workerProtocolMin: 6, missing: ["fleet"] },
+    { repositoryId: "other", protocol: 4, workerProtocolMin: 6, missing: ["members", "fleet", "blobs"] },
+  ]));
+  expect(plan.warnings.some(w => w.startsWith("one "))).toBe(false);
+  writeFileSync(join(home, "updates", "worker-status.json"), "{");
+  expect(computeUpdatePreflight({ ...options, release }).workers.every(w => w.protocol === 4)).toBe(true);
+  expect(network).not.toHaveBeenCalled();
 });
 
 it("reports connected Worker requirements, active UI records and recent local heartbeats without a network call", () => {

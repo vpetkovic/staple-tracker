@@ -171,12 +171,34 @@ describe("an older protocol", () => {
     }
   }, 60_000);
 
-  it("never sends this build's operations to a Worker that tops out at protocol 5", async () => {
+  it("syncs compatible work with a protocol-5 Worker and holds the entire queue once a verdict is pending", async () => {
     const repo = randomUUID();
-    fleet = new Fleet(new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 5 } }), repo);
+    const server = new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 5 }, maxBatchSize: 1 });
+    fleet = new Fleet(server, repo);
     const a = fleet.machine("a");
-    a.store.createIssue({ title: "Held back" });
-    await expect(a.sync()).rejects.toMatchObject({ detail: { cloudCode: "protocol_unsupported", min: 1, max: 5 } });
-    expect(fleet.server.ops).toHaveLength(0);
+    a.store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+    const consumer = a.store.createIssue({ title: "Supported" });
+    const source = a.store.createIssue({ title: "Source" });
+    const headers: (string | null)[] = [];
+    const pushes: unknown[] = [];
+    await a.sync({ fetchImpl: (input, init) => {
+      headers.push(new Headers(init?.headers).get("Staple-Protocol"));
+      if (init?.method === "POST" && typeof init.body === "string") pushes.push(JSON.parse(init.body));
+      return server.fetch(input, init);
+    } });
+    expect(headers).toEqual([null, ...server.calls.slice(1).map(() => "5")]);
+    expect(server.ops.length).toBeGreaterThan(0);
+    expect(pushes.length).toBeGreaterThan(0);
+    for (const push of pushes) expect(push).toMatchObject({ protocol: 5, ops: [{ protocol: 5 }] });
+
+    server.calls.length = 0;
+    a.store.createIssue({ title: "Held back too" });
+    recordVerdict(a.store, { consumer: consumer.id, source: { repositoryId: repo, issueId: source.id,
+      identifier: source.identifier }, kind: "assessing" }, "alex");
+    await expect(a.sync()).rejects.toMatchObject({
+      message: expect.stringMatching(/deploy a newer Worker/i),
+      detail: { cloudCode: "protocol_unsupported", min: 1, max: 5, requiredProtocol: 6, entity: "verdict", clientProtocol: 6 },
+    });
+    expect(server.calls).toEqual(["GET /v1/capabilities"]);
   }, 60_000);
 });

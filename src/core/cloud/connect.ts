@@ -10,7 +10,7 @@
  * one.
  */
 import { clearAutoSyncState } from "./auto-state.js";
-import { cloudCodeOf, cloudError, connectDevice, fetchCapabilities, purgeRemoteRepository, revokeRemoteDevice, listRemoteDevices, type Capabilities, type RemoteDevice, type RequestOptions } from "./client.js";
+import { cloudCodeOf, cloudError, connectDevice, fetchCapabilities, sessionProtocol, purgeRemoteRepository, revokeRemoteDevice, listRemoteDevices, type Capabilities, type RemoteDevice, type RequestOptions } from "./client.js";
 import { CONNECTION_SCHEMA_VERSION, deleteConnection, readConnection, writeConnection, type CloudConnection } from "./connection.js";
 import { credentialStoreFor, selectCredentialStore, type SelectOptions } from "./credential-store.js";
 import { ensureDeviceId } from "./device.js";
@@ -88,7 +88,7 @@ export async function performConnect(
       deviceId,
       label: preview.label,
     },
-    args,
+    { ...args, protocol: sessionProtocol(capabilities) },
   );
 
   /**
