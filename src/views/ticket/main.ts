@@ -23,6 +23,9 @@
  * proposes: Void calls the app-only `void_from_view`, with the reason as the person leaves it. A
  * voided ticket's card says who voided it and why, and offers Restore (`restore_from_view`).
  *
+ * A card read with `retracted` also lists what was retracted on the ticket (`retracted.ts`), each
+ * with Restore, the app-only `restore_document`: the person's, like the gate.
+ *
  * Under the facts the card lists the ticket's pull requests (`pull-requests.ts`): a parent's
  * with its descendants', a leaf's its own. A row asks the host to open the pull request.
  */
@@ -46,6 +49,7 @@ import {
 } from "../shared/runtime.js";
 import { openInStaple } from "../shared/open-in-staple.js";
 import { pullRequestsSection } from "./pull-requests.js";
+import { retractedSection } from "./retracted.js";
 
 type Mark = "met" | "unmet" | "open";
 
@@ -92,6 +96,8 @@ interface Card {
   pullRequests?: unknown;
   /** Set on a voided record; absent from an older server's card. */
   voided?: { by: string | null; at: string; reason: string | null; root: string; restorable: boolean } | null;
+  /** What was retracted here, on a card read with `retracted`. Read defensively (retracted.ts). */
+  retracted?: unknown;
   /** When the card was read; absent from an older server's card. */
   asOf?: string;
   /** What `void_issue` proposes; on no other tool's answer. */
@@ -130,8 +136,9 @@ const APPROVE_TOOL = "approve_gate_from_view";
 const SEND_BACK_TOOL = "request_changes_from_view";
 const VOID_TOOL = "void_from_view";
 const RESTORE_TOOL = "restore_from_view";
+const RESTORE_DOCUMENT_TOOL = "restore_document";
 type GateTool = typeof APPROVE_TOOL | typeof SEND_BACK_TOOL;
-type PersonTool = GateTool | typeof VOID_TOOL | typeof RESTORE_TOOL;
+type PersonTool = GateTool | typeof VOID_TOOL | typeof RESTORE_TOOL | typeof RESTORE_DOCUMENT_TOOL;
 
 /** What each button is asking the host for, and what it is called when it does not go through. */
 const ASKING: Record<PersonTool, [asking: string, name: string]> = {
@@ -139,6 +146,7 @@ const ASKING: Record<PersonTool, [asking: string, name: string]> = {
   [SEND_BACK_TOOL]: ["Asking the host to send it back…", "Request changes"],
   [VOID_TOOL]: ["Asking the host to void it…", "Void"],
   [RESTORE_TOOL]: ["Asking the host to restore it…", "Restore"],
+  [RESTORE_DOCUMENT_TOOL]: ["Asking the host to restore the document…", "Restore"],
 };
 
 /** `from the card`, `from the queue`: where a person decided, as the card says it. */
@@ -147,7 +155,7 @@ function viaWords(via: string | null | undefined): string | null {
   return via === "ticket_card" ? "from the card" : `from the ${via.replace(/_/g, " ")}`;
 }
 
-/** The person a view decision was recorded under, from the tool's answer. */
+/** The person a view's write was recorded under, from the tool's answer: a gate decision's, or a restore's. */
 function decidedBy(result: CallToolResult): string | null {
   const content = result.structuredContent as { decision?: { by?: unknown }; by?: unknown } | undefined;
   const by = content?.decision?.by ?? content?.by;
@@ -264,6 +272,7 @@ async function refresh(host: ViewHost, card: Card): Promise<void> {
     const result = await host.callTool(proposal ? "void_issue" : "show_ticket", {
       ref: identifier,
       ...(proposal ? { reason: state.reason?.trim() || proposal.reason } : {}),
+      ...(card.retracted ? { retracted: true } : {}),
       ...wsArgument(host),
     });
     state.refreshing = false;
@@ -583,6 +592,11 @@ function renderCard(card: Card, host: ViewHost): void {
           criteriaSection(card),
           pullRequestsSection(card, (url) => void openLink(host, url)),
           detailsSection(card, host),
+          retractedSection(card.retracted, {
+            when: (iso) => when(iso, host),
+            busy: state.busy || state.stale,
+            onRestore: (row) => void act(host, card, RESTORE_DOCUMENT_TOOL, { view: "ticket_card", key: row.key, base_revision: row.revision }, `Restored ${row.key}.`),
+          }),
         ),
       ),
       state.note || open.note

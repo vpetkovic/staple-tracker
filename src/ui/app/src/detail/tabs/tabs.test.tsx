@@ -19,7 +19,7 @@ import { AgentPayload } from "./AgentViewTab";
 import { Stat } from "../parts";
 import { breakdown } from "../agentPayload";
 import { ActivityTab } from "./ActivityTab";
-import { DocumentsTab } from "./DocumentsTab";
+import { DocumentsTab, RevisionRow } from "./DocumentsTab";
 import { FilesTab } from "./FilesTab";
 import { OverviewTab } from "./OverviewTab";
 import { RelationsTab } from "./RelationsTab";
@@ -57,9 +57,9 @@ const session = {
   workspaces: [{ slug: "staple", prefix: "STA" }, { slug: "alpha", prefix: "ALP" }],
 } as unknown as StapleSession;
 
-function render(Tab: (props: TabProps) => React.ReactNode, d: IssueDetail): string {
+function render(Tab: (props: TabProps) => React.ReactNode, d: IssueDetail, over: Partial<StapleSession> = {}): string {
   return renderToStaticMarkup(
-    <SessionContext.Provider value={session}>
+    <SessionContext.Provider value={{ ...session, ...over }}>
       <Tab detail={d} workspace="staple" onAuthError={() => {}} refresh={() => {}} />
     </SessionContext.Provider>,
   );
@@ -285,6 +285,56 @@ describe("Documents", () => {
     const line = html.slice(html.indexOf("Updated"), html.indexOf("revision 3") + "revision 3".length).replace(/<[^>]+>/g, "");
     expect(line).toBe("Updated just now · revision 3");
     expect(html).toContain('aria-label="Document view"');
+  });
+
+  const labs = (retraction: boolean) => ({ labs: { computer: {}, workspaces: { staple: { retraction }, alpha: { retraction: true } } } }) as Partial<StapleSession>;
+  const withRetracted = detail({
+    documents: [{ issueId: "id-50", key: "plan", currentRevision: 3, title: null, updatedAt: new Date().toISOString(), instructions: false }],
+    retracted: { documents: [{ key: "design-notes", title: null, revision: 2, by: "VP", at: new Date().toISOString(), reason: "Written on the wrong ticket", restores: 1 }] },
+  });
+
+  it("offers Retract and Restore only while this workspace's experiment is on, and lists what is retracted either way", () => {
+    const off = render(DocumentsTab, withRetracted, labs(false));
+    const on = render(DocumentsTab, withRetracted, labs(true));
+    for (const html of [off, on]) {
+      expect(html).toContain('data-retracted-document="design-notes"');
+      expect(html).toContain(">Design notes<");
+      expect(html).toContain("Written on the wrong ticket");
+    }
+    expect(off).not.toContain("data-document-retract");
+    expect(off).not.toContain(">Restore<");
+    expect(on).toContain('aria-label="Retract Plan"');
+    expect(on).toContain('aria-label="Restore Design notes"');
+  });
+
+  it("keeps the retracted list when nothing else is left", () => {
+    const html = render(DocumentsTab, { ...withRetracted, documents: [] }, labs(true));
+    expect(html).toContain(">No documents yet<");
+    expect(html).toContain('aria-label="Restore Design notes"');
+    expect(render(DocumentsTab, detail(), labs(true))).not.toContain("data-retracted-documents");
+  });
+
+  it("goes back to an older revision by Restore, or by Revert while the experiment is on, and never to a retraction", () => {
+    const row = (over: Partial<Parameters<typeof RevisionRow>[0]> & { retracted?: boolean } = {}) =>
+      renderToStaticMarkup(
+        <RevisionRow
+          rev={{ revision: 2, author: "vp", changeSummary: "the reason", createdAt: new Date().toISOString(), retracted: over.retracted ?? false }}
+          current={false}
+          compared={false}
+          restoring={false}
+          busy={false}
+          canRestore
+          onRead={() => {}}
+          onDiff={() => {}}
+          onRestore={() => {}}
+          reverts={over.reverts}
+        />,
+      );
+    expect(row()).toContain(">Restore<");
+    expect(row({ reverts: true })).toContain(">Revert<");
+    const retraction = row({ reverts: true, retracted: true });
+    expect(retraction).toContain(">Retracted<");
+    expect(retraction).not.toContain(">Revert<");
   });
 });
 

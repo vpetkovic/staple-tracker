@@ -118,7 +118,8 @@ try {
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
   // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119, voiding a mistake to 122.
-  assert(tools.tools.length === 122, `tools/list exposes ${tools.tools.length} tools`);
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 125.
+  assert(tools.tools.length === 125, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -1018,7 +1019,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 122,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 125,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1067,7 +1068,8 @@ try {
   // File overlaps adds overlaps and overlap_decide, 102.
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
   // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 110.
-  assert(wsTargetable.length === 110, `110 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // Taking a document back adds revert_document, retract_document and restore_document, 113.
+  assert(wsTargetable.length === 113, `113 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1081,6 +1083,7 @@ try {
     "ask_question_from_view",
     "answer_question_from_view",
     "set_open_destination_from_view",
+    "restore_document",
   ]) {
     const tool = coldTools.tools.find((t: any) => t.name === name);
     assert(
@@ -1333,6 +1336,8 @@ try {
         "reorder_queue",
         "request_changes",
         "resume_run",
+        "retract_document",
+        "revert_document",
         // Scaffolding creates an epic's tasks: attributed like any write.
         "scaffold_idea",
         "set_blocked_by",

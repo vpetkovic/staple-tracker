@@ -78,7 +78,7 @@ const READS: Record<StoreName, readonly string[]> = {
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
     "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage",
-    "getDocument", "listDocuments", "listDocumentRevisions", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
+    "getDocument", "listDocuments", "listDocumentRevisions", "retractedDocuments", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
     "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids",
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
     "attempts",
@@ -425,6 +425,18 @@ const SCENARIOS: readonly Scenario[] = [
     },
   },
   { method: "WorkspaceStore.restoreDocumentRevision", name: "restore a revision", run: (w) => void w.a.store.restoreDocumentRevision(w.ids["Everything"]!, "spec", 1, "carol") },
+  {
+    method: "WorkspaceStore.revertDocument",
+    name: "revert a document, instruction flag and all",
+    prep: (w) => {
+      w.a.store.setSetting("labs.retraction", true, "alice", { via: "settings" });
+      w.a.store.putDocument(w.ids["Everything"]!, "house-rules", "agreed", { author: "alice", instructions: true });
+      w.a.store.putDocument(w.ids["Everything"]!, "house-rules", "not agreed", { author: "bob", instructions: false });
+    },
+    run: (w) => void w.a.store.revertDocument(w.ids["Everything"]!, "house-rules", 1, { reason: "not agreed", person: { via: "test" } }, "alice"),
+  },
+  { method: "WorkspaceStore.retractDocument", name: "retract a document", run: (w) => void w.a.store.retractDocument(w.ids["Everything"]!, "house-rules", { reason: "wrong ticket", person: { via: "test" } }, "alice") },
+  { method: "WorkspaceStore.restoreDocument", name: "restore a retracted document", run: (w) => void w.a.store.restoreDocument(w.ids["Everything"]!, "house-rules", { person: { via: "test" } }, "alice") },
 
   // ---- the plan layer: every write is issue fields, documents or a new issue
   { method: "PlanStore.migrateLegacyLater", name: "upgrade the undated Later bucket without losing hand membership", run: (w) => {

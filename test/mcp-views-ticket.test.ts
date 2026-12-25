@@ -62,6 +62,8 @@ const refs = {
   free: "",
   /** A done task: its criteria read as met. */
   finished: "",
+  /** A task whose `notes` were retracted. */
+  retracted: "",
 };
 
 async function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
@@ -132,6 +134,10 @@ beforeAll(async () => {
   s.checkoutIssue(finished.identifier, "pat");
   s.updateIssue(finished.identifier, { status: "done" }, "pat");
   refs.finished = finished.identifier;
+  refs.retracted = s.createIssue({ title: "Send receipts by email" }).identifier;
+  s.setSetting("labs.retraction", true, "Mira Lane", { via: "settings" });
+  s.putDocument(refs.retracted, "notes", "Use the old template.", { author: "pat" });
+  s.retractDocument(refs.retracted, "notes", { reason: "The old template is gone.", person: { via: "test" } }, "Mira Lane");
   ws.store.db.close();
   if (!reason) browser = await chromium.launch();
 }, 60_000);
@@ -438,6 +444,33 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
           body: "Split the balance page out first.\n\nSent back by Mira Lane from the ticket card.",
         });
         expect(now.gateDecision(refs.sendBackGate)).toMatchObject({ state: "changes_requested", by: "Mira Lane", via: "ticket_card" });
+      } finally {
+        now.db.close();
+      }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
+      await view.context.close();
+    }
+  });
+
+  it("lists what was retracted when asked, and Restore brings a document back under the configured humanName", async () => {
+    updateConfig(process.env.STAPLE_HOME!, { humanName: "Mira Lane" });
+    const client = await connect({ apps: true });
+    const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.retracted, retracted: true }), { theme: "light", width: WIDTH });
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      const row = view.frame.locator('[data-retracted="notes"]');
+      expect(await row.innerText()).toMatch(/^notes · Mira Lane · .*\s+The old template is gone\.\s+Restore$/);
+      // Refresh keeps the list: it reads the card as it was asked for.
+      await view.frame.locator('[data-action="refresh"]').click();
+      await expect.poll(async () => (await view.record()).toolCalls).toEqual(["show_ticket"]);
+      await row.locator('[data-action="restore-document"]').click();
+      await view.frame.getByText("Restored notes. Recorded as Mira Lane.").waitFor();
+      expect(await view.frame.locator("[data-retracted]").count()).toBe(0);
+      expect((await view.record()).toolCalls).toEqual(["show_ticket", "restore_document"]);
+      const now = store();
+      try {
+        expect(now.getDocument(refs.retracted, "notes")).toMatchObject({ body: "Use the old template.", author: "Mira Lane" });
       } finally {
         now.db.close();
       }

@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 122 tools, grouped the same way as the
+type for the same thing. The server offers 125 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -59,7 +59,9 @@ The loop an agent follows, described in
 | `list_comments` | A ticket's comments, oldest first | `staple show` | no |
 | `put_document` | Store a plan, worklog or other document on a ticket. `instructions: true` makes it an instruction document for everything beneath the ticket | `staple doc --put` | yes |
 | `get_document` | Read a document, latest or by revision | `staple doc` | no |
-| `list_document_revisions` | Revision history of one document on a ticket, newest revision first | `staple doc --revisions` | no |
+| `list_document_revisions` | Revision history of one document on a ticket, newest revision first; `retracted` marks a revision that retracted it | `staple doc --revisions` | no |
+| `revert_document` | Put a document of yours back to an earlier revision, with a `reason`. Labs experiment `retraction` ([rules](cli.md#take-a-document-back)) | `staple doc --revert` | yes |
+| `retract_document` | Take a document of yours out of everything that reads it, with a `reason`. Only the person restores it. Labs experiment `retraction` | `staple doc --retract` | yes |
 | `list_files` | A ticket's files: type, size, and hash. Never the bytes | `staple file ls` | no |
 | `attach_file` | Attach a file from a path or from base64. The type is sniffed from the bytes | `staple file attach` | yes |
 | `export_file` | Write one file's bytes to a path | `staple file get` | yes |
@@ -309,6 +311,10 @@ them on or off: that is the person's, in Settings → Labs or with
   evidence. When off, `link_tasks` (including `check`) and coordination writes
   return `feature_off`. Existing blockers and contracts still govern pickup.
   Read `get_task` for [the separate reasons](cli.md#start-dependencies).
+- `retraction` applies per workspace. While it is off, `revert_document`, `retract_document` and
+  `restore_document` return `feature_off`. What is retracted stays out of `get_task` and every
+  other read whether it is on or off; `get_task` with `retracted: true` lists it, with who, when
+  and why.
 - `unifiedWorkflow` changes how the person's web UI
   is organised on their computer ([Tasks, Features and Milestones](unified-workflow.md)).
   No tool belongs to it. With it on, `update_idea` also accepts an epic with no plan,
@@ -329,7 +335,7 @@ an agent calls them.
 | Tool | What it does | View | Writes |
 |---|---|---|---|
 | `show_about` | Which staple this is: version, whether an installed update needs this session restarted, workspace, tickets by status, the Labs experiments in effect, the views it has | `ui://staple/about` | no |
-| `show_ticket` | One ticket as a card: status, criteria, gate, attempt, branch, time, its own pull requests, a parent's subtree pull requests, and a link to it | `ui://staple/ticket` | no |
+| `show_ticket` | One ticket as a card: status, criteria, gate, attempt, branch, time, its own pull requests, a parent's subtree pull requests, and a link to it. `retracted: true` adds what was retracted on it, with Restore for the person | `ui://staple/ticket` | no |
 | `void_issue` | The same card with what voiding the ticket would take, your reason and a Void button | `ui://staple/ticket` | no |
 | `show_progress` | One ticket's current attempt: its milestones, time against the estimate, last activity | `ui://staple/progress` | no |
 | `show_queue` | The pickup queue in lanes: Ready in pickup order, Gated with the owner, In progress with who holds what | `ui://staple/queue` | no |
@@ -365,6 +371,7 @@ tool list.
 | `edit_from_view` | Change the title or description of `ref` as the person, against the values the card showed (`base`) | the thread card's Edit (`view`: `thread`) | yes |
 | `void_from_view` | Void `ref` and everything under it as the person, for the `reason` they left, if nothing changed since the preview `expect` names | Void on the card `void_issue` draws | yes |
 | `restore_from_view` | Restore a voided `ref`, with everything voided with it, as the person; `notes` says what could not come back | Restore on a voided ticket's card | yes |
+| `restore_document` | Bring a retracted document back as it last read, as the person. Labs experiment `retraction` | the card's Restore beside a retracted document (`view`: `ticket_card`), on a card shown with `retracted: true` | yes |
 | `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
 A gate decision may name the gate it saw (`expected_gate_state`, and with it
@@ -383,7 +390,8 @@ and the `gate_approved` or `gate_changes_requested` event carries `via`. `show_t
 the decision as `ticket.decision` (`by`, `via`), and its text says "from the ticket card".
 A comment, an edit, a void or a restore has no gate owner to fall back on, so it is refused until
 `humanName` is set; the comment is the person's words as written, and its `comment_added` event, like an edit's
-`issue_edited` event, carries `via`.
+`issue_edited` event, carries `via`. In a host that draws no card, the person restores a document
+with `staple doc <ref> <key> --restore --person`, or on the Documents tab in the web UI.
 
 An agent that decides a gate calls `approve_task` or `request_changes`, and is recorded as
 itself, with no `via`.

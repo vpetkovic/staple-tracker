@@ -404,6 +404,23 @@ describe("related records", () => {
     expect(text).toContain(`in Staple: ${reviewed.identifier} approval waiting; ${other.identifier} in review`);
   });
 
+  it("has no open questions once they are retracted, whatever text the retraction carries", () => {
+    const store = workspace("app");
+    store.setSetting("labs.retraction", true, "vp", { via: "settings" });
+    const sel = selections("app");
+    const idea = store.plan().capture({ title: "Gift wrap" }, "agent");
+    store.plan().addQuestion(idea.id, "Which carriers?", "agent");
+    const { key } = sel.create([issue(idea.id)]);
+    const t = clock();
+    expect(itemOf(snap(store, sel, key, t.now), idea.id).openQuestions).toMatchObject({ count: 1 });
+    const { body } = store.getDocument(idea.id, "questions");
+    store.retractDocument(idea.id, "questions", { reason: "wrong idea", person: { via: "test" } }, "vp");
+    store.db.prepare("UPDATE document_revisions SET body = ? WHERE retracted = 1").run(body);
+    const later = itemOf(snap(store, sel, key, t.now), idea.id);
+    expect(later.openQuestions).toMatchObject({ count: 0 });
+    expect(later.needsYou).toEqual([]);
+  });
+
   it("a dropped idea's open questions need nobody", () => {
     const store = workspace("app");
     const sel = selections("app");

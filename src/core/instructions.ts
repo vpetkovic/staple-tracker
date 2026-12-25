@@ -183,10 +183,10 @@ function instructionDocumentsOf(
   db: DatabaseSync,
   issueId: string,
 ): Array<{ key: string; revision: number; title: string | null; body: string; author: string | null; createdAt: string }> {
-  return stmt(db, `SELECT d.key, d.current_revision AS revision, d.title, r.body, r.author, r.created_at AS createdAt
+  return stmt(db, `SELECT d.key, d.current_revision AS revision, NULLIF(d.title, '') AS title, r.body, r.author, r.created_at AS createdAt
          FROM documents d
          JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-        WHERE d.issue_id = ? AND r.instructions = 1
+        WHERE d.issue_id = ? AND r.instructions = 1 AND r.retracted = 0
         ORDER BY d.key`)
     .all(issueId) as Array<{ key: string; revision: number; title: string | null; body: string; author: string | null; createdAt: string }>;
 }

@@ -788,6 +788,21 @@ export interface DocumentRevision {
   author: string | null;
   changeSummary: string | null;
   createdAt: string;
+  /** This revision retracted the document; its summary is the reason. Absent from an older server. */
+  retracted?: boolean;
+}
+
+/** A retracted document of a ticket. Mirrors `core/document-retraction.ts`. */
+export interface RetractedDocument {
+  key: string;
+  title: string | null;
+  /** The revision that retracted it. */
+  revision: number;
+  by: string | null;
+  at: string;
+  reason: string | null;
+  /** The revision a restore copies forward. */
+  restores: number | null;
 }
 
 export interface StapleEvent {
@@ -1543,6 +1558,8 @@ export interface IssueDetail {
   comments: IssueComment[];
   commentPage?: { total: number; before: number };
   documents: IssueDocumentMeta[];
+  /** What was retracted here. Absent when nothing was, and from an older server. */
+  retracted?: { documents: RetractedDocument[] };
   /** File metadata. Empty when the ticket has no files. The bytes are a separate request. */
   attachments: IssueAttachment[];
   /** The instructions that reach this issue, nearest first: its own, its parents', its milestone's. */
@@ -1828,7 +1845,10 @@ export type ActionPayload =
    * the UI believed was current: if someone else wrote in between, the store answers
    * revision_conflict (409, retryable) instead of silently clobbering their work.
    */
-  | { type: "doc_restore"; key: string; revision: number; baseRevision: number }
+  | { type: "doc_restore"; key: string; revision: number; baseRevision: number; /** Given, it is the recorded revert, which the `retraction` experiment gates. */ reason?: string }
+  /** Retract a document, and bring a retracted one back (`core/document-retraction.ts`). */
+  | { type: "doc_retract"; key: string; baseRevision: number; reason: string }
+  | { type: "doc_unretract"; key: string; baseRevision: number; reason?: string }
   /**
    * Create a task from the page (U5). The only action with no `ref` — there is no
    * issue yet — which is why `action()`'s target type in lib/api.ts makes `ref`

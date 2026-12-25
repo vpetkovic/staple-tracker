@@ -476,7 +476,8 @@ describe("the installed binary, run from outside this repository", () => {
     // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
     // STA-780 added catch_up (110).
       // Voiding a mistake added void_issue, void_from_view and restore_from_view (122).
-      expect(tools).toHaveLength(122);
+    // Taking a document back added revert_document, retract_document and restore_document (125).
+      expect(tools).toHaveLength(125);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

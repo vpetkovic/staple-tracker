@@ -28,6 +28,7 @@ import { stapleHome } from "./config/home.js";
 import { isIdeaNumber } from "./core/idea-numbers.js";
 import { MILESTONE_KIND } from "./core/milestones.js";
 import { IDEA_KIND } from "./core/plan.js";
+import type { RetractedDocument } from "./core/document-retraction.js";
 import type { WorkspaceStore } from "./core/store.js";
 import type { LinkedPullRequest } from "./core/integrations/link-store.js";
 import { checksPhrase, type SubtreePullRequest, subtreePullRequests } from "./core/subtree-pull-requests.js";
@@ -110,6 +111,8 @@ export interface TicketCard {
     /** Whether the card offers Restore: the retraction experiment is on. */
     restorable: boolean;
   } | null;
+  /** What was retracted on the ticket, and whether the card offers Restore. Absent unless asked for. */
+  retracted?: { documents: RetractedDocument[]; restore: boolean };
   /** When this was read: the card's snapshot time, which its Refresh reads again. */
   asOf: string;
 }
@@ -227,7 +230,13 @@ function cardBranch(store: WorkspaceStore, issueId: string): TicketCard["branch"
 }
 
 /** Everything the ticket card shows, for one ticket. */
-export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestinations | string | null = uiDestinations(), now: string = nowIso()): TicketCard {
+export function ticketCard(
+  store: WorkspaceStore,
+  ref: string,
+  ui: UiDestinations | string | null = uiDestinations(),
+  now: string = nowIso(),
+  opts: { retracted?: boolean } = {},
+): TicketCard {
   const issue = store.getIssue(ref);
   const status = store.getStatuses().find((candidate) => candidate.id === issue.status);
   const kind = store.getKinds().find((candidate) => candidate.id === issue.kind);
@@ -295,6 +304,7 @@ export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestination
           restorable: store.labFlagState("retraction").effective,
         }
       : null,
+    ...(opts.retracted ? { retracted: { documents: store.retractedDocuments(issue.id), restore: store.labFlagState("retraction").effective } } : {}),
     asOf: now,
   };
 }
@@ -390,6 +400,21 @@ export function ticketCardText(card: TicketCard): string {
     lines.push("Done when:");
     for (const criterion of card.criteria) {
       lines.push(`  ${criterion.mark === "met" ? "[x]" : criterion.mark === "unmet" ? "[!]" : "[ ]"} ${criterion.text}`);
+    }
+  }
+  if (card.retracted) {
+    const { documents, restore } = card.retracted;
+    lines.push(documents.length > 0 ? "Retracted:" : "Nothing is retracted here.");
+    for (const doc of documents) {
+      lines.push(`  document ${doc.key}, by ${doc.by ?? "unsigned"} at ${doc.at.slice(0, 16).replace("T", " ")}: “${oneLine(doc.reason ?? "no reason given", 300)}”`);
+    }
+    // The same decision for a host that draws no card, or draws no button on it.
+    if (documents.length > 0) {
+      lines.push(
+        restore
+          ? `The person can restore one that still fits this record with staple doc ${card.identifier} <key> --restore --person, or on the ticket's Documents tab in the web UI.`
+          : "Restoring is off while the retraction experiment is: only a person turns it on (staple labs on retraction --person).",
+      );
     }
   }
   lines.push(...destinationLines(card.destinations));
