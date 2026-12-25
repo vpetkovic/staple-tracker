@@ -303,7 +303,8 @@ export const FAQ: {question: string; answer: ReactNode; link: {to: string; label
       <>
         Yes, with an autopilot run: every ticket in an epic, a milestone or the whole queue, one after another, until
         the work is done, a budget runs out or something needs you. After each ticket, staple decides whether the run
-        goes on, not the prompt. A run never merges.
+        goes on, not the prompt. You merge the work, unless a <Link to="/docs/flows">flow</Link> you publish lets the
+        agent merge once its gates pass.
       </>
     ),
     link: {to: '/docs/runs', label: 'Autopilot runs'},

@@ -40,6 +40,18 @@ describe("feature catalog drift checks", () => {
     }
   });
 
+  it("gives every shipped feature a guide of its own", () => {
+    const guides = new Map<string, string>();
+    for (const feature of FEATURES.filter((f) => f.status === "shipped")) {
+      const other = guides.get(feature.doc);
+      expect(
+        other,
+        `"${feature.id}" and "${other}" both link to ${feature.doc}; a feature that shipped needs its own guide, not the one it borrowed while it was coming next`,
+      ).toBeUndefined();
+      guides.set(feature.doc, feature.id);
+    }
+  });
+
   it("enforces the F·C·I admission bar and anti-bloat pillar cap", () => {
     for (const feature of FEATURES) {
       const { fundamentals, cohesion, importance } = feature.scores;
