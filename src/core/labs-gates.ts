@@ -69,6 +69,8 @@ const gatedBy: Record<GateSurface, Record<string, string>> = {
     restore_document: "retraction",
     unscaffold_idea: "retraction",
     unscaffold_from_view: "retraction",
+    retract_comment: "retraction",
+    restore_comment: "retraction",
   },
   cli: { void: "retraction" },
   http: {

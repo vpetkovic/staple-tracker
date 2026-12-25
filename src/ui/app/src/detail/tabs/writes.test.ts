@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { personActor } from "../parts";
-import { commentWrite, restoreWrite, retractWrite, revertWrite, unretractWrite } from "./writes";
+import { commentWrite, restoreCommentWrite, restoreWrite, retractCommentWrite, retractWrite, revertWrite, unretractWrite } from "./writes";
 
 const store = (entries: Record<string, string>) => ({
   getItem: (key: string) => entries[key] ?? null,
@@ -25,6 +25,15 @@ describe("tab writes", () => {
     expect(write.target).toEqual({ ws: "staple", ref: "id-1" });
     expect("actor" in write.target).toBe(false);
     expect(commentWrite("staple", "id-1", "x", "").target).not.toHaveProperty("actor");
+  });
+
+  it("signs a comment's retraction and its restore the same way", () => {
+    expect(retractCommentWrite("staple", "id-1", "c-1", "wrong cache", false, "VP")).toEqual({
+      target: { ws: "staple", ref: "id-1", actor: "VP" },
+      payload: { type: "comment_retract", commentId: "c-1", reason: "wrong cache" },
+    });
+    expect(retractCommentWrite("staple", "id-1", "c-1", "wrong cache", true, "VP").payload).toMatchObject({ acknowledgeGate: true });
+    expect(restoreCommentWrite("staple", "id-1", "c-1", null)).toEqual({ target: { ws: "staple", ref: "id-1" }, payload: { type: "comment_restore", commentId: "c-1" } });
   });
 
   it("signs a restore the same way, and keeps the revision it restores and the base it read", () => {

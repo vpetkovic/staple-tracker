@@ -479,7 +479,8 @@ describe("the installed binary, run from outside this repository", () => {
       // Voiding a mistake added void_issue, void_from_view and restore_from_view (122).
     // Taking a document back added revert_document, retract_document and restore_document (125).
     // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (127).
-      expect(tools).toHaveLength(127);
+    // Taking back a mistaken comment added retract_comment and the app-only restore_comment (129).
+      expect(tools).toHaveLength(129);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

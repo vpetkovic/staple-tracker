@@ -187,6 +187,23 @@ describe("later reads", () => {
     expect(item.group).toBe("changed");
   });
 
+  it("leaves out a new comment that was retracted, and its words with it", () => {
+    const store = workspace("app");
+    store.setSetting("labs.retraction", true, "ada", { via: "test" });
+    const sel = selections("app");
+    const a = store.createIssue({ title: "Alpha" });
+    const { key } = sel.create([issue(a.id)]);
+    const t = clock();
+    snap(store, sel, key, t.now);
+    store.addComment(a.identifier, "a right note", "bo");
+    const wrong = store.addComment(a.identifier, "a mistaken note", "bo");
+    store.retractComment(wrong.id, { reason: "mistaken", person: { via: "test" } }, "ada");
+    t.tick();
+    const later = snap(store, sel, key, t.now);
+    expect(itemOf(later, a.id).changes).toContainEqual({ type: "comments", count: 1, latest: expect.objectContaining({ preview: "a right note" }) });
+    expect(JSON.stringify(later)).not.toContain("a mistaken note");
+  });
+
   it("counts a new comment written under the row number of a removed one", () => {
     const store = workspace("app");
     const sel = selections("app");

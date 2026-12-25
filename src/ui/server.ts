@@ -38,8 +38,6 @@ import { ticketBranch } from "../core/ticket-branch.js";
  * loopback Origin or carry the token in the `X-Staple-Token` header (`writeAllowed`),
  * and both read and write routes pin their HTTP method.
  */
-import { EVENT_ORDER, EVENT_ORDER_DESC } from "../core/event-row.js";
-import { withEventMembers } from "../core/cloud/member-lens.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { hostname } from "node:os";
@@ -2173,7 +2171,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
     };
     const externalLinks = handle.store.externalLinks().list(context.issue.id);
-    const retracted = handle.store.retractedDocuments(context.issue.id);
+    const retracted = handle.store.retractedOutput(context.issue.id);
     const branch = ticketBranch(handle.store, context.issue.id);
     // Why the branch has no pull request, from the poll's last discovery run; absent when there is
     // nothing to explain. Discovery reads open tickets only, so a finished one is never explained.
@@ -2220,7 +2218,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       orchestration: handle.store.orchestrationSummary(context.issue.id),
       planSummary: handle.store.planSummary(context.issue.id),
       // What was retracted here, who by and why, for the person to read and restore; absent when nothing was.
-      ...(retracted.length ? { retracted: { documents: retracted } } : {}),
+      // What an agent reads (`/api/agent-context`) never carries it.
+      ...(retracted.comments.length || retracted.documents.length ? { retracted } : {}),
       // A parent's pull requests and every descendant's, for its Pull requests row; absent on a leaf.
       ...subtreePullRequestsField(handle.store, context.issue.id),
       /**
@@ -6308,56 +6307,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         const issue = url.searchParams.get("issue");
         if (issue) {
-          /**
-           * Issue-scoped window, for the detail panel's activity timeline.
-           *
-           * Without this the timeline would have to filter the workspace log
-           * client-side, and the unfiltered route caps at 100 events — on a real
-           * workspace that is a few hours, so an issue's first status change falls off
-           * the window and the thread silently starts mid-story.
-           *
-           * store.listEvents() has no issue filter and src/core is not this route's to
-           * change, so the query lives here. Reading handle.store.db directly is
-           * precedent in this file, not a new pattern — fingerprint() does the same —
-           * and the row mapping below mirrors listEvents() field for field so the two
-           * shapes cannot drift.
-           */
-          const id = handle.store.getIssue(issue).id;
-          const since = Number(url.searchParams.get("since") ?? 0);
-          const rows = handle.store.db
-            .prepare(
-              `SELECT * FROM (
-                 SELECT * FROM events WHERE issue_id = ? AND seq > ? ORDER BY ${EVENT_ORDER_DESC} LIMIT ?
-               ) ORDER BY ${EVENT_ORDER}`,
-            )
-            .all(id, since, ISSUE_EVENT_LIMIT) as Array<{
-            seq: number;
-            kind: string;
-            issue_id: string | null;
-            actor: string | null;
-            payload: string;
-            dedup_key: string | null;
-            created_at: string;
-            origin_device?: string | null;
-          }>;
-          json(
-            res,
-            200,
-            // `member` rides along exactly as `listEvents()` adds it: only with a member list.
-            withEventMembers(
-              handle.store.members(),
-              rows.map((row) => ({
-                seq: row.seq,
-                kind: row.kind,
-                issueId: row.issue_id,
-                actor: row.actor,
-                payload: JSON.parse(row.payload) as Record<string, unknown>,
-                dedupKey: row.dedup_key,
-                createdAt: row.created_at,
-              })),
-              rows.map((row) => row.origin_device ?? null),
-            ),
-          );
+          // The detail panel's activity timeline: one issue's window, since the workspace log's
+          // newest 100 lose a ticket's first events within hours.
+          json(res, 200, handle.store.listIssueEvents(issue, { since: Number(url.searchParams.get("since") ?? 0), limit: ISSUE_EVENT_LIMIT }));
           return;
         }
         json(res, 200, handle.store.listEvents(Number(url.searchParams.get("since") ?? 0), 100));
@@ -6764,6 +6716,16 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           result = { ...released, attempt: handle.store.attempts().result() };
         } else if (type === "comment") {
           result = handle.store.addComment(ref, body.body as string, actor, "user");
+        } else if (type === "comment_retract" || type === "comment_restore") {
+          // The page's person, recorded under their configured name unless the page names one.
+          const named = typeof body.actor === "string" ? body.actor.trim() : "";
+          const person = named !== "" && named !== "ui" ? named : (configuredHumanName() ?? "ui");
+          const id = typeof body.commentId === "string" ? body.commentId : "";
+          const reason = typeof body.reason === "string" ? body.reason : "";
+          result =
+            type === "comment_retract"
+              ? handle.store.retractComment(id, { reason, person: { via: "ui" }, acknowledgeGate: body.acknowledgeGate === true }, person)
+              : handle.store.restoreComment(id, { person: { via: "ui" } }, person);
         } else if (type === "estimate") {
           /**
            * The explicit estimate write — `WorkspaceStore.setEstimate`, the same method as

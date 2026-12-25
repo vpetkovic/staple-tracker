@@ -686,6 +686,12 @@ export interface IssueComment {
   createdAt: string;
 }
 
+/** A comment taken out of what agents read: `deletedAt` says when. */
+export interface RetractedComment extends IssueComment {
+  retractedBy: string | null;
+  retractionReason: string | null;
+}
+
 export interface IssueDocumentMeta {
   issueId: string;
   key: string;
@@ -1583,8 +1589,8 @@ export interface IssueDetail {
   comments: IssueComment[];
   commentPage?: { total: number; before: number };
   documents: IssueDocumentMeta[];
-  /** What was retracted here. Absent when nothing was, and from an older server. */
-  retracted?: { documents: RetractedDocument[] };
+  /** What was retracted here, which no agent's read carries. Absent when nothing was, and from an older server. */
+  retracted?: { comments: RetractedComment[]; documents: RetractedDocument[] };
   /** File metadata. Empty when the ticket has no files. The bytes are a separate request. */
   attachments: IssueAttachment[];
   /** The instructions that reach this issue, nearest first: its own, its parents', its milestone's. */
@@ -1876,6 +1882,10 @@ export type ActionPayload =
   /** Retract a document, and bring a retracted one back (`core/document-retraction.ts`). */
   | { type: "doc_retract"; key: string; baseRevision: number; reason: string }
   | { type: "doc_unretract"; key: string; baseRevision: number; reason?: string }
+  /** Take a mistaken comment out of what agents read, or give it back. Refused while the `retraction` experiment is off. */
+  /** `acknowledgeGate`: the person was warned that a gate decision the comment may record stands. */
+  | { type: "comment_retract"; commentId: string; reason: string; acknowledgeGate?: boolean }
+  | { type: "comment_restore"; commentId: string }
   /**
    * Create a task from the page (U5). The only action with no `ref` — there is no
    * issue yet — which is why `action()`'s target type in lib/api.ts makes `ref`

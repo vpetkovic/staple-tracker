@@ -138,10 +138,11 @@ describe("staple doc", () => {
     expect(plain.documents).toEqual([]);
     expect(plain).not.toHaveProperty("retracted");
     expect((await json("show", ref, "--retracted")).retracted).toEqual({
+      comments: [],
       documents: [{ key: "notes", title: null, revision: 3, by: AGENT, at: expect.any(String), reason: "not needed", restores: 2 }],
     });
     expect((await cli("show", ref)).stdout).not.toMatch(/retracted|not needed/);
-    expect((await cli("show", ref, "--retracted")).stdout).toMatch(/\nretracted:\n {2}document notes@r3 {2}\[.*\] agent-a: not needed\n/);
+    expect((await cli("show", ref, "--retracted")).stdout).toMatch(/\nretracted documents:\n {2}document notes@r3 {2}\[.*\] agent-a: not needed\n/);
   }, 60_000);
 
   it("refuses all three with feature_off (exit 22) while the experiment is off, before anything else", async () => {

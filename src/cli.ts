@@ -1462,6 +1462,10 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
                                         sync a dependency in the consumer workspace
                                         [--check | --remove | --replace <old-type>]
   comment <ref> <text> [--author A]
+  comment retract <comment-id> --reason R [--person]
+              hide a mistaken comment from what agents read, keeping it in the history:
+              your own, on a ticket you hold; any comment with --person
+  comment restore <comment-id> --person  bring a retracted comment back
 
 Approval gates
   gate check <ref> [--blocks sources-current,verified-current,checkpoints-met]
@@ -2132,8 +2136,8 @@ async function main() {
         commentsBefore: raw === undefined ? undefined : Number(raw),
       });
       const dependencies = store.agentContextCoordination(ctx.issue);
-      // What was retracted here, only when asked for: hidden from every default read.
-      const retracted = values.retracted ? { documents: store.retractedDocuments(ctx.issue.id) } : null;
+      // Only when asked: what was taken out of the context is not part of it.
+      const retracted = values.retracted ? store.retractedOutput(ctx.issue.id) : null;
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -2368,13 +2372,6 @@ async function main() {
       if (ctx.documents.length) {
         console.log(`\ndocuments: ${ctx.documents.map((d) => `${d.key}@r${d.currentRevision}`).join(", ")}`);
       }
-      if (retracted) {
-        console.log("\nretracted:");
-        if (retracted.documents.length === 0) console.log("  nothing");
-        for (const doc of retracted.documents) {
-          console.log(`  document ${doc.key}@r${doc.revision}  [${doc.at.slice(0, 16)}] ${doc.by ?? "?"}: ${doc.reason ?? "no reason given"}`);
-        }
-      }
       if (ctx.attachments.length) {
         console.log("\nfiles:");
         for (const file of ctx.attachments) {
@@ -2385,9 +2382,15 @@ async function main() {
         const page = ctx.commentPage;
         console.log(page ? `\ncomments ${page.before + 1}–${page.before + ctx.comments.length} of ${page.total}:` : "\ncomments:");
         if (page?.before) console.log(`  Older comments: rerun with --comments-before ${page.before}`);
+        // The id is what `staple comment retract` takes, so it is worth its width only while that works.
+        const ids = store.labFlagState("retraction").effective;
         for (const c of ctx.comments) {
-          console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType}): ${c.body}`);
+          console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType})${ids ? ` ${c.id}` : ""}: ${c.body}`);
         }
+      }
+      if (retracted) {
+        const { printRetracted } = await import("./commands/comment-retraction.js");
+        printRetracted(retracted);
       }
       break;
     }
@@ -3242,9 +3245,17 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, author: { type: "string" } },
+        options: { ...common, author: { type: "string" }, reason: { type: "string" }, person: { type: "boolean" } },
       });
       const [rawRef, ...body] = positionals;
+      if (rawRef === "retract" || rawRef === "restore") {
+        const { runCommentRetraction } = await import("./commands/comment-retraction.js");
+        runCommentRetraction(rawRef, body, values, agentName(values.author), () => getStore(values).store);
+        break;
+      }
+      if (values.reason !== undefined || values.person) {
+        throw new StapleError("validation", "--reason and --person go with staple comment retract or staple comment restore.");
+      }
       const ref = requireRef(rawRef, "comment");
       const { store } = getStore(values);
       const comment = store.addComment(ref, body.join(" "), agentName(values.author), "user");

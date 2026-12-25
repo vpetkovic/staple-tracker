@@ -291,6 +291,21 @@
   gap: 12px;
 }
 
+/* Retracted comments: who, when and why, with Restore at the right. */
+.ticket-retracted-comments {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ticket-retracted-comments li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
 .ticket-retracted-what {
   flex: 1 1 auto;
   min-width: 0;
@@ -300,4 +315,14 @@
 .ticket-retracted-reason {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.ticket-retracted-comment {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ticket-retracted-comment p {
+  margin: 0;
 }

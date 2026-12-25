@@ -290,7 +290,7 @@ describe("Documents", () => {
   const labs = (retraction: boolean) => ({ labs: { computer: {}, workspaces: { staple: { retraction }, alpha: { retraction: true } } } }) as Partial<StapleSession>;
   const withRetracted = detail({
     documents: [{ issueId: "id-50", key: "plan", currentRevision: 3, title: null, updatedAt: new Date().toISOString(), instructions: false }],
-    retracted: { documents: [{ key: "design-notes", title: null, revision: 2, by: "VP", at: new Date().toISOString(), reason: "Written on the wrong ticket", restores: 1 }] },
+    retracted: { comments: [], documents: [{ key: "design-notes", title: null, revision: 2, by: "VP", at: new Date().toISOString(), reason: "Written on the wrong ticket", restores: 1 }] },
   });
 
   it("offers Retract and Restore only while this workspace's experiment is on, and lists what is retracted either way", () => {

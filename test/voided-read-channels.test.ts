@@ -150,7 +150,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
 const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   // Asked with nothing to write, each of these refuses or writes: the second test runs them so.
   writes: [
-    ...["create", "new", "checkout", "start", "done", "cancel", "update", "status", "estimate", "release", "checkpoint", "gate", "approve", "request-changes", "block", "blocked-by", "move", "verify", "link", "comment", "void restore", "migrate"],
+    ...["create", "new", "checkout", "start", "done", "cancel", "update", "status", "estimate", "release", "checkpoint", "gate", "approve", "request-changes", "block", "blocked-by", "move", "verify", "link", "comment", "comment retract", "comment restore", "void restore", "migrate"],
     ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss"),
     ...verbs("milestone new|set|criterion|add|rm|mv|reorder", "milestone checkpoint add|rm|relink", "milestone stream add|mv|rm", "queue add|rm|mv|reorder|prune", "horizon new|set|mv|rm"),
     ...verbs("idea new|task|import|propose|promote|convert|adopt|unlink|block|unblock|ask|resolve|defer|decide|reset-baseline", "idea files import|ignore|unignore", "idea task add|set|rm"),
@@ -182,6 +182,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
   "attention.ts": { commands: ["attention"] },
   "budget.ts": { commands: ["budget"] },
   "cloud.ts": { commands: ["cloud"] },
+  "comment-retraction.ts": { commands: ["comment"] },
   "file.ts": { commands: ["file"] },
   "hub-registry.ts": { commands: ["hub registry"], not: ["create", "disable", "enable", "ls"] },
   "integrations.ts": { commands: ["integrations"] },
@@ -250,14 +251,14 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
 };
 const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   "writes, each answering about the record it wrote": [
-    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "put_document", "revert_document", "retract_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
+    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "retract_comment", "put_document", "revert_document", "retract_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
     ...["link_tasks", "relate", "cross_link", "cross_unlink", "verify_source", "answer_source", "reconcile_reviews", "overlap_decide", "dismiss_attention", "conflict_resolve"],
     ...["create_milestone", "update_milestone", "mark_milestone_criterion", "add_milestone_member", "remove_milestone_member", "move_milestone_member", "reorder_milestone_members", "enqueue_task", "dequeue_task", "move_queue_entry", "reorder_queue", "prune_queue"],
     ...["capture_idea", "import_idea", "update_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline", "start_run", "stop_run", "pause_run", "resume_run", "continue_run", "follow_items", "unfollow_items", "mark_thread_read"],
     ...["update_statuses", "update_kinds", "set_setting", "init", "hub_unregister", "hub_prune", "configure_integration", "integration_write", "record_budget_sample", "forget_budget_samples"],
   ],
   "a card's button, for the person alone": [
-    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "unscaffold_from_view", "restore_document", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
+    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "unscaffold_from_view", "restore_document", "restore_comment", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
   ],
   "a void's preview, or an undone scaffold's, which names what it would take": ["void_issue", "unscaffold_idea"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],

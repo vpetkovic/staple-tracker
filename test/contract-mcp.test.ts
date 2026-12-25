@@ -346,7 +346,8 @@ describe("tool inventory", () => {
   // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view: 119 -> 122.
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 122 -> 125.
   // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 125 -> 127.
-  it("exposes exactly these 127 tools with these annotations and output schemas", async () => {
+  // Taking back a mistaken comment added retract_comment and the app-only restore_comment: 127 -> 129.
+  it("exposes exactly these 129 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -665,6 +666,17 @@ describe("tool inventory", () => {
       {
         name: "list_comments",
         annotations: { title: "List comments", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      // Hides what somebody wrote from every agent's read, so a host asks first; a person gives it back.
+      {
+        name: "retract_comment",
+        annotations: { title: "Retract comment", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "restore_comment",
+        annotations: { title: "Restore comment (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
         hasOutputSchema: true,
       },
       {
@@ -1552,13 +1564,13 @@ describe("tool response shapes (31/31)", () => {
             reason: null,
             options: [{ id: "local", url: `http://127.0.0.1:4400/?ws=${WS}&issue=CON-3`, loopback: true }],
           },
-          actions: { approve: false, requestChanges: false },
+          actions: { approve: false, requestChanges: false, restoreComments: false },
           // CON-3 has no pull request of its own, and none in its subtree.
           pullRequests: [],
           subtreePullRequests: [],
           // What the In this thread card shows and edits: the description, the comments, the person.
           description: "Root of the contract fixture tree",
-          comments: { total: 0, latest: [] },
+          comments: { total: 0, latest: [], retracted: { total: 0, latest: [] } },
           person: null,
           // When the card was read: the snapshot time its Refresh reads again.
           voided: null,
@@ -2314,6 +2326,9 @@ describe("tool response shapes (31/31)", () => {
       // test/mcp-view-thread-actions.test.ts (actor, retry, stale base, visibility).
       "comment_from_view",
       "edit_from_view",
+      // Taking back a comment, and the card's Restore: pinned in test/comment-retraction-surfaces.test.ts.
+      "retract_comment",
+      "restore_comment",
       // Remember on this machine: pinned in test/mcp-view-actions.test.ts (config write, refusals, visibility).
       "set_open_destination_from_view",
       "list_statuses",
