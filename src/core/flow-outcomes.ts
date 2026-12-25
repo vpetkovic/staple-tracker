@@ -57,7 +57,7 @@ export interface OutcomeRecorder extends FlowActor {
 type StageName = { readonly id: string; readonly name: string };
 
 /** One path that was tried, and what each of its conditions said of the ticket. Null: this build cannot read it. */
-export interface TriedPath {
+interface TriedPath {
   readonly outcome: string;
   readonly kind: string;
   readonly to: string | null;
@@ -93,7 +93,7 @@ export interface OutcomeWrite {
 // ---------------------------------------------------------------- where a ticket is
 
 /** The place of a ticket on a flow, with the flow it is read by. */
-export interface OutcomePlace {
+interface OutcomePlace {
   readonly row: FlowRow;
   readonly at: TicketFlow;
   readonly flow: Flow;
@@ -151,7 +151,7 @@ const isPersons = (stage: StageBlock): boolean => stage.kind === "person";
 const agentMerges = (flow: Flow): boolean => fieldValue(FLOW_FIELDS.find(({ key }) => key === "merge")!, flow.fields) === "agent-when-gates-pass";
 
 /** Why `by` may not record an outcome of `kind` here; null when they may. */
-export function refusalOf({ row, flow, stage }: OutcomePlace, kind: string, { actor, person }: FlowActor): string | null {
+function refusalOf({ row, flow, stage }: OutcomePlace, kind: string, { actor, person }: FlowActor): string | null {
   const ref = row.identifier;
   const asPerson = (name: string) => `A person records it: staple flow record ${ref} ${name} --person`;
   const words = [...new Set(stage.outcomes.filter((path) => path.kind === kind).map(outcomeName))];
@@ -295,7 +295,8 @@ export async function settleOutcome<T>(store: WorkspaceStore, issueId: string, i
   return settled;
 }
 
-const NOTE_MAX = 4_000;
+/** What a line of history can hold, and a comment written with a status is that note. */
+const NOTE_MAX = 16_000;
 function noteIn(note: string | null | undefined): string | null {
   const text = note?.trim() ?? "";
   if (text.length > NOTE_MAX) throw new StapleError("validation", `A note is at most ${NOTE_MAX} characters.`, { field: "note" });
