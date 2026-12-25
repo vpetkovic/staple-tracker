@@ -10074,7 +10074,8 @@ export class WorkspaceStore {
    * An idea whose scaffold was undone (`returnToIdea`) takes the ticket number it had, kept in
    * `plan_ticket_number`, while no issue holds it: scaffolding it again burns no number, two
    * devices that do so offline write the same one, and what was written about the epic by that
-   * number still names it. `scaffolding` says Scaffold promotes it (`scaffold_promoted`).
+   * number still names it. A number held elsewhere since is let go, so the record never claims
+   * another's. `scaffolding` says Scaffold promotes it (`scaffold_promoted`).
    */
   promoteInPlace(issueId: string, kind: string, actor: string | null, options: { scaffolding?: boolean } = {}): Issue {
     this.assertConfiguredKind(kind);
@@ -10090,8 +10091,8 @@ export class WorkspaceStore {
        * reads the same number beside the ticket's. The alias below is this device's only.
        */
       const kept = row.plan_idea_number ?? (isIdeaNumber(row.identifier) ? row.identifier : null);
-      this.stmt("UPDATE issues SET identifier = ?, kind = ?, plan_idea_number = ?, scaffold_promoted = CASE WHEN ? THEN 1 ELSE scaffold_promoted END, updated_at = ? WHERE id = ?")
-        .run(identifier, kind, kept, options.scaffolding ? 1 : 0, now, row.id);
+      this.stmt("UPDATE issues SET identifier = ?, kind = ?, plan_idea_number = ?, scaffold_promoted = CASE WHEN ? THEN 1 ELSE scaffold_promoted END, plan_ticket_number = ?, updated_at = ? WHERE id = ?")
+        .run(identifier, kind, kept, options.scaffolding ? 1 : 0, released !== null && !free ? null : (row.plan_ticket_number ?? null), now, row.id);
       recordIdentifierMove(this.db, { issueId: row.id, from: row.identifier, to: identifier, at: now });
       // The kept number travels with the update as the column it is (`cloud/row-diff.ts`).
       this.journal.record({ entity: "issue", entityId: row.id, verb: "update", payload: { identifier, kind, updatedAt: now }, actor: actor ?? null });
