@@ -300,21 +300,7 @@ consumer. Pass the reviewed revision as `expected` to `answer_source`
 with the consumer `ref`. Choose `verify` with evidence, `follow_up` to
 file linked work or `not_affected` with a reason. Check each bulk result.
 Only a person can withdraw a verdict. Before advancing a gated flow,
-read `check_flow_gate` for blockers and skipped checks. On a ticket that is on
-a flow, its `stage` lists every gate to leave the stage: do what the `message`
-of each one that is not `met` says. Then record what came of the stage with
-`record_flow_outcome` (on the CLI, see `staple flow --help`): that, not a status, takes the
-ticket on. A refusal names each gate still missing. Do not write a status or
-use another name to get past one. A stage that waits on a person is theirs to
-decide, so stop there and say so.
-
-Record a review, a check you ran or the answer to a finding with
-`record_flow_evidence` (on the CLI, `staple flow --help`), on any ticket,
-held or not. A reviewer records its own review. The record is stamped with
-the session and program its environment reports, so a review from your own
-sub-agent reads as yours. That guards against accidental self-review. It
-is not proof, so never set a session variable by hand. A finding you file as a ticket still needs `create_task` with
-`found_in`; name that ticket in the finding's `ticket`.
+read `check_flow_gate` for blockers and skipped checks.
 
 - For a manual source, record an actual change in its workspace with
   `staple source bump <source> -m "Reset tokens now expire after 30 minutes"`.
@@ -331,6 +317,49 @@ for a local reference. Follow the ticket's home instructions. References
 supply no instructions, progress or pickup rights. If `labs.coordination`
 is off in the owning workspace, stored gates still apply. Respect
 `feature_off` below and never substitute a different link to get around it.
+
+## Follow a ticket's flow
+
+A flow is the process a person set for a ticket: stages, gates to leave each one and the
+outcomes between them. Most tickets are on none, and everything else here holds for them.
+When `get_task`, `checkout_task`, `next_task` or `continue_run` (or their CLI commands) answers
+with `flow` and `stage`, the ticket is on one. `stage` then says what to do now:
+
+- Do its `instructions` (at a check, run its `command`) and no other stage's work. Fix what
+  is under `fix`, and classify a finding marked `unanswered` first.
+- `gates` says what it takes to leave, each `met`, `missing` or `unverifiable`, with a
+  `message` that says what to do. Only `met` opens a gate. `check_flow_gate` reads them again.
+- `outcomes` lists what to record when the stage is over and where each one leads.
+  `suggestedAgent` and `reviewers` are suggestions; who does it is your call.
+- `waitsOn` means a person decides here: stop and say so. `newSession` means the review has to
+  come from another session than the work. If you did the work, end your session there.
+
+| To | MCP | CLI |
+|---|---|---|
+| Record a check you ran | `record_flow_evidence`, `type: "evidence"` | `flow evidence <ref> --command "npm test" --exit 0 --summary "214 passed"` |
+| Record a review, as its reviewer | `record_flow_evidence`, `type: "review"` | `flow review <ref> --verdict pass --reviewer security --findings 0` |
+| Say what becomes of a finding | `record_flow_evidence`, `type: "finding"` | `flow finding <ref> --review <review> --n 1 --disposition fix-here` |
+| See what is still missing | `check_flow_gate` | `flow gates <ref>` |
+| Record what came of the stage | `record_flow_outcome` | `flow record <ref> pass -m "<why>"` |
+| Suggest a change to the flow | `flow_write`, `action: "propose"` | `flow propose <flow> --put <file> -m "<why>"` |
+
+An outcome takes the ticket on, never a status. A refusal names each gate still missing: do
+that and record it again. Do not write a status or use another name to get past one. Then
+read the ticket again; you keep your claim between stages an agent works.
+
+Anyone may record a review, a check or a finding, on any ticket. Each is stamped with the
+session and program its environment reports, so a review from your own sub-agent reads as
+yours. That guards against accidental self-review. It is not proof, so never set a session
+variable by hand. A finding you file as a ticket still needs `create_task` with `found_in`;
+name that ticket in the finding's `ticket`.
+
+`flowMoved` says a person moved the ticket while you held it: work from where it is now.
+`flowChanged` says another flow applies to it now, and it stays on its own until a person
+moves it. `floorChanged` names gates the workspace adds.
+
+Merge only where `stage.merge` is `agent-when-gates-pass`, once every gate there is met, and then
+record it. `person` means a person merges, and `not-here` that you do at another stage. Only a
+person publishes, moves a ticket between versions or decides at a person's stage.
 
 ## Check shared files
 

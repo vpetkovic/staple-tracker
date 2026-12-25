@@ -25,6 +25,10 @@ const NOT_RUN: Record<string, string> = {
   "attempt heartbeat <ref>": "needs the session's open attempt, which only its checkout opens; test/claim-heartbeat.test.ts runs it",
   "run hook pair <ref> --provider codex --remind": "needs a session whose assist hook has just reported a turn; test/hook-pairing.test.ts pairs one",
   "idea scaffold <idea>": "needs an idea the person marked shaped, and the scratch idea is only exploring; test/plan-scaffold-surfaces.test.ts scaffolds one",
+  "flow finding <ref> --review <review> --n 1 --disposition fix-here": "needs a review that has a finding; test/flow-evidence-surfaces.test.ts records one",
+  "flow gates <ref>": "needs a ticket on a flow; test/stage-gates-surfaces.test.ts asks one",
+  'flow record <ref> pass -m "<why>"': "needs a ticket on a flow; test/flow-guard.test.ts records one",
+  'flow propose <flow> --put <file> -m "<why>"': "needs a flow somebody published; test/flow-surfaces.test.ts proposes one",
   "labs on <id> --person": "is the person's enable path an agent relays and never runs itself; test/labs-surfaces.test.ts turns a fixture one on",
 };
 

@@ -68,7 +68,12 @@ and contain Markdown headings **Done**, **Next**, and **Files touched**, each wi
 content. Write "none" when appropriate. Comments do not substitute for a worklog.
 A missing, older or incomplete checkpoint fails the session as `no_worklog`.
 On a ticket that is on [a flow](cli.md#leave-a-stage) the flow's gates decide instead: a session hands it
-on by an outcome, and one handed on by a status past its flow fails as `past_flow`.
+on by an outcome, and one handed on by a status past its flow fails as `past_flow`. Its brief is
+[the stage the ticket is at](cli.md#the-stage-wherever-you-read-the-ticket). A session goes on through the
+stages it can work, and ends where an outcome takes the ticket to a review that has to come from another
+session. The next session gets the same ticket back with that stage, and it counts as one ticket.
+The run stops where a person decides. It starts every session with the agent you chose: a stage that
+wants another provider's review needs a run, or a session, of that provider.
 Interactive run hooks ask for the same checkpoint before advancing, using the
 current ticket tenure as the cutoff. Human stop and loop-limit escapes still apply.
 
@@ -270,6 +275,10 @@ Each ticket's work stays on its own branch (`autopilot/app-8`), with a draft pul
 request when there is a remote. Sessions are told never to merge or push to `master`
 or `main`, and `run drive` checks: if either moves, the run stops with
 `touched_main_line`. Landing the work is your call.
+
+The exception is a flow you published with merging set to the agent. At the stage that records
+`merged`, with every gate met, a session may merge the pull request. `run drive` then reports that
+the branch moved, and goes on.
 
 Runs stay on the machine that started them. The tickets, comments and statuses they
 produce sync like any other.
