@@ -13,15 +13,18 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { stmt } from "./db.js";
+import { floorGates } from "./flow-floor.js";
 import { flowVersions, stageHistory, ticketFlowState, type FlowPayload, type TicketFlowState } from "./flow-records.js";
 import { BUILT_IN_FLOW, resolveFlow, type FlowSource, type ResolvedFlow } from "./flow-resolution.js";
 import { addStageEntry, setTicketFlow } from "./flow-store.js";
-import { testHolds, type TicketFacts } from "./flows/conditions.js";
-import { fieldValue } from "./flows/fields.js";
-import type { Flow } from "./flows/model.js";
-import { FLOW_FIELDS } from "./flows/registry.js";
+import { conditionTest, testHolds, type TicketFacts } from "./flows/conditions.js";
+import { fieldValue, filledFields, hasFieldType } from "./flows/fields.js";
+import type { ReviewerFact } from "./flows/gates.js";
+import type { ConditionBlock, Flow, ListItem, StageBlock } from "./flows/model.js";
+import { flowBlock, FLOW_FIELDS } from "./flows/registry.js";
 import { FlowFormatError, parseFlow } from "./flows/stored-form.js";
 import { pathTests, stageRole } from "./flows/validate.js";
+import type { SessionStamp } from "./session-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { attemptsOfIssue, laneOf, latestSessionOf, transitionsOf } from "./telemetry/attempt-records.js";
 import { StapleError } from "./types.js";
@@ -50,18 +53,40 @@ export function flowRow(db: DatabaseSync, issueId: string): FlowRow {
 
 // -------------------------------------------------------------- what the store calls
 
-/** An agent claimed a ticket nobody held, which was in `before`. */
-export function enterOnClaim(store: WorkspaceStore, before: FlowRow, agent: string): void {
+export const factsOf = ({ kind, priority, labels }: FlowRow): TicketFacts => ({ kind, priority, labels: JSON.parse(labels) as string[] });
+
+/** An agent claimed a ticket nobody held, which was in `before`. `stamp`: what its program says of its session, asked for only here. */
+export function enterOnClaim(store: WorkspaceStore, before: FlowRow, agent: string, stamp?: () => SessionStamp): void {
   if (before.flow_id || ["active", "review"].includes(store.categoryOf(before.status)!)) return;
   const { flow } = resolveFlow(store, before.id);
   if (!flow || flow.flowId === BUILT_IN_FLOW.flowId) return;
-  const stage = firstStage(readableFlow(flow.stored), { kind: before.kind, priority: before.priority, labels: JSON.parse(before.labels) as string[] });
+  const text = readableFlow(flow.stored);
+  const stage = firstStage(text, factsOf(before));
   if (stage === null) {
     throw new StapleError("conflict", `A newer Staple published ${flow.name ?? "the flow"} v${flow.number}, which ${before.identifier} follows, and this one cannot read where it starts. Update Staple to claim it, or pick a different task.`, { flowId: flow.flowId, versionId: flow.versionId });
   }
   const held = ticketFlowState(store.db, before.id)!;
   setTicketFlow(store, before.id, { flowId: flow.flowId, flowVersionId: flow.versionId, flowStage: stage, flowRound: 1, flowCapExtra: null }, held.flowStateVersion, agent);
-  addLine(store, before.id, "enter", agent, agent, null);
+  const { session, process, sharedSession, provider } = stamp?.() ?? {};
+  const detail = { ...(stamp ? { process, sharedSession, provider } : {}), ...askedAtEntry(text?.stages.find(({ id }) => id === stage), factsOf(before)) };
+  addLine(store, before.id, "enter", agent, agent, Object.keys(detail).length ? detail : null, session ? { session } : {});
+}
+
+/**
+ * What a stage asks for is fixed as the ticket enters it, on the line of its history that brought it
+ * there: the reviewers whose conditions it met then. Null: this build cannot read which. A condition
+ * it cannot judge leaves its reviewer asked for. Nothing for a stage that names no reviewers.
+ */
+export function askedAtEntry(stage: StageBlock | undefined, ticket: TicketFacts): { reviewers?: ReviewerFact[] | null } {
+  const list = stage && !stage.unknown ? flowBlock("stage", stage.kind)?.fields.find((field) => field.key === "reviewers") : undefined;
+  if (!stage || stage.unknown || list?.type !== "list") return {};
+  const items = fieldValue(list, stage.fields);
+  if (!hasFieldType(list, items)) return { reviewers: null };
+  const asked = (items as readonly ListItem[]).map(({ id, fields }) => ({ id, ...filledFields(list.fields, fields) }) as unknown as ReviewerFact & { when: readonly ConditionBlock[] });
+  return {
+    reviewers: asked.filter(({ when }) => !Array.isArray(when) || when.map(conditionTest).every((test) => test === null || testHolds(test, ticket)))
+      .map(({ id, name, independence }) => ({ id, name: String(name), independence: String(independence) })),
+  };
 }
 
 /** Where a claimed ticket goes: the first path out of the start that it meets. Null when this build cannot tell. */
@@ -104,7 +129,7 @@ export function watchFlow(store: WorkspaceStore, before: FlowRow): () => FlowCha
 }
 
 /** One line of a ticket's history, at the place it is in now. `session` is that of whoever held it. */
-function addLine(store: WorkspaceStore, issueId: string, kind: FlowPayload<"flowStage">["kind"], actor: string | null, holder: string | null, detail: Record<string, unknown> | null, more: { stage?: string; toStage?: string } = {}): void {
+function addLine(store: WorkspaceStore, issueId: string, kind: FlowPayload<"flowStage">["kind"], actor: string | null, holder: string | null, detail: Record<string, unknown> | null, more: { stage?: string; toStage?: string; session?: string } = {}): void {
   const at = ticketFlowState(store.db, issueId)!;
   addStageEntry(store, {
     issueId, flowId: at.flowId!, versionId: at.flowVersionId!, stage: at.flowStage!, round: at.flowRound!, kind, outcome: null, toStage: null,
@@ -113,10 +138,10 @@ function addLine(store: WorkspaceStore, issueId: string, kind: FlowPayload<"flow
   }, actor ?? "unknown");
 }
 
-/** The session `holder` worked the ticket in last, as its attempt recorded it. */
-function sessionOf(db: DatabaseSync, issueId: string, holder: string | null): string | null {
+/** The session `holder` worked the ticket in last, by `until` when it is given, as its attempt recorded it. */
+export function sessionOf(db: DatabaseSync, issueId: string, holder: string | null, until?: string): string | null {
   if (holder === null) return null;
-  const attempt = attemptsOfIssue(db, issueId).filter((each) => each.agent === holder && laneOf(each) === "worker").at(-1);
+  const attempt = attemptsOfIssue(db, issueId).filter((each) => each.agent === holder && laneOf(each) === "worker" && (until === undefined || each.startedAt <= until)).at(-1);
   return attempt ? latestSessionOf(attempt.harness, transitionsOf(db, attempt.id))?.sessionRef ?? null : null;
 }
 
@@ -127,7 +152,8 @@ export function movePlace(store: WorkspaceStore, before: FlowRow, next: { flowId
     flowId: next.flowId, flowVersionId: next.versionId, flowStage: next.stage, flowRound: from.flowRound ?? 1, flowCapExtra: from.flowCapExtra,
   }, from.flowStateVersion, actor);
   const left = from.flowId === null ? null : { flowId: from.flowId, versionId: from.flowVersionId, stage: from.flowStage };
-  addLine(store, before.id, "move", actor, before.checkout_agent, { from: left, holder: before.checkout_agent }, { stage: from.flowStage ?? next.stage, toStage: next.stage });
+  const to = placeOf(store.db, next.flowId, next.versionId, next.stage).flow?.stages.find(({ id }) => id === next.stage);
+  addLine(store, before.id, "move", actor, before.checkout_agent, { from: left, holder: before.checkout_agent, ...askedAtEntry(to, factsOf(before)) }, { stage: from.flowStage ?? next.stage, toStage: next.stage });
   return state;
 }
 
@@ -174,17 +200,27 @@ export interface FlowMoved {
   readonly to: FlowPlaceName;
 }
 
+/** The workspace asks for gates at this stage that the ticket's version does not have there (`flows.floor`). It is held to them. */
+export interface FloorChanged {
+  readonly stage: string;
+  readonly gates: readonly { readonly id: string; readonly label: string }[];
+}
+
 export interface TicketFlowRead {
   readonly flow: TicketFlow;
   /** The version's text; null while this device does not hold it. */
   readonly stored: string | null;
   readonly flowChanged?: FlowChanged;
   readonly flowMoved?: FlowMoved;
+  readonly floorChanged?: FloorChanged;
 }
 
 /** A ticket's place in its flow and what its holder has to know of it, or null when it is on none. */
 export function readTicketFlow(store: WorkspaceStore, row: FlowRow): TicketFlowRead | null {
-  if (!onFlow(row)) return null;
+  return onFlow(row) ? store.readScope(() => placeRead(store, row)) : null;
+}
+
+function placeRead(store: WorkspaceStore, row: FlowRow): TicketFlowRead {
   const { db } = store;
   const state = ticketFlowState(db, row.id)!;
   const { flow: follows, shadowed } = resolveFlow(store, row.id);
@@ -192,6 +228,7 @@ export function readTicketFlow(store: WorkspaceStore, row: FlowRow): TicketFlowR
   const roundCap = flow && flow.raw === undefined ? fieldValue(FLOW_FIELDS.find(({ key }) => key === "roundCap")!, flow.fields) : null;
   const changed = store.isResolvedStatus(row.status) || follows?.flowId === state.flowId ? null : flowChanged(db, state, follows);
   const moved = flowMoved(db, row);
+  const raised = store.isResolvedStatus(row.status) ? null : floorChanged(store, flow?.stages.find(({ id }) => id === state.flowStage));
   return {
     flow: {
       ...place, source: follows?.flowId === state.flowId ? follows!.source : null, shadowed: shadowed.filter(({ flowId }) => flowId !== state.flowId),
@@ -200,7 +237,13 @@ export function readTicketFlow(store: WorkspaceStore, row: FlowRow): TicketFlowR
     stored,
     ...(changed ? { flowChanged: changed } : {}),
     ...(moved ? { flowMoved: moved } : {}),
+    ...(raised ? { floorChanged: raised } : {}),
   };
+}
+
+export function floorChanged(store: WorkspaceStore, stage: StageBlock | undefined): FloorChanged | null {
+  const gates = stage ? floorGates(store, stage) : [];
+  return gates.length ? { stage: stage!.id, gates: gates.map((id) => ({ id, label: flowBlock("gate", id)?.label ?? id })) } : null;
 }
 
 function flowChanged(db: DatabaseSync, state: TicketFlowState, to: ResolvedFlow | null): FlowChanged | null {

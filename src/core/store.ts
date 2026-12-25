@@ -96,6 +96,7 @@ import { SORT_ORDER_STEP } from "./migrations/workspace/004-workspace-settings.j
 import {
   encodeStoredSetting,
   readStoredSetting,
+  FLOWS_FLOOR,
   personOnlyRefusal,
   requireSettingDefinition,
   settingDefinitionsFor,
@@ -123,7 +124,10 @@ import {
   type FlagStoreReader,
 } from "./labs-registry.js";
 import { assertFlag } from "./labs-gates.js";
+import { assertFloor } from "./flow-floor.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
+import type { GateFloor } from "./flows/validate.js";
+import type { SessionStamp } from "./session-identity.js";
 import { enterOnClaim, noteRelease, noteStatusWrite, readTicketFlow, watchFlow, type FlowChanged, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
@@ -2836,6 +2840,7 @@ export class WorkspaceStore {
     // Same rule for the glyph map: an entry for a kind that does not exist is a dangling pointer.
     if (key === "kinds.appearance") for (const id of Object.keys(next as KindAppearanceMap)) this.assertConfiguredKind(id);
     assertFlowPointers(this, key, next);
+    if (key === FLOWS_FLOOR) assertFloor(this, next as GateFloor);
     return this.atomically(() => {
       if (next === true) this.assertLabRequirementsOn(key);
       const from = this.getSetting(key);
@@ -8304,7 +8309,7 @@ export class WorkspaceStore {
      * explicit list are validated against the workspace's own vocabulary.
      */
     expectedStatuses?: readonly IssueStatus[],
-    opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions } = {},
+    opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions; stamp?: () => SessionStamp } = {},
   ): Issue & PickupFeedback {
     if (!agent?.trim()) throw new StapleError("validation", "agent is required for checkout");
     assertAttemptOptions(opts.attempt);
@@ -8697,7 +8702,7 @@ export class WorkspaceStore {
        */
       pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
-      enterOnClaim(this, row, agent);
+      enterOnClaim(this, row, agent, opts.stamp);
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have

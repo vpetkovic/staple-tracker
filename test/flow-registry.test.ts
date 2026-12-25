@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COORDINATION_FLOW_GATE_BLOCKS } from "../src/core/coordination/flow-gates.js";
+import { planPresent } from "../src/core/flows/gates.js";
 import { conditionTest, someTicketTakes, testHolds } from "../src/core/flows/conditions.js";
 import type { ConditionBlock } from "../src/core/flows/model.js";
 import { allowedOn, flowBlock, flowBlocks, registerFlowBlock, type BlockCategory, type ConditionTest } from "../src/core/flows/registry.js";
@@ -53,7 +54,7 @@ describe("registration", () => {
 });
 
 it("takes a registered block out again", () => {
-  const remove = registerFlowBlock("gate", { id: "gone", label: "Gone", description: "", fields: [], stageKinds: [] });
+  const remove = registerFlowBlock("gate", { id: "gone", label: "Gone", description: "", fields: [], stageKinds: [], evaluator: planPresent });
   expect(flowBlock("gate", "gone")).toBeDefined();
   remove();
   expect(flowBlock("gate", "gone")).toBeUndefined();

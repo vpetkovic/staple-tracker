@@ -77,8 +77,7 @@ describe("staple flow", () => {
   it("refuses with exit 2 what is missing or wrong, 3 what does not exist, and writes nothing", async () => {
     const ref = await newRef("Refusals");
     const refused: Array<[string[], number, RegExp]> = [
-      [["flow"], 2, /needs a subcommand/],
-      [["flow", "approve", ref], 2, /Unknown subcommand "approve"/],
+      [["flow", "approve", ref], 2, /Unknown flow subcommand "approve".* review, evidence, finding/],
       [["flow", "review"], 2, /needs an issue reference/],
       [["flow", "review", ref, "--verdict", "pass"], 2, /needs --reviewer, --findings/],
       [["flow", "review", ref, "--verdict", "fine", "--reviewer", "x", "--findings", "0"], 2, /one of pass, changes/],

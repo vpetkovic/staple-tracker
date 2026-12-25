@@ -14,6 +14,7 @@ import { parseFlow } from "../core/flows/stored-form.js";
 import { outcomeName, type FlowProblem } from "../core/flows/validate.js";
 import { readInputFile } from "../core/input-file.js";
 import { placeWords as stageWords, versionWords, type FlowChanged, type TicketFlowRead } from "../core/ticket-flow.js";
+import { checkStageGates, type StageEvaluation } from "../core/stage-gates.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
 import { readStdinToEnd } from "../onboarding/prompts.js";
@@ -26,6 +27,11 @@ staple flow show <flow|ticket> [--stored [--draft]]
   A flow and its stages, or the flow a ticket follows, where it comes from, the flows a
   nearer one hides and, once it is claimed, its stage, its round and how it got there.
   --stored prints the stored form, to edit and hand back.
+staple flow gates <ticket>
+  Each gate of the stage a claimed ticket is in: met, missing or unverifiable, and what
+  to do about it. Only met opens a gate.
+staple flow review <ref> …, staple flow evidence <ref> …, staple flow finding <ref> …
+  Record what those gates go by. \`staple help\` lists their options.
 staple flow versions <flow>
 staple flow diff <flow> [<from> [<to>]]
   A side is a version (2, v2, fv_…), current, draft or a proposal's id. Default:
@@ -64,12 +70,12 @@ staple flow move <ref[@N]> --to-version V [--stage S]
 
   --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.`;
 
-const SUBCOMMANDS = ["list", "show", "versions", "diff", "moves", "duplicate", "draft", "discard", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove", "move"] as const;
+const SUBCOMMANDS = ["list", "show", "gates", "versions", "diff", "moves", "duplicate", "draft", "discard", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove", "move"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number];
 /** What the second word names, for the ones that take it. */
 const SECOND: Partial<Record<Subcommand, "version" | "proposal" | "scope">> = { restore: "version", adopt: "proposal", dismiss: "proposal", scope: "scope" };
 
-export function runFlowCommand(rest: string[]): void {
+export async function runFlowCommand(rest: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -84,10 +90,10 @@ export function runFlowCommand(rest: string[]): void {
   const [sub = "list", named, second, third, extra] = positionals;
   if (values.help || sub === "help") return console.log(FLOW_HELP);
   const command = SUBCOMMANDS.find((name) => name === sub);
-  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${SUBCOMMANDS.join(", ")} (staple flow --help)`);
+  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${SUBCOMMANDS.join(", ")}, review, evidence, finding (staple flow --help)`);
   const words = command === "list" ? 1 : command === "diff" ? 4 : SECOND[command] ? 3 : 2;
   if (extra !== undefined || positionals.length > words) throw new StapleError("validation", `staple flow ${command} takes fewer words (staple flow --help).`);
-  if (command !== "list" && !named) throw new StapleError("validation", command === "move" ? "staple flow move needs a ticket." : `staple flow ${command} needs a flow. \`staple flow list\` prints them.`);
+  if (command !== "list" && !named) throw new StapleError("validation", command === "move" || command === "gates" ? `staple flow ${command} needs a ticket.` : `staple flow ${command} needs a flow. \`staple flow list\` prints them.`);
 
   const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
   const out = <T>(result: T, print: (result: T) => void) => (values.json ? console.log(JSON.stringify(result)) : print(result));
@@ -95,6 +101,12 @@ export function runFlowCommand(rest: string[]): void {
   switch (command) {
     case "list": return out(readFlows(store, { action: "list", all: values.all }) as { flows: FlowSummary[] }, ({ flows }) => flows.forEach(printLine));
     case "show": return show();
+    case "gates": {
+      const { id, identifier } = store.getIssue(named!);
+      const evaluation = await checkStageGates(store, id);
+      if (!evaluation) throw new StapleError("validation", `${identifier} is on no flow. A claim puts it on the one that applies.`, { ref: identifier });
+      return out(evaluation, printGates);
+    }
     case "versions": return out(readFlows(store, { action: "versions", flow: named }) as Versions, printVersions);
     case "diff": return out(readFlows(store, { action: "compare", flow: named, from: second, to: third }) as Compared, ({ from, to }) =>
       console.log(from.versionId === to.versionId ? `${from.label} and ${to.label} are the same.` : createTwoFilesPatch(from.label, to.label, from.text, to.text).trimEnd()));
@@ -190,12 +202,18 @@ const printMoved = ({ ref, from, to, heldBy }: MovedTicket): void =>
 export const changedWords = ({ from, to, source }: FlowChanged): string => `keeps ${versionWords(from)}; ${versionWords(to)} applies now · ${sourceWords(source)}`;
 
 /** What a ticket's holder has to know of its flow, one line each: `staple show` and `staple flow show`. */
-export function ticketFlowLines({ flow, flowChanged, flowMoved }: Omit<TicketFlowRead, "stored">): string[] {
+export function ticketFlowLines({ flow, flowChanged, flowMoved, floorChanged }: Omit<TicketFlowRead, "stored">): string[] {
   return [
     `at ${flow.stageName ?? flow.stage} · round ${flow.round}${flow.cap === null ? "" : ` of ${flow.cap}`}`,
     ...(flowMoved ? [`${flowMoved.by} moved it ${flowMoved.from ? `from ${stageWords(flowMoved.from)} ` : ""}to ${stageWords(flowMoved.to)}`] : []),
     ...(flowChanged ? [changedWords(flowChanged)] : []),
+    ...(floorChanged ? [`this workspace also asks for ${floorChanged.gates.map(({ label }) => label).join(", ")} here`] : []),
   ];
+}
+
+function printGates({ ref, stageName, round, passed, gates }: StageEvaluation): void {
+  console.log(`${ref}  ${stageName} · round ${round} · ${passed ? "every gate is met" : "not every gate is met"}`);
+  for (const { gate, state, message, floor } of gates) console.log(`  ${state.padEnd(12)}  ${gate}${floor ? " (workspace)" : ""} · ${message}`);
 }
 
 function printStages(stored: string): void {

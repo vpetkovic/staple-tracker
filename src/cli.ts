@@ -88,7 +88,7 @@ import { readConnection } from "./core/cloud/connection.js";
 import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
-import { attachHolderSession } from "./core/session-identity.js";
+import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
 import { criteriaMarks, criterionLine, type CriteriaCheck } from "./core/criterion-marks.js";
 import type { CriterionVerdict } from "./core/milestone-goal.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
@@ -1219,6 +1219,7 @@ Workspace
               config.json); a person's decision only, agents read experiments
   flow [list|show|versions|diff|moves] ...    the process agents follow on a ticket: every flow,
               one of them, or the one a ticket follows (staple flow --help)
+  flow gates <ref>    what a ticket on a flow still needs to leave its stage
   flow duplicate|draft|discard|propose <flow> ...
               write a draft, or propose a version for a person to publish
   flow publish|restore|adopt|dismiss|scope|remove <flow> ... --person
@@ -2428,6 +2429,7 @@ async function main() {
          */
         overrideReason: values.override === true ? (values.message ?? "") : undefined,
         attempt: attemptOptionsFrom(values),
+        stamp: () => sessionStamp(),
       });
       const instructions = store.instructions(issue.id);
       const nudge = worklogNudge(store, issue.identifier, issue.checkoutAgent);
@@ -4115,7 +4117,7 @@ async function main() {
       const [verb = "", ...args] = rest;
       if (isFlowRecordVerb(verb)) return runFlowRecordCommand(verb, args);
       const { runFlowCommand } = await import("./commands/flow.js");
-      runFlowCommand(rest);
+      await runFlowCommand(rest);
       break;
     }
 
