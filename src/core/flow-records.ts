@@ -12,6 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { TICKET_FLOW_FIELDS, publishedEarlier } from "./cloud/flow-fold.js";
 import { stmt } from "./db.js";
+import { writeEventRow } from "./event-row.js";
 import { canonicalJson, type JsonOut } from "./flows/json-source.js";
 import { FlowFormatError, parseFlow } from "./flows/stored-form.js";
 import { flowVersionId } from "./flows/version-id.js";
@@ -25,6 +26,7 @@ const object = z.record(z.string(), z.unknown());
 
 export const FLOW_STAGE_KINDS = ["enter", "outcome", "refused", "move", "override", "release", "cap"] as const;
 export const FLOW_PROPOSAL_DECISIONS = ["adopted", "published", "dismissed"] as const;
+export const REVIEW_VERDICTS = ["pass", "changes"] as const;
 /** The five answers to a review finding, as the findings rules name them. */
 export const FINDING_DISPOSITIONS = ["fix-here", "blocker", "follow-up", "independent", "note-only"] as const;
 
@@ -98,7 +100,7 @@ export const FLOW_PAYLOADS = {
     at: instant,
   }),
   flowRecord: z.discriminatedUnion("type", [
-    record("review", { reviewer: id, verdict: z.enum(["pass", "changes"]), findings: count, note: text.nullable() }),
+    record("review", { reviewer: id, verdict: z.enum(REVIEW_VERDICTS), findings: count, note: text.nullable() }),
     record("evidence", { command: text, exitCode: z.number().int().safe(), summary: text.nullable() }),
     record("finding", { reviewId: id, number: count, disposition: z.enum(FINDING_DISPOSITIONS), ticket: id.nullable(), note: text.nullable() }),
   ]),
@@ -219,6 +221,20 @@ export function insertFlowRow<E extends FlowEntity>(db: DatabaseSync, entity: E,
   const columns = [...keyed, ...fields.map(column)];
   stmt(db, `INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
     .run(...keyed.map(() => entityId), ...fields.map((field) => encode(entity, field, (payload as Record<string, unknown>)[field])));
+}
+
+/**
+ * Say on the ticket's timeline that a record was written, on the device that wrote it and on each
+ * that applies it: keyed by the record, so it is said once, and dated by it. Its long texts stay on
+ * the record.
+ */
+export function writeRecordEvent(db: DatabaseSync, recordId: string, record: FlowPayload<"flowRecord">, originDevice: string | null): void {
+  const { identifier } = stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(record.issueId) as { identifier: string };
+  const { command: _command, summary: _summary, note: _note, ...facts } = record.data as Record<string, unknown>;
+  writeEventRow(db, {
+    kind: `${record.type}_recorded`, issueId: record.issueId, actor: record.actor, payload: { identifier, recordId, ...facts },
+    dedupKey: `flow_record:${recordId}`, createdAt: record.at, originDevice,
+  });
 }
 
 /** Write the fields `change` names. */

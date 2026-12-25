@@ -72,6 +72,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { reviewedSince } from "./flow-evidence.js";
 import { mainLineGuardGap, mainLineMoves, mainLineSnapshot } from "./main-line-guard.js";
 import { acquireDriverLock, clearDriver, ensureRunDirectory, groupAlive, readDriver, writeDriver, type DriverRecord } from "./run-attachment.js";
 import { buildBrief, type DriveFinish } from "./run-brief.js";
@@ -501,13 +502,8 @@ function outcomeOf(
    * handed its ticket on without recording its review (`review: ...`) did not finish the
    * job it was given, whatever state it left the ticket in. Green gates are not evidence.
    */
-  const bodies = store.db
-    // Anyone's: the brief lets the session hand the review to a separate reviewer. Only this
-    // session's, read in SQL, however many comments came before it.
-    .prepare("SELECT body FROM comments WHERE issue_id = ? AND deleted_at IS NULL AND created_at >= ?")
-    .all(issue.id, sessionStartedAt) as Array<{ body: string }>;
-  const reviewed = bodies.some((comment) => /^\s*review:/i.test(comment.body));
-  if (!reviewed) {
+  // Anyone's: the brief lets the session hand the review to a separate reviewer.
+  if (!reviewedSince(store.db, issue.id, sessionStartedAt)) {
     return { outcome: "failed", reason: `no_review: the session handed ${ref} on without a "review: ..." comment` };
   }
   if (!checkpointedSince(store, issue.id, sessionStartedAt)) {

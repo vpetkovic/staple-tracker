@@ -220,6 +220,12 @@ export function describeEvent(
       return { kind: "lifecycle", summary: "added it to the queue" };
     case "queue_dequeued":
       return { kind: "lifecycle", summary: "took it off the queue" };
+    case "review_recorded":
+      return { kind: "lifecycle", summary: payload.verdict === "pass" ? "recorded a review: pass" : "recorded a review: changes needed" };
+    case "evidence_recorded":
+      return { kind: "lifecycle", summary: payload.exitCode === 0 ? "recorded a check that passed" : `recorded a check that failed (exit ${String(payload.exitCode)})` };
+    case "finding_recorded":
+      return { kind: "lifecycle", summary: `answered finding ${String(payload.number)} of a review: ${String(payload.disposition).replace("-", " ")}` };
     case "file_attached": {
       const name = asString(payload.filename);
       return { kind: "lifecycle", summary: name ? `attached ${name}` : "attached a file" };

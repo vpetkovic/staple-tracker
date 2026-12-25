@@ -1339,6 +1339,17 @@ Flow
               --branch, record the branch too. The holder's moves out of
               active work (but cancel) and release are refused until it is
               current. See staple checkpoint --help
+  flow review <ref> --verdict pass|changes --reviewer <id> --findings N [-m TEXT]
+              record a review of the ticket's work; anyone may, not only its
+              holder. Prints the review's id, which its findings name
+  flow evidence <ref> --command TEXT --exit N --summary TEXT
+              record a check that was run and what it returned
+  flow finding <ref> --review <id> --n K --disposition D [--ticket REF] [-m TEXT]
+              record how finding K of that review was answered. D: fix-here,
+              blocker, follow-up, independent or note-only; the middle three may
+              name the ticket it was filed as. Answered again, it is another
+              record. All three are stamped with the agent session that writes
+              them, hashed, and are listed by staple show
   release <ref> [--agent A] [--if-stale <dur>]
               give a claim back -> todo; --if-stale frees a claim whose holder
               has been silent at least <dur> (any caller)
@@ -2288,6 +2299,10 @@ async function main() {
         for (const file of ctx.attachments) {
           console.log(`  ${file.filename}  ${file.mediaType}  ${file.size}  ${file.byteSync}  ${file.sha256}`);
         }
+      }
+      if (ctx.flowRecords) {
+        const { recordLines } = await import("./commands/flow-records.js");
+        console.log(`\nreviews and checks:\n${recordLines(ctx.flowRecords).join("\n")}`);
       }
       if (ctx.comments.length) {
         const page = ctx.commentPage;
@@ -3441,6 +3456,14 @@ async function main() {
     case "integrations": {
       const { runIntegrationsCommand } = await import("./commands/integrations.js");
       return runIntegrationsCommand(rest);
+    }
+
+    /** `staple flow` — a ticket's reviews, checks and findings (src/commands/flow-records.ts). */
+    case "flow": {
+      const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
+      const [verb, ...args] = rest;
+      if (isFlowRecordVerb(verb)) return runFlowRecordCommand(verb, args);
+      throw new StapleError("validation", `${verb === undefined ? "staple flow needs a subcommand" : `Unknown subcommand "${verb}"`}. Use: review, evidence, finding. See staple flow --help.`);
     }
 
     case "branch": {

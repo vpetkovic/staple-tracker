@@ -14,7 +14,7 @@ import { agentName, bridgeIdentity } from "./acp.js";
 import { withSessionLock } from "./hook-pairing.js";
 import { HOOK_PROVIDERS, sessionIdsFromEnv } from "./run-hook-providers.js";
 import type { WorkspaceStore } from "./store.js";
-import { observedBinding, type AttemptOptions } from "./telemetry/attempts.js";
+import { HARNESS_PROVIDER, observedBinding, type AttemptOptions } from "./telemetry/attempts.js";
 import { latestSessionOf } from "./telemetry/attempt-records.js";
 import { sessionRefOf } from "./telemetry/formats.js";
 
@@ -60,6 +60,27 @@ export function identityOptions(reported: IdentityOptions = {}, { clientName, en
     ...(harness !== undefined ? { harness } : {}),
     ...reported,
   };
+}
+
+/** Whose models a harness runs, where it runs one provider's. Gemini CLI says nothing about who is billed, so attempts leave it out. */
+const MODEL_PROVIDER = new Map([...HARNESS_PROVIDER, ["gemini", "google"]]);
+
+/** The session a record was written in, with its provider and model where they are known. */
+export interface SessionStamp {
+  session: string | null;
+  provider: string | null;
+  model: string | null;
+}
+
+/**
+ * The stamp for a record this process writes. All null when no session is known: a harness
+ * named without one vouches for nothing. A sub-agent inherits its parent's variables, so both
+ * stamp alike.
+ */
+export function sessionStamp(source: IdentitySource = {}): SessionStamp {
+  const { harness, sessionRef, provider, model } = identityOptions({}, source);
+  if (harness === undefined || sessionRef === undefined) return { session: null, provider: null, model: null };
+  return { session: sessionRef, provider: provider ?? MODEL_PROVIDER.get(harness) ?? null, model: model ?? null };
 }
 
 /**

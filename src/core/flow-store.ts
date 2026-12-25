@@ -7,7 +7,7 @@
  * several of them is one mutation.
  */
 import {
-  flowVersions, insertFlowRow, parseFlowPayload, readFlow, readFlowRow, samePayload, ticketFlowState, updateFlowRow, versionEntityId,
+  flowVersions, insertFlowRow, parseFlowPayload, readFlow, readFlowRow, samePayload, ticketFlowState, updateFlowRow, versionEntityId, writeRecordEvent,
   type FlowEntity, type FlowPayload, type FlowVersion, type FlowView, type TicketFlowState, type WithId,
 } from "./flow-records.js";
 import { flowVersionId } from "./flows/version-id.js";
@@ -74,7 +74,11 @@ export function addStageEntry(store: WorkspaceStore, entry: NewRow<FlowPayload<"
 }
 
 export function addFlowRecord(store: WorkspaceStore, entry: NewRow<FlowPayload<"flowRecord">>, actor: string): WithId<FlowPayload<"flowRecord">> {
-  return append(store, "flowRecord", entry, actor);
+  return store.journaled(() => {
+    const { id, ...record } = append(store, "flowRecord", entry, actor);
+    writeRecordEvent(store.db, id, record as FlowPayload<"flowRecord">, store.journal.deviceIdentity());
+    return { id, ...record } as WithId<FlowPayload<"flowRecord">>;
+  });
 }
 
 /**
