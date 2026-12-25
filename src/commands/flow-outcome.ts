@@ -7,12 +7,11 @@ import { parseArgs } from "node:util";
 import { allowRound, recordOutcome, type OutcomeRecorder, type RecordedOutcome } from "../core/flow-outcomes.js";
 import { notifyHubResolvedSafe } from "../core/hub.js";
 import { acknowledgeRenumbers } from "../core/identifier-moves.js";
-import { IntegrationOperations } from "../core/integrations/operations.js";
-import { hubWorkspaces } from "../core/integrations/mapping.js";
 import { sessionStamp } from "../core/session-identity.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
+import { integrationsOf } from "./branch.js";
 import { writer } from "./plan.js";
 
 const USAGE = {
@@ -23,17 +22,7 @@ export type FlowOutcomeVerb = keyof typeof USAGE;
 export const isFlowOutcomeVerb = (verb: string): verb is FlowOutcomeVerb => Object.hasOwn(USAGE, verb);
 
 /** What this process knows of whoever runs it, for a write that carries an outcome. */
-export function cliRecorder(store: WorkspaceStore, actor: string): OutcomeRecorder {
-  const opened = new Map([[store.slug, store]]);
-  const workspaces = () => {
-    try {
-      return hubWorkspaces((slug) => opened.get(slug) ?? opened.set(slug, resolveWorkspace({ ws: slug }).store).get(slug)!);
-    } catch {
-      return [{ slug: store.slug, store }];
-    }
-  };
-  return { actor, stamp: () => sessionStamp(), operations: () => new IntegrationOperations(store, { workspaces }) };
-}
+export const cliRecorder = (store: WorkspaceStore, actor: string): OutcomeRecorder => ({ actor, stamp: () => sessionStamp(), operations: () => integrationsOf(store) });
 
 export async function runFlowOutcomeCommand(verb: FlowOutcomeVerb, rest: string[]): Promise<void> {
   const { values, positionals } = parseArgs({

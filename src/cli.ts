@@ -3552,7 +3552,7 @@ async function main() {
     }
 
     case "branch": {
-      const { runBranchCommand, branchText } = await import("./commands/branch.js");
+      const { runBranchCommand, branchText, integrationsOf } = await import("./commands/branch.js");
       if (asksForHelp(rest)) return runBranchCommand(rest);
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: {
         ...common, base: { type: "string" }, clear: { type: "boolean" }, discover: { type: "boolean" },
@@ -3567,15 +3567,7 @@ async function main() {
       const result = setTicketBranch(store, ref, { branch: values.clear ? null : name!, base: values.base }, agentName());
       let discovery = null;
       if (values.discover) {
-        const { IntegrationOperations } = await import("./core/integrations/operations.js");
-        const { hubWorkspaces } = await import("./core/integrations/mapping.js");
-        const opened = new Map([[store.slug, store]]);
-        const workspaces = () => {
-          try {
-            return hubWorkspaces(slug => opened.get(slug) ?? opened.set(slug, resolveWorkspace({ ws: slug }).store).get(slug)!);
-          } catch { return [{ slug: store.slug, store }]; }
-        };
-        const { linked, refreshed, failures, note } = await new IntegrationOperations(store, { workspaces }).discover({ ref, actor: agentName() });
+        const { linked, refreshed, failures, note } = await integrationsOf(store).discover({ ref, actor: agentName() });
         discovery = { linked, refreshed, failures, note };
       }
       const issue = store.getIssue(ref);
