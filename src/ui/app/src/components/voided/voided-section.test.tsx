@@ -43,6 +43,11 @@ describe("the voided records", () => {
     expect(voidedIdeas([{ workspace: "app", plan }]).map((entry) => [entry.ref, entry.with])).toEqual([["I-APP-4", null], ["APP-9", "I-APP-4"]]);
   });
 
+  it("list the epics with no idea behind them where Features asks for them", () => {
+    const plan = { enabled: true, ideas: [], voidedEpics: [{ id: "e", identifier: "APP-20", title: "Wrong epic", voided: mark("e", NEW) }] } as unknown as PlanData;
+    expect(voidedIdeas([{ workspace: "app", plan }])).toMatchObject([{ ref: "APP-20", title: "Wrong epic", workspace: "app", with: null }]);
+  });
+
   it("are found by number, title, reason or person", () => {
     const entries = voidedTickets(ROWS);
     const refs = (typed: string) => matching(entries, typed).map((entry) => entry.ref);

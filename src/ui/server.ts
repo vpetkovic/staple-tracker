@@ -235,7 +235,7 @@ import { usagePollingStatus } from "../core/telemetry/polling/run.js";
 import { proxySourcesStatus, runProxyPollers, testProxyConnection } from "../core/telemetry/polling/cliproxy-run.js";
 import { deleteProxySource, hasProxyKey, saveProxySource } from "../core/telemetry/proxy-sources.js";
 import { PROMOTED_KIND, hideDraftIdentifiers } from "../core/plan.js";
-import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures } from "../core/plan-store.js";
+import { horizonTreeRecords, RAIL_FEATURE_LIMIT, type PlanStore, type PlanView, type PlainEpicFeature, type StartedFeature, type StartedFeatures, type VoidedEpic } from "../core/plan-store.js";
 import { workspaceRootOf } from "../core/plan-discovery.js";
 import { assertFeatureGate, featureGate } from "../core/labs-gates.js";
 import { LabsRunningValues, labsReport, noteLabsServed, writeLabFlag } from "../core/labs-report.js";
@@ -2320,8 +2320,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    *   newest activity first, `{ features, more }`; with `scope=all` across every workspace, each
    *   naming its `workspace`.
    *
-   * `voided=1` lists each plan's voided records instead of the rest, as on the plain read; a
-   * summary never counts one.
+   * `voided=1` lists each plan's voided records instead of the rest, as on the plain read, and its
+   * voided plain epics (`voidedEpics`) in place of the features; a summary never counts one.
    */
   function unifiedPlan(url: URL): unknown {
     // An empty parameter is one left out, as everywhere else the page's query strings reach.
@@ -2353,10 +2353,11 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     return url.searchParams.get("voided") === "1";
   }
 
-  /** A workspace's plan with its plain epics as features, while planning is set up there. */
-  function planWithFeatures(plan: PlanStore, voided = false): PlanView | (PlanView & { features: PlainEpicFeature[] }) {
+  /** A workspace's plan with its plain epics as features, while planning is set up there; with `voided`, the voided ones (`voidedEpics`) instead. */
+  function planWithFeatures(plan: PlanStore, voided = false): PlanView & { features?: PlainEpicFeature[]; voidedEpics?: VoidedEpic[] } {
     const view = plan.view({ voided });
-    return view.enabled ? { ...view, features: voided ? [] : plan.plainEpics() } : view;
+    if (!view.enabled) return view;
+    return voided ? { ...view, features: [], voidedEpics: plan.voidedEpics() } : { ...view, features: plan.plainEpics() };
   }
 
   /**

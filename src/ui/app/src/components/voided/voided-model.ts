@@ -19,9 +19,11 @@ export function voidedTickets(rows: readonly IssueRow[]): VoidedEntry[] {
 
 export function voidedIdeas(plans: ReadonlyArray<{ workspace: string; plan: PlanData }>): VoidedEntry[] {
   return inOrder(
-    plans.flatMap(({ workspace, plan }) =>
-      plan.ideas.flatMap((idea) => (idea.voided ? [{ id: idea.id, workspace, ref: idea.identifier ?? idea.number ?? idea.id, title: idea.title, voided: idea.voided }] : [])),
-    ),
+    plans.flatMap(({ workspace, plan }) => [
+      ...plan.ideas.flatMap((idea) => (idea.voided ? [{ id: idea.id, workspace, ref: idea.identifier ?? idea.number ?? idea.id, title: idea.title, voided: idea.voided }] : [])),
+      // Features lists the epics with no idea behind them too, so their voided ones are here with it.
+      ...(plan.voidedEpics ?? []).map((epic) => ({ id: epic.id, workspace, ref: epic.identifier, title: epic.title, voided: epic.voided })),
+    ]),
   );
 }
 

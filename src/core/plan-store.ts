@@ -534,6 +534,16 @@ export interface PlainEpicFeature {
   lastActivityAt: string;
   createdAt: string;
   updatedAt: string;
+  /** Present on one voided on another device while it was worked on here: listed all the same, and nothing may be written to it. */
+  voided?: VoidMark;
+}
+
+/** A voided plain epic, as `PlanStore.voidedEpics` lists it: it stands nowhere, so it has no state or progress to say. */
+export interface VoidedEpic {
+  id: string;
+  identifier: string;
+  title: string;
+  voided: VoidMark;
 }
 
 /**
@@ -820,6 +830,10 @@ interface WorkRow {
   plan_horizon_id: string | null;
   /** Who holds it checked out, or null: a claimed ticket is work moving (`allStartedFeatures`). */
   checkout_agent: string | null;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  void_root: string | null;
 }
 
 const RANK_STEP = 1024;
@@ -1443,6 +1457,18 @@ export class PlanStore {
   }
 
   /**
+   * The voided plain epics, oldest first: what Features' Show voided lists beside the voided plan
+   * records (`view`, `voided`), since no feature list holds one. [] while planning is not set up.
+   */
+  voidedEpics(): VoidedEpic[] {
+    if (!this.enabled()) return [];
+    return (this.store.stmt(`SELECT id, identifier, title, voided_at, voided_by, void_reason, void_root FROM issues
+        WHERE kind = ? AND plan_maturity IS NULL AND ${voidedSql(this.db)} ORDER BY created_at, id`)
+      .all(PROMOTED_KIND) as Array<Pick<PlanRow, "id" | "identifier" | "title" | "voided_at" | "voided_by" | "void_reason" | "void_root">>)
+      .map((row) => ({ id: row.id, identifier: row.identifier, title: row.title, voided: voidMark(row).voided! }));
+  }
+
+  /**
    * An epic's state as a feature with no plan record (`PlainEpicState`): what its detail says while
    * the unified workflow is on, so its page and drawer read the state the Roadmap lists. One read of
    * the epic and the tickets beneath it (as `work()` reads them: the plan's own kinds left out, and
@@ -1513,6 +1539,7 @@ export class PlanStore {
         lastActivityAt: this.lastActivity([row.id], work, row.updated_at),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        ...voidMark(row),
       };
     });
   }
@@ -1754,7 +1781,7 @@ export class PlanStore {
    * that sits there all the same names the nearest ancestor that stands as its parent.
    */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]>; voided: Map<string, string | null> } {
-    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, ${voidedSql(this.db)} AS hidden FROM issues`)
+    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as unknown as Array<WorkRow & { hidden: number }>;
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
@@ -2278,7 +2305,7 @@ export class PlanStore {
         nextStep: steps.get(row.id) ?? this.uncarriedClassifyStep(facts, row, state),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
-        ...(row.voided_at === null ? {} : { voided: { at: row.voided_at, by: row.voided_by, reason: row.void_reason, root: row.void_root ?? row.id } }),
+        ...voidMark(row),
       };
     });
   }
@@ -4200,6 +4227,11 @@ function taskContextDocument(epicTitle: string, ideaNumber: string | null, secti
 function blockerRef(id: string, view: IdeaView | undefined): BlockerRef {
   if (view === undefined) return { id, number: null, identifier: null, title: "Missing: this record is no longer on this device", state: null, missing: true };
   return { id, number: view.number, identifier: view.identifier, title: view.title, state: view.state, missing: false };
+}
+
+/** What a row says of its void, for a view to spread; nothing on one that is not voided. */
+function voidMark(row: { id: string; voided_at: string | null; voided_by: string | null; void_reason: string | null; void_root: string | null }): { voided?: VoidMark } {
+  return row.voided_at === null ? {} : { voided: { at: row.voided_at, by: row.voided_by, reason: row.void_reason, root: row.void_root ?? row.id } };
 }
 
 /** The nearest ancestor that is not voided, from a parent and the voided records with what is above each. */

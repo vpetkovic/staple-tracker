@@ -292,6 +292,21 @@ describe("horizons and epics", () => {
     expect(titles(plan.startedFeatures().features)).toEqual(["Filed meanwhile"]);
   });
 
+  it("lists the voided plain epics apart, and marks one that is worked on all the same where it stands", () => {
+    const [wrong, busy] = [task("Wrong", { kind: "epic" }), task("Busy", { kind: "epic" })];
+    const promoted = idea("Was an idea");
+    plan.promote(promoted.id, VP, PERSON);
+    task("Kept", { kind: "epic" });
+    for (const id of [wrong.id, busy.id, promoted.id]) voidedElsewhere(id);
+    store.db.prepare("UPDATE issues SET status = 'in_progress' WHERE id = ?").run(busy.id);
+    // The one that was an idea is a plan record, which the plan's own voided list holds.
+    expect(plan.voidedEpics()).toEqual([{ id: wrong.id, identifier: wrong.identifier, title: "Wrong", voided: { at: "2026-12-01T00:00:00.000Z", by: VP, reason: "elsewhere", root: wrong.id } }]);
+    expect(titles(plan.view({ voided: true }).ideas)).toEqual(["Was an idea"]);
+    const features = plan.plainEpics();
+    expect(features.map((feature) => [feature.title, feature.voided?.reason])).toEqual([["Busy", "elsewhere"], ["Kept", undefined]]);
+    expect("voided" in features[1]!).toBe(false);
+  });
+
   it("lets a person schedule an epic a voided idea still claims", () => {
     const wrong = idea("Wrong");
     const epic = task("Epic", { kind: "epic" });
