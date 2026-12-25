@@ -63,7 +63,9 @@ export const URL_PARAMS = { ws: "ws", view: "view", text: "q", done: "done", foc
 export const GRAPH_PARAM = "graph";
 
 /** What the Flows page says of itself (lib/flows-place.ts): its workspace on All workspaces, the flow, and what is open. */
-export const FLOWS_PARAMS = { workspace: "workspace", flow: "flow", stage: "flow-stage", ticket: "flow-ticket" } as const;
+export const FLOWS_PARAMS = { workspace: "workspace", flow: "flow", stage: "stage", ticket: "ticket" } as const;
+/** A version waiting on a person, named by a link from the Inbox. The page keeps it in the address. */
+const FLOW_PROPOSAL_PARAM = "proposal";
 
 /** Every filter dimension id the address can carry. */
 function dimensionIds(): string[] {
@@ -137,7 +139,7 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   if (view !== "graph") params.delete(GRAPH_PARAM);
   if (view !== "plan") params.delete("plan-lens");
   // Leaving Flows takes its own along: `workspace` would narrow Analytics, which reads the same word.
-  if (view !== "flows" && viewFromSlug(before) === "flows") for (const key of Object.values(FLOWS_PARAMS)) params.delete(key);
+  if (view !== "flows" && viewFromSlug(before) === "flows") for (const key of [...Object.values(FLOWS_PARAMS), FLOW_PROPOSAL_PARAM]) params.delete(key);
   const extra = [...params.entries()];
   const next = new URLSearchParams();
   if (state.ws) next.set(URL_PARAMS.ws, state.ws);

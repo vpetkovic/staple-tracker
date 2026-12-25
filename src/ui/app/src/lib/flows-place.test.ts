@@ -34,7 +34,7 @@ describe("its address", () => {
 
   it("says the workspace only on All workspaces, where it is the page's own", () => {
     const written = withFlowsPlace(href, PLACE, true);
-    expect(new URL(written).search).toBe("?view=flows&token=t&workspace=harbor&flow=f-1&flow-ticket=HAR-4");
+    expect(new URL(written).search).toBe("?view=flows&token=t&workspace=harbor&flow=f-1&ticket=HAR-4");
     expect(readFlowsPlace(new URL(written).search)).toEqual(PLACE);
     expect(new URL(withFlowsPlace(written, { ...PLACE, ticket: null }, false)).search).toBe("?view=flows&token=t&flow=f-1");
   });
@@ -45,6 +45,10 @@ describe("its address", () => {
     const stays = withShellState(written, state("flows"));
     expect(readFlowsPlace(new URL(stays).search)).toEqual(PLACE);
     expect(readShellUrl(new URL(stays).search)).toMatchObject({ ws: "", view: "flows" });
+    // The Inbox links to a proposal, which stays for whatever reads it on the page.
+    const proposed = withShellState(withFlowsPlace(`${written}&proposal=p-1`, PLACE, true), state("flows"));
+    expect(new URL(proposed).searchParams.get("proposal")).toBe("p-1");
+    expect(new URL(withShellState(proposed, state("attention"))).search).toBe("?view=inbox&token=t");
     // Analytics narrows itself by the same word.
     expect(new URL(withShellState(written, state("analytics"))).search).toBe("?view=analytics&token=t");
     expect(new URL(withShellState("http://localhost/?view=analytics&workspace=harbor", state("analytics"))).search).toBe("?view=analytics&workspace=harbor");

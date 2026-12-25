@@ -119,7 +119,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
 
     await page.locator('[data-nav-item="view:analytics"]').click();
     await soon(() => param(page, "view")).toBe("analytics");
-    for (const name of ["workspace", "flow", "flow-stage"]) expect(param(page, name), name).toBeNull();
+    for (const name of ["workspace", "flow", "stage"]) expect(param(page, name), name).toBeNull();
     // It comes back to the workspace it was on, with nothing open.
     await page.locator('[data-nav-item="view:flows"]').click();
     await page.locator('[data-flows-workspace="harbor"]').waitFor();
@@ -137,7 +137,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
 
     await page.locator(`[data-flow-token="${refs["Approve me"]}"]`).click();
     await panel(page).getByText("Approve me").waitFor();
-    await soon(() => param(page, "flow-ticket")).toBe(refs["Approve me"]);
+    await soon(() => param(page, "ticket")).toBe(refs["Approve me"]);
     await soon(() => page.locator('[data-flow-way][data-strength="lit"]').evaluateAll((ways) => ways.map((each) => each.getAttribute("data-flow-way")).sort()))
       .toEqual(["build>checks:forward", "checks>review:forward", "review>approval:forward", "start>build:forward"]);
     // Every arrow that is drawn has its own head in the page.
@@ -155,7 +155,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.locator('[data-flow-stage="build"]').focus();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Enter");
-    await soon(() => param(page, "flow-stage")).toBe("checks");
+    await soon(() => param(page, "stage")).toBe("checks");
     expect(await panel(page).innerText()).toContain("Check · stage 2 of 4 · 0 tickets here");
     // The panel's title has the focus, and what opened it takes it back.
     expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-panel-title"))).toBe(true);
@@ -171,7 +171,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
   });
 
   it("opens a link to a ticket on the flow the ticket is on", async () => {
-    const { page, close } = await open(`ws=orchard&view=flows&flow-ticket=${refs["A bug"]}`);
+    const { page, close } = await open(`ws=orchard&view=flows&ticket=${refs["A bug"]}`);
     await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Bug fix");
     expect(await panel(page).innerText()).toContain("A bug");
     await close();

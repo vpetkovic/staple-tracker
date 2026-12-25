@@ -7655,14 +7655,16 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
 
       /**
-       * A person's decision at a stage: `POST /api/flow/record { ws?, ref, outcome, note?, allowRound?, stateVersion }`,
-       * and `POST /api/flow/allow-round { ws?, ref, note? }`. The page is a person, as it is for a gate.
+       * The outcome of a stage: `POST /api/flow/record { ws?, ref, outcome, stateVersion, note?,
+       * allowRound?, actor?, person? }`, and `POST /api/flow/allow-round { ws?, ref, note?, person? }`.
+       * `person: true` is the page saying a person pressed the button, as on `/api/flow/write`. Without
+       * it the write is `actor`'s, who is refused what a person decides.
        */
       if (url.pathname === "/api/flow/record" || url.pathname === "/api/flow/allow-round") {
         const body = await readBody(req);
         const { store } = handleFor(body.ws as string | undefined);
         const by = {
-          actor: personActor(body), person: { via: "flows" },
+          ...(body.person === true ? { actor: personActor(body), person: { via: "flows" } } : { actor: bodyActor(body) }),
           operations: () => new IntegrationOperations(store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }),
         };
         const ref = bodyText(body, "ref");

@@ -254,11 +254,14 @@ describe("over HTTP", () => {
       expect((await http("/api/flow/tickets?ws=orchard&since=yesterday")).body.message).toMatch(/since is a date/);
       const { ticket, decisions } = (await http(`/api/flow/trail?ws=orchard&ref=${id}`)).body.trail;
       expect(decisions).toHaveLength(2);
-      const decide = (body: object) => http("/api/flow/record", { ws: "orchard", ref: ticket.ref, stateVersion: ticket.stateVersion, actor: "Pat Example", ...body });
+      const decide = (body: object) => http("/api/flow/record", { ws: "orchard", ref: ticket.ref, stateVersion: ticket.stateVersion, actor: "Pat Example", person: true, ...body });
+      // A write that does not say a person made it is the agent's it names, whatever that name is.
+      expect((await decide({ outcome: "pass", person: undefined })).body.message).toMatch(/An agent cannot make it/);
+      expect((await http("/api/flow/allow-round", { ws: "orchard", ref: ticket.ref })).body.message).toMatch(/Only a person allows another round/);
       expect((await decide({ outcome: "send_back" })).body.message).toMatch(/Say what has to change/);
       expect((await decide({ outcome: "pass", stateVersion: 1 })).status).toBe(409);
       expect((await decide({ outcome: "send_back", note: "Again", allowRound: true })).body.message).toMatch(/Another one is allowed once it is at the cap/);
-      expect((await http("/api/flow/allow-round", { ws: "orchard", ref: ticket.ref })).body.message).toMatch(/Another one is allowed once it is at the cap/);
+      expect((await http("/api/flow/allow-round", { ws: "orchard", ref: ticket.ref, person: true })).body.message).toMatch(/Another one is allowed once it is at the cap/);
       expect((await decide({ outcome: "send_back", note: "Round the totals" })).body).toMatchObject({ stage: { name: "Build" }, round: 2 });
       expect((await http(`/api/flow/trail?ws=orchard&ref=${id}`)).body.trail.steps.at(-1)).toMatchObject({ outcome: "send_back", actor: "Pat Example", person: true, note: "Round the totals" });
       for (const route of ["/api/flow/record", "/api/flow/allow-round"]) expect((await http(route)).status).toBe(405);
