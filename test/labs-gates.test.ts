@@ -185,9 +185,13 @@ describe("the feature_off refusal", () => {
 });
 
 describe("the gate tables", () => {
-  it("gate the guided link tool on coordination", () => {
+  it("gate the guided link tool on coordination, and taking a document back on retraction", () => {
     // Read before any test in this file registers a fixture gate (tests in a file run in order).
-    expect(featureGates()).toEqual({ mcp: { link_tasks: "coordination", relate: "coordination" }, cli: {}, http: {} });
+    expect(featureGates()).toEqual({
+      mcp: { link_tasks: "coordination", relate: "coordination", revert_document: "retraction", retract_document: "retraction", restore_document: "retraction" },
+      cli: {},
+      http: {},
+    });
   });
 
   it("every entry names a registered flag that is not retired and declares the surface", () => {
