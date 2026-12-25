@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { action, ApiError } from "@/lib/api";
+import { action, ApiError, REVISION_CONFLICT_CODE } from "@/lib/api";
 import { labEnabled } from "@/lib/labs";
 import { useOptionalSession } from "@/lib/session";
 import type { RetractedDocument } from "@/lib/types";
@@ -99,11 +99,11 @@ export function TakeBackDialog({
     } catch (caught) {
       // AuthError never lands here: the api client hands those to the shell.
       setError(
-        caught instanceof ApiError
-          ? caught.retryable
-            ? `${caught.message} Close this, read the document again, then decide.`
-            : caught.message
-          : String(caught),
+        !(caught instanceof ApiError)
+          ? String(caught)
+          : caught.code === REVISION_CONFLICT_CODE
+            ? "Somebody wrote a newer revision while this was open. Nothing was changed: close this, read it, then decide."
+            : caught.message,
       );
       setBusy(false);
     }

@@ -345,14 +345,20 @@ export function buildTimeline(input: {
   for (const revision of input.revisions) {
     const id = `${revision.key}@${revision.revision}`;
     const isCheckpoint = revision.key === worklogKey;
-    const written = revision.retracted ? retractedWords(revision.key, revision.changeSummary) : (revision.changeSummary ?? `wrote ${revision.key}`);
+    const written = revision.changeSummary ?? `wrote ${revision.key}`;
     entries.push({
       id: `revision:${id}`,
-      kind: isCheckpoint ? "checkpoint" : "revision",
       at: revision.createdAt,
       actor: revision.author ?? revisionActors.get(id) ?? null,
-      summary: isCheckpoint ? `checkpoint · ${written}` : written,
-      chips: [`${revision.key} r${revision.revision}`],
+      // A retraction is what happened to the document, not one more edit of it: a row of its own,
+      // never folded into "updated 3 revisions".
+      ...(revision.retracted
+        ? { kind: "lifecycle" as const, summary: retractedWords(revision.key, revision.changeSummary) }
+        : {
+            kind: isCheckpoint ? ("checkpoint" as const) : ("revision" as const),
+            summary: isCheckpoint ? `checkpoint · ${written}` : written,
+            chips: [`${revision.key} r${revision.revision}`],
+          }),
       document: { key: revision.key, revision: revision.revision },
       ...(revisionMembers.has(id) ? { member: revisionMembers.get(id)! } : {}),
       // Same slot as any revision: promotion changes how a row reads, not when it

@@ -7,7 +7,7 @@
  * kind nobody has written yet still produces a row.
  */
 import { describe, expect, it } from "vitest";
-import { buildTimeline, dayLabel, describeEvent, groupByDay, humanizeStatus } from "../src/ui/app/src/detail/timeline.js";
+import { buildTimeline, dayLabel, describeEvent, foldTimelineRuns, groupByDay, humanizeStatus } from "../src/ui/app/src/detail/timeline.js";
 import type { DocumentRevision, IssueComment, StapleEvent } from "../src/ui/app/src/lib/types.js";
 
 const comment = (id: string, at: string, body: string, author = "vpetkovic"): IssueComment => ({
@@ -389,5 +389,10 @@ describe("a document taken back", () => {
     const summaries = (revisions: DocumentRevision[]) => buildTimeline({ comments: [], events, revisions: revisions as never }).map((entry) => entry.summary);
     expect(summaries([])).toEqual(["retracted plan: wrong ticket", "restored plan"]);
     expect(summaries([revision(1, at(0), "first"), retraction, revision(3, at(2), "restore revision 1", "vp")])).toEqual(["first", "retracted plan: wrong ticket", "restore revision 1"]);
+  });
+
+  it("is never folded into the edits around it", () => {
+    const entries = buildTimeline({ comments: [], events: [], revisions: [revision(1, at(0), "first", "vp"), retraction] as never });
+    expect(foldTimelineRuns(entries).map((run) => run.summary)).toEqual(["first", "retracted plan: wrong ticket"]);
   });
 });
