@@ -8,10 +8,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
 import {
-  insertFlowRow, parseFlowPayload, readFlowRow, samePayload, settlePublication, updateFlowRow,
+  insertFlowRow, parseFlowPayload, readFlowRow, samePayload, settlePublication, updateFlowRow, versionMatches,
   type FlowEntity, type FlowPayload, type FlowVersion,
 } from "../flow-records.js";
 import { ReferentMissing, type ApplyInput } from "./apply.js";
+import { holderYields } from "./claims.js";
+import { settleFlowPayload } from "./flow-fold.js";
 
 type FlowInput = ApplyInput & { readonly entity: FlowEntity };
 
@@ -20,7 +22,7 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
   const held = readFlowRow(db, entity, entityId);
   if ((entity === "flow" || entity === "flowProposal") && (input.verb === "create" || input.verb === "update")) {
     if (held !== null) {
-      updateFlowRow(db, entity, entityId, parseFlowPayload(entity, entityId, input.payload, true));
+      updateFlowRow(db, entity, entityId, settledUpdate(entity, input));
       return true;
     }
     // An edit whose create has not arrived, from the tail or as a snapshot folds it.
@@ -31,6 +33,11 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
   if (input.verb !== "create") return false;
 
   const payload = parseFlowPayload(entity, entityId, input.payload);
+  // The service refuses one of these. Met in a log anyway, it is set aside where `cloud status`
+  // names it: applied, a pin would read another text, and thrown, no device could sync past it.
+  if (entity === "flowVersion" && !versionMatches(entityId, payload as FlowVersion)) {
+    throw new ReferentMissing(`a stored form that hashes to flow version ${entityId}`);
+  }
   if (held === null) {
     const issueId = "issueId" in payload ? payload.issueId : null;
     if (issueId !== null && !db.prepare("SELECT 1 FROM issues WHERE id = ?").get(issueId)) {
@@ -40,8 +47,25 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
     return true;
   }
   if (entity === "flowVersion") return settlePublication(db, held as FlowVersion, payload as FlowVersion);
-  if (!samePayload(held, payload)) flagRefusedHistory(db, input, held as FlowPayload<"flowStage" | "flowRecord">);
+
+  /**
+   * One history id written twice: the first in the log stands on every device. So a row of this
+   * device's own yields to one the log holds ahead of it, and a snapshot is the log's word. This
+   * device's own comes back later in the log, over the row it yielded to, and is refused then.
+   */
+  if (samePayload(held, payload)) return false;
+  if (input.read !== undefined || holderYields(db, entity, entityId, ["issueId"], input.seq ?? null)) {
+    updateFlowRow(db, entity, entityId, payload);
+    return true;
+  }
+  const mine = held as FlowPayload<"flowStage" | "flowRecord">;
+  if (!samePayload(mine, { ...payload, at: mine.at })) flagRefusedHistory(db, input, mine);
   return false;
+}
+
+/** What an operation may write over a flow or a proposal held here. A create carries them whole. */
+function settledUpdate(entity: "flow" | "flowProposal", { entityId, verb, payload }: ApplyInput): Record<string, unknown> {
+  return parseFlowPayload(entity, entityId, settleFlowPayload(entity, verb, {}, { ...payload }), true);
 }
 
 /** Two rows under one id: the held one stands, and the ticket's timeline says another was refused. */

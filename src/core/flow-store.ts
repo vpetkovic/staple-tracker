@@ -35,16 +35,16 @@ export function updateFlow(store: WorkspaceStore, flowId: string, change: Partia
   });
 }
 
-/** Keep a published text. The same text again is the version the flow already has. */
+/** Keep a published text, and return it as {@link flowVersions} lists it. The same text again is the version the flow already has. */
 export function addFlowVersion(store: WorkspaceStore, input: Pick<FlowVersion, "flowId" | "stored" | "note">, actor: string): FlowVersion {
   return store.journaled(() => {
     const versionId = flowVersionId(input.stored);
     const entityId = versionEntityId(input.flowId, versionId);
-    const held = readFlowRow(store.db, "flowVersion", entityId);
-    if (held) return held;
-    const number = flowVersions(store.db, input.flowId).length + 1;
-    const { id: _, ...version } = create(store, "flowVersion", entityId, { ...input, versionId, number, author: actor, publishedAt: store.journal.mutationAt() }, actor);
-    return version;
+    if (readFlowRow(store.db, "flowVersion", entityId) === null) {
+      const number = flowVersions(store.db, input.flowId).length + 1;
+      create(store, "flowVersion", entityId, { ...input, versionId, number, author: actor, publishedAt: store.journal.mutationAt() }, actor);
+    }
+    return flowVersions(store.db, input.flowId).find((version) => version.versionId === versionId)!;
   });
 }
 
@@ -93,7 +93,7 @@ export function setTicketFlow(
     }
     const state: TicketFlowState = { ...next, flowStateVersion: (held.flowStateVersion ?? 0) + 1 };
     store.db.prepare(`UPDATE issues SET flow_id = ?, flow_version_id = ?, flow_stage = ?, flow_round = ?, flow_cap_extra = ?,
-        flow_state_version = ?, updated_at = ? WHERE id = ?`)
+        flow_state_version = ?, flow_status = status, updated_at = ? WHERE id = ?`)
       .run(state.flowId, state.flowVersionId, state.flowStage, state.flowRound, state.flowCapExtra, state.flowStateVersion, store.journal.mutationAt(), issueId);
     store.journal.record({ entity: "issue", entityId: issueId, verb: "update", payload: { ...state }, actor });
     return state;
@@ -121,7 +121,7 @@ function append<E extends "flowStage" | "flowRecord">(store: WorkspaceStore, ent
   return store.journaled(() => {
     const held = readFlowRow(store.db, entity, id);
     if (held === null) return create(store, entity, id, { ...fields, actor, at: store.journal.mutationAt() }, actor);
-    if (!samePayload(held, { ...fields, actor, at: held.at })) {
+    if (!samePayload(held, parseFlowPayload(entity, id, { ...fields, actor, at: held.at }))) {
       throw new StapleError("conflict", `History is never rewritten: "${id}" already holds something else.`);
     }
     return { id, ...held };
