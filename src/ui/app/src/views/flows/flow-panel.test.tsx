@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { FlowTicket, FlowTrail } from "../../../../../core/flow-tickets";
 import { serializeFlow } from "../../../../../core/flows/stored-form";
 import { oneLine } from "../../../../../../test/flow-fixtures";
-import { TicketView } from "./FlowPanel";
+import { TicketView } from "@/components/flows/TicketView";
 
 const now = Date.parse("2026-12-11T14:00:00.000Z");
 const ticket: FlowTicket = {

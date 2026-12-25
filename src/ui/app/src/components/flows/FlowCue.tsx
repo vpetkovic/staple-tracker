@@ -3,18 +3,33 @@
  * the round past the first, and the version while a newer one is published. The pip it is at is larger
  * and in the state's colour, or a ring while nobody holds the ticket.
  */
-import type { FlowTicket } from "../../../../../core/flow-tickets";
+import type { FlowPlace } from "../../../../../core/flow-rows";
 import { cn } from "@/lib/utils";
-import { stateSentence } from "./flow-words";
+import { placeWords, roundWords, stateSentence, versionTag } from "./ticket-words";
 import "./flows.css";
 
-export function FlowCue({ ticket, name = true, className }: { ticket: FlowTicket; name?: boolean; className?: string }) {
+/** The cue as a sentence: "Build, stage 1 of 4, round 2 of 3, on v1, claude is working". */
+export const cueWords = (ticket: FlowPlace): string => [
+  ticket.stage.name, placeWords(ticket), ticket.round > 1 && roundWords(ticket), ticket.newer && ticket.version.number !== null && `on ${versionTag(ticket.version)}`, stateSentence(ticket),
+].filter(Boolean).join(", ");
+
+export function FlowCue({ ticket, name = true, older = true, among, className }: {
+  ticket: FlowPlace;
+  name?: boolean;
+  /** The version, while a newer one is published. */
+  older?: boolean;
+  /**
+   * On a row: the names of the flow's stages. The cue is then as wide at each of them, with room for the
+   * round, so nothing beside it moves when the ticket does. Whatever it is drawn in says its words.
+   */
+  among?: readonly string[];
+  className?: string;
+}) {
   const { place, stage, state, round, cap, version, newer } = ticket;
-  const words = [
-    stage.name, place && `stage ${place.index} of ${place.count}`, round > 1 && `round ${round}${cap === null ? "" : ` of ${cap}`}`, newer && version.number !== null && `on v${version.number}`, stateSentence(ticket),
-  ].filter(Boolean).join(", ");
+  const pill = round > 1 ? <span className="staple-flow-round" data-at-cap={cap !== null && round >= cap ? "" : undefined}>r{round}</span> : null;
+  const words = cueWords(ticket);
   return (
-    <span className={cn("staple-flow-cue", className)} data-flow-cue="" data-state={state} role="img" aria-label={words} title={words}>
+    <span className={cn("staple-flow-cue", className)} data-flow-cue="" data-state={state} {...(among ? { "aria-hidden": true } : { role: "img", "aria-label": words, title: words })}>
       {place ? (
         <span className="staple-flow-pips">
           {Array.from({ length: place.count }, (_, index) => (
@@ -22,9 +37,9 @@ export function FlowCue({ ticket, name = true, className }: { ticket: FlowTicket
           ))}
         </span>
       ) : null}
-      {name ? <span className="staple-flow-cue-name">{stage.name}</span> : null}
-      {round > 1 ? <span className="staple-flow-round" data-at-cap={cap !== null && round >= cap ? "" : undefined}>r{round}</span> : null}
-      {newer && version.number !== null ? <span className="staple-flow-older">v{version.number}</span> : null}
+      {name ? <span className="staple-flow-cue-name" data-among={among?.join("\n")}><span>{stage.name}</span></span> : null}
+      {among && cap !== 1 ? <span className="staple-flow-round-room">{pill}</span> : pill}
+      {older && newer && version.number !== null ? <span className="staple-flow-older">{versionTag(version)}</span> : null}
     </span>
   );
 }

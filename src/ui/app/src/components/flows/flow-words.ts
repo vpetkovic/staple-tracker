@@ -8,8 +8,8 @@ import type { FlowTicket, FlowTicketState, TrailStep } from "../../../../../core
 import { conditionTest } from "../../../../../core/flows/conditions";
 import type { ConditionBlock, Flow, ListItem, OutcomeBlock, StageBlock } from "../../../../../core/flows/model";
 import { flowBlock, REVIEWER_INDEPENDENCE } from "../../../../../core/flows/registry";
+import { parseFlow } from "../../../../../core/flows/stored-form";
 import { outcomeLine, stageRole } from "../../../../../core/flows/validate";
-import { formatAgo } from "@/lib/claim";
 import { outcomeLabel, type EdgeLine, type FlowLayout } from "./flow-layout";
 
 const ICONS: Readonly<Record<string, LucideIcon>> = { "circle-dot": CircleDot, bot: Bot, "square-terminal": SquareTerminal, "scan-eye": ScanEye, user: User, "circle-check": CircleCheck };
@@ -19,6 +19,17 @@ export const stageIcon = (kind: string | null): LucideIcon => ICONS[(kind && flo
 
 /** A stage's own icon: an end that finishes a ticket as cancelled is not the check of one that is done. */
 export const iconOf = (stage: StageBlock): LucideIcon => (stage.kind === "end" && !stage.unknown && stage.fields.resolution === "cancelled" ? CircleX : stageIcon(stage.kind));
+
+/** The flow a text says, or null where there is none or a newer Staple wrote it. */
+export function readFlow(stored: string | null | undefined): Flow | null {
+  if (!stored) return null;
+  try {
+    const flow = parseFlow(stored);
+    return flow.raw === undefined ? flow : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The stages where work is done: what a ticket passes, and what a cue has a pip for. */
 export const workedStages = (flow: Flow): StageBlock[] => flow.stages.filter((stage) => stageRole(stage) === undefined);
@@ -93,25 +104,6 @@ export function whenWords(outcome: OutcomeBlock): string {
 // ----------------------------------------------------------------------- tickets
 
 export const STATE_WORDS: Readonly<Record<FlowTicketState, string>> = { needs_you: "Needs you", working: "Working", blocked: "Blocked", waiting: "Waiting", finished: "Finished today" };
-
-/** "4m", "2h", "3d": how long ago, or nothing for a time this page has not heard of. */
-export function timeIn(since: string | null, now: number): string {
-  return since === null ? "" : formatAgo(Math.max(0, Math.floor((now - Date.parse(since)) / 1000)));
-}
-
-export function holderWords(ticket: Pick<FlowTicket, "state" | "heldBy" | "waitsOn">): string {
-  if (ticket.state === "needs_you") return ticket.waitsOn ?? "A person";
-  if (ticket.state === "blocked") return ticket.waitsOn ? `Blocked on ${ticket.waitsOn}` : "Blocked";
-  return ticket.heldBy ?? (ticket.state === "waiting" ? "Nobody" : "");
-}
-
-/** What a ticket's state is, in a sentence without its time. */
-export function stateSentence(ticket: Pick<FlowTicket, "state" | "heldBy" | "waitsOn">): string {
-  if (ticket.state === "needs_you") return `waiting on ${ticket.waitsOn ?? "a person"}`;
-  if (ticket.state === "working") return `${ticket.heldBy} is working`;
-  if (ticket.state === "blocked") return ticket.waitsOn ? `blocked on ${ticket.waitsOn}` : "blocked";
-  return ticket.state === "waiting" ? "nobody holds it" : "finished";
-}
 
 /** A session, as short as a commit. */
 export const shortSession = (session: string): string => session.slice(0, 4);

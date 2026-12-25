@@ -580,48 +580,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Where the row stands in its flow: `Review 3/4`, the position tertiary; the accent when it is yours. */
-.staple-row-flow-stage {
-  display: inline-flex;
-  height: 20px;
-  max-width: 16ch;
-  min-width: 0;
-  align-items: center;
-  gap: 4px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-/* A button that opens its card on hover and focus: the foreground on hover, the ring on focus. */
-.staple-row-flow-stage:hover {
-  color: var(--foreground);
-}
-
-.staple-row-flow-stage:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
-.staple-row-flow-stage svg {
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-}
-
-.staple-row-flow-stage[data-flow-yours] {
-  color: var(--ds-blue-900);
-}
-
-.staple-row-flow-position {
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-
 /* The desktop pickup cue: the phone's plain pill, after the title; otherwise only words for a
    screen reader. Same look as `.staple-row-pickup-pill`. */
 .staple-row[data-desk] .staple-row-cue[data-desk-cue] {

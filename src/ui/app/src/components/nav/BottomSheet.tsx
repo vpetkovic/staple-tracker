@@ -21,6 +21,7 @@ export function BottomSheet({
   children,
   className,
   name,
+  onCloseAutoFocus,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -31,6 +32,8 @@ export function BottomSheet({
   className?: string;
   /** Written to `data-sheet`, the test and measurement hook. */
   name?: string;
+  /** Where the focus goes as it closes, when that is not what had it before. */
+  onCloseAutoFocus?: (event: Event) => void;
 }) {
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -39,6 +42,7 @@ export function BottomSheet({
         <DialogPrimitive.Content
           data-bottom-sheet
           data-sheet={name}
+          onCloseAutoFocus={onCloseAutoFocus}
           className={cn(
             "staple-sheet fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] flex-col rounded-t-2xl border-t bg-popover text-popover-foreground shadow-2xl outline-none",
             className,

@@ -117,25 +117,30 @@ describe("the collapse ladder — precedence as data", () => {
         id: plan.identifier,
         taskGlyph: plan.plainKindGlyph,
         milestone: plan.milestoneMark,
+        flow: plan.stageName ? "track+stage+round" : "track+round",
       };
     };
     expect(table(1440)).toEqual({
       layout: "line", labels: "pills", date: true, worklog: true, pr: "#n", claim: "pill+word",
       deps: "split", rollup: "bar+est", indent: "20px x6", cue: "words", stale: "sentence",
-      id: true, taskGlyph: true, milestone: true,
+      id: true, taskGlyph: true, milestone: true, flow: "track+stage+round",
     });
     expect(table(768)).toEqual({
       layout: "line", labels: "dots", date: false, worklog: false, pr: "glyph", claim: "pill",
       deps: "split", rollup: "bar+est", indent: "20px x6", cue: "words", stale: "short",
-      id: true, taskGlyph: true, milestone: true,
+      id: true, taskGlyph: true, milestone: true, flow: "track+round",
     });
     for (const phone of [390, 360]) {
       expect(table(phone), `${phone}`).toEqual({
         layout: "compact", labels: "none", date: false, worklog: false, pr: "none", claim: "avatar",
         deps: "merged", rollup: "ring", indent: "14px x5", cue: "pill", stale: "short",
-        id: false, taskGlyph: false, milestone: false,
+        id: false, taskGlyph: false, milestone: false, flow: "track+round",
       });
     }
+    // The flow cue loses its words with the label names, and nothing after: at 480 the badge before it goes.
+    expect([1440, 1024, 1023, 768, 480, 360].map((w) => [table(w).flow, table(w).pr])).toEqual([
+      ["track+stage+round", "#n"], ["track+stage+round", "#n"], ["track+round", "glyph"], ["track+round", "glyph"], ["track+round", "glyph"], ["track+round", "none"],
+    ]);
     expect(rowPlan(1440).labelMax).toBe(2);
     expect(rowPlan(1100).labelMax).toBe(1);
     expect(rowPlan(768).labelMax).toBe(0);

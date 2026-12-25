@@ -35,6 +35,11 @@ export type RowDrop =
   | "prNumber"
   /** Label names: pills become colour dots. */
   | "labelNames"
+  /**
+   * The stage's name in the flow cue, and the version of a ticket on an older one. The track of stages
+   * and the round never drop: at 480 the cue has the slot the PR badge gives up.
+   */
+  | "stageName"
   /** The worklog freshness cue. */
   | "worklog"
   /** The updated date. */
@@ -95,7 +100,7 @@ export interface RowRung {
  */
 export const COLLAPSE_LADDER: readonly RowRung[] = [
   { below: 1280, drops: ["secondLabel"] },
-  { below: 1024, drops: ["prNumber", "labelNames", "staleSentence"] },
+  { below: 1024, drops: ["prNumber", "labelNames", "stageName", "staleSentence"] },
   { below: 960, drops: ["worklog"] },
   { below: 880, drops: ["date", "workingLabel"] },
   { below: DESK_MIN_WIDTH, drops: ["rollupPlan", "subtaskGlyph", "cueWords", "splitDeps"] },
@@ -148,6 +153,7 @@ export interface RowPlan {
   labels: "pills" | "dots" | "none";
   prBadge: boolean;
   prNumber: boolean;
+  stageName: boolean;
   worklog: boolean;
   date: boolean;
   workingLabel: boolean;
@@ -201,6 +207,7 @@ export function rowPlan(width: number): RowPlan {
     labels: labelMax > 0 ? "pills" : has("labelDots") ? "dots" : "none",
     prBadge: has("prBadge"),
     prNumber: has("prNumber"),
+    stageName: has("stageName"),
     worklog: has("worklog"),
     date: has("date"),
     workingLabel: has("workingLabel"),

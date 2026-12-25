@@ -683,7 +683,7 @@ function flatten(
       cues: r.cues ?? null,
       // Carried like `cues`: the ◇ horizon chip reads it, under every grouping.
       horizon: r.horizon ?? null,
-      // Carried the same way: the unified workflow's milestone chip and flow stage read them.
+      // Carried the same way: the unified workflow's milestone chip and the flow cue read them.
       ...decoupledAxes(r),
       depth: line.depth,
       hasChildren: line.hasChildren,

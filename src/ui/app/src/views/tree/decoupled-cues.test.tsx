@@ -64,11 +64,10 @@ describe("the two axes on a row", () => {
       horizon: { identifier: "LAR-3", title: "Now · Beta", horizon: true },
       milestone: { identifier: "LAR-20", title: "Spring launch" },
       others: [demo],
-      flowStage: null,
     });
     // The queue's cue naming another milestone is not read: `milestones` says it.
     expect(rowAxisCues({ ...both, cues: { pickup: null, milestone: { identifier: "LAR-9", title: "Other" } } } as IssueRow)?.milestone?.identifier).toBe("LAR-20");
-    expect(rowAxisCues(unified(row({}), null, []))).toEqual({ horizon: null, milestone: null, others: [], flowStage: null });
+    expect(rowAxisCues(unified(row({}), null, []))).toEqual({ horizon: null, milestone: null, others: [] });
     expect(rowAxisCues(classic(row({}), now))).toBeNull();
     expect(milestoneChipLabel({ identifier: "LAR-20", title: "Spring launch" }, [demo])).toBe("Milestone Spring launch, and 1 more: Partner demo");
   });
@@ -113,16 +112,6 @@ describe("the two axes on a row", () => {
     expect(onlyHorizon).not.toContain("row-milestone-cue");
     const neither = draw(unified(row({ id: "w" }), null, []), 390);
     expect(neither).not.toContain("staple-row-horizon-indicator");
-  });
-
-  it("draws a flow stage only when the row carries one", () => {
-    expect(draw(both, 1440)).not.toContain("row-flow-stage");
-    const staged = draw({ ...both, flowStage: { name: "Review", position: 3, count: 4, flow: "Build and review" } }, 1440);
-    expect(staged).toContain('data-flow-stage="Review"');
-    expect(text(staged)).toContain("Review 3/4");
-    expect(staged).toContain("Stage Review, 3 of 4, in Build and review");
-    const yours = draw({ ...both, flowStage: { name: "Approval", position: 4, count: 4, flow: "Build and review", yours: true } }, 1440);
-    expect(yours).toContain("data-flow-yours");
   });
 
   it("with the experiment off draws the one marker it always drew, the horizon first", () => {

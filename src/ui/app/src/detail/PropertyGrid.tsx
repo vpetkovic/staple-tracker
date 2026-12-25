@@ -28,6 +28,7 @@ import { useSession } from "@/lib/session";
 import type { IssueDetail, UiMode } from "@/lib/types";
 import { ExternalPropertySummary } from "@/integrations/ExternalPropertySummary";
 import { spokenDuration } from "./analytics";
+import { FlowValue } from "./FlowSection";
 import { InlineAssignee, InlineHorizon, InlineKind, InlineLabels, InlinePaths, InlinePriority, InlineProject } from "./InlineProperties";
 import { MilestoneDue, MilestoneValue, planOf } from "./MilestoneParts";
 import { PersonChip, RelativeTime } from "./parts";
@@ -161,6 +162,11 @@ function WorkRows({ detail, form, refresh }: { detail: IssueDetail; form: Proper
             )}
           </PropertyRow>
         </>
+      ) : null}
+      {detail.flow ? (
+        <PropertyRow label="Flow" span>
+          <FlowValue detail={detail} />
+        </PropertyRow>
       ) : null}
       <PropertyRow label="Project">
         <InlineProject {...editor} />

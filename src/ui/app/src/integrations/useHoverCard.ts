@@ -8,8 +8,11 @@ const CLOSE_DELAY = 180;
  * stays open while the pointer or focus is inside trigger or card, and closes shortly after
  * both leave. A click or tap pins it open (the only way it opens on touch) and a second one
  * closes it; Escape and an outside click close it through the popover's `onOpenChange`.
+ *
+ * With `onPress` a click, a tap or Enter does that instead and the card goes: it only previews what the
+ * press opens. The trigger keeps the focus, so what opened gives it back there, without the card.
  */
-export function useHoverCard() {
+export function useHoverCard(onPress?: () => void) {
   const [open, setOpenState] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pinned = useRef(false);
@@ -71,6 +74,12 @@ export function useHoverCard() {
       // The trigger toggles nothing by itself, and the row or panel behind it never sees the click.
       event.preventDefault();
       event.stopPropagation();
+      if (onPress) {
+        trigger.current?.focus({ preventScroll: true });
+        quietFocus.current = true;
+        setOpen(false);
+        return onPress();
+      }
       if (pinned.current) return setOpen(false);
       pinned.current = true;
       setOpen(true);

@@ -25,17 +25,13 @@
  * both the `title` and an `sr-only` span, so a pointer and a screen reader get the same
  * sentence rather than two different abridgements of it.
  */
-import { Milestone, UserRound, Workflow } from "lucide-react";
+import { Milestone } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { LinkHoverCard } from "@/integrations/LinkHoverCard";
-import { cn } from "@/lib/utils";
-import type { RowFlowStage, RowMilestone, RowMilestoneCue, RowPickupCue } from "@/lib/types";
+import type { RowMilestone, RowMilestoneCue, RowPickupCue } from "@/lib/types";
 import {
   MILESTONE_CUE_GLYPH,
   ROW_CUE_PRESENTATION,
-  flowStageCard,
-  flowStageLabel,
   horizonCueLabel,
   milestoneChipLabel,
   milestoneCueSentence,
@@ -353,63 +349,3 @@ export function AxesCompactChip({
   );
 }
 
-/**
- * Where the row stands in its flow: the workflow icon, the stage, its place (`Review 3/4`), the
- * person's icon and the accent colour when the stage is yours. Drawn only for a row that carries a
- * stage, which no row does until Flows sends one. Hover or focus opens its card (DESIGN-SPEC §6.7):
- * the flow and its version, its stages with this one marked, the gate to leave it, the round and
- * the time in the stage, each only when Flows sends it. A click or a tap pins the card.
- */
-export function FlowStageCue({ stage }: { stage: RowFlowStage }) {
-  const label = flowStageLabel(stage);
-  return (
-    <LinkHoverCard
-      className="staple-row-flow-stage"
-      data-testid="row-flow-stage"
-      data-flow-stage={stage.name}
-      data-flow-yours={stage.yours ? "" : undefined}
-      title={label}
-      aria-label={label}
-      cardLabel={`${stage.flow} stage`}
-      contentClassName="w-[320px]"
-      card={() => <FlowStageCard stage={stage} />}
-    >
-      {stage.yours ? <UserRound aria-hidden="true" focusable="false" /> : <Workflow aria-hidden="true" focusable="false" />}
-      <span aria-hidden="true" className="staple-row-milestone-name">
-        {stage.name} <span className="staple-row-flow-position">{stage.position}/{stage.count}</span>
-      </span>
-    </LinkHoverCard>
-  );
-}
-
-/** The stage's card: what Flows sent about it, and nothing it did not. */
-export function FlowStageCard({ stage, now = Date.now() }: { stage: RowFlowStage; now?: number }) {
-  const card = flowStageCard(stage, now);
-  return (
-    <div className="flex flex-col gap-2 text-label" data-flow-stage-card="">
-      <p className="m-0 flex items-center gap-1.5 font-medium text-foreground">
-        <Workflow aria-hidden="true" focusable="false" className="size-3.5 shrink-0 text-text-tertiary" />
-        <span className="min-w-0 truncate">{card.title}</span>
-      </p>
-      <p className="m-0 text-text-secondary">{card.position}</p>
-      {card.stages.length > 0 ? (
-        <ol aria-label="Stages" className="m-0 flex list-none gap-1 p-0" data-flow-stages="">
-          {card.stages.map((name, index) => (
-            <li
-              key={`${index}:${name}`}
-              aria-current={index + 1 === stage.position ? "step" : undefined}
-              className={cn(
-                "min-w-0 flex-1 truncate rounded-[4px] border px-1.5 py-0.5 text-center text-caption",
-                index + 1 === stage.position ? "border-foreground font-medium text-foreground" : "text-text-tertiary",
-              )}
-            >
-              {name}
-            </li>
-          ))}
-        </ol>
-      ) : null}
-      {card.gate ? <p className="m-0 text-text-secondary">{card.gate}</p> : null}
-      {card.foot ? <p className="m-0 text-caption text-text-tertiary tabular-nums">{card.foot}</p> : null}
-    </div>
-  );
-}
