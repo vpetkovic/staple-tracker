@@ -58,11 +58,16 @@ export function flowRow(db: DatabaseSync, issueId: string): FlowRow {
 export const factsOf = ({ kind, priority, labels }: FlowRow): TicketFacts => ({ kind, priority, labels: JSON.parse(labels) as string[] });
 
 /**
- * What a stage asks for is fixed as the ticket enters it, on the line of its history that brought it
- * there: the reviewers whose conditions it met then. Null: this build cannot read which. A condition
- * it cannot judge leaves its reviewer asked for. Nothing for a stage that names no reviewers.
+ * What is fixed as a ticket enters a stage, on the line of its history that brought it there: its
+ * labels, which tell the ones taken off it since, and the reviewers whose conditions it met then.
+ * Null: this build cannot read which. A condition it cannot judge leaves its reviewer asked for.
+ * Neither is there for a ticket without labels, or a stage that names no reviewers.
  */
-export function askedAtEntry(stage: StageBlock | undefined, ticket: TicketFacts): { reviewers?: ReviewerFact[] | null } {
+export function askedAtEntry(stage: StageBlock | undefined, ticket: TicketFacts): { labels?: string[]; reviewers?: ReviewerFact[] | null } {
+  return { ...(ticket.labels.length ? { labels: [...ticket.labels].sort() } : {}), ...reviewersAsked(stage, ticket) };
+}
+
+function reviewersAsked(stage: StageBlock | undefined, ticket: TicketFacts): { reviewers?: ReviewerFact[] | null } {
   const list = stage && !stage.unknown ? flowBlock("stage", stage.kind)?.fields.find((field) => field.key === "reviewers") : undefined;
   if (!stage || stage.unknown || list?.type !== "list") return {};
   const items = fieldValue(list, stage.fields);
@@ -314,7 +319,7 @@ function flowChanged(db: DatabaseSync, state: TicketFlowState, to: ResolvedFlow 
  */
 function flowMoved(db: DatabaseSync, row: FlowRow): FlowMoved | null {
   if (row.checkout_agent === null) return null;
-  const last = stageHistory(db, row.id).filter(({ kind, detail }) => PLACED.has(kind) || kind === "release" || (kind === "override" && detail?.holder != null)).at(-1);
+  const last = stageHistory(db, row.id).filter(({ kind, detail }) => PLACED.has(kind) || kind === "release" || kind === "cap" || (kind === "override" && detail?.holder != null)).at(-1);
   if (last?.kind !== "move" || last.detail?.holder !== row.checkout_agent) return null;
   const left = last.detail?.from as { flowId: string; versionId: string; stage: string } | null;
   return {

@@ -13,6 +13,8 @@
  * row: a done task can be cancelled from its status menu, so it can be from a selection too.
  */
 import { tx } from "../core/db.js";
+import { assertFlowSilent } from "../core/flow-guard.js";
+import type { OutcomeWrite } from "../core/flow-outcomes.js";
 import { notifyHubResolvedSafe } from "../core/hub.js";
 import type { UpdateIssueInput, WorkspaceStore } from "../core/store.js";
 import { assertPriority, StapleError, type Issue, type IssuePriority, type IssueStatus } from "../core/types.js";
@@ -48,6 +50,7 @@ export const MAX_BATCH_ITEMS = 500;
 /**
  * A status write, exactly as `/api/action` `type: "status"` does it: the store's update, then
  * the hub told about a resolution. Shared so a batch cancel and a single-row cancel cannot drift.
+ * `flow`: what the ticket's flow makes of the write (`throughFlow`).
  */
 export function writeRowStatus(
   handle: BatchHandle,
@@ -57,9 +60,10 @@ export function writeRowStatus(
   actor: string,
   notifyResolved: (slug: string, identifier: string) => void = notifyHubResolvedSafe,
   patch: UpdateIssueInput = {},
+  flow: OutcomeWrite = { patch: {} },
 ): Issue {
-  const updated = handle.store.updateIssue(ref, { ...patch, status, comment }, actor);
-  if (handle.store.isResolvedStatus(status)) {
+  const updated = handle.store.updateIssue(ref, { ...patch, status, comment, ...flow.patch }, actor, undefined, flow.internal);
+  if (handle.store.isResolvedStatus(updated.status)) {
     notifyResolved(handle.slug, updated.identifier);
   }
   return updated;
@@ -200,6 +204,7 @@ function applyOne(
       return null;
     case "cancel":
       if (store.categoryOf(issue.status) === "cancelled") return "already cancelled";
+      assertFlowSilent(store, issue.id, store.primaryStatusFor("cancelled"), actor);
       writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, actor, notifyResolved);
       return null;
   }

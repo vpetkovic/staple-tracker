@@ -74,12 +74,17 @@ export function decideFlowProposal(
 /** A row's own id and time are the store's, unless a retry names the id it was first written under. */
 type NewRow<P> = P extends unknown ? Omit<P, "actor" | "at"> & { readonly id?: string } : never;
 
-/** Dated after the ticket's last line: two of one instant would be read in the order of their ids, which is none. */
-export function addStageEntry(store: WorkspaceStore, entry: NewRow<FlowPayload<"flowStage">>, actor: string): WithId<FlowPayload<"flowStage">> {
+/**
+ * Dated after the ticket's last line: two of one instant would be read in the order of their ids,
+ * which is none. And after `after`, for what was written in the same mutation and is of the stage it
+ * leaves.
+ */
+export function addStageEntry(store: WorkspaceStore, entry: NewRow<FlowPayload<"flowStage">>, actor: string, after = ""): WithId<FlowPayload<"flowStage">> {
   return store.journaled(() => {
     const now = store.journal.mutationAt();
-    const last = stageHistory(store.db, entry.issueId).at(-1)?.at;
-    return append(store, "flowStage", entry, actor, last !== undefined && last >= now ? new Date(Date.parse(last) + 1).toISOString() : now);
+    const held = stageHistory(store.db, entry.issueId).at(-1)?.at ?? "";
+    const last = held > after ? held : after;
+    return append(store, "flowStage", entry, actor, last >= now ? new Date(Date.parse(last) + 1).toISOString() : now);
   });
 }
 

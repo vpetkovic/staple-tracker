@@ -1,0 +1,412 @@
+/**
+ * Recording what came of a stage (`core/flow-outcomes.ts`): who may, which gates hold it, the path it
+ * takes, the rounds it counts and what is kept of it.
+ */
+import { beforeEach, describe, expect, it } from "vitest";
+import { writeCheckpoint } from "../src/core/checkpoint.js";
+import { openDb } from "../src/core/db.js";
+import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
+import { recordEvidence, recordReview } from "../src/core/flow-evidence-store.js";
+import { stageHistory, ticketFlowState } from "../src/core/flow-records.js";
+import { allowRound, recordOutcome, type OutcomeInput, type OutcomeRecorder } from "../src/core/flow-outcomes.js";
+import type { Flow, Stage } from "../src/core/flows/model.js";
+import { serializeFlow } from "../src/core/flows/stored-form.js";
+import type { ExternalItem } from "../src/core/integrations/contracts.js";
+import type { DiscoveryReport } from "../src/core/integrations/pr-discovery.js";
+import { migrateWorkspace } from "../src/core/schema.js";
+import { sessionStamp, type StampSource } from "../src/core/session-identity.js";
+import { evaluateStageGates, judgeAgain, type StageEvaluation } from "../src/core/stage-gates.js";
+import { WorkspaceStore } from "../src/core/store.js";
+import { setTicketBranch } from "../src/core/ticket-branch.js";
+import type { Issue } from "../src/core/types.js";
+import { buildAndReview, gated, label, path, reviewer, stage, withStage } from "./flow-fixtures.js";
+
+const SAM: FlowActor = { actor: "sam", person: { via: "cli" } };
+/** `process` is always given: the tests may themselves run under an agent. */
+const claude = (id: string): StampSource => ({ env: { CLAUDE_CODE_SESSION_ID: id }, process: `${id}-program` });
+const BOT: OutcomeRecorder = { actor: "bot", stamp: () => sessionStamp(claude("builder")) };
+
+let store: WorkspaceStore;
+let ticket: Issue;
+beforeEach(() => {
+  const db = openDb(":memory:");
+  migrateWorkspace(db);
+  store = new WorkspaceStore(db, "test", "APP");
+});
+
+const write = (action: string, command: Record<string, unknown>): any => writeFlows(store, { action, ...command }, SAM);
+function publish(flow: Flow): string {
+  const made = write("duplicate", { flow: "staple-default" }).flow;
+  const { revision } = write("draft", { flow: made.id, stored: serializeFlow(flow), baseRevision: made.revision }).flow;
+  write("publish", { flow: made.id, note: "First", baseRevision: revision, scope: "workspace", replace: true });
+  return made.id;
+}
+function claim(actor = "bot"): void {
+  store.checkoutIssue(ticket.id, actor, undefined, { stamp: () => sessionStamp(claude("builder")) });
+  writeCheckpoint(store, ticket.id, { done: "built", next: "ship it", filesTouched: "a.ts" }, actor);
+}
+function claimed(input: Partial<Parameters<WorkspaceStore["createIssue"]>[0]> = {}): Issue {
+  ticket = store.createIssue({ title: "Export the report", allowDuplicate: true, ...input });
+  claim();
+  return ticket;
+}
+const record = async (outcome: string, by: OutcomeRecorder = BOT, input: Partial<OutcomeInput> = {}) => (await recordOutcome(store, ticket.id, { outcome, ...input }, by)).outcome;
+/** The refusal, which no test takes for granted. */
+async function refused(outcome: string, by?: OutcomeRecorder, input?: Partial<OutcomeInput>): Promise<{ code: string; message: string; detail: any }> {
+  const error = await record(outcome, by, input).then(() => null, (thrown) => thrown);
+  expect(error, `${outcome} was not refused`).not.toBeNull();
+  return error;
+}
+const lines = () => stageHistory(store.db, ticket.id);
+const place = () => ticketFlowState(store.db, ticket.id)!;
+const now = () => store.getIssue(ticket.id);
+/** All of the ticket a refusal must leave alone. */
+const whole = () => JSON.stringify([store.db.prepare("SELECT * FROM issues WHERE id = ?").get(ticket.id), store.listComments(ticket.id)]);
+/** Never two in one instant: which came last would be read off their ids. */
+const review = (verdict: "pass" | "changes", session: string, input: Partial<Parameters<typeof recordReview>[2]> = {}) => {
+  for (const at = Date.now(); Date.now() === at;) { /* a millisecond */ }
+  return recordReview(store, ticket.id, { verdict, reviewer: "reviewer", findings: 0, ...input }, "critic", claude(session));
+};
+
+it("walks a ticket from its claim to its end, naming each path, and keeps the status of the place", async () => {
+  publish(buildAndReview);
+  claimed();
+  expect(await record("done", BOT, { note: "Built it" })).toMatchObject({
+    ref: ticket.identifier, outcome: "done", from: { id: "build", name: "Build" }, stage: { id: "checks", name: "Checks" }, round: 1, cap: 3, stateVersion: 2,
+    path: { outcome: "done", to: { id: "checks" }, conditional: false }, status: "in_progress", heldBy: "bot", gates: [{ gate: "worklog-current", state: "met" }],
+  });
+  expect(now()).toMatchObject({ status: "in_progress", checkoutAgent: "bot" });
+  expect(store.listComments(ticket.id).map(({ body, author }) => [author, body])).toEqual([["bot", "Built it"]]);
+
+  expect(await record("pass")).toMatchObject({ stage: { id: "approval" }, status: "in_review", heldBy: null });
+  expect(now()).toMatchObject({ status: "in_review", checkoutAgent: null });
+  expect(await record("pass", SAM)).toMatchObject({ stage: { id: "finished" }, status: "done" });
+  expect(now()).toMatchObject({ status: "done", completedAt: expect.any(String) });
+  expect(lines().map(({ kind, outcome, stage: from, toStage, actor, round, stateVersion }) => [kind, outcome, from, toStage, actor, round, stateVersion])).toEqual([
+    ["enter", null, "build", null, "bot", 1, 1], ["outcome", "done", "build", "checks", "bot", 1, 2], ["outcome", "pass", "checks", "approval", "bot", 1, 3], ["outcome", "pass", "approval", "finished", "sam", 1, 4],
+  ]);
+  expect(store.attemptSummary(ticket.id).current).toBeNull();
+  // The status an outcome leads to is no decision past the flow, and the ticket is finished with it.
+  expect(await refused("pass", SAM)).toMatchObject({ code: "conflict", message: expect.stringMatching(/is done\. Reopen it/) });
+});
+
+it("finishes a ticket as cancelled where its flow ends so, and in no new round", async () => {
+  const end = stage("end", "dropped", { resolution: "cancelled" }, []);
+  const flow = withStage("build", { outcomes: [path("pass", "security"), path("fail", "dropped")] }, withStage("security", { outcomes: [path("pass", "checks")] }));
+  publish({ ...flow, stages: [...flow.stages, end], fields: { ...flow.fields, roundCap: 1 } });
+  claimed();
+  expect(await record("fail")).toMatchObject({ stage: { id: "dropped" }, status: "cancelled", round: 1 });
+});
+
+describe("what an outcome is called", () => {
+  it("is its name, else its kind, and one word never means two", async () => {
+    publish(withStage("build", { outcomes: [path("pass", "checks", { name: "done" }), path("pass", "security", { name: "skip" }), path("needs_info", "approval")] }));
+    claimed();
+    expect((await refused("pass")).message).toBe('"pass" is more than one outcome of Build: done, skip. Say which.');
+    expect(await refused("ship")).toMatchObject({ code: "validation", message: expect.stringContaining(`Build has no outcome "ship". Record one it has: staple flow record ${ticket.identifier} <done|skip|needs_info>`) });
+    expect(lines()).toHaveLength(1);
+    expect(await record("needs-info")).toMatchObject({ outcome: "needs_info", stage: { id: "approval" } });
+  });
+
+  it("is refused at another place than its caller read", async () => {
+    publish(buildAndReview);
+    claimed();
+    await record("done");
+    expect(await refused("pass", BOT, { stateVersion: 1 })).toMatchObject({ code: "conflict", message: expect.stringContaining("is not where you read it: it is at Checks") });
+    ticket = store.createIssue({ title: "Never claimed" });
+    expect((await refused("done")).message).toMatch(/is on no flow/);
+  });
+});
+
+describe("who records it", () => {
+  it("is the holder where an agent works, a person or not", async () => {
+    publish(buildAndReview);
+    claimed();
+    for (const by of [{ actor: "other" }, SAM]) expect((await refused("done", by)).message).toBe(`bot holds ${ticket.identifier}, and only its holder records what came of Build.`);
+    store.releaseIssue(ticket.id, "bot");
+    expect((await refused("done")).message).toBe(`Nobody holds ${ticket.identifier}. Claim it first: staple checkout ${ticket.identifier}`);
+    expect(lines().map(({ kind }) => kind)).toEqual(["enter", "release"]);
+  });
+
+  it("is a person at a stage that waits on one, with a note to send it back", async () => {
+    publish(buildAndReview);
+    claimed();
+    await record("done");
+    await record("pass");
+    expect((await refused("pass")).message).toBe(`${ticket.identifier} waits at Approval on a decision by sam. An agent cannot make it. A person records it: staple flow record ${ticket.identifier} pass --person`);
+    expect(await refused("send_back", SAM, { note: "  " })).toMatchObject({ message: expect.stringMatching(/^Say what has to change/), detail: { field: "note" } });
+    expect(await record("send_back", SAM, { note: "Name the columns" })).toMatchObject({ stage: { id: "build" }, round: 2, status: "todo", heldBy: null });
+    expect(lines().at(-1)).toMatchObject({ outcome: "send_back", note: "Name the columns", detail: { person: "cli" } });
+    expect(store.listComments(ticket.id).at(-1)).toMatchObject({ body: "Name the columns", author: "sam", authorType: "user" });
+    claim("second");
+    expect(place()).toMatchObject({ flowStage: "build", flowRound: 2 });
+  });
+});
+
+describe("the gates", () => {
+  const strict = withStage("build", { gates: [{ kind: "worklog-current", fields: {} }, { kind: "branch-set", fields: {} }, { kind: "plan-present", fields: {} }] });
+
+  it("hold it, say what each wants, and leave a line and nothing else", async () => {
+    publish(strict);
+    claimed();
+    const before = whole();
+    const error = await refused("done", BOT, { note: "Try" });
+    expect(error.code).toBe("validation");
+    expect(error.message).toBe([
+      `Staple refused done: 2 gates are not met. ${ticket.identifier} stays at Build.`,
+      `  branch-set (missing): ${ticket.identifier} names no branch. Record it: staple branch ${ticket.identifier} <name>`,
+      `  plan-present (missing): ${ticket.identifier} has no plan document. Write one: staple doc ${ticket.identifier} plan --put <file>`,
+    ].join("\n"));
+    expect(error.detail).toMatchObject({ refused: true, stage: "build", outcome: "done", gates: [{ gate: "branch-set", state: "missing" }, { gate: "plan-present", state: "missing" }] });
+    expect(whole()).toBe(before);
+    expect(lines().at(-1)).toMatchObject({ kind: "refused", outcome: "done", stage: "build", toStage: "checks", round: 1, stateVersion: 1, note: "Try", session: expect.any(String), detail: { process: "builder-program" } });
+
+    // Tried again as it stands: the same refusal. With one gate met, another.
+    await refused("done", BOT, { note: "Again" });
+    expect(lines()).toHaveLength(2);
+    setTicketBranch(store, ticket.id, { branch: "feat/export" }, "bot");
+    expect((await refused("done")).detail.gates).toHaveLength(1);
+    expect(lines()).toHaveLength(3);
+    store.putDocument(ticket.id, "plan", "Do it.", { author: "bot" });
+    expect(await record("done")).toMatchObject({ stage: { id: "checks" } });
+  });
+
+  it("of the workspace hold it too, on a version published without them", async () => {
+    publish(buildAndReview);
+    claimed();
+    store.setSetting("flows.floor", { agent: ["branch-set"] }, "sam", { via: "cli" });
+    expect((await refused("done")).detail.gates).toMatchObject([{ gate: "branch-set", floor: true }]);
+  });
+
+  it("that cannot be told refuse as one that is missing does", async () => {
+    publish(gated());
+    claimed();
+    const { gates } = (await refused("done")).detail as { gates: Array<{ gate: string; state: string }> };
+    expect(gates.map(({ gate }) => gate)).toContain("pr-linked");
+    store.db.prepare("UPDATE flow_versions SET stored = replace(stored, '\"branch-set\"', '\"moon-phase\"')").run();
+    expect((await refused("done")).detail.gates).toContainEqual(expect.objectContaining({ gate: "moon-phase", state: "unverifiable", message: expect.stringMatching(/Update Staple/) }));
+  });
+
+  it("do not keep failed work from going back, but its worklog does", async () => {
+    publish(withStage("checks", { gates: [{ kind: "worklog-current", fields: {} }, { kind: "check-evidence", fields: {} }] }));
+    claimed();
+    await record("done");
+    recordEvidence(store, ticket.id, { command: "npm test", exitCode: 1, summary: "2 failed" }, "bot", claude("builder"));
+    expect((await refused("pass")).detail.gates).toMatchObject([{ gate: "check-evidence" }]);
+    expect(await record("fail")).toMatchObject({ stage: { id: "build" }, round: 2, gates: [{ state: "met" }, { gate: "check-evidence", state: "missing" }] });
+
+    ticket = store.createIssue({ title: "No worklog" });
+    store.checkoutIssue(ticket.id, "bot");
+    store.setSetting("flows.floor", {}, "sam", { via: "cli" });
+    expect((await refused("done")).detail.gates).toMatchObject([{ gate: "worklog-current", state: "missing" }]);
+  });
+
+  it("hold any outcome that finishes the ticket as done, whatever its kind", async () => {
+    publish(withStage("build", { gates: strict.stages[1]!.gates as Stage["gates"], outcomes: [path("pass", "security"), path("pass", "checks", { name: "quick" }), path("needs_info", "finished")] }));
+    claimed();
+    expect((await refused("needs_info")).detail.gates).toMatchObject([{ gate: "branch-set" }, { gate: "plan-present" }]);
+  });
+
+  it("are kept as they were judged, so the verdicts read the same from the line", async () => {
+    publish(gated());
+    claimed({ labels: ["security"] });
+    await refused("done");
+    const kept = lines().at(-1)! as unknown as StageEvaluation;
+    const about = { ref: ticket.identifier, stageName: "Build", round: 1 };
+    expect(judgeAgain({ ...about, gates: kept.gates })).toEqual(kept.gates.map(({ gate, state, message }) => ({ gate, state, message })));
+    expect(kept.gates.map(({ gate }) => gate)).toEqual(evaluateStageGates(store, ticket.id)!.gates.map(({ gate }) => gate));
+  });
+});
+
+describe("a review", () => {
+  const asked = [reviewer("reviewer"), reviewer("privacy", { when: [label("personal-data")] }), reviewer("style", { independence: "none" })];
+  const toReview = async (labels = ["security"], reviewers = [asked[0]!]) => {
+    publish(withStage("security", { fields: { instructions: "", reviewers }, gates: [{ kind: "worklog-current", fields: {} }, { kind: "independent-review", fields: {} }] }));
+    claimed({ labels });
+    await record("done");
+  };
+
+  it("passes only once every reviewer asked for has said pass", async () => {
+    await toReview(["security", "personal-data"], asked);
+    review("pass", "critic");
+    expect((await refused("pass")).detail.gates.find(({ gate }: { gate: string }) => gate === "reviewers-pass").message).toMatch(/^Privacy has given no verdict .* Style has given no verdict/);
+    review("changes", "other", { reviewer: "privacy", findings: 1 });
+    review("pass", "builder", { reviewer: "Style" });
+    const { detail } = await refused("pass");
+    expect(detail.gates).toMatchObject([{ gate: "reviewers-pass", outcome: true, state: "missing", message: expect.stringMatching(/^Privacy asks for changes\. Record the outcome that sends/) }]);
+    review("pass", "other", { reviewer: "privacy" });
+    expect(await record("pass")).toMatchObject({ stage: { id: "approval" } });
+    const kept = lines().at(-1)!;
+    expect(kept.reviewIds).toHaveLength(4);
+    expect(judgeAgain({ ref: ticket.identifier, stageName: "Security", round: 1, gates: kept.gates as never }).at(-1)).toMatchObject({ gate: "reviewers-pass", state: "met" });
+  });
+
+  it("is not passed by the builder over somebody else's changes, and the last word counts", async () => {
+    await toReview();
+    review("changes", "critic", { findings: 1 });
+    // Met by the critic's review, which asks for changes. The builder's own does not take that back.
+    review("pass", "builder");
+    expect((await refused("pass")).detail.gates).toMatchObject([{ gate: "reviewers-pass", state: "missing" }]);
+    review("pass", "critic");
+    review("changes", "builder");
+    expect((await refused("pass")).detail.gates).toMatchObject([{ gate: "reviewers-pass", state: "missing" }]);
+    review("pass", "third");
+    await record("pass");
+  });
+
+  it("of an earlier round does not count in the next", async () => {
+    await toReview();
+    review("pass", "critic");
+    expect(await record("changes")).toMatchObject({ stage: { id: "build" }, round: 2 });
+    expect(await record("done")).toMatchObject({ stage: { id: "security" }, round: 2 });
+    expect((await refused("pass")).detail.gates.map(({ gate }: { gate: string }) => gate)).toEqual(["independent-review", "reviewers-pass"]);
+  });
+
+  it("is not made of the note the build was handed on with", async () => {
+    publish(withStage("security", { gates: [{ kind: "worklog-current", fields: {} }, { kind: "review-recorded", fields: {} }] }));
+    claimed({ labels: ["security"] });
+    await record("done", BOT, { note: "review: looks fine to me" });
+    expect((await refused("pass")).detail.gates).toMatchObject([{ gate: "review-recorded" }, { gate: "reviewers-pass" }]);
+  });
+});
+
+describe("the path", () => {
+  it("is the first whose conditions hold, kept with what each one said and the labels taken off on the way", async () => {
+    publish(buildAndReview);
+    claimed({ labels: ["security", "ui"] });
+    expect(await record("done")).toMatchObject({ stage: { id: "security" }, path: { conditional: true } });
+    expect(lines().at(-1)).toMatchObject({
+      conditions: [{ outcome: "done", kind: "pass", to: "security", holds: true, when: [{ of: "label", anyOf: ["security"], holds: true }] }],
+      detail: { ticket: { kind: "task", priority: "medium", labels: ["security", "ui"] }, labels: ["security", "ui"], reviewers: [{ id: "reviewer" }] },
+    });
+    expect(lines().at(-1)!.detail).not.toHaveProperty("removedLabels");
+
+    claimed({ labels: ["security", "ui"] });
+    store.updateIssue(ticket.id, { labels: ["ui", "late"] }, "bot");
+    expect(await record("done")).toMatchObject({ stage: { id: "checks" } });
+    expect(lines().at(-1)).toMatchObject({ conditions: [{ to: "security", holds: false }, { to: "checks", holds: true, when: [] }], detail: { ticket: { labels: ["late", "ui"] }, removedLabels: ["security"] } });
+  });
+
+  it("is refused, with a line, where none takes the ticket or a condition cannot be read", async () => {
+    publish(buildAndReview);
+    claimed();
+    const stored = (from: string, to: string) => store.db.prepare("UPDATE flow_versions SET stored = replace(stored, ?, ?)").run(from, to);
+    stored('"kind":"label"', '"kind":"moon"');
+    const unread = await refused("done");
+    expect(unread.message).toMatch(/refused done: no path takes it\. APP-1 stays at Build\.\n {2}This Staple cannot read where done leads from Build\. Update Staple\./);
+    expect(lines().at(-1)).toMatchObject({ kind: "refused", toStage: null, conditions: [{ to: "security", holds: null }] });
+  });
+});
+
+describe("rounds", () => {
+  const capped = (cap: number, flow: Flow = buildAndReview): Flow => ({ ...flow, fields: { ...flow.fields, roundCap: cap } });
+
+  it("count what sends the work back, and not what asks or escalates", async () => {
+    publish(capped(9, withStage("security", { outcomes: [path("pass", "approval"), path("changes", "build"), path("needs_info", "build"), path("escalate", "build"), path("fail", "build")] })));
+    claimed({ labels: ["security"] });
+    const rounds: number[] = [];
+    for (const outcome of ["changes", "needs_info", "fail", "escalate"]) {
+      await record("done");
+      rounds.push((await record(outcome)).round);
+    }
+    expect(rounds).toEqual([2, 2, 3, 3]);
+  });
+
+  it("end at the cap in the stage's escalate path", async () => {
+    publish(capped(1));
+    claimed({ labels: ["security"] });
+    await record("done");
+    expect(await record("changes")).toMatchObject({ outcome: "changes", path: { outcome: "escalate", label: "round cap", to: { id: "approval" } }, stage: { id: "approval" }, round: 1, atCap: { waitsOn: null }, status: "in_review" });
+    expect(lines().at(-1)).toMatchObject({ kind: "outcome", outcome: "changes", toStage: "approval", detail: { cap: { rounds: 1, to: "build" } }, conditions: [{ outcome: "changes", to: "build" }, { outcome: "escalate", to: "approval" }] });
+  });
+
+  it("end at the cap in a block on the escalation owner, which one more round lifts", async () => {
+    publish(capped(1));
+    claimed();
+    await record("done");
+    expect(await record("fail", BOT, { note: "Two tests fail" })).toMatchObject({ path: null, stage: { id: "checks" }, round: 1, cap: 1, atCap: { waitsOn: "sam" }, status: "blocked", heldBy: null, stateVersion: 2 });
+    expect(now()).toMatchObject({ status: "blocked", checkoutAgent: null, unblockOwner: "sam", unblockAction: expect.stringContaining(`staple flow allow-round ${ticket.identifier} --person`) });
+    expect(place()).toMatchObject({ flowStage: "checks", flowRound: 1, flowCapExtra: null });
+    expect(lines().at(-1)).toMatchObject({ kind: "cap", outcome: "fail", toStage: null, note: "Two tests fail", detail: { cap: { rounds: 1, waitsOn: "sam", to: "build" } } });
+
+    expect(() => allowRound(store, ticket.id, BOT)).toThrow(/^Only a person allows another round/);
+    expect(allowRound(store, ticket.id, SAM, "Try once more")).toEqual({ ref: ticket.identifier, stage: { id: "build", name: "Build" }, round: 2, cap: 2, stateVersion: 3, status: "todo" });
+    expect(now()).toMatchObject({ status: "todo", unblockOwner: null, unblockAction: null });
+    expect(place()).toMatchObject({ flowStage: "build", flowRound: 2, flowCapExtra: 1 });
+    expect(lines().at(-1)).toMatchObject({ kind: "cap", stage: "checks", toStage: "build", note: "Try once more", detail: { allowed: 2 } });
+    claim();
+    await record("done");
+    expect(await record("fail")).toMatchObject({ atCap: { waitsOn: "sam" }, round: 2, cap: 2 });
+  });
+
+  it("are only added to at the cap, by one, and leave a ticket that waits elsewhere where it is", async () => {
+    publish(capped(2));
+    claimed({ labels: ["security"] });
+    expect(() => allowRound(store, ticket.id, SAM)).toThrow(/is in round 1 of 2/);
+    await record("done");
+    await record("changes");
+    await record("done");
+    await record("changes");
+    expect(place()).toMatchObject({ flowStage: "approval", flowRound: 2 });
+    expect(allowRound(store, ticket.id, SAM)).toMatchObject({ stage: { id: "approval" }, round: 2, cap: 3, status: "in_review" });
+    expect(() => allowRound(store, ticket.id, SAM)).toThrow(/is in round 2 of 3/);
+    expect(await record("send_back", SAM, { note: "Once more" })).toMatchObject({ stage: { id: "build" }, round: 3 });
+  });
+});
+
+describe("a merge", () => {
+  /** The pull request on the ticket's branch as this computer last read it. */
+  const link = (state: string, minutesOld = 0) => store.externalLinks().link(ticket.id, {
+    ref: { providerId: "github", host: "github.com", scopeId: "host", containerId: "42", id: "7", kind: "pull_request" },
+    key: "acme/api#7", url: "https://github.com/acme/api/pull/7", title: "Export", body: null, status: { id: state, name: state },
+    fetchedAt: new Date(Date.now() - minutesOld * 60_000).toISOString(), pullRequest: { headBranch: "feat/export", headSha: "a".repeat(40), checks: null },
+  } satisfies ExternalItem, "bot");
+  const merging = (merge: string): Flow => {
+    const flow = withStage("approval", { outcomes: [path("merged", "finished"), path("send_back", "build")], gates: [] });
+    return { ...flow, fields: { ...flow.fields, merge } };
+  };
+  const toApproval = async (merge: string) => {
+    publish(merging(merge));
+    claimed();
+    setTicketBranch(store, ticket.id, { branch: "feat/export" }, "bot");
+    await record("done");
+    await record("pass");
+  };
+
+  it("is a person's to record unless the flow lets an agent", async () => {
+    await toApproval("person");
+    expect((await refused("merged")).message).toBe(`A person merges in this flow, so an agent cannot record that ${ticket.identifier} is merged. A person records it: staple flow record ${ticket.identifier} merged --person`);
+    expect(lines().at(-1)!.kind).toBe("outcome");
+    expect(await record("merged", SAM)).toMatchObject({ status: "done" });
+  });
+
+  it("asks an agent for a pull request read as merged just now", async () => {
+    await toApproval("agent-when-gates-pass");
+    let provider = () => {};
+    const asked: unknown[] = [];
+    const by: OutcomeRecorder = { ...BOT, operations: () => ({ discover: async (input) => { asked.push(input); provider(); return {} as DiscoveryReport; } }) };
+    expect((await refused("merged", by)).detail.gates).toMatchObject([{ gate: "pull-request-merged", outcome: true, state: "missing" }]);
+    // Merged by the copy here, which is too old to go by, and the provider does not answer.
+    link("merged", 11);
+    provider = () => { throw new Error("offline"); };
+    expect((await refused("merged", by)).detail.gates).toMatchObject([{ state: "unverifiable", message: expect.stringMatching(/11 minutes old/) }]);
+    link("open", 1);
+    expect((await refused("merged", by)).detail.gates).toMatchObject([{ message: "acme/api#7 is open, not merged. Merge it, then record this again." }]);
+    provider = () => link("merged");
+    expect(await record("merged", by)).toMatchObject({ status: "done", stage: { id: "finished" } });
+    expect(asked).toEqual(Array(4).fill({ ref: ticket.identifier }));
+    expect(lines().at(-1)!.gates).toMatchObject([{ gate: "pull-request-merged", facts: { key: "acme/api#7", state: "merged", headSha: "a".repeat(40), fetchedAt: expect.any(String) } }]);
+  });
+
+  it("takes a person's word for it, and an agent's gates either way", async () => {
+    await toApproval("agent-when-gates-pass");
+    expect(await record("merged", SAM)).toMatchObject({ status: "done", gates: [] });
+    publish({ ...merging("agent-when-gates-pass"), stages: merging("agent-when-gates-pass").stages.map((each) => (each.id === "approval" ? { ...(each as Stage), gates: [{ kind: "person-decision", fields: {} }] } : each)) });
+    claimed();
+    setTicketBranch(store, ticket.id, { branch: "feat/export" }, "bot");
+    link("merged");
+    await record("done");
+    await record("pass");
+    expect((await refused("merged")).detail.gates).toMatchObject([{ gate: "person-decision", state: "missing" }]);
+  });
+});

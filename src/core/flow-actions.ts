@@ -25,7 +25,7 @@ import { gateFloor } from "./flow-floor.js";
 import { moveTicket, movableTickets, type MovableTicket, type MoveRequest, type MovedTicket } from "./flow-moves.js";
 import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
-import type { Flow } from "./flows/model.js";
+import type { Flow, ListItem } from "./flows/model.js";
 import { STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { FlowFormatError, parseFlow, serializeFlow } from "./flows/stored-form.js";
 import { validateFlow, type FlowProblem } from "./flows/validate.js";
@@ -33,7 +33,7 @@ import { flowVersionId } from "./flows/version-id.js";
 import { canonicalIdeaRef } from "./idea-numbers.js";
 import { parseIdentifier } from "./ids.js";
 import { IDEA_KIND } from "./plan.js";
-import { FLOWS_AGENT_PROPOSALS, FLOWS_DEFAULT, FLOWS_PUBLISHERS } from "./settings-registry.js";
+import { FLOWS_AGENT_PROPOSALS, FLOWS_DEFAULT, FLOWS_DEFAULTS_FOR_NEW, FLOWS_PUBLISHERS, type NewFlowDefaults } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
 import { flowRow, readTicketFlow, watchFlows, type FlowChangedTicket, type FlowRow, type TicketFlowRead } from "./ticket-flow.js";
 import { StapleError, type PersonDecision } from "./types.js";
@@ -501,15 +501,27 @@ function duplicate(store: WorkspaceStore, flow: Held, command: Command, by: Flow
   if (source === undefined) throw new StapleError("validation", `${titleOf(flow)} has nothing to copy.`, { flowId: flow.id });
   const { executes, ...original } = parsed(source);
   if (original.raw !== undefined) throw new StapleError("validation", `A newer Staple wrote ${titleOf(flow)}. Update this one to copy it.`, { flowId: flow.id });
-  const copy: Flow = {
-    ...original,
-    name: command.name?.trim() || `${original.name} copy`,
-    // Staple's own needs nobody at the round cap, because nothing runs it. A copy does.
-    fields: executes && by.person ? { ...original.fields, escalationOwner: by.actor } : original.fields,
-  };
+  const copy: Flow = { ...startedWith(store, original, executes !== undefined, by), name: command.name?.trim() || `${original.name} copy` };
   const stored = textOf(store, copy);
   const { id } = createFlow(store, { draft: draftOf(store, stored, null, by) }, by.actor);
   return { ...written(store, "duplicate", id, by, { from: flow.id }), problems: problemsIn(store, stored) };
+}
+
+/**
+ * What a copy starts with. Staple's own flow describes work nothing runs, so a copy of it takes the
+ * workspace's settings for a new flow, and the person who made it is who waits at its round cap when
+ * nobody else is named. A copy of any other flow keeps what that one says.
+ */
+function startedWith(store: WorkspaceStore, flow: Flow, staples: boolean, { actor, person }: FlowActor): Flow {
+  const { independence, ...settings } = store.getSetting(FLOWS_DEFAULTS_FOR_NEW) as NewFlowDefaults;
+  const owner = settings.escalationOwner?.trim() || (person && staples ? actor : "");
+  if (!staples) return flow.fields.escalationOwner || !owner ? flow : { ...flow, fields: { ...flow.fields, escalationOwner: owner } };
+  const reviewer = (item: ListItem): ListItem => ({ ...item, fields: { ...item.fields, independence: independence! } });
+  return {
+    ...flow, fields: { ...flow.fields, ...settings, ...(owner ? { escalationOwner: owner } : {}) },
+    stages: independence === undefined ? flow.stages : flow.stages.map((stage) => (!stage.unknown && Array.isArray(stage.fields.reviewers)
+      ? { ...stage, fields: { ...stage.fields, reviewers: (stage.fields.reviewers as readonly ListItem[]).map(reviewer) } } : stage)),
+  };
 }
 
 function propose(store: WorkspaceStore, flow: Held, command: Command, by: FlowActor) {

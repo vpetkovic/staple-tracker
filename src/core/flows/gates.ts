@@ -177,27 +177,36 @@ export const reviewRecorded = evaluator((evidence) => {
 const named = (value: string): string => value.trim().toLowerCase();
 const BEST: readonly Independence[] = ["independent", "unverified", "same"];
 
-/** One review for each reviewer the stage asked for, written apart from the work: the best one it has counts. */
-export const independentReview = evaluator((evidence) => {
+/** Each reviewer the stage asked for with the reviews it recorded, oldest first. */
+const askedReviews = (evidence: GateEvidence) => {
   const reviews = evidence.reviews();
-  return {
-    unverifiedSessions: evidence.unverifiedSessions(),
-    builders: evidence.builders(),
-    reviewers: evidence.reviewers()?.map((reviewer) => ({
-      ...reviewer,
-      reviews: reviews.filter((review) => [reviewer.id, reviewer.name].some((name) => named(name) === named(review.reviewer)))
-        .map(({ id, verdict, session, sharedSession, process, provider }) => ({ id, verdict, session, sharedSession, process, provider })),
-    })) ?? null,
-  };
-}, ({ unverifiedSessions, builders, reviewers }, { ref, stageName }) => {
-  if (reviewers === null) return unverifiable(`This Staple cannot read which reviewers ${stageName} asks for. Update Staple.`);
-  const verdicts = reviewers.map(({ id, name, independence, reviews }): GateVerdict => {
+  return evidence.reviewers()?.map((reviewer) => ({
+    ...reviewer,
+    reviews: reviews.filter((review) => [reviewer.id, reviewer.name].some((name) => named(name) === named(review.reviewer)))
+      .map(({ id, verdict, session, sharedSession, process, provider }) => ({ id, verdict, session, sharedSession, process, provider })),
+  })) ?? null;
+};
+type AskedReviewer = NonNullable<ReturnType<typeof askedReviews>>[number];
+
+const cannotReadReviewers = (stageName: string) => unverifiable(`This Staple cannot read which reviewers ${stageName} asks for. Update Staple.`);
+
+/** How far apart each of a reviewer's reviews is from the work, as the stage asks it to be. */
+const howApart = ({ independence, reviews }: AskedReviewer, builders: readonly BuilderStamp[]): Independence[] =>
+  reviews.map((review) => (independence === "provider"
+    ? providerIndependence(review.provider, builders.map((builder) => builder.provider))
+    : sessionIndependence(review, builders)));
+
+/** One review for each reviewer the stage asked for, written apart from the work: the best one it has counts. */
+export const independentReview = evaluator((evidence) => ({
+  unverifiedSessions: evidence.unverifiedSessions(), builders: evidence.builders(), reviewers: askedReviews(evidence),
+}), ({ unverifiedSessions, builders, reviewers }, { ref, stageName }) => {
+  if (reviewers === null) return cannotReadReviewers(stageName);
+  const verdicts = reviewers.map((reviewer): GateVerdict => {
+    const { id, name, independence, reviews } = reviewer;
     if (reviews.length === 0) return missing(`${name} has recorded no review since ${ref} came to ${stageName}: ${recordReview(ref, id)}`);
     if (independence === "none") return met(`${name} reviewed it.`);
     const provider = independence === "provider";
-    const found = reviews.map((review) => (provider
-      ? providerIndependence(review.provider, builders.map((builder) => builder.provider))
-      : sessionIndependence(review, builders)));
+    const found = howApart(reviewer, builders);
     const from = provider ? "another provider" : "another session";
     switch (BEST.find((each) => found.includes(each))) {
       case "independent": return met(`${name} reviewed it from ${from}.`);
@@ -259,6 +268,8 @@ export const prLinked = evaluator((evidence) => {
 const age = (minutes: number): string =>
   minutes < 120 ? `${minutes} minutes` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)} hours` : `${Math.floor(minutes / 1440)} days`;
 
+const tooOld = (ref: string, key: string, minutes: number): string => `The copy of ${key} here is ${age(minutes)} old, too old to go by. Read it again: ${discover(ref)}`;
+
 export const checksPassing = evaluator((evidence) => {
   const branch = evidence.branch();
   const linked = evidence.pullRequests();
@@ -271,7 +282,7 @@ export const checksPassing = evaluator((evidence) => {
 }, ({ branch, key, merged, headSha, state, failing, staleMinutes, unread }, { ref }) => {
   if (branch === null) return missing(nameBranch(ref));
   if (key === null) return unread.length ? unverifiable(noCopy(ref, unread)) : missing(noPullRequest(ref, branch));
-  if (staleMinutes !== null) return unverifiable(`The copy of ${key} here is ${age(staleMinutes)} old, too old to go by. Read it again: ${discover(ref)}`);
+  if (staleMinutes !== null) return unverifiable(tooOld(ref, key, staleMinutes));
   const head = `${key} at ${headSha!.slice(0, 7)}`;
   switch (state) {
     case "passing": return met(`Every check on ${head} passes.`);
@@ -289,6 +300,44 @@ export const criteriaMarked = evaluator((evidence) => evidence.criteria(), ({ me
 
 export const personDecision = evaluator((evidence) => ({ owner: String(evidence.settings.owner ?? ""), decidedBy: evidence.decidedBy() }), ({ owner, decidedBy }, { stageName }) =>
   decidedBy === null ? missing(`${stageName} waits on a decision by ${owner || "a person"}. An agent cannot make it.`) : met(`${decidedBy} decided.`));
+
+// ------------------------------------------------------ what one outcome asks itself
+
+/**
+ * Every reviewer the stage asked for says pass. Asked of an outcome that sends the work on, whatever
+ * gates the stage has: `review-recorded` and `independent-review` count a review and not its verdict.
+ * The last word of each reviewer counts, and one written apart from the work is only taken back by
+ * another written as far apart, so nobody passes their own work over somebody else's changes.
+ */
+export const reviewersPass = evaluator((evidence) => ({ builders: evidence.builders(), reviewers: askedReviews(evidence) }), ({ builders, reviewers }, { ref, stageName }) => {
+  if (reviewers === null) return cannotReadReviewers(stageName);
+  const open = reviewers.flatMap((reviewer): string[] => {
+    const { id, name, independence, reviews } = reviewer;
+    const found = howApart(reviewer, builders);
+    const best = independence === "none" ? undefined : BEST.find((each) => found.includes(each));
+    const said = [reviews.at(-1), reviews.filter((_, index) => best === undefined || found[index] === best).at(-1)].map((review) => review?.verdict);
+    if (said.every((verdict) => verdict === "pass")) return [];
+    return [said.includes("changes") ? `${name} asks for changes. Record the outcome that sends ${ref} back, or have ${name} review it again: ${recordReview(ref, id)}`
+      : `${name} has given no verdict since ${ref} came to ${stageName}: ${recordReview(ref, id)}`];
+  });
+  return open.length ? missing(open.join(" ")) : met(reviewers.length ? `${listed(reviewers.map(({ name }) => name))} passed it.` : "The stage asks for no reviewer.");
+});
+
+/** The pull request on the ticket's branch is merged, as a copy that is not too old has it. */
+export const pullRequestMerged = evaluator((evidence) => {
+  const branch = evidence.branch();
+  const linked = evidence.pullRequests();
+  const pr = onBranch(branch, linked);
+  return {
+    branch, pr: pr?.url ?? null, key: pr?.key ?? null, headSha: pr?.headSha ?? null, state: pr?.state ?? null,
+    fetchedAt: pr?.fetchedAt ?? null, staleMinutes: pr?.staleMinutes ?? null, unread: unread(linked),
+  };
+}, ({ branch, key, state, staleMinutes, unread }, { ref }) => {
+  if (branch === null) return missing(nameBranch(ref));
+  if (key === null) return unread.length ? unverifiable(noCopy(ref, unread)) : missing(noPullRequest(ref, branch));
+  if (staleMinutes !== null) return unverifiable(tooOld(ref, key, staleMinutes));
+  return state === "merged" ? met(`${key} is merged.`) : missing(`${key} is ${state ?? "in a state this computer does not know"}, not merged. Merge it, then record this again.`);
+});
 
 /** One of the coordination gates, by its id. */
 export const coordinated = (gate: string) => evaluator((evidence) => evidence.coordination(gate), ({ passed, reason, blocking, notes }) => {

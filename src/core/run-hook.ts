@@ -29,6 +29,8 @@
  *      way: a person's session is asked to do it rather than failed for skipping it.
  *   3. It was handed on without a complete worklog from this tenure: block, asking for
  *      Done, Next, and Files touched. The same loop limits and human stop still apply.
+ *      On a flow, 2 and 3 are not asked: its gates were, as its outcome was recorded
+ *      (`flow-guard.ts`), and 1 names the outcomes there are to record.
  *   4. Otherwise `continue` answers: `take` blocks with the next ticket (already claimed);
  *      `wait` lets the session stop with a message (a wait can last hours, and holding a
  *      session in a loop burns its turn budget for nothing); `stop` lets it stop, prints the
@@ -52,6 +54,7 @@ import { join, sep } from "node:path";
 import { stapleHome } from "../config/home.js";
 import { writeFileAtomic } from "../config/atomic.js";
 import { reviewedSince } from "./flow-evidence.js";
+import { flowSettles } from "./flow-guard.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import type { ContinueAnswer, Run, RunStore } from "./run-store.js";
 import { shellQuote } from "./run-driver.js";
@@ -426,15 +429,17 @@ export function decideStop(input: {
     if (issue !== null) {
       const ref = issue.identifier;
       const as = actorPrefix(run.actor, binding.db);
+      const flow = flowSettles(store, issue.id, run.actor);
       if (issue.checkoutAgent === run.actor && store.isActiveStatus(issue.status)) {
-        return block("unfinished", ref, unfinishedReason({ ref, title: issue.title, status: issue.status, run, as }));
+        return block("unfinished", ref, unfinishedReason({ ref, title: issue.title, status: issue.status, run, as, record: flow?.record }));
       }
       const category = store.categoryOf(issue.status);
       const handedOn = category === "done" || category === "review" || category === "gated";
-      if (handedOn && !reviewedSince(store.db, issue.id, current.takenAt)) {
+      // On a flow the gates held it to its review and its worklog, as it was recorded.
+      if (flow === null && handedOn && !reviewedSince(store.db, issue.id, current.takenAt)) {
         return block("no_review", ref, noReviewReason({ ref, status: issue.status, as }));
       }
-      if (handedOn && !checkpointedSince(store, issue.id, current.takenAt)) {
+      if (flow === null && handedOn && !checkpointedSince(store, issue.id, current.takenAt)) {
         return block("no_worklog", ref, `staple autopilot: ${ref} needs a current worklog since the run took it. Run every staple command as the run's actor, on its workspace: ${as} staple ...\n${worklogReminder(ref)}`);
       }
     }
@@ -505,10 +510,11 @@ function actorPrefix(actor: string, db: string): string {
   return `STAPLE_AGENT=${shellQuote(actor)} STAPLE_DB=${shellQuote(db)}`;
 }
 
-function unfinishedReason(input: { ref: string; title: string; status: string; run: Run; as: string }): string {
-  const { ref, run } = input;
+function unfinishedReason(input: { ref: string; title: string; status: string; run: Run; as: string; record?: string }): string {
+  const { ref, run, record } = input;
   return `staple autopilot: ${ref} "${input.title}" is still checked out to ${run.actor} and ${input.status}: finish it before you stop. Run every staple command as the run's actor, on its workspace: ${input.as} staple ...
-- Finish: run its gates, review the change adversarially and record it (staple comment ${ref} "review: ..."), comment the evidence, then hand it on: staple status ${ref} in_review --json
+${record === undefined ? `- Finish: run its gates, review the change adversarially and record it (staple comment ${ref} "review: ..."), comment the evidence, then hand it on: staple status ${ref} in_review --json`
+    : `- It is on a flow. Do what its stage asks (staple flow show ${ref}, staple flow gates ${ref}), then record what came of it:\n${record}`}
 - Cannot finish: comment exactly why, then staple run continue --run ${short(run.id)} --outcome failed --reason "<why>" --json, and do what it answers.
 - The person asked you to stop the autopilot: staple run stop ${short(run.id)} -m "<why>" --json
 Never merge to master or main.`;

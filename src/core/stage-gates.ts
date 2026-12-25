@@ -20,7 +20,7 @@ import { flowRecords, readFlowRow, stageHistory, ticketFlowState, versionEntityI
 import { filledFields, undescribed } from "./flows/fields.js";
 import type { BuilderStamp, DeclaredFindings, GateAbout, GateEvidence, GateVerdict, PullRequestFact, ReviewerFact } from "./flows/gates.js";
 import type { Flow, GateBlock, StageBlock } from "./flows/model.js";
-import { flowBlock } from "./flows/registry.js";
+import { evaluatorOf, flowBlock, outcomeChecks } from "./flows/registry.js";
 import type { IntegrationOperations } from "./integrations/operations.js";
 import { FLOWS_UNVERIFIED_SESSIONS } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
@@ -37,6 +37,8 @@ export interface GateResult extends GateVerdict {
   readonly gate: string;
   /** The workspace's floor asks for it. The version does not. */
   readonly floor?: true;
+  /** The outcome being recorded asks it, not the stage. */
+  readonly outcome?: true;
   /** Null for a gate this build cannot judge. */
   readonly facts: Readonly<Record<string, unknown>> | null;
 }
@@ -50,6 +52,8 @@ export interface StageEvaluation extends GateAbout {
   readonly since: string | null;
   /** What the conditions of an outcome are asked of. */
   readonly ticket: { readonly kind: string; readonly priority: string; readonly labels: readonly string[] };
+  /** The labels it had as it entered the stage and has no more. Absent when it lost none. */
+  readonly removedLabels?: readonly string[];
   /** Every gate is met. */
   readonly passed: boolean;
   readonly gates: readonly GateResult[];
@@ -62,6 +66,8 @@ export interface EvaluateOptions {
   /** The person whose decision this is. Only a surface that has a `PersonDecision` names one. */
   readonly decision?: { readonly by: string; readonly person: PersonDecision };
   readonly now?: number;
+  /** The kind of outcome being recorded, whose own checks are judged with the gates. */
+  readonly outcome?: string;
 }
 
 export function evaluateStageGates(store: WorkspaceStore, issueId: string, options: EvaluateOptions = {}): StageEvaluation | null {
@@ -86,11 +92,15 @@ export function evaluateStageGates(store: WorkspaceStore, issueId: string, optio
     const gates = [
       ...stage.gates.map((gate) => ask(gate, evidence, about)),
       ...floorGates(store, stage).map((kind): GateResult => ({ ...ask({ kind, fields: {} }, evidence, about), floor: true })),
+      ...(options.outcome === undefined ? [] : outcomeChecks(options.outcome, stage.kind, options.decision !== undefined))
+        .map(({ id, evaluator }): GateResult => judgedAs(id, evaluator.read(evidence, {}) as Record<string, unknown>, about, { outcome: true })),
     ];
     const { kind, priority, labels } = factsOf(row);
+    const had = visit?.detail?.labels;
+    const removed = Array.isArray(had) ? had.filter((label): label is string => typeof label === "string" && !labels.includes(label)) : [];
     return {
       ...about, flowId: at.flowId!, versionId: at.flowVersionId!, stage: stage.id, stateVersion: at.flowStateVersion!, since: visit?.since ?? null,
-      ticket: { kind, priority, labels: [...labels].sort() },
+      ticket: { kind, priority, labels: [...labels].sort() }, ...(removed.length ? { removedLabels: removed } : {}),
       passed: gates.every(({ state }) => state === "met"), gates,
       reviewIds: reviews.map(({ id }) => id), evidenceIds: checks.map(({ id }) => id),
     };
@@ -125,12 +135,14 @@ function ask(gate: GateBlock, evidence: GateEvidence, about: GateAbout): GateRes
   if (gate.unknown || !definition || undescribed(definition.fields, gate.fields).length || Object.keys(gate.extra ?? {}).length) {
     return { gate: gate.kind, facts: null, ...judge(gate.kind, null, about) };
   }
-  const facts = definition.evaluator.read(evidence, filledFields(definition.fields, gate.fields)) as Record<string, unknown>;
-  return { gate: gate.kind, facts, ...judge(gate.kind, facts, about) };
+  return judgedAs(gate.kind, definition.evaluator.read(evidence, filledFields(definition.fields, gate.fields)) as Record<string, unknown>, about);
 }
 
+const judgedAs = (gate: string, facts: Record<string, unknown>, about: GateAbout, asked: Pick<GateResult, "outcome"> = {}): GateResult =>
+  ({ gate, facts, ...judge(gate, facts, about), ...asked });
+
 function judge(gate: string, facts: Readonly<Record<string, unknown>> | null, about: GateAbout): GateVerdict {
-  const evaluator = flowBlock("gate", gate)?.evaluator;
+  const evaluator = evaluatorOf(gate);
   if (!evaluator || facts === null) return { state: "unverifiable", message: `This Staple does not know the gate ${gate} as the flow has it. Update Staple.` };
   return evaluator.judge(facts as never, about);
 }
@@ -141,7 +153,8 @@ export const judgeAgain = ({ gates, ...about }: GateAbout & Pick<StageEvaluation
 
 /**
  * `evaluateStageGates` once what it reads is loaded. With `operations`, as when an outcome is
- * recorded, a pull request that does not open its gates from the copy here is read again, once. A
+ * recorded, a pull request that does not open its gates from the copy here is read again, once, and
+ * so is one an outcome says is merged. A
  * provider that is not connected, or does not answer, leaves the copy to speak for itself.
  */
 export async function checkStageGates(store: WorkspaceStore, issueId: string, options: EvaluateOptions & { readonly operations?: Pick<IntegrationOperations, "discover"> } = {}): Promise<StageEvaluation | null> {
@@ -150,7 +163,7 @@ export async function checkStageGates(store: WorkspaceStore, issueId: string, op
   if (!first) return null;
   const sources = COORDINATION_FLOW_GATE_BLOCKS.filter((block) => first.gates.some(({ gate }) => gate === block));
   if (sources.length) await checkCoordinationFlowGates(store, issueId, sources);
-  const waiting = first.gates.some(({ gate, state }) => state !== "met" && (gate === "pr-linked" || gate === "checks-passing"));
+  const waiting = first.gates.some(({ gate, state }) => gate === "pull-request-merged" || (state !== "met" && (gate === "pr-linked" || gate === "checks-passing")));
   if (operations && waiting) await operations.discover({ ref: first.ref }).catch(() => undefined);
   return evaluateStageGates(store, issueId, rest);
 }

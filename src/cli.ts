@@ -91,6 +91,8 @@ import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./c
 import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
 import { criteriaMarks, criterionLine, type CriteriaCheck } from "./core/criterion-marks.js";
 import type { CriterionVerdict } from "./core/milestone-goal.js";
+import { flowDecides } from "./core/flow-guard.js";
+import type { RecordedOutcome } from "./core/flow-outcomes.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 
 /**
@@ -673,14 +675,26 @@ async function completeWithHub(
 ) {
   if (store.categoryOf(status) === "done") await primeReviewContext(store, ref);
   const completion = await checkCompletion(store, ref, status, behindReason);
-  const updated = store.updateIssue(
-    ref,
-    { status, comment, paths, ...completion, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
-    actor,
-    attempt,
-  );
-  notifyHubResolvedSafe(store.slug, updated.identifier);
+  const updated = await writeStatus(store, ref, { status, comment, paths, ...completion, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) }, actor, attempt);
+  if (store.isResolvedStatus(updated.status)) notifyHubResolvedSafe(store.slug, updated.identifier);
   return updated;
+}
+
+/** A status write, through the ticket's flow when it is on one: the outcome it then was is beside the issue. */
+async function writeStatus(store: WorkspaceStore, ref: string, patch: UpdateIssueInput, actor: string, attempt?: AttemptOptions): Promise<Issue & { flowOutcome?: RecordedOutcome }> {
+  const { throughFlow } = await import("./core/flow-guard.js");
+  const { cliRecorder } = await import("./commands/flow-outcome.js");
+  const { written, outcome } = await throughFlow(store, { ref, status: patch.status, note: patch.comment, behindReason: patch.behindReason }, cliRecorder(store, actor),
+    (flow) => store.updateIssue(ref, { ...patch, ...flow.patch }, actor, attempt, flow.internal));
+  return outcome ? { ...written, flowOutcome: outcome } : written;
+}
+
+/** The issue a status write left, and the outcome it was on the ticket's flow. */
+async function printMoved(issue: Issue & { flowOutcome?: RecordedOutcome }): Promise<void> {
+  console.log(line(issue));
+  if (!issue.flowOutcome) return;
+  const { outcomeLines } = await import("./commands/flow-outcome.js");
+  console.log(`  ${outcomeLines(issue.flowOutcome)[0]}`);
 }
 
 function pathList(values: string[] | undefined): string[] | undefined {
@@ -2462,7 +2476,7 @@ async function main() {
       });
       const ref = requireRef(positionals[0], command);
       const { store } = getStore(values);
-      if (command === "done") assertHandoffWorklog(store, ref, agentName(values.agent), "done");
+      if (command === "done" && !flowDecides(store, ref, "done", agentName(values.agent))) assertHandoffWorklog(store, ref, agentName(values.agent), "done");
       const issue = await completeWithHub(
         store,
         ref,
@@ -2477,7 +2491,7 @@ async function main() {
         outJson(withAttempt(store, issue));
         break;
       }
-      console.log(line(issue));
+      await printMoved(issue);
       break;
     }
 
@@ -2528,13 +2542,14 @@ async function main() {
        */
       const estimatedSeconds = estimateOption(values.estimate, values["no-estimate"]);
       const attempt = attemptOptionsFrom(values);
-      assertHandoffStatus(store, positionals[0]!, target, agentName(values.agent));
+      if (!flowDecides(store, positionals[0]!, target, agentName(values.agent))) assertHandoffStatus(store, positionals[0]!, target, agentName(values.agent));
       const issue =
         // By category, as MCP does: a workspace's own finished status wakes its dependents too.
         store.isResolvedStatus(target)
           ? await completeWithHub(store, positionals[0]!, target, values.message, estimatedSeconds, agentName(values.agent), attempt,
               values["behind-reason"] ?? values.message, paths)
-          : store.updateIssue(
+          : await writeStatus(
+              store,
               positionals[0]!,
               { status: target, paths, comment: values.message, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
               agentName(values.agent),
@@ -2544,7 +2559,7 @@ async function main() {
         outJson(withAttempt(store, issue));
         break;
       }
-      console.log(line(issue));
+      await printMoved(issue);
       break;
     }
 
@@ -4115,12 +4130,15 @@ async function main() {
 
     /**
      * `staple flow`: flows, their drafts, versions and proposals (src/commands/flow.ts), and a
-     * ticket's reviews, checks and findings (src/commands/flow-records.ts).
+     * ticket's reviews, checks and findings (src/commands/flow-records.ts), and what came of the
+     * stage it is in (src/commands/flow-outcome.ts).
      */
     case "flow": {
       const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
       const [verb = "", ...args] = rest;
       if (isFlowRecordVerb(verb) && !asksForHelp(args)) return runFlowRecordCommand(verb, args);
+      const { isFlowOutcomeVerb, runFlowOutcomeCommand } = await import("./commands/flow-outcome.js");
+      if (isFlowOutcomeVerb(verb) && !asksForHelp(args)) return runFlowOutcomeCommand(verb, args);
       const { runFlowCommand } = await import("./commands/flow.js");
       await runFlowCommand(rest);
       break;

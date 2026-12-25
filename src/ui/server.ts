@@ -20,6 +20,7 @@ import { detectObservedOverlaps, listWorkspaceOverlaps, recordOverlapDecision, t
 import type { OverlapNotice } from "../core/coordination/standing.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
+import { throughFlow } from "../core/flow-guard.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
 import { IncomingIssues } from "./incoming.js";
 import { IssueInbox } from "../core/integrations/issue-inbox.js";
@@ -6691,7 +6692,13 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const statusWrite = async (patch: UpdateIssueInput = {}) => {
           if (typeof body.status !== "string") throw new StapleError("validation", "Supply a status.");
           const completion = await checkCompletion(handle.store, ref, body.status, (body.behindReason ?? body.reason) as string | undefined);
-          return writeRowStatus(handle, ref, body.status, body.comment as string | undefined, actor, undefined, { ...patch, ...completion });
+          const status = body.status;
+          const comment = body.comment as string | undefined;
+          // Without a stamp: whoever wrote to this server runs somewhere else, and its session is not theirs.
+          const by = { actor, operations: () => new IntegrationOperations(handle.store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }) };
+          const { written, outcome } = await throughFlow(handle.store, { ref, status, note: comment, behindReason: completion.behindReason }, by,
+            (flow) => writeRowStatus(handle, ref, status, comment, actor, undefined, { ...patch, ...completion }, flow));
+          return outcome ? { ...written, flowOutcome: outcome } : written;
         };
         let result: unknown;
         if (type === "status") {

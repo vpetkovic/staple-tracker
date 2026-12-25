@@ -24,7 +24,7 @@
 import type { FieldDescriptor, FieldOption } from "./fields.js";
 import {
   branchSet, checkEvidence, checksPassing, coordinated, criteriaMarked, findingsClassified, independentReview, personDecision, planPresent, prLinked,
-  reviewRecorded, worklogCurrent, type GateEvaluator,
+  pullRequestMerged, reviewersPass, reviewRecorded, worklogCurrent, type GateEvaluator,
 } from "./gates.js";
 import type { Fields, ListItem } from "./model.js";
 
@@ -69,8 +69,23 @@ export interface OutcomeDefinition extends BlockDefinition {
   readonly stageKinds: readonly string[];
   /** Whether taking it counts a round, unless the outcome says otherwise. */
   readonly countsRound: boolean;
-  /** How the diagram draws it: solid, dashed or dotted. */
+  /**
+   * How the diagram draws it: solid, dashed or dotted. `forward` says the stage's work is done, so
+   * the stage's gates hold it. The others say it is not, and only the mandatory gates do.
+   */
   readonly line: "forward" | "back" | "exit";
+  /** What it asks itself, beside the stage's gates. */
+  readonly checks?: readonly OutcomeCheck[];
+}
+
+/** Judged and kept as a gate is, under an id no gate has. */
+export interface OutcomeCheck {
+  readonly id: string;
+  /** Asked only at a stage of these kinds. */
+  readonly stageKinds?: readonly string[];
+  /** Asked only of an agent: a person's word is enough. */
+  readonly ofAgents?: true;
+  readonly evaluator: GateEvaluator;
 }
 
 export interface ConditionDefinition extends BlockDefinition {
@@ -140,6 +155,14 @@ export function flowBlocks<C extends BlockCategory>(category: C): BlockDefinitio
   return [...registry[category].values()];
 }
 
+/** What a kind of outcome asks at a stage of this kind, beside the gates. */
+export const outcomeChecks = (kind: string, stageKind: string, person: boolean): readonly OutcomeCheck[] =>
+  (registry.outcome.get(kind)?.checks ?? []).filter(({ stageKinds, ofAgents }) => (stageKinds?.includes(stageKind) ?? true) && !(ofAgents && person));
+
+/** What judges a gate, or a check of an outcome, by the id it is kept under. */
+export const evaluatorOf = (id: string): GateEvaluator | undefined =>
+  registry.gate.get(id)?.evaluator ?? flowBlocks("outcome").flatMap(({ checks }) => checks ?? []).find((check) => check.id === id)?.evaluator;
+
 /** Every setting of a block: the ones all of its category have, then its own. */
 export function blockFields<C extends BlockCategory>(category: C, definition: BlockDefinitions[C]): readonly FieldDescriptor[] {
   return category === "outcome"
@@ -208,18 +231,20 @@ function outcomeFields(countsRound: boolean): FieldDescriptor[] {
 
 // ----------------------------------------------------------------------- stages
 
+export const REVIEWER_INDEPENDENCE: FieldDescriptor = {
+  key: "independence", type: "select", default: "session", label: "Independent of the build",
+  options: [
+    { value: "session", label: "A new session" },
+    { value: "provider", label: "Another provider" },
+    { value: "none", label: "Anyone" },
+  ],
+};
+
 const REVIEWER_FIELDS: readonly FieldDescriptor[] = [
   { key: "name", type: "text", default: "", required: true, label: "Name" },
   { key: "when", type: "conditions", default: [], label: "Asked for when", help: "All must hold. With none, always." },
   SUGGESTED_AGENT,
-  {
-    key: "independence", type: "select", default: "session", label: "Independent of the build",
-    options: [
-      { value: "session", label: "A new session" },
-      { value: "provider", label: "Another provider" },
-      { value: "none", label: "Anyone" },
-    ],
-  },
+  REVIEWER_INDEPENDENCE,
 ];
 
 const STAGES: readonly StageDefinition[] = [
@@ -282,16 +307,18 @@ const GATES: readonly GateDefinition[] = [
 
 // --------------------------------------------------------------------- outcomes
 
-const outcome = (id: string, label: string, description: string, line: OutcomeDefinition["line"], countsRound: boolean, stageKinds: readonly string[]): OutcomeDefinition =>
-  ({ id, label, description, line, countsRound, stageKinds, fields: [] });
+const outcome = (id: string, label: string, description: string, line: OutcomeDefinition["line"], countsRound: boolean, stageKinds: readonly string[], checks?: readonly OutcomeCheck[]): OutcomeDefinition =>
+  ({ id, label, description, line, countsRound, stageKinds, fields: [], ...(checks ? { checks } : {}) });
+
+const REVIEWERS_PASS: OutcomeCheck = { id: "reviewers-pass", stageKinds: ["review"], evaluator: reviewersPass };
 
 const OUTCOMES: readonly OutcomeDefinition[] = [
-  outcome("pass", "Pass", "The stage's work is done.", "forward", false, ["start", ...WORKED]),
+  outcome("pass", "Pass", "The stage's work is done.", "forward", false, ["start", ...WORKED], [REVIEWERS_PASS]),
   outcome("changes", "Changes", "A review asks for changes.", "back", true, HELD),
   outcome("fail", "Fail", "The work or its check failed.", "back", true, HELD),
   outcome("needs_info", "Needs info", "The work cannot go on without an answer.", "exit", false, HELD),
   outcome("escalate", "Escalate", "A person has to decide. Taken at the round cap.", "exit", false, HELD),
-  outcome("merged", "Merged", "The change is merged.", "forward", false, WORKED),
+  outcome("merged", "Merged", "The change is merged.", "forward", false, WORKED, [REVIEWERS_PASS, { id: "pull-request-merged", ofAgents: true, evaluator: pullRequestMerged }]),
   outcome("send_back", "Send back", "A person returns the ticket with a note.", "back", true, ["person"]),
 ];
 
