@@ -2,8 +2,8 @@
  * The Flows lens: how tickets move through the flows people made — how long each stage takes, how
  * many rounds, what gates refuse, what waits now.
  *
- * Every figure, bar and row opens the tickets behind it in Tasks, as one filter that holds exactly
- * those (lib/ticket-set.ts). A ticket on Staple's own flow keeps no stage history, so none is here,
+ * Every figure, bar and row opens the tickets behind it in Tasks, by a link that carries the figure's
+ * question and not its tickets (lib/figure-link.ts). A ticket on Staple's own flow keeps no stage history, so none is here,
  * and the foot of the page says so.
  *
  * The flow and its version are the lens's own control (`FlowPicker`), drawn by the page beside the
@@ -20,7 +20,7 @@ import { Widget, type WidgetState } from "@/components/analytics/Widget";
 import { EmptyState, EmptyStateAction, ProblemState } from "@/components/plain/States";
 import type { FlowsReport } from "@/lib/analytics-api";
 import {
-  capSentence, finishedPoints, gateReason, isEmptyFlows, moveWords, periodWords, refusesMost, roundsSentence, roundWords, stageGroups, stagesSentence, stagesTable, WAITING_SHOWN, waitingSentence,
+  capSentence, finishedPoints, flowKey, gateReason, isEmptyFlows, moveWords, periodWords, refusesMost, roundsSentence, roundWords, stageGroups, stagesSentence, stagesTable, WAITING_SHOWN, waitingSentence,
 } from "./flows-data";
 import { plural } from "./overview-data";
 import type { PeriodAsk } from "./period";
@@ -44,12 +44,12 @@ export interface FlowsLensProps {
   problem: Error | null;
   onRetry: () => void;
   period: PeriodAsk;
-  /** Opens tickets in Tasks, under a filter called `label`. */
-  onOpenTickets: (label: string, tickets: readonly string[]) => void;
+  /** Opens a figure's tickets in Tasks, by the figure's name on the wire (`FlowFigureResponse`). */
+  onOpenFigure: (figure: string) => void;
   onOpenTicket: (workspace: string, ref: string) => void;
 }
 
-export function FlowsLens({ report, problem, onRetry, period, onOpenTickets, onOpenTicket }: FlowsLensProps) {
+export function FlowsLens({ report, problem, onRetry, period, onOpenFigure, onOpenTicket }: FlowsLensProps) {
   if (problem) return <ProblemState title="The flow figures could not be loaded" message={problem.message} action={<EmptyStateAction onClick={onRetry}>Try again</EmptyStateAction>} />;
   if (report && isEmptyFlows(report)) {
     return (
@@ -59,7 +59,7 @@ export function FlowsLens({ report, problem, onRetry, period, onOpenTickets, onO
     );
   }
   /** What opens a figure's tickets; nothing for a figure with none. */
-  const opens = (label: string, tickets: readonly string[] | undefined) => (tickets?.length ? { onOpen: () => onOpenTickets(label, tickets), openLabel: OPENS } : {});
+  const opens = (figure: string, tickets: readonly unknown[] | undefined) => (tickets?.length ? { onOpen: () => onOpenFigure(figure), openLabel: OPENS } : {});
   const props = { report, opens, onOpenTicket };
   return (
     <div className="flex flex-col gap-3" data-flows-lens>
@@ -79,7 +79,7 @@ export function FlowsLens({ report, problem, onRetry, period, onOpenTickets, onO
 
 interface PartProps {
   report: FlowsReport | undefined;
-  opens: (label: string, tickets: readonly string[] | undefined) => { onOpen?: () => void; openLabel?: string };
+  opens: (figure: string, tickets: readonly unknown[] | undefined) => { onOpen?: () => void; openLabel?: string };
   onOpenTicket: FlowsLensProps["onOpenTicket"];
   className?: string;
 }
@@ -94,23 +94,23 @@ function Tiles({ report, opens }: PartProps) {
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5 max-xl:[&>*:last-child]:col-span-2" data-kpi-row>
       <StatTile
-        label="Finished" loading={loading} value={finished ? formatCount(finished.count) : null} {...opens("Finished", finished?.tickets)}
+        label="Finished" loading={loading} value={finished ? formatCount(finished.count) : null} {...opens("finished", finished?.tickets)}
         sentence={finished ? <>{finished.count === 1 ? "Ticket" : "Tickets"} through the flow since {since}{finished.pastFlow > 0 ? `, ${finished.pastFlow} closed by hand` : ""}.</> : null}
       />
       <StatTile
-        label="Claim to done" loading={loading} value={finished && finished.medianHours !== null ? formatSpan(finished.medianHours) : null} {...opens("Claim to done", finished?.tickets)}
+        label="Claim to done" loading={loading} value={finished && finished.medianHours !== null ? formatSpan(finished.medianHours) : null} {...opens("finished", finished?.tickets)}
         sentence="Median, from the first claim." emptyText="Nothing finished yet"
       />
       <StatTile
-        label="Rounds" loading={loading} value={finished && finished.averageRounds !== null ? formatNumber(finished.averageRounds, 1) : null} {...opens("Rounds", finished?.tickets)}
+        label="Rounds" loading={loading} value={finished && finished.averageRounds !== null ? formatNumber(finished.averageRounds, 1) : null} {...opens("finished", finished?.tickets)}
         sentence={report ? <>Per ticket. {report.rounds[0]?.count ?? 0} of {finished?.count} passed in one.</> : null} emptyText="Nothing finished yet"
       />
       <StatTile
-        label="Gate refusals" loading={loading} value={refusals ? formatCount(refusals.count) : null} unit={refusals ? `of ${plural(refusals.outcomes, "outcome")}` : undefined} {...opens("Gate refusals", refusals?.tickets)}
+        label="Gate refusals" loading={loading} value={refusals ? formatCount(refusals.count) : null} unit={refusals ? `of ${plural(refusals.outcomes, "outcome")}` : undefined} {...opens("refusals", refusals?.tickets)}
         sentence={report?.gates[0] ? <>Most often {report.gates[0].label}.</> : "No gate refused an outcome."}
       />
       <StatTile
-        label="Round cap" loading={loading} value={formatCount(capped.length)} {...opens("Round cap", capped)}
+        label="Round cap" loading={loading} value={formatCount(capped.length)} {...opens("cap", capped)}
         sentence={cap ? (capped.length === 1 ? <>{cap.identifier}, escalated to {cap.escalatedTo}.</> : <>{plural(capped.length, "ticket")} escalated to a person.</>) : "No ticket ran out of rounds."}
       />
     </div>
@@ -148,7 +148,7 @@ function StageTimes({ report, opens, className }: PartProps) {
                     id: stage.stage, label: <StageName {...stage} />, value: stage.medianHours, text: formatSpan(stage.medianHours),
                     ...(stage.person ? { color: PERSON } : { part: stage.medianAgentHours ?? 0 }),
                     detail: stage.medianAgentHours === null ? "waiting" : `${formatSpan(stage.medianAgentHours)} worked`,
-                    ...opens(stage.name, stage.tickets),
+                    ...opens(`stage:${flowKey(stage)}:${stage.stage}`, stage.tickets),
                   }))}
                 />
               </div>
@@ -165,7 +165,7 @@ const LINK = "focus-ring relative min-h-0 rounded-sm text-label text-muted-foreg
 
 function Waiting({ report, opens, onOpenTicket }: PartProps) {
   const waiting = report?.waiting ?? [];
-  const all = opens("At a stage now", waiting.map(({ identifier }) => identifier));
+  const all = opens("waiting", waiting);
   return (
     <Widget
       title="Waiting now" sentence={waiting.length ? waitingSentence(waiting.length) : null} state={quiet(report, waiting.length > 0, "No ticket is at a stage")}
@@ -177,10 +177,10 @@ function Waiting({ report, opens, onOpenTicket }: PartProps) {
             <button type="button" className={ROW} onClick={() => onOpenTicket(ticket.workspace, ticket.identifier)} data-waiting={ticket.identifier}>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-body">{ticket.title}</span>
-                <span className="flex items-center gap-1.5 text-label text-muted-foreground">
+                <span className="flex items-baseline gap-1.5 text-label text-muted-foreground">
                   <span className="shrink-0 text-text-tertiary tabular-nums">{ticket.identifier}</span>
-                  <span aria-hidden data-mark className="ml-1 size-1.5 shrink-0 rounded-full" style={{ background: ticket.person || ticket.atCap ? PERSON : AGENT }} />
-                  <span className="truncate">{ticket.stage}{ticket.atCap ? ", at the cap" : ""}</span>
+                  <span aria-hidden data-mark className="ml-1 size-1.5 shrink-0 self-center rounded-full" style={{ background: ticket.person || ticket.atCap ? PERSON : AGENT }} />
+                  <span className="min-w-0">{ticket.stage}{ticket.atCap ? ", at the cap" : ""}</span>
                   {ticket.person ? <span className="sr-only">, a person’s stage</span> : null}
                 </span>
               </span>
@@ -199,7 +199,7 @@ function Rounds({ report, opens }: PartProps) {
     <Widget title="Rounds" sentence={report ? roundsSentence(report) : null} state={quiet(report, rounds.length > 0, "Nothing finished in this period")}>
       <BarList
         ariaLabel="Finished tickets by how many rounds they took" labelWidth="5rem" valueWidth="2.5rem"
-        items={rounds.map((row) => ({ id: String(row.rounds), label: roundWords(row.rounds), value: row.count, text: formatCount(row.count), ...opens(roundWords(row.rounds), row.tickets) }))}
+        items={rounds.map((row) => ({ id: String(row.rounds), label: roundWords(row.rounds), value: row.count, text: formatCount(row.count), ...opens(`rounds:${row.rounds}`, row.tickets) }))}
       />
     </Widget>
   );
@@ -219,7 +219,7 @@ function Gates({ report, opens }: PartProps) {
           return {
             id: row.gate ?? "none", value: row.refused, text: formatCount(row.refused), detail: `of ${formatCount(row.of)}`,
             label: <span title={row.label}>{row.label}{reason ? <span className="block truncate text-caption text-text-tertiary">{reason}</span> : null}</span>,
-            ...opens(row.label, row.tickets),
+            ...opens(`gate:${row.gate ?? ""}`, row.tickets),
           };
         })}
       />
@@ -230,18 +230,17 @@ function Gates({ report, opens }: PartProps) {
 function CapAndMoves({ report, opens }: PartProps) {
   const caps = report?.caps;
   const moves = report?.moves ?? [];
-  const moved = [...new Set(moves.flatMap(({ tickets }) => tickets))];
   return (
     <Widget title="Round cap and version moves" sentence={report ? capSentence(report) : null} state={quiet(report, true, "")}>
       <div className="grid grid-cols-2 gap-4">
-        <Part label="Reached the cap" count={caps?.tickets.length ?? 0} {...opens("Round cap", caps?.tickets)}>
+        <Part label="Reached the cap" count={caps?.tickets.length ?? 0} {...opens("cap", caps?.tickets)}>
           {caps?.rows.slice(0, 3).map((row) => (
             <li key={`${row.identifier}${row.at}`}>{row.identifier} · {formatDay(dayOf(row.at, report!.period.tz))}</li>
           ))}
         </Part>
-        <Part label="Moved between versions" count={moves.reduce((sum, { count }) => sum + count, 0)} {...opens("Moved between versions", moved)}>
+        <Part label="Moved between versions" count={moves.reduce((sum, { count }) => sum + count, 0)} {...opens("moves", moves)}>
           {moves.slice(0, 3).map((row) => (
-            <li key={`${row.flowId}${row.from}${row.to}`}>{row.count > 1 && moves.length > 1 ? `${row.count}, ` : ""}{moveWords(row)} · {formatDay(dayOf(row.lastAt, report!.period.tz))}</li>
+            <li key={`${row.workspace}:${row.flowId}:${row.from}:${row.to}`}>{row.count > 1 && moves.length > 1 ? `${row.count}, ` : ""}{moveWords(row)} · {formatDay(dayOf(row.lastAt, report!.period.tz))}</li>
           ))}
         </Part>
       </div>
@@ -285,7 +284,7 @@ function FinishedOverTime({ report, opens, className }: PartProps) {
     >
       <ColumnChart
         series={FINISHED} points={points} ariaLabel={`Tickets finished per ${bucket}: ${sentence}`} openHint="Press Enter to open its tickets in Tasks."
-        onOpen={(point) => opens(`Finished ${point.label}`, report?.series.find(({ start }) => start === point.key)?.tickets).onOpen?.()}
+        onOpen={(point) => opens(`finished:${point.key}`, points).onOpen?.()}
       />
     </Widget>
   );

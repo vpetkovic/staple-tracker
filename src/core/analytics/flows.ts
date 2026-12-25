@@ -19,9 +19,10 @@
 import { categoryAt, gatesHolding } from "../flow-outcomes.js";
 import type { StageBlock } from "../flows/model.js";
 import { flowBlock } from "../flows/registry.js";
+import { capStanding } from "../ticket-flow.js";
 import { StapleError } from "../types.js";
 import type { AnalyticsWorkspaceRef, FlowCapRow, FlowGateRow, FlowMoveRow, FlowsReport, FlowStageTime, FlowWaitingRow } from "./contract.js";
-import type { FlowLine, FlowRows, FlowTicket, FlowVersionRow, Span } from "./flow-rows.js";
+import type { FlowLine, FlowRows, FlowTicket, FlowVersionRow, Work } from "./flow-rows.js";
 import { bucketKey, quantileOf, resolvePeriodOver, round2, type AnalyticsQuery } from "./metrics.js";
 
 export interface FlowsQuery extends Omit<AnalyticsQuery, "rules"> {
@@ -109,15 +110,19 @@ function walk(ticket: FlowTicket, stageAt: StageAt): Walk {
   return { visits, since: (here as { from: number } | null)?.from ?? null, finish };
 }
 
-/** Milliseconds of `[from, to)` in which any of `work` was under way. */
-function workedWithin(work: readonly Span[], from: number, to: number): number {
+/**
+ * How much of `[from, to)` agents worked, in milliseconds: each attempt's hours by the share of its
+ * span that falls in it, as the other lenses share an attempt out over days. Where two attempts
+ * overlap, the time counts once.
+ */
+function workedWithin(work: readonly Work[], from: number, to: number): number {
   let worked = 0;
   let upTo = from;
-  for (const [start, end] of [...work].sort((a, b) => a[0] - b[0])) {
-    const begin = Math.max(start, upTo);
-    const stop = Math.min(end, to);
+  for (const attempt of [...work].sort((a, b) => a.from - b.from)) {
+    const begin = Math.max(attempt.from, upTo);
+    const stop = Math.min(attempt.to, to);
     if (stop <= begin) continue;
-    worked += stop - begin;
+    worked += (attempt.effort * (stop - begin)) / (attempt.to - attempt.from);
     upTo = stop;
   }
   return worked;
@@ -193,7 +198,7 @@ export function flowsReport(
       if (finish && inPeriod(finish.at) && wanted(finish.flowId, finish.versionId)) {
         // A ticket a person put on the flow was claimed before its history began.
         const claimed = Math.min(ms(ticket.lines[0]!.at), ticket.startedAt === null ? Infinity : ms(ticket.startedAt));
-        finished.push({ ref, at: finish.at, round: finish.round, pastFlow: finish.pastFlow, took: Math.max(0, finish.at - claimed) });
+        finished.push({ ref, at: finish.at, round: finish.round, pastFlow: finish.pastFlow, took: finish.at - claimed });
       }
 
       for (const visit of visits) {
@@ -201,7 +206,7 @@ export function flowsReport(
         const stage = stageAt(visit.flowId, visit.versionId, visit.stage);
         const row = upsert(stages, `${slug}/${visit.flowId}/${visit.stage}`, () => ({
           workspace: slug, flowId: visit.flowId, stage: visit.stage, elapsed: [], worked: [], tickets: new Tickets(), person: false, name: visit.stage,
-          order: Math.max(0, headOf(versions, visit.flowId)?.flow?.stages.findIndex(({ id }) => id === visit.stage) ?? 0),
+          order: placeOf(versions, visit.flowId, visit.stage),
         }));
         if (stage) Object.assign(row, { person: stage.kind === "person", name: stage.name });
         row.elapsed.push(visit.to - visit.from);
@@ -249,10 +254,9 @@ export function flowsReport(
 
       if (since !== null && ticket.category !== null && !RESOLVED.has(ticket.category) && ticket.flowId && ticket.versionId && ticket.stage && wanted(ticket.flowId, ticket.versionId)) {
         const stage = stageAt(ticket.flowId, ticket.versionId, ticket.stage);
-        const last = ticket.lines.filter(({ kind }) => kind !== "refused").at(-1)!;
         waiting.push({
           workspace: slug, identifier: ref, title: ticket.title, stage: stage?.name ?? ticket.stage, person: stage?.kind === "person", round: ticket.round,
-          atCap: ticket.category === "blocked" && last.kind === "cap" && last.toStage === null && last.detail.cap !== undefined,
+          atCap: ticket.category === "blocked" && capStanding(ticket.lines, ticket) !== null,
           since: new Date(since).toISOString(), hours: round2(Math.max(0, now - since) / HOUR),
         });
       }
@@ -309,6 +313,12 @@ const headOf = (versions: readonly FlowVersionRow[], flowId: string): FlowVersio
   const own = versions.filter((version) => version.flowId === flowId);
   return own.find(({ head }) => head) ?? own.at(-1);
 };
+
+/** A stage's place in the version in effect. One it no longer has comes after them all. */
+function placeOf(versions: readonly FlowVersionRow[], flowId: string, stage: string): number {
+  const place = headOf(versions, flowId)?.flow?.stages.findIndex(({ id }) => id === stage) ?? -1;
+  return place < 0 ? Number.MAX_SAFE_INTEGER : place;
+}
 
 /** The flows of one workspace by name. A removed one is there while a ticket has been on it. */
 function choices(workspace: string, versions: readonly FlowVersionRow[], tickets: readonly FlowTicket[]): FlowsReport["flows"] {

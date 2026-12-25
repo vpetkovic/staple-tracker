@@ -10,15 +10,20 @@
  * the attempts at once.
  */
 import type { DatabaseSync } from "node:sqlite";
+import type { FlowPayload } from "../flow-records.js";
 import type { Flow } from "../flows/model.js";
 import { evaluateIssue, EVIDENCE_TRANSITIONS, type IssueFacts } from "../telemetry/attempt-derive.js";
 import { attemptsOfIssues, isWorkerAttempt, type AttemptRecord, type AttemptTransition } from "../telemetry/attempt-records.js";
-import { effectiveEnd, pausesOf } from "../telemetry/effort.js";
+import { contribution, effectiveEnd } from "../telemetry/effort.js";
 import { readableFlow } from "../ticket-flow.js";
 import { ANALYTICS_DEFINITIONS } from "./metrics.js";
 
-/** `[from, to)`, in epoch milliseconds. */
-export type Span = readonly [from: number, to: number];
+/** One attempt: its span in epoch milliseconds, and the hours it counts for in milliseconds, spread evenly over it. */
+export interface Work {
+  readonly from: number;
+  readonly to: number;
+  readonly effort: number;
+}
 
 export interface FlowVersionRow {
   readonly flowId: string;
@@ -37,7 +42,8 @@ export interface FlowLine {
   readonly versionId: string;
   readonly stage: string;
   readonly round: number;
-  readonly kind: string;
+  readonly kind: FlowPayload<"flowStage">["kind"];
+  readonly stateVersion: number;
   readonly outcome: string | null;
   readonly toStage: string | null;
   readonly gates: ReadonlyArray<{ readonly gate: string; readonly state: string }>;
@@ -58,10 +64,11 @@ export interface FlowTicket {
   readonly versionId: string | null;
   readonly stage: string | null;
   readonly round: number;
+  readonly stateVersion: number | null;
   /** In the order they happened: `state_version` says, because the clocks of two devices may not agree. */
   readonly lines: readonly FlowLine[];
-  /** When its agents were at work on it, pauses left out, at most `attemptCapHours` of one attempt. */
-  readonly work: readonly Span[];
+  /** Its worker attempts, as `metrics.ts` counts them: pauses left out, and at most `attemptCapHours` each. */
+  readonly work: readonly Work[];
 }
 
 export interface FlowRows {
@@ -80,7 +87,7 @@ export function readFlowRows(db: DatabaseSync, slug: string): FlowRows {
   if (versions.length === 0) return { slug, versions, tickets: [] };
 
   const issues = db.prepare(`SELECT i.id, i.identifier, i.title, s.category, i.started_at, i.completed_at, i.cancelled_at, i.checkout_agent,
-      i.flow_id, i.flow_version_id, i.flow_stage, i.flow_round
+      i.flow_id, i.flow_version_id, i.flow_stage, i.flow_round, i.flow_state_version
       FROM issues i LEFT JOIN workspace_statuses s ON s.id = i.status
       WHERE i.id IN (${ON_FLOWS})${columns.has("voided_at") ? " AND i.voided_at IS NULL" : ""} ORDER BY i.created_at, i.id`).all() as unknown as IssueRow[];
   const lines = readLines(db);
@@ -89,7 +96,7 @@ export function readFlowRows(db: DatabaseSync, slug: string): FlowRows {
     slug, versions,
     tickets: issues.map((row) => ({
       id: row.id, identifier: row.identifier, title: row.title, category: row.category, startedAt: row.started_at,
-      flowId: row.flow_id, versionId: row.flow_version_id, stage: row.flow_stage, round: row.flow_round ?? 1,
+      flowId: row.flow_id, versionId: row.flow_version_id, stage: row.flow_stage, round: row.flow_round ?? 1, stateVersion: row.flow_state_version,
       lines: lines.get(row.id) ?? [], work: work.get(row.id) ?? [],
     })),
   };
@@ -108,6 +115,7 @@ interface IssueRow {
   flow_version_id: string | null;
   flow_stage: string | null;
   flow_round: number | null;
+  flow_state_version: number | null;
 }
 
 /** Every version, numbered as `flowVersions` numbers them. */
@@ -127,13 +135,13 @@ function readVersions(db: DatabaseSync): FlowVersionRow[] {
 }
 
 function readLines(db: DatabaseSync): Map<string, FlowLine[]> {
-  const rows = db.prepare(`SELECT issue_id, flow_id, version_id, stage, round, kind, outcome, to_stage, gates, conditions, detail, at
-      FROM flow_stage_entries ORDER BY issue_id, state_version, at, id`).all() as Array<Record<string, string | null> & { round: number }>;
+  const rows = db.prepare(`SELECT issue_id, flow_id, version_id, stage, round, state_version, kind, outcome, to_stage, gates, conditions, detail, at
+      FROM flow_stage_entries ORDER BY issue_id, state_version, at, id`).all() as Array<Record<string, string | null> & { round: number; state_version: number }>;
   const json = <T>(text: string | null | undefined, none: T): T => (text ? (JSON.parse(text) as T) : none);
   const out = new Map<string, FlowLine[]>();
   for (const row of rows) {
     const line: FlowLine = {
-      flowId: row.flow_id!, versionId: row.version_id!, stage: row.stage!, round: row.round, kind: row.kind!, outcome: row.outcome ?? null, toStage: row.to_stage ?? null,
+      flowId: row.flow_id!, versionId: row.version_id!, stage: row.stage!, round: row.round, stateVersion: row.state_version, kind: row.kind as FlowLine["kind"], outcome: row.outcome ?? null, toStage: row.to_stage ?? null,
       gates: json(row.gates, []), tried: json(row.conditions, []), detail: json(row.detail, {}), at: row.at!,
     };
     push(out, row.issue_id!, line);
@@ -148,7 +156,7 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 }
 
 /** When the worker attempts on each ticket were at work. An orchestrator's time is not work on the stage. */
-function readWork(db: DatabaseSync, issues: readonly IssueRow[]): Map<string, Span[]> {
+function readWork(db: DatabaseSync, issues: readonly IssueRow[]): Map<string, Work[]> {
   const read = attemptsOfIssues(db, ON_FLOWS);
   const written = db.prepare(`SELECT issue_id, author, created_at AS at FROM comments WHERE deleted_at IS NULL AND issue_id IN (${ON_FLOWS})
       UNION ALL SELECT issue_id, author, created_at FROM document_revisions WHERE issue_id IN (${ON_FLOWS})`).all() as Array<{ issue_id: string; author: string; at: string }>;
@@ -159,7 +167,7 @@ function readWork(db: DatabaseSync, issues: readonly IssueRow[]): Map<string, Sp
   for (const transition of read.transitions) push(transitions, transition.attemptId, transition);
   for (const { issue_id, author, at } of written) push(writing, `${issue_id} ${author}`, at);
 
-  const out = new Map<string, Span[]>();
+  const out = new Map<string, Work[]>();
   for (const row of issues) {
     const held = attempts.get(row.id) ?? [];
     const facts: IssueFacts = {
@@ -174,19 +182,8 @@ function readWork(db: DatabaseSync, issues: readonly IssueRow[]): Map<string, Sp
       ].sort();
       const { end } = effectiveEnd(attempt, moves, evidence, evaluation.get(attempt.id), facts, held[index + 1]?.startedAt ?? null);
       if (end <= attempt.startedAt) return;
-      // A session left open does not count for longer here than on the other lenses.
-      let left = ANALYTICS_DEFINITIONS.attemptCapHours * 3_600_000;
-      const worked = (from: number, to: number): void => {
-        const stop = Math.min(to, from + left);
-        left -= stop - from;
-        if (stop > from) push(out, row.id, [from, stop]);
-      };
-      let from = Date.parse(attempt.startedAt);
-      for (const [pausedFrom, pausedTo] of pausesOf(moves, attempt.startedAt, end)) {
-        worked(from, Date.parse(pausedFrom));
-        from = Date.parse(pausedTo);
-      }
-      worked(from, Date.parse(end));
+      const effort = Math.min(contribution(moves, attempt.startedAt, end), ANALYTICS_DEFINITIONS.attemptCapHours * 3600) * 1000;
+      push(out, row.id, { from: Date.parse(attempt.startedAt), to: Date.parse(end), effort });
     });
   }
   return out;

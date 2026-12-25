@@ -53,7 +53,6 @@ import {
 } from "@/lib/filter-dimensions";
 import { toggleValue } from "@/lib/filters";
 import type { FilterState } from "@/lib/filters";
-import { TICKETS_DIMENSION } from "@/lib/ticket-set";
 import type { IssueRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { dimensionWords } from "./chip-words";
@@ -158,7 +157,7 @@ export function FilterMenuBody({
             <CommandList>
               <CommandEmpty>no such filter</CommandEmpty>
               <CommandGroup>
-                {ALL_FILTER_DIMENSIONS.filter(entry => entry.id !== TICKETS_DIMENSION && (entry.id !== "horizon" || planningEnabled)).map((entry) => {
+                {ALL_FILTER_DIMENSIONS.filter(entry => entry.id !== "horizon" || planningEnabled).map((entry) => {
                   const selected = state.dims[entry.id]?.length ?? 0;
                   return (
                     <CommandItem

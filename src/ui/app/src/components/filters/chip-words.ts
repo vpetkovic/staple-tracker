@@ -29,7 +29,6 @@ const DIMENSION_WORDS: Record<string, string> = {
   milestone: "Milestone",
   epic: "Part of a larger task",
   project: "Project",
-  ticket: "Tickets",
 };
 
 export function dimensionWords(id: string, fallback: string): string {
@@ -79,8 +78,6 @@ export function chipPhrase(chip: Pick<FilterChip, "dimension" | "value" | "label
       return chip.label === "No horizon" ? "On no horizon" : `On horizon ${chip.label}`;
     case "epic":
       return `Part of ${chip.label}`;
-    case "ticket":
-      return chip.label;
     case "project":
       return `In project ${chip.label}`;
     case "pickup":

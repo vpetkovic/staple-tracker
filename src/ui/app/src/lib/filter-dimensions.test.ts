@@ -439,7 +439,6 @@ describe("the registry, the count and the chips", () => {
       "milestone",
       "epic",
       "project",
-      "ticket",
     ]);
     // Every one of them has a heading; a menu of bare ids makes the user guess.
     expect(ALL_FILTER_DIMENSIONS.every((d) => d.label.length > 0)).toBe(true);

@@ -445,6 +445,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // The cost model (GET reads, POST writes to its home) and the ROI reads; `test/analytics-http.test.ts`.
       "/api/analytics/cost-model",
       "/api/analytics/flows",
+      "/api/analytics/flows/tickets",
       "/api/analytics/roi",
       "/api/analytics/roi/tickets",
       // The attention list (core/attention.ts): the read, and the one dismissal write.

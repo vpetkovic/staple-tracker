@@ -55,7 +55,6 @@ import {
   type TextMatches,
 } from "./filters";
 import { isResolvedStatus, statusCategory } from "./settings";
-import { TICKETS_DIMENSION, ticketSet, ticketSetLabel } from "./ticket-set";
 import { PICKUP_STATES, type Issue, type IssueRow, type PickupState } from "./types";
 
 // ---------------------------------------------------------------- the context
@@ -450,20 +449,9 @@ export const CONTEXT_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
     matches: matchProject,
     format: (value, context) => projectLabel(context, value),
   },
-  /**
-   * The tickets behind a figure on another page (lib/ticket-set.ts). It is only ever arrived with:
-   * there is nothing to choose, so the menu leaves it out and its chip can be taken off and not edited.
-   */
-  {
-    id: TICKETS_DIMENSION,
-    label: "Tickets",
-    options: () => [],
-    matches: (row, value) => ticketSet(value).refs.has(row.issue.identifier),
-    format: ticketSetLabel,
-  },
 ];
 
-/** Every dimension there is: the ones from lib/filters.ts, then those above. */
+/** Every dimension the menu offers: the eight from lib/filters.ts, then the four above. */
 export const ALL_FILTER_DIMENSIONS: readonly ContextFilterDimension[] = [
   ...FILTER_DIMENSIONS.map(adapt),
   ...CONTEXT_FILTER_DIMENSIONS,

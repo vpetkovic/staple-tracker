@@ -5,18 +5,23 @@
 import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FlowsReport } from "../src/core/analytics/contract.js";
-import { readFlowInsights, type AnalyticsScope } from "../src/core/analytics/service.js";
+import { readFlowFigure, readFlowInsights, type AnalyticsScope } from "../src/core/analytics/service.js";
 import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { openDb } from "../src/core/db.js";
 import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
+import { stageHistory, ticketFlowState } from "../src/core/flow-records.js";
+import { addStageEntry } from "../src/core/flow-store.js";
 import { allowRound, recordOutcome, type OutcomeInput } from "../src/core/flow-outcomes.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { attemptsOfIssue, insertAttempt } from "../src/core/telemetry/attempt-records.js";
 import { issueEffort } from "../src/core/telemetry/effort.js";
+import { setTicketBranch } from "../src/core/ticket-branch.js";
+import { settlePlace } from "../src/core/ticket-flow.js";
 import { setClock, type Issue } from "../src/core/types.js";
-import { buildAndReview, withStage } from "./flow-fixtures.js";
+import { buildAndReview, path, stage, withStage } from "./flow-fixtures.js";
 
 const SAM: FlowActor = { actor: "sam", person: { via: "cli" } };
 const BOT: FlowActor = { actor: "bot" };
@@ -35,7 +40,7 @@ class World {
     this.store = new WorkspaceStore(db, slug, prefix);
   }
   private act = (action: string, command: Record<string, unknown>): any => writeFlows(this.store, { action, ...command }, SAM);
-  private revision = 0 as unknown as string;
+  private revision = "";
   publish(flow: Flow, more: Record<string, unknown> = {}): string {
     if (this.flow === "") ({ id: this.flow, revision: this.revision } = this.act("duplicate", { flow: "staple-default" }).flow);
     const { revision } = this.act("draft", { flow: this.flow, stored: serializeFlow(flow), baseRevision: this.revision }).flow;
@@ -191,14 +196,19 @@ describe("the figures", () => {
     world.log(one);
     at(2);
     await world.refused(one, "done"); // no branch
-    world.store.updateIssue(one.id, { branch: "feature/report" } as never, "bot");
+    setTicketBranch(world.store, one.id, { branch: "feature/report" }, "bot");
     at(3);
-    await world.record(one, "done").catch(() => undefined);
+    expect((await world.record(one, "done")).outcome.stage.id).toBe("checks");
+    at(4);
+    // Checks asks for the worklog and not for the branch.
+    expect((await world.record(one, "pass")).outcome.stage.id).toBe("approval");
     const { refusals, gates } = read(world);
-    expect(refusals.tickets).toEqual([one.identifier]);
-    expect(refusals).toMatchObject({ count: 2 });
-    expect(gates.map(({ gate, label, refused, missing }) => [gate, label, refused, missing])).toEqual([["branch-set", "Branch recorded", 2, 2], ["worklog-current", "Worklog current", 1, 1]]);
-    for (const { of } of gates) expect(of).toBe(refusals.outcomes);
+    const tickets = [one.identifier];
+    expect(refusals).toEqual({ count: 2, outcomes: 4, tickets });
+    expect(gates).toEqual([
+      { gate: "branch-set", label: "Branch recorded", refused: 2, of: 3, missing: 2, unverifiable: 0, tickets },
+      { gate: "worklog-current", label: "Worklog current", refused: 1, of: 4, missing: 1, unverifiable: 0, tickets },
+    ]);
   });
 
   it("hold an outcome that sends work back to the mandatory gates alone, and count one no path takes", async () => {
@@ -306,12 +316,232 @@ it("reads an attempt's end as every other reading of effort does", async () => {
   at(5);
   // Taken over: the first attempt ended at its last sign of work, not here.
   world.store.checkoutIssue(ticket.id, "second", undefined, { stealIfIdleSeconds: 60 });
+  at(6);
+  // What the first one writes after that is no sign of its work.
+  world.store.addComment(ticket.id, "Left you a note", "bot");
   at(7);
   writeCheckpoint(world.store, ticket.id, { done: "built", next: "ship", filesTouched: "a.ts" }, "second");
   await world.record(ticket, "done", { actor: "second" });
   const { workers } = issueEffort(world.store.db, ticket.id);
   expect(workers.attempts).toHaveLength(2);
   expect(read(world).stages).toMatchObject([{ name: "Build", medianHours: 7, medianAgentHours: workers.seconds! / 3600 }]);
+});
+
+describe("the time agents worked", () => {
+  const ended = { state: "ended", outcome: "completed", endReason: "handoff", endDetection: "reported" };
+  const hour = (hours: number): string => new Date(T0 + hours * 3_600_000).toISOString();
+
+  it("shares the twelve hours one attempt counts for out over all of it, and not over its first twelve", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = world.claim("Export the report");
+    at(13);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    at(16);
+    await world.record(ticket, "pass");
+    // Twelve of sixteen hours: three quarters of each stage, the one after the twelfth hour too.
+    expect(read(world).stages.map(({ name, medianHours, medianAgentHours }) => [name, medianHours, medianAgentHours])).toEqual([["Build", 13, 9.75], ["Checks", 3, 2.25]]);
+  });
+
+  it("counts an hour two attempts share once", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = await straight(world, 0);
+    const [first] = attemptsOfIssue(world.store.db, ticket.id);
+    insertAttempt(world.store.db, { ...first!, ...ended, id: "other-device", agent: "other", startedAt: hour(1), endedAt: hour(3) });
+    expect(read(world).stages.map(({ name, medianAgentHours }) => [name, medianAgentHours])).toEqual([["Build", 2], ["Checks", 1], ["Approval", null]]);
+  });
+
+  it("leaves out an orchestrator's", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = world.claim("Export the report");
+    at(1);
+    world.store.releaseIssue(ticket.id, "bot");
+    const [first] = attemptsOfIssue(world.store.db, ticket.id);
+    insertAttempt(world.store.db, { ...first!, ...ended, id: "lead", agent: "lead", role: "orchestrator", startedAt: hour(1), endedAt: hour(5) });
+    at(5);
+    world.again(ticket);
+    at(6);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    expect(read(world).stages).toMatchObject([{ name: "Build", medianHours: 6, medianAgentHours: 2 }]);
+  });
+});
+
+describe("the period", () => {
+  /** Dates the finish of a ticket exactly. */
+  const finishAt = (world: World, ticket: Issue, iso: string) => world.store.db.prepare("UPDATE flow_stage_entries SET at = ? WHERE issue_id = ? AND to_stage = 'finished'").run(iso, ticket.id);
+
+  it("begins at midnight and ends before the next, where the reader is", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = await straight(world, 0);
+    const on = (day: string, tz = "UTC") => read(world, { from: day, to: day, tz });
+    finishAt(world, ticket, "2026-12-02T00:00:00.000Z");
+    expect(["2026-12-01", "2026-12-02", "2026-12-03"].map((day) => on(day).finished.count)).toEqual([0, 1, 0]);
+    // Two in the morning in Greenwich is still the day before in New York.
+    finishAt(world, ticket, "2026-12-02T02:00:00.000Z");
+    expect(read(world, { tz: "America/New_York" }).series.filter(({ finished }) => finished > 0)).toEqual([{ start: "2026-12-01", end: "2026-12-01", finished: 1, tickets: [ticket.identifier] }]);
+    expect([on("2026-12-01", "America/New_York"), on("2026-12-02", "America/New_York")].map(({ finished }) => finished.count)).toEqual([1, 0]);
+  });
+
+  it("has a visit on the day it ended", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = world.claim("Export the report");
+    at(20);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    expect(read(world, { from: "2026-12-01", to: "2026-12-01" }).stages).toEqual([]);
+    expect(read(world, { from: "2026-12-02", to: "2026-12-02" }).stages).toMatchObject([{ name: "Build", medianHours: 20 }]);
+  });
+
+  it("is drawn by the week and the month as well", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const [one, two] = [await straight(world, 0), await straight(world, 24 * 6)];
+    const drawn = (bucket: string) => read(world, { from: "2026-11-30", to: "2026-12-09", bucket }).series.map(({ start, end, tickets }) => [start, end, tickets]);
+    expect(drawn("week")).toEqual([["2026-11-30", "2026-12-06", [one.identifier]], ["2026-12-07", "2026-12-09", [two.identifier]]]);
+    expect(drawn("month")).toEqual([["2026-11-30", "2026-11-30", []], ["2026-12-01", "2026-12-09", [one.identifier, two.identifier]]]);
+  });
+});
+
+describe("how a ticket ends and goes on", () => {
+  it("finishes nothing at an end that cancels it", async () => {
+    const world = new World("orchard", "APP");
+    const dropping = withStage("build", { outcomes: [path("pass", "security"), path("fail", "dropped")] }, withStage("security", { outcomes: [path("pass", "checks")] }));
+    world.publish({ ...dropping, stages: [...dropping.stages, stage("end", "dropped", { resolution: "cancelled" }, [])] });
+    const ticket = world.claim("Export the report");
+    at(2);
+    world.log(ticket);
+    await world.record(ticket, "fail");
+    expect(world.store.getIssue(ticket.id).status).toBe("cancelled");
+    expect(read(world)).toMatchObject({ finished: { count: 0 }, stages: [{ name: "Build", medianHours: 2 }], waiting: [] });
+  });
+
+  it("is not finished once it is reopened from the end of its flow", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = await straight(world, 0);
+    at(9);
+    world.store.updateIssue(ticket.id, { status: "todo" }, "sam", undefined, { person: { via: "cli" } });
+    expect(read(world)).toMatchObject({ finished: { count: 0 }, waiting: [{ identifier: ticket.identifier, stage: "Checks" }] });
+  });
+
+  it("stays finished when it was, from one finished status to another", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = await straight(world, 0);
+    at(30);
+    const last = stageHistory(world.store.db, ticket.id).at(-1)!;
+    const { id: _, at: __, actor, ...line } = last;
+    addStageEntry(world.store, { ...line, stage: "finished", kind: "override", outcome: null, toStage: null, detail: { from: "done", to: "released", toCategory: "done" } }, actor);
+    expect(read(world).finished).toMatchObject({ count: 1, pastFlow: 0, medianHours: 8 });
+  });
+
+  it("is timed from the claim that came before its flow", async () => {
+    const world = new World("orchard", "APP");
+    const ticket = world.claim("Export the report");
+    at(2);
+    world.publish(buildAndReview);
+    at(3);
+    writeFlows(world.store, { action: "move", flow: world.flow, version: "current", moves: [{ ref: ticket.identifier, stage: "build", stateVersion: 0 }] }, SAM);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    at(4);
+    await world.record(ticket, "pass");
+    at(9);
+    await world.record(ticket, "pass", SAM);
+    expect(read(world)).toMatchObject({ finished: { count: 1, medianHours: 9 }, moves: [] });
+  });
+
+  it("begins another visit on another flow, which is no move between versions, and neither is a settled one", async () => {
+    const world = new World("orchard", "APP");
+    const first = world.publish(buildAndReview) && world.flow;
+    const ticket = world.claim("Export the report");
+    world.flow = "";
+    world.publish({ ...buildAndReview, name: "Quick look" });
+    at(3);
+    writeFlows(world.store, { action: "move", flow: world.flow, version: "current", moves: [{ ref: ticket.identifier, stateVersion: 1 }] }, SAM);
+    at(5);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    // A sync brought two places together, and a person chose this one.
+    const here = ticketFlowState(world.store.db, ticket.id)!;
+    world.store.journaled(() => settlePlace(world.store, ticket.id, { ...here, flowVersionId: "fv_elsewhere" }, "sam"));
+    const report = read(world);
+    expect(report.moves).toEqual([]);
+    expect(report.stages.map(({ flowId, name, visits, medianHours }) => [flowId, name, visits, medianHours])).toEqual([[first, "Build", 1, 3], [world.flow, "Build", 1, 2]]);
+  });
+});
+
+describe("the round cap", () => {
+  /** A ticket Checks sent back in the only round it had. */
+  async function atCap(world: World): Promise<Issue> {
+    world.publish({ ...buildAndReview, fields: { ...buildAndReview.fields, roundCap: 1 } });
+    const ticket = world.claim("Export the report");
+    world.log(ticket);
+    await world.record(ticket, "done");
+    at(1);
+    await world.record(ticket, "fail");
+    return ticket;
+  }
+  const waits = (world: World) => read(world).waiting.map(({ atCap }) => atCap);
+
+  it("still holds a ticket whose place a person settled on it", async () => {
+    const world = new World("orchard", "APP");
+    const ticket = await atCap(world);
+    world.store.journaled(() => settlePlace(world.store, ticket.id, { ...ticketFlowState(world.store.db, ticket.id)!, flowStage: "build" }, "sam"));
+    expect(waits(world)).toEqual([true]);
+  });
+
+  it("holds none that is not blocked any more, whatever its history has heard of it", async () => {
+    const world = new World("orchard", "APP");
+    const ticket = await atCap(world);
+    expect(waits(world)).toEqual([true]);
+    world.store.db.prepare("UPDATE issues SET status = 'todo' WHERE id = ?").run(ticket.id);
+    expect(waits(world)).toEqual([false]);
+  });
+
+  it("is reached as well where the stage has a path for it, which the ticket took", async () => {
+    const world = new World("orchard", "APP");
+    world.publish({ ...withStage("security", { gates: [{ kind: "worklog-current", fields: {} }] }), fields: { ...buildAndReview.fields, roundCap: 1 } });
+    const { id } = world.store.createIssue({ title: "Export the report", labels: ["security"] });
+    world.store.checkoutIssue(id, "bot");
+    const ticket = world.store.getIssue(id);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    await world.record(ticket, "changes");
+    expect(read(world)).toMatchObject({
+      caps: { tickets: [ticket.identifier], rows: [{ stage: "Security", escalatedTo: "Approval" }] }, waiting: [{ stage: "Approval", person: true, atCap: false }],
+    });
+  });
+});
+
+describe("the stages of a flow", () => {
+  it("are in its order whichever was left first, with one it no longer has at the end", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const early = world.claim("Export the report");
+    at(10);
+    world.log(early);
+    await world.record(early, "done");
+    const late = world.claim("Name the columns");
+    at(20);
+    await world.record(early, "pass");
+    at(21);
+    world.log(late);
+    await world.record(late, "done");
+    at(22);
+    await world.record(early, "pass", SAM);
+    const names = () => read(world, { from: "2026-12-02", to: "2026-12-02" }).stages.map(({ name }) => name);
+    expect(names()).toEqual(["Build", "Checks", "Approval"]);
+    const stages = buildAndReview.stages.filter(({ id }) => id !== "checks").map((each) => (each.id === "build" ? { ...each, outcomes: [path("pass", "security")] } : each.id === "security" ? { ...each, outcomes: [path("pass", "approval"), path("changes", "build")] } : each));
+    world.publish({ ...buildAndReview, stages } as Flow);
+    expect(names()).toEqual(["Build", "Approval", "Checks"]);
+  });
 });
 
 describe("the scope", () => {
@@ -357,6 +587,38 @@ describe("the scope", () => {
     expect(read(world)).toMatchObject({ flows: [{ name: "Build and review" }], finished: { count: 0 } });
   });
 
+  it("leaves out a voided ticket", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    await straight(world, 0);
+    const ticket = await straight(world, 10, "Filed twice");
+    world.store.db.exec("ALTER TABLE issues ADD COLUMN voided_at TEXT");
+    world.store.db.prepare("UPDATE issues SET voided_at = ? WHERE id = ?").run("2026-12-02T00:00:00.000Z", ticket.id);
+    expect(read(world)).toMatchObject({ finished: { count: 1 }, refusals: { outcomes: 3 } });
+  });
+
+  it("offers a removed flow while tickets have been on it, and one nobody followed not at all", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const used = world.flow;
+    await straight(world, 0);
+    world.flow = "";
+    world.publish({ ...buildAndReview, name: "Never followed" });
+    expect(read(world).flows.map(({ name }) => name)).toEqual(["Build and review", "Never followed"]);
+    world.store.db.prepare("UPDATE flows SET retired_at = ?").run("2026-12-02T00:00:00.000Z");
+    expect(read(world)).toMatchObject({ flows: [{ flowId: used }], finished: { count: 1 } });
+    expect(read(world).flows).toHaveLength(1);
+  });
+
+  it("counts a finish under a version it cannot read, by the ticket's own status, and names its stages by id", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const done = await straight(world, 0);
+    const open = world.claim("Name the columns");
+    world.store.db.prepare("UPDATE flow_versions SET stored = 'from a newer Staple'").run();
+    expect(read(world)).toMatchObject({ flows: [{ name: null }], finished: { count: 1, tickets: [done.identifier] }, waiting: [{ identifier: open.identifier, stage: "build", person: false }] });
+  });
+
   it("reads a workspace from before flows as empty, beside one that has them", async () => {
     const [orchard, old] = [new World("orchard", "ORC"), new World("old", "OLD")];
     orchard.publish(buildAndReview);
@@ -388,5 +650,40 @@ describe("what it costs", () => {
     expect(statements(() => read(world))).toBe(7);
     for (const start of [24, 48, 72]) await twice(world, start);
     expect(statements(() => read(world))).toBe(7);
+  });
+});
+
+describe("the tickets behind a figure", () => {
+  const figure = (world: World, name: string, more = {}) => readFlowFigure(scopeOf(world), { ...PERIOD, ...more }, name);
+
+  it("are the ones it counted, with what they are, what was asked and when", async () => {
+    const world = new World("orchard", "APP");
+    const first = world.publish(buildAndReview);
+    const [one, two] = [await straight(world, 0), await twice(world, 24)];
+    const open = world.claim("Sort by name");
+    await world.refused(open, "done");
+    const flow = `orchard:${world.flow}`;
+    expect(figure(world, "finished")).toEqual({
+      figure: "finished", label: "Finished", flow: null, scope: read(world).scope, period: { from: PERIOD.from, to: PERIOD.to }, asOf: PERIOD.now, tickets: [one.identifier, two.identifier],
+    });
+    const said = (name: string) => { const { label, tickets } = figure(world, name); return [label, tickets]; };
+    expect(["rounds:1", "rounds:2", "rounds:9", "refusals", "gate:worklog-current", "gate:", "cap", "moves", "waiting", `stage:${flow}:build`].map(said)).toEqual([
+      ["Finished in 1 round", [one.identifier]], ["Finished in 2 rounds", [two.identifier]], ["Finished in 9 rounds", []],
+      ["Refused by a gate", [open.identifier]], ["Refused by Worklog current", [open.identifier]], ["Refused: no path took it", []],
+      ["Reached the round cap", []], ["Moved between versions", []], ["At a stage", [open.identifier]], ["Left Build", [one.identifier, two.identifier]],
+    ]);
+    expect(figure(world, "finished:2026-12-02")).toMatchObject({ tickets: [two.identifier], period: { from: "2026-12-02", to: "2026-12-02" } });
+    // What waits is about now, and no days.
+    expect(figure(world, "waiting").period).toBeNull();
+    expect(figure(world, "finished", { flow, version: first })).toMatchObject({ flow: { workspace: "orchard", name: "Build and review", version: 1 } });
+  });
+
+  it("are refused for a flow or a version that is gone, where all of them would have answered, and for no figure at all", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    await straight(world, 0);
+    expect(() => figure(world, "finished", { flow: "orchard:gone" })).toThrow(/not on this computer any more/);
+    expect(() => figure(world, "finished", { flow: `orchard:${world.flow}`, version: "fv_gone" })).toThrow(/not on this computer any more/);
+    for (const name of ["", "speed", "rounds:none", "gate", "stage:orchard", "finished:2020-01-01"]) expect(() => figure(world, name), name).toThrow(/is no figure/);
   });
 });

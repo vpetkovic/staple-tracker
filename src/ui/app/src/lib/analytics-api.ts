@@ -14,6 +14,7 @@ import type {
   CostModelResponse,
   CostModelWrite,
   DateKey,
+  FlowFigureResponse,
   FlowsReport,
   RoiResponse,
   RoiTicketsResponse,
@@ -59,6 +60,9 @@ export const fetchAnalytics = (query: AnalyticsQuery = {}): Promise<AnalyticsRep
 
 export const fetchFlowInsights = (query: AnalyticsQuery, { flow = "", version = "" }: FlowAsk): Promise<FlowsReport> =>
   apiRequest<FlowsReport>(`/api/analytics/flows${analyticsSearch(query, { ...(flow ? { flow } : {}), ...(version ? { version } : {}) })}`);
+
+/** The tickets behind a figure, by its link's own question (lib/figure-link.ts). */
+export const fetchFlowFigure = (question: string): Promise<FlowFigureResponse> => apiRequest<FlowFigureResponse>(`/api/analytics/flows/tickets?${question}`);
 
 export const fetchRoi = (query: AnalyticsQuery = {}): Promise<RoiResponse> =>
   apiRequest<RoiResponse>(`/api/analytics/roi${analyticsSearch(query)}`);

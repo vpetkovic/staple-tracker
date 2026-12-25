@@ -376,10 +376,19 @@ export interface StapleSession {
    * Open a saved filter (lib/saved-filters.ts): go to `view` with exactly these filters and
    * this search, in the workspace on screen. The filters are written into that view's scope
    * whichever view is on screen, as `focusProject` writes the Tasks scope, and the trip is a
-   * history step when it changes the view, like any other view switch. `ws` goes to another
-   * workspace with it ("" for all of them).
+   * history step when it changes the view, like any other view switch.
    */
-  openAddress: (target: { view: ViewName; filters: FilterState; ws?: string }) => void;
+  openAddress: (target: { view: ViewName; filters: FilterState }) => void;
+
+  /**
+   * TASKS OPENED FROM A FIGURE on another page (lib/figure-link.ts): the link to its tickets, or null.
+   * While it is on, Tasks lists those tickets alone, `filters` start empty and `setFilters` changes
+   * nothing a person keeps. Going anywhere ends it, and so does `closeFigure`, which shows the
+   * person's own list. `openFigure` goes there in the workspace `ws` names ("" for all of them).
+   */
+  figure?: string | null;
+  openFigure?: (link: string, ws: string) => void;
+  closeFigure?: () => void;
 
   /**
    * "" means every workspace, and is only reachable in hub mode. It is its OWN state:

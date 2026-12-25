@@ -32,8 +32,7 @@ import type { AuthError } from "@/lib/api";
 import { replaceUrl, whenHistoryIsFree } from "@/lib/back-to-close";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { useSession, type AnalyticsLanding } from "@/lib/session";
-import { emptyFilters, withDimension, withShowDone } from "@/lib/filters";
-import { TICKETS_DIMENSION, ticketSetValue } from "@/lib/ticket-set";
+import { flowFigureLink } from "@/lib/figure-link";
 import { useMediaQuery } from "@/lib/use-media";
 import { useAnalytics, useFlowInsights, useRoi } from "@/lib/use-analytics";
 import { cn } from "@/lib/utils";
@@ -198,6 +197,9 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
   const stale = lens === "flows" ? flowsStale : reportStale;
 
   const compact = slot !== null;
+  // "All time" starts where the lens's own history does.
+  const shown = lens === "flows" ? (flowsStale ? undefined : flows) : reportStale ? undefined : data;
+  const days = shown ? { from: shown.period.from, to: shown.period.to } : null;
   /** A third control has room beside the lenses from 1024px. Below that the flow leads its own lens. */
   const flowInRow = useMediaQuery("(min-width: 1024px)", true);
   const flowPicker = lens === "flows" && flows?.flows.length ? <FlowPicker flows={flows.flows} value={flow} onChange={setFlow} className={cn(CONTROL, "min-w-0 max-w-[18rem] shrink")} /> : null;
@@ -206,19 +208,18 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
     <>
       {hub ? <WorkspaceFilter value={ws} onChange={chooseWorkspace} workspaces={session.workspaces} compact={compact} /> : null}
       {flowInRow ? flowPicker : null}
-      {lens === "estimates" ? null : <PeriodPicker value={period} onChange={setPeriod} compact={compact} tight={lens === "flows"} resolved={data && !reportStale ? { from: data.period.from, to: data.period.to } : null} />}
+      {lens === "estimates" ? null : <PeriodPicker value={period} onChange={setPeriod} compact={compact} tight={lens === "flows"} resolved={days} />}
     </>
   );
 
-  /** Tasks with exactly these tickets, in a workspace that has them all. */
-  const openTickets = (label: string, tickets: readonly string[]) => {
-    const covers = !hub || session.ws === "" || session.ws === ws;
-    session.openAddress({ view: "tree", filters: withDimension(withShowDone(emptyFilters(), true), TICKETS_DIMENSION, [ticketSetValue(label, tickets)]), ...(covers ? {} : { ws }) });
+  /** Tasks on a figure's tickets, in a workspace that has them all. */
+  const openFigure = (figure: string) => {
+    if (flows) session.openFigure?.(flowFigureLink(flows, query, figure), !hub || session.ws === "" || session.ws === ws ? session.ws : ws);
   };
 
   const body: ReactNode =
     lens === "flows" ? (
-      <FlowsLens report={flows} problem={insights.error && (!flows || flowsStale) ? insights.error : null} onRetry={insights.reload} period={period} onOpenTickets={openTickets} onOpenTicket={session.open} />
+      <FlowsLens report={flows} problem={insights.error && (!flows || flowsStale) ? insights.error : null} onRetry={insights.reload} period={period} onOpenFigure={openFigure} onOpenTicket={session.open} />
     ) : lens === "estimates" ? (
       <EstimatesLens workspace={ws} workspaces={session.workspaces} onChooseWorkspace={setWs} onAuthError={onAuthError} version={session.version} />
     ) : (

@@ -669,6 +669,28 @@ export interface FlowMoveRow {
 }
 
 /**
+ * `GET /api/analytics/flows/tickets?figure=…`: the tickets behind one figure of the lens, with the
+ * lens's own query. A link to them carries this question and never the answer, so it is as short for
+ * ten thousand tickets as for one, and `asOf` says when it was answered.
+ *
+ * `figure`: `finished`, `finished:<first day of a bucket>`, `rounds:<n>`, `refusals`,
+ * `gate:<gate>` (`gate:` alone for the outcomes no path took), `cap`, `moves`, `waiting`, or
+ * `stage:<workspace>:<flow id>:<stage>`.
+ */
+export interface FlowFigureResponse {
+  readonly figure: string;
+  /** What the tickets are, in words. */
+  readonly label: string;
+  /** The flow and version asked for; null for all of them. */
+  readonly flow: { readonly workspace: string; readonly name: string | null; readonly version: number | null } | null;
+  readonly scope: FlowsReport["scope"];
+  /** The days it is about; null for what waits now. */
+  readonly period: { readonly from: DateKey; readonly to: DateKey } | null;
+  readonly asOf: string;
+  readonly tickets: TicketRefs;
+}
+
+/**
  * `GET /api/analytics/flows`: how tickets moved through the flows people made, from their
  * replicated stage history and attempts. Staple's own flow keeps no history, so its tickets are in
  * none of this.

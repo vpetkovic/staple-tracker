@@ -10,12 +10,15 @@ export function FlowPicker({ flows, value, onChange, className }: { flows: reado
   const version = flow?.versions.find(({ versionId }) => versionId === value.version);
   const versionWords = version ? `v${version.number}` : "all versions";
   const several = new Set(flows.map(({ workspace }) => workspace)).size > 1;
+  // Two workspaces can have a flow of one name: with several on the list, the one chosen says whose it is.
+  const place = flow && several ? flow.workspace : null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button type="button" aria-label={`Flow: ${flow ? `${flowName(flow)}, ${versionWords}` : "All flows"}`} className={className} data-flow-picker>
+        <button type="button" aria-label={`Flow: ${flow ? `${flowName(flow)}${place ? ` in ${place}` : ""}, ${versionWords}` : "All flows"}`} className={className} data-flow-picker>
           <Workflow aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
           <span className="truncate">{flow ? flowName(flow) : "All flows"}</span>
+          {place ? <span className="max-w-[45%] shrink-0 truncate font-normal text-muted-foreground">{place}</span> : null}
           {flow ? <span className={cn("font-normal whitespace-nowrap text-muted-foreground", !version && "lg:max-xl:hidden")}>{versionWords}</span> : null}
           <ChevronDown aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
         </button>
