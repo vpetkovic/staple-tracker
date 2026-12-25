@@ -158,6 +158,23 @@ done, and a cited document or file while it exists; otherwise the criterion read
 first mark on, `staple show`, `get_task` and the ticket's **Overview** say what each
 criterion reads and how many are met.
 
+## On a flow
+
+You can set the steps of this loop yourself with a [flow](flows.md): what has to be there before the work
+goes to review, who may review it, and where you decide. Most of the loop stays as it is. What changes on
+a ticket that is on one:
+
+- **The claim names the stage.** The agent does that stage's work, and no other.
+- **An outcome replaces the status.** Step 5 is `staple flow record APP-12 <outcome>` (MCP
+  `record_flow_outcome`) at each stage. `staple flow gates APP-12` (MCP `check_flow_gate`) says what is still
+  missing. `staple done` is recorded as the outcome that leads there, or refused.
+- **What was done is recorded as it is done:** a check with `staple flow evidence`, a review with
+  `staple flow review`, the answer to a finding with `staple flow finding` (MCP `record_flow_evidence`).
+- **The agent stops where a person decides**, and where the review has to come from another session than its own.
+
+A ticket on no flow, which is every ticket until you publish one, follows the loop above unchanged.
+[Agent flows](flows.md#4-a-ticket-goes-through-it) follows a ticket through a whole flow.
+
 ## When something gets in the way
 
 - **Agreement revoked.** If the producer withdraws agreement or is cancelled,
@@ -210,3 +227,4 @@ what you think it says before you hand it over.
 - [Plans become tickets](plans-to-tickets.md): break a feature into tickets like these.
 - [Handoff and resume](handoff.md): what happens when a session dies mid-ticket.
 - [The pickup queue](queue.md): set the order in which agents take work.
+- [Agent flows](flows.md): set the steps and the gates between them.

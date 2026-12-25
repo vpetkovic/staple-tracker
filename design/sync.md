@@ -2904,7 +2904,7 @@ Two related records travel on existing entities.
 
 ## Flows
 
-A flow is the process an agent follows on a ticket. Six entities carry flows between devices
+A flow is the process an agent follows on a ticket ([flows.md](flows.md)). Six entities carry flows between devices
 (protocol 7, workspace migration 039), and a ticket's place in its flow travels on the ticket.
 A workspace that defines no flow writes none of this: no entity, and no new key in any payload.
 
