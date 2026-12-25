@@ -73,7 +73,9 @@ function NoteForm({ label, required, hint, verb, busy, tabIndex, onSend, onCance
   const said = missing ? required : hint;
   const form = useRef<HTMLFormElement>(null);
   // Its buttons with it: the focus alone would bring only the field into view.
-  useEffect(() => form.current?.scrollIntoView({ block: "nearest" }), []);
+  useEffect(() => {
+    form.current?.scrollIntoView({ block: "nearest" });
+  }, []);
   return (
     <form
       ref={form}
