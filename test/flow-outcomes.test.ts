@@ -344,6 +344,11 @@ describe("one name over paths of two kinds", () => {
     const relabel: OutcomeRecorder = { ...BOT, stamp: () => { store.updateIssue(ticket.id, { labels: [] }, "other"); return sessionStamp(claude("builder")); } };
     expect((await refused("land", relabel)).message).toMatch(/^A person merges in this flow/);
     expect(place().flowStage).toBe("checks");
+    // And to that path's own checks, where the flow lets an agent take it.
+    publish(landing("agent-when-gates-pass"));
+    claimed({ labels: ["security"] });
+    await record("pass");
+    expect((await refused("land", relabel)).detail.gates).toMatchObject([{ gate: "pull-request-merged" }]);
   });
 
   it("is refused in the mutation when the ticket moved meanwhile", async () => {
