@@ -261,6 +261,23 @@ describe("a void one device makes while another works", () => {
     }, 60_000);
   }
 
+  it("says a restore is a reopen, so what it was filed for is its again on every device", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    enable(a);
+    const id = on(a, (store) => store.createIssue({ title: "Imported", originKind: "import", originId: "acme#7" }).id);
+    await sync(a, b);
+    voidOn(a, id);
+    await sync(a, b);
+    restoreOn(a, id);
+    await sync(a);
+    const ops = machines.server.ops.filter((op) => op.entity === "issue" && op.entityId === id).map((op) => op.payload as Record<string, unknown>);
+    expect(ops.map((payload) => [payload.status, payload.reopens])).toEqual([["backlog", undefined], ["cancelled", undefined], ["backlog", true]]);
+    await sync(b);
+    expect(b.store.getIssue(id)).toMatchObject({ status: "backlog", originId: "acme#7" });
+  }, 60_000);
+
   it("keeps each person's own void whole until one is chosen, and then has one everywhere", async () => {
     const { machines, a, b, id } = await pair();
     voidOn(a, id, "alice's reason", "alice");

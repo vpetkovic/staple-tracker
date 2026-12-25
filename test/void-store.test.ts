@@ -347,6 +347,18 @@ describe("a voided record", () => {
     expect(blockers(byTitle("Row 2").id)).toEqual([]);
   });
 
+  it("is never moved by the work under it, even where a conflict left it open", () => {
+    const epic = task("Epic", { kind: "epic" });
+    voided(epic.id);
+    // As sync leaves it: moved on one device while another voided it, and a ticket filed under it since.
+    store.db.prepare("UPDATE issues SET status = 'todo', cancelled_at = NULL WHERE id = ?").run(epic.id);
+    const child = task("Filed meanwhile");
+    store.db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(epic.id, child.id);
+    store.checkoutIssue(child.id, "bot");
+    expect(statusOf(child.id)).toBe("in_progress");
+    expect(statusOf(epic.id)).toBe("todo");
+  });
+
   it("does not hold a parent open, nor make it read as cancelled", () => {
     const epic = task("Epic", { kind: "epic" });
     const real = task("Real", { parent: epic.id });
