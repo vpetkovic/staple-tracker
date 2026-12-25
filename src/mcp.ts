@@ -3080,7 +3080,7 @@ const actorRetractionShape = {
   until: z.string().nullable().describe("Its end; null: open"),
   except: z.array(z.string()).describe("The records left standing"),
   counts: z
-    .object({ records: retractCount, scaffolds: retractCount, comments: retractCount, documents: retractCount, removes: retractCount, left: retractCount })
+    .object({ records: retractCount, voided: retractCount.describe("Every record the voids take, those under them included"), scaffolds: retractCount, comments: retractCount, documents: retractCount, removes: retractCount, left: retractCount })
     .describe(`How many there are of each. A list below holds the first ${RETRACT_LISTED}`),
   records: z
     .array(
@@ -3136,7 +3136,7 @@ function listedRetraction<T extends Omit<ActorRetractionPreview, "blockers" | "f
   const first = <R>(rows: readonly R[]): R[] => rows.slice(0, RETRACT_LISTED);
   return {
     ...rest,
-    counts: { records: records.length, scaffolds: scaffolds.length, comments: comments.length, documents: documents.length, removes: removes.length, left: left.length },
+    counts: { records: records.length, voided: records.reduce((sum, item) => sum + item.records.length, 0), scaffolds: scaffolds.length, comments: comments.length, documents: documents.length, removes: removes.length, left: left.length },
     records: first(records).map((item) => ({ ...item, size: item.records.length, records: first(item.records), others: first(item.others) })),
     scaffolds: first(scaffolds).map((item) => ({ ...item, size: item.records.length, records: first(item.records) })),
     comments: first(comments),

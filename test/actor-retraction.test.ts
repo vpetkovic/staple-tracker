@@ -142,6 +142,15 @@ describe("the preview", () => {
     expect(actorPreviewText(preview())).toContain(changes.disclosure);
   });
 
+  it("lists a change of its own made in the very millisecond a record was", () => {
+    const ours = by(VP, "Ours");
+    at("10:30");
+    setClock(() => tick);
+    by(BOT, "Junk", { parent: ours.id, blockParentUntilDone: true });
+    store.setEstimate(ours.id, 60, BOT);
+    expect(preview().changes.items.map((item) => item.kind)).toEqual(["estimate_changed"]);
+  });
+
   it("reads only the window, both ends in it, and only that actor", () => {
     at("09:59");
     by(BOT, "Before");

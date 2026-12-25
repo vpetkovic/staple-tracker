@@ -26,7 +26,7 @@ interface Shared {
   since: string;
   until: string | null;
   except: string[];
-  counts: Record<"records" | "scaffolds" | "comments" | "documents" | "removes" | "left", number>;
+  counts: Record<"records" | "voided" | "scaffolds" | "comments" | "documents" | "removes" | "left", number>;
   records: Array<Named & { size: number; others: Array<Named & { createdBy: string | null }> }>;
   scaffolds: Array<Named & { size: number; root: { becomesIdea: boolean; number: string | null }; removes: string[]; keeps: string[] }>;
   comments: Array<Named & { excerpt: string; warning: string | null }>;
@@ -143,7 +143,7 @@ function items(data: Shared, done: boolean): Array<HTMLElement | null> {
   const covered = [data.covered.comments > 0 ? plural(data.covered.comments, "comment") : null, data.covered.documents > 0 ? plural(data.covered.documents, "document") : null].filter((part) => part !== null);
   return [
     group(
-      `${done ? "Voided" : "Voids"} ${plural(data.counts.records, "record")}`,
+      `${done ? "Voided" : "Voids"} ${plural(data.counts.voided, "record")}`,
       "records",
       data.records.map((item) =>
         line(
@@ -182,7 +182,7 @@ function items(data: Shared, done: boolean): Array<HTMLElement | null> {
     h(
       "section",
       { class: "view-group", "aria-label": "Not reversed" },
-      h("h2", { class: "view-group-head" }, `${plural(data.changes.total, "other change")} nothing here reverses`),
+      h("h2", { class: "view-group-head" }, `${plural(data.changes.total, "other change")} to put right by hand`),
       data.changes.items.length > 0
         ? disclosure({
             key: "changes",

@@ -158,6 +158,8 @@ const NOT_A_CHANGE = [
   "milestone_joined", "milestone_left", "run_ticket_taken", "run_ticket_recorded",
 ];
 const MEASURING = "attempt_*";
+/** What making a record, or a scaffold of them, says of the others it touches, in the same instant. */
+const OF_A_MAKING = ["blockers_changed", "criteria_changed", "idea_promoted", "status_changed"];
 
 interface IssueColumns {
   id: string;
@@ -577,10 +579,10 @@ export class ActorRetractionStore {
         FROM events e LEFT JOIN issues i ON i.id = e.issue_id
         WHERE e.actor = ? AND ${within("e")} AND e.kind NOT IN (SELECT value FROM json_each(?)) AND e.kind NOT GLOB '${MEASURING}'
           AND (e.issue_id IS NULL OR e.issue_id NOT IN (SELECT value FROM json_each(?)))
-          AND e.created_at NOT IN (SELECT value FROM json_each(?))
+          AND NOT (e.kind IN (SELECT value FROM json_each(?)) AND e.created_at IN (SELECT value FROM json_each(?)))
           AND (i.id IS NULL OR ${visibleSql(this.db, "i")})
         GROUP BY e.kind, e.issue_id ORDER BY at DESC, e.kind, i.identifier`)
-      .all(window.actor, window.since, window.until, window.until, JSON.stringify(NOT_A_CHANGE), JSON.stringify([...gone]), JSON.stringify([...new Set(instants)])) as unknown as ActorChange[];
+      .all(window.actor, window.since, window.until, window.until, JSON.stringify(NOT_A_CHANGE), JSON.stringify([...gone]), JSON.stringify(OF_A_MAKING), JSON.stringify([...new Set(instants)])) as unknown as ActorChange[];
     return {
       items: rows.slice(0, CHANGES_LISTED).map((row) => ({ ...row })),
       groups: rows.length,

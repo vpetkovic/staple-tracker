@@ -89,7 +89,7 @@ describe.skipIf(Boolean(browserSkipReason("mcp-views-retract", { requireUiBundle
     try {
       expectPainted(await measurePaint(view), "light", WIDTH);
       const text = await view.frame.locator("article").innerText();
-      for (const said of ["Voids 1 record", `${epic.identifier} Rewrite everything and 1 under it`, "Retracts 1 comment", "“The cache is safe to delete.”", "Takes back 1 document", "notes · back to revision 1 by Mira Lane", "1 other change nothing here reverses", "this device's event log"]) {
+      for (const said of ["Voids 2 records", `${epic.identifier} Rewrite everything and 1 under it`, "Retracts 1 comment", "“The cache is safe to delete.”", "Takes back 1 document", "notes · back to revision 1 by Mira Lane", "1 other change to put right by hand", "this device's event log"]) {
         expect(text).toContain(said);
       }
       const reason = view.frame.locator("[data-retract-reason]");

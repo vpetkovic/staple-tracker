@@ -77,12 +77,14 @@ describe.skipIf(Boolean(reason))("an actor's name on Activity", () => {
       const { page, close } = await activity(ours.identifier, viewport);
       try {
         const row = page.locator('[data-timeline-kind="comment"]', { hasText: "safe to delete" });
+        // A name that opens a menu is no taller than one that does not: the line keeps its height under a finger.
+        expect(await page.locator(`[data-timeline-kind="revision"] [data-actor-menu="${bot}"]`).first().evaluate((element) => element.getBoundingClientRect().height)).toBeLessThan(26);
         await row.locator(`[data-actor-menu="${bot}"]`).click();
         await page.getByRole("menuitem", { name: "Retract their work…" }).click();
         const dialog = page.getByRole("dialog", { name: `Retract what ${bot} wrote?` });
         await dialog.locator('[data-retract-list="records"]').waitFor();
         const text = await dialog.innerText();
-        for (const said of ["Voids 2 records", junk.identifier, "Retracts 1 comment", "“The cache is safe to delete.”", "Takes back 1 document", "back to revision 1", "1 other change nothing here reverses", "this device's event log"]) {
+        for (const said of ["Voids 2 records", junk.identifier, "Retracts 1 comment", "“The cache is safe to delete.”", "Takes back 1 document", "back to revision 1", "1 other change to put right by hand", "this device's event log"]) {
           expect(text).toContain(said);
         }
         const confirm = dialog.locator("[data-retract-confirm]");

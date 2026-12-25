@@ -180,7 +180,7 @@ describe("MCP", () => {
     const { fingerprint, blockers, comments, documents, changes } = shown(it.window);
     expect(result.structuredContent).toMatchObject({
       reason: REASON, person: PERSON,
-      preview: { fingerprint, blockers, comments, documents, changes, counts: { records: 1, scaffolds: 0, comments: 1, documents: 1, left: 0 }, records: [{ identifier: it.junk.identifier, size: 1 }] },
+      preview: { fingerprint, blockers, comments, documents, changes, counts: { records: 1, voided: 1, scaffolds: 0, comments: 1, documents: 1, left: 0 }, records: [{ identifier: it.junk.identifier, size: 1 }] },
     });
     const text = (result.content as Array<{ text: string }>)[0]!.text;
     expect(text).toContain(`--confirm ${fingerprint} --reason`);

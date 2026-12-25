@@ -20,7 +20,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { previewRetractActor, retractActor } from "@/lib/api";
 import { describeRefusal } from "@/lib/refusal";
 import type { ActorRetraction, ActorRetractionPreview } from "@/lib/types";
-import { actorLabel, isWebAppActor, personActor } from "../parts";
+import { actorLabel, cn, isWebAppActor, personActor } from "../parts";
+import { REACH } from "./ActivityTab";
 
 /** Whose work, and the moment of the line they were met on. */
 export interface AskedActor {
@@ -38,7 +39,7 @@ export function ActorName({ actor, at, className, ...data }: { actor: string; at
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button type="button" data-actor-menu={actor} className={`focus-ring rounded-[4px] text-left hover:underline ${className ?? ""}`} {...data}>
+        <button type="button" data-actor-menu={actor} className={cn("focus-ring rounded-[4px] text-left hover:underline", REACH, className)} {...data}>
           {actorLabel(actor)}
         </button>
       </DropdownMenuTrigger>
@@ -71,6 +72,12 @@ const startOfDay = (iso: string): Date => {
   return new Date(at.getFullYear(), at.getMonth(), at.getDate());
 };
 
+/** The first field is a date: focused as the dialog opens, it would raise a phone's picker over what there is to read. */
+const onItself = (event: Event): void => {
+  event.preventDefault();
+  (event.currentTarget as HTMLElement).focus();
+};
+
 /** Rows listed before the rest is asked for. */
 const LISTED = 5;
 
@@ -97,7 +104,7 @@ function Group({ title, of, lines }: { title: string; of: string; lines: Line[] 
         ))}
       </ul>
       {!all && lines.length > LISTED ? (
-        <button type="button" className="focus-ring justify-self-start rounded-[4px] text-label text-text-secondary underline-offset-2 hover:text-foreground hover:underline" onClick={() => setAll(true)}>
+        <button type="button" className={cn("focus-ring justify-self-start rounded-[4px] text-label text-text-secondary underline-offset-2 hover:text-foreground hover:underline", REACH)} onClick={() => setAll(true)}>
           Show all {lines.length}
         </button>
       ) : null}
@@ -112,7 +119,7 @@ function Groups({ found, done = false }: { found: ActorRetraction; done?: boolea
   return (
     <>
       <Group
-        title={`${done ? "Voided" : "Voids"} ${plural(records.length, "record")}`}
+        title={`${done ? "Voided" : "Voids"} ${plural(records.reduce((sum, item) => sum + item.records.length, 0), "record")}`}
         of="records"
         lines={records.map((item) => ({
           key: item.issueId,
@@ -157,7 +164,7 @@ function Groups({ found, done = false }: { found: ActorRetraction; done?: boolea
       />
       <Group title="Stays" of="left" lines={left.map((item, at) => ({ key: `${item.issueId}/${at}`, identifier: item.identifier, text: item.what, note: `: ${item.why}` }))} />
       <Group
-        title={`${plural(changes.total, "other change")} nothing here reverses`}
+        title={`${plural(changes.total, "other change")} to put right by hand`}
         of="changes"
         lines={changes.items.map((item) => ({
           key: `${item.kind}/${item.identifier ?? ""}`,
@@ -248,7 +255,7 @@ export function RetractActorDialog({ asked, workspace, onClose, onDone }: { aske
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
-      <DialogContent data-retract-actor={done ? "done" : refused ? "refused" : "confirm"} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[560px]">
+      <DialogContent data-retract-actor={done ? "done" : refused ? "refused" : "confirm"} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[560px]" onOpenAutoFocus={onItself}>
         {done ? (
           <>
             <DialogHeader>
@@ -289,7 +296,7 @@ export function RetractActorDialog({ asked, workspace, onClose, onDone }: { aske
               {except.length > 0 ? (
                 <p className="m-0 text-label text-text-secondary wrap-anywhere" data-retract-except="">
                   Leaving {except.join(", ")} standing.{" "}
-                  <button type="button" className="focus-ring rounded-[4px] text-foreground underline underline-offset-2" onClick={() => setExcept([])}>Include again</button>
+                  <button type="button" className={cn("focus-ring rounded-[4px] text-foreground underline underline-offset-2", REACH)} onClick={() => setExcept([])}>Include again</button>
                 </p>
               ) : null}
               {reading ? (
@@ -316,7 +323,7 @@ export function RetractActorDialog({ asked, workspace, onClose, onDone }: { aske
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="justify-self-start"
+                        className={cn("justify-self-start", REACH)}
                         disabled={reading}
                         onClick={() => setExcept((held) => [...new Set([...held, ...preview.blockers.map((entry) => entry.identifier)])])}
                         data-retract-leave=""
