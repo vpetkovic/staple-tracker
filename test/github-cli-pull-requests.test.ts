@@ -72,10 +72,10 @@ describe("GitHub pull requests by branch", () => {
     ]);
     expect(items[0]).toMatchObject({ ref: { kind: "pull_request", containerId: "42", id: "4" }, pullRequest: { headBranch: "feat/x", headSha: sha(4) } });
     expect(items[2]).toMatchObject({ mergedAt: "2026-11-24T10:00:00Z", mergeCommit: sha(7) });
-    // One list read for the repository, check runs only for pull requests that can still change.
+    // One list read for the repository, and the checks on the head of each but one that was closed.
     const endpoints = run.mock.calls.map(([c]) => (c.kind === "get" ? c.endpoint.split("?")[0] : c.kind));
     expect(endpoints.filter((e) => e === "repos/team/project/pulls")).toHaveLength(1);
-    expect(endpoints.filter((e) => e?.endsWith("/check-runs"))).toEqual([`repos/team/project/commits/${sha(4)}/check-runs`, `repos/team/project/commits/${sha(3)}/check-runs`]);
+    expect(endpoints.filter((e) => e?.endsWith("/check-runs"))).toEqual([`repos/team/project/commits/${sha(4)}/check-runs`, `repos/team/project/commits/${sha(3)}/check-runs`, `repos/team/project/commits/${sha(2)}/check-runs`]);
     // Only GET requests, never a write.
     expect(run.mock.calls.every(([c]) => c.kind === "version" || c.kind === "get")).toBe(true);
   });
@@ -168,6 +168,18 @@ describe("GitHub pull requests by branch", () => {
     const { reader } = fixture([pull(12, { head: { ref: "feat/stacked", sha: sha(12), repo: { id: 42 } } })]);
     const item = await reader.pullRequestDetails({ providerId: "github", host: "github.com", scopeId: "host", containerId: "42", id: "12", kind: "pull_request" });
     expect(item).toMatchObject({ key: "team/project#12", status: { id: "open" }, pullRequest: { headBranch: "feat/stacked", checks: null } });
+  });
+
+  it("reads the checks a merged one's head commit has, and says why where it has none", async () => {
+    const merged = { state: "closed", merged_at: "2026-11-24T10:00:00Z", merge_commit_sha: sha(9) };
+    const read = async (runs: Record<string, unknown[]>, extra: object = merged) =>
+      (await fixture([pull(3, { ...extra })], runs).reader.pullRequestDetails({ providerId: "github", host: "github.com", scopeId: "host", containerId: "42", id: "3", kind: "pull_request" })).pullRequest;
+    expect(await read({ [sha(3)]: [done("test", "failure")], [sha(9)]: [done("test", "success")] })).toMatchObject({ headSha: sha(3), checks: { state: "failing", failing: ["test"] } });
+    expect(await read({})).toMatchObject({ checks: null, noChecks: "none" });
+    expect(await read({ forbidden: [] })).toMatchObject({ checks: null, noChecks: "unreadable" });
+    const closed = await read({ [sha(3)]: [done("test", "success")] }, { state: "closed" });
+    expect(closed).toMatchObject({ checks: null });
+    expect(closed).not.toHaveProperty("noChecks");
   });
 
   it("says a pull request read as an issue is a draft", async () => {

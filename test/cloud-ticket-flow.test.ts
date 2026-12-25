@@ -81,7 +81,7 @@ async function expectConverged(server: FakeSyncServer, repo: string, ticket: str
 type Step = (machine: Machine, ticket: string) => unknown;
 const LIFE: Array<[string, Step, string[]]> = [
   ["a release", (m, t) => m.store.releaseIssue(t, "bot"), ["enter", "release"]],
-  ["a steal", (m, t) => m.store.checkoutIssue(t, "thief", undefined, { stealIfIdleSeconds: 0 }), ["enter", "release"]],
+  ["a steal", (m, t) => m.store.checkoutIssue(t, "thief", undefined, { stealIfIdleSeconds: 0 }), ["enter", "release", "claim"]],
   ["the holder blocking it", (m, t) => m.store.updateIssue(t, { status: "blocked" }, "bot"), ["enter", "release"]],
   ["a dependency", (m, t) => m.store.setBlockedBy(t, [m.store.createIssue({ title: "First" }).id], "sam"), ["enter"]],
   ["a cancel", (m, t) => m.store.updateIssue(t, { status: "cancelled" }, "sam"), ["enter", "override"]],
@@ -89,7 +89,7 @@ const LIFE: Array<[string, Step, string[]]> = [
     m.store.updateIssue(t, { status: "cancelled" }, "sam");
     m.store.updateIssue(t, { status: "todo" }, "sam");
     m.store.checkoutIssue(t, "other");
-  }, ["enter", "override", "override"]],
+  }, ["enter", "override", "override", "claim"]],
   ["a new parent", (m, t) => m.store.updateIssue(t, { parent: m.store.createIssue({ title: "Epic", kind: "epic" }).id }, "sam"), ["enter"]],
   ["another task type", (m, t) => m.store.updateIssue(t, { kind: "bug" }, "sam"), ["enter"]],
   ["a person finishing it past the flow", (m, t) => m.store.updateIssue(t, { status: "done" }, "sam"), ["enter", "override"]],

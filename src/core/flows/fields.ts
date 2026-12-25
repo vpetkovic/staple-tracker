@@ -2,7 +2,7 @@
  * The typed descriptors a block's settings are drawn, defaulted and checked from. A new shape of
  * setting is a new arm here; a new setting is an entry on its block in `registry.ts`.
  */
-import type { Fields, FieldValue } from "./model.js";
+import type { Fields, FieldValue, ListItem } from "./model.js";
 
 export interface FieldOption {
   readonly value: string;
@@ -91,4 +91,16 @@ export function undescribed(descriptors: readonly FieldDescriptor[], fields: Fie
 /** Every setting with its default filled in, for reading. Never written back. */
 export function filledFields(descriptors: readonly FieldDescriptor[], fields: Fields): Fields {
   return Object.fromEntries(descriptors.map((descriptor) => [descriptor.key, fieldValue(descriptor, fields)]));
+}
+
+/**
+ * Whether this build can say what every setting means, each entry of a list included. A condition it
+ * cannot judge is not one of them: whoever asks it decides (`conditionTest`).
+ */
+export function isLegible(descriptors: readonly FieldDescriptor[], fields: Fields): boolean {
+  return undescribed(descriptors, fields).length === 0 && descriptors.every((descriptor) => {
+    const value = fieldValue(descriptor, fields);
+    return isReadable(descriptor, value) && (descriptor.type !== "list"
+      || (value as readonly ListItem[]).every((item) => Object.keys(item.extra ?? {}).length === 0 && isLegible(descriptor.fields, item.fields)));
+  });
 }
