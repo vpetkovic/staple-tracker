@@ -6,6 +6,7 @@
  *
  *   needs_you   a person: it is at a person stage, or its round cap blocked it.
  *   working     whoever holds it.
+ *   blocked     whoever or whatever it is blocked on: nobody can take it on before.
  *   waiting     nobody yet: anyone may claim it.
  *   finished    nobody: it is done or cancelled.
  *
@@ -21,16 +22,16 @@ import { flowVersions, readFlowRow, stageHistory, type FlowVersion } from "./flo
 import { stageBlockText } from "./flow-stage-block.js";
 import { fieldValue } from "./flows/fields.js";
 import type { GateState } from "./flows/gates.js";
-import type { Flow, StageBlock } from "./flows/model.js";
+import type { Flow, OutcomeBlock, StageBlock } from "./flows/model.js";
 import { flowBlock, FLOW_FIELDS } from "./flows/registry.js";
-import { outcomeName, stageRole } from "./flows/validate.js";
+import { outcomeLine, outcomeName, stageRole } from "./flows/validate.js";
 import { rowPullRequests, type RowPullRequest } from "./integrations/pr-discovery.js";
 import { evaluateStageGates, type GateResult } from "./stage-gates.js";
 import type { WorkspaceStore } from "./store.js";
-import { capBlock, flowRow, onFlow, readableFlow, type FlowRow } from "./ticket-flow.js";
+import { capBlockIn, flowRow, onFlow, readableFlow, type FlowRow } from "./ticket-flow.js";
 import { StapleError } from "./types.js";
 
-export type FlowTicketState = "needs_you" | "working" | "waiting" | "finished";
+export type FlowTicketState = "needs_you" | "working" | "blocked" | "waiting" | "finished";
 
 export interface FlowStageName {
   readonly id: string;
@@ -58,11 +59,15 @@ export interface FlowTicket {
   /** The round cap blocked it where it is, until a person allows another round. */
   readonly blockedAtCap: boolean;
   readonly heldBy: string | null;
-  /** Who has to decide, as the flow names them; null unless the state is `needs_you`. */
+  /** Who has to act first: who decides where it `needs_you`, who or what unblocks it where it is `blocked`. Null in any other state, and where a block names nobody. */
   readonly waitsOn: string | null;
+  /** What has to happen before anyone can take a `blocked` one on, where it is said. */
+  readonly unblock: string | null;
   /** When it entered its stage. */
   readonly since: string | null;
   readonly finishedAt: string | null;
+  /** Finished as cancelled, by its flow or past it. */
+  readonly cancelled: boolean;
   readonly stateVersion: number;
   readonly pullRequests?: readonly RowPullRequest[];
 }
@@ -78,6 +83,10 @@ interface Row extends FlowRow {
   readonly title: string;
   readonly completed_at: string | null;
   readonly cancelled_at: string | null;
+  readonly unblock_owner: string | null;
+  readonly unblock_action: string | null;
+  readonly pickup_hold: string | null;
+  readonly gate_owner: string | null;
   readonly flow_id: string;
   readonly flow_version_id: string;
   readonly flow_stage: string;
@@ -119,24 +128,28 @@ function rowsOf(store: WorkspaceStore, { flowId, finishedSince }: FlowTicketsQue
 
 interface Version {
   readonly number: number;
+  readonly stored: string;
   readonly flow: Flow | null;
 }
 
 function ticketsOf(store: WorkspaceStore, rows: readonly Row[]): FlowTicket[] {
   if (rows.length === 0) return [];
   const flows = new Map([...new Set(rows.map((row) => row.flow_id))].map((id) => [id, flowRead(store.db, id)]));
-  const arrivals = arrivalsOf(store.db, rows.map(({ id }) => id));
+  const ids = rows.map(({ id }) => id);
+  const histories = historiesOf(store.db, ids);
+  const blockers = store.unresolvedBlockersFor(ids);
   return rows.map((row): FlowTicket => {
     const { version, head } = flows.get(row.flow_id)!;
     const pinned = version(row.flow_version_id);
     const worked = (pinned?.flow?.stages ?? []).filter((stage) => stageRole(stage) === undefined);
     const stage = pinned?.flow?.stages.find(({ id }) => id === row.flow_stage);
     const at = worked.findIndex(({ id }) => id === row.flow_stage);
-    const { since, capped } = arrivals.get(row.id) ?? { since: null, capped: false };
-    // Read for each ticket the cap ever stopped, and no other.
-    const block = capped ? capBlock(store, row) : null;
+    const history = histories.get(row.id) ?? [];
+    const block = store.categoryOf(row.status) === "blocked" ? capBlockIn({ stage: row.flow_stage, stateVersion: row.flow_state_version }, history) : null;
     const finished = store.isResolvedStatus(row.status);
-    const state: FlowTicketState = finished ? "finished" : stage?.kind === "person" || block ? "needs_you" : row.checkout_agent === null ? "waiting" : "working";
+    const person = !finished && (stage?.kind === "person" || block !== null);
+    const stop = finished || person ? null : stopOf(store, row, blockers.get(row.id) ?? []);
+    const state: FlowTicketState = finished ? "finished" : person ? "needs_you" : stop ? "blocked" : row.checkout_agent === null ? "waiting" : "working";
     const cap = pinned?.flow ? fieldValue(FLOW_FIELDS.find(({ key }) => key === "roundCap")!, pinned.flow.fields) : null;
     return {
       id: row.id, ref: row.identifier, title: row.title, status: row.status, state, flowId: row.flow_id,
@@ -145,10 +158,27 @@ function ticketsOf(store: WorkspaceStore, rows: readonly Row[]): FlowTicket[] {
       stage: nameOf(row.flow_stage, stage),
       place: at < 0 ? null : { index: at + 1, count: worked.length },
       round: row.flow_round, cap: typeof cap === "number" ? cap + (row.flow_cap_extra ?? 0) : null, blockedAtCap: block !== null,
-      heldBy: row.checkout_agent, waitsOn: state === "needs_you" ? (block ? block.waitsOn : ownerOf(stage)) || "a person" : null,
-      since, finishedAt: finished ? row.completed_at ?? row.cancelled_at : null, stateVersion: row.flow_state_version,
+      heldBy: row.checkout_agent, waitsOn: person ? (block ? block.waitsOn : ownerOf(stage)) || "a person" : stop?.on ?? null, unblock: stop?.action ?? null,
+      since: sinceOf(history), finishedAt: finished ? row.completed_at ?? row.cancelled_at : null, cancelled: store.categoryOf(row.status) === "cancelled", stateVersion: row.flow_state_version,
     };
-  }).sort((a, b) => (a.place?.index ?? 99) - (b.place?.index ?? 99) || ((a.since ?? "") < (b.since ?? "") ? -1 : 1));
+  }).sort(inOrder);
+}
+
+/** By stage, longest there first; two that came at the same moment stay as they were. */
+export function inOrder(a: Pick<FlowTicket, "place" | "since">, b: Pick<FlowTicket, "place" | "since">): number {
+  const [here, there] = [a.since ?? "", b.since ?? ""];
+  return (a.place?.index ?? 99) - (b.place?.index ?? 99) || (here < there ? -1 : here > there ? 1 : 0);
+}
+
+/** What keeps a ticket from being taken on, other than its flow: a block or a hold somebody wrote on it, a gate of its own, or open tickets it waits for. */
+function stopOf(store: WorkspaceStore, row: Row, blockers: readonly string[]): { on: string | null; action: string | null } | null {
+  const hold = row.pickup_hold ? (JSON.parse(row.pickup_hold) as { owner?: string; action?: string }) : null;
+  if (hold) return { on: hold.owner || null, action: hold.action || null };
+  const category = store.categoryOf(row.status);
+  if (category === "gated") return { on: row.gate_owner, action: null };
+  if (category === "blocked") return { on: row.unblock_owner?.trim() || blockers.join(", ") || null, action: row.unblock_action?.trim() || null };
+  // Whoever holds it already works on it whatever it waits for.
+  return blockers.length > 0 && row.checkout_agent === null ? { on: blockers.join(", "), action: null } : null;
 }
 
 const nameOf = (id: string, stage: StageBlock | undefined): FlowStageName => ({ id, name: stage?.name ?? id, kind: stage?.kind ?? null });
@@ -161,7 +191,7 @@ function flowRead(db: DatabaseSync, flowId: string): { version: (id: string) => 
   const version = (id: string): Version | null => {
     if (!read.has(id)) {
       const found = held.get(id);
-      read.set(id, found ? { number: found.number, flow: readableFlow(found.stored) } : null);
+      read.set(id, found ? { number: found.number, stored: found.stored, flow: readableFlow(found.stored) } : null);
     }
     return read.get(id)!;
   };
@@ -170,22 +200,25 @@ function flowRead(db: DatabaseSync, flowId: string): { version: (id: string) => 
   return { version, head: head ? { id: head.versionId, number: head.number } : null };
 }
 
-/** When each ticket entered the stage it is at, and whether the round cap ever blocked it. A move to another version leaves it where it is. */
-function arrivalsOf(db: DatabaseSync, issueIds: readonly string[]): Map<string, { since: string | null; capped: boolean }> {
-  const lines = stmt(db, `SELECT issue_id AS issueId, kind, stage, to_stage AS toStage, at
-      FROM flow_stage_entries WHERE issue_id IN (SELECT value FROM json_each(?)) AND (kind IN ('enter', 'cap') OR (to_stage IS NOT NULL AND kind <> 'refused')) ORDER BY state_version, at, id`)
-    .all(JSON.stringify(issueIds)) as unknown as Array<{ issueId: string; kind: string; stage: string; toStage: string | null; at: string }>;
-  const read = new Map<string, { since: string | null; capped: boolean }>();
-  for (const { issueId, kind, stage, toStage, at } of lines) {
-    const held = read.get(issueId) ?? { since: null, capped: false };
-    const arrives = kind === "enter" || (toStage !== null && !(kind === "move" && stage === toStage));
-    read.set(issueId, {
-      since: arrives || held.since === null ? at : held.since,
-      capped: held.capped || (kind === "cap" && toStage === null),
-    });
+type Entry = Parameters<typeof capBlockIn>[1][number] & { readonly at: string };
+
+/** What happened to each ticket, without what was refused: one read for all of them. */
+function historiesOf(db: DatabaseSync, issueIds: readonly string[]): Map<string, Entry[]> {
+  const lines = stmt(db, `SELECT issue_id AS issueId, kind, stage, to_stage AS toStage, state_version AS stateVersion, detail, at
+      FROM flow_stage_entries WHERE issue_id IN (SELECT value FROM json_each(?)) AND kind <> 'refused' ORDER BY state_version, at, id`)
+    .all(JSON.stringify(issueIds)) as unknown as Array<Omit<Entry, "detail"> & { issueId: string; detail: string | null }>;
+  const read = new Map<string, Entry[]>();
+  for (const { issueId, detail, ...line } of lines) {
+    if (!read.has(issueId)) read.set(issueId, []);
+    // Only a cap's line and a move's are asked for theirs.
+    read.get(issueId)!.push({ ...line, detail: detail !== null && (line.kind === "cap" || line.kind === "move") ? (JSON.parse(detail) as Entry["detail"]) : null });
   }
   return read;
 }
+
+/** When a ticket entered the stage it is at. A move to another version leaves it where it is. */
+const sinceOf = (history: readonly Entry[]): string | null =>
+  (history.filter(({ kind, stage, toStage }) => kind === "enter" || (toStage !== null && !(kind === "move" && stage === toStage))).at(-1) ?? history[0])?.at ?? null;
 
 // ------------------------------------------------------------------------ one ticket's trail
 
@@ -213,6 +246,8 @@ export interface TrailStep {
   readonly to: FlowStageName | null;
   readonly round: number;
   readonly outcome: string | null;
+  /** The round cap was reached with it: it went the stage's way out, or stays. */
+  readonly atCap: boolean;
   /** How the diagram draws the way it took. */
   readonly line: "forward" | "back" | "exit" | null;
   readonly actor: string;
@@ -234,7 +269,8 @@ export interface TrailStep {
 
 export interface FlowTrail {
   readonly ticket: FlowTicket;
-  readonly flow: { readonly id: string; readonly name: string | null };
+  /** `stored`: the version the ticket is on, as it is written; null while this device does not hold it. */
+  readonly flow: { readonly id: string; readonly name: string | null; readonly stored: string | null };
   readonly steps: readonly TrailStep[];
   /** The gates of the stage it is at, as they stand now; null once it is finished, or where they cannot be read. */
   readonly gates: readonly TrailGate[] | null;
@@ -256,12 +292,13 @@ export function flowTrail(store: WorkspaceStore, ref: string): FlowTrail | null 
     if (!onFlow(row)) return null;
     const [ticket] = ticketsOf(store, [row]);
     const { version } = flowRead(store.db, row.flow_id);
+    const pinned = version(row.flow_version_id);
     const open = ticket!.state !== "finished";
     const head = ticket!.newer && version(ticket!.newer.id);
     const stages = head ? stagesOf(head.flow) : [];
     return {
       ticket: { ...ticket!, ...pullRequestsOf(store.externalLinks().pullRequests([id]).get(id)) },
-      flow: { id: row.flow_id, name: version(row.flow_version_id)?.flow?.name ?? null },
+      flow: { id: row.flow_id, name: pinned?.flow?.name ?? null, stored: pinned?.stored ?? null },
       steps: stepsOf(store, id),
       gates: open ? readable(() => evaluateStageGates(store, id)!.gates.map(gateOf)) : null,
       told: open ? readable(() => stageBlockText(store, id)) : null,
@@ -293,6 +330,16 @@ const gateOf = ({ gate, state, message, unverified }: Omit<GateResult, "facts">)
 
 type Line = ReturnType<typeof stageHistory>[number];
 
+/**
+ * The path a line took, or would have. One turned at the round cap went by the stage's `escalate` path
+ * and keeps the name it was recorded under. Paths of one name are of one kind, and differ in where they
+ * lead: that is read from the line, and not from here.
+ */
+function pathOf({ kind, outcome, detail }: Line, stage: StageBlock | undefined): OutcomeBlock | undefined {
+  const turned = kind === "outcome" && detail?.cap !== undefined;
+  return stage?.outcomes.find((path) => (turned ? path.kind === "escalate" : outcomeName(path) === outcome));
+}
+
 function stepsOf(store: WorkspaceStore, issueId: string): TrailStep[] {
   const history = stageHistory(store.db, issueId);
   const { evidence, findings, reviews } = flowReviewRecords(store.db, issueId);
@@ -314,16 +361,17 @@ function stepsOf(store: WorkspaceStore, issueId: string): TrailStep[] {
     if (line.kind === "enter" || (line.toStage !== null && line.kind !== "refused" && !(line.kind === "move" && line.toStage === line.stage))) entered = at;
     if (line.kind === "enter") return [];
     const stage = stageOf(line, line.stage);
-    const taken = stage?.outcomes.find((path) => outcomeName(path) === outcome);
+    const target = line.toStage === null ? undefined : stageOf(line, line.toStage);
+    const taken = pathOf(line, stage);
     const left = (detail?.from ?? null) as { flowId: string; versionId: string } | string | null;
     const recorded = line.kind === "outcome" || line.kind === "refused" || line.kind === "cap";
     const reviewed = new Set(line.reviewIds ?? []);
     const answers = new Map(findings.filter((each) => each.reviewId !== null && reviewed.has(each.reviewId)).map((each) => [`${each.reviewId}#${each.number}`, each]));
     return [{
       id, kind: line.kind === "cap" && line.outcome === null ? "allowed" : line.kind,
-      stage: nameOf(line.stage, stage), to: line.toStage === null ? null : nameOf(line.toStage, stageOf(line, line.toStage)),
-      round, outcome, line: taken && !taken.unknown ? flowBlock("outcome", taken.kind)?.line ?? null : null,
-      actor, person: detail?.person !== undefined || line.kind === "move", session: stageStamp(line).session,
+      stage: nameOf(line.stage, stage), to: line.toStage === null ? null : nameOf(line.toStage, target),
+      round, outcome, line: taken && !taken.unknown ? outcomeLine(taken, target) : null,
+      atCap: detail?.cap !== undefined, actor, person: detail?.person !== undefined || line.kind === "move", session: stageStamp(line).session,
       startedAt: recorded ? startedAt : null, at, note,
       gates: ((line.gates ?? []) as unknown as GateResult[]).map(gateOf),
       checks: evidence.filter((each) => line.evidenceIds?.includes(each.id)).map(({ id: key, command, exitCode, summary }) => ({ id: key, command, exitCode, summary })),

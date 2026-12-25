@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { FlowSummary } from "../../../../../core/flow-actions";
 import type { FlowTicket, FlowTicketState } from "../../../../../core/flow-tickets";
+import { serializeFlow } from "../../../../../core/flows/stored-form";
 import { oneLine } from "../../../../../../test/flow-fixtures";
 import { columnsAt } from "./FlowTicketList";
-import { appliesWords, emptyWords, groupTickets, openingFlow, ruleWords, scopeWords, startOfDay, versionWords } from "./flows-model";
+import { appliesWords, emptyWords, isUnsynced, readFlow, groupTickets, openingFlow, ruleWords, scopeWords, startOfDay, versionWords } from "./flows-model";
 
 const ticket = (ref: string, state: FlowTicketState) => ({ ref, state }) as FlowTicket;
 const published = { versionId: "fv_1", number: 3, author: "Sam", note: "", publishedAt: "2026-12-02T10:00:00.000Z", current: true, publications: [] };
@@ -13,16 +14,17 @@ const flow = (id: string, over: Partial<FlowSummary> = {}): FlowSummary => ({
 const staple = flow("staple-default", { name: "Staple default", builtIn: true, protected: true, appliesTo: [{ kind: "workspace" }] });
 const main = flow("Build", { appliesTo: [{ kind: "workspace" }] });
 const bug = flow("Bug fix", { appliesTo: [{ kind: "kind", id: "bug" }] });
-const draft = flow("Docs", { published: null });
+const draft = flow("Docs", { published: null, draft: { name: "Docs", author: "sam", person: true, savedAt: "2026-12-02T10:00:00.000Z", baseVersionId: null, stale: false } });
+const elsewhere = flow("Elsewhere", { published: null });
 
 describe("the ticket list's groups", () => {
-  const tickets = [ticket("APP-1", "working"), ticket("APP-2", "finished"), ticket("APP-3", "needs_you"), ticket("APP-4", "working")];
+  const tickets = [ticket("APP-1", "working"), ticket("APP-2", "finished"), ticket("APP-3", "needs_you"), ticket("APP-4", "working"), ticket("APP-5", "blocked"), ticket("APP-6", "waiting")];
   it("lead with who has to move, keep the order they came in, and are not drawn empty", () => {
-    expect(groupTickets(tickets).map(({ state, tickets: own }) => [state, own.map(({ ref }) => ref)])).toEqual([["needs_you", ["APP-3"]], ["working", ["APP-1", "APP-4"]], ["finished", ["APP-2"]]]);
+    expect(groupTickets(tickets).map(({ state, tickets: own }) => [state, own.map(({ ref }) => ref)])).toEqual([["needs_you", ["APP-3"]], ["blocked", ["APP-5"]], ["working", ["APP-1", "APP-4"]], ["waiting", ["APP-6"]], ["finished", ["APP-2"]]]);
   });
   it("are one group while a state is picked, and none once nothing is in it", () => {
     expect(groupTickets(tickets, "working").map(({ state }) => state)).toEqual(["working"]);
-    expect(groupTickets(tickets, "waiting")).toEqual([]);
+    expect(groupTickets(tickets.slice(0, 4), "waiting")).toEqual([]);
   });
   it("keep what finished since the reader's own midnight", () => {
     const now = new Date(2026, 11, 11, 14, 25);
@@ -48,6 +50,15 @@ describe("what it says of a flow", () => {
   it("names where it applies", () => {
     expect([staple, main, bug, draft, flow("Loose")].map(scopeWords)).toEqual(["Built in · protected", "Workspace default", "Task type: Bug", "Not published yet", "Applies to nothing yet"]);
     expect(scopeWords(flow("Epic's", { appliesTo: [{ kind: "issue", id: "i", ref: "APP-9", title: "Spring", issueKind: "epic" }] }))).toBe("APP-9 and what is in it");
+  });
+  it("says of one whose text is still on another device that it has not synced, and calls it no draft", () => {
+    expect([staple, main, draft, elsewhere].map(isUnsynced)).toEqual([false, false, false, true]);
+    expect(scopeWords(elsewhere)).toBe("Not synced to this computer yet");
+    expect(appliesWords(elsewhere, [staple, elsewhere], "orchard")).toBe("Not synced to this computer yet");
+    expect(emptyWords(elsewhere, [staple, elsewhere], "orchard").title).toBe("No tickets here yet");
+    expect(readFlow(undefined)).toBeNull();
+    expect(readFlow("{ not a flow")).toBeNull();
+    expect(readFlow(serializeFlow(oneLine))).toMatchObject({ name: "Build and review" });
   });
   it("says of Staple's own that the workspace follows it until a flow somebody made is its default", () => {
     expect(appliesWords(staple, [staple, bug], "orchard")).toBe("Built in · workspace default");

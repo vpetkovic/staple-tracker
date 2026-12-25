@@ -4,11 +4,12 @@ import type { FlowTicket, FlowTicketState } from "../../../../../core/flow-ticke
 import { FLOW_FIELDS } from "../../../../../core/flows/registry";
 import { fieldValue } from "../../../../../core/flows/fields";
 import type { Flow } from "../../../../../core/flows/model";
+import { parseFlow } from "../../../../../core/flows/stored-form";
 import { formatRowDate } from "@/components/task-list/row-date";
 import { kindLabel } from "@/lib/settings";
 
 /** The list's groups, by who has to move. */
-export const GROUPS: readonly FlowTicketState[] = ["needs_you", "working", "waiting", "finished"];
+export const GROUPS: readonly FlowTicketState[] = ["needs_you", "blocked", "working", "waiting", "finished"];
 
 export interface TicketGroup {
   readonly state: FlowTicketState;
@@ -34,6 +35,20 @@ export function openingFlow(flows: readonly FlowSummary[], asked: string | null,
     ?? flows[0];
 }
 
+/** The flow a text says, or null where there is none or a newer Staple wrote it. */
+export function readFlow(stored: string | null | undefined): Flow | null {
+  if (!stored) return null;
+  try {
+    const flow = parseFlow(stored);
+    return flow.raw === undefined ? flow : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Another device's flow with neither a version nor a draft here yet. A flow is made with a draft, so it has one somewhere. */
+export const isUnsynced = (flow: Pick<FlowSummary, "builtIn" | "published" | "draft">): boolean => !flow.builtIn && !flow.published && !flow.draft;
+
 export const flowName = (flow: Pick<FlowSummary, "id" | "name">): string => flow.name ?? `Flow ${flow.id.slice(0, 8)}`;
 
 function placeWords(place: FlowPlace): string {
@@ -42,8 +57,9 @@ function placeWords(place: FlowPlace): string {
 }
 
 /** Where a flow applies: its second line in the picker. */
-export function scopeWords(flow: Pick<FlowSummary, "builtIn" | "appliesTo" | "published">): string {
+export function scopeWords(flow: Pick<FlowSummary, "builtIn" | "appliesTo" | "published" | "draft">): string {
   if (flow.builtIn) return "Built in · protected";
+  if (isUnsynced(flow)) return "Not synced to this computer yet";
   if (!flow.published) return "Not published yet";
   return flow.appliesTo.length ? flow.appliesTo.map(placeWords).join(" · ") : "Applies to nothing yet";
 }
@@ -54,7 +70,7 @@ export const isStaplesWorkspace = (flows: readonly FlowSummary[]): boolean => !f
 /** The toolbar row's left end while the flow has no tickets. */
 export function appliesWords(flow: FlowSummary, flows: readonly FlowSummary[], workspace: string): string {
   if (flow.builtIn) return `Built in · ${isStaplesWorkspace(flows) ? "workspace default" : `applies to nothing in ${workspace} now`}`;
-  if (!flow.published) return "Draft · agents do not see it until it is published";
+  if (!flow.published && !isUnsynced(flow)) return "Draft · agents do not see it until it is published";
   return scopeWords(flow);
 }
 
@@ -69,6 +85,7 @@ export function emptyWords(flow: FlowSummary, flows: readonly FlowSummary[], wor
         : `Nothing in ${workspace} follows it now.`,
     };
   }
+  if (isUnsynced(flow)) return { title: "No tickets here yet", sentence: "The ones on this flow are listed once they sync to this computer." };
   if (!flow.published) return { title: "This flow is a draft", sentence: "No ticket follows it yet. It takes tickets once it is published and applies somewhere." };
   if (!flow.appliesTo.length) return { title: `No tickets on ${name}`, sentence: "It applies to nothing yet, so no ticket follows it." };
   return { title: `No tickets on ${name} right now`, sentence: "A ticket appears here when an agent claims one this flow applies to." };

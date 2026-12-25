@@ -8,9 +8,9 @@ import type { FlowTicket, FlowTicketState, TrailStep } from "../../../../../core
 import { conditionTest } from "../../../../../core/flows/conditions";
 import type { ConditionBlock, Flow, ListItem, OutcomeBlock, StageBlock } from "../../../../../core/flows/model";
 import { flowBlock, REVIEWER_INDEPENDENCE } from "../../../../../core/flows/registry";
-import { stageRole } from "../../../../../core/flows/validate";
+import { outcomeLine, stageRole } from "../../../../../core/flows/validate";
 import { formatAgo } from "@/lib/claim";
-import { lineOf, outcomeLabel, type EdgeLine, type FlowLayout } from "./flow-layout";
+import { outcomeLabel, type EdgeLine, type FlowLayout } from "./flow-layout";
 
 const ICONS: Readonly<Record<string, LucideIcon>> = { "circle-dot": CircleDot, bot: Bot, "square-terminal": SquareTerminal, "scan-eye": ScanEye, user: User, "circle-check": CircleCheck };
 
@@ -75,7 +75,7 @@ export function outcomeFacts(flow: Flow, stage: StageBlock): OutcomeFacts[] {
   return stage.outcomes.map((outcome, index) => {
     const target = flow.stages.find(({ id }) => id === outcome.to);
     return {
-      key: `${outcome.kind}:${index}`, label: outcomeLabel(outcome), line: lineOf(outcome, target), to: target?.name ?? null,
+      key: `${outcome.kind}:${index}`, label: outcomeLabel(outcome), line: outcomeLine(outcome, target), to: target?.name ?? null,
       countsRound: !outcome.unknown && (outcome.fields.countsRound ?? flowBlock("outcome", outcome.kind)?.countsRound) === true && (!target || stageRole(target) !== "exit"), when: whenWords(outcome),
     };
   });
@@ -92,7 +92,7 @@ export function whenWords(outcome: OutcomeBlock): string {
 
 // ----------------------------------------------------------------------- tickets
 
-export const STATE_WORDS: Readonly<Record<FlowTicketState, string>> = { needs_you: "Needs you", working: "Working", waiting: "Waiting", finished: "Finished today" };
+export const STATE_WORDS: Readonly<Record<FlowTicketState, string>> = { needs_you: "Needs you", working: "Working", blocked: "Blocked", waiting: "Waiting", finished: "Finished today" };
 
 /** "4m", "2h", "3d": how long ago, or nothing for a time this page has not heard of. */
 export function timeIn(since: string | null, now: number): string {
@@ -101,6 +101,7 @@ export function timeIn(since: string | null, now: number): string {
 
 export function holderWords(ticket: Pick<FlowTicket, "state" | "heldBy" | "waitsOn">): string {
   if (ticket.state === "needs_you") return ticket.waitsOn ?? "A person";
+  if (ticket.state === "blocked") return ticket.waitsOn ? `Blocked on ${ticket.waitsOn}` : "Blocked";
   return ticket.heldBy ?? (ticket.state === "waiting" ? "Nobody" : "");
 }
 
@@ -108,6 +109,7 @@ export function holderWords(ticket: Pick<FlowTicket, "state" | "heldBy" | "waits
 export function stateSentence(ticket: Pick<FlowTicket, "state" | "heldBy" | "waitsOn">): string {
   if (ticket.state === "needs_you") return `waiting on ${ticket.waitsOn ?? "a person"}`;
   if (ticket.state === "working") return `${ticket.heldBy} is working`;
+  if (ticket.state === "blocked") return ticket.waitsOn ? `blocked on ${ticket.waitsOn}` : "blocked";
   return ticket.state === "waiting" ? "nobody holds it" : "finished";
 }
 

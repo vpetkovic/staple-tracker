@@ -11,11 +11,12 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { openDb } from "../src/core/db.js";
+import { Hub } from "../src/core/hub.js";
 import { readFlows, writeFlows, type FlowActor } from "../src/core/flow-actions.js";
 import { recordEvidence, recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
-import { recordOutcome, type OutcomeRecorder } from "../src/core/flow-outcomes.js";
-import { flowsWaiting, flowTickets, flowTrail } from "../src/core/flow-tickets.js";
-import type { Flow } from "../src/core/flows/model.js";
+import { allowRound, recordOutcome, type OutcomeRecorder } from "../src/core/flow-outcomes.js";
+import { flowsWaiting, flowTickets, flowTrail, inOrder } from "../src/core/flow-tickets.js";
+import type { Flow, Stage } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { sessionStamp, type StampSource } from "../src/core/session-identity.js";
@@ -23,7 +24,7 @@ import { WorkspaceStore } from "../src/core/store.js";
 import { setClock } from "../src/core/types.js";
 import { initWorkspace, resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer } from "../src/ui/server.js";
-import { buildAndReview, gated, path, withStage } from "./flow-fixtures.js";
+import { buildAndReview, gated, label, path, stage, withStage } from "./flow-fixtures.js";
 
 const SAM: FlowActor = { actor: "sam", person: { via: "cli" } };
 const claude = (id: string): StampSource => ({ env: { CLAUDE_CODE_SESSION_ID: id }, process: `${id}-program` });
@@ -102,15 +103,52 @@ describe("who has to act next", () => {
     await recordOutcome(store, id, { outcome: "changes" }, by("bot"));
     expect(flowTickets(store)[0]).toMatchObject({ state: "needs_you", blockedAtCap: true, waitsOn: "sam", round: 1, cap: 1, stage: { name: "Security" } });
     expect(flowTrail(store, id)).toMatchObject({ roundsSpent: true, decisions: [], steps: [{ kind: "outcome" }, { kind: "outcome" }, { kind: "cap", outcome: "changes", to: null }] });
-    const { allowRound } = await import("../src/core/flow-outcomes.js");
     allowRound(store, id, SAM);
     expect(flowTickets(store)[0]).toMatchObject({ state: "waiting", blockedAtCap: false, waitsOn: null, round: 2, cap: 2 });
     expect(flowTrail(store, id)!.steps.at(-1)).toMatchObject({ kind: "allowed", person: true, actor: "sam", to: { name: "Build" } });
     // Nor is it once somebody else took it on and blocked it for a reason of their own.
     store.checkoutIssue(id, "second");
     store.updateIssue(id, { status: "blocked", unblockOwner: "vendor", unblockAction: "Send the key" }, "second");
-    expect(flowTickets(store)[0]).toMatchObject({ state: "waiting", blockedAtCap: false });
+    expect(flowTickets(store)[0]).toMatchObject({ state: "blocked", blockedAtCap: false, waitsOn: "vendor", unblock: "Send the key" });
     expect(flowTrail(store, id)!.steps.map(({ kind, actor }) => [kind, actor]).slice(-2)).toEqual([["claim", "second"], ["release", "second"]]);
+  });
+
+  it("is whoever it is blocked on while nobody can take it, and its holder where somebody already has", () => {
+    publish(inLine);
+    const [named, bare, held, behind] = ["Named", "Bare", "Held", "Behind"].map((title) => claim(title)) as [string, string, string, string];
+    store.updateIssue(named, { status: "blocked", unblockOwner: "vendor", unblockAction: "Send the key" }, "bot");
+    store.updateIssue(bare, { status: "blocked" }, "bot");
+    const first = store.createIssue({ title: "Goes first" });
+    for (const id of [held, behind]) store.setBlockedBy(id, [first.identifier]);
+    store.releaseIssue(behind, "bot");
+    const states = () => Object.fromEntries(flowTickets(store).map(({ title, state, waitsOn, unblock }) => [title, [state, waitsOn, unblock]]));
+    expect(states()).toEqual({ Named: ["blocked", "vendor", "Send the key"], Bare: ["blocked", null, null], Held: ["working", null, null], Behind: ["blocked", first.identifier, null] });
+    expect(flowsWaiting(store)).toEqual({});
+    store.updateIssue(first.id, { status: "done" }, "bot");
+    expect(states().Behind).toEqual(["waiting", null, null]);
+    store.updateIssue(behind, { pickupHold: { owner: "Pat", action: "Choose a region" } }, "sam");
+    expect(states().Behind).toEqual(["blocked", "Pat", "Choose a region"]);
+  });
+
+  it("lists two that came to a stage at the same moment in the order they were made", () => {
+    publish(inLine);
+    const ids = ["One", "Two", "Three"].map((title) => claim(title));
+    store.db.prepare("UPDATE flow_stage_entries SET at = '2026-03-02T09:00:00.000Z'").run();
+    const tickets = flowTickets(store);
+    expect(tickets.map(({ id }) => id)).toEqual(ids);
+    expect([inOrder(tickets[0]!, tickets[1]!), inOrder(tickets[1]!, tickets[0]!)]).toEqual([0, 0]);
+  });
+
+  it("says a finished ticket was cancelled, by its flow or past it", async () => {
+    publish(withStage("build", { outcomes: [path("pass", "checks", { name: "done" }), path("fail", "dropped", { name: "cancel" })] }, { ...inLine, stages: [...inLine.stages, stage("end", "dropped", { resolution: "cancelled" }, [])] }));
+    const [byFlow, past, shipped] = [claim("By its flow"), claim("Past it"), claim("Shipped")];
+    await recordOutcome(store, byFlow, { outcome: "cancel" }, by("bot"));
+    store.updateIssue(past, { status: "cancelled" }, "bot");
+    await to("approval", shipped);
+    await recordOutcome(store, shipped, { outcome: "pass" }, SAM);
+    const said = flowTickets(store, { finishedSince: "2026-03-02T00:00:00.000Z" }).map(({ title, state, cancelled }) => [title, state, cancelled]);
+    expect(said.sort()).toEqual([["By its flow", "finished", true], ["Past it", "finished", true], ["Shipped", "finished", false]]);
+    expect(flowTrail(store, byFlow)!.steps).toMatchObject([{ outcome: "cancel", line: "exit", to: { name: "Dropped" } }]);
   });
 
   it("counts the time in a stage from when the ticket came to it, not from a move to another version", async () => {
@@ -188,6 +226,26 @@ describe("a ticket's trail", () => {
     ]);
   });
 
+  it("draws an outcome by the path it took: the one that leads where it went, and the way out at the round cap", async () => {
+    const flow = withStage("security", { outcomes: [path("pass", "approval"), path("changes", "build"), path("escalate", "approval")] }, { ...inLine, fields: { ...inLine.fields, roundCap: 1 } });
+    // Two called the same: a ticket nobody wants any more is dropped, and any other goes on.
+    publish(withStage("build", { outcomes: [path("pass", "dropped", { name: "done", when: [label("unwanted")] }), path("pass", "checks", { name: "done" })] }, { ...flow, stages: [...flow.stages, stage("end", "dropped", { resolution: "cancelled" }, [])] }));
+    const id = claim("Out of rounds");
+    await to("security", id);
+    await recordOutcome(store, id, { outcome: "changes" }, by("bot"));
+    const { steps } = flowTrail(store, id)!;
+    expect(steps[0]).toMatchObject({ outcome: "done", line: "forward", atCap: false, to: { name: "Checks" } });
+    expect(steps.at(-1)).toMatchObject({ kind: "outcome", outcome: "changes", line: "exit", atCap: true, to: { name: "Approval" } });
+  });
+
+  it("carries the version the ticket is on, whatever is published since", () => {
+    const flow = publish(inLine);
+    const id = claim("On the first");
+    const { revision } = write({ action: "draft", flow, stored: serializeFlow({ ...inLine, stages: inLine.stages.filter((each) => each.id !== "checks").map((each) => (each.id === "build" ? { ...(each as Stage), outcomes: [path("pass", "security", { name: "done" })] } : each)) }), baseRevision: (readFlows(store, { action: "show", flow }) as any).revision }).flow;
+    write({ action: "publish", flow, note: "No checks", baseRevision: revision });
+    expect(flowTrail(store, id)!.flow.stored).toBe(serializeFlow(inLine));
+  });
+
   it("offers a person what the stage lets one decide, and nobody anything elsewhere", async () => {
     publish(inLine);
     const id = claim("Approve me");
@@ -217,15 +275,23 @@ describe("what it costs", () => {
     expect(cost(() => flowsWaiting(store))).toBe(2);
   });
 
-  it("is the same for one ticket and for many", () => {
-    publish(inLine);
+  it("is the same for one ticket and for many", async () => {
+    publish(withStage("security", { outcomes: [path("pass", "approval"), path("changes", "build")] }, { ...inLine, fields: { ...inLine.fields, roundCap: 1 } }));
     claim("One");
     const cost = statements();
     const read = () => [cost(() => flowTickets(store)), cost(() => flowsWaiting(store))];
     const one = read();
     for (const title of ["Two", "Three", "Four", "Five"]) claim(title);
     expect(read()).toEqual(one);
-    expect(one).toEqual([6, 5]);
+    // Nor for any the round cap blocked, however many it did.
+    for (const title of ["Six", "Seven", "Eight"]) {
+      const id = claim(title);
+      await to("security", id);
+      await recordOutcome(store, id, { outcome: "changes" }, by("bot"));
+    }
+    expect(flowTickets(store).filter(({ blockedAtCap }) => blockedAtCap)).toHaveLength(3);
+    expect(read()).toEqual(one);
+    expect(one).toEqual([8, 7]);
   });
 });
 
@@ -255,9 +321,12 @@ describe("over HTTP", () => {
       const { ticket, decisions } = (await http(`/api/flow/trail?ws=orchard&ref=${id}`)).body.trail;
       expect(decisions).toHaveLength(2);
       const decide = (body: object) => http("/api/flow/record", { ws: "orchard", ref: ticket.ref, stateVersion: ticket.stateVersion, actor: "Pat Example", person: true, ...body });
-      // A write that does not say a person made it is the agent's it names, whatever that name is.
-      expect((await decide({ outcome: "pass", person: undefined })).body.message).toMatch(/An agent cannot make it/);
-      expect((await http("/api/flow/allow-round", { ws: "orchard", ref: ticket.ref })).body.message).toMatch(/Only a person allows another round/);
+      // A write that names somebody without saying a person made it is an agent's, whatever the name is.
+      for (const person of [undefined, "true", false]) {
+        expect((await decide({ outcome: "pass", actor: "bot", person })).body.message).toMatch(/An agent cannot make it/);
+        expect((await http("/api/flow/allow-round", { ws: "orchard", ref: ticket.ref, actor: "bot", person })).body.message).toMatch(/Only a person allows another round/);
+      }
+      expect((await http(`/api/flow/trail?ws=orchard&ref=${id}`)).body.trail.ticket).toEqual(ticket);
       expect((await decide({ outcome: "send_back" })).body.message).toMatch(/Say what has to change/);
       expect((await decide({ outcome: "pass", stateVersion: 1 })).status).toBe(409);
       expect((await decide({ outcome: "send_back", note: "Again", allowRound: true })).body.message).toMatch(/Another one is allowed once it is at the cap/);
@@ -265,6 +334,25 @@ describe("over HTTP", () => {
       expect((await decide({ outcome: "send_back", note: "Round the totals" })).body).toMatchObject({ stage: { name: "Build" }, round: 2 });
       expect((await http(`/api/flow/trail?ws=orchard&ref=${id}`)).body.trail.steps.at(-1)).toMatchObject({ outcome: "send_back", actor: "Pat Example", person: true, note: "Round the totals" });
       for (const route of ["/api/flow/record", "/api/flow/allow-round"]) expect((await http(route)).status).toBe(405);
+
+      // A ticket another workspace waits for says so there once a person finishes it here.
+      const last = claim("Ship it");
+      await to("approval", last);
+      const hub = Hub.open();
+      try {
+        const { store: quiet } = resolveWorkspace({ ws: "quiet" });
+        const waits = quiet.createIssue({ title: "Uses it" });
+        quiet.db.close();
+        const { ref, stateVersion } = (await http(`/api/flow/trail?ws=orchard&ref=${last}`)).body.trail.ticket;
+        hub.addCrossLink(ref, waits.identifier);
+        const told = () => hub.listHubEvents().filter(({ kind }) => kind === "cross_blockers_resolved").map(({ payload }) => payload);
+        expect(told()).toEqual([]);
+        // The page names nobody: the write is the person's whose machine it is.
+        expect((await http("/api/flow/record", { ws: "orchard", ref, stateVersion, outcome: "pass", person: true })).body).toMatchObject({ status: "done" });
+        expect(told()).toMatchObject([{ workspace: "quiet", identifier: waits.identifier, blockers: [ref] }]);
+      } finally {
+        hub.close();
+      }
     } finally {
       ui.close();
       orchard.db.close();

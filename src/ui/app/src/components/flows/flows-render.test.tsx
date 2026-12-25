@@ -86,10 +86,27 @@ describe("the trail", () => {
 
   it("says a finding is being fixed only in the round that fixes it", () => {
     const fix = { disposition: "fix-here" as const, ticket: null };
-    const step = { round: 1, line: "back" as const };
+    const step = { round: 1, line: "back" as const, to: { id: "build", name: "Build", kind: "agent" } };
     const during = (round: number, state: FlowTicket["state"] = "working") => findingNow(fix, step, { ticket: { ...loop.ticket, round, state } });
     expect([during(2), during(3), during(2, "finished")]).toEqual(["Fixing in round 2", "Sent to round 2", "Sent to round 2"]);
     expect(findingNow({ disposition: "note-only", ticket: null }, step, loop)).toBe("");
+    // At the round cap it went out by another way, or nowhere until a person allowed the round.
+    expect(findingNow(fix, { ...step, line: "exit" }, { ticket: { ...loop.ticket, round: 1 } })).toBe("");
+    const stopped = { ...step, to: null };
+    expect([1, 2].map((round) => findingNow(fix, stopped, { ticket: { ...loop.ticket, round } }))).toEqual(["", "Fixing in round 2"]);
+  });
+
+  it("draws an outcome the round cap turned as the way out, and says where to", () => {
+    const step = { ...loop.steps.at(-1)!, line: "exit" as const, atCap: true, to: { id: "approval", name: "Approval", kind: "person" } };
+    const markup = renderToStaticMarkup(<FlowTrail trail={{ ...loop, ticket: { ...loop.ticket, round: 1 }, steps: [step] }} now={now} />);
+    expect(markup).toContain('data-tone="plain">changes<');
+    expect(words(markup)).toContain("the round cap was reached, so it went to Approval");
+    expect(words(markup)).not.toContain("round 2");
+  });
+
+  it("says a status in words, and leaves a name as it is written", () => {
+    const step = { ...loop.steps[0]!, kind: "override" as const, actor: "ci_bot", from: "in_progress", into: "in_review", to: { id: "qa", name: "QA_gate", kind: "review" } };
+    expect(words(renderToStaticMarkup(<FlowTrail trail={{ ...loop, steps: [step] }} now={now} />))).toContain("ci_bot set it from in progress to in review, past the flow, back to QA_gate");
   });
 });
 

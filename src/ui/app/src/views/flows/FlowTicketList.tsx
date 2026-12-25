@@ -1,5 +1,5 @@
 /**
- * The tickets on the flow under its diagram, grouped by who has to move: needs you, working, waiting, and
+ * The tickets on the flow under its diagram, grouped by who has to move: needs you, blocked, working, waiting, and
  * folded, what finished today. A desk draws a table in the task list's rows; a phone two lines a ticket.
  * One row is in the tab order, and the arrows move between them.
  */
@@ -116,9 +116,9 @@ type RowProps = { ticket: FlowTicket; now: number } & Record<string, unknown>;
 function Row({ ticket, now, workspace, shown, tight, ...row }: RowProps & { workspace: string } & ReturnType<typeof columnsAt>) {
   const holder = holderWords(ticket);
   const cells: Readonly<Record<string, ReactNode>> = {
-    stage: ticket.state === "finished" ? <span className="text-label text-text-tertiary">{ticket.stage.name}</span> : <FlowCue ticket={ticket} name={tight !== "most"} />,
+    stage: ticket.state === "finished" ? <span className="text-label text-text-tertiary">{ticket.cancelled ? "Cancelled" : ticket.stage.name}</span> : <FlowCue ticket={ticket} name={tight !== "most"} />,
     pr: <PrBadge pullRequests={ticket.pullRequests?.slice()} workspace={workspace} issueId={ticket.id} issueRef={ticket.ref} />,
-    holder: <Holder person={ticket.state === "needs_you"} name={ticket.state === "waiting" ? null : holder} words={tight === undefined}>{holder}</Holder>,
+    holder: <Holder person={ticket.state === "needs_you"} name={ticket.state === "waiting" || ticket.state === "blocked" ? null : holder} words={tight === undefined}>{holder}</Holder>,
     time: timeIn(ticket.state === "finished" ? ticket.finishedAt : ticket.since, now),
   };
   return (
@@ -136,7 +136,7 @@ function Row({ ticket, now, workspace, shown, tight, ...row }: RowProps & { work
 
 function Holder({ name, person, words, children }: { name: string | null; person: boolean; words: boolean; children: ReactNode }) {
   return (
-    <span title={words ? undefined : name ?? undefined} className={cn("relative flex min-w-0 items-center gap-2 text-label", name === null && "text-text-tertiary")}>
+    <span title={name === null || !words ? String(children) : undefined} className={cn("relative flex min-w-0 items-center gap-2 text-label", name === null && "text-text-tertiary")}>
       {name ? <span aria-hidden className="staple-avatar" data-kind={person ? "human" : "agent"} style={{ width: 20, height: 20 }}>{initials(name)}</span> : null}
       <span className={words ? "truncate" : "sr-only"}>{children}</span>
     </span>

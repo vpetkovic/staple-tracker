@@ -2,7 +2,7 @@
  * A flow, at every size it is drawn: the diagram, the cue, the stepper, the trail and the gates.
  *
  * Colour says a ticket's state and nothing else: working is the in-progress blue, waiting on a person
- * the in-review purple, refused the risk red. A stage's kind is its icon and an outcome's kind its line,
+ * the in-review purple, blocked or refused the risk red. A stage's kind is its icon and an outcome's kind its line,
  * so a flow with no tickets on it is drawn in greys.
  */
 
@@ -14,6 +14,7 @@
 }
 :where([data-state="working"]) { --flow-state: var(--flow-working); --flow-state-text: var(--flow-working-text); }
 :where([data-state="needs_you"]) { --flow-state: var(--flow-you); --flow-state-text: var(--flow-you); }
+:where([data-state="blocked"]) { --flow-state: var(--status-task-blocked); --flow-state-text: var(--plain-risk-fg); }
 :where([data-state="waiting"]) { --flow-state: var(--flow-pip); --flow-state-text: var(--text-tertiary); }
 :where([data-state="finished"]) { --flow-state: var(--status-task-done); --flow-state-text: var(--text-tertiary); }
 
@@ -69,6 +70,7 @@
 .staple-flow-stage[data-selected] { border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
 .staple-flow-stage[data-tone="working"] { border-color: var(--flow-working); box-shadow: 0 0 0 1px var(--flow-working); }
 .staple-flow-stage[data-tone="needs_you"] { border-color: var(--flow-you); box-shadow: 0 0 0 1px var(--flow-you); }
+.staple-flow-stage[data-tone="blocked"] { border-color: var(--status-task-blocked); box-shadow: 0 0 0 1px var(--status-task-blocked); }
 .staple-flow-stage[data-tone="waiting"] { border-color: var(--text-secondary); box-shadow: 0 0 0 1px var(--text-secondary); }
 .staple-flow-stage-button { position: absolute; inset: -1px; min-height: 0; border-radius: 8px; cursor: pointer; }
 .staple-flow-stage-button:hover { background: var(--surface-hover); }

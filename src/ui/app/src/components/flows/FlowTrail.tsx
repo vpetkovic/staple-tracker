@@ -5,11 +5,11 @@
  */
 import { ArrowRightLeft, Hand, PencilLine, RotateCw, ShieldX, UserCheck, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
-import type { FlowTrail as Trail, TrailFinding, TrailStep } from "../../../../../core/flow-tickets";
+import type { FlowTicketState, FlowTrail as Trail, TrailFinding, TrailStep } from "../../../../../core/flow-tickets";
 import { cn } from "@/lib/utils";
 import { durationText } from "@/lib/run-text";
 import { GateList, judgedGate } from "./GateList";
-import { shortSession, stageIcon } from "./flow-words";
+import { holderWords, shortSession, stageIcon } from "./flow-words";
 import "./flows.css";
 
 type Tone = "ok" | "back" | "refused" | "working" | "you" | "plain";
@@ -19,6 +19,7 @@ export function OutcomeTag({ tone = "plain", children }: { tone?: Tone; children
   return <span className="staple-outcome" data-tone={tone}>{children}</span>;
 }
 
+const STATE_TONES: Readonly<Partial<Record<FlowTicketState, Tone>>> = { needs_you: "you", working: "working", blocked: "refused" };
 const TONES: Readonly<Record<NonNullable<TrailStep["line"]>, Tone>> = { forward: "ok", back: "back", exit: "plain" };
 
 export function FlowTrail({ trail, now, className }: { trail: Trail; now: number; className?: string }) {
@@ -41,14 +42,12 @@ export function FlowTrail({ trail, now, className }: { trail: Trail; now: number
             {own.map(({ step, time: at }) => <Step key={step.id} step={step} time={at} trail={trail} />)}
             {time !== null ? (
               <li className="staple-step" data-step="now" data-state={ticket.state}>
-                <StepMark icon={stageIcon(ticket.stage.kind)} tone={ticket.state === "needs_you" ? "you" : ticket.state === "working" ? "working" : "plain"} />
+                <StepMark icon={stageIcon(ticket.stage.kind)} tone={STATE_TONES[ticket.state] ?? "plain"} />
                 <div className="min-w-0">
                   <Head name={ticket.stage.name} time={time}>
-                    <OutcomeTag tone={ticket.state === "needs_you" ? "you" : ticket.state === "working" ? "working" : "plain"}>
-                      {ticket.state === "needs_you" ? `waiting on ${ticket.waitsOn}` : ticket.state === "working" ? "working" : "waiting"}
-                    </OutcomeTag>
+                    <OutcomeTag tone={STATE_TONES[ticket.state] ?? "plain"}>{ticket.state === "needs_you" ? `waiting on ${ticket.waitsOn}` : ticket.state}</OutcomeTag>
                   </Head>
-                  <p className="staple-step-who">{ticket.state === "needs_you" ? (ticket.blockedAtCap ? "The round cap is reached." : "A person decides here.") : ticket.heldBy ?? "Nobody holds it."}</p>
+                  <p className="staple-step-who">{nowWords(ticket)}</p>
                   {gates?.length ? <GateList label={`To leave ${ticket.stage.name}`} gates={gates.map((gate) => judgedGate(gate))} /> : null}
                 </div>
               </li>
@@ -58,6 +57,12 @@ export function FlowTrail({ trail, now, className }: { trail: Trail; now: number
       ))}
     </div>
   );
+}
+
+function nowWords(ticket: Trail["ticket"]): string {
+  if (ticket.state === "needs_you") return ticket.blockedAtCap ? "The round cap is reached." : "A person decides here.";
+  if (ticket.state === "blocked") return [`${holderWords(ticket)}.`, ticket.unblock].filter(Boolean).join(" ");
+  return ticket.heldBy ?? "Nobody holds it.";
 }
 
 /** A time, after its date where the day is another than the last one said. */
@@ -90,7 +95,7 @@ function StepMark({ icon: Icon, tone }: { icon: LucideIcon; tone: Tone }) {
 }
 
 function Step({ step, time, trail }: { step: TrailStep; time: string; trail: Trail }) {
-  const { kind, stage, to, outcome, line, actor, person, session, note, checks, findings, reviews } = step;
+  const { kind, stage, to, outcome, line, atCap, actor, person, session, note, checks, findings, reviews } = step;
   if (kind === "claim" || kind === "move" || kind === "release" || kind === "override" || kind === "allowed") return <Note step={step} time={time} />;
   const refused = kind === "refused";
   const open = step.gates.filter(({ state }) => state !== "met");
@@ -99,7 +104,7 @@ function Step({ step, time, trail }: { step: TrailStep; time: string; trail: Tra
       <StepMark icon={refused ? ShieldX : stageIcon(stage.kind)} tone={refused ? "refused" : "plain"} />
       <div className="min-w-0">
         <Head name={stage.name} time={time}><OutcomeTag tone={refused ? "refused" : line ? TONES[line] : "plain"}>{refused ? <><ShieldX aria-hidden /> refused</> : outcome?.replaceAll("_", " ")}</OutcomeTag></Head>
-        <p className="staple-step-who">{[actor, person ? "person" : session && `session ${shortSession(session)}`, kind === "cap" ? "the round cap was reached" : null].filter(Boolean).join(" · ")}</p>
+        <p className="staple-step-who">{[actor, person ? "person" : session && `session ${shortSession(session)}`, atCap && `the round cap was reached${to ? `, so it went to ${to.name}` : ""}`].filter(Boolean).join(" · ")}</p>
         {reviews.map((review) => <p key={review.id} className="staple-step-who">{[`Reviewed by ${review.actor}`, review.session && `session ${shortSession(review.session)}`].filter(Boolean).join(" · ")}</p>)}
         {[note, ...reviews.map((review) => review.note)].map((said, index) => (said ? <p key={index} className="staple-step-note">{said}</p> : null))}
         {checks.map((check) => (
@@ -143,13 +148,17 @@ function Unanswered({ step: { reviews, findings } }: { step: TrailStep }) {
 }
 
 /** What became of a finding: the ticket it was filed as, or the round it is fixed in. */
-export function findingNow({ disposition, ticket }: Pick<TrailFinding, "disposition" | "ticket">, { round, line }: Pick<TrailStep, "round" | "line">, { ticket: now }: Pick<Trail, "ticket">): string {
+export function findingNow({ disposition, ticket }: Pick<TrailFinding, "disposition" | "ticket">, { round, line, to }: Pick<TrailStep, "round" | "line" | "to">, { ticket: now }: Pick<Trail, "ticket">): string {
   if (ticket) return `Filed as ${ticket}`;
-  if (disposition !== "fix-here" || line !== "back") return "";
+  // Blocked at the round cap it went back only if a person allowed the round.
+  if (disposition !== "fix-here" || line !== "back" || (to === null && now.round <= round)) return "";
   return now.round === round + 1 && now.state !== "finished" ? `Fixing in round ${round + 1}` : `Sent to round ${round + 1}`;
 }
 
 const NOTE_ICONS: Readonly<Record<string, LucideIcon>> = { claim: UserCheck, move: ArrowRightLeft, release: Hand, override: PencilLine, allowed: RotateCw };
+
+/** A status as words. */
+const slug = (status: string | undefined): string => (status ?? "").replaceAll("_", " ");
 
 /** What happened beside the outcomes, in one line. */
 function Note({ step, time }: { step: TrailStep; time: string }) {
@@ -158,12 +167,12 @@ function Note({ step, time }: { step: TrailStep; time: string }) {
     : kind === "allowed" ? `${actor} allowed one more round`
       : kind === "release" ? `${actor} ended the claim`
         : kind === "claim" ? `${actor} took it on`
-          : `${actor} set it from ${from} to ${into}, past the flow${to ? `, back to ${to.name}` : ""}`;
+          : `${actor} set it from ${slug(from)} to ${slug(into)}, past the flow${to ? `, back to ${to.name}` : ""}`;
   return (
     <li className="staple-step" data-step={kind}>
       <StepMark icon={NOTE_ICONS[kind]!} tone="plain" />
       <div className="min-w-0">
-        <div className="staple-step-head"><span className="staple-step-who">{words.replaceAll("_", " ")}</span><span className="staple-step-time">{time}</span></div>
+        <div className="staple-step-head"><span className="staple-step-who">{words}</span><span className="staple-step-time">{time}</span></div>
         {note ? <p className="staple-step-note">{note}</p> : null}
       </div>
     </li>

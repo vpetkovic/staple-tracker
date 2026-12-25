@@ -8,7 +8,7 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
-import { allowRound, recordOutcome } from "../core/flow-outcomes.js";
+import { allowRound, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
 import { flowsWaiting, flowTickets, flowTrail } from "../core/flow-tickets.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
@@ -1375,6 +1375,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     new IntegrationOperations(null, { factories: options.discoveryFactories }), integrationWorkspaces,
   ));
   const integrationStores = new Map<string, WorkspaceStore>();
+  /** Who records what came of a stage: the page's person under their own name, or the agent the body names. */
+  function stageRecorder(store: WorkspaceStore, body: Record<string, unknown>): OutcomeRecorder {
+    const { person } = pageDecision(body);
+    const actor = person ? personActor(body.actor === "ui" ? {} : body) : bodyActor(body);
+    return { actor, person, operations: () => new IntegrationOperations(store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }) };
+  }
   function integrationWorkspaces(): Array<{ slug: string; store: WorkspaceStore }> {
     if (options.hub) return allHandles().map((h) => ({ slug: h.slug, store: h.store }));
     const current = handleFor();
@@ -7655,18 +7661,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
 
       /**
-       * The outcome of a stage: `POST /api/flow/record { ws?, ref, outcome, stateVersion, note?,
-       * allowRound?, actor?, person? }`, and `POST /api/flow/allow-round { ws?, ref, note?, person? }`.
-       * `person: true` is the page saying a person pressed the button, as on `/api/flow/write`. Without
-       * it the write is `actor`'s, who is refused what a person decides.
+       * What came of a stage, by whoever the body says decided it, a person as on every write of the
+       * page: `POST /api/flow/record { ws?, ref, outcome, note?, allowRound?, stateVersion }`, and
+       * `POST /api/flow/allow-round { ws?, ref, note? }`.
        */
       if (url.pathname === "/api/flow/record" || url.pathname === "/api/flow/allow-round") {
         const body = await readBody(req);
         const { store } = handleFor(body.ws as string | undefined);
-        const by = {
-          ...(body.person === true ? { actor: personActor(body), person: { via: "flows" } } : { actor: bodyActor(body) }),
-          operations: () => new IntegrationOperations(store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }),
-        };
+        const by = stageRecorder(store, body);
         const ref = bodyText(body, "ref");
         const note = typeof body.note === "string" ? body.note : null;
         if (url.pathname === "/api/flow/allow-round") {
