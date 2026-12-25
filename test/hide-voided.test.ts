@@ -142,6 +142,7 @@ describe("lists", () => {
     // Only the leftover of a void: any other cancelled ticket has no claim to give up.
     const dropped = task("Dropped");
     store.updateIssue(dropped.id, { status: "cancelled" }, "agent");
+    store.db.prepare("UPDATE issues SET checkout_agent = 'bot', checkout_at = '2026-12-01T00:00:00.000Z' WHERE id = ?").run(dropped.id);
     expect(() => store.releaseIssue(dropped.id, "bot")).toThrow(/Cannot release: status is "cancelled"/);
   });
 
@@ -629,6 +630,14 @@ describe("milestones and runs", () => {
     for (const id of [epic.id, alone.id]) store.milestones().addMember(milestone.id, id, {}, "alice");
     // Two make a group.
     for (const actor of ["bot", "other"]) store.runs().start({ actor, scope: milestone.identifier });
+    const took = () => listGroupedMilestoneRuns(null, [{ slug: "test", store }])[0]!.ticketsTaken.map((ticket) => ticket.identifier);
+    const { ref: first } = store.runs().continue({ actor: "bot" }) as { ref: string };
+    const { ref: second } = store.runs().continue({ actor: "other" }) as { ref: string };
+    expect(took().sort()).toEqual([first, second].sort());
+    store.updateIssue(first, { status: "in_review" }, "bot");
+    voidedElsewhere(store.getIssue(first).id);
+    expect(took()).toEqual([second]);
+    store.db.prepare("UPDATE issues SET status = 'in_review', voided_at = NULL, void_root = NULL WHERE identifier = ?").run(first);
     const total = () => listGroupedMilestoneRuns(null, [{ slug: "test", store }])[0]!.tiles.total;
     expect(total()).toBe(3);
     voidedElsewhere(deep.id);
