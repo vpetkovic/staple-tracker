@@ -645,7 +645,7 @@ describe("unsupported protocol and schema refuse before anything changes", () =>
     a.store.createIssue({ title: "Never sent" });
 
     await expect(a.sync()).rejects.toMatchObject({
-      detail: { cloudCode: "protocol_unsupported", min: 7, max: 9 },
+      detail: { cloudCode: "protocol_unsupported", min: 8, max: 9 },
     });
 
     expect(server.calls).toEqual(["GET /v1/capabilities"]);
