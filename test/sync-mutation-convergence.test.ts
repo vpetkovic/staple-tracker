@@ -115,7 +115,7 @@ const READS: Record<StoreName, readonly string[]> = {
   QueueStore: ["revision", "entries", "effectiveQueue", "milestoneNext", "view", "scopeMembership", "scopeContains", "resolveScopeWork", "pickupSteps", "scopeProgress", "placesOf"],
   ProjectStore: ["list", "get", "issueCounts"],
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
-  PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "plainEpicState", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices", "holdingsOf"],
+  PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "voidedEpics", "plainEpicState", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices", "holdingsOf"],
   // What a void would take, and why it may not.
   VoidStore: ["preview"],
 };
