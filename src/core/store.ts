@@ -6552,7 +6552,7 @@ export class WorkspaceStore {
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND ${standingDocumentSql(this.db)}`,
+          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND COALESCE(r.retracted, 0) = 0`,
       )
       .all(WORKLOG_KEY, ...(issueIds as never[])) as Array<{
       issue_id: string;
