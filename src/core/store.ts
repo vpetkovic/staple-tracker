@@ -17,6 +17,7 @@ import { existsSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { StatementCache } from "./db.js";
 import { EVENT_ORDER, EVENT_ORDER_DESC, insertEvent } from "./event-log.js";
+import { ticketRecords, type TicketRecordsPage } from "./flow-evidence.js";
 import { canonicalIdeaRef, isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
 import { guardedFormerHolders, aliasedIssueId, removedByRestore, formerHolderOf, formerHolders, formerMove, noteRenumber, recordIdentifierMove, renumbersAcknowledged } from "./identifier-moves.js";
 import { connectionPath } from "./cloud/connection.js";
@@ -9652,7 +9653,7 @@ export class WorkspaceStore {
    */
   context(
     ref: string,
-    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number } = {},
+    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number; recordsBefore?: number } = {},
   ): {
     issue: Issue;
     ancestors: Issue[];
@@ -9677,6 +9678,8 @@ export class WorkspaceStore {
     attachments: AttachmentMeta[];
     /** The instructions that reach this issue, nearest first (`instructions`). */
     instructions: ResolvedInstruction[];
+    /** The newest 20 reviews, checks and findings recorded on it, oldest first; absent while there are none. */
+    flowRecords?: TicketRecordsPage;
   } & Partial<Omit<TicketFlowRead, "stored">> {
     const row = this.requireRow(ref);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
@@ -9704,6 +9707,7 @@ export class WorkspaceStore {
     });
     const documents: Array<IssueDocumentMeta & { body?: string }> = this.listDocuments(row.id);
     const gateReleases = isActiveGate(row.gate_state) ? this.gateReleasesOf(row.id) : [];
+    const flowRecords = ticketRecords(this.db, row.id, opts.recordsBefore);
     const pageSize = 20;
     const total = this.commentCount(row.id);
     // An exclusive, zero-based end keeps earlier pages stable as new comments arrive.
@@ -9726,6 +9730,7 @@ export class WorkspaceStore {
       sparked: planningVisible ? sparkedIdeasOf(this.db, row.id) : [],
       comments,
       ...(gateReleases.length ? { gateReleases } : {}),
+      ...(flowRecords ? { flowRecords } : {}),
       ...(before > 0 || opts.commentsBefore !== undefined ? { commentPage: { total, before } } : {}),
       ...onItsFlow,
       documents: opts.includeDocuments

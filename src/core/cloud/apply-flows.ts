@@ -8,7 +8,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
 import {
-  insertFlowRow, parseFlowPayload, readFlowRow, samePayload, settlePublication, updateFlowRow, versionMatches,
+  insertFlowRow, parseFlowPayload, readFlowRow, samePayload, settlePublication, updateFlowRow, versionMatches, writeRecordEvent,
   type FlowEntity, type FlowPayload, type FlowVersion,
 } from "../flow-records.js";
 import { ReferentMissing, type ApplyInput } from "./apply.js";
@@ -44,6 +44,7 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
       throw new ReferentMissing(`issue ${issueId} (of ${entity} ${entityId})`);
     }
     insertFlowRow(db, entity, entityId, payload);
+    if (entity === "flowRecord") writeRecordEvent(db, entityId, payload as FlowPayload<"flowRecord">, input.deviceId);
     return true;
   }
   if (entity === "flowVersion") return settlePublication(db, held as FlowVersion, payload as FlowVersion);

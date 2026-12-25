@@ -13,6 +13,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { publishedEarlier } from "./cloud/flow-fold.js";
 import { stmt } from "./db.js";
+import { writeEventRow } from "./event-row.js";
 import { FlowFormatError, parseFlow } from "./flows/stored-form.js";
 import { flowVersionId } from "./flows/version-id.js";
 import { StapleError } from "./types.js";
@@ -25,10 +26,15 @@ const object = z.record(z.string(), z.unknown());
 
 export const FLOW_STAGE_KINDS = ["enter", "outcome", "refused", "move", "override", "release", "cap"] as const;
 export const FLOW_PROPOSAL_DECISIONS = ["adopted", "published", "dismissed"] as const;
+export const REVIEW_VERDICTS = ["pass", "changes"] as const;
 /** The five answers to a review finding, as the findings rules name them. */
 export const FINDING_DISPOSITIONS = ["fix-here", "blocker", "follow-up", "independent", "note-only"] as const;
 
-/** A review, a piece of evidence or a finding: who recorded it, where in the flow, and what `type` says is in `data`. */
+/**
+ * A review, a piece of evidence or a finding: who recorded it, where in the flow, and what `type`
+ * says is in `data`. `data.process` and `data.sharedSession` are the rest of its stamp, beside
+ * `session` (`SessionStamp`).
+ */
 const record = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
   z.object({
     issueId: id,
@@ -41,7 +47,7 @@ const record = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
     session: id.nullable(),
     provider: id.nullable(),
     model: id.nullable(),
-    data: z.object(data),
+    data: z.object({ process: id.nullable().optional(), sharedSession: z.boolean().optional(), ...data }),
     at: instant,
   });
 
@@ -101,7 +107,7 @@ export const FLOW_PAYLOADS = {
     at: instant,
   }),
   flowRecord: z.discriminatedUnion("type", [
-    record("review", { reviewer: id, verdict: z.enum(["pass", "changes"]), findings: count, note: text.nullable() }),
+    record("review", { reviewer: id, verdict: z.enum(REVIEW_VERDICTS), findings: count, note: text.nullable() }),
     record("evidence", { command: text, exitCode: z.number().int().safe(), summary: text.nullable() }),
     record("finding", { reviewId: id, number: count, disposition: z.enum(FINDING_DISPOSITIONS), ticket: id.nullable(), note: text.nullable() }),
   ]),
@@ -219,6 +225,20 @@ export function insertFlowRow<E extends FlowEntity>(db: DatabaseSync, entity: E,
     .run(...keyed.map(() => entityId), ...fields.map((field) => encode(entity, field, (payload as Record<string, unknown>)[field])));
 }
 
+/**
+ * Say on the ticket's timeline that a record was written, on the device that wrote it and on each
+ * that applies it: keyed by the record, so it is said once, and dated by it. Its long texts stay on
+ * the record.
+ */
+export function writeRecordEvent(db: DatabaseSync, recordId: string, record: FlowPayload<"flowRecord">, originDevice: string | null): void {
+  const { identifier } = stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(record.issueId) as { identifier: string };
+  const { process: _process, sharedSession: _shared, command: _command, summary: _summary, note: _note, ...facts } = record.data as Record<string, unknown>;
+  writeEventRow(db, {
+    kind: `${record.type}_recorded`, issueId: record.issueId, actor: record.actor, payload: { identifier, recordId, ...facts },
+    dedupKey: `flow_record:${recordId}`, createdAt: record.at, originDevice,
+  });
+}
+
 /** Write the fields `change` names. */
 export function updateFlowRow(db: DatabaseSync, entity: FlowEntity, entityId: string, change: Record<string, unknown>): void {
   const fields = TABLES[entity].fields.filter((field) => field in change);
@@ -297,6 +317,20 @@ export const flowProposals = (db: DatabaseSync, flowId: string) => listed(db, "f
 
 /** A ticket's stage history. `state_version` orders it: the clocks of two devices may not. */
 export const stageHistory = (db: DatabaseSync, issueId: string) => listed(db, "flowStage", "issue_id = ? ORDER BY state_version, at, id", issueId);
+
+/**
+ * One page of a ticket's records, oldest first: the newest `limit` before `end`, an exclusive
+ * zero-based end that keeps earlier pages stable as records arrive. In one statement.
+ */
+export function flowRecordsPage(db: DatabaseSync, issueId: string, limit: number, end?: number): { records: Array<WithId<FlowPayload<"flowRecord">>>; total: number; before: number } {
+  const rows = stmt(db, `WITH r AS (SELECT *, ROW_NUMBER() OVER (ORDER BY at, id) AS place, COUNT(*) OVER () AS total FROM flow_records WHERE issue_id = ?1)
+      SELECT * FROM r WHERE place <= MIN(?2, total) AND place > MIN(?2, total) - ?3 ORDER BY place`)
+    .all(issueId, end ?? Number.MAX_SAFE_INTEGER, limit) as Array<Record<string, unknown>>;
+  return {
+    records: rows.map((row) => ({ id: row.id as string, ...decode("flowRecord", row) })),
+    total: Number(rows[0]?.total ?? 0), before: Math.max(0, Number(rows[0]?.place ?? 1) - 1),
+  };
+}
 
 export const flowRecords = (db: DatabaseSync, issueId: string) => listed(db, "flowRecord", "issue_id = ? ORDER BY at, id", issueId);
 

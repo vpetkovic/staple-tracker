@@ -100,6 +100,7 @@ import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
 import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
 import { attachHolderSession } from "./core/session-identity.js";
+import { flowRecordsField, recordFlowEvidence, recordFlowEvidenceInput } from "./mcp-flow-records.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
 import { unifiedWorkflowOn } from "./core/unified-workflow.js";
@@ -1787,6 +1788,7 @@ server.registerTool(
         .string()
         .optional()
         .describe("A run (full id or 8+ character prefix): its own instructions are added to `instructions`, last. continue_run's take already carries them"),
+      records_before: z.number().int().positive().optional().describe("Read the page of flowRecords before this one: its flowRecords.page.before"),
       ws: wsSchema,
     },
     outputSchema: {
@@ -1822,6 +1824,7 @@ server.registerTool(
         .describe("Files on this issue. Metadata only; the bytes are a separate call."),
       ...instructionsField,
       ...ticketFlowField,
+      ...flowRecordsField,
       crossBlockers: z
         .array(z.object(crossBlockerShape))
         .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),
@@ -1868,13 +1871,14 @@ server.registerTool(
     },
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, include_documents, run_id, ws }) =>
+  ({ ref, include_documents, run_id, records_before, ws }) =>
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);
       const context = store.context(ref, {
         includeDocuments: include_documents,
         runId: run_id === undefined ? null : store.runs().get(run_id).id,
+        recordsBefore: records_before,
       });
       return {
         ...context,
@@ -2166,6 +2170,18 @@ server.registerTool(
     annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
   ({ ref, blocks, ws }) => runAsync(() => checkCoordinationFlowGates(storeFor(ws), ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS)),
+);
+
+server.registerTool(
+  "record_flow_evidence",
+  {
+    description:
+      "Record a review of a ticket's work, a check that was run on it, or how a review's finding was answered. Anyone may, not only the ticket's holder: a reviewer records its own review. Records are never changed; to answer a finding differently, record it again. Each is stamped with the harness session and program this server runs in, hashed, as its environment reports them. That is a guard against accidental self-review, not proof: a review written by a sub-agent carries its parent's stamp, so it does not count as an independent one, and one with no known session is unverified. Returns the record with its id, which a finding names as review. get_task lists them under flowRecords. This is separate from filing a ticket for a finding (create_task with found_in).",
+    inputSchema: { ref: refSchema, ...recordFlowEvidenceInput, actor: actorSchema, ws: wsSchema },
+    annotations: { title: "Record flow evidence", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, actor, ws, ...input }) =>
+    run(() => recordFlowEvidence(storeFor(ws), ref, input, requireActor(actor), server.server.getClientVersion()?.name)),
 );
 
 server.registerTool(
