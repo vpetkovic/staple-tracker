@@ -843,7 +843,11 @@ export class QueueStore {
 
   // ---------- the resolver (design/queue.md "The resolver") ----------
 
-  /** Every issue in the file but the voided ones, keyed by id: the tree the expansion walks. */
+  /**
+   * Every issue in the file but the voided ones, keyed by id: the tree the expansion walks. One
+   * beneath a voided ticket stands under the nearest ancestor shown, as `WorkspaceStore.tree` has it,
+   * so whoever works that ancestor finds it.
+   */
   private nodes(): ReadonlyMap<string, IssueNode> {
     return this.tree().nodes;
   }
@@ -852,10 +856,14 @@ export class QueueStore {
     return this.store.inScope("queue.nodes", () => {
       const rows = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, ${hasColumn(this.db, "issues", "voided_at") ? "voided_at" : "NULL AS voided_at"}, priority, created_at, origin_kind, origin_id, plan_rank, ${voidedSql(this.db)} AS hidden FROM issues`)
         .all() as unknown as Array<IssueNode & { hidden: number }>;
+      const above = new Map(rows.filter((row) => row.hidden === 1).map((row) => [row.id, row.parent_id]));
+      for (const row of rows) {
+        for (let hops = 0; row.parent_id !== null && above.has(row.parent_id) && hops <= MAX_TREE_DEPTH; hops += 1) row.parent_id = above.get(row.parent_id)!;
+      }
       // The resolver never sees a plan: no idea or horizon is ever an effective row.
       return {
         nodes: new Map(rows.filter((row) => row.hidden === 0 && !isPlanKind(row.kind)).map((row) => [row.id, row])),
-        voided: new Set(rows.filter((row) => row.hidden === 1).map((row) => row.id)),
+        voided: new Set(above.keys()),
       };
     });
   }
@@ -1498,6 +1506,11 @@ export class QueueStore {
     };
   }
 
+  /** Whether anything stands directly under this issue in the tree pickup walks. */
+  holdsWork(issueId: string): boolean {
+    return [...this.nodes().values()].some((node) => node.parent_id === issueId);
+  }
+
   /** Structural pickup membership, including source reviews, without resolving queue eligibility. */
   scopeContains(ref: string) {
     return this.store.readScope(() => {
@@ -1573,7 +1586,7 @@ export class QueueStore {
     const container =
       node.kind === MILESTONE_KIND ||
       node.kind === EPIC_KIND ||
-      [...nodes.values()].some((candidate) => candidate.parent_id === node.id);
+      this.holdsWork(node.id);
     if (!container) {
       throw new StapleError(
         "validation",

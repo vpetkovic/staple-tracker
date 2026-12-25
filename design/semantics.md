@@ -625,8 +625,8 @@ timing replays exactly.
 ### What readers show
 
 One predicate decides it, `visibleSql` in `src/core/visibility.ts`: a row is hidden when
-`voided_at` is set and it reads as voided, that is, it is an idea or in a status of the
-cancelled category. Every core reader filters on it inside the query it already makes, so it
+`voided_at` is set and it reads as voided, that is, nobody holds a claim on it and it is an
+idea or in a status of the cancelled category. Every core reader filters on it inside the query it already makes, so it
 costs no statement of its own, and none writes its own `voided_at IS NULL`.
 
 - **Always on.** It never asks whether the `retraction` experiment is on. Turning that off
@@ -634,10 +634,11 @@ costs no statement of its own, and none writes its own `voided_at IS NULL`.
 - **Left out of** lists and searches, the tree, graphs and boards, the inbox, attention, the
   queue (plan, effective order, scopes) and gate checklists; of what is
   read with another ticket: its ancestors, children, blockers, dependents, findings and origin,
-  sparked ideas, timing, branch and pull requests; of the instructions a ticket inherits (a
+  sparked ideas, timing, plan, connections and source users, branch and pull requests; of the instructions a ticket inherits (a
   voided ancestor is passed over, the one above it still reaches); of milestones (members,
   progress, pace, references, criterion evidence) and runs (the scope, and the tickets a goal
-  run created, whose place under its cap comes back); of thread cards, project counts,
+  run created, whose place under its cap comes back); of what a run says it took, stopped on or
+  is over (a list leaves the record out, a sentence says "a voided record"); of thread cards, project counts,
   `show_about`, usage by harness, the poll fingerprint's count, and the check for work an
   external issue already has; of the plan (its records, rollups, horizons and their steps,
   features, and the plan files, where a voided import reads as never imported) and of plan
@@ -645,9 +646,12 @@ costs no statement of its own, and none writes its own `voided_at IS NULL`.
   attempts, comments, documents and files out with it.
 - **An open or claimed row is shown.** `voided_at` beside an open status is two devices
   disagreeing, and somebody may be working on it. It is listed like any other and handed to
-  nobody. A row that is not voided but sits under one
-  that is (filed there on another device) is shown too: the tree and the plan put it under the
-  nearest ancestor shown, or at the top.
+  nobody. A claim shows it whatever its status: where the void won the status, the ticket stays
+  in sight until its holder releases it, or anyone does with `--if-stale`, which leaves the
+  status as it is.
+- **What sits under a voided record is shown.** Filed there on another device, it is not voided
+  itself. The tree, the plan, the queue's scopes, runs and a milestone's members put it under the
+  nearest ancestor shown, or at the top. It adds nothing to that ancestor's status, estimates or time.
 - **By its own ref it still reads.** `show`, `idea show`, `get_task`, `get_idea`, `/api/issue`,
   `/api/plan-idea` and the ticket card answer
   for a voided record that is named, lead with the void, and offer the restore: hiding it

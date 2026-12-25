@@ -14,6 +14,9 @@ import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { moveIdentifier } from "../src/core/identifier-moves.js";
 import { bumpSource, editSource, sourceView } from "../src/core/sources.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { ticketConnections } from "../src/core/coordination/connections.js";
+import { pageRelations } from "../src/core/coordination/page-relations.js";
+import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
 
@@ -407,3 +410,42 @@ it("records manual bumps through CLI and HTTP, validates the source, and replays
     expect(await readSourceRevision(peer.store, producer.id)).toMatchObject({ number: 2, history });
   } finally { ui.close(); }
 }, 15_000);
+
+it("names a voided ticket at neither end of a contract, and calls neither end missing", () => {
+  const { a, store, producer, consumer, link, view } = setup();
+  const kept = store.createIssue({ title: "Also uses SDK" });
+  link(consumer.id);
+  link(kept.id);
+  const other = initWorkspace({ global: true, slug: "fds" }).store;
+  const [far, near] = [other.createIssue({ title: "Far blocker" }), other.createIssue({ title: "Far consumer" })];
+  const own = readStoredRepositoryId(store.db)!;
+  const foreign = readStoredRepositoryId(other.db)!;
+  const edge = (db: typeof store.db, id: string, local: string, repository: string, issue: { id: string; identifier: string }, type: string) =>
+    db.prepare(`INSERT INTO foreign_relations (id, local_issue_id, other_repository_id, other_issue_id, other_identifier, type, created_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'sam', '2026-11-01T00:00:00.000Z')`).run(id, local, repository, issue.id, issue.identifier, type);
+  edge(store.db, "far-blocks", consumer.id, foreign, far, "blocks");
+  edge(other.db, "near-uses", near.id, own, producer, "contract");
+  const incoming = () => ticketConnections(store, consumer.id, [{ store, dbPath: a.dbPath }]).incoming.map((row) => row.identifier).sort();
+  const outgoing = () => ticketConnections(store, producer.id, [{ store, dbPath: a.dbPath }]).outgoing.map((row) => row.identifier).sort();
+  const usedBy = () => view().usedBy.map((row) => row.identifier).sort();
+  const index = () => pageRelations(store, new Map(), new Map([[own, new Set([consumer.id, kept.id])]]));
+  const uses = () => { const read = index(); return read.uses.get(read.ticket(own, kept.id)!)?.map((row) => row.identifier) ?? []; };
+  try {
+    expect(incoming()).toEqual([far.identifier, producer.identifier].sort());
+    expect(outgoing()).toEqual([consumer.identifier, kept.identifier, near.identifier].sort());
+    expect(usedBy()).toEqual(outgoing());
+    expect(uses()).toEqual([producer.identifier]);
+    const voided = (db: typeof store.db, id: string) =>
+      db.prepare("UPDATE issues SET status = 'cancelled', voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE id = ?").run(id);
+    voided(store.db, consumer.id);
+    voided(other.db, near.id);
+    expect(outgoing()).toEqual([kept.identifier]);
+    expect(usedBy()).toEqual([kept.identifier]);
+    voided(store.db, producer.id);
+    voided(other.db, far.id);
+    expect(incoming()).toEqual([]);
+    expect(uses()).toEqual([]);
+  } finally {
+    other.db.close();
+  }
+});
