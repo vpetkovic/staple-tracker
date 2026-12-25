@@ -72,8 +72,9 @@ function outcomeFor(store: WorkspaceStore, issueId: string, status: string, by: 
   if (leading.length === 1) return leading[0]!.name;
   const { row, at, stage } = place;
   const mine = choices.filter(({ refusal }) => refusal === null);
-  const why = leading.length ? `${leading.length} outcomes lead to ${status}` : mine.length ? `no outcome there leads to ${status}` : choices[0]?.refusal ?? "that stage has no outcome";
-  throw new StapleError("validation", `${row.identifier} is at ${placeWords(at)}, which says how it goes on: ${why}.${choices.length ? ` Record what came of ${stage.name}:\n${choiceLines(row.identifier, leading.length ? leading : choices)}` : ""}`, {
+  const why = leading.length ? `${leading.length} outcomes lead to ${status}` : `no outcome there leads to ${status}`;
+  const lead = mine.length || !choices.length ? `${row.identifier} is at ${placeWords(at)}, which says how it goes on: ${why}. Record what came of ${stage.name}:` : choices[0]!.refusal!;
+  throw new StapleError("validation", `${lead}\n${choiceLines(row.identifier, leading.length ? leading : choices)}`, {
     ref: row.identifier, stage: stage.id, status, outcomes: choices.map(({ name, to, person }) => ({ name, to: to?.id ?? null, person })),
   });
 }

@@ -354,7 +354,7 @@ function land<T>(
   const cap = at.cap;
   const patch: OutcomeWrite["patch"] = target
     ? { status: statusFor(store, row, target, asked), ...completion }
-    : { status: store.primaryStatusFor("blocked"), unblockOwner: atCap!.waitsOn, unblockAction: `Round ${at.round} of ${cap} ended at ${stage.name} with ${name}. Allow one more round (staple flow allow-round ${row.identifier} --person), or take it over.` };
+    : { status: store.primaryStatusFor("blocked"), unblockOwner: atCap!.waitsOn, unblockAction: `Round ${at.round} of ${cap} ended at ${stage.name} with ${name}: allow one more round (staple flow allow-round ${row.identifier} --person) or take it over` };
   const written = write({ patch, internal: { flowOutcome: true } });
   // A block at the cap keeps the place and is written as one all the same: another device's outcome is
   // then decided against it with its status, and not against the status alone.
