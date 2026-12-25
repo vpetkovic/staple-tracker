@@ -162,8 +162,8 @@ Part of the [Retract mistaken output](configuration.md#labs-experiments) experim
 off, both commands refuse with `feature_off` (exit 22); what was already retracted stays hidden.
 
 `staple comment retract <comment-id> --reason "why"` takes a wrong comment out of what agents
-read: `show`, search, the autopilot's review check, the branch a comment names, analytics. The
-history keeps it. `staple show <ref>` prints each comment's id while the experiment is on, and
+read: `show`, search, the event feed, the autopilot's review check, the branch a comment names,
+analytics. The history keeps it. `staple show <ref>` prints each comment's id while the experiment is on, and
 `--json` always has it.
 
 - An agent retracts its own comment, on a ticket it holds. Anything else is refused (exit 2)
@@ -171,12 +171,15 @@ history keeps it. `staple show <ref>` prints each comment's id while the experim
   idea, so a comment on one is always a person's to retract.
 - A comment that records a gate approval or a send-back is refused, for a person too: hiding
   the words would leave the decision standing. Decide the gate again instead.
+- On a ticket that has been through a gate, a comment posted without a retry key may record a
+  decision from before Staple marked them. An agent is refused, and `--person` prints a warning
+  that the decision stands, then retracts it.
 - `staple show <ref> --retracted` lists what was retracted: who, when and why.
 - `staple comment restore <comment-id> --person` brings a comment back as it was. Only a person
   can.
 
-A retracted comment still counts as activity: a running ticket's clock and the last sign of life
-from whoever holds it keep reading it. It syncs like any other edit, so it is hidden, and can
+A retracted comment still counts as activity: the ticket's measured work, its running clock and
+the last sign of life from whoever holds it do not change. It syncs like any other edit, so it is hidden, and can
 be restored, on every device.
 
 ## Planning

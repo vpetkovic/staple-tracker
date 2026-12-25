@@ -433,7 +433,11 @@ same function, so comparing it on the client alone would number them differently
 A comment a gate decision wrote cannot be retracted, since that would leave the decision
 standing without its words, and every device has to know which those are. The gate's columns
 name only the newest decision and its events stay where it was made, so the comment says it
-itself: its `idempotency_key` is `gate-decision:<uuid>`.
+itself: its `idempotency_key` is `gate-decision:<uuid>`, a prefix no caller may post under. A
+comment from before the key says nothing. The device that decided still refuses it, and so does
+any device for the decision the gate stands on; elsewhere, on a ticket whose gate columns or
+events show it was ever gated, a comment with no key is refused to an agent, and a person is
+warned that the decision stands before it is retracted.
 
 The mark and what describes it are **one unit** (`MARKED_UNITS`, `src/core/cloud/apply.ts`),
 whole wherever they go. An update that touches any of a void's fields carries all of them, nulls
@@ -445,6 +449,10 @@ withheld and settled with it there, and is an ordinary field anywhere else. The 
 sides' companions, and the decision writes back the chosen side's on every device. A comment's
 `deleted_at` works the same way. `scaffold_generation` and `scaffold_promoted` are facts of their
 own, and are contested on their own.
+
+The event feed keeps no second copy of a retraction: the `comment_added` row is never changed,
+and every read of the feed blanks the preview of a comment that is retracted at that moment
+(`toEvents`, `src/core/store.ts`), so a restore gives it back.
 
 A restore of a backup taken before the retraction [rewinds](#a-restore-rewinds) it: the epoch's
 row does not name these fields, so each device clears them, a unit at a time. A unit with

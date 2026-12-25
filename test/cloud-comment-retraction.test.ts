@@ -128,6 +128,39 @@ describe("a comment's retraction and its restore reach every device", () => {
   }, 60_000);
 });
 
+it("warns about a comment from before gate decisions were marked, on a device that never saw them, and hides its words everywhere once retracted", async () => {
+  const { machines, a, b, right } = await twoDevices();
+  const store = storeOf(a);
+  const epic = store.createIssue({ title: "Release", status: "todo" }).id;
+  store.createIssue({ title: "One", parent: epic });
+  store.gateIssue(epic, { owner: "vp" }, "bot");
+  store.requestChanges(epic, { comment: "rename the quokka" }, "vp");
+  store.gateIssue(epic, { owner: "vp" }, "bot");
+  store.approveGate(epic, {}, "vp");
+  // As a build before the key wrote it.
+  store.journaled(() => store.db.exec("UPDATE comments SET idempotency_key = NULL"));
+  await sync(a, b);
+  const fresh = machines.machine("fresh");
+  await sync(fresh);
+  const legacy = storeOf(fresh).listComments(epic).find((comment) => comment.body === "rename the quokka")!;
+  expect(legacy.idempotencyKey).toBeNull();
+  const retract = (acknowledgeGate?: boolean) => storeOf(fresh).retractComment(legacy.id, { reason: "wrong", ...PERSON, acknowledgeGate }, "Pat Example");
+  expect(() => retract()).toThrow(expect.objectContaining({ code: "conflict", detail: expect.objectContaining({ gateHistory: true }) }));
+  // The device that decided it still knows, and refuses it outright.
+  expect(() => storeOf(a).retractComment(legacy.id, { reason: "wrong", ...PERSON, acknowledgeGate: true }, "Pat Example")).toThrow(/leave the decision standing/);
+  expect(JSON.stringify(storeOf(a).listEvents(0, 1000))).toContain("quokka");
+  retract(true);
+  await sync(fresh, a, b);
+  for (const machine of [a, b, fresh]) {
+    expect(rowOf(machine, legacy.id), machine.label).toMatchObject({ retracted_by: "Pat Example" });
+    expect(JSON.stringify(storeOf(machine).listEvents(0, 1000)), machine.label).not.toContain("quokka");
+    expect(machine.store.gate(epic), machine.label).toMatchObject({ state: "approved", resolvedBy: "vp" });
+  }
+  // A ticket that was never gated warns of nothing.
+  storeOf(fresh).retractComment(right, { reason: "wrong", ...PERSON }, "Pat Example");
+  expectSame(a, b);
+}, 60_000);
+
 it("refuses to retract a gate decision's comment on a device that never saw it decided", async () => {
   const { machines, a } = await twoDevices();
   const store = storeOf(a);

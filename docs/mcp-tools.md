@@ -397,15 +397,18 @@ person's name ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you
 `feature_off` while it is off. The rules are the CLI's
 ([Retract a mistaken comment](cli.md#retract-a-mistaken-comment)): an agent retracts its own
 comment on a ticket it holds, a comment that records a gate decision is refused, and only a
-person restores one. An agent that wants a comment back asks the person to run
+person restores one. On a ticket that has been through a gate, a comment posted without an
+`idempotency_key` may record a decision, so an agent is refused that one too. An agent that wants a comment back asks the person to run
 `staple comment restore <comment-id> --person` or press **Restore** in the web UI or on the
 ticket card; a client that does not draw the card gets the same instruction in the card's text.
 
-A retracted comment leaves `get_task`, `list_comments`, `list_tasks` with `q` and every other
-read. `get_task` with `retracted: true` adds `retracted.comments`, each with `retractedBy`,
-`retractionReason` and, in `deletedAt`, when. The ticket card names each one without its text.
+A retracted comment leaves `get_task`, `list_comments`, `list_tasks` with `q`, the ticket and
+progress cards and `thread_snapshot`. In `events_since` its `comment_added` event stays, with
+`preview: null` and `retracted: true`. `get_task` with `retracted: true` adds `retracted.comments`, each with `retractedBy`,
+`retractionReason` and, in `deletedAt`, when. The ticket card counts them and names the newest five without their text.
 `add_comment` with the `idempotency_key` of a comment retracted since answers with that
-comment, `deletedAt` set: it neither comes back nor is posted again.
+comment, `deletedAt` set: it neither comes back nor is posted again. A key starting
+`gate-decision:` is refused: the prefix is reserved for the comment a gate decision writes.
 
 ## Following work in a conversation
 

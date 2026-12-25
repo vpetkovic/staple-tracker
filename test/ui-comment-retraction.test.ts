@@ -84,6 +84,14 @@ describe.skipIf(Boolean(reason))("a comment's Retract and Restore", () => {
         await page.getByRole("button", { name: "Show retracted" }).waitFor({ state: "detached" });
         await row.getByRole("button", { name: "Retract" }).waitFor();
         expect(store.listComments(issue.id).map((comment) => comment.id)).toContain(wrong.id);
+
+        // Nothing was left to show, so the next retraction hides its comment again.
+        await row.getByRole("button", { name: "Retract" }).click();
+        expect(await dialog.locator("[data-gate-may-stand]").count()).toBe(0);
+        await field.fill("Wrong after all");
+        await dialog.getByRole("button", { name: "Retract" }).click();
+        await page.locator('[data-activity-retracted][aria-pressed="false"]').waitFor();
+        expect(await row.count()).toBe(0);
         expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
       } finally {
         await close();
@@ -97,7 +105,7 @@ describe.skipIf(Boolean(reason))("a comment's Retract and Restore", () => {
     store.createIssue({ title: "One", parent: epic.id });
     const wrong = store.addComment(epic.id, "Ship on Friday", "bot", "agent");
     store.retractComment(wrong.id, { reason: "a guess", person: { via: "cli" } }, "Pat Example");
-    store.gateIssue(epic.id, { owner: "vp" }, "bot");
+    store.gateIssue(epic.id, { owner: "vp", comment: "Ready for you" }, "bot");
     store.requestChanges(epic.id, { comment: "Rename the button" }, "vp");
     const open = await activity(epic.identifier, { width: 1440, height: 900 });
     try {
@@ -107,6 +115,16 @@ describe.skipIf(Boolean(reason))("a comment's Retract and Restore", () => {
       await dialog.getByRole("button", { name: "Retract" }).click();
       await dialog.getByRole("alert").waitFor();
       expect(await dialog.getByRole("alert").innerText()).toContain("records vp's decision");
+      expect(await dialog.locator("[data-gate-may-stand]").count()).toBe(0);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+
+      // One nothing marks as a decision's: warned first, then retracted.
+      await open.page.locator('[data-timeline-kind="comment"]', { hasText: "Ready for you" }).getByRole("button", { name: "Retract" }).click();
+      expect(await dialog.locator("[data-gate-may-stand]").innerText()).toContain("the decision stays");
+      await dialog.getByLabel("Reason").fill("it was not ready");
+      await dialog.getByRole("button", { name: "Retract" }).click();
+      await dialog.waitFor({ state: "detached" });
+      expect(store.retractedOutput(epic.id).comments.map((comment) => comment.body)).toContain("Ready for you");
     } finally {
       await open.close();
     }
