@@ -168,8 +168,9 @@ $ staple flow record APP-12 done -m "The export keeps every row"
 APP-12  done · Build -> Review · round 1 of 3 · in_progress · held by claude
 ```
 
-`staple done APP-12` would not have got it there either. On a ticket with a flow, a status that hands
-the work on is recorded as the outcome that leads there, or refused with the outcomes there are.
+`staple done APP-12` is no way around it. On a ticket with a flow, a status that hands the work on is
+recorded as the outcome that leads there, gates and all. Where none leads there it is refused, with the
+outcomes the stage has.
 
 ### Another session reviews it
 
@@ -311,8 +312,8 @@ Nothing an agent proposes or drafts changes what anyone follows.
 
 ## 7. Set the rules for the whole workspace
 
-**Settings → Flows** has nine settings. Only a person changes them, so an agent cannot loosen the
-rules it is held to.
+**Settings → Flows** has nine settings in six groups. They are a person's to change: an agent that tries
+to loosen the rules it is held to is refused.
 
 | In Settings | What it decides | Default |
 |---|---|---|

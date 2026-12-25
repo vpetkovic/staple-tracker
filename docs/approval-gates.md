@@ -152,8 +152,9 @@ Both have you decide, about different things.
 | You answer with | `staple approve`, `staple request-changes` | `staple flow record APP-12 approve --person`, or `send_back` with a note |
 | In the Inbox | With the other gates | First, under **At your stage** |
 
-What you answer on a flow is an outcome, called what the flow calls it. An agent can neither record it nor
-claim the ticket while it waits.
+What you answer on a flow is an outcome, called what the flow calls it. `staple approve` and
+`staple request-changes` record it too, with `--person`, where the stage has one way to pass a ticket and one
+to send it back. An agent can neither record a person's outcome nor claim the ticket while it waits.
 
 A ticket on a flow takes no gate, because its flow already says who approves it. `staple gate` refuses and
 points to the outcome. An epic above it can still have one.
