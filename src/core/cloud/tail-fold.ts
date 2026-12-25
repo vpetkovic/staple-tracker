@@ -122,7 +122,7 @@ export class TailFold {
       // A payload in both spellings keeps the column's (`columnSpellingWins`, `apply.ts`).
       // An orphan end never overwrites a real end, and leaves no provenance when dropped (`attempt-ends.ts`).
       const spelled = columnSpellingWins(payload);
-      const carried = entityFields(op.entity, foldedPayload(op.entity, op.entityId, entry.state, spelled));
+      const carried = entityFields(op.entity, foldedPayload(op.entity, op.entityId, op.verb, entry.state, spelled));
       for (const field of Object.keys(carried)) {
         const other = otherSpelling(field);
         if (other !== field) {

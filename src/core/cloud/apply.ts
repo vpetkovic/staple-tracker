@@ -71,7 +71,7 @@ import { applyAttempt, applyAttemptTransition } from "./apply-attempts.js";
 import { applyExternal } from "./apply-external.js";
 import { applyVerdict } from "./apply-verdicts.js";
 import { applyFlowEntity } from "./apply-flows.js";
-import { TICKET_FLOW_FIELDS } from "./flow-fold.js";
+import { TICKET_FLOW_FIELDS, isTicketFlowField, keepFlowVersion } from "./flow-fold.js";
 import { isFlowEntity } from "../flow-records.js";
 import { applyAttachment } from "./apply-attachments.js";
 import { writeEventRow } from "../event-row.js";
@@ -194,6 +194,7 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   flowRound: col("flow_round"),
   flowCapExtra: col("flow_cap_extra"),
   flowStateVersion: col("flow_state_version"),
+  flowStatus: col("flow_status"),
 };
 
 /**
@@ -356,9 +357,11 @@ export function payloadFromRow(
 ): Record<string, unknown> {
   const fields = table === "issues" ? ISSUE_FIELDS : table === "comments" ? COMMENT_FIELDS : PROJECT_FIELDS;
   const payload: Record<string, unknown> = {};
+  // A ticket's flow state goes whole or not at all: left out, a cleared field reads as untouched.
+  const onFlow = table === "issues" && TICKET_FLOW_FIELDS.some((field) => (row[ISSUE_FIELDS[field]!.column] ?? null) !== null);
   for (const [key, mapped] of Object.entries(fields)) {
     if (!(mapped.column in row)) continue;
-    if (table === "issues" && SPARSE_ISSUE_FIELDS.has(key) && row[mapped.column] === null) continue;
+    if (table === "issues" && SPARSE_ISSUE_FIELDS.has(key) && row[mapped.column] === null && !(onFlow && isTicketFlowField(key))) continue;
     payload[key] = decodeColumn(row[mapped.column], mapped.encoding);
   }
   return payload;
@@ -808,7 +811,10 @@ function settleDerivedStatus(db: DatabaseSync, entityId: string, payload: Record
 function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
   if (input.verb === "delete") return tombstone(db, input, "issues", "id");
 
-  const { payload } = input;
+  const payload =
+    "flowStateVersion" in input.payload
+      ? keepFlowVersion((db.prepare("SELECT flow_state_version AS held FROM issues WHERE id = ?").get(input.entityId) as { held: number | null } | undefined)?.held, input.payload)
+      : input.payload;
   // A derived column is computed here from what is written, never taken from the operation.
   const pairs = project(payload, ISSUE_COLUMNS).filter(([column]) => !DERIVED_ISSUE_COLUMNS.has(column));
   redirectRemoved(db, input, pairs);

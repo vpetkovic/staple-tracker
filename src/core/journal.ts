@@ -975,6 +975,11 @@ export class Journal {
     }
     for (const [key, intent] of scope.intents) {
       if (intent.entity !== "issue" || intent.verb === "delete") continue;
+      // The status that goes with a place in a flow is the one the whole mutation left.
+      if ("flowStateVersion" in intent.payload) {
+        this.db.prepare("UPDATE issues SET flow_status = status WHERE id = ?").run(intent.entityId);
+        intent.payload.flowStatus = (this.db.prepare("SELECT status FROM issues WHERE id = ?").get(intent.entityId) as { status: string } | undefined)?.status ?? null;
+      }
       const payload = Object.fromEntries(Object.entries(intent.payload).filter(([field]) => !DERIVED_FIELDS.has(field)));
       if (typeof payload.title === "string") payload.normalizedTitle = normalizeTitle(payload.title);
       if (intent.verb === "create") {
