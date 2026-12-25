@@ -681,7 +681,8 @@ export class QueueStore {
 
   /**
    * Put a restored issue back where it stood: after the entry it followed, else before the one it
-   * preceded, else at the end. Answers whether it is beside a neighbour it had.
+   * preceded, else at the end. Answers whether that is where it stood: false when it stood beside
+   * tickets of which neither is queued now, though others are.
    */
   putBack(issueId: string, place: ListPlace, actor: string | null): boolean {
     if (this.entryOf(issueId) !== undefined) return true;
@@ -692,7 +693,7 @@ export class QueueStore {
     const revision = this.bumpRevision();
     this.emit("queue_enqueued", issueId, actor, { identifier: this.store.getIssue(issueId).identifier, rank, position: this.positionOf(issueId), revision });
     this.recordPlan(actor);
-    return position !== null;
+    return position !== null || queued.size === 0 || (place.after === null && place.before === null);
   }
 
   /** Move an entry to a new position. `not_found` if it is not in the plan. */
