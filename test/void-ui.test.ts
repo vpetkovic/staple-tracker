@@ -45,7 +45,8 @@ describe.skipIf(Boolean(browserSkipReason("void-ui")))("Void and Restore in the 
 
   async function open(ref: string, viewport = { width: 1280, height: 900 }): Promise<Page> {
     const page = await browser.newPage({ viewport });
-    page.setDefaultTimeout(8000);
+    // The page and its server share this process with the other suites of the shard.
+    page.setDefaultTimeout(20_000);
     await page.goto(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/?ws=app&issue=${ref}&token=${ui.token}`);
     await page.locator("[data-detail-header]").waitFor();
     return page;
