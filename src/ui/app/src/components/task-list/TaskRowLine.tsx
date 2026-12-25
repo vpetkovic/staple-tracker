@@ -46,6 +46,7 @@ import { ExternalLinkBadges } from "@/integrations/ExternalLinkBadges";
 import { memo, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { useVocabulary } from "@/lib/settings";
+import { VoidedBadge } from "@/components/voided/VoidedBadge";
 import { DependencyBadges } from "./DependencyBadges";
 import { KindGlyph } from "./KindGlyph";
 import { LabelPills } from "./LabelPills";
@@ -659,6 +660,8 @@ function TaskRowLineBody({
         <span className="staple-row-title" title={issue.title}>
           {issue.title || <span className="staple-row-untitled">(untitled)</span>}
         </span>
+        {/* Voided on one device while another worked on it: still listed, and nothing may be written to it until a person decides. */}
+        {issue.voided ? <VoidedBadge voided={issue.voided} /> : null}
         {/* A collapsed parent still declares what it is hiding. `+N` is DIRECT children in
             this bucket — literally the rows the fold removed — and it stays collapsed-only,
             because "+3" printed above three visible children would be a lie. */}

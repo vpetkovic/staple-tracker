@@ -36,6 +36,8 @@ import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { useMediaQuery } from "@/lib/use-media";
 import { useResource } from "@/lib/useStaple";
 import { ErrorState } from "@/views/ViewChrome";
+import { VoidedIdeas, VoidedMenuRow, VoidedPlanButton } from "@/components/voided/VoidedSection";
+import { useShowVoided } from "@/lib/show-voided";
 import { FeaturesLensControl } from "./FeaturesLensControl";
 import { IdeasBoard } from "./IdeasLens";
 import { PlanTimeline } from "./PlanTimeline";
@@ -107,6 +109,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
     [session],
   );
 
+  const showVoided = useShowVoided();
   const phoneSlot = usePhoneHeaderSlot();
   const roomy = useMediaQuery("(min-width: 352px)", true);
   const data = resource.data;
@@ -155,6 +158,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
         <FeaturesLensControl lens={lens} onLens={setLens} ideas={ideas} />
         <span aria-hidden className="ms-auto" />
         <PlanSearch text={text} onText={setText} label="Filter features" overlay />
+        <VoidedPlanButton />
       </div>
       )}
       {refusal ? (
@@ -162,6 +166,7 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
           <GuardRefusal refusal={refusal} onDismiss={() => setRefusal(null)} />
         </div>
       ) : null}
+      {showVoided ? <VoidedIdeas workspace={null} onAuthError={onAuthError} /> : null}
       {!data ? (
         resource.error ? <ErrorState error={resource.error} /> : <AllSkeleton />
       ) : (
@@ -171,6 +176,8 @@ export function AllWorkspacesPlan({ onAuthError }: { onAuthError: (error: AuthEr
           ) : (
             data.workspaces.map((section) => <WorkspaceSection key={section.workspace} section={section} context={context} />)
           )}
+          {/* A phone's title row has no room for it beside the lens and the filter. */}
+          {phoneSlot ? <VoidedMenuRow className="focus-ring-inset flex min-h-11 w-full items-center gap-2 px-3 text-left text-label text-text-secondary" /> : null}
         </div>
       )}
     </div>

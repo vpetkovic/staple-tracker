@@ -2232,8 +2232,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     // Ordinary tasks have neither plan_maturity nor plan_rank; skip loading the entire
     // workspace plan view on every ticket open.
     const probe = handle.store
-      .stmt("SELECT kind, plan_maturity, plan_rank FROM issues WHERE id = ?")
-      .get(issueId) as { kind: string; plan_maturity: string | null; plan_rank: number | null } | undefined;
+      .stmt("SELECT kind, plan_maturity, plan_rank, voided_at FROM issues WHERE id = ?")
+      .get(issueId) as { kind: string; plan_maturity: string | null; plan_rank: number | null; voided_at: string | null } | undefined;
     if (!probe || (probe.plan_maturity === null && probe.plan_rank === null)) {
       /**
        * The unified workflow: a plain epic's detail carries the horizon it is scheduled on and the
@@ -2248,7 +2248,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     const view = plan.view();
     const horizon = view.horizons.find((h) => h.id === issueId) ?? null;
     if (horizon) return { planRecord: null, horizonPlan: { horizon, ideas: horizonTreeRecords(view.ideas, issueId), horizons: view.horizons.map((h) => ({ id: h.id, name: h.name })) } };
-    if (!view.ideas.some((idea) => idea.id === issueId)) return { planRecord: null, horizonPlan: null };
+    // A voided record opened by its own ref reads as it was, with who voided it.
+    const listed = (ideas: PlanView["ideas"]) => ideas.some((idea) => idea.id === issueId);
+    if (!listed(view.ideas) && !(probe.voided_at !== null && listed(plan.view({ voided: true }).ideas))) return { planRecord: null, horizonPlan: null };
     return { planRecord: plan.detail(issueId), horizonPlan: null };
   }
 
@@ -2317,6 +2319,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    * - `summary=started`: the rail's started features (`PlanStore.startedFeatures`), at most four,
    *   newest activity first, `{ features, more }`; with `scope=all` across every workspace, each
    *   naming its `workspace`.
+   *
+   * `voided=1` lists each plan's voided records instead of the rest, as on the plain read; a
+   * summary never counts one.
    */
   function unifiedPlan(url: URL): unknown {
     // An empty parameter is one left out, as everywhere else the page's query strings reach.
@@ -2336,17 +2341,22 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const rail: StartedFeatures = { features: every.slice(0, RAIL_FEATURE_LIMIT), more: Math.max(0, every.length - RAIL_FEATURE_LIMIT) };
         return rail;
       }
-      return { scope: "all", workspaces: handles.map((h) => ({ workspace: h.slug, prefix: h.prefix, plan: planWithFeatures(h.store.plan()) })) };
+      return { scope: "all", workspaces: handles.map((h) => ({ workspace: h.slug, prefix: h.prefix, plan: planWithFeatures(h.store.plan(), voidedOnes(url)) })) };
     }
     const plan = handleFor(ws).store.plan();
     plan.assertEnabled();
-    return summary === "started" ? plan.startedFeatures() : planWithFeatures(plan);
+    return summary === "started" ? plan.startedFeatures() : planWithFeatures(plan, voidedOnes(url));
+  }
+
+  /** `voided=1`: a list's voided records instead of the rest, as `--voided` asks on the CLI. Reading them needs no experiment. */
+  function voidedOnes(url: URL): boolean {
+    return url.searchParams.get("voided") === "1";
   }
 
   /** A workspace's plan with its plain epics as features, while planning is set up there. */
-  function planWithFeatures(plan: PlanStore): PlanView | (PlanView & { features: PlainEpicFeature[] }) {
-    const view = plan.view();
-    return view.enabled ? { ...view, features: plan.plainEpics() } : view;
+  function planWithFeatures(plan: PlanStore, voided = false): PlanView | (PlanView & { features: PlainEpicFeature[] }) {
+    const view = plan.view({ voided });
+    return view.enabled ? { ...view, features: voided ? [] : plan.plainEpics() } : view;
   }
 
   /**
@@ -5723,8 +5733,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               .listIssues({
                 includeResolved: true,
                 assignee: assignee || undefined,
+                voided: voidedOnes(url),
               })
-              .filter((issue) => !horizonIds.has(issue.id));
+              // Nor a voided idea: the plan lists those (`/api/plan?voided=1`).
+              .filter((issue) => !horizonIds.has(issue.id) && !(planningOn && issue.kind === "idea"));
             const ids = issues.map((i) => i.id);
             const claims = h.store.claimActivityFor(ids);
             const worklogs = h.store.worklogSummaryFor(ids);
@@ -7247,7 +7259,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         }
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         handle.store.plan().assertEnabled();
-        json(res, 200, handle.store.plan().view());
+        json(res, 200, handle.store.plan().view({ voided: voidedOnes(url) }));
         return;
       }
 

@@ -170,6 +170,8 @@ export interface IdeaData {
   nextStep: PlanStepData | null;
   createdAt: string;
   updatedAt: string;
+  /** Present on a voided record: who voided it, when and why, and the id of the record it was voided with. */
+  voided?: { at: string; by: string | null; reason: string | null; root: string };
 }
 
 export interface IdeaHold {

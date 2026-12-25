@@ -1413,8 +1413,8 @@ export class PlanStore {
 
   /**
    * The whole plan: every horizon in order and every record with its derived facts. A voided
-   * record is not in it, but with `voided`: then each stands in its place, saying who voided it,
-   * when and why (`IdeaView.voided`), and everything said of the rest is the same.
+   * record is not in it: `voided` lists those instead of the rest, as `staple ls --voided` does,
+   * each saying who voided it, when and why (`IdeaView.voided`). The horizons read the same.
    */
   view(options: { voided?: boolean } = {}): PlanView {
     return this.store.readScope(() => this.viewInScope(options.voided === true));
@@ -1426,7 +1426,7 @@ export class PlanStore {
     const facts = this.facts();
     const ideas = this.viewsOf(facts, today);
     const horizons = facts.horizons.map((row) => this.horizonView(row, ideas, facts));
-    return { enabled: true, today, horizons, ideas: voided ? this.everyView(facts, today) : ideas };
+    return { enabled: true, today, horizons, ideas: voided ? this.voidedViews(facts, today) : ideas };
   }
 
   /**
@@ -1858,11 +1858,14 @@ export class PlanStore {
 
   /** {@link viewsOf} with the voided records in their places, which only a read that asks for them builds. */
   private everyView(facts: PlanFacts, today: string): IdeaView[] {
-    const standing = this.viewsOf(facts, today);
-    if (!facts.rows.some((row) => facts.records.get(row.id)!.voided)) return standing;
-    const views = this.viewMemo!.views!;
-    const byId = new Map([...standing, ...(views.voided ??= this.buildIdeaViews(today, facts, true))].map((view) => [view.id, view]));
+    const byId = new Map([...this.viewsOf(facts, today), ...this.voidedViews(facts, today)].map((view) => [view.id, view]));
     return facts.rows.map((row) => byId.get(row.id)!);
+  }
+
+  /** The views of the voided records alone. */
+  private voidedViews(facts: PlanFacts, today: string): IdeaView[] {
+    this.viewsOf(facts, today);
+    return (this.viewMemo!.views!.voided ??= this.buildIdeaViews(today, facts, true));
   }
 
   private viewMemo: { key: string; facts: PlanFacts; views: { today: string; list: IdeaView[]; voided: IdeaView[] | null } | null } | null = null;

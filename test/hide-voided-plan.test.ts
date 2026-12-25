@@ -55,7 +55,7 @@ function voidedElsewhere(...ids: string[]): void {
 }
 
 describe("the plan's records", () => {
-  it("lists no voided one, and with voided each in its place, saying who, when and why", () => {
+  it("lists no voided one, and with voided those instead, saying who, when and why", () => {
     const first = idea("First");
     const wrong = idea("Wrong", { parent: first.id });
     const under = idea("Under wrong", { parent: wrong.id });
@@ -70,12 +70,10 @@ describe("the plan's records", () => {
     expect(titles(view.ideas)).toEqual(["First", "Last"]);
     expect(viewOf(first.id, view)).toMatchObject({ childIds: [], umbrella: false });
     const all = plan.view({ voided: true });
-    expect(titles(all.ideas)).toEqual(["First", "Wrong", "Under wrong", "Wrong epic", "Last"]);
+    expect(titles(all.ideas)).toEqual(["Wrong", "Under wrong", "Wrong epic"]);
     expect(viewOf(wrong.id, all)).toMatchObject({ voided: { by: VP, reason: WHY.reason, root: wrong.id }, parentId: first.id, childIds: [under.id], state: "shaped", actions: [] });
     expect(viewOf(under.id, all)).toMatchObject({ voided: { root: wrong.id }, parentId: wrong.id });
-    // Nothing said of the rest moves with the toggle.
-    expect(all.ideas.filter((entry) => !entry.voided)).toEqual(view.ideas);
-    expect({ ...all, ideas: [] }).toEqual({ ...view, ideas: [] });
+    expect(all.horizons).toEqual(view.horizons);
     expect(view.ideas.some((entry) => "voided" in entry)).toBe(false);
 
     // Whatever the experiment says; and back where they were once restored.
@@ -105,6 +103,7 @@ describe("the plan's records", () => {
     expect(plan.view().ideas).toEqual([]);
     store.db.prepare("UPDATE issues SET status = 'in_progress' WHERE id = ?").run(wrong.id);
     expect(plan.view().ideas).toMatchObject([{ identifier: epic, voided: { reason: "elsewhere" }, actions: [] }]);
+    expect(plan.view({ voided: true }).ideas).toEqual([]);
   });
 
   it("names no voided link, blocker or dependency another device left", () => {

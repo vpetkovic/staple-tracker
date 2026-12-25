@@ -178,7 +178,7 @@ export function useLabs(): {
   }, [labs, mode, ws, workspaces]);
 }
 
-const NO_CONTROLS: ViewControls = { arrange: false, filter: false, done: false };
+const NO_CONTROLS: ViewControls = { arrange: false, filter: false, done: false, voided: false };
 
 /**
  * The header controls the view on screen honours (`viewControls`), or none while it is locked: a
