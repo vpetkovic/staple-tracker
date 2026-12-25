@@ -443,7 +443,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
   for (const row of store.db
     .prepare(
       `SELECT r.blocked_id, i.id, i.identifier, i.title, i.kind, i.status, i.plan_idea_number FROM relations r JOIN issues i ON i.id = r.blocker_id
-        WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?)) AND ${visibleSql(store.db, "i")} ORDER BY r.blocked_id, i.identifier`,
+        WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?)) ORDER BY r.blocked_id, i.identifier`,
     )
     .all(ids) as Array<{ blocked_id: string; id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null }>) {
     const list = blockers.get(row.blocked_id) ?? [];
