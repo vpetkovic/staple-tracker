@@ -5412,7 +5412,7 @@ export class WorkspaceStore {
       ).length;
       const members =
         row.kind === MILESTONE_KIND
-          ? (this.db.prepare(`SELECT COUNT(*) AS n FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?`).get(row.id) as { n: number }).n
+          ? (this.db.prepare(`SELECT COUNT(*) AS n FROM ${MILESTONE_MEMBERSHIP} m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ? AND ${visibleSql(this.db, "i")}`).get(row.id) as { n: number }).n
           : 0;
       // A goal run's gate may stand on an empty milestone: it exists to hold the close.
       if (children === 0 && members === 0 && !(row.kind === MILESTONE_KIND && isGoalRunGate(requestedBy))) {
@@ -8105,7 +8105,7 @@ export class WorkspaceStore {
    * the ELIGIBLE leaves (resolved `done`), and the parents that are ratio data points (done,
    * their own estimate above 0, no live estimated descendant). The ratio population is those
    * parents plus the eligible leaves with their own estimate. `notEligible` says why the rest
-   * of the filter is not eligible. A pure read.
+   * of the filter is not eligible. A voided record is in none of them, cancelled included. A pure read.
    */
   private analyticsPopulation(filter: {
     readonly kinds: readonly string[] | null;
@@ -8120,7 +8120,7 @@ export class WorkspaceStore {
   } {
     const { kinds, priorities, parentRow, since } = filter;
     const rows = this.stmt(`SELECT id, identifier, title, kind, priority, labels, status, parent_id, estimated_seconds, completed_at, cancelled_at
-           FROM issues ORDER BY id`)
+           FROM issues WHERE ${visibleSql(this.db)} ORDER BY id`)
       .all() as unknown as AnalyticsRow[];
     const byId = new Map(rows.map((row) => [row.id, row]));
     const withChildren = new Set(rows.map((row) => row.parent_id).filter((id): id is string => id !== null));

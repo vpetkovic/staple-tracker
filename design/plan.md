@@ -857,8 +857,10 @@ work is started (null before, as before). It displays progress; it never changes
 that is scheduled on no horizon: a record is carried by the horizon it is scheduled on, else by its
 nearest scheduled ancestor's, unless that ancestor is dropped. A sub-idea scheduled on another
 horizon is carried there alone, with everything beneath it that is scheduled on none. Dropped
-records are carried nowhere. A **voided** record counts as a dropped one does in all of this
-([semantics.md](semantics.md#voided-records)). A carried sub-idea's tickets count where they are members, like
+records are carried nowhere. A **voided** record counts as a dropped one does in all of this, and
+no plan read lists it unless asked (`PlanStore.view`, `voided`;
+[semantics.md](semantics.md#what-readers-show)). It claims no work either: an epic it still links
+is a feature on its own horizon. A carried sub-idea's tickets count where they are members, like
 anyone's; its planned rows and its hold count on the horizon that carries it.
 
 **A horizon's units** (`horizonAccounting`) are the ticket leaves under its members

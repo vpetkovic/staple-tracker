@@ -855,7 +855,8 @@ export const restoreHubRegistry = (backup: Pick<RemoteBackup, "backupId" | "epoc
 export const adoptHubRegistry = (digest?: string) =>
   hubWrite<HubAdoptResult>("/api/hub/registry/adopt", digest ? { apply: true, digest } : {});
 
-export const getIssues = (params: { ws?: string; assignee?: string } = {}, signal?: AbortSignal) =>
+/** The page's rows; with `voided`, the voided tickets instead of the rest. */
+export const getIssues = (params: { ws?: string; assignee?: string; voided?: "1" } = {}, signal?: AbortSignal) =>
   request<IssueRow[]>(`/api/issues${qs(params)}`, signal ? { signal } : undefined);
 
 /** The toolbar search, answered by the store's `q` match (the one `staple ls -q` uses): ids only. */
@@ -1690,10 +1691,11 @@ export const startLinkJoin = (target: { link: string; consent: ConsentTicket }) 
 
 // ---------- the plan layer (design/plan.md) ----------
 
-export const getPlan = (params: { ws?: string } = {}) => request<PlanData>(`/api/plan${qs(params)}`);
+/** One workspace's plan; with `voided`, its ideas are the voided ones instead of the rest. */
+export const getPlan = (params: { ws?: string; voided?: "1" } = {}) => request<PlanData>(`/api/plan${qs(params)}`);
 
 /** Every workspace's plan, a section each. Answered while the unified workflow is on. */
-export const getAllWorkspacesPlan = () => request<AllWorkspacesPlanData>(`/api/plan${qs({ scope: "all" })}`);
+export const getAllWorkspacesPlan = (params: { voided?: "1" } = {}) => request<AllWorkspacesPlanData>(`/api/plan${qs({ scope: "all", ...params })}`);
 
 /** The rail's started features: one workspace's, or with `scope: "all"` every workspace's. Answered while the unified workflow is on. */
 export const getStartedFeatures = (params: { ws?: string; scope?: "all" } = {}) =>

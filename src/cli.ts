@@ -1490,13 +1490,15 @@ The plan (in every workspace: the "idea" and "milestone" kinds and the horizons 
 Next, which are milestones, are set up when a workspace is first opened)
   plan show                            the horizons in order with their late and
               not-started counts
-  idea ls [--maturity M] [--horizon H]  ideas with stage, horizon and progress; ideas are
+  idea ls [--maturity M] [--horizon H] [--voided]
+              ideas with stage, horizon and progress; ideas are
               never queued, checked out, picked by next or listed by ls. An idea has
               no ticket number until it is promoted; it has an idea number, I-<PREFIX>-<n>,
               from capture on, kept once promoted. Any <ref> takes it (I-STA-12, I-12),
               the ticket number once promoted, or the id.
               --horizon H (identifier or name) lists what H carries, sub-ideas
-              following a parent on H included, and the dropped ideas on H
+              following a parent on H included, and the dropped ideas on H.
+              --voided: the voided ones instead, with who voided each, when and why
   idea new <title> [--brief T] [--parent REF] [--sparked-by TICKET]
               capture a raw idea (an agent captures raw ideas only): a brainstorm, or a new
               capability nobody planned (--sparked-by names the ticket whose work turned it

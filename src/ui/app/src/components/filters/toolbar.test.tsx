@@ -103,7 +103,9 @@ describe("the desk toolbar", () => {
       expect(wide).toContain("Sort: Activity");
       expect(wide).toContain(">Done hidden<");
       expect(wide).toContain('placeholder="Search this list"');
-      expect(wide).not.toContain('data-compact=""');
+      // All but Show voided, which few pages ever need: an icon until it is on.
+      expect(wide.match(/data-compact=""/g)).toHaveLength(1);
+      expect(wide).toMatch(/aria-label="Show voided"[^>]*data-compact=""/);
     }
   });
 
@@ -115,8 +117,8 @@ describe("the desk toolbar", () => {
     expect(narrow).not.toContain(">Done hidden<");
     expect(narrow).toContain("data-filter-search-open");
     expect(narrow).not.toContain("data-filter-search=");
-    // Group, Sort, Done and the folded search: four icon buttons.
-    expect(narrow.match(/data-compact=""/g)).toHaveLength(4);
+    // Group, Sort, Done, Show voided and the folded search: five icon buttons.
+    expect(narrow.match(/data-compact=""/g)).toHaveLength(5);
   });
 
   it("never hides a query behind the folded search", () => {

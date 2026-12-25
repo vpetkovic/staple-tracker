@@ -640,30 +640,46 @@ costs no statement of its own, and none writes its own `voided_at IS NULL`.
   run created, whose place under its cap comes back); of what a run says it took, stopped on or
   is over (a list leaves the record out, a sentence says "a voided record"); of thread cards, project counts,
   `show_about`, usage by harness, the poll fingerprint's count, and the check for work an
-  external issue already has.
+  external issue already has; of the plan (its records, rollups, horizons and their steps,
+  features, and the plan files, where a voided import reads as never imported) and of plan
+  comparison, forecasts, calibration, timing quality and analytics, which take a voided ticket's
+  attempts, comments, documents and files out with it.
 - **An open or claimed row is shown.** `voided_at` beside an open status is two devices
   disagreeing, and somebody may be working on it. It is listed like any other and handed to
   nobody. A claim shows it whatever its status: where the void won the status, the ticket stays
   in sight until its holder releases it, or anyone does with `--if-stale`, which leaves the
   status as it is.
 - **What sits under a voided record is shown.** Filed there on another device, it is not voided
-  itself. The tree, the queue's scopes, runs and a milestone's members put it under the nearest
-  ancestor shown, or at the top. It adds nothing to that ancestor's status, estimates or time.
-- **By its own ref it still reads.** `show`, `get_task`, `/api/issue` and the ticket card answer
+  itself. The tree, the plan, the queue's scopes, runs and a milestone's members put it under the
+  nearest ancestor shown, or at the top. It adds nothing to that ancestor's status, estimates or time.
+- **By its own ref it still reads.** `show`, `idea show`, `get_task`, `get_idea`, `/api/issue`,
+  `/api/plan-idea` and the ticket card answer
   for a voided record that is named, lead with the void, and offer the restore: hiding it
   there would leave a person no way back. What they list beside it is filtered as anywhere else.
 - **`--voided` asks for them.** `ls`, `tree`, `board` and `inbox`, and `voided` on `list_tasks`,
   list the voided records instead of the rest, whatever their status and ideas included, each
-  with who, when, why and with which record. `--all` keeps its meaning, done and cancelled
-  work, and never lists one.
+  with who, when, why and with which record. `idea ls --voided` and `voided` on `list_ideas` list
+  the voided plan records; `/api/issues?voided=1` the voided tickets and `/api/plan?voided=1` the
+  voided plan records (and with the unified workflow the voided plain epics, `voidedEpics`), which
+  is what the web UI's **Show voided** draws. `--all` keeps its
+  meaning, done and cancelled work, and never lists one.
 - **Feeds keep the void.** `events`, `events_since` and `/api/events` leave out what happened to
   a voided record, all but `issue_voided`, which tells a reader that already took it in to drop
-  it. The rows stay, and a record's own timeline shows them. The hub's feed and its list of
+  it. The rows stay, and a record's own timeline shows them. **An event of a record that stands is
+  never filtered or rewritten, and may name a voided one**: `idea_blocked`, `blockers_changed`,
+  `idea_linked` and `milestone_member_added` say what was done to the record they are about, and
+  are its audit trail. The hub's feed holds no such trail of its own, so it and the hub's list of
   links leave out what names one.
 - **Positions count what is shown.** An entry or a member left over from another device has no
   position, a reorder does not ask for it, and removing it (or pruning the queue) still works.
 - **Older databases.** A sibling workspace opened read-only may predate `voided_at`. The
   predicate is then true of every row: nothing there is voided.
+
+`test/voided-read-channels.test.ts` holds every reader to this at once: what it names, and the
+figures it shows, which are the same after a void as before the mistake was made. It takes the
+commands with their verbs, every tool and every GET route from the code, so a new one fails it until
+it is classified there, and it runs each command that writes with nothing to write, so a read inside
+one is found.
 
 What counts rows to protect them still counts these: how many tickets hold a status or a kind,
 before one is removed.

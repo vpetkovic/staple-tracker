@@ -179,13 +179,13 @@ staple void restore APP-12 --person                      # bring all of it back
   dependency, depended on by another workspace, held by a live run or with an open attempt.
   Every reason is named. Cancel work somebody started. Horizons and milestones are never voided.
 - **After it.** Lists, searches, the queue, other tickets' context, inherited instructions,
-  milestones, runs and the event feed leave it out, on every surface, and `--all` does not
-  bring it back. Nothing can be written to it, by anyone, until it is restored. Whoever still
+  milestones, the plan, runs, forecasts, analytics and the event feed leave it out, on every
+  surface, and `--all` does not bring it back. Nothing can be written to it, by anyone, until it is restored. Whoever still
   holds it can only release it. `staple show` still reads it by its number and leads with the
   void. Its parent no longer counts it.
 - **Finding it again.** `staple ls --voided` lists what was voided, with who, when and why.
-  `tree`, `board` and `inbox` take `--voided` too, and `list_tasks` takes `voided` over MCP.
-  It works whether or not the experiment is on.
+  `tree`, `board`, `inbox` and `idea ls` take `--voided` too, `list_tasks` and `list_ideas` take
+  `voided` over MCP, and Tasks and Plan in the web UI have **Show voided**. It works whether or not the experiment is on.
 - **Restoring.** Restore the record that was voided, not one under it. Each ticket returns to
   the status it had, and everything taken out goes back where both ends still exist. What
   cannot come back is listed. A task whose idea's scaffold was undone since is refused:
@@ -455,7 +455,7 @@ import and title or brief edits do not.
 | Command | What it does |
 |---|---|
 | `staple plan show` / `staple horizon ls` | Horizons in order, with their late and not-started counts and their run setting. |
-| `staple idea ls` | Ideas with their idea number, stage, horizon and progress. `--maturity M`, `--horizon H` filter. An idea has no ticket number until it is promoted; it has an idea number, `I-<PREFIX>-<n>`, from capture on, kept once promoted. Every `<ref>` takes it (`I-STA-12`, any case, or `I-12` in its own workspace), the ticket number once promoted, or the id. |
+| `staple idea ls` | Ideas with their idea number, stage, horizon and progress. `--maturity M`, `--horizon H` filter; `--voided` lists the [voided](#void-a-mistake) ones instead. An idea has no ticket number until it is promoted; it has an idea number, `I-<PREFIX>-<n>`, from capture on, kept once promoted. Every `<ref>` takes it (`I-STA-12`, any case, or `I-12` in its own workspace), the ticket number once promoted, or the id. |
 | `staple idea new <title>` | Capture a raw idea: a brainstorm, or a new capability nobody planned. A defect is a ticket, and what the ticket you hold needs is fixed in it ([Idea or ticket](plan.md#idea-or-ticket)). `--brief T`, `--parent REF`, `--sparked-by TICKET` (the ticket whose work turned it up: `idea show` prints it, and `staple show` of the ticket lists the idea under `sparked:`). |
 | `staple idea show <ref>` | Stage, planned and actual windows, baseline, brief, questions, decisions and links; the ticket that sparked it, and once it is an epic the ideas it sparked. |
 | `staple idea set <ref>` | `--title`, `--brief`; with `--person` also `--maturity`, `--horizon H\|none`, `--parent REF\|none`, `--start D\|none`, `--target D\|none`, `--before REF\|end`, and `--delivered D [--note T]` (delivered outside the tracker on day D: it reads shipped with no ticket) or `--undelivered`. `--maturity shaped --person` accepts a proposal; `--dismiss-proposal --person` sets it aside. With the [unified workflow](unified-workflow.md) on, `<ref>` may be an epic with no idea behind it: `--horizon H\|none --person` schedules it on a horizon or takes it off, and nothing else is set on it here; agents are refused. |

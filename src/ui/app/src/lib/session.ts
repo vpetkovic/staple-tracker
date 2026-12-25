@@ -130,7 +130,8 @@ export function isMachineView(view: ViewName): boolean {
  * queue unchanged teaches the reader that filters do not work.
  *
  *   Tasks       — everything: how the rows are arranged (Group, Sort), which rows (the
- *                 filters, the quick filters, search), and whether finished work shows.
+ *                 filters, the quick filters, search), and whether finished work and what was
+ *                 voided show.
  *   Graph       — the filters and search decide which nodes it draws; it has no rows to
  *                 group or sort, and finished work has its own control in the graph's View
  *                 menu (show, fade, hide), so a second Done here would be a duplicate.
@@ -145,20 +146,22 @@ export interface ViewControls {
   filter: boolean;
   /** The Done toggle. */
   done: boolean;
+  /** Show voided (lib/show-voided.ts), in the header's row. The plan draws its own. */
+  voided: boolean;
 }
 
 const VIEW_CONTROLS: Record<ViewName, ViewControls> = {
-  tree: { arrange: true, filter: true, done: true },
-  graph: { arrange: false, filter: true, done: false },
-  milestones: { arrange: false, filter: false, done: true },
-  plan: { arrange: false, filter: false, done: false },
-  analytics: { arrange: false, filter: false, done: false },
-  queue: { arrange: false, filter: false, done: false },
-  attention: { arrange: false, filter: false, done: false },
-  autopilot: { arrange: false, filter: false, done: false },
-  calibration: { arrange: false, filter: false, done: false },
-  workspaces: { arrange: false, filter: false, done: false },
-  budget: { arrange: false, filter: false, done: false },
+  tree: { arrange: true, filter: true, done: true, voided: true },
+  graph: { arrange: false, filter: true, done: false, voided: false },
+  milestones: { arrange: false, filter: false, done: true, voided: false },
+  plan: { arrange: false, filter: false, done: false, voided: false },
+  analytics: { arrange: false, filter: false, done: false, voided: false },
+  queue: { arrange: false, filter: false, done: false, voided: false },
+  attention: { arrange: false, filter: false, done: false, voided: false },
+  autopilot: { arrange: false, filter: false, done: false, voided: false },
+  calibration: { arrange: false, filter: false, done: false, voided: false },
+  workspaces: { arrange: false, filter: false, done: false, voided: false },
+  budget: { arrange: false, filter: false, done: false, voided: false },
 };
 
 export function viewControls(view: ViewName): ViewControls {

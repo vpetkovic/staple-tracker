@@ -230,6 +230,19 @@ priority*, *Bugs* (only where `bug` is a configured kind) and *Unassigned*
 filter and the same filter built in the menu are one thing. *My tasks* asks
 once which assignee is you and remembers it in this browser (`staple:me:v1`).
 
+**Show voided** (`components/voided/VoidedSection.tsx`) sits after *Done*, an icon
+until it is on; the plan's bar has the same control. While it is on, a **Voided**
+section above the list draws what was voided (`/api/issues?voided=1`,
+`/api/plan?voided=1`), each with its badge and who, when, with which record and
+why. A section and not rows among the rest: a voided record has no place in a
+status, a count or an order, and nothing under the section reads its rows. It is
+one answer for the whole page, never saved (`lib/show-voided.ts`), and only a
+read, so no experiment gates it. A phone's header row is full, so there it is the
+last row of the Filter menu, beside Plan's open filter, the last row of Features'
+⋯, or of the list of Features on All workspaces. A row voided on one device while
+another worked on it stays in the list and wears the badge, in Tasks and on every
+lens of the plan alike.
+
 **Mine | All** (`components/members/MineToggle.tsx`) is drawn only when Mine
 would leave something out: the workspace has a member list on this computer
 and, at the current Done setting with every other filter ignored, a task is

@@ -13,6 +13,7 @@ import { useState, type DragEvent, type FormEvent, type ReactNode } from "react"
 import { Button } from "@/components/ui/button";
 import type { IdeaData, PlanData } from "@/lib/plan-types";
 import { cn } from "@/lib/utils";
+import { VoidedBadge } from "@/components/voided/VoidedBadge";
 import { moveOffered, planActionItems, type PlanItem } from "@/detail/plain-actions";
 import { ShippedMark } from "@/detail/ShippedMark";
 import { MoveMenu, openOnKey, type BoardProps, type Write } from "./plan-board";
@@ -249,7 +250,7 @@ function RawRow({ plan, idea, column, columns, write, onOpen, selected, onDrag }
     >
       <StateGlyph state={idea.state} className="mt-[3px]" />
       <div className="min-w-0 flex-1">
-        <div className="line-clamp-2 text-body font-medium text-foreground @max-[760px]/plan:text-[14px] @max-[760px]/plan:leading-5">{idea.title}</div>
+        <div className="line-clamp-2 text-body font-medium text-foreground @max-[760px]/plan:text-[14px] @max-[760px]/plan:leading-5">{idea.title}{idea.voided ? <VoidedBadge voided={idea.voided} className="ml-2 align-middle" /> : null}</div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-text-tertiary">
           {idea.number !== null ? (
             <>
@@ -359,6 +360,7 @@ function ExploringCard({ plan, entry, column, columns, write, onOpen, selected, 
       <div className="flex items-start gap-2 text-[14px] font-medium leading-5 text-foreground">
         <StateGlyph state={idea.state} className="mt-[3px]" />
         <span className="min-w-0">{idea.title}</span>
+        {idea.voided ? <VoidedBadge voided={idea.voided} /> : null}
       </div>
       {idea.briefLine ? (
         <p className="m-0 line-clamp-2 text-label text-text-secondary" data-plan-brief>

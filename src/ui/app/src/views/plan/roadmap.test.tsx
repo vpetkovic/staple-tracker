@@ -206,3 +206,10 @@ describe("Features › Roadmap", () => {
     expect(text(off)).toContain("1 idea · 4 members");
   });
 });
+
+it("badges a plain epic voided on another device while it was worked on, and no other", () => {
+  const voided = { at: "2026-11-05T10:00:00.000Z", by: "Ada Person", reason: "made twice", root: "ck" };
+  const html = renderToStaticMarkup(<HorizonsBoard plan={plan([feature("ck", { title: "Checkout", voided }), feature("rf", { title: "Refunds" })])} write={async () => true} onOpen={noop} selected={null} roadmap onOpenFeature={noop} />);
+  expect(html.match(/data-voided-badge/g)).toHaveLength(1);
+  expect(html).toMatch(/title="Checkout"[^>]*>Checkout<\/span><span[^>]*data-voided-badge/);
+});

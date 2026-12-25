@@ -123,8 +123,8 @@ import { classifyStep, heldBySubIdeas, orderPlanSteps, planStepOf, type PlanStep
 import { holdsHorizon, horizonAccounting, isUmbrella, ownUnits, unitPercent, unitProgress, units, type HorizonAccounting, type OwnUnits, type RecordCounts, type RecordSize, type ScheduledRecord, type Units } from "./plan-accounting.js";
 import type { MilestoneProgress } from "./milestones.js";
 import type { WorkspaceStore } from "./store.js";
-import { voidedSql } from "./visibility.js";
-import { RESOLVED_CATEGORIES, StapleError, type PersonDecision, type StatusCategory } from "./types.js";
+import { visibleSql, voidedSql } from "./visibility.js";
+import { RESOLVED_CATEGORIES, StapleError, type PersonDecision, type StatusCategory, type VoidMark } from "./types.js";
 
 /** Who is writing. A `person` is the distinction; without one the write is an agent's. */
 /** The setting that says where discovery looks. */
@@ -381,6 +381,13 @@ export interface IdeaView {
   nextStep: PlanStep | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Present on a voided record: who voided it, when, why, and the id of the record it went with.
+   * No plan read lists one unless it asks for them (`view`, `voided`) or names it by its ref. Its
+   * state is what it was, and it offers nothing: a person restores it. Present too on one that is
+   * open all the same, which another device was working on: that one is listed (`visibility.ts`).
+   */
+  voided?: VoidMark;
 }
 
 /** What holds a record back from being built (`IdeaView.heldBy`). */
@@ -527,6 +534,16 @@ export interface PlainEpicFeature {
   lastActivityAt: string;
   createdAt: string;
   updatedAt: string;
+  /** Present on one voided on another device while it was worked on here: listed all the same, and nothing may be written to it. */
+  voided?: VoidMark;
+}
+
+/** A voided plain epic, as `PlanStore.voidedEpics` lists it: it stands nowhere, so it has no state or progress to say. */
+export interface VoidedEpic {
+  id: string;
+  identifier: string;
+  title: string;
+  voided: VoidMark;
 }
 
 /**
@@ -788,6 +805,9 @@ interface PlanRow {
   plan_explored: number | null;
   /** When it was voided (`void-store.ts`): its state then offers nothing but a restore, which is no plan action. */
   voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  void_root: string | null;
 }
 
 interface HorizonRow extends PlanRow {
@@ -810,12 +830,17 @@ interface WorkRow {
   plan_horizon_id: string | null;
   /** Who holds it checked out, or null: a claimed ticket is work moving (`allStartedFeatures`). */
   checkout_agent: string | null;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  void_root: string | null;
 }
 
 const RANK_STEP = 1024;
 // `plan_maturity` is read as every surface sees it: a raw record made more complete reads exploring.
 const PLAN_COLUMNS = `id, identifier, title, description, kind, status, parent_id, depth, created_at, updated_at,
-  ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored, voided_at`;
+  ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored,
+  voided_at, voided_by, void_reason, void_root`;
 
 /** Column name to the payload field the issue entity carries it as. */
 const FIELD_OF: Record<string, string> = {
@@ -1348,7 +1373,7 @@ export class PlanStore {
     const horizons = new Map(this.horizonRows().map((row) => [row.id, { id: row.id, identifier: row.identifier, name: row.title, date: row.target_date, rank: row.plan_rank ?? 0 }]));
     if (horizons.size === 0) return out;
     const memberOf = options.decoupled === true ? this.horizonMembership(horizons) : new Map((this.db.prepare(`SELECT issue_id, milestone_id FROM ${MILESTONE_MEMBERSHIP}`).all() as Array<{ issue_id: string; milestone_id: string }>).map((row) => [row.issue_id, row.milestone_id]));
-    const parentOf = new Map((this.store.stmt("SELECT id, parent_id FROM issues").all() as Array<{ id: string; parent_id: string | null }>).map((row) => [row.id, row.parent_id]));
+    const above = new Map((this.store.stmt(`SELECT id, parent_id, ${voidedSql(this.db)} AS hidden FROM issues`).all() as Array<{ id: string; parent_id: string | null; hidden: number }>).map((row) => [row.id, row]));
     for (const id of ids) {
       // A horizon is its own: it never falls under "No horizon".
       const own = horizons.get(id);
@@ -1358,7 +1383,8 @@ export class PlanStore {
       }
       let cursor: string | null = id;
       for (let hops = 0; cursor !== null && hops < 64; hops += 1) {
-        const milestone = memberOf.get(cursor);
+        // A voided ancestor puts nothing on a horizon: the one above it still does.
+        const milestone = above.get(cursor)?.hidden === 1 ? undefined : memberOf.get(cursor);
         if (milestone !== undefined) {
           const horizon = horizons.get(milestone);
           if (horizon) {
@@ -1367,7 +1393,7 @@ export class PlanStore {
           }
           if (options.decoupled !== true) break;
         }
-        cursor = parentOf.get(cursor) ?? null;
+        cursor = above.get(cursor)?.parent_id ?? null;
       }
     }
     return out;
@@ -1399,18 +1425,22 @@ export class PlanStore {
     return new Set(this.store.getStatuses().filter((status) => this.store.isResolvedStatus(status.id)).map((status) => status.id));
   }
 
-  /** The whole plan: every horizon in order and every record with its derived facts. */
-  view(): PlanView {
-    return this.store.readScope(() => this.viewInScope());
+  /**
+   * The whole plan: every horizon in order and every record with its derived facts. A voided
+   * record is not in it: `voided` lists those instead of the rest, as `staple ls --voided` does,
+   * each saying who voided it, when and why (`IdeaView.voided`). The horizons read the same.
+   */
+  view(options: { voided?: boolean } = {}): PlanView {
+    return this.store.readScope(() => this.viewInScope(options.voided === true));
   }
 
-  private viewInScope(): PlanView {
+  private viewInScope(voided: boolean): PlanView {
     const today = this.today();
     if (!this.enabled()) return { enabled: false, today, horizons: [], ideas: [] };
     const facts = this.facts();
     const ideas = this.viewsOf(facts, today);
     const horizons = facts.horizons.map((row) => this.horizonView(row, ideas, facts));
-    return { enabled: true, today, horizons, ideas };
+    return { enabled: true, today, horizons, ideas: voided ? this.voidedViews(facts, today) : ideas };
   }
 
   /**
@@ -1427,6 +1457,18 @@ export class PlanStore {
   }
 
   /**
+   * The voided plain epics, oldest first: what Features' Show voided lists beside the voided plan
+   * records (`view`, `voided`), since no feature list holds one. [] while planning is not set up.
+   */
+  voidedEpics(): VoidedEpic[] {
+    if (!this.enabled()) return [];
+    return (this.store.stmt(`SELECT id, identifier, title, voided_at, voided_by, void_reason, void_root FROM issues
+        WHERE kind = ? AND plan_maturity IS NULL AND ${voidedSql(this.db)} ORDER BY created_at, id`)
+      .all(PROMOTED_KIND) as Array<Pick<PlanRow, "id" | "identifier" | "title" | "voided_at" | "voided_by" | "void_reason" | "void_root">>)
+      .map((row) => ({ id: row.id, identifier: row.identifier, title: row.title, voided: voidMark(row).voided! }));
+  }
+
+  /**
    * An epic's state as a feature with no plan record (`PlainEpicState`): what its detail says while
    * the unified workflow is on, so its page and drawer read the state the Roadmap lists. One read of
    * the epic and the tickets beneath it (as `work()` reads them: the plan's own kinds left out, and
@@ -1439,7 +1481,7 @@ export class PlanStore {
       const rows = this.store
         .stmt(
           `WITH RECURSIVE under(id) AS (SELECT id FROM issues WHERE id = ? AND kind = '${PROMOTED_KIND}' AND plan_maturity IS NULL
-             UNION SELECT issues.id FROM issues JOIN under ON issues.parent_id = under.id)
+             UNION SELECT issues.id FROM issues JOIN under ON issues.parent_id = under.id WHERE ${visibleSql(this.db)})
            SELECT issues.id, issues.kind, issues.status, issues.parent_id, issues.started_at FROM issues JOIN under ON issues.id = under.id`,
         )
         .all(issueId) as unknown as Array<Pick<WorkRow, "id" | "kind" | "status" | "parent_id" | "started_at">>;
@@ -1457,9 +1499,9 @@ export class PlanStore {
 
   private buildPlainEpics(facts: PlanFacts): PlainEpicFeature[] {
     const { work, records, byId, categoryOf, horizonDates } = facts;
-    // What the plan records already stand for: their own work and everything beneath it.
+    // What the plan records already stand for: their own work and everything beneath it. A voided one stands for none.
     const planWork = new Set<string>();
-    for (const record of records.values()) for (const root of record.ownPresent) for (const id of this.subtree(root, work.children)) planWork.add(id);
+    for (const record of records.values()) if (!record.voided) for (const root of record.ownPresent) for (const id of this.subtree(root, work.children)) planWork.add(id);
     const plain = [...work.rows.values()]
       .filter((row) => row.kind === PROMOTED_KIND && !byId.has(row.id) && !planWork.has(row.id))
       .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
@@ -1497,6 +1539,7 @@ export class PlanStore {
         lastActivityAt: this.lastActivity([row.id], work, row.updated_at),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        ...voidMark(row),
       };
     });
   }
@@ -1598,8 +1641,8 @@ export class PlanStore {
     const on = ideas.filter((idea) => idea.horizonId === row.id && idea.stage !== "dropped");
     const lateCount = on.filter((idea) => idea.late).length;
     const memberCount = (
-      this.store.stmt("SELECT COUNT(*) AS n FROM milestone_members WHERE milestone_id = ?").get(row.id) as { n: number }
-    ).n + (this.store.stmt("SELECT COUNT(*) AS n FROM plan_members WHERE milestone_id = ? AND issue_id NOT IN (SELECT issue_id FROM milestone_members)").get(row.id) as { n: number }).n;
+      this.store.stmt(`SELECT COUNT(*) AS n FROM milestone_members m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ? AND ${visibleSql(this.db, "i")}`).get(row.id) as { n: number }
+    ).n + (this.store.stmt(`SELECT COUNT(*) AS n FROM plan_members m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ? AND ${visibleSql(this.db, "i")} AND m.issue_id NOT IN (SELECT issue_id FROM milestone_members)`).get(row.id) as { n: number }).n;
     const open = this.openWorkOf(row.id);
     const own = this.store.stmt("SELECT gate_state, acceptance_criteria FROM issues WHERE id = ?").get(row.id) as { gate_state: string | null; acceptance_criteria: string | null };
     const accounting = this.accountingIn(facts, row.id);
@@ -1722,7 +1765,7 @@ export class PlanStore {
   private openWorkOf(horizonId: string): number {
     const resolved = [...this.resolvedStatuses()];
     const rows = this.db
-      .prepare(`SELECT i.status FROM ${MILESTONE_MEMBERSHIP} m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ?`)
+      .prepare(`SELECT i.status FROM ${MILESTONE_MEMBERSHIP} m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ? AND ${visibleSql(this.db, "i")}`)
       .all(horizonId) as Array<{ status: string }>;
     return rows.filter((row) => !resolved.includes(row.status)).length;
   }
@@ -1731,15 +1774,21 @@ export class PlanStore {
     return this.store.stmt("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(issueId) !== undefined;
   }
 
-  /** Every tracker issue that stands (never an unpromoted idea, nor a voided one), read once per view: the work's subtrees come from this. */
-  private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]> } {
-    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent FROM issues WHERE NOT ${voidedSql(this.db)}`)
-      .all() as unknown as WorkRow[];
+  /**
+   * Every tracker issue that stands (never an unpromoted idea, nor a voided one), read once per
+   * view: the work's subtrees come from this. `voided` holds the voided records, ideas included,
+   * each with what is above it. `children` counts nothing beneath one, as a milestone does; a row
+   * that sits there all the same names the nearest ancestor that stands as its parent.
+   */
+  private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]>; voided: Map<string, string | null> } {
+    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
+      .all() as unknown as Array<WorkRow & { hidden: number }>;
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
+    const voided = new Map<string, string | null>();
     for (const row of all) {
-      if (isPlanKind(row.kind)) continue;
-      rows.set(row.id, row);
+      if (row.hidden === 1) voided.set(row.id, row.parent_id);
+      else if (!isPlanKind(row.kind)) rows.set(row.id, row);
     }
     for (const row of rows.values()) {
       if (row.parent_id === null || !rows.has(row.parent_id)) continue;
@@ -1747,7 +1796,8 @@ export class PlanStore {
       list.push(row.id);
       children.set(row.parent_id, list);
     }
-    return { rows, children };
+    for (const row of rows.values()) row.parent_id = standingAbove(row.parent_id, voided);
+    return { rows, children, voided };
   }
 
   private subtree(root: string, children: Map<string, string[]>): string[] {
@@ -1819,37 +1869,66 @@ export class PlanStore {
     return facts;
   }
 
-  private ideaViews(today: string): IdeaView[] {
-    return this.viewsOf(this.facts(), today);
+  /** The views a record named by its ref is read among: with the voided ones only when it is one, which a person restores from there. */
+  private viewsFor(id: string, facts: PlanFacts, today: string): IdeaView[] {
+    return facts.records.get(id)?.voided ? this.everyView(facts, today) : this.viewsOf(facts, today);
   }
 
-  /** The views of the facts the memo holds (`facts()` was just read). */
+  /** The views of the records that stand, from the facts the memo holds (`facts()` was just read). */
   private viewsOf(facts: PlanFacts, today: string): IdeaView[] {
     const memo = this.viewMemo!;
     if (memo.views?.today === today) return memo.views.list;
     const list = this.buildIdeaViews(today, facts);
-    memo.views = { today, list };
+    memo.views = { today, list, voided: null };
     return list;
   }
 
-  private viewMemo: { key: string; facts: PlanFacts; views: { today: string; list: IdeaView[] } | null } | null = null;
+  /** {@link viewsOf} with the voided records in their places, which only a read that asks for them builds. */
+  private everyView(facts: PlanFacts, today: string): IdeaView[] {
+    const byId = new Map([...this.viewsOf(facts, today), ...this.voidedViews(facts, today)].map((view) => [view.id, view]));
+    return facts.rows.map((row) => byId.get(row.id)!);
+  }
+
+  /** The views of the voided records alone. */
+  private voidedViews(facts: PlanFacts, today: string): IdeaView[] {
+    this.viewsOf(facts, today);
+    return (this.viewMemo!.views!.voided ??= this.buildIdeaViews(today, facts, true));
+  }
+
+  private viewMemo: { key: string; facts: PlanFacts; views: { today: string; list: IdeaView[]; voided: IdeaView[] | null } | null } | null = null;
 
   private buildPlanFacts(): PlanFacts {
     const categories = new Map(this.store.getStatuses().map((status) => [status.id, status.category]));
     const categoryOf = (status: string): StatusCategory | null => categories.get(status) ?? null;
     const rows = this.recordRows(new Set([...categories.keys()].filter((status) => isResolvedCategory(categoryOf(status)))));
     const byId = new Map(rows.map((row) => [row.id, row]));
+    const work = this.work();
+    const { voided: gone } = work;
+    // A record left out of the plan does not take what sits beneath it along: an idea another device
+    // filed under a voided one reads as under the nearest one that stands, whose rollup and horizon
+    // reach it through the voided one as through a dropped one. It is no sub-idea of that one.
+    const lifted = new Set<string>();
+    for (const row of rows) {
+      if (row.parent_id === null || gone.has(row.id) || !gone.has(row.parent_id)) continue;
+      row.parent_id = standingAbove(row.parent_id, gone);
+      lifted.add(row.id);
+    }
     const childIds = new Map<string, string[]>();
     for (const row of rows) {
       if (row.parent_id === null || !byId.has(row.parent_id)) continue;
+      // A voided sub-idea is none of its parent's; beneath a voided record it is still what went with it.
+      if (gone.has(row.id) && !gone.has(row.parent_id)) continue;
       const list = childIds.get(row.parent_id) ?? [];
       list.push(row.id);
       childIds.set(row.parent_id, list);
     }
     const horizons = this.horizonRows();
     const horizonDates = new Map(horizons.map((row) => [row.id, row.target_date]));
-    const work = this.work();
-    const { delivery: links, exploration: explorations } = allPlanLinks(this.db);
+    // What a voided record leaves behind (another device named it while this one voided it) is no part of one that stands.
+    const standing = (edges: Map<string, string[]>): Map<string, string[]> =>
+      gone.size === 0 ? edges : new Map([...edges].map(([id, others]) => [id, gone.has(id) ? others : others.filter((other) => !gone.has(other))]));
+    const planLinks = allPlanLinks(this.db);
+    const [links, explorations] = [standing(planLinks.delivery), standing(planLinks.exploration)];
     const breakdowns = planRowsByRecord(this.db);
     // Its own facts first: a record's size reads whether its sub-records are dropped.
     const records = new Map<string, RecordFacts>();
@@ -1862,7 +1941,7 @@ export class PlanStore {
       const ownPresent = ownWork.filter((id) => work.rows.has(id));
       const own = this.measure(ownPresent, work, categoryOf);
       // A voided record counts as a dropped one does: nowhere. One that is open all the same is shown (`voidedSql`).
-      const voided = row.voided_at !== null && (!promoted || categoryOf(row.status) === "cancelled");
+      const voided = gone.has(row.id);
       const maturity = voided ? "dropped" : readMaturity(row.plan_maturity);
       const horizonId = row.plan_horizon_id !== null && horizonDates.has(row.plan_horizon_id) ? row.plan_horizon_id : null;
       const stage = voided ? "dropped" : deriveStage({
@@ -1878,7 +1957,7 @@ export class PlanStore {
     const sizes = new Map<string, RecordSizeView>();
     for (const row of rows) {
       const facts = records.get(row.id)!;
-      const liveSubRecords = (childIds.get(row.id) ?? []).some((child) => records.get(child)!.stage !== "dropped");
+      const liveSubRecords = (childIds.get(row.id) ?? []).some((child) => records.get(child)!.stage !== "dropped" && !lifted.has(child));
       const size: RecordSize = {
         work: facts.ownPresent.length > 0 ? { done: facts.own.done, open: facts.own.leaves - facts.own.done } : null,
         rows: breakdowns.get(row.id)?.length ?? 0,
@@ -1916,7 +1995,7 @@ export class PlanStore {
       list.push({ state: facts.state, own, liveSubRecords: size.liveSubRecords, holds: holdsHorizon(facts.stage, size), delivered: size.delivered === true && size.work === null });
       carried.set(horizonId, list);
     }
-    const blockers = allPlanBlockers(this.db);
+    const blockers = standing(allPlanBlockers(this.db));
     const held = holdsOf(rows, byId, records, blockers);
     const stepInputs = this.stepInputsOf(rows, byId, records, sizes, carrier, breakdowns, held);
     let proposals: Map<string, ShapeProposal> | null = null;
@@ -1980,7 +2059,7 @@ export class PlanStore {
     }
     const sectionsOf = new Map(rows.map((row) => [row.id, sectionsFrom((key) => heads.get(row.id)?.get(key) ?? null, breakdowns.get(row.id) ?? [])]));
     const dependsOn = dependencyResolver(
-      rows.map((row) => ({ id: row.id, identifier: shownIdentifier(row.identifier), title: row.title, rowKeys: sectionsOf.get(row.id)!.breakdown.map((entry) => entry.key), parentId: row.parent_id })),
+      rows.filter((row) => !records.get(row.id)!.voided).map((row) => ({ id: row.id, identifier: shownIdentifier(row.identifier), title: row.title, rowKeys: sectionsOf.get(row.id)!.breakdown.map((entry) => entry.key), parentId: row.parent_id })),
     );
     /** The day a record may start: its own planned start, else its nearest ancestor's. */
     const startOf = (id: string): string | null => {
@@ -2106,9 +2185,11 @@ export class PlanStore {
     return { rolledWork: (id) => rolledWork(id), rolledPlanned: (id) => rolledPlanned(id), rolledDelivered: (id) => rolledDelivered(id) };
   }
 
-  private buildIdeaViews(today: string, facts: PlanFacts): IdeaView[] {
-    const { rows, byId, childIds, horizonDates, work, categoryOf, records, sizes } = facts;
+  /** The views of the records that stand, or of the voided ones alone: a read that leaves those out pays nothing for them. */
+  private buildIdeaViews(today: string, facts: PlanFacts, voidedOnes = false): IdeaView[] {
+    const { byId, childIds, horizonDates, work, categoryOf, records, sizes } = facts;
     const { rolledWork, rolledPlanned, rolledDelivered } = this.rollup(facts);
+    const rows = facts.rows.filter((row) => records.get(row.id)!.voided === voidedOnes);
     // Every record's sections first: a depends-on cell may name a row of another record's breakdown.
     const sectionsOf = new Map(rows.map((row) => [row.id, this.sectionsOf(row.id)]));
     const dependsOn = dependencyResolver(
@@ -2224,6 +2305,7 @@ export class PlanStore {
         nextStep: steps.get(row.id) ?? this.uncarriedClassifyStep(facts, row, state),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+        ...voidMark(row),
       };
     });
   }
@@ -2248,7 +2330,7 @@ export class PlanStore {
 
   ideaView(ref: string): IdeaView {
     const row = this.recordRow(ref, false);
-    const idea = this.ideaViews(this.today()).find((view) => view.id === row.id);
+    const idea = this.viewsFor(row.id, this.facts(), this.today()).find((view) => view.id === row.id);
     if (!idea) throw new StapleError("not_found", `${displayRef(row)} is not an open idea.`);
     return idea;
   }
@@ -2259,7 +2341,7 @@ export class PlanStore {
     const row = this.recordRow(ref, false);
     const today = this.today();
     const facts = this.facts();
-    const ideas = this.viewsOf(facts, today);
+    const ideas = this.viewsFor(row.id, facts, today);
     const idea = ideas.find((view) => view.id === row.id);
     if (!idea) throw new StapleError("not_found", `${displayRef(row)} is not an open idea.`);
     const horizonRow = facts.horizons.find((h) => h.id === idea.horizonId);
@@ -2269,7 +2351,7 @@ export class PlanStore {
       idea,
       parent: parentRow ? { id: parentRow.id, identifier: parentRow.identifier, title: parentRow.title } : null,
       children: ideas.filter((view) => view.parentId === idea.id),
-      horizon: horizonRow ? this.horizonView(horizonRow, ideas, facts) : null,
+      horizon: horizonRow ? this.horizonView(horizonRow, this.viewsOf(facts, today), facts) : null,
       brief: this.documentBody(row.id, BRIEF_KEY),
       questions: parseQuestions(this.documentBody(row.id, QUESTIONS_KEY)),
       decisions: parseDecisions(this.documentBody(row.id, DECISIONS_KEY)),
@@ -2315,7 +2397,7 @@ export class PlanStore {
    * passes the gate's breakdown on its sub-ideas.
    */
   private hasSubIdea(id: string): boolean {
-    const children = this.store.stmt(`SELECT kind, status FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND plan_maturity <> 'dropped' AND NOT ${voidedSql(this.db)}`)
+    const children = this.store.stmt(`SELECT kind, status FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND plan_maturity <> 'dropped' AND ${visibleSql(this.db)}`)
       .all(id) as Array<{ kind: string; status: string }>;
     if (children.length === 0) return false;
     const resolved = this.resolvedStatuses();
@@ -2702,16 +2784,16 @@ export class PlanStore {
    */
   private planOwnerOf(row: PlanRow): string | null {
     const linker = this.store.stmt(
-      "SELECT i.identifier, i.title, i.plan_idea_number FROM plan_links l JOIN issues i ON i.id = l.idea_id WHERE l.issue_id = ? AND l.purpose = 'delivery' ORDER BY l.linked_at LIMIT 1",
+      `SELECT i.identifier, i.title, i.plan_idea_number FROM plan_links l JOIN issues i ON i.id = l.idea_id WHERE l.issue_id = ? AND l.purpose = 'delivery' AND ${visibleSql(this.db, "i")} ORDER BY l.linked_at LIMIT 1`,
     );
     const seen = new Set<string>();
     for (let cursor: string | null = row.id; cursor !== null && !seen.has(cursor); ) {
       seen.add(cursor);
-      const at = this.store.stmt("SELECT identifier, title, plan_maturity, plan_idea_number, parent_id FROM issues WHERE id = ?").get(cursor) as
-        | { identifier: string; title: string; plan_maturity: string | null; plan_idea_number: string | null; parent_id: string | null }
+      const at = this.store.stmt(`SELECT identifier, title, plan_maturity, plan_idea_number, parent_id, ${voidedSql(this.db)} AS hidden FROM issues WHERE id = ?`).get(cursor) as
+        | { identifier: string; title: string; plan_maturity: string | null; plan_idea_number: string | null; parent_id: string | null; hidden: number }
         | undefined;
       if (at === undefined) break;
-      if (cursor !== row.id && at.plan_maturity !== null) return displayRef(at);
+      if (cursor !== row.id && at.plan_maturity !== null && at.hidden === 0) return displayRef(at);
       const link = linker.get(cursor) as { identifier: string; title: string; plan_idea_number: string | null } | undefined;
       if (link) return displayRef(link);
       cursor = at.parent_id;
@@ -2950,8 +3032,8 @@ export class PlanStore {
       throw new StapleError("validation", `${displayRef(root)} is already part of the plan; only a ticket can be converted into an idea.`, { identifier: root.identifier });
     }
     const all = this.subtreeRows(root.id);
-    // A voided child stays where it is, voided: it is no part of what the ticket stands for.
-    const voided = new Set(all.filter((row) => row.voided_at !== null && this.store.categoryOf(row.status) === "cancelled").map((row) => row.id));
+    // A voided child stays where it is, voided: it is no part of what the ticket stands for. One somebody holds is.
+    const voided = new Set(all.filter((row) => row.hidden === 1).map((row) => row.id));
     const subtree = all.filter((row) => !voided.has(row.id));
     const reasons = subtree.flatMap((row) => this.conversionProblems(row, row.id === root.id).map((problem) => (row.id === root.id ? problem : `${row.identifier} "${row.title}" under it ${problem}`)));
     for (const row of subtree) {
@@ -2976,15 +3058,16 @@ export class PlanStore {
     return { idea: this.ideaView(root.id), converted, detachedFrom };
   }
 
-  /** A record and everything under it, parents before their children. */
-  private subtreeRows(id: string): PlanRow[] {
-    const rows: PlanRow[] = [];
-    const children = this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE parent_id = ? ORDER BY created_at, id`);
-    const queue = [this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE id = ?`).get(id) as unknown as PlanRow];
+  /** A record and everything under it, parents before their children; `hidden` is 1 on one that reads as voided. */
+  private subtreeRows(id: string): Array<PlanRow & { hidden: number }> {
+    const rows: Array<PlanRow & { hidden: number }> = [];
+    const columns = `${PLAN_COLUMNS}, ${voidedSql(this.db)} AS hidden`;
+    const children = this.db.prepare(`SELECT ${columns} FROM issues WHERE parent_id = ? ORDER BY created_at, id`);
+    const queue = [this.db.prepare(`SELECT ${columns} FROM issues WHERE id = ?`).get(id) as unknown as PlanRow & { hidden: number }];
     while (queue.length > 0) {
       const row = queue.shift()!;
       rows.push(row);
-      queue.push(...(children.all(row.id) as unknown as PlanRow[]));
+      queue.push(...(children.all(row.id) as unknown as Array<PlanRow & { hidden: number }>));
     }
     return rows;
   }
@@ -3103,12 +3186,15 @@ export class PlanStore {
   /** The walk's bounds; a test narrows them. */
   discoveryLimits: DiscoveryLimits = DISCOVERY_LIMITS;
 
-  /** Every record imported from a plan file, with where from, in one statement: a tray read, never a list path. */
+  /**
+   * Every record imported from a plan file, with where from, in one statement: a tray read, never a
+   * list path. A voided one is none: its file reads as if it had never been imported, and may be again.
+   */
   private importSources(): ImportSource[] {
     const rows = this.store.stmt(`SELECT i.id, i.identifier, i.plan_idea_number, i.title, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
            JOIN issues i ON i.id = d.issue_id
-          WHERE d.key = ? AND trim(r.body) <> ''
+          WHERE d.key = ? AND trim(r.body) <> '' AND ${visibleSql(this.db, "i")}
           ORDER BY r.created_at, i.id`)
       .all(IMPORT_SOURCE_KEY) as Array<{ id: string; identifier: string | null; plan_idea_number: string | null; title: string; body: string }>;
     const out: ImportSource[] = [];
@@ -3311,7 +3397,7 @@ export class PlanStore {
     const keys = new Set(sections.breakdown.map((task) => task.key));
     const titles = new Map(sections.breakdown.map((task) => [task.key, task.title]));
     const identifierOf = (id: string) => (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? null;
-    const children = (this.store.stmt(`SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL ORDER BY plan_rank`).all(row.id) as Array<{ id: string }>)
+    const children = (this.store.stmt(`SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND ${visibleSql(this.db)} ORDER BY plan_rank`).all(row.id) as Array<{ id: string }>)
       .map((child) => this.ideaView(child.id))
       // A held sub-idea waits for its own turn: its parent's Scaffold leaves it, and what is beneath it.
       .filter((child) => child.heldBy === null && child.actions.some((action) => action.id === "scaffold"))
@@ -3323,7 +3409,7 @@ export class PlanStore {
       ...children.flatMap((child) => child.problems.map((problem) => `sub-idea "${child.idea.title}": ${problem}`)),
     ];
     // A held sub-idea is left out, and the preview says so: its parent's epic is made without it.
-    const left = (this.store.stmt(`SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL ORDER BY plan_rank`).all(row.id) as Array<{ id: string }>)
+    const left = (this.store.stmt(`SELECT id FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND ${visibleSql(this.db)} ORDER BY plan_rank`).all(row.id) as Array<{ id: string }>)
       .map((child) => this.ideaView(child.id))
       .filter((child) => child.heldBy !== null && child.state === "shaped")
       .map((child) => `sub-idea "${child.title}" is left out until its turn: ${holdLabel(child.heldBy!)}, ${holdWords(child.heldBy!)}`);
@@ -3825,7 +3911,8 @@ export class PlanStore {
    * Remove a horizon: the milestone is cancelled (issues are never deleted) and its unstarted
    * ideas become unscheduled. Refused while it holds open work or sits in the queue: cancelling
    * it then would leave that work inside a cancelled milestone, or take the horizon off the queue
-   * without anyone deciding to, so the refusal names what to move first.
+   * without anyone deciding to, so the refusal names what to move first. A voided record that
+   * still names it is written to by nothing but a restore, which finds the horizon gone.
    */
   removeHorizon(ref: string, actor: string | null, options: PlanWriteOptions = {}): PlanView {
     this.assertEnabled();
@@ -3835,7 +3922,7 @@ export class PlanStore {
     // open work, and this refuses exactly that, and a queued one; planned and done ones may go.
     this.assertRemovable(row);
     this.store.journaled(() => {
-      const on = this.store.stmt(`SELECT id, plan_maturity FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ?`).all(row.id) as Array<{ id: string; plan_maturity: string | null }>;
+      const on = this.store.stmt(`SELECT id, plan_maturity FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ? AND ${visibleSql(this.db)}`).all(row.id) as Array<{ id: string; plan_maturity: string | null }>;
       for (const idea of on) this.write(idea.id, { plan_horizon_id: null }, actor, idea.plan_maturity === null ? "epic_scheduled" : "idea_updated", { fields: ["plan_horizon_id"] });
       this.settleMembership(actor);
       this.store.updateIssue(row.id, { status: this.store.primaryStatusFor("cancelled") }, actor, undefined, { plan: true });
@@ -3859,7 +3946,7 @@ export class PlanStore {
       .filter((member) => !resolved.has(member.status))
       .map((member) => member.identifier);
     const placedBy = new Map<string, string>();
-    for (const record of this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ?`).all(row.id) as unknown as PlanRow[]) {
+    for (const record of this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ? AND ${visibleSql(this.db)}`).all(row.id) as unknown as PlanRow[]) {
       // A plain epic holds the horizon only where the plan places it: one that is a record's work since is that record's.
       if (record.plan_maturity === null && !this.store.stmt("SELECT 1 AS hit FROM plan_members WHERE issue_id = ? AND milestone_id = ?").get(record.id, row.id)) continue;
       const work = [...(record.kind === IDEA_KIND ? [] : [record.id]), ...planLinksOf(this.db, record.id)];
@@ -4141,6 +4228,22 @@ function taskContextDocument(epicTitle: string, ideaNumber: string | null, secti
 function blockerRef(id: string, view: IdeaView | undefined): BlockerRef {
   if (view === undefined) return { id, number: null, identifier: null, title: "Missing: this record is no longer on this device", state: null, missing: true };
   return { id, number: view.number, identifier: view.identifier, title: view.title, state: view.state, missing: false };
+}
+
+/** What a row says of its void, for a view to spread; nothing on one that is not voided. */
+function voidMark(row: { id: string; voided_at: string | null; voided_by: string | null; void_reason: string | null; void_root: string | null }): { voided?: VoidMark } {
+  return row.voided_at === null ? {} : { voided: { at: row.voided_at, by: row.voided_by, reason: row.void_reason, root: row.void_root ?? row.id } };
+}
+
+/** The nearest ancestor that is not voided, from a parent and the voided records with what is above each. */
+function standingAbove(parent: string | null, voided: ReadonlyMap<string, string | null>): string | null {
+  const seen = new Set<string>();
+  let at = parent;
+  while (at !== null && voided.has(at) && !seen.has(at)) {
+    seen.add(at);
+    at = voided.get(at)!;
+  }
+  return at !== null && voided.has(at) ? null : at;
 }
 
 /** Whether one record is the other, or above or beneath it, in the plan's tree. */

@@ -504,3 +504,48 @@ describe("a void one device makes while another works", () => {
     expectSame(a, b);
   }, 60_000);
 });
+
+describe("an idea one device links to a live epic while another voids it", () => {
+  it("claims nothing: the epic stays a feature on its horizon, and can be moved to another", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    enable(a);
+    const { epic, ticket, idea, now, next } = on(a, (store) => {
+      const plan = store.plan();
+      const [first, second] = plan.view().horizons;
+      const epic = store.createIssue({ title: "Live epic", kind: "epic" }).id;
+      const ticket = store.createIssue({ title: "Its ticket", parent: epic, status: "todo" }).id;
+      plan.scheduleEpic(epic, first!.id, VP, PERSON);
+      return { epic, ticket, idea: plan.capture({ title: "Wrong idea", plan: READY_PLAN, maturity: "shaped" }, VP, PERSON).id, now: first!.id, next: second!.id };
+    });
+    await sync(a, b);
+    on(b, (store) => store.plan().adopt(idea, epic, "bot"));
+    voidOn(a, idea);
+    await sync(a, b, a);
+    on(b, (store) => store.checkoutIssue(ticket, "bot"));
+    await sync(b, a);
+
+    const seen = (machine: Machine) => {
+      machine.use();
+      const plan = machine.store.plan();
+      const [onNow, onNext] = [now, next].map((id) => plan.view().horizons.find((horizon) => horizon.id === id)!.memberCount);
+      return {
+        voided: machine.store.getIssue(idea).voided !== undefined,
+        features: plan.plainEpics().map((feature) => [feature.title, feature.state, feature.horizonId]),
+        started: plan.startedFeatures().features.map((feature) => feature.title),
+        ticketOn: plan.horizonsOf([ticket]).get(ticket)?.id,
+        members: [onNow, onNext],
+      };
+    };
+    for (const machine of [a, b]) {
+      expect(seen(machine), machine.label).toEqual({ voided: true, features: [["Live epic", "started", now]], started: ["Live epic"], ticketOn: now, members: [1, 0] });
+    }
+    on(b, (store) => store.plan().scheduleEpic(epic, next, VP, PERSON));
+    await sync(b, a);
+    for (const machine of [a, b]) {
+      expect(seen(machine), machine.label).toEqual({ voided: true, features: [["Live epic", "started", next]], started: ["Live epic"], ticketOn: next, members: [0, 1] });
+    }
+    expectSame(a, b);
+  }, 60_000);
+});

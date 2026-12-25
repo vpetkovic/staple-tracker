@@ -196,7 +196,7 @@ epic.
 | `remove_milestone_member` | Remove a member | `staple milestone rm` | yes |
 | `move_milestone_member` | Move a member, or into another milestone | `staple milestone mv` | yes |
 | `reorder_milestone_members` | Set the members' order | `staple milestone reorder` | yes |
-| `list_ideas` | The plan: horizons and ideas with stage, late and not started | `staple idea ls` | no |
+| `list_ideas` | The plan: horizons and ideas with stage, late and not started; `voided` lists the [voided](cli.md#void-a-mistake) ideas instead | `staple idea ls` | no |
 | `get_idea` | One idea, by idea number, ticket number or id: brief, questions, decisions, links, `sparkedBy` (the ticket that sparked it) and `sparked`, `blockedBy` and `blocks` (the ideas it waits on and those waiting on it), and on its view `heldBy`: what holds its Scaffold and Promote back (the ideas above it not shaped, the blockers not shipped), null when nothing does | `staple idea show` | no |
 | `list_horizons` | Horizons in order | `staple horizon ls` | no |
 | `capture_idea` | Capture a raw idea: a brainstorm, or a new capability nobody planned (`sparked_by` names the ticket whose work turned it up). Its description carries the routing to tickets and the maturity rules of [Idea or ticket](plan.md#idea-or-ticket) | `staple idea new` | yes |

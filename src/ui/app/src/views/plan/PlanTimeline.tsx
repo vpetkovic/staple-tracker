@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import type { HorizonData, IdeaData } from "@/lib/plan-types";
 import { useIsDesk } from "@/lib/use-media";
 import { cn } from "@/lib/utils";
+import { VoidedBadge } from "@/components/voided/VoidedBadge";
 import { offers } from "@/detail/plain-actions";
 import { STATE_WORDS } from "@/detail/plan-record";
 import { ShippedMark } from "@/detail/ShippedMark";
@@ -365,6 +366,7 @@ function NameLine({ idea, fold, onOpen, end }: { idea: IdeaData; fold: { open: b
         {idea.title}
         <span className="sr-only">, {(STATE_WORDS[idea.state] ?? idea.state).toLowerCase()}</span>
       </button>
+      {idea.voided ? <VoidedBadge voided={idea.voided} /> : null}
       {flag}
       {end}
     </>
