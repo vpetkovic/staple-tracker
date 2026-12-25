@@ -42,6 +42,8 @@ export interface GateEvaluator<Read extends object = object, Judged = never> {
 export interface GateEvidence {
   /** The stage's own settings, defaults filled in. */
   readonly settings: Fields;
+  /** False while a line of the ticket's history has not reached this device: what is of this stage and round cannot be told then. */
+  synced(): boolean;
   /** Null while nobody holds it. */
   worklog(): WorklogFact | null;
   branch(): string | null;
@@ -54,8 +56,8 @@ export interface GateEvidence {
   declaredFindings(): readonly DeclaredFindings[];
   /** The reviewers the stage asked for when the ticket entered it; null when this build cannot read which. */
   reviewers(): readonly ReviewerFact[] | null;
-  /** Who did the work the stage reviews. */
-  builders(): readonly BuilderStamp[];
+  /** Every session that did the work the stage reviews, in any round; null when this build cannot read whose it was. */
+  builders(): readonly BuilderStamp[] | null;
   unverifiedSessions(): "refuse" | "allow";
   /** In the order they were linked. */
   pullRequests(): readonly PullRequestFact[];
@@ -111,6 +113,8 @@ export interface PullRequestFact {
   readonly branch: string | null;
   readonly headSha: string | null;
   readonly checks: { readonly state: string; readonly failing: readonly string[] } | null;
+  /** Why there are none: `none` ran on the head, or the connection could not read them (`unreadable`). Null when the copy does not say. */
+  readonly noChecks: string | null;
   readonly fetchedAt: string | null;
   /** How old the copy is, once it is too old to go by; null while it is not. */
   readonly staleMinutes: number | null;
@@ -127,6 +131,17 @@ export interface CoordinationFact {
 const met = (message: string): GateVerdict => ({ state: "met", message });
 const missing = (message: string): GateVerdict => ({ state: "missing", message });
 const unverifiable = (message: string): GateVerdict => ({ state: "unverifiable", message });
+
+const notSynced = (ref: string) => unverifiable(`Not all of ${ref}'s history has synced to this computer, so what was recorded at this stage cannot be told. Sync, and look again.`);
+
+/** Of several verdicts, the one that holds the gate shut, saying why for each that does. */
+function together(verdicts: readonly GateVerdict[], none: string): GateVerdict {
+  const state = (["missing", "unverifiable"] as const).find((each) => verdicts.some((verdict) => verdict.state === each)) ?? "met";
+  return {
+    state, message: verdicts.filter((verdict) => verdict.state !== "met" || state === "met").map(({ message }) => message).join(" ") || none,
+    ...(state === "met" && verdicts.some(({ unverified }) => unverified) ? { unverified: true as const } : {}),
+  };
+}
 
 const evaluator = <Facts extends object>(read: (evidence: GateEvidence) => Facts, judge: (facts: Facts, about: GateAbout) => GateVerdict): GateEvaluator<Facts, Facts> => ({ read, judge });
 const short = (id: string): string => id.slice(0, 8);
@@ -153,15 +168,16 @@ export const planPresent = evaluator((evidence) => ({ writtenAt: evidence.docume
 
 const plain = (command: string): string => command.trim().replace(/\s+/g, " ");
 
-/** The newest run counts. Where the stage names a command, only a run of that one does, whatever stands around it. */
+/** The newest run counts. Where the stage names a command, only a run of exactly that one does: "npm test || true" is another. */
 export const checkEvidence = evaluator((evidence) => {
   const { command } = evidence.settings;
   const asked = typeof command === "string" && command.trim() !== "" ? plain(command) : null;
-  const run = evidence.checks().filter((check) => asked === null || plain(check.command).includes(asked)).at(-1);
-  return { asked, run: run ? { id: run.id, recordedBy: "agent", actor: run.actor, exitCode: run.exitCode } : null };
-}, ({ asked, run }, { ref, stageName }) => {
+  const run = evidence.checks().filter((check) => asked === null || plain(check.command) === asked).at(-1);
+  return { synced: evidence.synced(), asked, run: run ? { id: run.id, recordedBy: "agent", actor: run.actor, exitCode: run.exitCode } : null };
+}, ({ synced, asked, run }, { ref, stageName }) => {
+  if (!synced) return notSynced(ref);
   const record = `staple flow evidence ${ref} --command "${asked ?? "..."}" --exit 0 --summary "..."`;
-  if (run === null) return missing(`No run of ${asked === null ? "a check" : `"${asked}"`} is recorded at ${stageName} in this round. Run it and record what it returned: ${record}`);
+  if (run === null) return missing(`No run of ${asked === null ? "a check" : `"${asked}"`} is recorded at ${stageName} in this round. Run it as it stands and record what it returned: ${record}`);
   return run.exitCode === 0 ? met(`Exit 0, as the agent ${run.actor} recorded it.`)
     : missing(`The newest run recorded at ${stageName} returned exit ${run.exitCode}. Fix it, run it again and record that: ${record}`);
 });
@@ -170,8 +186,8 @@ const recordReview = (ref: string, reviewer: string) => `staple flow review ${re
 
 export const reviewRecorded = evaluator((evidence) => {
   const review = evidence.reviews().at(-1);
-  return { review: review ? { id: review.id, reviewer: review.reviewer, verdict: review.verdict } : null };
-}, ({ review }, { ref, stageName }) =>
+  return { synced: evidence.synced(), review: review ? { id: review.id, reviewer: review.reviewer, verdict: review.verdict } : null };
+}, ({ synced, review }, { ref, stageName }) => !synced ? notSynced(ref) :
   review === null ? missing(`No review is recorded since ${ref} came to ${stageName}. Record one: ${recordReview(ref, "<name>")}`) : met(`${review.reviewer} reviewed it.`));
 
 const named = (value: string): string => value.trim().toLowerCase();
@@ -189,6 +205,7 @@ const askedReviews = (evidence: GateEvidence) => {
 type AskedReviewer = NonNullable<ReturnType<typeof askedReviews>>[number];
 
 const cannotReadReviewers = (stageName: string) => unverifiable(`This Staple cannot read which reviewers ${stageName} asks for. Update Staple.`);
+const cannotReadWork = (ref: string) => unverifiable(`${ref} was worked under a version of its flow this computer cannot read, so who did the work cannot be told. Sync, or update Staple.`);
 
 /** How far apart each of a reviewer's reviews is from the work, as the stage asks it to be. */
 const howApart = ({ independence, reviews }: AskedReviewer, builders: readonly BuilderStamp[]): Independence[] =>
@@ -198,13 +215,16 @@ const howApart = ({ independence, reviews }: AskedReviewer, builders: readonly B
 
 /** One review for each reviewer the stage asked for, written apart from the work: the best one it has counts. */
 export const independentReview = evaluator((evidence) => ({
-  unverifiedSessions: evidence.unverifiedSessions(), builders: evidence.builders(), reviewers: askedReviews(evidence),
-}), ({ unverifiedSessions, builders, reviewers }, { ref, stageName }) => {
+  synced: evidence.synced(), unverifiedSessions: evidence.unverifiedSessions(), builders: evidence.builders(), reviewers: askedReviews(evidence),
+}), ({ synced, unverifiedSessions, builders, reviewers }, { ref, stageName }) => {
+  if (!synced) return notSynced(ref);
   if (reviewers === null) return cannotReadReviewers(stageName);
-  const verdicts = reviewers.map((reviewer): GateVerdict => {
+  if (builders === null) return cannotReadWork(ref);
+  return together(reviewers.map((reviewer): GateVerdict => {
     const { id, name, independence, reviews } = reviewer;
     if (reviews.length === 0) return missing(`${name} has recorded no review since ${ref} came to ${stageName}: ${recordReview(ref, id)}`);
     if (independence === "none") return met(`${name} reviewed it.`);
+    if (independence !== "session" && independence !== "provider") return unverifiable(`This Staple does not know what the review by ${name} has to be apart from. Update Staple.`);
     const provider = independence === "provider";
     const found = howApart(reviewer, builders);
     const from = provider ? "another provider" : "another session";
@@ -215,12 +235,7 @@ export const independentReview = evaluator((evidence) => ({
         ? { ...met(`${name} reviewed it. Nothing shows that it was ${from}, which this workspace allows.`), unverified: true }
         : unverifiable(`Nothing shows that the review by ${name} comes from ${from} than the work. Review it from an agent whose harness reports its session, or ask a person to allow it (flows.unverifiedSessions).`);
     }
-  });
-  const state = (["missing", "unverifiable"] as const).find((each) => verdicts.some((verdict) => verdict.state === each)) ?? "met";
-  return {
-    state, message: verdicts.filter((verdict) => verdict.state !== "met" || state === "met").map(({ message }) => message).join(" ") || "The stage asks for no reviewer.",
-    ...(state === "met" && verdicts.some(({ unverified }) => unverified) ? { unverified: true as const } : {}),
-  };
+  }), "The stage asks for no reviewer.");
 });
 
 export const findingsClassified = evaluator((evidence) => ({ reviews: evidence.declaredFindings() }), ({ reviews }, { ref }) => {
@@ -244,20 +259,22 @@ export const findingsClassified = evaluator((evidence) => ({ reviews: evidence.d
   ].join(" "));
 });
 
-/** The one opened for the branch: a live one before a merged one, and the newest of those. One closed without merging is no longer it. */
-function onBranch(branch: string | null, linked: readonly PullRequestFact[]): PullRequestFact | undefined {
+/** The ones opened for the branch: every live one, or where there is none the newest that was merged. One closed without merging is no longer one. */
+function onBranch(branch: string | null, linked: readonly PullRequestFact[]): PullRequestFact[] {
   const own = linked.filter((each) => branch !== null && each.branch === branch && each.state !== "closed");
-  return own.filter((each) => each.state !== "merged").at(-1) ?? own.at(-1);
+  const live = own.filter((each) => each.state !== "merged");
+  return live.length ? live : own.slice(-1);
 }
 const unread = (linked: readonly PullRequestFact[]): string[] => linked.filter((each) => each.branch === null).map(({ key }) => key);
 const discover = (ref: string) => `staple integrations discover --ref ${ref}`;
 const noPullRequest = (ref: string, branch: string) => `No pull request on ${branch} is linked to ${ref}. Open one, then link it: ${discover(ref)}`;
+/** Its branch is unknown, so it may be on the ticket's. */
 const noCopy = (ref: string, keys: readonly string[]) => `There is no copy of ${listed(keys)} on this computer that names its branch. Read it where the provider is connected: ${discover(ref)}`;
 
 export const prLinked = evaluator((evidence) => {
   const branch = evidence.branch();
   const linked = evidence.pullRequests();
-  const pr = onBranch(branch, linked);
+  const pr = onBranch(branch, linked).at(-1);
   return { branch, pr: pr?.url ?? null, key: pr?.key ?? null, unread: unread(linked) };
 }, ({ branch, key, unread }, { ref }) => {
   if (branch === null) return missing(nameBranch(ref));
@@ -270,26 +287,37 @@ const age = (minutes: number): string =>
 
 const tooOld = (ref: string, key: string, minutes: number): string => `The copy of ${key} here is ${age(minutes)} old, too old to go by. Read it again: ${discover(ref)}`;
 
+const UNKNOWN_CHECKS: Readonly<Record<string, string>> = {
+  none: "No check ran on",
+  unreadable: "The connection to the provider may not read the checks on",
+};
+
+/** Of every pull request {@link onBranch} finds: one that passes does not speak for another. */
 export const checksPassing = evaluator((evidence) => {
   const branch = evidence.branch();
   const linked = evidence.pullRequests();
-  const pr = onBranch(branch, linked);
   return {
-    branch, pr: pr?.url ?? null, key: pr?.key ?? null, merged: pr?.state === "merged", headSha: pr?.headSha ?? null,
-    state: pr?.checks?.state ?? null, failing: pr?.checks?.failing ?? [], fetchedAt: pr?.fetchedAt ?? null, staleMinutes: pr?.staleMinutes ?? null,
+    branch,
+    prs: onBranch(branch, linked).map(({ url, key, state, headSha, checks, noChecks, fetchedAt, staleMinutes }) =>
+      ({ pr: url, key, merged: state === "merged", headSha, state: checks?.state ?? null, failing: checks?.failing ?? [], noChecks, fetchedAt, staleMinutes })),
     unread: unread(linked),
   };
-}, ({ branch, key, merged, headSha, state, failing, staleMinutes, unread }, { ref }) => {
+}, ({ branch, prs, unread }, { ref }) => {
   if (branch === null) return missing(nameBranch(ref));
-  if (key === null) return unread.length ? unverifiable(noCopy(ref, unread)) : missing(noPullRequest(ref, branch));
-  if (staleMinutes !== null) return unverifiable(tooOld(ref, key, staleMinutes));
-  const head = `${key} at ${headSha!.slice(0, 7)}`;
-  switch (state) {
-    case "passing": return met(`Every check on ${head} passes.`);
-    case "failing": return missing(`Failing on ${head}: ${listed(failing)}. Fix ${failing.length === 1 ? "it" : "them"} and push.`);
-    case "pending": return missing(`Checks are still running on ${head}. Wait for them.`);
-    default: return unverifiable(merged ? `${key} is merged, and its checks are read only until then.` : `No check is known on ${head}. Once one has run, read it again: ${discover(ref)}`);
-  }
+  if (prs.length === 0 && unread.length === 0) return missing(noPullRequest(ref, branch));
+  return together([
+    ...prs.map(({ key, headSha, state, failing, noChecks, staleMinutes }): GateVerdict => {
+      if (staleMinutes !== null) return unverifiable(tooOld(ref, key, staleMinutes));
+      const head = `${key} at ${headSha!.slice(0, 7)}`;
+      switch (state) {
+        case "passing": return met(`Every check on ${head} passes.`);
+        case "failing": return missing(failing.length ? `Failing on ${head}: ${listed(failing)}. Fix ${failing.length === 1 ? "it" : "them"} and push.` : `A check fails on ${head}. Fix it and push.`);
+        case "pending": return missing(`Checks are still running on ${head}. Wait for them.`);
+        default: return unverifiable(`${UNKNOWN_CHECKS[noChecks ?? ""] ?? "The copy here has no checks for"} ${head}. Once one can be read, look again: ${discover(ref)}`);
+      }
+    }),
+    ...(unread.length ? [unverifiable(noCopy(ref, unread))] : []),
+  ], "");
 });
 
 export const criteriaMarked = evaluator((evidence) => evidence.criteria(), ({ met: marked, total, unmet }, { ref }) => {
@@ -309,8 +337,10 @@ export const personDecision = evaluator((evidence) => ({ owner: String(evidence.
  * The last word of each reviewer counts, and one written apart from the work is only taken back by
  * another written as far apart, so nobody passes their own work over somebody else's changes.
  */
-export const reviewersPass = evaluator((evidence) => ({ builders: evidence.builders(), reviewers: askedReviews(evidence) }), ({ builders, reviewers }, { ref, stageName }) => {
+export const reviewersPass = evaluator((evidence) => ({ synced: evidence.synced(), builders: evidence.builders(), reviewers: askedReviews(evidence) }), ({ synced, builders, reviewers }, { ref, stageName }) => {
+  if (!synced) return notSynced(ref);
   if (reviewers === null) return cannotReadReviewers(stageName);
+  if (builders === null) return cannotReadWork(ref);
   const open = reviewers.flatMap((reviewer): string[] => {
     const { id, name, independence, reviews } = reviewer;
     const found = howApart(reviewer, builders);
@@ -327,7 +357,7 @@ export const reviewersPass = evaluator((evidence) => ({ builders: evidence.build
 export const pullRequestMerged = evaluator((evidence) => {
   const branch = evidence.branch();
   const linked = evidence.pullRequests();
-  const pr = onBranch(branch, linked);
+  const pr = onBranch(branch, linked).at(-1);
   return {
     branch, pr: pr?.url ?? null, key: pr?.key ?? null, headSha: pr?.headSha ?? null, state: pr?.state ?? null,
     fetchedAt: pr?.fetchedAt ?? null, staleMinutes: pr?.staleMinutes ?? null, unread: unread(linked),

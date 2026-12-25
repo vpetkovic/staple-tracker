@@ -69,7 +69,17 @@ it("the same evidence, recorded on two devices, is the same bytes on both and on
     "worklog-current": "met", "branch-set": "met", "plan-present": "met", "check-evidence": "met", "criteria-marked": "met", "pr-linked": "missing",
   });
 
-  walkTo(a.store, ticket, "security", { source: claude("builder") });
+  // Handed to a second builder on the other device: both did the work, on every device.
+  a.store.releaseIssue(ticket, "bot");
+  await a.sync();
+  await b.sync();
+  b.use();
+  b.store.checkoutIssue(ticket, "second", undefined, { attempt: identityOptions({}, claude("second")), stamp: () => sessionStamp(claude("second")) });
+  await b.sync();
+  await a.sync();
+  a.use();
+  writeCheckpoint(a.store, ticket, { done: "built", next: "review", filesTouched: "a.ts" }, "second");
+  walkTo(a.store, ticket, "security", { source: claude("second"), actor: "second" });
   await a.sync();
   await b.sync();
   b.use();
@@ -78,6 +88,8 @@ it("the same evidence, recorded on two devices, is the same bytes on both and on
   b.store.setSetting("flows.floor", { review: ["criteria-marked"] }, "sam", { via: "cli" });
   const reviewed = await sameEverywhere(ticket, b, a);
   expect(reviewed).toMatchObject({ passed: true, stage: "security", reviewIds: [id], ticket: { labels: ["a", "b"] } });
+  const { builders } = reviewed.gates.find(({ gate }) => gate === "independent-review")!.facts as { builders: Array<{ process: string }> };
+  expect(builders.map(({ process }) => process)).toEqual(["builder-program", "second-program"]);
   expect(reviewed.gates.at(-1)).toMatchObject({ gate: "criteria-marked", floor: true });
 }, 60_000);
 

@@ -121,9 +121,9 @@ describe("the first claim under a flow", () => {
       expect(state(issue)).toMatchObject({ flowStage: "build", flowRound: 1, flowStateVersion: 1 });
       expect(history(issue)).toMatchObject([{ kind: "enter", stage: "build", detail }]);
     }
-    // It is on it already: a later claim adds nothing.
+    // It is on it already: a later claim is a line of its own.
     store.checkoutIssue(reviewed.id, "other", ["in_review"]);
-    expect(kinds(reviewed)).toEqual(["enter"]);
+    expect(kinds(reviewed)).toEqual(["enter", "claim"]);
   });
 
   it("is not a parent's, whose status its tickets give it", () => {
@@ -196,7 +196,8 @@ describe("what happens to a ticket outside its flow", () => {
     expect(last()).toMatchObject({ kind: "release", stage: "build", round: 1, stateVersion: 1, actor: "bot", detail: { from: "in_progress", to: "todo", holder: "bot" } });
     store.checkoutIssue(issue.id, "other");
     expect(held()).toEqual(before);
-    expect(kinds(issue)).toEqual(["enter", "release"]);
+    expect(kinds(issue)).toEqual(["enter", "release", "claim"]);
+    expect(last()).toMatchObject({ kind: "claim", stage: "build", round: 1, actor: "other" });
   });
 
   it("reads in the order it happened, however fast it does", () => {
@@ -217,8 +218,8 @@ describe("what happens to a ticket outside its flow", () => {
     store.updateIssue(issue.id, { status: "done" }, "sam");
     const lines = kinds(issue).length;
     store.checkoutIssue(issue.id, "other", ["done"]);
-    expect(kinds(issue)).toHaveLength(lines + 1);
-    expect(last()).toMatchObject({ kind: "override", actor: "other", detail: { from: "done", to: "in_progress", toCategory: "active", holder: null } });
+    expect(kinds(issue).slice(lines)).toEqual(["override", "claim"]);
+    expect(history(issue).at(-2)).toMatchObject({ kind: "override", actor: "other", detail: { from: "done", to: "in_progress", toCategory: "active", holder: null } });
   });
 
   it("names the session its holder worked in, not one that coordinated", () => {
@@ -233,7 +234,9 @@ describe("what happens to a ticket outside its flow", () => {
   it("logs a steal and a stale release as the holder's release, by whoever did it", () => {
     const before = held();
     store.checkoutIssue(issue.id, "thief", undefined, { stealIfIdleSeconds: 0 });
-    expect(last()).toMatchObject({ kind: "release", actor: "thief", detail: { from: "in_progress", to: "in_progress", holder: "bot" } });
+    expect(history(issue).slice(-2)).toMatchObject([
+      { kind: "release", actor: "thief", detail: { from: "in_progress", to: "in_progress", holder: "bot" } }, { kind: "claim", actor: "thief" },
+    ]);
     store.releaseIssue(issue.id, "sweeper", { ifIdleSeconds: 0 });
     expect(last()).toMatchObject({ kind: "release", actor: "sweeper", detail: { holder: "thief" } });
     expect(held()).toEqual(before);
@@ -265,20 +268,25 @@ describe("what happens to a ticket outside its flow", () => {
     store.checkoutIssue(issue.id, "other");
     expect(held()).toEqual(before);
     store.updateIssue(issue.id, { status: "done" }, "other");
-    expect(kinds(issue)).toEqual(["enter", "override", "override", "override", "override"]);
+    expect(kinds(issue)).toEqual(["enter", "override", "override", "override", "claim", "override"]);
     expect(held()).toEqual(before);
   });
 
-  it("logs a gate parking it and the answer, on a ticket that has work beneath it", () => {
+  it("takes no parent gate, which would ask again what its flow decides", () => {
     ticket({ title: "Child", parent: issue.id });
-    store.gateIssue(issue.id, { owner: "sam" }, "bot");
-    expect(last()).toMatchObject({ kind: "release", detail: { to: "awaiting_approval", holder: "bot" } });
-    store.requestChanges(issue.id, { comment: "Not yet" }, "sam");
-    store.gateIssue(issue.id, { owner: "sam" }, "bot");
-    store.approveGate(issue.id, {}, "sam");
-    expect(history(issue).slice(2)).toMatchObject([
-      { kind: "override", actor: "sam", detail: { to: "todo" } }, { kind: "override", actor: "bot", detail: { to: "awaiting_approval" } }, { kind: "override", actor: "sam" },
-    ]);
+    const elsewhere = new RegExp(`${issue.identifier} is on a flow, which says who approves it.*staple flow record ${issue.identifier}`);
+    expect(() => store.gateIssue(issue.id, { owner: "sam" }, "bot")).toThrow(elsewhere);
+    expect(() => store.approveGate(issue.id, {}, "sam")).toThrow(elsewhere);
+    expect(() => store.requestChanges(issue.id, { comment: "Not yet" }, "sam")).toThrow(elsewhere);
+    expect(kinds(issue)).toEqual(["enter"]);
+  });
+
+  it("opens to be worked when a gate it had before it was put on a flow is answered, whatever its children did", () => {
+    const child = ticket({ title: "Child", parent: issue.id });
+    store.db.prepare("UPDATE issues SET status = 'awaiting_approval', checkout_agent = NULL, checkout_at = NULL, gate_state = 'pending', gate_owner = 'sam' WHERE id = ?").run(issue.id);
+    store.updateIssue(child.id, { status: "done" }, "sam", undefined, { person: { via: "cli" } });
+    expect(store.approveGate(issue.id, {}, "sam").status).toBe("todo");
+    expect(last()).toMatchObject({ kind: "override", actor: "sam", detail: { to: "todo" } });
   });
 
   it("writes no line for an edit that moves nothing", () => {

@@ -12,6 +12,7 @@ import { readFlows, writeFlows, type FlowActor } from "../src/core/flow-actions.
 import { flowVersions, stageHistory, ticketFlowState } from "../src/core/flow-records.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
+import { evaluateStageGates } from "../src/core/stage-gates.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { differences, stateOf } from "./fixtures/synchronized-state.js";
 import { ENDPOINT, Fleet, type Machine } from "./fixtures/sync-machines.js";
@@ -81,7 +82,7 @@ async function expectConverged(server: FakeSyncServer, repo: string, ticket: str
 type Step = (machine: Machine, ticket: string) => unknown;
 const LIFE: Array<[string, Step, string[]]> = [
   ["a release", (m, t) => m.store.releaseIssue(t, "bot"), ["enter", "release"]],
-  ["a steal", (m, t) => m.store.checkoutIssue(t, "thief", undefined, { stealIfIdleSeconds: 0 }), ["enter", "release"]],
+  ["a steal", (m, t) => m.store.checkoutIssue(t, "thief", undefined, { stealIfIdleSeconds: 0 }), ["enter", "release", "claim"]],
   ["the holder blocking it", (m, t) => m.store.updateIssue(t, { status: "blocked" }, "bot"), ["enter", "release"]],
   ["a dependency", (m, t) => m.store.setBlockedBy(t, [m.store.createIssue({ title: "First" }).id], "sam"), ["enter"]],
   ["a cancel", (m, t) => m.store.updateIssue(t, { status: "cancelled" }, "sam"), ["enter", "override"]],
@@ -89,7 +90,7 @@ const LIFE: Array<[string, Step, string[]]> = [
     m.store.updateIssue(t, { status: "cancelled" }, "sam");
     m.store.updateIssue(t, { status: "todo" }, "sam");
     m.store.checkoutIssue(t, "other");
-  }, ["enter", "override", "override"]],
+  }, ["enter", "override", "override", "claim"]],
   ["a new parent", (m, t) => m.store.updateIssue(t, { parent: m.store.createIssue({ title: "Epic", kind: "epic" }).id }, "sam"), ["enter"]],
   ["another task type", (m, t) => m.store.updateIssue(t, { kind: "bug" }, "sam"), ["enter"]],
   ["a person finishing it past the flow", (m, t) => m.store.updateIssue(t, { status: "done" }, "sam"), ["enter", "override"]],
@@ -181,6 +182,8 @@ describe("moving a ticket to another version", () => {
       await sync(a, b, a);
       const fresh = await expectConverged(server, repo, ticket, a, b);
       expect(place(fresh, ticket)).toMatchObject({ flowStage: "checks", flowStateVersion: 3 });
+      expect(stageHistory(fresh.db, ticket).at(-1)).toMatchObject({ kind: "move", stage: "make", toStage: "checks", stateVersion: 3, actor: "sam", detail: { settled: true, holder: "bot" } });
+      for (const machine of [a, b, fresh]) expect(evaluateStageGates(machine.store, ticket), machine.label).toMatchObject({ stage: "checks", since: expect.any(String) });
       expect(status(fresh, ticket)).toBe("in_progress");
       expect([...listConflicts(a.db), ...listConflicts(b.db)]).toEqual([]);
     }, 60_000);
@@ -199,6 +202,22 @@ describe("moving a ticket to another version", () => {
       expect([...listConflicts(a.db), ...listConflicts(b.db)]).toEqual([]);
     }, 60_000);
   }
+
+  it("has a line for where it is after two devices decided a contested place apart", async () => {
+    const { server, repo, a, b, flow, ticket, ref } = await twoDevices();
+    publish(a, flow, rebuilt);
+    await sync(a, b);
+    write(a, "move", { version: "2", moves: [{ ref, stage: "make", stateVersion: 1 }] });
+    write(b, "move", { version: "2", moves: [{ ref, stage: "checks", stateVersion: 1 }] });
+    await sync(a, b, a);
+    for (const machine of [a, b]) {
+      machine.use();
+      resolveConflict(machine.db, { id: listConflicts(machine.db)[0]!.id, choice: "local", actor: "sam", person: { via: "cli" } });
+    }
+    await sync(b, a, b);
+    const fresh = await expectConverged(server, repo, ticket, a, b);
+    for (const machine of [a, b, fresh]) expect(evaluateStageGates(machine.store, ticket)!.since, machine.label).not.toBeNull();
+  }, 60_000);
 
   it("tells a holder on another device", async () => {
     const { a, b, flow, ticket, ref } = await twoDevices();

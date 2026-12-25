@@ -129,6 +129,42 @@ it("a block at the cap, and the round a person allows on another device, reach e
   expect(outcomes(fresh, ticket)).toEqual(["enter   bot", "outcome done checks bot", "cap fail  bot", "cap  build sam"]);
 }, 60_000);
 
+it.each(["a", "b"] as const)("a status contested on a ticket on a flow is a person's to settle, and one on no flow is anybody's (%s first)", async (first) => {
+  const { a, b, ticket } = await twoDevices();
+  a.use();
+  const plain = a.store.createIssue({ title: "On no flow", kind: "epic" }).id;
+  await record(a, ticket, "done");
+  await sync(a, b);
+  for (const id of [ticket, plain]) for (const [machine, status] of [[a, "cancelled"], [b, "done"]] as const) {
+    machine.use();
+    machine.store.updateIssue(id, { status }, "sam");
+  }
+  await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
+  const held = listConflicts(b.db).filter(({ field }) => field === "status");
+  expect(held.map(({ entityId }) => entityId).sort()).toEqual([ticket, plain].sort());
+  b.use();
+  const settle = (id: string, person?: { via: string }) => resolveConflict(b.db, { id: held.find(({ entityId }) => entityId === id)!.id, choice: "local", actor: "bot", person });
+  expect(() => settle(ticket)).toThrow(/^Only a person can settle where a ticket on a flow stands: .*--person/);
+  expect(settle(plain).changed).toBe(true);
+  expect(settle(ticket, { via: "cli" }).changed).toBe(true);
+}, 60_000);
+
+it.each(["a", "b"] as const)("a finished ticket reopened on one device is at the stage it is worked from on every one (%s first)", async (first) => {
+  const { server, repo, a, b, ticket } = await twoDevices();
+  await record(a, ticket, "done");
+  await record(a, ticket, "pass");
+  await record(a, ticket, "pass", SAM);
+  await sync(a, b);
+  b.use();
+  b.store.updateIssue(ticket, { status: "todo" }, "sam");
+  a.use();
+  a.store.updateIssue(ticket, { priority: "high" }, "sam");
+  await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
+  const fresh = await expectConverged(server, repo, ticket, a, b);
+  expect(place(fresh, ticket)).toMatchObject({ flowStage: "checks", flowRound: 1 });
+  expect(held(fresh, ticket).status).toBe("todo");
+}, 60_000);
+
 describe.each(["a", "b"] as const)("two devices that record different outcomes apart, %s landing first", (first) => {
   it("hold one conflict on the place, both lines, and the pair a person picks", async () => {
     const { server, repo, a, b, ticket } = await twoDevices();
@@ -150,6 +186,26 @@ describe.each(["a", "b"] as const)("two devices that record different outcomes a
     await sync(a, b, a);
     const fresh = await expectConverged(server, repo, ticket, a, b);
     expect([place(fresh, ticket).flowStage, held(fresh, ticket).status]).toEqual(["approval", "in_review"]);
+  }, 60_000);
+
+  it("keep the block at the cap from agents when a person settles on it", async () => {
+    const { server, repo, a, b, ticket } = await twoDevices();
+    await record(a, ticket, "done");
+    await sync(a, b);
+    await record(a, ticket, "pass");
+    await record(b, ticket, "fail");
+    await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
+    b.use();
+    resolveConflict(b.db, { id: listConflicts(b.db).find(({ field }) => field === "flow")!.id, choice: "local", actor: "sam", person: { via: "cli" } });
+    await sync(b, a, b);
+    const fresh = await expectConverged(server, repo, ticket, a, b);
+    for (const machine of [a, b, fresh]) {
+      machine.use();
+      expect([place(machine, ticket).flowStage, held(machine, ticket).status], machine.label).toEqual(["checks", "blocked"]);
+      expect(() => machine.store.checkoutIssue(ticket, "bot"), machine.label).toThrow(/is at its round cap/);
+    }
+    a.use();
+    expect(allowRound(a.store, ticket, SAM)).toMatchObject({ stage: { id: "build" }, round: 2, status: "todo" });
   }, 60_000);
 
   it("to different stages hold one conflict on the place, and the pair a person picks", async () => {

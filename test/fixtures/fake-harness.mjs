@@ -12,15 +12,18 @@ function run({ args, env, call }) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "inherit"] });
     let out = "";
+    const answered = () => out.split("\n").slice(0, -1).find((line) => line.includes('"id":2'));
     child.on("error", reject);
     child.stdout.on("data", (chunk) => {
       out += chunk;
-      const answer = call && out.split("\n").find((line) => line.includes('"id":2'));
-      if (!answer) return;
-      child.stdin.end();
-      resolve(JSON.parse(JSON.parse(answer).result.content[0].text));
+      if (call && answered()) child.stdin.end();
     });
-    child.on("close", () => (call ? reject(new Error(`no answer: ${out}`)) : resolve(JSON.parse(out))));
+    // Once it is gone, so the next step never meets the database it had open.
+    child.on("close", () => {
+      if (!call) return resolve(JSON.parse(out));
+      if (!answered()) return reject(new Error(`no answer: ${out}`));
+      resolve(JSON.parse(JSON.parse(answered()).result.content[0].text));
+    });
     if (!call) return child.stdin.end();
     const send = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
     send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "claude-code", version: "1" } } });

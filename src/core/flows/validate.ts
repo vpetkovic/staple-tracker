@@ -26,9 +26,12 @@ export interface FlowContext {
 /** Gate ids by stage kind. */
 export type GateFloor = Readonly<Record<string, readonly string[]>>;
 
+/** What the floor asks of a kind of stage. A kind is a word somebody wrote, so only the floor's own members count. */
+export const floorOf = (floor: GateFloor, kind: string): readonly string[] => (Object.hasOwn(floor, kind) ? floor[kind]! : []);
+
 /** The gates a stage has to have and does not: the mandatory ones and the floor's. */
-export function gatesBelow(stage: Stage, floor: GateFloor = {}): string[] {
-  const required = [...mandatoryGates(stage.kind).map((gate) => gate.id), ...(floor[stage.kind] ?? [])];
+export function gatesBelow(stage: StageBlock, floor: GateFloor = {}): string[] {
+  const required = [...mandatoryGates(stage.kind).map((gate) => gate.id), ...floorOf(floor, stage.kind)];
   return [...new Set(required)].filter((id) => !stage.gates.some((own) => own.kind === id));
 }
 

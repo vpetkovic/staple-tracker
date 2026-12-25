@@ -1010,7 +1010,8 @@ export const action = <T = unknown>(target: { ws?: string; ref?: string; actor?:
   const body =
     (payload.type === "create" || payload.type === "update") && payload.paths !== undefined
       ? { actor: "ui", ...target, ...payload, paths: payload.paths ?? [] }
-      : { actor: "ui", ...target, ...payload };
+      // Whoever's name it carries, a status set on the page is a person's own decision.
+      : { actor: "ui", ...target, ...payload, ...(payload.type === "status" ? { person: true } : {}) };
   return postJson<T>("/api/action", body);
 };
 
@@ -1035,7 +1036,7 @@ export const batchAction = (items: ReadonlyArray<{ ws: string; ref: string }>, o
   request<BatchResult>("/api/batch", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ actor: actor ?? "ui", items, ...op }),
+    body: JSON.stringify({ actor: actor ?? "ui", person: true, items, ...op }),
   });
 
 /**

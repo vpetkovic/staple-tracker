@@ -80,7 +80,7 @@ import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates, type Coordin
 import { markAnyCriterion, reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
 import { retractAction } from "./core/coordination/retract.js";
-import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
+import { answerRefs } from "./core/coordination/verify.js";
 import type { UpdateIssueInput, WorkspaceStore } from "./core/store.js";
 import { requireMineLens, splitMine } from "./core/cloud/member-lens.js";
 import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
@@ -92,6 +92,7 @@ import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
 import { criteriaMarks, criterionLine, type CriteriaCheck } from "./core/criterion-marks.js";
 import type { CriterionVerdict } from "./core/milestone-goal.js";
 import { flowDecides } from "./core/flow-guard.js";
+import type { FlowActor } from "./core/flow-actions.js";
 import type { RecordedOutcome } from "./core/flow-outcomes.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 
@@ -668,25 +669,32 @@ async function completeWithHub(
   status: IssueStatus,
   comment?: string,
   estimatedSeconds?: number | null,
-  actor: string = agentName(),
+  by: FlowActor = { actor: agentName() },
   attempt?: AttemptOptions,
   behindReason?: string,
   paths?: string[],
 ) {
-  if (store.categoryOf(status) === "done") await primeReviewContext(store, ref);
-  const completion = await checkCompletion(store, ref, status, behindReason);
-  const updated = await writeStatus(store, ref, { status, comment, paths, ...completion, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) }, actor, attempt);
-  if (store.isResolvedStatus(updated.status)) notifyHubResolvedSafe(store.slug, updated.identifier);
+  if (store.categoryOf(status) === "done" && !flowDecides(store, { ref, status }, by)) await primeReviewContext(store, ref);
+  const updated = await writeStatus(store, ref, { status, comment, paths, behindReason, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) }, by, attempt);
+  notifyHubResolvedSafe(store.slug, updated.identifier);
   return updated;
 }
 
 /** A status write, through the ticket's flow when it is on one: the outcome it then was is beside the issue. */
-async function writeStatus(store: WorkspaceStore, ref: string, patch: UpdateIssueInput, actor: string, attempt?: AttemptOptions): Promise<Issue & { flowOutcome?: RecordedOutcome }> {
+async function writeStatus(store: WorkspaceStore, ref: string, patch: UpdateIssueInput, by: FlowActor, attempt?: AttemptOptions): Promise<Issue & { flowOutcome?: RecordedOutcome }> {
   const { throughFlow } = await import("./core/flow-guard.js");
   const { cliRecorder } = await import("./commands/flow-outcome.js");
-  const { written, outcome } = await throughFlow(store, { ref, status: patch.status, note: patch.comment, behindReason: patch.behindReason }, cliRecorder(store, actor),
-    (flow) => store.updateIssue(ref, { ...patch, ...flow.patch }, actor, attempt, flow.internal));
+  const { written, outcome } = await throughFlow(store, { ref, status: patch.status, note: patch.comment, behindReason: patch.behindReason }, { ...cliRecorder(store, by.actor), person: by.person },
+    (flow) => store.updateIssue(ref, { ...patch, ...flow.patch }, by.actor, attempt, flow.internal));
   return outcome ? { ...written, flowOutcome: outcome } : written;
+}
+
+/** Who a status write is from: a person deciding with `--person`, under their own name. */
+async function deciding({ agent, person }: { agent?: string; person?: boolean }): Promise<FlowActor> {
+  if (!person) return { actor: agentName(agent) };
+  const { writer } = await import("./commands/plan.js");
+  const { actor, options } = writer(true);
+  return { actor, person: options.person };
 }
 
 /** The issue a status write left, and the outcome it was on the ticket's flow. */
@@ -1353,12 +1361,12 @@ Flow
               local blocker, a gate or a live claim. A predicted overlap under
               queue.overlapPolicy = hold also exits 10 (detail.code overlap_hold)
               and needs a person to authorize --override -m <why>
-  done <ref> [--agent A] [-m comment] [--behind-reason <why>]
+  done <ref> [--agent A|--person] [-m comment] [--behind-reason <why>]
               complete and notify dependents. When behind a source, explain why
               with --behind-reason or use the -m comment as the reason
   update <ref> [--paths p1,p2] [--status <status>] [--behind-reason <why>]
-  cancel <ref> [--agent A] [-m comment]
-  status <ref> <status> [--agent A] [--estimate <dur>|--no-estimate]
+  cancel <ref> [--agent A|--person] [-m comment]
+  status <ref> <status> [--agent A|--person] [--estimate <dur>|--no-estimate]
               any status, guards enforced; --estimate/--no-estimate re-record
               the estimate in the same write as the move
   estimate <ref> <dur> | estimate <ref> --clear   [--agent A]
@@ -2472,18 +2480,19 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, "behind-reason": { type: "string" }, agent: { type: "string" }, message: { type: "string", short: "m" }, ...ATTEMPT_OPEN_OPTIONS, ...ATTEMPT_END_OPTIONS },
+        options: { ...common, "behind-reason": { type: "string" }, agent: { type: "string" }, person: { type: "boolean" }, message: { type: "string", short: "m" }, ...ATTEMPT_OPEN_OPTIONS, ...ATTEMPT_END_OPTIONS },
       });
       const ref = requireRef(positionals[0], command);
       const { store } = getStore(values);
-      if (command === "done" && !flowDecides(store, ref, "done", agentName(values.agent))) assertHandoffWorklog(store, ref, agentName(values.agent), "done");
+      const by = await deciding(values);
+      if (command === "done" && !flowDecides(store, { ref, status: "done" }, by)) assertHandoffWorklog(store, ref, by.actor, "done");
       const issue = await completeWithHub(
         store,
         ref,
         command === "done" ? "done" : "cancelled",
         values.message,
         undefined,
-        agentName(values.agent),
+        by,
         attemptOptionsFrom(values),
         values["behind-reason"] ?? values.message,
       );
@@ -2503,6 +2512,7 @@ async function main() {
         options: {
           ...common,
           agent: { type: "string" },
+          person: { type: "boolean" },
           status: { type: "string" },
           paths: { type: "string", multiple: true },
           "behind-reason": { type: "string" },
@@ -2542,17 +2552,18 @@ async function main() {
        */
       const estimatedSeconds = estimateOption(values.estimate, values["no-estimate"]);
       const attempt = attemptOptionsFrom(values);
-      if (!flowDecides(store, positionals[0]!, target, agentName(values.agent))) assertHandoffStatus(store, positionals[0]!, target, agentName(values.agent));
+      const by = await deciding(values);
+      if (!flowDecides(store, { ref: positionals[0]!, status: target }, by)) assertHandoffStatus(store, positionals[0]!, target, by.actor);
       const issue =
         // By category, as MCP does: a workspace's own finished status wakes its dependents too.
         store.isResolvedStatus(target)
-          ? await completeWithHub(store, positionals[0]!, target, values.message, estimatedSeconds, agentName(values.agent), attempt,
+          ? await completeWithHub(store, positionals[0]!, target, values.message, estimatedSeconds, by, attempt,
               values["behind-reason"] ?? values.message, paths)
           : await writeStatus(
               store,
               positionals[0]!,
               { status: target, paths, comment: values.message, ...(estimatedSeconds === undefined ? {} : { estimatedSeconds }) },
-              agentName(values.agent),
+              by,
               attempt,
             );
       if (values.json) {
@@ -2768,11 +2779,7 @@ async function main() {
         break;
       }
       assertHandoffStatus(store, ref, "blocked", agentName());
-      const issue = store.updateIssue(
-        ref,
-        { status: "blocked", unblockOwner: values.owner, unblockAction: values.action },
-        agentName(),
-      );
+      const issue = await writeStatus(store, ref, { status: "blocked", unblockOwner: values.owner, unblockAction: values.action }, { actor: agentName() });
       if (values.json) {
         outJson(issue);
         break;

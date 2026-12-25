@@ -15,7 +15,7 @@ import { integrationsOf } from "./branch.js";
 import { writer } from "./plan.js";
 
 const USAGE = {
-  record: "staple flow record <ref> <outcome> [-m TEXT] [--person]",
+  record: "staple flow record <ref> <outcome> [-m TEXT] [--person [--allow-round]]",
   "allow-round": "staple flow allow-round <ref> [-m TEXT] --person",
 } as const;
 export type FlowOutcomeVerb = keyof typeof USAGE;
@@ -28,7 +28,7 @@ export async function runFlowOutcomeCommand(verb: FlowOutcomeVerb, rest: string[
   const { values, positionals } = parseArgs({
     args: rest, allowPositionals: true,
     options: {
-      db: { type: "string" }, ws: { type: "string" }, agent: { type: "string" }, json: { type: "boolean" }, person: { type: "boolean" }, "ack-renumber": { type: "boolean" },
+      db: { type: "string" }, ws: { type: "string" }, agent: { type: "string" }, json: { type: "boolean" }, person: { type: "boolean" }, "allow-round": { type: "boolean" }, "ack-renumber": { type: "boolean" },
       message: { type: "string", short: "m" },
     },
   });
@@ -36,6 +36,7 @@ export async function runFlowOutcomeCommand(verb: FlowOutcomeVerb, rest: string[
   const needed = verb === "record" ? [ref, outcome] : [ref];
   if (needed.some((word) => !word?.trim())) throw new StapleError("validation", `staple flow ${verb} needs ${verb === "record" ? "a ticket and an outcome" : "a ticket"}: ${USAGE[verb]}`);
   if (extra.length || (verb !== "record" && outcome !== undefined)) throw new StapleError("validation", `staple flow ${verb} takes fewer words: ${USAGE[verb]}. Say why with -m "...".`);
+  if (verb !== "record" && values["allow-round"]) throw new StapleError("validation", `--allow-round goes with staple flow record: ${USAGE.record}`);
   if (values["ack-renumber"]) acknowledgeRenumbers();
   const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
   const { actor, options } = writer(values.person);
@@ -45,7 +46,7 @@ export async function runFlowOutcomeCommand(verb: FlowOutcomeVerb, rest: string[
     const allowed = allowRound(store, ref!, by, values.message);
     return console.log(values.json ? JSON.stringify(allowed) : `${allowed.ref}  one more round · ${allowed.stage.name} · round ${allowed.round} of ${allowed.cap} · ${allowed.status}`);
   }
-  const { issue, outcome: recorded } = await recordOutcome(store, ref!, { outcome: outcome!, note: values.message }, by);
+  const { issue, outcome: recorded } = await recordOutcome(store, ref!, { outcome: outcome!, note: values.message, allowRound: values["allow-round"] }, by);
   if (store.isResolvedStatus(issue.status)) notifyHubResolvedSafe(store.slug, issue.identifier);
   if (values.json) return console.log(JSON.stringify(recorded));
   console.log(outcomeLines(recorded).join("\n"));

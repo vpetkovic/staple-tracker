@@ -2,17 +2,19 @@
  * Recording the outcome of the stage a ticket is in: `staple flow record`, `record_flow_outcome`, and
  * a status its holder writes that says the same (`flow-guard.ts`).
  *
+ * - **Where it goes.** The paths of that name are tried in order and the first whose conditions all
+ *   hold is taken. A condition this build cannot read refuses, before any path after it is tried. One
+ *   name can lead to paths of several kinds, so the rest is asked of the path that was taken.
  * - **Who.** The holder, where an agent works, checks or reviews. A person, with a `PersonDecision`,
  *   at a stage that waits on one. `merged` is a person's too, unless the flow lets an agent say it.
  * - **What holds it.** An outcome that sends the work on, or finishes the ticket as done, is held to
  *   every gate of the stage, the workspace's floor and its own checks (`registry.ts`). One that says
  *   the work is not done is held to the mandatory gates alone: a failed check has no passing run to
  *   show. All of them are judged and kept either way.
- * - **Where it goes.** The paths of that name are tried in order and the first whose conditions all
- *   hold is taken. A condition this build cannot read refuses, before any path after it is tried.
  * - **Rounds.** An outcome that counts one begins the next. At the cap the ticket takes the stage's
  *   `escalate` path instead, or is blocked on the flow's escalation owner until a person allows one
- *   more. One that finishes the ticket begins no round, so the cap does not stand in its way.
+ *   more, which one who sends the ticket back can do with it. One that finishes the ticket begins no
+ *   round, so the cap does not stand in its way.
  *
  * The place, the status, the note and the line of history are one mutation, judged inside it. A
  * refusal changes nothing of the ticket and is a line too, so every device can count it; the same
@@ -33,7 +35,7 @@ import type { IntegrationOperations } from "./integrations/operations.js";
 import type { SessionStamp } from "./session-identity.js";
 import { checkStageGates, evaluateStageGates, type GateResult, type StageEvaluation } from "./stage-gates.js";
 import type { PlanInternal, UpdateIssueInput, WorkspaceStore } from "./store.js";
-import { askedAtEntry, assertPlaceRead, factsOf, flowRow, readTicketFlow, readableFlow, type FlowRow, type TicketFlow } from "./ticket-flow.js";
+import { askedAtEntry, assertPlaceRead, capBlock, capWords, factsOf, flowRow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
 import { StapleError, type Issue, type StatusCategory } from "./types.js";
 
 export interface OutcomeInput {
@@ -42,6 +44,8 @@ export interface OutcomeInput {
   readonly note?: string | null;
   /** The ticket's `stateVersion` as it was read. A ticket that moved since is refused. */
   readonly stateVersion?: number;
+  /** A person sending the ticket back at the round cap allows it that round as well. */
+  readonly allowRound?: boolean;
   /** Why it is safe to finish behind a source. The note, when there is no other. */
   readonly behindReason?: string;
 }
@@ -99,6 +103,8 @@ interface OutcomePlace {
   readonly flow: Flow;
   readonly stage: StageBlock;
   readonly facts: TicketFacts;
+  /** It is blocked at its round cap, and waits on a person. */
+  readonly capped: CapBlock | null;
 }
 
 /** Null on no flow. A version this device cannot read is refused: nothing could be judged by it. */
@@ -111,7 +117,7 @@ export function outcomePlace(store: WorkspaceStore, issueId: string): OutcomePla
   if (!flow || !stage || stage.unknown) {
     throw new StapleError("unavailable", `This computer cannot read the stage ${row.identifier} is at in its flow. Sync, or update Staple, and try again.`, { ref: row.identifier, flowId: read.flow.flowId, versionId: read.flow.versionId });
   }
-  return { row, at: read.flow, flow, stage, facts: factsOf(row) };
+  return { row, at: read.flow, flow, stage, facts: factsOf(row), capped: capBlock(store, row) };
 }
 
 const nameOf = ({ id, name }: StageBlock): StageName => ({ id, name });
@@ -150,21 +156,21 @@ const choices = ({ identifier }: FlowRow, stage: StageBlock): string => {
 const isPersons = (stage: StageBlock): boolean => stage.kind === "person";
 const agentMerges = (flow: Flow): boolean => fieldValue(FLOW_FIELDS.find(({ key }) => key === "merge")!, flow.fields) === "agent-when-gates-pass";
 
-/** Why `by` may not record an outcome of `kind` here; null when they may. */
-function refusalOf({ row, flow, stage }: OutcomePlace, kind: string, { actor, person }: FlowActor): string | null {
+/** Why `by` may not record `name`, whose path is of `kind`, here; null when they may. */
+function refusalOf({ row, flow, stage, capped }: OutcomePlace, { name, kind }: Pick<OutcomeChoice, "name" | "kind">, { actor, person }: FlowActor): string | null {
   const ref = row.identifier;
-  const asPerson = (name: string) => `A person records it: staple flow record ${ref} ${name} --person`;
-  const words = [...new Set(stage.outcomes.filter((path) => path.kind === kind).map(outcomeName))];
+  const asPerson = `A person records it: staple flow record ${ref} ${name} --person`;
+  if (capped && !person) return capWords(ref, capped);
   if (kind === "merged") {
     if (person) return null;
-    if (!agentMerges(flow)) return `A person merges in this flow, so an agent cannot record that ${ref} is merged. ${asPerson(words[0] ?? kind)}`;
+    if (!agentMerges(flow)) return `A person merges in this flow, so an agent cannot record that ${ref} is merged. ${asPerson}`;
     // Nobody holds a ticket that waits on a person.
     if (isPersons(stage)) return row.checkout_agent === null || row.checkout_agent === actor ? null : `${row.checkout_agent} holds ${ref}.`;
   }
   if (isPersons(stage)) {
     if (person) return null;
     const owner = stage.unknown ? "" : String(stage.fields.owner ?? "").trim();
-    return `${ref} waits at ${stage.name} on a decision by ${owner || "a person"}. An agent cannot make it. ${asPerson(words[0] ?? kind)}`;
+    return `${ref} waits at ${stage.name} on a decision by ${owner || "a person"}. An agent cannot make it. ${asPerson}`;
   }
   if (row.checkout_agent === actor) return null;
   return row.checkout_agent === null ? `Nobody holds ${ref}. Claim it first: staple checkout ${ref}` : `${row.checkout_agent} holds ${ref}, and only its holder records what came of ${stage.name}.`;
@@ -184,9 +190,9 @@ export interface OutcomeChoice {
 export const outcomeChoices = (place: OutcomePlace, by: FlowActor): OutcomeChoice[] =>
   [...new Set(place.stage.outcomes.map(outcomeName))].map((name) => {
     const { path, tried } = route(place.stage.outcomes.filter((each) => outcomeName(each) === name), place.facts);
-    const { kind } = tried.at(-1)!;
-    const refusal = refusalOf(place, kind, by);
-    return { name, kind, to: place.flow.stages.find(({ id }) => id === path?.to) ?? null, refusal, person: refusal !== null && refusalOf(place, kind, { ...by, person: { via: "cli" } }) === null };
+    const meant = { name, kind: tried.at(-1)!.kind };
+    const refusal = refusalOf(place, meant, by);
+    return { ...meant, to: place.flow.stages.find(({ id }) => id === path?.to) ?? null, refusal, person: refusal !== null && refusalOf(place, meant, { ...by, person: { via: "cli" } }) === null };
   });
 
 /** One command to a line, those a person has to give marked so. */
@@ -224,30 +230,39 @@ export async function recordOutcome(store: WorkspaceStore, ref: string, input: O
 interface Plan {
   readonly place: OutcomePlace;
   readonly name: string;
+  /** The kind of the path that was matched, which says who may record it and what it is held to. */
+  readonly kind: string;
   readonly tried: readonly TriedPath[];
   /** The path the ticket takes; null when the cap blocks it. */
   readonly taken: Outcome | null;
   readonly target: StageBlock | null;
   readonly atCap: { readonly waitsOn: string | null; readonly to: string } | null;
   readonly round: number;
+  /** The rounds the ticket has, with the one allowed here. */
+  readonly cap: number | null;
   /** Why no path takes the ticket: the flow's answer to it, and not a fault of the call. */
   readonly refused: string | null;
 }
 
 /** Where an outcome leads, from what the ticket is now. Throws what is wrong with the call itself. */
-function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, stateVersion }: OutcomeInput, by: FlowActor): Plan {
+function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, stateVersion, allowRound: allow }: OutcomeInput, by: FlowActor): Plan {
   assertPlaceRead(store, issueId, { stateVersion });
   const place = outcomePlace(store, issueId)!;
   const { row, at, flow, stage } = place;
   const paths = pathsCalled(place, outcome);
   const name = outcomeName(paths[0]!);
-  const refusal = refusalOf(place, paths[0]!.kind, by);
-  if (refusal !== null) throw new StapleError("validation", refusal, { ref: row.identifier, stage: stage.id, outcome: name });
-  if (paths[0]!.kind === "send_back" && !note?.trim()) throw new StapleError("validation", `Say what has to change to send ${row.identifier} back: -m "<what>".`, { field: "note" });
-
   const first = route(paths, place.facts);
+  const { kind } = first.path ?? first.tried.at(-1)!;
+  const refusal = refusalOf(place, { name, kind }, by);
+  if (refusal !== null) throw new StapleError("validation", refusal, { ref: row.identifier, stage: stage.id, outcome: name });
+  if (kind === "send_back" && !note?.trim()) throw new StapleError("validation", `Say what has to change to send ${row.identifier} back: -m "<what>".`, { field: "note" });
+  if (allow) {
+    if (kind !== "send_back") throw new StapleError("validation", "Another round is allowed by a person, as they send the ticket back.", { field: "allowRound" });
+    assertAtCap(row.identifier, at);
+  }
+  const cap = at.cap === null ? null : at.cap + (allow ? 1 : 0);
   const end = (id: string | null | undefined) => flow.stages.find((each) => each.id === id) ?? null;
-  const base = { place, name, tried: first.tried, atCap: null, round: at.round };
+  const base = { place, name, kind, tried: first.tried, atCap: null, round: at.round, cap };
   if (!first.path || !end(first.path.to)) {
     const why = first.path || first.tried.some(({ holds }) => holds === null)
       ? `This Staple cannot read where ${name} leads from ${stage.name}. Update Staple.` : `No ${name} path out of ${stage.name} takes a ticket like ${row.identifier}: none of their conditions holds. A person changes the flow, or the ticket.`;
@@ -255,7 +270,7 @@ function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, st
   }
   const target = end(first.path.to)!;
   if (settingsOf(first.path).countsRound !== true || stageRole(target) === "exit") return { ...base, taken: first.path, target, refused: null };
-  if (at.cap === null || at.round < at.cap) return { ...base, taken: first.path, target, round: at.round + 1, refused: null };
+  if (cap === null || at.round < cap) return { ...base, taken: first.path, target, round: at.round + 1, refused: null };
 
   const escalated = route(stage.outcomes.filter(({ kind }) => kind === "escalate"), place.facts);
   const tried = [...first.tried, ...escalated.tried];
@@ -271,11 +286,11 @@ function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, st
  */
 export async function settleOutcome<T>(store: WorkspaceStore, issueId: string, input: OutcomeInput, by: OutcomeRecorder, write: (flow: OutcomeWrite) => T, asked?: string): Promise<{ written: T; outcome: RecordedOutcome }> {
   const note = noteIn(input.note);
+  const judging = ({ kind }: Plan) => ({ outcome: kind, ...(by.person ? { decision: { by: by.actor, person: by.person } } : {}) });
   const planned = planOutcome(store, issueId, input, by);
-  const decision = by.person ? { by: by.actor, person: by.person } : undefined;
-  const judging = { outcome: planned.tried[0]!.kind, ...(decision ? { decision } : {}) };
-  await checkStageGates(store, issueId, { ...judging, ...(by.operations ? { operations: by.operations() } : {}) });
-  const closes = planned.target && categoryAt(planned.target) === "done";
+  const first = (await checkStageGates(store, issueId, { ...judging(planned), ...(by.operations ? { operations: by.operations() } : {}) }))!;
+  // Only for an outcome that will land: its sources are read, and a refusal has no use for them.
+  const closes = planned.refused === null && planned.target && categoryAt(planned.target) === "done" && failing(planned, first).length === 0;
   if (closes) await primeReviewContext(store, issueId);
   const completion = closes ? await checkCompletion(store, issueId, store.primaryStatusFor("done"), input.behindReason ?? note ?? undefined) : {};
   const stamp = by.stamp?.();
@@ -283,7 +298,7 @@ export async function settleOutcome<T>(store: WorkspaceStore, issueId: string, i
   const settled = store.journaled(() => {
     // Again, in the mutation: much can have changed while it waited, and a move refuses it.
     const plan = planOutcome(store, issueId, { ...input, stateVersion: planned.place.at.stateVersion }, by);
-    const evaluation = evaluateStageGates(store, issueId, judging)!;
+    const evaluation = evaluateStageGates(store, issueId, judging(plan))!;
     const failed = failing(plan, evaluation);
     if (plan.refused !== null || failed.length) {
       writeRefusal(store, plan, evaluation, by, stamp, note);
@@ -303,9 +318,9 @@ function noteIn(note: string | null | undefined): string | null {
   return text === "" ? null : text;
 }
 
-function failing({ place, tried, taken, target }: Plan, { gates }: StageEvaluation): GateResult[] {
+function failing({ place, kind, target }: Plan, { gates }: StageEvaluation): GateResult[] {
   const open = gates.filter(({ state }) => state !== "met");
-  const forward = flowBlock("outcome", (taken ?? tried[0]!).kind)?.line === "forward" || (target !== null && categoryAt(target) === "done");
+  const forward = flowBlock("outcome", kind)?.line === "forward" || (target !== null && categoryAt(target) === "done");
   if (forward) return open;
   const mandatory = mandatoryGates(place.stage.kind).map(({ id }) => id);
   return open.filter(({ gate }) => mandatory.includes(gate));
@@ -348,23 +363,24 @@ function land<T>(
   store: WorkspaceStore, plan: Plan, evaluation: StageEvaluation, completion: OutcomeWrite["patch"], by: OutcomeRecorder,
   stamp: SessionStamp | undefined, note: string | null, write: (flow: OutcomeWrite) => T, asked: string | undefined,
 ): { written: T; outcome: RecordedOutcome } {
-  const { place, name, taken, target, atCap, round } = plan;
-  const { row, at, stage, facts } = place;
+  const { place, name, taken, target, atCap, round, cap } = plan;
+  const { row, at, stage } = place;
   const held = ticketFlowState(store.db, row.id)!;
-  const cap = at.cap;
+  const allowed = cap !== at.cap;
   const patch: OutcomeWrite["patch"] = target
     ? { status: statusFor(store, row, target, asked), ...completion }
     : { status: store.primaryStatusFor("blocked"), unblockOwner: atCap!.waitsOn, unblockAction: `Round ${at.round} of ${cap} ended at ${stage.name} with ${name}: allow one more round (staple flow allow-round ${row.identifier} --person) or take it over` };
   const written = write({ patch, internal: { flowOutcome: true } });
   // A block at the cap keeps the place and is written as one all the same: another device's outcome is
   // then decided against it with its status, and not against the status alone.
-  const now = setTicketFlow(store, row.id, { ...held, ...(target ? { flowStage: target.id, flowRound: round } : {}) }, held.flowStateVersion, by.actor);
+  const now = setTicketFlow(store, row.id, { ...held, ...(target ? { flowStage: target.id, flowRound: round } : {}), ...(allowed ? { flowCapExtra: (held.flowCapExtra ?? 0) + 1 } : {}) }, held.flowStateVersion, by.actor);
+  // What the write left: it can have carried labels of its own.
+  const after = flowRow(store.db, row.id);
   const line = lineOf(plan, evaluation, by, stamp, note);
   addStageEntry(store, {
     ...line, kind: target ? "outcome" : "cap", toStage: target?.id ?? null, stateVersion: now.flowStateVersion!,
-    detail: { ...line.detail, ...(atCap ? { cap: { rounds: cap, ...atCap } } : {}), ...(target ? askedAtEntry(target, facts) : {}) },
+    detail: { ...line.detail, ...(atCap ? { cap: { rounds: cap, ...atCap } } : {}), ...(allowed ? { allowed: cap } : {}), ...(target ? askedAtEntry(target, factsOf(after)) : {}) },
   }, by.actor, store.journal.mutationAt());
-  const after = flowRow(store.db, row.id);
   const from = nameOf(stage);
   const outcome: RecordedOutcome = {
     ref: row.identifier, outcome: name, from,
@@ -382,10 +398,14 @@ export interface AllowedRound extends Pick<RecordedOutcome, "ref" | "stage" | "r
   readonly cap: number;
 }
 
+function assertAtCap(ref: string, { round, cap }: Pick<TicketFlow, "round" | "cap">): void {
+  if (cap === null || round < cap) throw new StapleError("validation", `${ref} is in round ${round}${cap === null ? "" : ` of ${cap}`}. Another one is allowed once it is at the cap.`, { ref, round, cap });
+}
+
 /**
- * A person gives a ticket at the round cap one round more than its flow does. One the cap had blocked
- * goes where its outcome was leading, in that round, and is anybody's to claim; any other stays where
- * it is.
+ * A person gives a ticket at the round cap one round more than its flow does. One the cap has blocked
+ * goes where its outcome was leading, in that round, and is anybody's to claim. Any other stays as it
+ * is, whatever it waits on, with the round there for whoever sends it back.
  */
 export function allowRound(store: WorkspaceStore, ref: string, by: OutcomeRecorder, note?: string | null): AllowedRound {
   const { id, identifier } = store.writeTarget(ref);
@@ -393,11 +413,10 @@ export function allowRound(store: WorkspaceStore, ref: string, by: OutcomeRecord
   if (!by.person) throw new StapleError("validation", `Only a person allows another round: staple flow allow-round ${identifier} --person`, { ref: identifier });
   return store.journaled(() => {
     assertPlaceRead(store, id, {});
-    const { row, at, flow, stage, facts } = outcomePlace(store, id)!;
-    if (at.cap === null || at.round < at.cap) throw new StapleError("validation", `${identifier} is in round ${at.round}${at.cap === null ? "" : ` of ${at.cap}`}. Another one is allowed once it is at the cap.`, { ref: identifier, round: at.round, cap: at.cap });
-    const last = stageHistory(store.db, id).filter(({ kind }) => ["enter", "outcome", "cap"].includes(kind)).at(-1);
-    const waited = last?.kind === "cap" && last.toStage === null && store.categoryOf(row.status) === "blocked" ? (last.detail?.cap as { to?: string } | undefined)?.to : undefined;
-    const target = flow.stages.find((each) => each.id === waited);
+    const { row, at, flow, stage, capped } = outcomePlace(store, id)!;
+    assertAtCap(identifier, at);
+    const cap = at.cap! + 1;
+    const target = flow.stages.find((each) => each.id === capped?.to);
     if (said !== null) store.addComment(id, said, by.actor, "user");
     if (target) store.updateIssue(id, { status: statusFor(store, row, target) }, by.actor, undefined, { flowOutcome: true });
     const held = ticketFlowState(store.db, id)!;
@@ -405,10 +424,10 @@ export function allowRound(store: WorkspaceStore, ref: string, by: OutcomeRecord
     addStageEntry(store, {
       issueId: id, flowId: at.flowId, versionId: at.versionId, stage: stage.id, round: at.round, kind: "cap", outcome: null, toStage: target?.id ?? null, stateVersion: now.flowStateVersion!,
       session: null, gates: null, conditions: null, evidenceIds: null, reviewIds: null, note: said,
-      detail: { allowed: at.cap + 1, person: by.person!.via, ...(target ? askedAtEntry(target, facts) : {}) },
+      detail: { allowed: cap, person: by.person!.via, ...(target ? askedAtEntry(target, factsOf(flowRow(store.db, id))) : {}) },
     }, by.actor, store.journal.mutationAt());
     const place = nameOf(target ?? stage);
-    insertEvent(store.db, { kind: "flow_round_allowed", issueId: id, actor: by.actor, payload: { identifier, stage: place, cap: at.cap + 1 } });
-    return { ref: identifier, stage: place, round: now.flowRound!, cap: at.cap + 1, stateVersion: now.flowStateVersion!, status: flowRow(store.db, id).status };
+    insertEvent(store.db, { kind: "flow_round_allowed", issueId: id, actor: by.actor, payload: { identifier, stage: place, cap } });
+    return { ref: identifier, stage: place, round: now.flowRound!, cap, stateVersion: now.flowStateVersion!, status: flowRow(store.db, id).status };
   });
 }

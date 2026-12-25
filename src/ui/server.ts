@@ -5,7 +5,7 @@ import { gatherStanding, loadRevisions, primeStanding, readStanding, standingFro
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
 import { SourceRefScanner } from "../core/ref-scanner.js";
-import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
+import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
 import { allowRound, recordOutcome } from "../core/flow-outcomes.js";
@@ -61,6 +61,7 @@ import {
   errorEnvelope,
   nowIso,
   type IssuePriority,
+  type PersonDecision,
   type ProjectKind,
   type ProjectSourceKind,
 } from "../core/types.js";
@@ -866,6 +867,15 @@ function singleAnswer(result: BulkAnswerResult) {
     ...(result.issue ? { issue: result.issue } : {}),
     ...(result.warnings?.length ? { warnings: result.warnings } : {}),
   };
+}
+
+/**
+ * Whether a write to a ticket is a person's own decision: the page says so with `person: true`, and a
+ * write that names no agent is the page's. An agent's own write names it, and is held to a ticket's flow.
+ */
+function pageDecision(body: Record<string, unknown>): { person?: PersonDecision } {
+  const named = typeof body.actor === "string" && body.actor !== "" && body.actor !== "ui";
+  return body.person === true || !named ? { person: { via: "ui" } } : {};
 }
 
 /**
@@ -6668,7 +6678,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const body = await readBody(req);
         const op = parseBatchOp(body);
         const items = parseBatchItems(body);
-        const result = applyBatch(handleFor, items, op, bodyActor(body), (resolved) => {
+        const result = applyBatch(handleFor, items, op, { actor: bodyActor(body), ...pageDecision(body) }, (resolved) => {
           const hub = sharedHubSafe();
           if (!hub) return;
           const storeMap = openStoreMap();
@@ -6695,13 +6705,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const type = url.pathname === "/api/action" ? body.type : url.pathname.slice("/api/issue/".length);
         const statusWrite = async (patch: UpdateIssueInput = {}) => {
           if (typeof body.status !== "string") throw new StapleError("validation", "Supply a status.");
-          const completion = await checkCompletion(handle.store, ref, body.status, (body.behindReason ?? body.reason) as string | undefined);
           const status = body.status;
           const comment = body.comment as string | undefined;
           // Without a stamp: whoever wrote to this server runs somewhere else, and its session is not theirs.
-          const by = { actor, operations: () => new IntegrationOperations(handle.store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }) };
-          const { written, outcome } = await throughFlow(handle.store, { ref, status, note: comment, behindReason: completion.behindReason }, by,
-            (flow) => writeRowStatus(handle, ref, status, comment, actor, undefined, { ...patch, ...completion }, flow));
+          const by = { actor, ...pageDecision(body), operations: () => new IntegrationOperations(handle.store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }) };
+          const { written, outcome } = await throughFlow(handle.store, { ref, status, note: comment, behindReason: (body.behindReason ?? body.reason) as string | undefined }, by,
+            (flow) => writeRowStatus(handle, ref, status, comment, actor, undefined, patch, flow));
           return outcome ? { ...written, flowOutcome: outcome } : written;
         };
         let result: unknown;

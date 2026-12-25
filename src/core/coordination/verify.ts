@@ -15,6 +15,7 @@ import { currentPins, hasRevision, listVerdicts, pinResolutionAt, pinnedEdges, r
   type SourceVerdict, type VerdictSource } from "../source-verdicts.js";
 import { producerFact } from "../sources.js";
 import { WorkspaceStore } from "../store.js";
+import { flowRow, onFlow } from "../ticket-flow.js";
 import { errorEnvelope, StapleError, type PersonDecision } from "../types.js";
 import { readRegistered } from "../workspace-tickets.js";
 import { baselineOf, inCoordinatedMilestone, revisionLabel } from "./standing.js";
@@ -259,8 +260,10 @@ function closeSourceReviews(consumer: WorkspaceStore, consumerIssueId: string, s
   const at = revisionLabel(verdict);
   const done = consumer.primaryStatusFor("done");
   for (const row of open) {
-    consumer.addComment(row.id, `${words} for ${verdict.sourceIdentifier}${at ? ` at ${at}` : ""} by ${verdict.actor}. Closing this review.`, actor, "system");
-    consumer.updateIssue(row.id, { status: done }, actor);
+    // One on a flow is finished by its outcomes, with this answer to show for it.
+    const closes = !onFlow(flowRow(consumer.db, row.id));
+    consumer.addComment(row.id, `${words} for ${verdict.sourceIdentifier}${at ? ` at ${at}` : ""} by ${verdict.actor}.${closes ? " Closing this review." : ""}`, actor, "system");
+    if (closes) consumer.updateIssue(row.id, { status: done }, actor);
   }
 }
 

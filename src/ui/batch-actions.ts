@@ -13,6 +13,7 @@
  * row: a done task can be cancelled from its status menu, so it can be from a selection too.
  */
 import { tx } from "../core/db.js";
+import type { FlowActor } from "../core/flow-actions.js";
 import { assertFlowSilent } from "../core/flow-guard.js";
 import type { OutcomeWrite } from "../core/flow-outcomes.js";
 import { notifyHubResolvedSafe } from "../core/hub.js";
@@ -63,7 +64,7 @@ export function writeRowStatus(
   flow: OutcomeWrite = { patch: {} },
 ): Issue {
   const updated = handle.store.updateIssue(ref, { ...patch, status, comment, ...flow.patch }, actor, undefined, flow.internal);
-  if (handle.store.isResolvedStatus(updated.status)) {
+  if (handle.store.isResolvedStatus(status)) {
     notifyResolved(handle.slug, updated.identifier);
   }
   return updated;
@@ -116,7 +117,7 @@ export function applyBatch(
   handleFor: (ws?: string) => BatchHandle,
   items: readonly BatchItem[],
   op: BatchOp,
-  actor: string,
+  by: FlowActor,
   notifyBatchResolved?: (resolved: ReadonlyArray<{ slug: string; identifier: string }>) => void,
 ): BatchResult {
   const result: BatchResult = { changed: [], unchanged: [] };
@@ -159,7 +160,7 @@ export function applyBatch(
         try {
           const issue = handle.store.getIssue(item.ref);
           name = issue.identifier;
-          const reason = applyOne(handle, issue, op, actor, deferNotify);
+          const reason = applyOne(handle, issue, op, by, deferNotify);
           if (reason === null) result.changed.push(name);
           else result.unchanged.push({ ref: name, reason });
         } catch (error) {
@@ -185,27 +186,27 @@ function applyOne(
   handle: BatchHandle,
   issue: Issue,
   op: BatchOp,
-  actor: string,
+  by: FlowActor,
   notifyResolved: (slug: string, identifier: string) => void,
 ): string | null {
   const { store } = handle;
   switch (op.type) {
     case "queue":
       // The row menu's "Queue last": appended, and a row already in the plan is a replay.
-      return store.queue().enqueue(issue.id, {}, actor).replayed ? "already queued" : null;
+      return store.queue().enqueue(issue.id, {}, by.actor).replayed ? "already queued" : null;
     case "priority":
       if (issue.priority === op.priority) return `already ${op.priority} priority`;
-      store.updateIssue(issue.id, { priority: op.priority }, actor);
+      store.updateIssue(issue.id, { priority: op.priority }, by.actor);
       return null;
     case "label":
       // The drawer's label editor: the label is added to the set the row already has.
       if (issue.labels.includes(op.label)) return `already labelled ${op.label}`;
-      store.updateIssue(issue.id, { labels: [...issue.labels, op.label] }, actor);
+      store.updateIssue(issue.id, { labels: [...issue.labels, op.label] }, by.actor);
       return null;
     case "cancel":
       if (store.categoryOf(issue.status) === "cancelled") return "already cancelled";
-      assertFlowSilent(store, issue.id, store.primaryStatusFor("cancelled"), actor);
-      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, actor, notifyResolved);
+      assertFlowSilent(store, issue.id, store.primaryStatusFor("cancelled"), by);
+      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, by.actor, notifyResolved, {}, by.person ? { patch: {}, internal: { person: by.person } } : undefined);
       return null;
   }
 }
