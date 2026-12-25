@@ -2915,6 +2915,11 @@ A workspace that defines no flow writes none of this: no entity, and no new key 
 | `flowStage` | UUID | `create` | `issueId`, `flowId`, `versionId`, `stage`, `round`, `kind` (`enter`, `outcome`, `refused`, `move`, `override`, `release` or `cap`), `outcome`, `toStage`, `stateVersion`, `actor`, `session` (the holder's hashed session ref), `gates` and `conditions` (what was judged, as it read then), `evidenceIds`, `reviewIds`, `note`, `detail`, `at` |
 | `flowRecord` | UUID | `create` | `issueId`, `type` (`review`, `evidence` or `finding`), `flowId`, `versionId`, `stage`, `round`, `actor`, `session`, `provider`, `model`, `data`, `at` |
 
+A record's `data` depends on its type: `{ reviewer, verdict: "pass" | "changes", findings, note }`
+for a review, `{ command, exitCode, summary }` for evidence, and `{ reviewId, number, disposition,
+ticket, note }` for a finding, with a disposition of `fix-here`, `blocker`, `follow-up`,
+`independent` or `note-only`. A finding classified again is another record.
+
 A create carries every field, with an explicit null for an unused one. A flow is retired, never
 deleted, so there is no tombstone for a late operation to meet.
 

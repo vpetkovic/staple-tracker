@@ -199,7 +199,8 @@ export const ISSUE_FIELDS: Record<string, Column> = {
 /**
  * The fields left out of an issue's `create` while they are null: the plan fields, null on
  * every issue that is not an idea or a horizon, the ticket branch, null until someone
- * records one, and the flow state, null on a ticket that is on no flow. A task's create carries exactly the fields it carried before either existed,
+ * records one, and the flow state, null on a ticket that is on no flow. A task's create carries
+ * exactly the fields it carried before any of them existed,
  * and an absent key on a create reads as null on the receiver, which is the value the column
  * defaults to.
  */
