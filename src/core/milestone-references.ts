@@ -7,10 +7,11 @@ import { renumberedRanks } from "./milestones.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { MAX_TREE_DEPTH } from "./types.js";
+import { voidedSql } from "./visibility.js";
 import { readRegistered } from "./workspace-tickets.js";
 
 type StoredReference = ReturnType<typeof milestoneReferences>[number];
-type Ticket = { id: string; identifier: string; kind: string; title: string; status: string; parent_id: string | null };
+type Ticket = { id: string; identifier: string; kind: string; title: string; status: string; parent_id: string | null; hidden: number };
 export interface MilestoneReference extends StoredReference {
   workspace: string | null;
   title: string | null;
@@ -57,6 +58,7 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
   // A higher-ranked ancestor may temporarily cover an entire nested stream.
   // Keep that rule when its tickets are still here, even when none is visible.
   const applicable = new Map<string, Set<string>>();
+  const voided = new Set<MilestoneReference>();
   function include(stream: StreamRule, issueId: string) {
     const matches = applicable.get(stream.key) ?? new Set<string>();
     matches.add(issueId);
@@ -69,14 +71,14 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
     if (db) {
       const ids = group.filter((m, i) => i === 0 || epics.length || "repositoryId" in m).map(m => m.issueId);
       for (const stream of epics) if (stream.epicIssueId) ids.push(stream.epicIssueId);
-      const rows = stmt(db, `SELECT id, identifier, title, kind, status, parent_id FROM issues
+      const rows = stmt(db, `SELECT id, identifier, title, kind, status, parent_id, ${voidedSql(db)} AS hidden FROM issues
         WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Ticket[];
       for (const id of ids) cache.set(id, undefined);
       for (const row of rows) cache.set(row.id, row);
     }
     function ticket(id: string) {
       // Only ancestors outside the membership need a separate lookup.
-      if (db && !cache.has(id)) cache.set(id, stmt(db, "SELECT id, identifier, title, kind, status, parent_id FROM issues WHERE id = ?").get(id) as Ticket | undefined);
+      if (db && !cache.has(id)) cache.set(id, stmt(db, `SELECT id, identifier, title, kind, status, parent_id, ${voidedSql(db)} AS hidden FROM issues WHERE id = ?`).get(id) as Ticket | undefined);
       return cache.get(id);
     }
     for (const stream of configured) {
@@ -99,6 +101,11 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
       const ref = "repositoryId" in member ? member as MilestoneReference : null;
       if (ref && db) {
         const issue = ticket(ref.issueId);
+        // Voided in its own workspace, which could not take it out of this one: no part of the milestone.
+        if (issue?.hidden === 1) {
+          voided.add(ref);
+          continue;
+        }
         ref.workspace = workspace;
         ref.unavailable = issue ? null : "Ticket not found";
         if (issue) {
@@ -162,7 +169,7 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
     stream.rank = Math.max(previous + 1, stream.rank);
     previous = stream.rank;
   }
-  return { references, streams, inactiveStreams, applicable, ordered };
+  return { references: references.filter(ref => !voided.has(ref)), streams, inactiveStreams, applicable, ordered };
 }
 
 /** Retain portable matches for offline cleanup. The display still follows

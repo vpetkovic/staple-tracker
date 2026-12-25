@@ -92,6 +92,7 @@ import { heldMarks, placeMarksBeforeMark, writeCriterionMark } from "./milestone
 import { withPlannedUnits } from "./plan-accounting.js";
 import type { WorkspaceStore } from "./store.js";
 import { type Issue, MAX_TREE_DEPTH, StapleError, type StatusCategory, nowIso } from "./types.js";
+import { visibleSql, voidedSql } from "./visibility.js";
 
 /** The milestone half of the view: the issue fields a plan needs plus its own metadata. */
 export interface MilestoneSummary {
@@ -366,6 +367,8 @@ interface MemberRow {
   kind: string;
   status: string;
   parent_id: string | null;
+  /** 1 for a voided issue, which no view lists. */
+  hidden: number;
 }
 
 interface TreeRow {
@@ -376,14 +379,14 @@ interface TreeRow {
 
 /** Every issue's place in the tree, read once for a whole view (`MilestoneStore.treeIndex`). */
 interface TreeIndex {
-  byId: ReadonlyMap<string, TreeRow & { identifier: string }>;
-  /** Children in row order, the order a `parent_id IN (...)` read returns them per parent. */
+  byId: ReadonlyMap<string, TreeRow & { identifier: string; hidden: number }>;
+  /** Children a reader shows, in row order, the order a `parent_id IN (...)` read returns them per parent. */
   childrenOf: ReadonlyMap<string, ReadonlyArray<TreeRow & { identifier: string }>>;
 }
 
 const META_COLUMNS = "issue_id, target_date, start_date, members_revision, updated_at";
-const MEMBER_SELECT = `SELECT m.issue_id, m.milestone_id, m.rank, m.added_by, m.added_at, m.note,
-                              i.identifier, i.title, i.kind, i.status, i.parent_id
+const memberSelect = (db: DatabaseSync): string => `SELECT m.issue_id, m.milestone_id, m.rank, m.added_by, m.added_at, m.note,
+                              i.identifier, i.title, i.kind, i.status, i.parent_id, ${voidedSql(db, "i")} AS hidden
                          FROM milestone_members m JOIN issues i ON i.id = m.issue_id`;
 
 function article(word: string): string {
@@ -564,23 +567,24 @@ export class MilestoneStore {
 
   private memberRows(milestoneId: string): MemberRow[] {
     return this.store
-      .stmt(`${MEMBER_SELECT} WHERE m.milestone_id = ? ORDER BY m.rank`)
+      .stmt(`${memberSelect(this.db)} WHERE m.milestone_id = ? ORDER BY m.rank`)
       .all(milestoneId) as unknown as MemberRow[];
   }
 
   /**
    * A view's members: the ones put in it, in their order, then the ones the plan derives for a
    * horizon (`plan_members`), in the plan's order and after them. Derived rows are read-only:
-   * every edit below reads `memberRows`, which holds only the members a person or agent added.
+   * every edit below reads `memberRows`, which holds only the members a person or agent added. A
+   * voided member (added on another device while this one voided it) is in `memberRows` and in no view.
    */
   private viewRows(milestoneId: string): MemberRow[] {
     const derived = this.store.stmt(`SELECT p.issue_id, p.milestone_id, 1000000000 + p.position AS rank, 'plan' AS added_by, '' AS added_at, NULL AS note,
-                i.identifier, i.title, i.kind, i.status, i.parent_id
+                i.identifier, i.title, i.kind, i.status, i.parent_id, 0 AS hidden
            FROM plan_members p JOIN issues i ON i.id = p.issue_id
-          WHERE p.milestone_id = ? AND p.issue_id NOT IN (SELECT issue_id FROM milestone_members)
+          WHERE p.milestone_id = ? AND ${visibleSql(this.db, "i")} AND p.issue_id NOT IN (SELECT issue_id FROM milestone_members)
           ORDER BY p.position`)
       .all(milestoneId) as unknown as MemberRow[];
-    return [...this.memberRows(milestoneId), ...derived];
+    return [...this.memberRows(milestoneId).filter((row) => row.hidden === 0), ...derived];
   }
 
   /** The milestone an issue is in, put there or derived by the plan. */
@@ -589,13 +593,13 @@ export class MilestoneStore {
   }
 
   private membershipOf(issueId: string): MemberRow | undefined {
-    return this.db.prepare(`${MEMBER_SELECT} WHERE m.issue_id = ?`).get(issueId) as unknown as
+    return this.db.prepare(`${memberSelect(this.db)} WHERE m.issue_id = ?`).get(issueId) as unknown as
       | MemberRow
       | undefined;
   }
 
   private positionOf(milestoneId: string, issueId: string): number {
-    return this.memberRows(milestoneId).findIndex((row) => row.issue_id === issueId) + 1;
+    return this.memberRows(milestoneId).filter((row) => row.hidden === 0 || row.issue_id === issueId).findIndex((row) => row.issue_id === issueId) + 1;
   }
 
   /**
@@ -630,7 +634,8 @@ export class MilestoneStore {
       if (!Number.isInteger(position.at) || position.at < 1) {
         throw new StapleError("validation", `--at is a 1-based position; got ${position.at}.`);
       }
-      return Math.min(position.at - 1, rows.length);
+      const there = rows.filter((row) => row.hidden === 0)[position.at - 1];
+      return there === undefined ? rows.length : rows.indexOf(there);
     }
     return rows.length;
   }
@@ -733,12 +738,12 @@ export class MilestoneStore {
   private treeIndex(): TreeIndex | null {
     if (!this.store.inReadScope) return null;
     return this.store.inScope("milestones.tree", () => {
-      const rows = this.store.stmt("SELECT id, parent_id, identifier, status FROM issues").all() as unknown as Array<
-        TreeRow & { identifier: string }
+      const rows = this.store.stmt(`SELECT id, parent_id, identifier, status, ${voidedSql(this.db)} AS hidden FROM issues`).all() as unknown as Array<
+        TreeRow & { identifier: string; hidden: number }
       >;
       const childrenOf = new Map<string, Array<TreeRow & { identifier: string }>>();
       for (const row of rows) {
-        if (row.parent_id === null) continue;
+        if (row.parent_id === null || row.hidden === 1) continue;
         const siblings = childrenOf.get(row.parent_id);
         if (siblings) siblings.push(row);
         else childrenOf.set(row.parent_id, [row]);
@@ -747,10 +752,13 @@ export class MilestoneStore {
     });
   }
 
-  /** The identifier of an issue by id, or null when there is none. */
+  /** The identifier of an issue by id, or null when there is none, or it is voided. */
   private identifierOf(id: string, index = this.treeIndex()): string | null {
-    if (index !== null) return index.byId.get(id)?.identifier ?? null;
-    return (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(id) as { identifier: string } | undefined)?.identifier ?? null;
+    if (index !== null) {
+      const row = index.byId.get(id);
+      return row === undefined || row.hidden === 1 ? null : row.identifier;
+    }
+    return (this.store.stmt(`SELECT identifier FROM issues WHERE id = ? AND ${visibleSql(this.db)}`).get(id) as { identifier: string } | undefined)?.identifier ?? null;
   }
 
   private ancestorIds(id: string, index = this.treeIndex()): string[] {
@@ -781,7 +789,7 @@ export class MilestoneStore {
         index !== null
           ? [...frontier].sort().flatMap((parentId) => index.childrenOf.get(parentId) ?? [])
           : (this.db
-              .prepare(`SELECT id, parent_id, status FROM issues WHERE parent_id IN (${frontier.map(() => "?").join(",")})`)
+              .prepare(`SELECT id, parent_id, status FROM issues WHERE parent_id IN (${frontier.map(() => "?").join(",")}) AND ${visibleSql(this.db)}`)
               .all(...(frontier as never[])) as unknown as TreeRow[]);
       frontier = [];
       for (const row of rows) {
@@ -1130,12 +1138,12 @@ export class MilestoneStore {
 
   // ---------- goal (milestone-goal.ts) ----------
 
-  /** The issue a ticket or document evidence names, in this workspace; null when there is none. */
-  private evidenceIssue(ref: string): { id: string; identifier: string; status: string } | null {
+  /** The issue a ticket or document evidence names, in this workspace; null when there is none. A voided one is none, except to the restore that asks for it. */
+  private evidenceIssue(ref: string, options: { voided?: boolean } = {}): { id: string; identifier: string; status: string } | null {
     const parsed = parseIdentifier(ref);
     if (parsed === null || parsed.prefix !== this.store.prefix) return null;
     return (
-      (this.store.stmt("SELECT id, identifier, status FROM issues WHERE identifier = ?").get(ref) as
+      (this.store.stmt(`SELECT id, identifier, status FROM issues WHERE identifier = ?${options.voided ? "" : ` AND ${visibleSql(this.db)}`}`).get(ref) as
         | { id: string; identifier: string; status: string }
         | undefined) ?? null
     );
@@ -1153,7 +1161,7 @@ export class MilestoneStore {
     }
     if (parsed.kind === "attachment") {
       // A mark cites only a file that exists, so a cited file that is gone was there and has lapsed.
-      const exists = this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!);
+      const exists = this.store.stmt(`SELECT 1 AS hit FROM attachments a JOIN issues i ON i.id = a.issue_id WHERE a.id = ? AND ${visibleSql(this.db, "i")}`).get(parsed.target!);
       return exists
         ? { ...parsed, status: null, holds: true, problem: null, lapsed: false }
         : { ...parsed, status: null, holds: false, problem: `attachment ${parsed.target} is gone`, lapsed: true };
@@ -1948,7 +1956,7 @@ export class MilestoneStore {
       }
       if (parsed.ref === null) continue;
       const portable = mark.tickets?.find((ticket) => ticket.identifier === parsed.ref);
-      const id = portable ? (portable.repositoryId === own ? portable.issueId : null) : (this.evidenceIssue(parsed.ref)?.id ?? null);
+      const id = portable ? (portable.repositoryId === own ? portable.issueId : null) : (this.evidenceIssue(parsed.ref, { voided: true })?.id ?? null);
       if (id !== null) cited.set(value, id);
     }
     return cited;
@@ -2169,8 +2177,8 @@ export class MilestoneStore {
         }
         seen.add(issue.id);
       }
-      if (given.length !== rows.length) {
-        const missing = rows.filter((row) => !seen.has(row.issue_id)).map((row) => row.identifier);
+      const missing = rows.filter((row) => row.hidden === 0 && !seen.has(row.issue_id)).map((row) => row.identifier);
+      if (missing.length > 0) {
         throw new StapleError(
           "validation",
           `reorder needs every member of ${milestone.identifier}, in the new order; missing ${missing.join(", ")}.`,
@@ -2178,10 +2186,11 @@ export class MilestoneStore {
         );
       }
       this.assertBase(milestone, options.baseRevision);
-      this.renumber(
-        milestone.id,
-        given.map((issue) => issue.id),
-      );
+      // A voided member is in no view a caller read, so it is not asked for: it stays, last.
+      this.renumber(milestone.id, [
+        ...given.map((issue) => issue.id),
+        ...rows.filter((row) => !seen.has(row.issue_id)).map((row) => row.issue_id),
+      ]);
       const revision = this.bumpRevision(milestone.id, nowIso());
       this.emit("milestone_members_reordered", milestone.id, actor, {
         order: given.map((issue) => issue.identifier),

@@ -6,6 +6,7 @@ import { readStoredRepositoryId } from "../repo-identity.js";
 import { producerFact } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
 import type { StatusCategory } from "../types.js";
+import { visibleSql } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
 import { holdingCrossBlockers, resolveGates } from "./resolver.js";
 
@@ -56,7 +57,7 @@ function readTickets({ db, slug }: Owner, selected?: Set<string>) {
   const tickets = stmt(db, `SELECT i.id, i.identifier, ? AS workspace, i.title, i.status, i.kind, parent.identifier AS parent,
     s.category, i.checkout_agent IS NOT NULL AS claimed, i.checkout_agent AS holder, i.source IS NOT NULL AS declared
     FROM issues i LEFT JOIN issues parent ON parent.id=i.parent_id
-    LEFT JOIN workspace_statuses s ON s.id=i.status WHERE i.kind <> 'idea'
+    LEFT JOIN workspace_statuses s ON s.id=i.status WHERE i.kind <> 'idea' AND ${visibleSql(db, "i")}
     ${selected ? "AND i.id IN (SELECT value FROM json_each(?))" : ""}`)
     .all(slug, ...(selected ? [JSON.stringify([...selected])] : [])) as Ticket[];
   return new Map(tickets.map(ticket => [ticket.id, ticket]));

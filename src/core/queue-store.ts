@@ -49,6 +49,7 @@ import { type ListPlace, listPlaces, milestoneProgress, milestoneDateBounds, MIL
 import { isPlanKind, planKindRefusal } from "./plan.js";
 import { WorkspaceStore } from "./store.js";
 import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, StapleError, nowIso } from "./types.js";
+import { visibleSql, voidedSql } from "./visibility.js";
 
 /**
  * The kind an `epicPath` names. `epic` is the SEEDED id (`BUILTIN_KIND_SEED`),
@@ -128,13 +129,15 @@ interface EntryRow {
   status: string;
   parent_id: string | null;
   parent_identifier: string | null;
+  /** 1 for a voided issue: queued on another device while this one voided it, and shown nowhere. */
+  hidden: number;
 }
 
-const ENTRY_SELECT = `SELECT q.issue_id, q.rank, q.added_by, q.added_at, q.note,
+const entrySelect = (db: DatabaseSync): string => `SELECT q.issue_id, q.rank, q.added_by, q.added_at, q.note,
                              i.identifier, i.title, i.kind, i.status, i.parent_id,
-                             p.identifier AS parent_identifier
+                             p.identifier AS parent_identifier, ${voidedSql(db, "i")} AS hidden
                         FROM queue_entries q JOIN issues i ON i.id = q.issue_id
-                        LEFT JOIN issues p ON p.id = i.parent_id`;
+                        LEFT JOIN issues p ON p.id = i.parent_id AND ${visibleSql(db, "p")}`;
 
 /** The `meta` key holding the plan's revision. Absent means 0; see `revision()`. */
 const QUEUE_REVISION_KEY = "queue_revision";
@@ -317,16 +320,17 @@ export class QueueStore {
 
   // ---------- rows ----------
 
+  /** Every stored entry. A position is counted over the shown ones ({@link entries}). */
   private rows(): readonly EntryRow[] {
-    return this.store.inScope("queue.rows", () => this.store.stmt(`${ENTRY_SELECT} ORDER BY q.rank`).all() as unknown as EntryRow[]);
+    return this.store.inScope("queue.rows", () => this.store.stmt(`${entrySelect(this.db)} ORDER BY q.rank`).all() as unknown as EntryRow[]);
   }
 
   private entryOf(issueId: string): EntryRow | undefined {
-    return this.store.stmt(`${ENTRY_SELECT} WHERE q.issue_id = ?`).get(issueId) as unknown as EntryRow | undefined;
+    return this.store.stmt(`${entrySelect(this.db)} WHERE q.issue_id = ?`).get(issueId) as unknown as EntryRow | undefined;
   }
 
   private positionOf(issueId: string): number {
-    return this.rows().findIndex((row) => row.issue_id === issueId) + 1;
+    return this.rows().filter((row) => row.hidden === 0 || row.issue_id === issueId).findIndex((row) => row.issue_id === issueId) + 1;
   }
 
   private toEntry(row: EntryRow, index: number, reviews: ReadonlyMap<string, SourceReviewMeta>): QueueEntry {
@@ -356,12 +360,13 @@ export class QueueStore {
    * planned and because an issue that comes back out of `done` resumes its
    * position with nothing to re-queue. `planPosition` is numbered over the whole
    * plan BEFORE hiding, so hiding a resolved row never renumbers the rows after
-   * it — position 3 stays position 3 whether or not position 1 is done.
+   * it — position 3 stays position 3 whether or not position 1 is done. A voided entry has no
+   * position at all: it should never have been in the plan.
    */
   entries(options: { all?: boolean } = {}): QueueEntry[] {
     return this.store.readScope(() => {
       const reviews = queueReviews(this.store);
-      const all = this.rows().map((row, index) => this.toEntry(row, index, reviews));
+      const all = this.rows().filter((row) => row.hidden === 0).map((row, index) => this.toEntry(row, index, reviews));
       return options.all === true ? all : all.filter((entry) => !entry.resolved);
     });
   }
@@ -403,7 +408,8 @@ export class QueueStore {
       if (!Number.isInteger(position.at) || position.at < 1) {
         throw new StapleError("validation", `--at is a 1-based position; got ${position.at}.`);
       }
-      return Math.min(position.at - 1, rows.length);
+      const there = rows.filter((row) => row.hidden === 0)[position.at - 1];
+      return there === undefined ? rows.length : rows.indexOf(there);
     }
     return rows.length;
   }
@@ -587,7 +593,7 @@ export class QueueStore {
    */
   private unestimatedLeaves(issueId: string): string[] {
     // `nodes()` and the estimates in one scan of `issues`.
-    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, estimated_seconds FROM issues")
+    const rows = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, estimated_seconds FROM issues WHERE ${visibleSql(this.db)}`)
       .all() as unknown as Array<IssueNode & { estimated_seconds: number | null }>;
     const nodes = new Map<string, IssueNode>();
     const estimates = new Map<string, number | null>();
@@ -777,8 +783,8 @@ export class QueueStore {
         }
         seen.add(issue.id);
       }
-      if (given.length !== rows.length) {
-        const missing = rows.filter((row) => !seen.has(row.issue_id)).map((row) => row.identifier);
+      const missing = rows.filter((row) => row.hidden === 0 && !seen.has(row.issue_id)).map((row) => row.identifier);
+      if (missing.length > 0) {
         throw new StapleError(
           "validation",
           `reorder needs every queue entry, in the new order; missing ${missing.join(", ")}.`,
@@ -786,7 +792,8 @@ export class QueueStore {
         );
       }
       this.assertBase(options.baseRevision);
-      this.renumber(given.map((issue) => issue.id));
+      // A voided entry is in no list a caller read, so it is not asked for: it stays, last.
+      this.renumber([...given.map((issue) => issue.id), ...rows.filter((row) => !seen.has(row.issue_id)).map((row) => row.issue_id)]);
       const revision = this.bumpRevision();
       this.emit("queue_reordered", null, actor, {
         order: given.map((issue) => issue.identifier),
@@ -834,13 +841,20 @@ export class QueueStore {
 
   // ---------- the resolver (design/queue.md "The resolver") ----------
 
-  /** Every issue in the file, keyed by id: the tree the expansion walks. */
+  /** Every issue in the file but the voided ones, keyed by id: the tree the expansion walks. */
   private nodes(): ReadonlyMap<string, IssueNode> {
+    return this.tree().nodes;
+  }
+
+  private tree(): { nodes: ReadonlyMap<string, IssueNode>; voided: ReadonlySet<string> } {
     return this.store.inScope("queue.nodes", () => {
-      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, priority, created_at, origin_kind, origin_id, plan_rank FROM issues")
-        .all() as unknown as IssueNode[];
+      const rows = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, priority, created_at, origin_kind, origin_id, plan_rank, ${voidedSql(this.db)} AS hidden FROM issues`)
+        .all() as unknown as Array<IssueNode & { hidden: number }>;
       // The resolver never sees a plan: no idea or horizon is ever an effective row.
-      return new Map(rows.filter((row) => !isPlanKind(row.kind)).map((row) => [row.id, row]));
+      return {
+        nodes: new Map(rows.filter((row) => row.hidden === 0 && !isPlanKind(row.kind)).map((row) => [row.id, row])),
+        voided: new Set(rows.filter((row) => row.hidden === 1).map((row) => row.id)),
+      };
     });
   }
 
@@ -867,7 +881,7 @@ export class QueueStore {
     milestones?: { readers: PeerReaders; milestoneId?: string }): EffectiveQueue {
     const opts: EffectiveQueueOptions =
       typeof options === "string" || options === null ? { actor: options } : options;
-    const nodes = this.nodes();
+    const { nodes, voided } = this.tree();
     // Resolved before any of the work below, so a bad scope costs one lookup.
     const virtual = isFollowUpsScope(opts.scope);
     const scope = opts.scope == null || virtual ? null : this.scopeOf(opts.scope, nodes);
@@ -1034,7 +1048,9 @@ export class QueueStore {
     for (const node of nodes.values()) {
       if (node.origin_kind === "finding") {
         findings.set(node.identifier, node);
-        if (node.origin_id) origins.set(node.id, node.origin_id.split("/")[0]!);
+        const origin = node.origin_id?.split("/")[0];
+        // Found in a ticket that should never have existed, it follows up on nothing: it is work of its own.
+        if (origin && !voided.has(origin)) origins.set(node.id, origin);
       }
       if (node.kind === MILESTONE_KIND && node.plan_rank !== null && open(node) &&
           (!horizon || node.plan_rank < horizon.plan_rank! || (node.plan_rank === horizon.plan_rank && node.id < horizon.id))) horizon = node;
@@ -1539,6 +1555,9 @@ export class QueueStore {
     this.assertLocalRef(ref);
     const issue = this.store.getIssue(ref);
     const node = nodes.get(issue.id)!;
+    if (node === undefined && issue.voided) {
+      throw new StapleError("validation", `${issue.identifier} was voided by ${issue.voided.by ?? "somebody"}, so there is nothing inside it to pick up.`, { identifier: issue.identifier });
+    }
     const container =
       node.kind === MILESTONE_KIND ||
       node.kind === EPIC_KIND ||

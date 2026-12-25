@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError, nowIso } from "../types.js";
+import { visibleSql } from "../visibility.js";
 import { isExternalStatusCategory, type ExternalItem, type ExternalItemRef, type MergeDetails, type PullRequestChecks, type PullRequestDetails, type ResolvedExternalItem } from "./contracts.js";
 import { externalItemKey } from "./provider.js";
 
@@ -392,7 +393,7 @@ export class ExternalLinkStore {
   }
 
   associations(resourceId: string) {
-    const ids = (this.store.stmt("SELECT issue_id FROM external_links WHERE resource_id = ? ORDER BY created_at, issue_id").all(resourceId) as Array<{ issue_id: string }>)
+    const ids = (this.store.stmt(`SELECT l.issue_id FROM external_links l JOIN issues i ON i.id = l.issue_id WHERE l.resource_id = ? AND ${visibleSql(this.store.db, "i")} ORDER BY l.created_at, l.issue_id`).all(resourceId) as Array<{ issue_id: string }>)
       .map(row => row.issue_id);
     const issues = this.store.issuesById(ids);
     return ids.map(id => issues.get(id) ?? this.store.getIssue(id));

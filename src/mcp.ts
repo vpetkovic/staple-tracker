@@ -30,6 +30,7 @@ import { readSourceChange } from "./core/coordination/source-change.js";
 import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
+import { visibleSql } from "./core/visibility.js";
 import { CRITERION_VERDICTS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
@@ -3598,7 +3599,7 @@ server.registerTool(
         const hasMore = rows.length > limit;
         return {
           workspaces: hub.list(),
-          crossLinks: hub.listCrossLinks(),
+          crossLinks: hub.shownCrossLinks(),
           crossBlockers: ref ? hub.crossBlockersOf(ref) : undefined,
           hubEvents: {
             items,
@@ -5676,7 +5677,7 @@ server.registerTool(
       // Tickets only: the plan's records (ideas, and the horizons every workspace has) are not.
       const tickets = new Map(
         (store.db
-          .prepare("SELECT status, COUNT(*) AS n FROM issues WHERE kind <> 'idea' AND NOT (kind = 'milestone' AND plan_rank IS NOT NULL) GROUP BY status")
+          .prepare(`SELECT status, COUNT(*) AS n FROM issues WHERE kind <> 'idea' AND NOT (kind = 'milestone' AND plan_rank IS NOT NULL) AND ${visibleSql(store.db)} GROUP BY status`)
           .all() as Array<{ status: string; n: number }>).map((row) => [row.status, row.n]),
       );
       const statuses = store.getStatuses().map((status) => ({

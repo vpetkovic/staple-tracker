@@ -3719,10 +3719,10 @@ async function main() {
           }
         } else if (sub === "links") {
           if (jsonMode) {
-            outJson(hub.listCrossLinks());
+            outJson(hub.shownCrossLinks());
             break;
           }
-          for (const link of hub.listCrossLinks()) {
+          for (const link of hub.shownCrossLinks()) {
             console.log(`${link.blockerIdentifier} blocks ${link.blockedIdentifier}  (${link.blockerWs} → ${link.blockedWs})`);
           }
         } else if (sub === "events") {

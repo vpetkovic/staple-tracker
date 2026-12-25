@@ -28,6 +28,7 @@ import {
   type ProjectKind,
   type ProjectSourceKind,
 } from "./types.js";
+import { visibleSql } from "./visibility.js";
 
 interface ProjectRow {
   id: string;
@@ -120,7 +121,7 @@ export class ProjectStore {
   /** `Issue.projectId` -> how many issues point at it, for every project that has any. */
   issueCounts(): Map<string, number> {
     const rows = this.db
-      .prepare("SELECT project_id, COUNT(*) AS n FROM issues WHERE project_id IS NOT NULL GROUP BY project_id")
+      .prepare(`SELECT project_id, COUNT(*) AS n FROM issues WHERE project_id IS NOT NULL AND ${visibleSql(this.db)} GROUP BY project_id`)
       .all() as Array<{ project_id: string; n: number }>;
     return new Map(rows.map((row) => [row.project_id, row.n]));
   }

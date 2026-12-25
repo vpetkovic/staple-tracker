@@ -1,4 +1,5 @@
 import { referenceCandidate } from "../core/workspace-tickets.js";
+import { visibleSql } from "../core/visibility.js";
 import { milestonePage, milestoneSnapshots, milestoneStandingRequest } from "../core/coordination/milestone-page.js";
 import { issueStandingFields, issueStandingOf, primeIssueStanding } from "../core/coordination/issue-standing.js";
 import { gatherStanding, loadRevisions, primeStanding, readStanding, standingFromMemory, ticketKey, type Standing } from "../core/coordination/standing.js";
@@ -1842,7 +1843,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
     const events = h.store.stmt("SELECT COALESCE(MAX(seq),0) AS s FROM events").get() as { s: number };
     const issues = h.store
-      .stmt("SELECT COUNT(*) AS c, COALESCE(MAX(updated_at),'') AS u FROM issues")
+      // The count of what a page shows; the newest change of any row, so a void or a restore moves it.
+      .stmt(`SELECT COALESCE(SUM(${visibleSql(h.store.db)}),0) AS c, COALESCE(MAX(updated_at),'') AS u FROM issues`)
       .get() as { c: number; u: string };
     const comments = h.store.stmt("SELECT COUNT(*) AS c FROM comments").get() as { c: number };
     const settings = h.store.stmt("SELECT value FROM meta WHERE key = 'settings_revision'").get() as
@@ -1856,7 +1858,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       started.length > 0 &&
       (
         h.store.db
-          .prepare(`SELECT EXISTS(SELECT 1 FROM issues WHERE status IN (${started.map(() => "?").join(", ")})) AS any`)
+          .prepare(`SELECT EXISTS(SELECT 1 FROM issues WHERE status IN (${started.map(() => "?").join(", ")}) AND ${visibleSql(h.store.db)}) AS any`)
           .get(...started) as { any: number }
       ).any === 1;
     const liveRunIds = (

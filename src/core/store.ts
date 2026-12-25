@@ -135,7 +135,7 @@ import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRun
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
 import { scaffoldedFromOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
-import { voidedSql } from "./visibility.js";
+import { isHidden, visibleSql, voidedSql } from "./visibility.js";
 import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
@@ -422,6 +422,12 @@ export interface IssueFilters {
    * tracked by the work on it, never work to pick up. Where planning is not set up it is a plain milestone.
    */
   excludeHorizons?: boolean;
+  /**
+   * The voided records and nothing else (`--voided`), whatever their status, ideas included:
+   * how a person finds what was taken out, by whom and why. Without it no filter lists one,
+   * `includeResolved` least of all.
+   */
+  voided?: boolean;
 }
 
 /**
@@ -778,6 +784,9 @@ interface GateWalkNode {
   recalledBy: readonly string[] | null;
   startedAt: string | null;
   claimedBy: string | null;
+  /** Voided (`visibility.ts`): walked through, since work may still sit beneath it, and never listed. */
+  hidden: boolean;
+  /** Does it hold any child a reader shows? */
   hasChildren: boolean;
   /** Is any descendant of this row still open? False for a leaf. */
   hasOpenDescendant: boolean;
@@ -1949,7 +1958,7 @@ export class WorkspaceStore {
   /** The same open-title check for previews and the transactional create guard. */
   openSibling(title: string, parentId: string | null = null) {
     return this.stmt(`SELECT identifier FROM issues WHERE normalized_title = ?
-      AND status NOT IN ${this.resolvedSql()} AND parent_id IS ?`)
+      AND status NOT IN ${this.resolvedSql()} AND ${visibleSql(this.db)} AND parent_id IS ?`)
       .get(normalizeTitle(title), parentId) as { identifier: string } | undefined;
   }
 
@@ -3298,6 +3307,11 @@ export class WorkspaceStore {
     return this.toIssue(this.requireRow(ref));
   }
 
+  /** Whether a row already read is one no reader shows ({@link visibleSql}, asked without a query). */
+  private hides(row: IssueRow): boolean {
+    return !!row.voided_at && isHidden(this.toIssue(row), this.categoryOf(row.status));
+  }
+
   /** The issues with these ids, by id, in one read per 500; an id with no issue is absent. */
   issuesById(ids: readonly string[]): Map<string, Issue> {
     const out = new Map<string, Issue>();
@@ -3330,8 +3344,13 @@ export class WorkspaceStore {
     insertEvent(this.db, input);
   }
 
+  /**
+   * The feed. A voided record's events are out of it with the record, all but the void itself:
+   * whoever read about it before is told to drop it. Its own page still reads all of them.
+   */
   listEvents(since = 0, limit = 200): StapleEvent[] {
-    const rows = this.stmt("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?")
+    const rows = this.stmt(`SELECT e.* FROM events e LEFT JOIN issues i ON i.id = e.issue_id
+        WHERE e.seq > ? AND (i.id IS NULL OR e.kind = 'issue_voided' OR ${visibleSql(this.db, "i")}) ORDER BY e.seq LIMIT ?`)
       .all(since, limit) as Array<{
       seq: number;
       kind: string;
@@ -3886,7 +3905,7 @@ export class WorkspaceStore {
   private foundInOf(row: IssueRow): FindingRef | null {
     if ((row.origin_kind !== FINDING_ORIGIN_KIND && row.origin_kind !== SOURCE_REVIEW_ORIGIN_KIND) || !row.origin_id) return null;
     const originId = row.origin_id.slice(0, row.origin_id.indexOf("/"));
-    const origin = this.stmt("SELECT * FROM issues WHERE id = ?").get(originId) as IssueRow | undefined;
+    const origin = this.stmt(`SELECT * FROM issues WHERE id = ? AND ${visibleSql(this.db)}`).get(originId) as IssueRow | undefined;
     if (!origin) return null;
     return {
       identifier: origin.identifier,
@@ -3899,7 +3918,7 @@ export class WorkspaceStore {
   /** The findings filed against `row`, oldest first. */
   private findingsOf(row: IssueRow): FindingRef[] {
     const prefix = `${row.id}/`;
-    const rows = this.stmt("SELECT * FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
+    const rows = this.stmt(`SELECT * FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? AND ${visibleSql(this.db)} ORDER BY created_at, identifier`)
       .all(FINDING_ORIGIN_KIND, prefix.length, prefix) as unknown as IssueRow[];
     const dispositions = this.dispositionOf(row, rows.map((finding) => finding.id));
     return rows.map((finding) => ({
@@ -3912,13 +3931,13 @@ export class WorkspaceStore {
 
   blockersOf(issueId: string): IssueRow[] {
     return this.stmt(`SELECT i.* FROM relations r JOIN issues i ON i.id = r.blocker_id
-         WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY i.identifier`)
+         WHERE r.blocked_id = ? AND r.type = 'blocks' AND ${visibleSql(this.db, "i")} ORDER BY i.identifier`)
       .all(issueId) as unknown as IssueRow[];
   }
 
   dependentsOf(issueId: string): IssueRow[] {
     return this.stmt(`SELECT i.* FROM relations r JOIN issues i ON i.id = r.blocked_id
-         WHERE r.blocker_id = ? AND r.type = 'blocks' ORDER BY i.identifier`)
+         WHERE r.blocker_id = ? AND r.type = 'blocks' AND ${visibleSql(this.db, "i")} ORDER BY i.identifier`)
       .all(issueId) as unknown as IssueRow[];
   }
 
@@ -4561,12 +4580,12 @@ export class WorkspaceStore {
         ? this.db
             .prepare(
               `SELECT id, identifier, status, title, kind FROM issues
-                WHERE origin_kind <> 'source_review' AND NOT ${voidedSql(this.db)} AND (parent_id = ?
+                WHERE origin_kind <> 'source_review' AND ${visibleSql(this.db)} AND (parent_id = ?
                    OR id IN (SELECT issue_id FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?))
                 ORDER BY created_at`,
             )
             .all(ancestor.id, ancestor.id)
-        : this.stmt(`SELECT id, identifier, status, title, kind FROM issues WHERE parent_id = ? AND NOT ${voidedSql(this.db)}`)
+        : this.stmt(`SELECT id, identifier, status, title, kind FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)}`)
             .all(ancestor.id);
     const typed = (rows as Array<{ id: string; identifier: string; status: string; title: string; kind: string }>)
       .filter((row) => !isPlanKind(row.kind))
@@ -4956,7 +4975,7 @@ export class WorkspaceStore {
   }
 
   private readGateWalkIndex(): GateWalkIndex {
-    const rows = this.stmt("SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent FROM issues")
+    const rows = this.stmt(`SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as Array<{
       id: string;
       parent_id: string | null;
@@ -4971,6 +4990,7 @@ export class WorkspaceStore {
       started_at: string | null;
       checkout_agent: string | null;
       kind: string;
+      hidden: number;
     }>;
     const nodes = new Map<string, GateWalkNode>(
       rows.map((row) => [
@@ -4989,6 +5009,7 @@ export class WorkspaceStore {
           recalledBy: row.gate_recalled_by ? JSON.parse(row.gate_recalled_by) : null,
           startedAt: row.started_at,
           claimedBy: row.checkout_agent,
+          hidden: row.hidden === 1,
           hasChildren: false,
           hasOpenDescendant: false,
         },
@@ -5001,7 +5022,7 @@ export class WorkspaceStore {
       if (!row.parent_id) continue;
       const parent = nodes.get(row.parent_id);
       if (!parent) continue;
-      parent.hasChildren = true;
+      if (row.hidden !== 1) parent.hasChildren = true;
       const siblings = children.get(row.parent_id);
       if (siblings) siblings.push(row.id);
       else children.set(row.parent_id, [row.id]);
@@ -5018,7 +5039,7 @@ export class WorkspaceStore {
      * every inbox and every checkout.
      */
     for (const node of nodes.values()) {
-      if (this.isResolvedStatus(node.status)) continue;
+      if (node.hidden || this.isResolvedStatus(node.status)) continue;
       let cursor = node.parentId;
       const seen = new Set<string>([node.id]);
       let hops = 0;
@@ -5057,7 +5078,7 @@ export class WorkspaceStore {
    * statement about a container.
    */
   private isQueueEligible(node: GateWalkNode): boolean {
-    if (this.isResolvedStatus(node.status)) return false;
+    if (node.hidden || this.isResolvedStatus(node.status)) return false;
     if (node.hasChildren && !node.hasOpenDescendant) return false;
     return true;
   }
@@ -5212,7 +5233,7 @@ export class WorkspaceStore {
         const node = index.nodes.get(id)!;
         if (isActiveGate(node.gateState) && !node.runGate) continue;
         const released = !node.recalledBy?.includes(gate.id) && (node.released || inherited);
-        if (node.hasChildren) {
+        if (node.hasChildren || node.hidden) {
           visit(id, released, depth + 1);
         } else if (released) {
           const state = this.isResolvedStatus(node.status) ? "completed"
@@ -5374,7 +5395,7 @@ export class WorkspaceStore {
        */
       const parkedStatus = this.primaryStatusFor("gated");
       const children = (
-        this.stmt("SELECT id FROM issues WHERE parent_id = ?").all(row.id) as Array<{
+        this.stmt(`SELECT id FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)}`).all(row.id) as Array<{
           id: string;
         }>
       ).length;
@@ -5963,7 +5984,7 @@ export class WorkspaceStore {
           }
           if (this.isResolvedStatus(statusAfter) || categoryAfter === "gated" ||
               this.isPlanIssue(row.kind) || (patch.kind ?? row.kind) === MILESTONE_KIND ||
-              this.stmt("SELECT 1 FROM issues WHERE parent_id = ? LIMIT 1").get(row.id)) {
+              this.stmt(`SELECT 1 FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} LIMIT 1`).get(row.id)) {
             throw new StapleError("validation", "Only an open individual ticket can be put on hold.");
           }
           const hold = wholeUnblockDescriptor(patch.pickupHold.owner, patch.pickupHold.action);
@@ -6907,7 +6928,7 @@ export class WorkspaceStore {
              UNION
              SELECT i.id, closure.depth + 1
                FROM issues i JOIN closure ON i.parent_id = closure.id
-              WHERE closure.depth < ?
+              WHERE closure.depth < ? AND ${visibleSql(this.db, "i")}
            )
            SELECT i.id AS id, i.parent_id AS parent_id, i.status AS status,
                   i.estimated_seconds AS estimated_seconds,
@@ -7490,7 +7511,7 @@ export class WorkspaceStore {
     childrenTiming: Record<string, IssueTiming>;
   } {
     const row = this.requireRow(ref);
-    const children = this.stmt("SELECT id, identifier FROM issues WHERE parent_id = ? ORDER BY created_at")
+    const children = this.stmt(`SELECT id, identifier FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} ORDER BY created_at`)
       .all(row.id) as Array<{ id: string; identifier: string }>;
     const all = this.timingFor([row.id, ...children.map((child) => child.id)]);
     const childrenTiming: Record<string, IssueTiming> = {};
@@ -7518,7 +7539,7 @@ export class WorkspaceStore {
    */
   planSummary(ref: string): PlanSummary | null {
     const row = this.requireRow(ref);
-    const hasChildren = this.stmt("SELECT 1 FROM issues WHERE parent_id = ? LIMIT 1").get(row.id);
+    const hasChildren = this.stmt(`SELECT 1 FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} LIMIT 1`).get(row.id);
     return hasChildren ? this.planSummariesFor([row.id]).get(row.id)! : null;
   }
 
@@ -8146,7 +8167,7 @@ export class WorkspaceStore {
              UNION
              SELECT closure.root, i.id, closure.depth + 1
                FROM issues i JOIN closure ON i.parent_id = closure.id
-              WHERE closure.depth < ?
+              WHERE closure.depth < ? AND ${visibleSql(this.db, "i")}
            )
            SELECT DISTINCT closure.root, i.id, i.identifier, i.parent_id, i.estimated_seconds, i.status
              FROM closure JOIN issues i ON i.id = closure.id`)
@@ -9428,9 +9449,10 @@ export class WorkspaceStore {
     if (filters.status && filters.status.length > 0) {
       where.push(`status IN (${filters.status.map(() => "?").join(",")})`);
       params.push(...filters.status);
-    } else if (!filters.includeResolved) {
+    } else if (!filters.includeResolved && !filters.voided) {
       where.push(`status NOT IN ${this.resolvedSql()}`);
     }
+    where.push(filters.voided ? voidedSql(this.db) : visibleSql(this.db));
     if (!this.planningOn()) {
       where.push("kind <> ?");
       params.push(IDEA_KIND);
@@ -9438,7 +9460,7 @@ export class WorkspaceStore {
     if (filters.kind && filters.kind.length > 0) {
       where.push(`kind IN (${filters.kind.map(() => "?").join(",")})`);
       params.push(...filters.kind);
-    } else if (!filters.includePlan) {
+    } else if (!filters.includePlan && !filters.voided) {
       // Ideas and horizons live in the Plan view; a task view lists them only when asked by kind.
       where.push(`kind NOT IN (${[...PLAN_KINDS].map(() => "?").join(",")})`);
       params.push(...PLAN_KINDS);
@@ -9705,12 +9727,12 @@ export class WorkspaceStore {
         | IssueRow
         | undefined;
       if (!parent) break;
-      if (planningVisible || parent.kind !== IDEA_KIND) ancestors.unshift(this.toIssue(parent));
+      if ((planningVisible || parent.kind !== IDEA_KIND) && !this.hides(parent)) ancestors.unshift(this.toIssue(parent));
       cursor = parent.parent_id;
       hops += 1;
     }
     const children = (
-      this.stmt("SELECT * FROM issues WHERE parent_id = ? ORDER BY created_at")
+      this.stmt(`SELECT * FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} ORDER BY created_at`)
         .all(row.id) as unknown as IssueRow[]
     ).filter(child => planningVisible || child.kind !== IDEA_KIND).map(this.toIssue);
     const toRef = (r: IssueRow) => ({
@@ -9749,12 +9771,15 @@ export class WorkspaceStore {
     };
   }
 
-  /** Nested subtree (or all roots when no ref given). */
-  tree(ref?: string): Array<{ issue: Issue; children: unknown[] }> {
-    return this.readScope(() => this.treeInScope(ref));
+  /**
+   * Nested subtree (or all roots when no ref given). With `voided`, the voided records instead,
+   * nested as they were.
+   */
+  tree(ref?: string, options: { voided?: boolean } = {}): Array<{ issue: Issue; children: unknown[] }> {
+    return this.readScope(() => this.treeInScope(ref, options.voided === true));
   }
 
-  private treeInScope(ref: string | undefined): Array<{ issue: Issue; children: unknown[] }> {
+  private treeInScope(ref: string | undefined, voided: boolean): Array<{ issue: Issue; children: unknown[] }> {
     const planningVisible = this.planningOn();
     const target = ref ? this.requireRow(ref) : null;
     if (target?.kind === IDEA_KIND) this.plan().assertEnabled();
@@ -9776,15 +9801,27 @@ export class WorkspaceStore {
              SELECT * FROM issues WHERE id IN (SELECT id FROM sub) ORDER BY created_at, rowid`,
           ).all(target.id, MAX_TREE_DEPTH)
     ) as unknown as IssueRow[];
+    // A record left out of this tree does not take what sits beneath it along: work another device
+    // filed under a voided ticket stands under the nearest ancestor shown, or at the top.
+    const taken = new Map(rows.filter((row) => this.hides(row) === voided).map((row) => [row.id, row]));
+    const parentOf = new Map(rows.map((row) => [row.id, row.parent_id]));
+    const parentShown = (row: IssueRow): string | null => {
+      let parent = row.parent_id;
+      for (let hops = 0; parent !== null && parent !== target?.id && !taken.has(parent) && hops <= MAX_TREE_DEPTH; hops += 1) {
+        parent = parentOf.get(parent) ?? null;
+      }
+      return parent;
+    };
     const childrenOf = new Map<string, IssueRow[]>();
-    for (const row of rows) {
-      if (row.parent_id === null) continue;
-      const siblings = childrenOf.get(row.parent_id);
+    for (const row of taken.values()) {
+      const parent = parentShown(row);
+      if (parent === null) continue;
+      const siblings = childrenOf.get(parent);
       if (siblings) siblings.push(row);
-      else childrenOf.set(row.parent_id, [row]);
+      else childrenOf.set(parent, [row]);
     }
-    // Plan records show only inside a subtree asked for by ref, and only while planning is visible.
-    const shown = (row: IssueRow): boolean => !isPlanKind(row.kind) || (planningVisible && target !== null);
+    // Plan records show only inside a subtree asked for by ref, or among the voided, and only while planning is visible.
+    const shown = (row: IssueRow): boolean => !isPlanKind(row.kind) || (planningVisible && (voided || target !== null));
     const build = (parentId: string, depth: number): Array<{ issue: Issue; children: unknown[] }> => {
       if (depth > MAX_TREE_DEPTH) return [];
       return (childrenOf.get(parentId) ?? [])
@@ -9793,10 +9830,12 @@ export class WorkspaceStore {
     };
     if (target !== null) return [{ issue: this.toIssue(target), children: build(target.id, 1) }];
     // A sub-idea promoted before its parent is top-level work until that parent is promoted too.
-    const ideaIds = new Set(rows.filter((row) => row.kind === IDEA_KIND).map((row) => row.id));
-    return rows
-      .filter((row) => row.parent_id === null || (row.kind !== IDEA_KIND && ideaIds.has(row.parent_id)))
-      .filter((row) => !isPlanKind(row.kind))
+    const atTop = (row: IssueRow): boolean => {
+      const parent = parentShown(row);
+      return parent === null || (!voided && row.kind !== IDEA_KIND && taken.get(parent)?.kind === IDEA_KIND);
+    };
+    return [...taken.values()]
+      .filter((row) => shown(row) && atTop(row))
       .map((row) => ({ issue: this.toIssue(row), children: build(row.id, 1) }));
   }
 
@@ -9806,7 +9845,7 @@ export class WorkspaceStore {
          FROM relations r
          JOIN issues b ON b.id = r.blocker_id
          JOIN issues d ON d.id = r.blocked_id
-         WHERE r.type = 'blocks'`)
+         WHERE r.type = 'blocks' AND ${visibleSql(this.db, "b")} AND ${visibleSql(this.db, "d")}`)
       .all() as Array<{ blocker: string; blocked: string }>;
     return rows;
   }
@@ -10005,7 +10044,8 @@ export class WorkspaceStore {
   private blockersMoved(blockedId: string, finding: boolean, actor: string | null): void {
     this.emitBlockerSet(blockedId, actor);
     const edges = blockerFacts(this.db, blockedId);
-    const blockedBy = this.blockersOf(blockedId).map((blocker) => blocker.id);
+    // The stored set, whatever a reader shows of it: a receiver replaces its own with this one.
+    const blockedBy = Object.keys(edges);
     this.journal.record({ entity: "relation", entityId: blockedId, verb: "update", payload: { blockedBy, edges }, actor });
     const row = this.requireRow(blockedId);
     if (row.voided_at) return;

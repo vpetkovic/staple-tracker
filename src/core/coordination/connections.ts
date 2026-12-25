@@ -6,6 +6,7 @@ import { checkpointIds, checkpointPlacement } from "../milestone-checkpoints.js"
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { producerFact } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
+import { visibleSql } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
 import type { RelationChoice } from "./relation-questions.js";
 
@@ -41,7 +42,7 @@ export function ticketConnections(store: WorkspaceStore, ref: string, peers: rea
   const edges = readTypedEdges(store.db, issue.id);
   const missing = new Set(edges);
   const blockers = store.db.prepare(`SELECT 'blocks' AS type, i.id AS issueId, i.identifier, i.title, i.status
-    FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.blocked_id=? AND r.type='blocks'`)
+    FROM relations r JOIN issues i ON r.blocker_id=i.id WHERE r.blocked_id=? AND r.type='blocks' AND ${visibleSql(store.db, "i")}`)
     .all(issue.id) as Omit<TicketLink, "workspace">[];
   for (const row of blockers) incoming.push({ workspace: store.slug, ...row });
 
@@ -63,7 +64,7 @@ export function ticketConnections(store: WorkspaceStore, ref: string, peers: rea
       ? "foreign_relations r JOIN issues i ON r.local_issue_id=i.id WHERE r.other_issue_id=? AND r.other_repository_id=?"
       : "relations r JOIN issues i ON r.blocked_id=i.id WHERE r.blocker_id=? AND r.type IN ('blocks','contract','may-affect')";
     const rows = db.prepare("SELECT r.type, i.id AS issueId, i.identifier, i.title, i.status FROM " + reverse +
-      " ORDER BY i.identifier").all(issue.id, ...(repository ? [own] : [])) as Omit<TicketLink, "workspace">[];
+      " AND " + visibleSql(db, "i") + " ORDER BY i.identifier").all(issue.id, ...(repository ? [own] : [])) as Omit<TicketLink, "workspace">[];
     for (const row of rows) outgoing.push({ workspace, ...row });
 
     const owner = byDb.get(db);

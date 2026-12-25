@@ -25,6 +25,7 @@ import type { OverlapPolicy } from "../settings-registry.js";
 import type { WorkspaceStore } from "../store.js";
 import { ticketBranches } from "../ticket-branch.js";
 import { MAX_TREE_DEPTH, StapleError } from "../types.js";
+import { visibleSql } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
 import { activeDeferralFor, listWorkspaceOverlaps, predictOverlap, type OverlapFile, type OverlapPair, type OverlapTicket, type UncheckedBranch } from "./overlap.js";
 import { resolveGates, type SpeculativeContract } from "./resolver.js";
@@ -310,12 +311,12 @@ function registeredSlug(hub: DatabaseSync | null, repositoryId: string): string 
   }
 }
 
-/** The issues and every descendant of them, in one database. */
+/** The issues and every descendant of them, in one database, but the voided ones. */
 function descendants(db: DatabaseSync, roots: readonly string[]): Set<string> {
   if (roots.length === 0) return new Set();
   const rows = db.prepare(`WITH RECURSIVE tree(id, depth) AS (
-      SELECT id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?))
-      UNION SELECT i.id, t.depth + 1 FROM issues i JOIN tree t ON i.parent_id = t.id WHERE t.depth < ${MAX_TREE_DEPTH}
+      SELECT id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?)) AND ${visibleSql(db)}
+      UNION SELECT i.id, t.depth + 1 FROM issues i JOIN tree t ON i.parent_id = t.id WHERE t.depth < ${MAX_TREE_DEPTH} AND ${visibleSql(db, "i")}
     ) SELECT DISTINCT id FROM tree`).all(JSON.stringify(roots)) as Array<{ id: string }>;
   return new Set(rows.map((row) => row.id));
 }
