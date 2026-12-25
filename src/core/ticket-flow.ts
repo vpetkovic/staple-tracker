@@ -66,8 +66,8 @@ export function enterOnClaim(store: WorkspaceStore, before: FlowRow, agent: stri
 
 /** Where a claimed ticket goes: the first path out of the start that it meets. Null when this build cannot tell. */
 function firstStage(flow: Flow | null, ticket: TicketFacts): string | null {
-  if (!flow || flow.raw !== undefined) return null;
-  const start = flow.stages.find((stage) => stageRole(stage) === "entry");
+  // A text of a newer schema has no stage this build knows the role of.
+  const start = flow?.stages.find((stage) => stageRole(stage) === "entry");
   for (const path of start?.outcomes ?? []) {
     const tests = pathTests(path);
     if (tests.includes(null)) return null;

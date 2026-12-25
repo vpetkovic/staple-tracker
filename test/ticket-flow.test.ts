@@ -4,11 +4,11 @@
  * its history.
  */
 import { StatementSync } from "node:sqlite";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/core/db.js";
 import { readFlows, writeFlows, type FlowActor } from "../src/core/flow-actions.js";
 import { stageHistory, ticketFlowState } from "../src/core/flow-records.js";
-import { addFlowVersion, createFlow, updateFlow } from "../src/core/flow-store.js";
+import { addFlowVersion, addStageEntry, createFlow, updateFlow } from "../src/core/flow-store.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { bindJournal } from "../src/core/journal.js";
@@ -146,6 +146,16 @@ describe("what happens to a ticket outside its flow", () => {
     store.checkoutIssue(issue.id, "other");
     expect(held()).toEqual(before);
     expect(kinds(issue)).toEqual(["enter", "release"]);
+  });
+
+  it("reads in the order it happened, however fast it does", () => {
+    const { flowId, flowVersionId, flowStateVersion } = held();
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(last().at) });
+    for (let round = 1; round <= 20; round += 1) {
+      addStageEntry(store, { ...last(), id: undefined, flowId: flowId!, versionId: flowVersionId!, stateVersion: flowStateVersion!, kind: "release", round }, "bot");
+    }
+    vi.useRealTimers();
+    expect(history(issue).slice(1).map(({ round }) => round)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
   });
 
   it("logs a steal and a stale release as the holder's release, by whoever did it", () => {

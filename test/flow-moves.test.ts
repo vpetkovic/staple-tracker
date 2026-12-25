@@ -206,6 +206,10 @@ describe("moving one ticket", () => {
     const { version } = write("publish", { flow: other.id, note: "First", baseRevision: other.revision });
     const move = () => write("move", { version: version.versionId, moves: [{ ref: issue.identifier }] });
     expect(refusal(move).code).toBe("not_found");
+    write("scope", { flow: other.id, scope: "kind:bug" });
+    // A publish of a flow the ticket neither is on nor would follow takes it nowhere either.
+    write("draft", { flow: other.id, stored: serializeFlow({ ...buildAndReview, name: "Hotfix two" }), baseRevision: read("show", { flow: other.id }).revision });
+    expect(refusal(() => write("publish", { flow: other.id, note: "Second", baseRevision: read("show", { flow: other.id }).revision, moves: [{ ref: issue.identifier }] }))).toMatchObject({ code: "validation", message: expect.stringMatching(/neither is on Hotfix two nor would follow it/) });
     expect(write("scope", { flow: other.id, scope: issue.identifier }).flowChanged).toMatchObject([{ ref: issue.identifier }]);
     expect(move().moved).toMatchObject([{ from: { flowId: flow, stage: "build" }, to: { flowId: other.id, stage: "build" } }]);
     expect(store.context(issue.id)).not.toHaveProperty("flowChanged");
