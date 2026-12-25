@@ -8765,11 +8765,18 @@ export class WorkspaceStore {
     return this.journaled(() => {
       // A voided record too: a release only gives up a claim, and one a run holds must end with the run.
       const row = this.requireTarget(ref, { voided: true });
-      if (!this.isActiveStatus(row.status)) {
+      const active = this.isActiveStatus(row.status);
+      /**
+       * A void that won the status leaves the holder's claim standing, and the record in sight for
+       * it (`visibility.ts`). Giving that claim up is all that is left to do with it, for its holder
+       * or for whoever finds it stale: nobody is working a cancelled ticket, so it has no idle time.
+       */
+      const leftover = !active && !!row.voided_at && row.checkout_agent !== null;
+      if (!active && !leftover) {
         throw new StapleError("conflict", `Cannot release: status is "${row.status}"`);
       }
       const claim = ifIdleSeconds === undefined ? null : this.claimActivityOfRow(row);
-      if (ifIdleSeconds !== undefined) {
+      if (ifIdleSeconds !== undefined && !leftover) {
         // Same guard, same sentence shape as the checkout steal — one formatter,
         // so the two refusals can never drift apart.
         if (!claim || claim.idleSeconds < ifIdleSeconds) {
@@ -8795,7 +8802,7 @@ export class WorkspaceStore {
       const updated = this.stmt(`UPDATE issues SET status = ?, status_version = status_version + 1,
              checkout_agent = NULL, checkout_at = NULL, updated_at = ?
            WHERE id = ? RETURNING *`)
-        .get(this.primaryStatusFor("ready"), this.journal.mutationAt(), row.id) as unknown as IssueRow;
+        .get(leftover ? row.status : this.primaryStatusFor("ready"), this.journal.mutationAt(), row.id) as unknown as IssueRow;
       // Dedicated event for the stale path, mirroring claim_stolen: a plain
       // `release` cannot say whose claim was cut short, or how dead it looked.
       this.emitEvent(
@@ -8830,7 +8837,7 @@ export class WorkspaceStore {
         entityId: row.id,
         verb: "update",
         payload: {
-          status: updated.status,
+          ...(leftover ? {} : { status: updated.status }),
           checkoutAgent: null,
           checkoutAt: null,
           previousHolder: claim?.heldBy ?? row.checkout_agent,

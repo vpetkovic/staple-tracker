@@ -243,14 +243,16 @@ describe("a void one device makes while another works", () => {
     for (const machine of [a, b]) expect(listConflicts(machine.db).map((conflict) => conflict.field), machine.label).toContain("status");
     // Every list on B still has it, so the agent working on it and whoever picks up next both see it.
     expect(shownOn(b, id)).toEqual({ listed: true, voided: false, tree: true, queue: true });
-    expect(shownOn(a, id)).toEqual({ listed: false, voided: true, tree: false, queue: false });
+    // A learned of the claim, and shows the ticket for it, though its void holds the status there.
+    expect(rowOf(a, id)).toMatchObject({ status: "cancelled", checkout_agent: "bot" });
+    expect(shownOn(a, id)).toEqual({ listed: true, voided: false, tree: true, queue: false });
     // Nothing tells B's readers it was voided: what the event would narrate did not happen there.
     expect(b.store.listEvents(0, 5000).filter((event) => event.kind === "issue_voided")).toEqual([]);
     // Doctor names it, on the device where the two stand side by side, whether or not the experiment is on.
     on(b, (store) => store.setSetting("labs.retraction", false, VP, PERSON.person));
     expect(voidCheck(b)).toMatchObject({ status: "warn", data: { open: [{ identifier: b.store.getIssue(id).identifier, status: "in_progress", checkedOutBy: "bot", voidedBy: VP, contested: true }], beneath: [] } });
     expect(voidCheck(b).detail).toContain(`staple void restore ${b.store.getIssue(id).identifier} --person`);
-    expect(voidCheck(a).status).toBe("pass");
+    expect(voidCheck(a)).toMatchObject({ status: "warn", data: { open: [{ status: "cancelled", checkedOutBy: "bot", contested: true }] } });
     expect(() => on(b, (store) => store.addComment(id, "still going", "bot", "agent"))).toThrow(/was voided by Ada Person/);
   }, 60_000);
 
@@ -345,8 +347,16 @@ describe("a void one device makes while another works", () => {
         const fresh = machines.machine("fresh");
         await sync(fresh);
         for (const machine of [a, b, fresh]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "cancelled", cancelled_at: rowOf(a, id).voided_at, voided_by: VP });
-        // The claim on B lost: the record reads as voided there too, and a restore does not revive it.
-        expect(reads(b, id)).toEqual({ voided: 1, conflict: 0 });
+        // The claim on B lost the status and still stands, so the ticket stays in sight until it is given up.
+        expect(reads(b, id)).toEqual({ voided: 0, conflict: 1 });
+        expect(voidCheck(b).detail).toContain(`Keep the void: staple release ${b.store.getIssue(id).identifier} --if-stale 1m`);
+        on(b, (store) => store.releaseIssue(id, VP, { ifIdleSeconds: 60 }));
+        await sync(b, a);
+        for (const machine of [a, b]) {
+          expect(rowOf(machine, id), machine.label).toMatchObject({ status: "cancelled", checkout_agent: null, voided_by: VP });
+          expect(reads(machine, id), machine.label).toEqual({ voided: 1, conflict: 0 });
+          expect(listConflicts(machine.db), machine.label).toEqual([]);
+        }
         restoreOn(b, id);
         await sync(b, a);
         for (const machine of [a, b]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "todo", assignee: "alice", started_at: null, checkout_agent: null, voided_at: null });

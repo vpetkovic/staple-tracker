@@ -197,7 +197,8 @@ staple void restore APP-12 --person                      # bring all of it back
 anything it would take changed since. Turning the experiment off hides the command and the
 buttons; what is voided stays voided, hidden and protected. If another device claimed a ticket
 while yours voided it, both stand until you decide: the ticket stays in sight,
-`staple doctor` names it, and no agent is handed it.
+`staple doctor` names it, and no agent is handed it. Once you decide for the void, release
+the claim (`staple release APP-12`) and it leaves every list.
 
 ## Planning
 

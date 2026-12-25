@@ -43,7 +43,8 @@ export function hasColumn(db: DatabaseSync, table: string, column: string): bool
  *
  * `voided_at` on a row that is open or claimed is two devices disagreeing: one voided it offline
  * while the other took it or moved it. Somebody may be working on it, so it is shown, and
- * `staple doctor` names it ({@link voidConflictSql}). Every write to it is refused all the same
+ * `staple doctor` names it ({@link voidConflictSql}). A claim shows it whatever its status is: a
+ * void that won the status leaves the holder's claim standing until they give it up. Every write to it is refused all the same
  * (`requireTarget`) until a person restores it.
  *
  * False for every row of a database without the column: nothing there is voided.
@@ -68,10 +69,10 @@ export function visibleSql(db: DatabaseSync, alias = "issues"): string {
 }
 
 /** {@link voidedSql} of a record already read. `category` is its status's. */
-export function isHidden(issue: Pick<Issue, "kind" | "voided">, category: StatusCategory | null): boolean {
-  return issue.voided !== undefined && (issue.kind === "idea" || category === "cancelled");
+export function isHidden(issue: Pick<Issue, "kind" | "voided" | "checkoutAgent">, category: StatusCategory | null): boolean {
+  return issue.voided !== undefined && issue.checkoutAgent === null && (issue.kind === "idea" || category === "cancelled");
 }
 
 function asVoided(alias: string): string {
-  return `(${alias}.kind = 'idea' OR ${alias}.status IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled'))`;
+  return `(${alias}.checkout_agent IS NULL AND (${alias}.kind = 'idea' OR ${alias}.status IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled')))`;
 }
