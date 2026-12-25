@@ -342,7 +342,7 @@ it("drops a ticket its own workspace voided, and refuses to tie anything new to 
   expect(referenceCandidate(a.store, item.identifier)).toBeNull();
   expect(blocking()).toEqual([]);
   const second = release(a.store, "Second");
-  expect(() => ms.addMember(second, item.identifier, {}, "sam")).toThrow(/is voided in fds/);
+  expect(() => ms.addMember(second, item.identifier, {}, "sam")).toThrow(/was voided in fds/);
   // The leftover is still there to take away.
   ms.removeMember(goal, item.id, { reference: true }, "sam");
   expect(milestoneReferences(a.store.db, goal)).toHaveLength(1);

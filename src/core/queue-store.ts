@@ -49,7 +49,7 @@ import { type ListPlace, listPlaces, milestoneProgress, milestoneDateBounds, MIL
 import { isPlanKind, planKindRefusal } from "./plan.js";
 import { WorkspaceStore } from "./store.js";
 import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, StapleError, nowIso } from "./types.js";
-import { visibleSql, voidedSql } from "./visibility.js";
+import { hasColumn, visibleSql, voidedSql } from "./visibility.js";
 
 /**
  * The kind an `epicPath` names. `epic` is the SEEDED id (`BUILTIN_KIND_SEED`),
@@ -593,7 +593,7 @@ export class QueueStore {
    */
   private unestimatedLeaves(issueId: string): string[] {
     // `nodes()` and the estimates in one scan of `issues`.
-    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, estimated_seconds FROM issues")
+    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, voided_at, estimated_seconds FROM issues")
       .all() as unknown as Array<IssueNode & { estimated_seconds: number | null }>;
     const nodes = new Map<string, IssueNode>();
     const estimates = new Map<string, number | null>();
@@ -624,7 +624,8 @@ export class QueueStore {
         for (const child of children) walk(child, depth + 1);
         return;
       }
-      if (!this.store.isResolvedStatus(node.status) && (estimates.get(node.id) ?? null) === null) unestimated.push(node.identifier);
+      // One a person voided is handed to nobody, and takes no estimate.
+      if (node.voided_at === null && !this.store.isResolvedStatus(node.status) && (estimates.get(node.id) ?? null) === null) unestimated.push(node.identifier);
     };
     const root = nodes.get(issueId);
     if (root) walk(root, 0);
@@ -686,7 +687,8 @@ export class QueueStore {
 
   /**
    * Put a restored issue back where it stood: after the entry it followed, else before the one it
-   * preceded, else at the end. Answers whether it is beside a neighbour it had.
+   * preceded, else at the end. Answers whether that is where it stood: false when it stood beside
+   * tickets of which neither is queued now, though others are.
    */
   putBack(issueId: string, place: ListPlace, actor: string | null): boolean {
     if (this.entryOf(issueId) !== undefined) return true;
@@ -697,7 +699,7 @@ export class QueueStore {
     const revision = this.bumpRevision();
     this.emit("queue_enqueued", issueId, actor, { identifier: this.store.getIssue(issueId).identifier, rank, position: this.positionOf(issueId), revision });
     this.recordPlan(actor);
-    return position !== null;
+    return position !== null || queued.size === 0 || (place.after === null && place.before === null);
   }
 
   /** Move an entry to a new position. `not_found` if it is not in the plan. */
@@ -848,7 +850,7 @@ export class QueueStore {
 
   private tree(): { nodes: ReadonlyMap<string, IssueNode>; voided: ReadonlySet<string> } {
     return this.store.inScope("queue.nodes", () => {
-      const rows = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, priority, created_at, origin_kind, origin_id, plan_rank, ${voidedSql(this.db)} AS hidden FROM issues`)
+      const rows = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, ${hasColumn(this.db, "issues", "voided_at") ? "voided_at" : "NULL AS voided_at"}, priority, created_at, origin_kind, origin_id, plan_rank, ${voidedSql(this.db)} AS hidden FROM issues`)
         .all() as unknown as Array<IssueNode & { hidden: number }>;
       // The resolver never sees a plan: no idea or horizon is ever an effective row.
       return {
@@ -1150,6 +1152,15 @@ export class QueueStore {
         eligibility = "resolved";
         reason = `${node.identifier} is ${node.status}.`;
         detail = { status: node.status };
+      } else if (node.voided_at !== null && node.checkout_agent === null) {
+        /**
+         * Voided on one device while another took it or moved it (`visibility.ts`). It is shown,
+         * for a person to settle, and every write to it is refused until they do: handing it out
+         * would answer with a ticket whose checkout fails, for good.
+         */
+        eligibility = "unavailable";
+        reason = `${node.identifier} ${VOIDED_CONFLICT_REASON}`;
+        detail = { status: node.status, conflict: VOIDED_CONFLICT };
       } else if (gate !== null || category === "gated") {
         // The gate is named BEFORE the blocker, as the inbox does: a blocker
         // cannot even be worked until a human opens the gate above it.
@@ -1181,7 +1192,8 @@ export class QueueStore {
       } else if (node.checkout_agent !== null) {
         eligibility = "claimed";
         reason = `${node.identifier} is held by ${node.checkout_agent}.`;
-        detail = { heldBy: node.checkout_agent, idleSeconds: claim?.idleSeconds ?? null };
+        detail = { heldBy: node.checkout_agent, idleSeconds: claim?.idleSeconds ?? null, ...(node.voided_at !== null ? { conflict: VOIDED_CONFLICT } : {}) };
+        if (node.voided_at !== null) reason = `${node.identifier} ${VOIDED_CONFLICT_REASON} ${node.checkout_agent} still holds it.`;
       } else if (contracts.has(node.id)) {
         const holds = contracts.get(node.id)!;
         eligibility = "blocked";
@@ -1701,6 +1713,10 @@ export class QueueStore {
  * ────────────────────────────────────────────────────────────────────────────
  */
 
+/** `detail.conflict` of a row a person voided that is open all the same: nobody may take it, nor carry on with it. */
+export const VOIDED_CONFLICT = "voided_conflict";
+const VOIDED_CONFLICT_REASON = "was voided while open on another device; only a person can restore it.";
+
 /** The eligibility ladder, in order. The first rule that matches wins. */
 export type QueueEligibility =
   | "resolved"
@@ -1900,4 +1916,6 @@ interface IssueNode {
   checkout_agent: string | null;
   pickup_hold: string | null;
   assignee: string | null;
+  /** Set on an open row where two devices disagree: one voided it while the other took or moved it. */
+  voided_at: string | null;
 }

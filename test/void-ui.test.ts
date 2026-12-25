@@ -25,6 +25,8 @@ describe.skipIf(Boolean(browserSkipReason("void-ui")))("Void and Restore in the 
   let ui: UiHandle;
   let browser: Browser;
 
+  const previousHome = process.env.STAPLE_HOME;
+
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), "void-page-"));
     process.env.STAPLE_HOME = home;
@@ -40,6 +42,8 @@ describe.skipIf(Boolean(browserSkipReason("void-ui")))("Void and Restore in the 
     await browser?.close();
     ui?.close();
     store?.db.close();
+    if (previousHome === undefined) delete process.env.STAPLE_HOME;
+    else process.env.STAPLE_HOME = previousHome;
     rmSync(home, { recursive: true, force: true });
   });
 

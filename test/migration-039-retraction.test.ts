@@ -13,6 +13,7 @@ import { openDb, openReadOnlyDb } from "../src/core/db.js";
 import { Hub } from "../src/core/hub.js";
 import { describeSchema, runMigrations } from "../src/core/migrations/runner.js";
 import { WORKSPACE_TARGET } from "../src/core/migrations/workspace/index.js";
+import { WorkspaceStore } from "../src/core/store.js";
 import { nowIso } from "../src/core/types.js";
 import { hasColumn } from "../src/core/visibility.js";
 import { initWorkspace, type OpenedWorkspace } from "../src/core/workspace.js";
@@ -115,6 +116,20 @@ describe("a sibling workspace an older build last opened", () => {
       expect(rows.record?.comments).toHaveLength(1);
       expect(rows.record?.documents.map((document) => document.key)).toEqual(["plan"]);
       expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39] });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("still answers the reads a milestone here makes of it, with nothing in it voided", () => {
+    const { sibling, blocker } = twoWorkspaces();
+    const db = openReadOnlyDb(sibling);
+    try {
+      const theirs = new WorkspaceStore(db, "theirs", "THE");
+      expect(theirs.queue().effectiveQueue().rows.map((row) => row.identifier)).toContain(blocker);
+      expect(theirs.listIssues().map((issue) => issue.identifier)).toContain(blocker);
+      expect(theirs.listIssues({ voided: true })).toEqual([]);
+      expect(theirs.context(blocker).blockedBy).toHaveLength(1);
     } finally {
       db.close();
     }

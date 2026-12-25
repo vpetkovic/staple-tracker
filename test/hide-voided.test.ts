@@ -116,8 +116,11 @@ describe("lists", () => {
     store.db.prepare("UPDATE issues SET status = 'todo' WHERE id = ?").run(moved.id);
     expect(titles(store.listIssues())).toEqual(["Claimed", "Moved"]);
     expect(store.listIssues({ voided: true })).toEqual([]);
-    expect(titles(store.inbox().ready)).toEqual(["Claimed", "Moved"]);
-    expect(store.queue().effectiveQueue().rows.map((row) => row.title)).toEqual(["Claimed", "Moved"]);
+    // Both in sight, and neither handed to anyone until a person decides.
+    expect([titles(store.inbox().ready), titles(store.inbox().blocked)]).toEqual([[], ["Claimed", "Moved"]]);
+    const queue = store.queue().effectiveQueue();
+    expect(queue.rows.map((row) => [row.title, row.eligibility, row.detail?.conflict])).toEqual([["Claimed", "claimed", "voided_conflict"], ["Moved", "unavailable", "voided_conflict"]]);
+    expect(queue.next).toBeNull();
     expect(nested(store.tree())).toEqual(["Claimed", "Moved"]);
     store.db.prepare("UPDATE issues SET status = 'cancelled' WHERE id = ?").run(moved.id);
     expect(titles(store.listIssues({ includeResolved: true }))).toEqual(["Claimed"]);
@@ -463,7 +466,7 @@ describe("milestones and runs", () => {
 
     voidedElsewhere(wrong.id, wrongChild.id);
     expect(read()).toEqual({ members: [["Member epic", 1], ["Last member", 2]], leaves: 2, listed: 2, open: 0, unplanned: [], met: 0 });
-    expect(() => store.milestones().markCriterion(milestone.id, 1, { verdict: "met", evidence: [wrong.identifier] }, "bot")).toThrow(/is not an issue in this workspace/);
+    expect(() => store.milestones().markCriterion(milestone.id, 1, { verdict: "met", evidence: [wrong.identifier] }, "bot")).toThrow(/was voided by Ada Person/);
     // A person orders what they see; the leftover membership stays out of their way.
     store.milestones().reorderMembers(milestone.id, [last.id, epic.id], {}, "alice");
     expect(read().members).toEqual([["Last member", 1], ["Member epic", 2]]);

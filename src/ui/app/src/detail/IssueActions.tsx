@@ -335,6 +335,12 @@ export function showOnMapFor(session: Pick<StapleSession, "labs" | "showOnMap"> 
   return session.showOnMap;
 }
 
+/** Relate to in a ticket's ⋯ menu. Nothing new may name a voided one. */
+export function relateOffered(session: Pick<StapleSession, "labs"> | null, detail: Pick<IssueDetail, "workspace" | "issue">): boolean {
+  return session !== null && unifiedWorkflowOn(session.labs) && labEnabled(session.labs, "coordination", detail.workspace) &&
+    detail.issue.kind !== "milestone" && detail.issue.kind !== "idea" && !detail.issue.voided;
+}
+
 export function OverflowMenu({
   detail,
   controller,
@@ -414,9 +420,8 @@ export function OverflowMenu({
         })}
         <VoidMenuItem detail={detail} controller={controller} className={MENU_ITEM} />
         {items.length > 0 || voidOffered(session, detail) ? <DropdownMenuSeparator /> : null}
-        {session && unifiedWorkflowOn(session.labs) && labEnabled(session.labs, "coordination", detail.workspace) &&
-          detail.issue.kind !== "milestone" && detail.issue.kind !== "idea" && (
-          <DropdownMenuItem className={MENU_ITEM} onSelect={() => {
+        {relateOffered(session, detail) && (
+          <DropdownMenuItem data-action="relate" className={MENU_ITEM} onSelect={() => {
             handingFocus.current = true;
             openRelate({ workspace: detail.workspace, ref: detail.issue.id });
           }}>Relate to</DropdownMenuItem>

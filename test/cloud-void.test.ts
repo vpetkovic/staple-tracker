@@ -7,7 +7,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { runDiagnostics } from "../src/commands/doctor.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
+import { releaseClaim } from "../src/core/cloud/lease.js";
 import { voidConflictSql, voidedSql } from "../src/core/visibility.js";
+import { assertHandoffWorklog } from "../src/core/worklog-standing.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
@@ -61,7 +63,7 @@ function expectSame(writer: Machine, ...others: Machine[]): void {
 }
 
 const rowOf = (machine: Machine, id: string) =>
-  machine.db.prepare("SELECT status, cancelled_at, started_at, checkout_agent, voided_at, voided_by, void_reason, void_root, void_prior FROM issues WHERE id = ?").get(id) as Record<string, unknown>;
+  machine.db.prepare("SELECT status, assignee, cancelled_at, started_at, checkout_agent, voided_at, voided_by, void_reason, void_root, void_prior FROM issues WHERE id = ?").get(id) as Record<string, unknown>;
 const reads = (machine: Machine, id: string) =>
   machine.db.prepare(`SELECT ${voidedSql(machine.db)} AS voided, ${voidConflictSql(machine.db)} AS conflict FROM issues WHERE id = ?`).get(id);
 
@@ -101,6 +103,10 @@ function build(machine: Machine) {
     for (const id of [first!, ready, last!]) store.milestones().addMember(milestone.id, id, {}, "alice");
     store.milestones().markCriterion(milestone.id, 1, { verdict: "met", evidence: [store.getIssue(ready).identifier] }, "bot");
     store.milestones().markCriterion(milestone.id, 2, { verdict: "unmet", evidence: [store.getIssue(waiting).identifier, "a note"], note: "no" }, "bot");
+    // Another milestone names one of them without holding it.
+    store.setSetting("labs.coordination", true, VP, PERSON.person);
+    const november = (store.milestones().create({ title: "November" }, "agent") as { milestone: { id: string } }).milestone.id;
+    store.milestones().addMember(november, store.getIssue(waiting).identifier, { reference: true, note: "watch it" }, "carol");
     const idea = plan.capture({ title: "Real idea", plan: READY_PLAN }, "agent").id;
     const other = plan.capture({ title: "Other idea" }, "agent").id;
     plan.update(idea, { maturity: "shaped", horizon: plan.view().horizons[0]!.id }, VP, PERSON);
@@ -122,6 +128,7 @@ function facts(machine: Machine) {
     queue: strip("queue_entries"),
     members: strip("milestone_members"),
     marks: strip("milestone_criterion_marks"),
+    references: strip("milestone_refs"),
     plan: planOf(machine),
   };
 }
@@ -138,6 +145,7 @@ for (const fold of ["service", "tail"] as const) {
       await sync(a, b);
       expectSame(a, b);
       const was = facts(a);
+      expect(was.references).toHaveLength(1);
 
       const result = voidOn(a, made.epic);
       expect(result.records.map((row) => row.id).sort()).toEqual([...made.ids].sort());
@@ -151,6 +159,7 @@ for (const fold of ["service", "tail"] as const) {
           expect(rowOf(machine, id), machine.label).toEqual(rowOf(a, id));
           expect(reads(machine, id), machine.label).toEqual({ voided: 1, conflict: 0 });
         }
+        expect(machine.db.prepare("SELECT COUNT(*) AS n FROM milestone_refs").get(), machine.label).toEqual({ n: 0 });
         expect(machine.db.prepare("SELECT COUNT(*) AS n FROM relations WHERE blocker_id = ? OR blocked_id = ?").get(made.ready, made.ready), machine.label).toEqual({ n: 0 });
       }
       expectSame(a, b, joined);
@@ -203,7 +212,7 @@ for (const fold of ["service", "tail"] as const) {
       await sync(a, joined);
       const fresh = machines.machine("fresh");
       await sync(fresh);
-      const cleared = { status: "todo", cancelled_at: null, started_at: null, checkout_agent: null, voided_at: null, voided_by: null, void_reason: null, void_root: null, void_prior: null };
+      const cleared = { status: "todo", assignee: null, cancelled_at: null, started_at: null, checkout_agent: null, voided_at: null, voided_by: null, void_reason: null, void_root: null, void_prior: null };
       for (const machine of [a, joined, fresh]) expect(rowOf(machine, id), machine.label).toEqual(cleared);
       expectSame(a, joined, fresh);
     }, 60_000);
@@ -216,7 +225,7 @@ describe("a void one device makes while another works", () => {
     const a = machines.machine("a");
     const b = machines.machine("b");
     enable(a);
-    const id = on(a, (store) => store.createIssue({ title: "Contested", status: "todo" }).id);
+    const id = on(a, (store) => store.createIssue({ title: "Contested", status: "todo", assignee: "alice" }).id);
     await sync(a, b);
     return { machines, a, b, id };
   }
@@ -244,6 +253,83 @@ describe("a void one device makes while another works", () => {
     expect(() => on(b, (store) => store.addComment(id, "still going", "bot", "agent"))).toThrow(/was voided by Ada Person/);
   }, 60_000);
 
+  it("is offered to nobody while the two disagree, and holds up nothing queued behind it", async () => {
+    const { a, b, id } = await pair();
+    voidOn(a, id);
+    const next = on(b, (store) => {
+      store.queue().enqueue(id, {}, "bot");
+      const other = store.createIssue({ title: "Behind it", status: "todo" });
+      store.queue().enqueue(other.id, {}, "bot");
+      store.setSetting("queue.policy", "strict", VP, PERSON.person);
+      // Moved, not taken: open on B, voided on A, and no one's.
+      store.updateIssue(id, { title: "Contested, renamed", status: "backlog" }, "bot");
+      return other.id;
+    });
+    await sync(a, b, a);
+    expect(reads(b, id)).toEqual({ voided: 0, conflict: 1 });
+    on(b, (store) => {
+      const { identifier } = store.getIssue(id);
+      const answer = store.queue().effectiveQueue({ actor: "bot" });
+      expect(answer.next?.issueId).toBe(next);
+      expect(answer.skipped).toMatchObject([{ issueId: id, eligibility: "unavailable", detail: { conflict: "voided_conflict" } }]);
+      expect(answer.skipped[0]!.reason).toMatch(new RegExp(`^${identifier} was voided while open on another device; only a person can restore it`));
+      const inbox = store.inbox();
+      expect(inbox.ready.map((entry) => entry.id)).not.toContain(id);
+      expect(inbox.blocked.map((entry) => entry.id)).toContain(id);
+      const run = store.runs().start({ actor: "bot", scope: "queue" });
+      expect(store.runs().facts(run).waiting).toMatchObject([{ issueId: id, eligibility: "voided_conflict" }]);
+      // Strict order steps over it as well: what is behind it is what comes first.
+      expect(store.runs().continue({ actor: "bot" })).toMatchObject({ action: "take", issueId: next });
+      expect(store.getIssue(next)).toMatchObject({ status: "in_progress", checkoutAgent: "bot" });
+    });
+  }, 60_000);
+
+  it("ends the run that was working it: the claim is given back, and nothing is resumed", async () => {
+    for (const [scope, how] of [["queue", "continue"], ["queue", "stop"], ["epic", "continue"], ["queue", "done"]] as const) {
+      const machines = start();
+      const [a, b] = [machines.machine("a"), machines.machine("b")];
+      enable(a);
+      const epic = on(a, (store) => store.createIssue({ title: "Epic", kind: "epic" }).id);
+      const id = on(a, (store) => store.createIssue({ title: "Contested", status: "todo", parent: epic }).id);
+      const after = on(a, (store) => store.createIssue({ title: "After it", parent: epic }).id);
+      await sync(a, b);
+      const run = on(b, (store) => {
+        const started = store.runs().start({ actor: "bot", scope: scope === "epic" ? epic : "queue" });
+        expect(store.runs().continue({ actor: "bot" })).toMatchObject({ action: "take", issueId: id });
+        return started.id;
+      });
+      voidOn(a, id);
+      await sync(a, b);
+      expect(reads(b, id), how).toEqual({ voided: 0, conflict: 1 });
+      on(b, (store) => {
+        // Its worklog cannot be written any more, so letting it go does not ask for one.
+        expect(() => assertHandoffWorklog(store, id, "bot", "release")).not.toThrow();
+        if (how === "stop") {
+          expect(store.runs().stop(run, VP)).toMatchObject({ state: "stopped", tickets: [{ issueId: id, outcome: "failed" }] });
+        } else {
+          expect(store.runs().facts(store.runs().get(run)).workable.map((row) => row.issueId)).not.toContain(id);
+          const answer = store.runs().continue({ actor: "bot", ...(how === "done" ? { outcome: "done" as const } : {}) });
+          expect(answer).toMatchObject({ action: "take", issueId: after, recorded: { outcome: "failed", reason: expect.stringMatching(/was voided by Ada Person while bot worked it/) } });
+        }
+        expect(store.getIssue(id)).toMatchObject({ checkoutAgent: null, voided: { by: VP } });
+      });
+    }
+  }, 120_000);
+
+  it("is given back by its holder, lease and claim, and by nothing else", async () => {
+    const { a, b, id } = await pair();
+    voidOn(a, id);
+    on(b, (store) => store.checkoutIssue(id, "bot"));
+    await sync(a, b);
+    on(b, (store) => {
+      expect(() => store.updateIssue(id, { status: "todo" }, "bot")).toThrow(/was voided by/);
+      expect(() => store.checkoutIssue(id, "bot")).toThrow(/was voided by/);
+    });
+    const answer = await releaseClaim(b.store, REPO, id, { home: b.home });
+    expect(answer.issue).toMatchObject({ checkoutAgent: null, voided: { by: VP } });
+    expect(() => on(b, (store) => store.checkoutIssue(id, "bot"))).toThrow(/was voided by/);
+  }, 60_000);
+
   for (const decision of ["void", "claim"] as const) {
     it(`ends the same on both once a person decides for the ${decision}`, async () => {
       const { machines, a, b, id } = await pair();
@@ -262,7 +348,12 @@ describe("a void one device makes while another works", () => {
         expect(reads(b, id)).toEqual({ voided: 1, conflict: 0 });
         restoreOn(b, id);
         await sync(b, a);
-        for (const machine of [a, b]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "todo", checkout_agent: null, voided_at: null });
+        for (const machine of [a, b]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "todo", assignee: "alice", started_at: null, checkout_agent: null, voided_at: null });
+        // Nothing of the claim that lost is left to refuse voiding it again.
+        for (const machine of [a, b]) expect(on(machine, (store) => store.voids().preview(id)).blockers, machine.label).toEqual([]);
+        voidOn(a, id);
+        await sync(a, b);
+        for (const machine of [a, b]) expect(reads(machine, id), machine.label).toEqual({ voided: 1, conflict: 0 });
       } else {
         expect(restoreOn(b, id).records).toMatchObject([{ from: "in_progress", to: "in_progress" }]);
         on(b, () => {
@@ -333,6 +424,32 @@ describe("a void one device makes while another works", () => {
     for (const machine of [a, b, fresh]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "todo", voided_at: null, void_prior: null });
     expectSame(a, b, fresh);
   }, 60_000);
+
+  for (const first of ["the void", "the removal"] as const) {
+    it(`stays voided everywhere when the cancelled status it went to is removed on another device, ${first} synced first`, async () => {
+      const machines = start();
+      const [a, b] = [machines.machine("a"), machines.machine("b")];
+      enable(a);
+      const id = on(a, (store) => {
+        store.applyStatusOps([{ op: "add", id: "binned", label: "Binned", category: "cancelled" }], VP);
+        return store.createIssue({ title: "Wrong", status: "todo" }).id;
+      });
+      await sync(a, b);
+      voidOn(a, id);
+      on(b, (store) => store.applyStatusOps([{ op: "remove", id: "cancelled", migrateTo: "todo" }], VP));
+      await sync(...(first === "the void" ? [a, b, a, b] : [b, a, b, a]));
+      const fresh = machines.machine("fresh");
+      await sync(fresh);
+      for (const machine of [a, b, fresh]) {
+        expect(rowOf(machine, id), machine.label).toMatchObject({ status: "binned", voided_by: VP });
+        expect(reads(machine, id), machine.label).toEqual({ voided: 1, conflict: 0 });
+      }
+      expectSame(a, b, fresh);
+      restoreOn(fresh, id);
+      await sync(fresh, a, b);
+      for (const machine of [a, b, fresh]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "todo", voided_at: null });
+    }, 60_000);
+  }
 
   it("leaves a ticket filed under it meanwhile in sight, and the restore of the epic takes nothing from it", async () => {
     const machines = start();

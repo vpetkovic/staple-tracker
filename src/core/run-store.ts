@@ -96,7 +96,7 @@
  * `store.journaled()`, because an event must be written inside a transaction.
  */
 import { FOLLOW_UP_RUN_CAP_MAX, FOLLOW_UP_RUN_POLICIES, FOLLOW_UPS_SCOPE, isFollowUpsScope, planDrain, type FollowUpRunPolicy, type FollowUpParkReason } from "./follow-ups.js";
-import type { EffectiveQueueRow } from "./queue-store.js";
+import { VOIDED_CONFLICT, type EffectiveQueueRow } from "./queue-store.js";
 import { earliestWait, type PlanStep } from "./plan-steps.js";
 import { type InstructionChange, type ResolvedInstruction, type RunInstruction, instructionChangesSince, instructionSourceIds, latestEventSeq, normalizeRunInstructions, parseRunInstructions, resolveInstructions } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -968,7 +968,7 @@ export class RunStore {
     const current = run.tickets.find(ticket => ticket.outcome === null);
     const retained: RunPick[] = [];
     if (current && run.followUps?.drained.includes(current.issueId)) {
-      const claim = this.store.stmt("SELECT identifier, status FROM issues WHERE id = ? AND checkout_agent = ?")
+      const claim = this.store.stmt("SELECT identifier, status FROM issues WHERE id = ? AND checkout_agent = ? AND voided_at IS NULL")
         .get(current.issueId, run.actor) as { identifier: string; status: string } | undefined;
       if (claim && this.store.isActiveStatus(claim.status)) retained.push({ issueId: current.issueId, identifier: claim.identifier, held: true });
     }
@@ -1021,6 +1021,11 @@ export class RunStore {
     for (const row of effective.rows) {
       if (row.issueId === rootId || row.eligibility === "resolved") continue;
       if (rootId === null && membership !== null && !membership.contains(row.issueId)) continue;
+      // One a person voided while it was open is nobody's to take nor to carry on with: a person settles it.
+      if (row.detail?.conflict === VOIDED_CONFLICT) {
+        waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: VOIDED_CONFLICT, reason: row.reason });
+        continue;
+      }
       const held = row.eligibility === "claimed" && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId);
       // A deferred ticket, or one an overlap holds, is never a fresh take: it waits on the other ticket.
       const hold = row.eligibility === "eligible" ? startHold(row.issueId) : null;
@@ -1038,7 +1043,7 @@ export class RunStore {
       const { policy, cap, drained } = run.followUps;
       const candidates = membership.followUps.map(row => ({
         ...row.followUp!, issueId: row.issueId, identifier: row.identifier,
-        held: row.eligibility === "claimed" && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId)
+        held: row.eligibility === "claimed" && row.detail?.conflict !== VOIDED_CONFLICT && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId)
           && (drained.includes(row.issueId) || current?.issueId === row.issueId),
         eligible: row.eligibility === "eligible",
       }));
@@ -1870,6 +1875,8 @@ export class RunStore {
    *    ticket the actor still holds is refused: move it first (review or done).
    *  - Nothing stated and the actor still holds it, in an active status: not finished.
    *    Nothing is recorded and the ticket is returned to be resumed.
+   *  - The actor still holds it and a person voided it meanwhile: failed and released, whatever
+   *    the caller said but `failed`.
    *  - Else the actor's attempt that ended on it after the take: `completed` is done,
    *    `failed` is failed.
    *  - Else the ticket's status: done, review or gated means the work was handed on
@@ -1885,8 +1892,8 @@ export class RunStore {
     const ticket = this.store.stmt("SELECT * FROM run_tickets WHERE run_id = ? AND outcome IS NULL ORDER BY seq DESC LIMIT 1")
       .get(row.id) as unknown as TicketRow | undefined;
     if (!ticket) return { recorded: null, resume: null };
-    const issue = this.store.stmt("SELECT id, identifier, status, checkout_agent FROM issues WHERE id = ?").get(ticket.issue_id) as
-      | { id: string; identifier: string; status: string; checkout_agent: string | null }
+    const issue = this.store.stmt("SELECT id, identifier, status, checkout_agent, voided_at, voided_by FROM issues WHERE id = ?").get(ticket.issue_id) as
+      | { id: string; identifier: string; status: string; checkout_agent: string | null; voided_at: string | null; voided_by: string | null }
       | undefined;
     const ref = issue?.identifier ?? ticket.identifier;
     const stillHeld = issue !== undefined && issue.checkout_agent === row.actor && this.store.isActiveStatus(issue.status);
@@ -1895,6 +1902,14 @@ export class RunStore {
       this.writeOutcome(row, ticket, outcome, reason, attemptId);
       return { recorded: { ref, outcome, reason, source }, resume: null };
     };
+
+    // Voided while the actor worked it: every write to it is refused, so there is nothing to resume
+    // or to hand on. The claim is given back, and what it was is on the record.
+    if (stillHeld && issue!.voided_at !== null && stated !== "failed") {
+      const why = `${ref} was voided${issue!.voided_by ? ` by ${issue!.voided_by}` : ""} while ${row.actor} worked it`;
+      this.store.releaseIssue(issue!.id, row.actor, { attempt: { outcome: "failed", reason: why } });
+      return record("failed", why, "status");
+    }
 
     if (stated !== undefined) {
       if (stillHeld && stated === "done") {
@@ -2191,7 +2206,7 @@ export class RunStore {
     if (text.toLowerCase() === "queue") return { kind: "queue" };
     const foreign = this.foreignMilestoneScope(text);
     if (foreign !== null) return foreign;
-    const issue = this.store.getIssue(text.replace(new RegExp(`^${escapeRegExp(this.store.slug)}:`), ""));
+    const issue = this.store.liveTarget(text.replace(new RegExp(`^${escapeRegExp(this.store.slug)}:`), ""));
     if (this.store.isResolvedStatus(issue.status)) {
       throw new StapleError("validation", `${issue.identifier} is ${issue.status}; a run over it would have nothing to do.`, { identifier: issue.identifier, status: issue.status });
     }

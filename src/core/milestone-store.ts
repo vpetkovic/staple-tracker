@@ -1138,7 +1138,7 @@ export class MilestoneStore {
 
   // ---------- goal (milestone-goal.ts) ----------
 
-  /** The issue a ticket or document evidence names, in this workspace; null when there is none. A voided one is none, except to the restore that asks for it. */
+  /** The issue a ticket or document evidence names, in this workspace; null when there is none. A voided one is none, except to a restore, and to a mark being made, which says why it is refused. */
   private evidenceIssue(ref: string, options: { voided?: boolean } = {}): { id: string; identifier: string; status: string } | null {
     const parsed = parseIdentifier(ref);
     if (parsed === null || parsed.prefix !== this.store.prefix) return null;
@@ -1445,9 +1445,9 @@ export class MilestoneStore {
       const parsed = parseEvidence(value, !!portable);
       if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") continue;
       if (parsed.kind === "attachment") {
-        if (!this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!)) {
-          throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
-        }
+        const file = this.store.stmt("SELECT issue_id FROM attachments WHERE id = ?").get(parsed.target!) as { issue_id: string } | undefined;
+        if (!file) throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
+        this.store.liveTarget(file.issue_id);
         continue;
       }
       if (parsed.kind === "ticket" && portable) {
@@ -1459,8 +1459,9 @@ export class MilestoneStore {
         continue;
       }
       this.assertLocalRef(parsed.ref!);
-      const issue = this.evidenceIssue(parsed.ref!);
+      const issue = this.evidenceIssue(parsed.ref!, { voided: true });
       if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
+      this.store.liveTarget(issue.id);
       if (parsed.kind === "document" && !this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
         throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
       }

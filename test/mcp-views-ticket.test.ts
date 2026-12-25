@@ -347,6 +347,24 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
     } finally {
       await view.context.close();
     }
+    // From the card of a ticket voided with another: it names that one, and the answer is that one's
+    // card, which keeps who restored it and what did not come back.
+    const between = store().createIssue({ title: "Voided apart" });
+    store().setBlockedBy(child.id, [between.id], "agent");
+    store().voids().void(wrong.id, { reason: "twice" }, "Mira Lane", { person: { via: "cli" } });
+    store().voids().void(between.id, { reason: "twice" }, "Mira Lane", { person: { via: "cli" } });
+    const under = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: child.identifier }), { theme: "light", width: WIDTH });
+    try {
+      expect(await under.frame.locator('[data-void="voided"]').innerText()).toMatch(new RegExp(`Voided by Mira Lane .* with ${wrong.identifier}`));
+      await under.frame.locator('[data-action="restore"]').click();
+      await under.frame.locator('[data-void="voided"]').waitFor({ state: "detached" });
+      expect(await under.frame.locator("[data-action-note]").innerText()).toBe(
+        `Restored. Recorded as Mira Lane. But ${child.identifier}'s dependency with ${between.identifier} comes back when ${between.identifier} is restored.`,
+      );
+      expect(store().getIssue(wrong.id).voided).toBeUndefined();
+    } finally {
+      await under.context.close();
+    }
     // One somebody holds says why it cannot be voided, and offers no button.
     store().checkoutIssue(child.id, "pat");
     const held = await renderView(browser!, client, await loadView(client, "void_issue", { ref: wrong.identifier, reason: "a copy" }), { theme: "light", width: WIDTH });

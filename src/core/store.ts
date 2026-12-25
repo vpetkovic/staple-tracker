@@ -139,7 +139,7 @@ import { isHidden, visibleSql, voidedSql } from "./visibility.js";
 import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
-import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
+import { fallbackTarget, recordRemovalTarget, voidedTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
 import { QueueStore, pickupFeedback, type EffectiveQueueRow, type PickupFeedback } from "./queue-store.js";
 import { normalizePaths } from "./ticket-paths.js";
@@ -2166,6 +2166,7 @@ export class WorkspaceStore {
       const before = this.requireStatusRow(id);
       if (before.category === next) return before;
       this.assertCategoryStaysPopulated(before, next);
+      if (before.category === "cancelled") this.keepVoidedCancelled(id, id, actor);
       this.stmt("UPDATE workspace_statuses SET category = ? WHERE id = ?").run(next, id);
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -2302,7 +2303,7 @@ export class WorkspaceStore {
           throw new StapleError("validation", "--migrate-to must name a different status");
         }
         this.requireStatusRow(target);
-        migrated = this.migrateVocabularyRows("status", id, target, actor);
+        migrated = (row.category === "cancelled" ? this.keepVoidedCancelled(id, target, actor) : 0) + this.migrateVocabularyRows("status", id, target, actor);
       }
       /**
        * Every removal names where its issues go, even one nothing here held: another device
@@ -2368,9 +2369,10 @@ export class WorkspaceStore {
     from: string,
     target: string,
     actor: string | null | undefined,
+    where = "1",
   ): number {
     const ids = (
-      this.db.prepare(`SELECT id FROM issues WHERE ${column} = ?`).all(from) as Array<{ id: string }>
+      this.db.prepare(`SELECT id FROM issues WHERE ${column} = ? AND ${where}`).all(from) as Array<{ id: string }>
     ).map((row) => row.id);
     const now = this.journal.mutationAt();
     const update = this.db.prepare(`UPDATE issues SET ${column} = ?, updated_at = ? WHERE id = ?`);
@@ -2385,6 +2387,15 @@ export class WorkspaceStore {
       });
     }
     return ids.length;
+  }
+
+  /**
+   * The voided tickets of a cancelled status that is going away stay in a cancelled one
+   * ({@link voidedTarget}), whatever the rest move to: anywhere else they would read as open, and
+   * a restore reads what they were from the void, never from here.
+   */
+  private keepVoidedCancelled(from: string, target: string, actor: string | null | undefined): number {
+    return this.migrateVocabularyRows("status", from, voidedTarget(this.db, from, target), actor, `voided_at IS NOT NULL AND kind <> '${IDEA_KIND}'`);
   }
 
   addKind(input: { id: string; label?: string; after?: string | null }, actor?: string | null): WorkspaceKind {
@@ -8752,7 +8763,8 @@ export class WorkspaceStore {
     const ifIdleSeconds = assertIdleThreshold(opts.ifIdleSeconds, "ifIdleSeconds");
     assertAttemptOptions(opts.attempt);
     return this.journaled(() => {
-      const row = this.requireTarget(ref);
+      // A voided record too: a release only gives up a claim, and one a run holds must end with the run.
+      const row = this.requireTarget(ref, { voided: true });
       if (!this.isActiveStatus(row.status)) {
         throw new StapleError("conflict", `Cannot release: status is "${row.status}"`);
       }
@@ -9657,7 +9669,8 @@ export class WorkspaceStore {
        */
       const category = this.categoryOf(issue.status);
       if (entry.queuedBy || category === "gated") queued.push(entry);
-      else if (row?.eligibility === "blocked" || issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
+      // `issue.voided` on an open row: a person has to settle it before anyone may take it.
+      else if (issue.voided || row?.eligibility === "blocked" || issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
       else ready.push(entry);
     }
     // Stable by construction: equal ranks fall back to the index `issuesQuery`

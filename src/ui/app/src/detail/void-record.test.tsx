@@ -4,14 +4,16 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { RelationActions } from "@/components/relate/ConnectionGroups";
 import { SessionContext } from "@/lib/session";
 import type { Issue, IssueDetail } from "@/lib/types";
 import { fakeSession } from "@/views/fake-session";
 import { detail, issue } from "./detail-fixture";
 import type { DetailPresentation } from "./drawer";
 import { DetailContent } from "./IssueDetailPanel";
-import { actionContextOf, useIssueActions } from "./IssueActions";
+import { actionContextOf, relateOffered, useIssueActions } from "./IssueActions";
 import { overflowItems, plainRefusal, primaryItem, statusItems } from "./plain-actions";
+import { MapTab } from "./tabs/MapTab";
 import { describeEvent } from "./timeline";
 import { voidOffered } from "./VoidRecord";
 
@@ -89,6 +91,25 @@ describe("Void in ⋯", () => {
     expect(voidOffered(session(true), { ...of({}), workspace: "elsewhere" })).toBe(false);
     expect(voidOffered(session(true), of({ kind: "milestone" }))).toBe(false);
     expect(voidOffered(session(true), of({ voided: VOIDED }))).toBe(false);
+  });
+});
+
+describe("Relate, wherever it is offered", () => {
+  const session = { ...fakeSession(), labs: { computer: { unifiedWorkflow: true }, workspaces: { local: { coordination: true, retraction: true } } } };
+  const html = (d: IssueDetail, what: "connections" | "map") =>
+    renderToStaticMarkup(
+      <SessionContext.Provider value={session}>
+        {what === "connections" ? <RelationActions detail={d} /> : <MapTab detail={d} workspace="local" refresh={noop} onAuthError={noop} />}
+      </SessionContext.Provider>,
+    );
+
+  it("is not offered on a voided record, which nothing new may name", () => {
+    const [standing, gone] = [of({ status: "todo" }), of({ voided: VOIDED })];
+    expect([standing, gone].map((d) => relateOffered(session, d))).toEqual([true, false]);
+    for (const what of ["connections", "map"] as const) {
+      expect(html(standing, what), what).toMatch(/Relate<\/button>/);
+      expect(html(gone, what), what).not.toMatch(/Relate<\/button>/);
+    }
   });
 });
 

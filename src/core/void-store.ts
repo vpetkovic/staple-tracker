@@ -32,8 +32,11 @@ import { IDEA_KIND, displayRef, isPlanKind } from "./plan.js";
 import { scaffoldGenerationOf, scaffoldedFromOf } from "./plan-provenance.js";
 import type { PlanHoldings } from "./plan-store.js";
 import type { WorkspaceStore } from "./store.js";
+import { readStoredRepositoryId } from "./repo-identity.js";
+import { ticketBranches } from "./ticket-branch.js";
 import { MAX_TREE_DEPTH, StapleError, holdsLiveOrigin, type PersonDecision } from "./types.js";
 import { isDefined, removalTarget, usableTarget } from "./vocabulary-targets.js";
+import { readRegistered } from "./workspace-tickets.js";
 
 /** A `blocks` edge, as its row held it. */
 interface Edge {
@@ -55,6 +58,8 @@ interface VoidPrior {
   /** Derivation wrote that status, and may move it again. */
   derived?: true;
   cancelledAt?: string;
+  /** Whose it was: a claim another device made while it was voided writes its own. */
+  assignee?: string;
   /** What a blocked ticket waited for. */
   blocked?: { owner: string | null; action: string | null; at: string | null };
   edges?: Edge[];
@@ -82,6 +87,7 @@ interface Row {
   gate_owner: string | null;
   branch: string | null;
   source: string | null;
+  assignee: string | null;
   blocked_transition_at: string | null;
   unblock_owner: string | null;
   unblock_action: string | null;
@@ -148,6 +154,21 @@ const TYPED_DEPENDENCY = `SELECT 1 FROM relations WHERE type IN ('contract', 'ma
   UNION ALL SELECT 1 FROM foreign_relations WHERE local_issue_id = :id
   UNION ALL SELECT 1 FROM milestone_checkpoint_links WHERE issue_id = :id LIMIT 1`;
 
+/** The same, held by another workspace: its tickets that depend on one of these, and its milestones a checkpoint ties to one. */
+const FOREIGN_DEPENDENTS = `SELECT f.other_issue_id AS id, i.identifier FROM foreign_relations f JOIN issues i ON i.id = f.local_issue_id
+    WHERE f.other_repository_id = :own AND f.other_issue_id IN (SELECT value FROM json_each(:ids))
+  UNION SELECT l.issue_id, m.identifier FROM milestone_checkpoint_links l JOIN issues m ON m.id = l.milestone_id
+    WHERE l.repository_id = :own AND l.issue_id IN (SELECT value FROM json_each(:ids)) ORDER BY 2`;
+
+/** What the guards read of the whole subtree at once ({@link VoidStore.problems}). */
+interface Evidence {
+  /** The live run holding each issue. */
+  runs: ReadonlyMap<string, string>;
+  branches: ReadonlyMap<string, string>;
+  /** What other workspaces on this machine hold of each issue, as `workspace APP-12`. */
+  dependents: ReadonlyMap<string, string[]>;
+}
+
 export class VoidStore {
   constructor(
     private readonly store: WorkspaceStore,
@@ -178,8 +199,9 @@ export class VoidStore {
       if (!options.person) throw personOnly("Voiding a record", `staple void ${ref.trim()} --reason "…" --person`);
       const planned = this.plan(id);
       const { preview } = planned;
+      if (input.expect === "") throw new StapleError("validation", "The preview's fingerprint is empty. Preview it, and confirm with the fingerprint that names what was shown.", { field: "expect" });
       if (preview.blockers.length > 0) throw refusal(preview);
-      if (input.expect && input.expect !== preview.fingerprint) {
+      if (input.expect != null && input.expect !== preview.fingerprint) {
         throw new StapleError(
           "revision_conflict",
           `Not voided: what it would take changed since the preview (it is at ${preview.fingerprint}, not ${input.expect}). Preview ${preview.root.identifier} again and confirm what it shows now.`,
@@ -202,9 +224,12 @@ export class VoidStore {
     const root = rows[0]!;
     const priors = this.holdings(rows);
     const records = rows.map((row) => ({ id: row.id, identifier: row.identifier, title: row.title, kind: row.kind, from: row.status, to: this.voidedStatus(row) }));
-    const runs = this.store.runs().liveRunsHolding(new Set(rows.map((row) => row.id)));
-    const blockers = rows
-      .map((row) => ({ identifier: row.identifier, title: row.title, problems: this.problems(row, runs.get(row.id)) }))
+    // Everything under it is asked, what was voided on its own before and the work under that included:
+    // it keeps its own void, but somebody at work there is at work under this record all the same.
+    const under = this.subtree(rootId, () => true);
+    const evidence = this.evidence(under.map((row) => row.id));
+    const blockers = under
+      .map((row) => ({ identifier: row.identifier, title: row.title, problems: this.problems(row, evidence) }))
       .filter((entry) => entry.problems.length > 0);
     const fingerprint = createHash("sha256")
       .update(JSON.stringify([rows.map((row) => [row.id, row.parent_id, row.status_version]), [...priors]]))
@@ -238,14 +263,49 @@ export class VoidStore {
     return this.store.primaryStatusFor("cancelled");
   }
 
+  private evidence(ids: string[]): Evidence {
+    return {
+      runs: this.store.runs().liveRunsHolding(new Set(ids)),
+      branches: new Map([...ticketBranches(this.store, ids)].map(([id, branch]) => [id, branch.name])),
+      dependents: this.foreignDependents(ids),
+    };
+  }
+
+  /** Read off every other workspace registered here. One this machine cannot read says nothing. */
+  private foreignDependents(ids: string[]): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    const own = readStoredRepositoryId(this.db);
+    if (own === null) return out;
+    withHub(stapleHome(), undefined, (hub) => {
+      const peers = hub.prepare("SELECT DISTINCT repository_id AS id FROM workspaces WHERE repository_id <> ? ORDER BY id").all(own) as Array<{ id: string }>;
+      for (const peer of peers) {
+        try {
+          readRegistered(hub, "repository_id", peer.id, (db, ws) => {
+            for (const row of db.prepare(FOREIGN_DEPENDENTS).all({ own, ids: JSON.stringify(ids) }) as Array<{ id: string; identifier: string }>) {
+              out.set(row.id, [...(out.get(row.id) ?? []), `${ws.slug} ${row.identifier}`]);
+            }
+            return true;
+          });
+        } catch {
+          /* a workspace an older build left without the tables holds none */
+        }
+      }
+    });
+    return out;
+  }
+
   /** Why one record may not be voided, each as a clause; empty when it may. */
-  private problems(row: Row, run: string | undefined): string[] {
+  private problems(row: Row, { runs, branches, dependents }: Evidence): string[] {
     const problems: string[] = [];
     if (this.store.isHorizon(row.id)) problems.push("is a horizon (a person removes it in the plan)");
     else if (row.kind === "milestone") problems.push("is a milestone (cancel it instead)");
     if (row.identifier.includes("+")) problems.push("holds a stand-in number until sync settles it (sync first)");
     const category = this.store.categoryOf(row.status);
-    if (row.checkout_agent !== null) problems.push(`is checked out by ${row.checkout_agent}`);
+    // Voided already, what a claim left on it is a claim that lost to the void ({@link revive} clears it).
+    const settled = row.voided_at !== null && category === "cancelled";
+    if (settled) {
+      if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
+    } else if (row.checkout_agent !== null) problems.push(`is checked out by ${row.checkout_agent}`);
     else if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
     if (category === "done") problems.push(`is ${row.status}`);
     else if (category === "active" || category === "review") problems.push(`was started (it is ${row.status})`);
@@ -254,14 +314,18 @@ export class VoidStore {
     else if (row.gate_state === "changes_requested") problems.push("has a review gate that asked for changes");
     const attempt = this.store.stmt("SELECT agent FROM attempts WHERE issue_id = ? AND state <> 'ended' LIMIT 1").get(row.id) as { agent: string } | undefined;
     if (attempt) problems.push(`has an open attempt by ${attempt.agent}`);
+    const run = runs.get(row.id);
     if (run !== undefined) problems.push(`belongs to the live run ${run} (stop it first)`);
-    if (row.branch !== null) problems.push(`has work on branch ${row.branch}`);
+    const branch = branches.get(row.id);
+    if (branch !== undefined) problems.push(`has work on branch ${branch}`);
     const linked = this.store.stmt(`SELECT r.display_key AS key FROM external_links l JOIN external_resources r ON r.id = l.resource_id
         WHERE l.issue_id = ? ORDER BY l.position, l.created_at`).all(row.id) as Array<{ key: string }>;
     if (linked.length > 0) problems.push(`is linked to ${linked.map((link) => link.key).join(", ")} (unlink it first)`);
     if (row.source !== null || this.db.prepare(TYPED_DEPENDENCY).get({ id: row.id }) !== undefined) {
       problems.push("is part of an agreement with other work (remove its source or typed dependency first)");
     }
+    const waiting = dependents.get(row.id);
+    if (waiting) problems.push(`is depended on by ${waiting.join(", ")} (remove that dependency there first)`);
     return problems;
   }
 
@@ -276,6 +340,7 @@ export class VoidStore {
           status: row.status,
           ...(row.derived_status !== null && row.derived_status === row.status ? { derived: true as const } : {}),
           ...(row.cancelled_at !== null ? { cancelledAt: row.cancelled_at } : {}),
+          ...(row.assignee !== null ? { assignee: row.assignee } : {}),
           ...(row.blocked_transition_at !== null || row.unblock_owner !== null || row.unblock_action !== null
             ? { blocked: { owner: row.unblock_owner, action: row.unblock_action, at: row.blocked_transition_at } }
             : {}),
@@ -416,7 +481,9 @@ export class VoidStore {
     if (parent !== undefined && parent.kind === IDEA_KIND && !isPlanKind(root.kind)) {
       throw new StapleError(
         "validation",
-        `${root.identifier} "${root.title}" sits under ${displayRef(parent)}, which is an idea again and holds no tickets. Scaffold the idea instead: it makes the task afresh from its breakdown.`,
+        `${root.identifier} "${root.title}" sits under ${displayRef(parent)}, which is an idea ${scaffoldedFromOf(this.db, root) === null
+            ? `and holds no tickets. Promote the idea first, then restore ${root.identifier} under it.`
+            : "again and holds no tickets. Scaffold the idea instead: it makes the task afresh from its breakdown."}`,
         { identifier: root.identifier, parent: parent.identifier },
       );
     }
@@ -450,8 +517,10 @@ export class VoidStore {
         columns.status_version = row.status_version + 1;
       }
       columns.derived_status = prior?.derived === true ? to : null;
-      // A claim another device's void outlived: the record it held was never started.
-      if (row.checkout_agent !== null) Object.assign(columns, { checkout_agent: null, checkout_at: null });
+      // A claim another device's void outlived: the record it held was never started, nor is it its agent's.
+      if (row.checkout_agent !== null || row.started_at !== null) {
+        Object.assign(columns, { checkout_agent: null, checkout_at: null, started_at: null, assignee: prior?.assignee ?? null });
+      }
     }
     const reopens = !holdsLiveOrigin(row.status) && holdsLiveOrigin(to);
     if (reopens) this.releaseTakenOrigin(row, columns, notes);

@@ -1964,7 +1964,8 @@ has already removed. The device whose own write was involved — the removal or 
 journals where the issue went, so the log agrees and a device hydrating later reads it
 from the fold. A device that knows a removal only from a snapshot, which drops a delete's
 payload, uses the same rule on the category the snapshot still shows, until that
-settlement arrives (`src/core/vocabulary-targets.ts`;
+settlement arrives. A voided ticket is the exception: wherever the removal sends the rest, it
+stays in a cancelled status ([semantics.md](semantics.md#voided-records)) (`src/core/vocabulary-targets.ts`;
 `test/cloud-vocabulary-removal-race.test.ts`).
 
 **A `create` is the one thing a tombstone yields to.** A key reused after a delete —

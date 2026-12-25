@@ -316,8 +316,8 @@ export async function acquireClaim(
  * (`WorkspaceStore.writeTarget`). By the old number a renewal or a release would be aimed at
  * the issue that holds it now.
  */
-function leasedIssue(store: WorkspaceStore, ref: string): ReturnType<WorkspaceStore["getIssue"]> {
-  return store.writeTarget(ref);
+function leasedIssue(store: WorkspaceStore, ref: string, options: { voided?: boolean } = {}): ReturnType<WorkspaceStore["getIssue"]> {
+  return store.writeTarget(ref, options);
 }
 
 export async function renewClaim(
@@ -447,7 +447,8 @@ export async function releaseClaim(
       note: remoteReleased ? `${gone.message} The lease it held on the service was released now.` : gone.message,
     };
   }
-  const issue = leasedIssue(store, ref);
+  // A voided record's too: its lease is given back as its claim is (`WorkspaceStore.releaseIssue`).
+  const issue = leasedIssue(store, ref, { voided: true });
   const entityId = issue.id;
   const connection = connectionOrNull(options.home, repositoryId);
   const held = readLocalLease(store.db, entityId);

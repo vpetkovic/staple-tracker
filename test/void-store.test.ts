@@ -13,6 +13,8 @@ import { Hub } from "../src/core/hub.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { ExternalLinkStore } from "../src/core/integrations/link-store.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { recordOverlapDecision } from "../src/core/coordination/overlap.js";
+import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { setTicketBranch } from "../src/core/ticket-branch.js";
 import { StapleError } from "../src/core/types.js";
 import { initWorkspace } from "../src/core/workspace.js";
@@ -21,6 +23,13 @@ import { READY_PLAN } from "./fixtures/plan-ready.js";
 const PERSON = { person: { via: "cli" } } as const;
 const VP = "Ada Person";
 const WHY = { reason: "scaffolded by mistake" };
+
+/** A pull request, as a provider answers it. */
+const RESOURCE = {
+  ref: { providerId: "github", host: "github.com", scopeId: "", containerId: "9", id: "1", kind: "pull_request" as const },
+  key: "acme/app#1", url: "https://github.com/acme/app/pull/1", title: "One",
+  state: "open" as const, activity: { at: null, by: null, byUrl: null, isBot: false },
+};
 
 let store: WorkspaceStore;
 
@@ -233,6 +242,48 @@ describe("what refuses a void", () => {
     expect(refused(() => voided(store.plan().view().horizons[0]!.id)).message).toMatch(/is a horizon/);
   });
 
+  it("a source other work follows, or a checkpoint a milestone ties to it", () => {
+    store.db.prepare("UPDATE issues SET source = '{}' WHERE id = ?").run(child.id);
+    expectRefused(epic.id, child, /part of an agreement/);
+    store.db.prepare("UPDATE issues SET source = NULL WHERE id = ?").run(child.id);
+    const { milestone } = store.milestones().create({ title: "October", acceptanceCriteria: ["Works"] }, "agent") as { milestone: { id: string } };
+    store.db
+      .prepare("INSERT INTO milestone_checkpoint_links (milestone_id, criterion_id, position, criterion_text, repository_id, issue_id, identifier, added_by, added_at) VALUES (?, 'cp', 1, 'Works', 'here', ?, 'x', 'a', 'x')")
+      .run(milestone.id, child.id);
+    expectRefused(epic.id, child, /part of an agreement/);
+  });
+
+  it("a dependency of its own on another workspace's ticket", () => {
+    store.db
+      .prepare("INSERT INTO foreign_relations (id, local_issue_id, other_repository_id, other_issue_id, other_identifier, type, created_at) VALUES ('f', ?, 'there', 'i', 'LIB-1', 'contract', 'x')")
+      .run(child.id);
+    expectRefused(epic.id, child, /part of an agreement/);
+  });
+
+  it("a branch a comment recorded before the field existed", () => {
+    store.addComment(child.id, "Branch pointer: branch feature/old, base 3f2a1bc.", "bot", "agent");
+    expectRefused(epic.id, child, /has work on branch feature\/old/);
+  });
+
+  it("work under a record voided on its own before, and one somebody took while it was voided", () => {
+    const taken = task("Taken under it", { parent: child.id });
+    voided(child.id);
+    // As sync leaves it: another device filed or took work under it before it heard of the void.
+    store.db.prepare("UPDATE issues SET voided_at = NULL, voided_by = NULL, void_reason = NULL, void_root = NULL, void_prior = NULL, status = 'todo', cancelled_at = NULL WHERE id = ?").run(taken.id);
+    store.checkoutIssue(taken.id, "bot");
+    expectRefused(epic.id, taken, /is checked out by bot/);
+    store.releaseIssue(taken.id, "bot");
+    store.db.prepare("UPDATE issues SET started_at = NULL WHERE id = ?").run(taken.id);
+    store.db.prepare("UPDATE issues SET status = 'in_progress', cancelled_at = NULL, checkout_agent = 'bot', checkout_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(child.id);
+    expectRefused(epic.id, child, /is checked out by bot/);
+
+    // Nobody at work there any more: it is voided around, and keeps its own void.
+    store.db.prepare("UPDATE issues SET status = 'cancelled', checkout_agent = NULL, checkout_at = NULL WHERE id = ?").run(child.id);
+    const { records } = voided(epic.id);
+    expect(records.map((record) => record.id)).toEqual([epic.id]);
+    expect(store.getIssue(child.id).voided!.root).toBe(child.id);
+  });
+
   it("every reason at once, on every record that has one", () => {
     const second = task("Second", { parent: epic.id });
     store.checkoutIssue(child.id, "bot");
@@ -251,6 +302,8 @@ describe("what refuses a void", () => {
     const { fingerprint } = store.voids().preview(epic.id);
     task("Filed meanwhile", { parent: epic.id });
     refused(() => store.voids().void(epic.id, { ...WHY, expect: fingerprint }, VP, PERSON), "revision_conflict");
+    // An empty one confirms nothing: it is not the same as none given.
+    expect(refused(() => store.voids().void(epic.id, { ...WHY, expect: "" }, VP, PERSON)).message).toMatch(/fingerprint is empty/);
     store.voids().void(epic.id, { ...WHY, expect: store.voids().preview(epic.id).fingerprint }, VP, PERSON);
 
     store.setSetting("labs.retraction", false, VP, PERSON.person);
@@ -265,7 +318,9 @@ describe("what refuses a void", () => {
 describe("a voided record", () => {
   it("refuses every write but a restore, naming who voided it, why, and what to restore", () => {
     const epic = task("Epic", { kind: "epic" });
-    const id = task("Wrong", { parent: epic.id, status: "todo" }).id;
+    const { id, identifier } = task("Wrong", { parent: epic.id, status: "todo" });
+    store.putDocument(id, "plan", "x", { author: "agent" });
+    const run = store.runs().start({ actor: "bot", scope: "queue" }).id;
     const other = task("Other");
     const idea = store.plan().capture({ title: "Idea", plan: READY_PLAN }, "agent");
     const wrongIdea = store.plan().capture({ title: "Wrong idea" }, "agent");
@@ -274,6 +329,7 @@ describe("a voided record", () => {
     voided(epic.id);
     voided(wrongIdea.id);
     const before = everything();
+    const overlap = { otherRepositoryId: readStoredRepositoryId(store.db) ?? "local:test", otherIdentifier: "TST-1", files: ["a.ts"], decision: "defer" as const, actor: VP, ...PERSON };
     const writes: Record<string, () => unknown> = {
       status: () => store.updateIssue(id, { status: "todo" }, "agent"),
       title: () => store.updateIssue(id, { title: "New" }, "agent"),
@@ -281,7 +337,6 @@ describe("a voided record", () => {
       child: () => store.createIssue({ title: "Child", parent: id }),
       finding: () => store.createIssue({ title: "Finding", foundIn: id }),
       checkout: () => store.checkoutIssue(id, "bot"),
-      release: () => store.releaseIssue(id, "bot"),
       estimate: () => store.setEstimate(id, 60, "agent"),
       comment: () => store.addComment(id, "hi", "agent", "agent"),
       document: () => store.putDocument(id, "plan", "x", { author: "agent" }),
@@ -293,13 +348,20 @@ describe("a voided record", () => {
       attempt: () => store.openOrchestratorAttempt(epic.id, "lead", "orchestrator"),
       queue: () => store.queue().enqueue(id, {}, "agent"),
       member: () => store.milestones().addMember(milestone, id, {}, "agent"),
-      link: () => new ExternalLinkStore(store).unlink(id, "r", "agent"),
+      link: () => new ExternalLinkStore(store).link(id, RESOURCE, "agent"),
+      unlink: () => new ExternalLinkStore(store).unlink(id, "r", "agent"),
       branch: () => setTicketBranch(store, id, { branch: "feature/x" }, "agent"),
       adopt: () => store.plan().adopt(idea.id, id, "agent", { purpose: "exploration" }),
       ideaBlocker: () => store.plan().block(idea.id, wrongIdea.id, "agent"),
       brief: () => store.plan().update(wrongIdea.id, { brief: "x" }, "agent"),
       sparked: () => store.plan().capture({ title: "Sparked", sparkedBy: id }, "agent"),
+      evidence: () => store.milestones().markCriterion(milestone, 1, { verdict: "met", evidence: [identifier] }, "agent"),
+      evidenceDocument: () => store.milestones().markCriterion(milestone, 1, { verdict: "met", evidence: [`${identifier}:plan`] }, "agent"),
+      evidenceFile: () => store.milestones().markCriterion(milestone, 1, { verdict: "met", evidence: [`attachment:${file.id}`] }, "agent"),
+      runTake: () => store.runs().recordTicketTaken(run, id),
       again: () => voided(id),
+      overlap: () => recordOverlapDecision(store, { ...overlap, issueId: id, otherIssueId: other.id }),
+      overlapOther: () => recordOverlapDecision(store, { ...overlap, issueId: other.id, otherIssueId: id }),
     };
     for (const [name, write] of Object.entries(writes)) {
       const error = refused(write, "validation", name);
@@ -359,6 +421,9 @@ describe("a voided record", () => {
     store.checkoutIssue(child.id, "bot");
     expect(statusOf(child.id)).toBe("in_progress");
     expect(statusOf(epic.id)).toBe("todo");
+    // Nor is it something agents are run over.
+    const error = refused(() => store.runs().start({ actor: "bot", scope: epic.identifier }));
+    expect(error.message).toMatch(/was voided by Ada Person/);
   });
 
   it("does not hold a parent open, nor make it read as cancelled", () => {
@@ -373,6 +438,67 @@ describe("a voided record", () => {
     // Work is open under it again.
     restore(wrong.id);
     expect(statusOf(epic.id)).toBe("backlog");
+  });
+
+  it("leaves a parent it was the only child of an individual ticket: held, gated and converted as one", () => {
+    const parent = task("Parent", { status: "todo" });
+    const wrong = task("Wrong", { parent: parent.id });
+    const hold = () => store.updateIssue(parent.id, { pickupHold: { owner: VP, action: "decide" } }, "agent");
+    refused(hold);
+    voided(wrong.id);
+    // Nothing under it to review, so there is nothing to gate.
+    expect(refused(() => store.gateIssue(parent.id, { owner: VP }, "agent")).message).toMatch(/has no children/);
+    expect(hold().pickupHold).toMatchObject({ owner: VP });
+    store.updateIssue(parent.id, { pickupHold: null, comment: "Decided" }, "agent");
+
+    const { idea, converted } = store.plan().convertTicket(parent.id, "agent");
+    expect(converted.map((row) => row.title)).toEqual(["Parent"]);
+    expect(store.getIssue(wrong.id)).toMatchObject({ kind: "task", voided: { root: wrong.id } });
+    // An idea holds no tickets: it comes back once there is an epic for it to sit under.
+    expect(refused(() => restore(wrong.id)).message).toMatch(/is an idea and holds no tickets\. Promote the idea first/);
+    store.plan().update(idea.id, { plan: READY_PLAN, maturity: "shaped" }, VP, PERSON);
+    store.plan().promote(idea.id, VP, PERSON);
+    restore(wrong.id);
+    expect(store.getIssue(wrong.id)).toMatchObject({ status: "backlog", parentId: parent.id });
+  });
+
+  it("does not let live work under it slip into a conversion", () => {
+    const parent = task("Parent", { status: "todo" });
+    const wrong = task("Wrong", { parent: parent.id });
+    voided(wrong.id);
+    const late = task("Filed meanwhile");
+    store.db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(wrong.id, late.id);
+    expect(refused(() => store.plan().convertTicket(parent.id, "agent")).message).toContain(`${late.identifier} "Filed meanwhile" sits under a voided ticket`);
+  });
+
+  it("is no part of the milestone it was filed under", () => {
+    const { milestone } = store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string } };
+    const wrong = task("Wrong", { parent: milestone.id });
+    store.updateIssue(wrong.id, { status: "blocked", unblockOwner: VP, unblockAction: "decide" }, "agent");
+    expect(statusOf(milestone.id)).toBe("blocked");
+    voided(wrong.id);
+    expect(statusOf(milestone.id)).toBe("backlog");
+  });
+
+  it("releases an epic that only waited on it as a finding", () => {
+    const epic = task("Epic", { kind: "epic" });
+    const only = task("Its work", { parent: epic.id });
+    const finding = task("Not a finding after all", { foundIn: only.id, blocks: epic.id });
+    store.checkoutIssue(only.id, "bot");
+    store.updateIssue(only.id, { status: "done" }, "bot");
+    expect(store.categoryOf(statusOf(epic.id))).not.toBe("done");
+    voided(finding.id);
+    expect(statusOf(epic.id)).toBe("done");
+  });
+
+  it("counts as moved, so a write that read it before is stale", () => {
+    const { id } = task("Wrong", { status: "todo" });
+    const version = () => (store.db.prepare("SELECT status_version AS v FROM issues WHERE id = ?").get(id) as { v: number }).v;
+    const was = version();
+    voided(id);
+    expect(version()).toBe(was + 1);
+    restore(id);
+    expect(version()).toBe(was + 2);
   });
 
   it("leaves a parent's status a person set", () => {
@@ -392,6 +518,80 @@ describe("a voided record", () => {
     // A comment's restore says nothing about the status, and does not stop the replay.
     store.journaled(() => store.db.prepare("INSERT INTO events (kind, issue_id, payload, created_at) VALUES ('retraction_restored', ?, '{\"commentId\":\"c\"}', '2999-01-01T00:00:00.000Z')").run(wrong));
     expect(store.timing(wrong)).toMatchObject({ approximate: false });
+  });
+});
+
+describe("a voided idea counts as a dropped one", () => {
+  /** A horizon with one umbrella on it: a sub-idea whose one task is done, and one nobody started. */
+  function umbrella() {
+    const plan = store.plan();
+    const now = plan.createHorizon({ name: "Next release", date: "2027-01-31" }, VP, PERSON).id;
+    const shaped = (title: string, extra: Record<string, unknown> = {}) => plan.capture({ title, maturity: "shaped", plan: READY_PLAN, ...extra }, VP, PERSON).id;
+    const parent = shaped("Umbrella", { horizon: now });
+    const built = plan.promote(shaped("Built", { parent, horizon: now }), VP, PERSON).identifier!;
+    const wrong = shaped("Wrong", { parent });
+    const only = task("Its task", { parent: built });
+    store.checkoutIssue(only.id, "agent");
+    store.updateIssue(only.id, { status: "done" }, "agent");
+    const read = () => {
+      const view = plan.view();
+      const { progress, percent, units, state, stage, umbrella, unsized, linkCount, resolvedLinks } = view.ideas.find((idea) => idea.id === parent)!;
+      const horizon = view.horizons.find((entry) => entry.id === now)!;
+      const { memberCount, ideaCount, unsizedCount, records, complete, shipped } = horizon;
+      return {
+        status: store.categoryOf(statusOf(now)),
+        umbrella: { progress, percent, units, state, stage, umbrella, unsized, linkCount, resolvedLinks },
+        horizon: { progress: horizon.progress, percent: horizon.percent, units: horizon.units, memberCount, ideaCount, unsizedCount, records, complete, shipped },
+      };
+    };
+    return { plan, parent, wrong, read };
+  }
+
+  it("for its umbrella's progress and its horizon's, and the status the horizon derives", () => {
+    const dropped = umbrella();
+    dropped.plan.update(dropped.wrong, { maturity: "dropped" }, VP, PERSON);
+    const expected = dropped.read();
+    store = open();
+    const { wrong, read } = umbrella();
+    const before = read();
+    expect(before.umbrella.progress).toBeLessThan(1);
+    voided(wrong);
+    expect(read()).toEqual(expected);
+    expect(expected).toMatchObject({ status: "done", umbrella: { progress: 1 }, horizon: { complete: true, shipped: true } });
+    restore(wrong);
+    expect(read()).toEqual(before);
+  });
+
+  it("when it was promoted: neither its ticket nor what is under it counts for the umbrella", () => {
+    const { plan, wrong, read } = umbrella();
+    const epic = plan.promote(wrong, VP, PERSON).identifier!;
+    task("Never needed", { parent: epic });
+    expect(read().umbrella.progress).toBe(0.5);
+    voided(epic);
+    expect(read()).toMatchObject({ status: "done", umbrella: { progress: 1, linkCount: 1, resolvedLinks: 1 }, horizon: { ideaCount: 2, complete: true } });
+  });
+
+  it("and a voided task leaves its epic work of its own, as if it had never been under it", () => {
+    const { plan, wrong, read } = umbrella();
+    const epic = plan.promote(wrong, VP, PERSON).identifier!;
+    const before = read();
+    const only = task("Never needed", { parent: epic });
+    voided(only.id);
+    expect(read()).toEqual(before);
+    expect(before.umbrella.units).toMatchObject({ done: 1, open: 1 });
+  });
+
+  it("for the shaped gate, which one sub-idea passes and none that stands does not", () => {
+    const plan = store.plan();
+    const { breakdown: _rows, ...noRows } = READY_PLAN;
+    const parent = plan.capture({ title: "Umbrella", plan: noRows }, "agent").id;
+    const sub = plan.capture({ title: "Its only sub-idea", parent }, "agent").id;
+    const offered = () => plan.view().ideas.find((idea) => idea.id === parent)!.actions.find((action) => action.id === "shape")!;
+    expect(offered().disabledReason).toBeUndefined();
+    voided(sub);
+    // The plan reads it from the records it holds, and the write from the database: both say so.
+    expect(offered().disabledReason).toMatch(/breakdown/i);
+    expect(refused(() => plan.update(parent, { maturity: "shaped" }, VP, PERSON)).message).toMatch(/breakdown/i);
   });
 });
 
@@ -436,6 +636,22 @@ describe("what names it is taken out, kept, and put back", () => {
     store.queue().prune({}, VP);
     for (const id of [w2!.id, b.id]) store.queue().dequeue(id, {}, VP);
     expect(restore(w1!.id).notes).toEqual([expect.stringMatching(/is at the end of the pickup queue/)]);
+  });
+
+  it("a queue entry that stood alone, without calling its place lost", () => {
+    const [wrong, first, last] = [task("Wrong"), task("First"), task("Last")];
+    store.queue().enqueue(wrong.id, {}, "agent");
+    voided(wrong.id);
+    expect(restore(wrong.id).notes).toEqual([]);
+    voided(wrong.id);
+    store.queue().enqueue(first.id, {}, "agent");
+    expect(restore(wrong.id).notes).toEqual([]);
+    expect(queued()).toEqual([first.id, wrong.id]);
+    // It stood beside one ticket, which has left while another came: that place is lost.
+    voided(wrong.id);
+    store.queue().dequeue(first.id, {}, "agent");
+    store.queue().enqueue(last.id, {}, "agent");
+    expect(restore(wrong.id).notes).toEqual([expect.stringMatching(/is at the end of the pickup queue/)]);
   });
 
   it("milestone membership and evidence", () => {
@@ -546,6 +762,27 @@ describe("what names it is taken out, kept, and put back", () => {
     expect(store.db.prepare("SELECT idea_id, blocker_id FROM plan_blockers").all()).toEqual([{ idea_id: y.id, blocker_id: x.id }]);
   });
 
+  it("a plan link between two records voided apart comes back with the second, whichever that is", () => {
+    const plan = store.plan();
+    const idea = plan.capture({ title: "Idea", plan: READY_PLAN }, "agent");
+    const work = task("Its work");
+    plan.update(idea.id, { maturity: "shaped" }, VP, PERSON);
+    plan.adopt(idea.id, work.id, "alice");
+    const links = () => store.db.prepare("SELECT * FROM plan_links").all();
+    const was = links();
+    for (const [first, second] of [[idea.id, work.id], [work.id, idea.id]] as const) {
+      for (const back of [[first, second], [second, first]] as const) {
+        voided(first);
+        voided(second);
+        // The first one voided holds the link: only its own restore has something to say of the other.
+        expect(restore(back[0]).notes).toEqual(back[0] === first ? [expect.stringMatching(/place in the plan beside .* comes back when/)] : []);
+        expect(links()).toEqual([]);
+        expect(restore(back[1]).notes).toEqual([]);
+        expect(links()).toEqual(was);
+      }
+    }
+  });
+
   it("an edge that would close a loop by now is not restored, and says so", () => {
     const [a, b] = [task("A"), task("B")];
     store.setBlockedBy(b.id, [a.id], "alice");
@@ -611,6 +848,24 @@ describe("a restore", () => {
     store.applyStatusOps([{ op: "remove", id: "triage", migrateTo: "todo" }], VP);
     expect(restore(wrong.id).notes).toEqual([`${wrong.identifier} came back as todo: the status triage was removed from this workspace`]);
     expect(statusOf(wrong.id)).toBe("todo");
+  });
+
+  it("stays voided, and restorable, when the cancelled status it was put in goes away", () => {
+    const wrong = task("Wrong", { status: "todo" });
+    const dropped = task("Dropped, not voided");
+    voided(wrong.id);
+    store.updateIssue(dropped.id, { status: "cancelled" }, "agent");
+    store.applyStatusOps([{ op: "add", id: "binned", label: "Binned", category: "cancelled" }], VP);
+    store.applyStatusOps([{ op: "remove", id: "cancelled", migrateTo: "in_progress" }], VP);
+    // What was cancelled goes where the person said; what was voided goes nowhere it would read as work.
+    expect([statusOf(dropped.id), statusOf(wrong.id)]).toEqual(["in_progress", "binned"]);
+    store.applyStatusOps([{ op: "add", id: "dropped", label: "Dropped", category: "cancelled" }], VP);
+    store.applyStatusOps([{ op: "recategorize", id: "binned", category: "active" }], VP);
+    expect(statusOf(wrong.id)).toBe("dropped");
+    store.applyStatusOps([{ op: "add", id: "next", label: "Next", category: "ready" }, { op: "remove", id: "todo", migrateTo: "backlog" }], VP);
+    const { notes } = restore(wrong.id);
+    expect(notes).toEqual([`${wrong.identifier} came back as backlog: the status todo was removed from this workspace`]);
+    expect(store.getIssue(wrong.id)).toMatchObject({ status: "backlog", cancelledAt: null });
   });
 
   it("refuses a task whose idea is an idea again, or whose scaffold was undone", () => {
@@ -695,5 +950,31 @@ describe("links to other workspaces, which live in the hub", () => {
     expect(links()).toEqual([[wrong.identifier, waits.identifier]]);
     expect(notes).toEqual([expect.stringMatching(new RegExp(`${first.identifier} → ${wrong.identifier} was not restored: .*was voided by`))]);
     for (const store of [a!, b!]) store.db.close();
+  });
+
+  it("refuse the void while another workspace depends on the record, and nothing new may depend on a voided one", () => {
+    const [a, b] = ["alpha", "beta"].map((slug) => initWorkspace({ global: true, slug }).store);
+    for (const made of [a!, b!]) {
+      made.setSetting("labs.retraction", true, VP, PERSON.person);
+      made.setSetting("labs.coordination", true, VP, PERSON.person);
+    }
+    const epic = a!.createIssue({ title: "Epic", kind: "epic" });
+    const wrong = a!.createIssue({ title: "Wrong", parent: epic.id });
+    const waits = b!.createIssue({ title: "Built on it" });
+    const goal = (b!.milestones().create({ title: "October", acceptanceCriteria: ["Works"] }, "agent") as { milestone: { identifier: string } }).milestone.identifier;
+    const voidIt = () => a!.voids().void(epic.id, WHY, VP, PERSON);
+    for (const type of ["contract", "may-affect"] as const) {
+      const pair = { producer: wrong.identifier, consumer: waits.id, type };
+      b!.relation("set", pair, "agent");
+      expect(refused(voidIt).message, type).toContain(`${wrong.identifier} "Wrong" is depended on by beta ${waits.identifier}`);
+      b!.relation("remove", pair, "agent");
+    }
+    b!.milestones().editCheckpoint(goal, { action: "add", checkpoint: 1, ticket: wrong.identifier }, "agent");
+    expect(refused(voidIt).message).toContain(`is depended on by beta ${goal}`);
+    b!.milestones().editCheckpoint(goal, { action: "rm", checkpoint: 1, ticket: wrong.identifier }, "agent");
+    voidIt();
+    expect(refused(() => b!.relation("set", { producer: wrong.identifier, consumer: waits.id, type: "contract" }, "agent")).message).toMatch(/was voided in alpha/);
+    expect(refused(() => b!.milestones().markCriterion(goal, 1, { verdict: "met", evidence: [wrong.identifier] }, "agent")).message).toMatch(/was voided in alpha/);
+    for (const made of [a!, b!]) made.db.close();
   });
 });

@@ -2901,7 +2901,7 @@ server.registerTool(
   {
     description:
       "App-only: the Void button on the ticket card void_issue draws. Voids `ref` and everything under it, recorded under the person on this machine (config humanName; refused while unset), never the agent. `expect` is the preview's fingerprint: refused with revision_conflict when anything in it changed since. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
-    inputSchema: { ref: refSchema, reason: voidReasonSchema, expect: z.string().describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
+    inputSchema: { ref: refSchema, reason: voidReasonSchema, expect: z.string().min(1).describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
     outputSchema: voidDecisionShape,
     annotations: { title: "Void (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     _meta: appOnly,

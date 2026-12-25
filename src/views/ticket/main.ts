@@ -230,10 +230,13 @@ async function act(host: ViewHost, card: Card, tool: PersonTool, args: Record<st
     state.composing = false;
     state.draft = "";
     const by = decidedBy(result);
+    const next = read(result);
+    // The answer may be another ticket's card: a voided one's Restore brings back what it was voided with.
+    if (next) resetFor(next.identifier);
     state.busy = false;
     state.note = `${by ? `${done} Recorded as ${by}.` : done}${notesOf(result)}`;
     state.noteTone = "info";
-    if (read(result) === null) {
+    if (next === null) {
       // The write went through, but the answer has no card to redraw from.
       state.stale = true;
       state.note += " The card below predates it.";
@@ -410,7 +413,7 @@ function voidSection(card: Card, host: ViewHost): HTMLElement | null {
     return h(
       "section",
       { class: "view-band ticket-void", "data-void": "voided", "aria-label": "Voided" },
-      h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "Voided"), ` by ${voided.by ?? "somebody"} · ${when(voided.at, host)}`)),
+      h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "Voided"), ` by ${voided.by ?? "somebody"} · ${when(voided.at, host)}`, ...(voided.root === card.identifier ? [] : [" with ", h("span", { class: "view-ref" }, voided.root)]))),
       h("p", { class: "view-band-detail" }, voided.reason ?? "No reason recorded."),
       voided.restorable && !state.stale ? h("div", { class: "view-buttons" }, restore) : null,
     );
