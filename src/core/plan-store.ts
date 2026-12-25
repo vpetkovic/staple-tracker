@@ -2944,8 +2944,14 @@ export class PlanStore {
     if (root.kind === IDEA_KIND || root.plan_maturity !== null) {
       throw new StapleError("validation", `${displayRef(root)} is already part of the plan; only a ticket can be converted into an idea.`, { identifier: root.identifier });
     }
-    const subtree = this.subtreeRows(root.id);
+    const all = this.subtreeRows(root.id);
+    // A voided child stays where it is, voided: it is no part of what the ticket stands for.
+    const voided = new Set(all.filter((row) => row.voided_at !== null && this.store.categoryOf(row.status) === "cancelled").map((row) => row.id));
+    const subtree = all.filter((row) => !voided.has(row.id));
     const reasons = subtree.flatMap((row) => this.conversionProblems(row, row.id === root.id).map((problem) => (row.id === root.id ? problem : `${row.identifier} "${row.title}" under it ${problem}`)));
+    for (const row of subtree) {
+      if (row.parent_id !== null && voided.has(row.parent_id)) reasons.push(`${row.identifier} "${row.title}" sits under a voided ticket (move it out first)`);
+    }
     if (reasons.length > 0) {
       throw new StapleError("validation", `${subject} cannot be converted into an idea: ${reasons.join("; ")}.`, { identifier: root.identifier, reasons });
     }

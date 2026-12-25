@@ -5385,7 +5385,7 @@ export class WorkspaceStore {
        */
       const parkedStatus = this.primaryStatusFor("gated");
       const children = (
-        this.stmt("SELECT id FROM issues WHERE parent_id = ?").all(row.id) as Array<{
+        this.stmt(`SELECT id FROM issues WHERE parent_id = ? AND NOT ${voidedSql(this.db)}`).all(row.id) as Array<{
           id: string;
         }>
       ).length;
@@ -5974,7 +5974,7 @@ export class WorkspaceStore {
           }
           if (this.isResolvedStatus(statusAfter) || categoryAfter === "gated" ||
               this.isPlanIssue(row.kind) || (patch.kind ?? row.kind) === MILESTONE_KIND ||
-              this.stmt("SELECT 1 FROM issues WHERE parent_id = ? LIMIT 1").get(row.id)) {
+              this.stmt(`SELECT 1 FROM issues WHERE parent_id = ? AND NOT ${voidedSql(this.db)} LIMIT 1`).get(row.id)) {
             throw new StapleError("validation", "Only an open individual ticket can be put on hold.");
           }
           const hold = wholeUnblockDescriptor(patch.pickupHold.owner, patch.pickupHold.action);

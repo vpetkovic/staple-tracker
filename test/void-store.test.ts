@@ -327,7 +327,7 @@ describe("a voided record", () => {
     voided(epic.id);
     voided(wrongIdea.id);
     const before = everything();
-    const overlap = { otherRepositoryId: readStoredRepositoryId(store.db) ?? "local:test", otherIdentifier: "TST-1", files: ["a.ts"], decision: "defer", actor: VP, ...PERSON } as const;
+    const overlap = { otherRepositoryId: readStoredRepositoryId(store.db) ?? "local:test", otherIdentifier: "TST-1", files: ["a.ts"], decision: "defer" as const, actor: VP, ...PERSON };
     const writes: Record<string, () => unknown> = {
       status: () => store.updateIssue(id, { status: "todo" }, "agent"),
       title: () => store.updateIssue(id, { title: "New" }, "agent"),
@@ -436,6 +436,37 @@ describe("a voided record", () => {
     // Work is open under it again.
     restore(wrong.id);
     expect(statusOf(epic.id)).toBe("backlog");
+  });
+
+  it("leaves a parent it was the only child of an individual ticket: held, gated and converted as one", () => {
+    const parent = task("Parent", { status: "todo" });
+    const wrong = task("Wrong", { parent: parent.id });
+    const hold = () => store.updateIssue(parent.id, { pickupHold: { owner: VP, action: "decide" } }, "agent");
+    refused(hold);
+    voided(wrong.id);
+    // Nothing under it to review, so there is nothing to gate.
+    expect(refused(() => store.gateIssue(parent.id, { owner: VP }, "agent")).message).toMatch(/has no children/);
+    expect(hold().pickupHold).toMatchObject({ owner: VP });
+    store.updateIssue(parent.id, { pickupHold: null, comment: "Decided" }, "agent");
+
+    const { idea, converted } = store.plan().convertTicket(parent.id, "agent");
+    expect(converted.map((row) => row.title)).toEqual(["Parent"]);
+    expect(store.getIssue(wrong.id)).toMatchObject({ kind: "task", voided: { root: wrong.id } });
+    // An idea holds no tickets: it comes back once there is an epic for it to sit under.
+    expect(refused(() => restore(wrong.id)).message).toMatch(/is an idea and holds no tickets\. Promote the idea first/);
+    store.plan().update(idea.id, { plan: READY_PLAN, maturity: "shaped" }, VP, PERSON);
+    store.plan().promote(idea.id, VP, PERSON);
+    restore(wrong.id);
+    expect(store.getIssue(wrong.id)).toMatchObject({ status: "backlog", parentId: parent.id });
+  });
+
+  it("does not let live work under it slip into a conversion", () => {
+    const parent = task("Parent", { status: "todo" });
+    const wrong = task("Wrong", { parent: parent.id });
+    voided(wrong.id);
+    const late = task("Filed meanwhile");
+    store.db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(wrong.id, late.id);
+    expect(refused(() => store.plan().convertTicket(parent.id, "agent")).message).toContain(`${late.identifier} "Filed meanwhile" sits under a voided ticket`);
   });
 
   it("leaves a parent's status a person set", () => {
@@ -563,6 +594,22 @@ describe("what names it is taken out, kept, and put back", () => {
     store.queue().prune({}, VP);
     for (const id of [w2!.id, b.id]) store.queue().dequeue(id, {}, VP);
     expect(restore(w1!.id).notes).toEqual([expect.stringMatching(/is at the end of the pickup queue/)]);
+  });
+
+  it("a queue entry that stood alone, without calling its place lost", () => {
+    const [wrong, first, last] = [task("Wrong"), task("First"), task("Last")];
+    store.queue().enqueue(wrong.id, {}, "agent");
+    voided(wrong.id);
+    expect(restore(wrong.id).notes).toEqual([]);
+    voided(wrong.id);
+    store.queue().enqueue(first.id, {}, "agent");
+    expect(restore(wrong.id).notes).toEqual([]);
+    expect(queued()).toEqual([first.id, wrong.id]);
+    // It stood beside one ticket, which has left while another came: that place is lost.
+    voided(wrong.id);
+    store.queue().dequeue(first.id, {}, "agent");
+    store.queue().enqueue(last.id, {}, "agent");
+    expect(restore(wrong.id).notes).toEqual([expect.stringMatching(/is at the end of the pickup queue/)]);
   });
 
   it("milestone membership and evidence", () => {
@@ -738,6 +785,24 @@ describe("a restore", () => {
     store.applyStatusOps([{ op: "remove", id: "triage", migrateTo: "todo" }], VP);
     expect(restore(wrong.id).notes).toEqual([`${wrong.identifier} came back as todo: the status triage was removed from this workspace`]);
     expect(statusOf(wrong.id)).toBe("todo");
+  });
+
+  it("stays voided, and restorable, when the cancelled status it was put in goes away", () => {
+    const wrong = task("Wrong", { status: "todo" });
+    const dropped = task("Dropped, not voided");
+    voided(wrong.id);
+    store.updateIssue(dropped.id, { status: "cancelled" }, "agent");
+    store.applyStatusOps([{ op: "add", id: "binned", label: "Binned", category: "cancelled" }], VP);
+    store.applyStatusOps([{ op: "remove", id: "cancelled", migrateTo: "in_progress" }], VP);
+    // What was cancelled goes where the person said; what was voided goes nowhere it would read as work.
+    expect([statusOf(dropped.id), statusOf(wrong.id)]).toEqual(["in_progress", "binned"]);
+    store.applyStatusOps([{ op: "add", id: "dropped", label: "Dropped", category: "cancelled" }], VP);
+    store.applyStatusOps([{ op: "recategorize", id: "binned", category: "active" }], VP);
+    expect(statusOf(wrong.id)).toBe("dropped");
+    store.applyStatusOps([{ op: "add", id: "next", label: "Next", category: "ready" }, { op: "remove", id: "todo", migrateTo: "backlog" }], VP);
+    const { notes } = restore(wrong.id);
+    expect(notes).toEqual([`${wrong.identifier} came back as backlog: the status todo was removed from this workspace`]);
+    expect(store.getIssue(wrong.id)).toMatchObject({ status: "backlog", cancelledAt: null });
   });
 
   it("refuses a task whose idea is an idea again, or whose scaffold was undone", () => {

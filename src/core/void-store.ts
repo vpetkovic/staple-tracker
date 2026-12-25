@@ -481,7 +481,9 @@ export class VoidStore {
     if (parent !== undefined && parent.kind === IDEA_KIND && !isPlanKind(root.kind)) {
       throw new StapleError(
         "validation",
-        `${root.identifier} "${root.title}" sits under ${displayRef(parent)}, which is an idea again and holds no tickets. Scaffold the idea instead: it makes the task afresh from its breakdown.`,
+        `${root.identifier} "${root.title}" sits under ${displayRef(parent)}, which is an idea ${scaffoldedFromOf(this.db, root) === null
+            ? `and holds no tickets. Promote the idea first, then restore ${root.identifier} under it.`
+            : "again and holds no tickets. Scaffold the idea instead: it makes the task afresh from its breakdown."}`,
         { identifier: root.identifier, parent: parent.identifier },
       );
     }
