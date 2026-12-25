@@ -76,7 +76,7 @@ const READS: Record<StoreName, readonly string[]> = {
     "readScope", "inScope", "stmt",
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
-    "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage", "retractedOutput",
+    "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage", "retractedOutput", "retractedCommentNotes", "listIssueEvents",
     "getDocument", "listDocuments", "listDocumentRevisions", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
     "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget",
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
