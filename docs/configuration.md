@@ -157,8 +157,10 @@ syncs it sees the same value.
 | `flows.floor` | a JSON object of stage kinds and gates | `{}` | The [gates](cli.md#the-gates-of-a-stage) every stage of a kind must have, `{"review":["independent-review"]}`. `worklog-current` is always one at `agent`, `check` and `review` |
 | `flows.unverifiedSessions` | `refuse`, `allow` | `refuse` | Whether an independent review counts when no agent session is known to have written it |
 | `flows.defaultsForNew` | a JSON object of `roundCap`, `escalationOwner`, `merge` and `independence` | `{}` | What a copy of Staple's own [flow](cli.md#leave-a-stage) starts with. A copy of any other flow only takes an escalation owner it lacks |
+| `flows.rowCue` | `made`, `every`, `never` | `made` | Which ticket rows show where the ticket is in its flow: every flow but Staple's own, every one, or none |
 | `flows.publishers` | a JSON list of names | `[]` | Who may publish a flow. Empty: every person. An agent never can |
 | `flows.agentProposals` | `true`, `false` | `true` | Whether agents may write flow drafts and proposals |
+| `flows.offerBulkMove` | `true`, `false` | `true` | Whether publishing a version offers to move the tickets already in the flow to it |
 | `filters.saved` | a JSON list of `{"name", "address"}` | `[]` | The web UI's [saved filters](web-ui.md#3-tasks-the-whole-tree), saved, renamed and deleted from its command palette. Each address is the query string the page writes for a view, its filters and its search, such as `?view=tasks&status=in_review`, at most 2000 characters, and never carries the workspace, an open ticket or a token. A name is one line of at most 80 characters, used once ignoring case, and a workspace keeps at most 50 |
 | `kinds.default` | a kind from `staple kinds ls` | `task` | The kind a new ticket gets when none is given |
 | `kinds.appearance` | an icon per kind | built-in icons | The icon each kind shows; set it in the web UI under **Settings → Task types** |
@@ -179,7 +181,7 @@ A value outside the list is refused with exit 2 and names the key. Every change 
 recorded with who made it. Agents read these with the `get_setting` tool and should
 change them only when a person asks. Workspace [Labs experiments](#labs-experiments)
 are workspace settings too (`labs.<id>`), and only a person changes them. The `flows.*`
-settings are a person's too: pass `--person`.
+settings are a person's too: pass `--person`, or change them under **Settings → Flows** in the web UI.
 
 Statuses and kinds are workspace settings too, with their own commands:
 `staple statuses` and `staple kinds` ([CLI reference](cli.md#set-up-and-diagnose)).

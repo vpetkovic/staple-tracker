@@ -592,3 +592,23 @@ describe("the sheet's size is remembered per browser", () => {
     expect(() => rememberShellMode("full", { setItem: () => { throw new Error("quota"); } })).not.toThrow();
   });
 });
+
+describe("the Flows section", () => {
+  const served = [
+    category("flows", { editor: "flows", order: 40 }), category("queue", { order: 30 }), category("kinds", { editor: "kinds", order: 20 }),
+    category("statuses", { editor: "statuses", order: 10 }), category("machine", { scope: "global", order: 90 }),
+  ];
+
+  it("is the fourth of the Workspace group, under the picker, with its own icon", () => {
+    const workspace = settingsNav(withShellCategories(served)).find(({ group }) => group.id === "workspace")!;
+    expect(workspace.group.picker).toBe(true);
+    expect(workspace.categories.map(({ id }) => id)).toEqual(["statuses", "kinds", "queue", "flows"]);
+    expect(settingsIcon("flows")).not.toBe(settingsIcon("unknown"));
+  });
+
+  it("opens from an address that names it and its workspace", () => {
+    const address = withSettingsRoute("http://localhost/?view=tasks", "flows", "orchard");
+    expect(readSettingsRoute(new URL(address).search)).toEqual({ category: "flows", workspace: "orchard" });
+    expect(resolveCategory(withShellCategories(served), "flows")).toBe("flows");
+  });
+});

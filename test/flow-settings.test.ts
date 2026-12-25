@@ -1,0 +1,158 @@
+/**
+ * The settings behind Settings → Flows: what the page may offer (`core/flow-settings.ts`), who a
+ * change is recorded under, the two settings this section added on every surface, and the store's
+ * refusals, which the page shows as they are.
+ */
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { openDb } from "../src/core/db.js";
+import { readFlows, writeFlows } from "../src/core/flow-actions.js";
+import { flowSettingChoices } from "../src/core/flow-settings.js";
+import { serializeFlow } from "../src/core/flows/stored-form.js";
+import { migrateWorkspace } from "../src/core/schema.js";
+import { WorkspaceStore } from "../src/core/store.js";
+import { startUiServer, type UiHandle } from "../src/ui/server.js";
+import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
+import { buildAndReview } from "./flow-fixtures.js";
+
+const PERSON = { via: "cli" } as const;
+const SAM = { actor: "Sam", person: PERSON };
+
+/** A flow of the workspace's own, published unless `draft`. */
+function flow(store: WorkspaceStore, name: string, draft = false): string {
+  const { id } = (writeFlows(store, { action: "duplicate", flow: "staple-default" }, SAM) as { flow: { id: string } }).flow;
+  const revision = () => (readFlows(store, { action: "show", flow: id }) as { revision: string }).revision;
+  writeFlows(store, { action: "draft", flow: id, stored: serializeFlow({ ...buildAndReview, name }), baseRevision: revision() }, SAM);
+  if (!draft) writeFlows(store, { action: "publish", flow: id, note: "First", baseRevision: revision() }, SAM);
+  return id;
+}
+
+describe("what Settings → Flows offers", () => {
+  let store: WorkspaceStore;
+  beforeEach(() => {
+    const db = openDb(":memory:");
+    migrateWorkspace(db);
+    store = new WorkspaceStore(db, "orchard", "ORC");
+  });
+
+  it("offers Staple's own flow alone, with nothing changed, in a workspace nobody made a flow in", () => {
+    const choices = flowSettingChoices(store);
+    expect(choices.flows).toEqual([{ flowId: "staple-default", name: "Staple default", reason: null }]);
+    expect(choices.changes).toEqual({});
+  });
+
+  it("offers each published flow, and none that has only a draft", () => {
+    const published = flow(store, "Build and review");
+    flow(store, "Half made", true);
+    expect(flowSettingChoices(store).flows.map(({ flowId }) => flowId)).toEqual(["staple-default", published]);
+  });
+
+  it("keeps a flow a setting still names, and says why no ticket can follow it", () => {
+    const gone = flow(store, "Bug fix");
+    store.setSetting("flows.byKind", { bug: gone }, "Sam", PERSON);
+    // What a device holds after another one removed the flow.
+    store.db.prepare("UPDATE flows SET retired_at = ? WHERE id = ?").run(new Date().toISOString(), gone);
+    expect(flowSettingChoices(store).flows).toContainEqual({ flowId: gone, name: "Bug fix", reason: "removed" });
+    store.resetSetting("flows.byKind", "Sam", PERSON);
+    expect(flowSettingChoices(store).flows).toHaveLength(1);
+  });
+
+  it("lists the gates each kind of stage takes, with the one no stage can be without marked", () => {
+    const stages = Object.fromEntries(flowSettingChoices(store).stages.map(({ id, gates }) => [id, gates]));
+    // A ticket passes through the start and stays at the end: neither has work to hold.
+    expect(Object.keys(stages)).toEqual(["agent", "check", "review", "person"]);
+    expect(stages.review!.filter(({ always }) => always).map(({ id }) => id)).toEqual(["worklog-current"]);
+    expect(stages.review!.map(({ id }) => id)).toContain("independent-review");
+    expect(stages.agent!.map(({ id }) => id)).not.toContain("independent-review");
+    expect(stages.person!.some(({ always }) => always)).toBe(false);
+  });
+
+  it("says what a copy of Staple's own flow has where nothing is set", () => {
+    const { id } = (writeFlows(store, { action: "duplicate", flow: "staple-default" }, { actor: "claude" }) as { flow: { id: string } }).flow;
+    const { stored } = (readFlows(store, { action: "show", flow: id }) as { draft: { stored: string } }).draft;
+    const starts = Object.fromEntries(flowSettingChoices(store).newFlow.map((field) => [field.key, field.default]));
+    expect(starts).toEqual({ roundCap: 3, escalationOwner: "", merge: "person", independence: "none" });
+    for (const [key, value] of Object.entries(starts)) expect(stored.replace(/\s/g, "")).toContain(`"${key}":${JSON.stringify(value)}`);
+  });
+
+  it("says who last changed a setting here, and nobody once a sync replaced the value", () => {
+    store.setSetting("flows.rowCue", "every", "Kim", PERSON);
+    store.setSetting("flows.rowCue", "never", "Sam", PERSON);
+    store.setSetting("flows.floor", { review: ["review-recorded"] }, "Kim", PERSON);
+    const { changes } = flowSettingChoices(store);
+    expect(changes["flows.rowCue"]).toMatchObject({ by: "Sam", at: expect.stringMatching(/^\d{4}-/) });
+    expect(changes["flows.floor"]?.by).toBe("Kim");
+    // As a change from another device lands: the row, and no event of this device's.
+    store.db.prepare("UPDATE meta SET value = ? WHERE key = 'setting:flows.floor'").run('{"v":1,"value":{"review":["independent-review"]}}');
+    store.db.prepare("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'settings_revision'").run();
+    expect(flowSettingChoices(store).changes["flows.floor"]).toBeUndefined();
+    store.resetSetting("flows.rowCue", "Kim", PERSON);
+    expect(flowSettingChoices(store).changes["flows.rowCue"]?.by).toBe("Kim");
+  });
+});
+
+describe("on every surface", () => {
+  const WS = "orchard";
+  let home: string;
+  let ui: UiHandle;
+  let origin: string;
+  let mcp: McpHarness;
+  const cli = (...args: string[]) => runCliAsync([...args, "--ws", WS], { STAPLE_HOME: home, STAPLE_AGENT: "agent-x" });
+  async function http(path: string, body?: object, from = origin) {
+    const response = await fetch(`${origin}${path}`, {
+      method: body ? "POST" : "GET", headers: { "content-type": "application/json", origin: from, ...(from === origin ? { "x-staple-token": ui.token } : {}) }, body: body && JSON.stringify(body),
+    });
+    return { status: response.status, body: (await response.json()) as any };
+  }
+  const save = (key: string, value: unknown, from?: string) => http("/api/settings", { ws: WS, actor: "ui", target: "settings", ops: [{ op: "set", key, value }] }, from);
+  const held = async (key: string) => (await http(`/api/settings?ws=${WS}`)).body.values[key].value;
+
+  beforeAll(async () => {
+    home = mkdtempSync(join(tmpdir(), "staple-flow-settings-"));
+    process.env.STAPLE_HOME = home;
+    const env = { STAPLE_HOME: home, STAPLE_AGENT: "agent-x" };
+    expect((await runCliAsync(["init", "--global", WS], env)).status).toBe(0);
+    expect((await runCliAsync(["config", "set", "humanName", "Pat Example"], env)).status).toBe(0);
+    ui = startUiServer({ port: 0, hub: true });
+    await once(ui.server, "listening");
+    origin = `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}`;
+    mcp = await startMcpClient({ home, cwd: home, agent: "agent-x" });
+  }, 60_000);
+  afterAll(async () => {
+    await mcp?.close();
+    ui?.close();
+    if (home) rmSync(home, { recursive: true, force: true });
+  });
+
+  it.each([["flows.rowCue", "made", "every"], ["flows.offerBulkMove", true, false]] as const)("keeps %s for a person, and hands it to agents to read", async (key, fallback, value) => {
+    const denied = { code: "validation", message: expect.stringContaining("Only a person") };
+    const byAgent = await cli("settings", "set", key, String(value), "--json");
+    expect(byAgent.status).toBe(2);
+    expect(cliEnvelope(byAgent)).toMatchObject(denied);
+    expect(mcpEnvelope(await mcp.call("set_setting", { ws: WS, key, value }))).toMatchObject(denied);
+    // Over HTTP only the page writes: a caller that is not it is turned away before the store.
+    expect(await save(key, value, "http://elsewhere.invalid")).toMatchObject({ status: 401 });
+    expect(await held(key)).toBe(fallback);
+
+    expect((await save(key, value)).status).toBe(200);
+    expect(toolPayload(await mcp.call("get_setting", { ws: WS, key }))).toMatchObject({ key, value, source: "workspace" });
+    expect((await http(`/api/flow-settings?ws=${WS}`)).body.changes[key].by).toBe("Pat Example");
+    expect((await cli("settings", "set", key, String(fallback), "--person", "--json")).status).toBe(0);
+    expect(await held(key)).toBe(fallback);
+  });
+
+  it("refuses a flow with nothing published, a gate the stage cannot have, and the locked gate where it does not belong", async () => {
+    const draft = JSON.parse((await cli("flow", "duplicate", "staple-default", "--name", "Half made", "--json")).stdout).flow.id;
+    for (const [key, value] of [["flows.default", draft], ["flows.byKind", { bug: draft }]] as const) {
+      const refused = await save(key, value);
+      expect(refused).toMatchObject({ status: 409, body: { message: "Half made has no published version for a ticket to follow. Publish it first, and say where it applies as you do." } });
+    }
+    expect((await save("flows.floor", { agent: ["independent-review"] })).body.message).toBe("Independent review is not a gate a stage of the kind Agent work can have.");
+    expect((await save("flows.floor", { person: ["worklog-current"] })).body.message).toBe("Worklog current is not a gate a stage of the kind Person can have.");
+    expect(await held("flows.floor")).toEqual({});
+  });
+});

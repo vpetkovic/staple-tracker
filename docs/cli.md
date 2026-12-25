@@ -554,7 +554,7 @@ something a newer Staple added. A stage this Staple cannot read whole has the ga
 never met. `staple integrations discover --ref APP-12` reads the
 pull request again.
 
-A person sets two rules for the whole workspace:
+A person sets two rules for the whole workspace, here or under [Settings → Flows](web-ui.md#11-settings):
 
 ```bash
 staple settings set flows.floor '{"review":["independent-review"]}' --person
