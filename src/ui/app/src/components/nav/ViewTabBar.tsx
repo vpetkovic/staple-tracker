@@ -102,7 +102,8 @@ function Tab({
 
 /**
  * The bar, from what it is given — presentational, so a test renders it to markup. `waiting`
- * is the Inbox badge's total, `live` how many runs are live and `liveTone` their dot's tone.
+ * is the Inbox badge's count in the page's scope, `live` how many runs are live and `liveTone`
+ * their dot's tone.
  */
 export function ViewTabs({
   view,
