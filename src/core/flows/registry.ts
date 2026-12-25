@@ -21,7 +21,7 @@
  * The gates named by the coordination gates (`coordination/flow-gates.ts`) are those evaluators.
  */
 import type { FieldDescriptor, FieldOption } from "./fields.js";
-import type { Fields } from "./model.js";
+import type { Fields, ListItem } from "./model.js";
 
 interface BlockDefinition {
   readonly id: string;
@@ -67,8 +67,8 @@ export interface OutcomeDefinition extends BlockDefinition {
 }
 
 export interface ConditionDefinition extends BlockDefinition {
-  /** What the block asks of a ticket. */
-  readonly test: (fields: Fields) => ConditionTest;
+  /** What the block asks of a ticket; null when the settings ask nothing this build can judge. */
+  readonly test: (fields: Fields) => ConditionTest | null;
 }
 
 /** One fact about a ticket: it has any of these values, or with `not`, none of them. */
@@ -107,16 +107,22 @@ export const RESERVED_OUTCOME_NAMES: readonly string[] = [
   "duplicate", "remove", "rm", "test", "move", "record", "review", "evidence", "finding",
 ];
 
-/** Add a block. A bad or repeated id throws and leaves the registry as it was. */
-export function registerFlowBlock<C extends BlockCategory>(category: C, definition: BlockDefinitions[C]): void {
+/** Add a block, and return what takes it out again. A bad or repeated id throws and leaves the registry as it was. */
+export function registerFlowBlock<C extends BlockCategory>(category: C, definition: BlockDefinitions[C]): () => void {
   const where = `flow ${category} "${definition.id}"`;
   if (!BLOCK_ID_PATTERN.test(definition.id)) throw new Error(`${where}: an id is lowercase letters, digits, - and _, starting with a letter`);
   if (registry[category].has(definition.id)) throw new Error(`${where} is already registered`);
   if (category === "outcome" && RESERVED_OUTCOME_NAMES.includes(definition.id)) throw new Error(`${where}: the name is reserved`);
   const keys = blockFields(category, definition).map((field) => field.key);
   if (new Set(keys).size !== keys.length) throw new Error(`${where} describes a field twice`);
+  if (hasRawKey(definition.fields)) throw new Error(`${where}: no field can be called $raw`);
   registry[category].set(definition.id, definition);
+  return () => void registry[category].delete(definition.id);
 }
+
+/** `$raw` marks kept source in the stored form (`json-source.ts`). */
+const hasRawKey = (fields: readonly FieldDescriptor[]): boolean =>
+  fields.some((field) => field.key === "$raw" || (field.type === "list" && hasRawKey(field.fields)));
 
 export function flowBlock<C extends BlockCategory>(category: C, kind: string): BlockDefinitions[C] | undefined {
   return registry[category].get(kind);
@@ -216,6 +222,8 @@ const STAGES: readonly StageDefinition[] = [
   {
     id: "review", label: "Review", description: "One or more reviewers judge the work.", icon: "scan-eye",
     fields: [INSTRUCTIONS, { key: "reviewers", type: "list", default: [], required: true, label: "Reviewers", itemLabel: "reviewer", fields: REVIEWER_FIELDS }],
+    problems: (fields) => ((fields.reviewers as readonly ListItem[]).every(({ fields: { when } }) => Array.isArray(when) && when.length > 0)
+      ? [{ field: "reviewers", message: "Every reviewer has conditions, so a ticket can get here with nobody to review it. Leave one without." }] : []),
     presets: [{
       id: "review", label: "Review",
       fields: { reviewers: [{ id: "reviewer", fields: { name: "Reviewer", when: [], suggestedAgent: "", independence: "session" } }] },
@@ -281,7 +289,7 @@ const OUTCOMES: readonly OutcomeDefinition[] = [
 
 const options = (values: readonly string[]): FieldOption[] => values.map((value) => ({ value, label: value[0]!.toUpperCase() + value.slice(1) }));
 
-const PRIORITIES = ["critical", "high", "medium", "low"] as const;
+export const PRIORITIES = ["critical", "high", "medium", "low"] as const;
 
 /** Label prefixes whose values have an order, lowest first. */
 const LABEL_SCALES: Readonly<Record<string, readonly string[]>> = { risk: ["low", "medium", "high", "critical"] };
@@ -304,7 +312,11 @@ const CONDITIONS: readonly ConditionDefinition[] = [
       { key: "match", type: "select", default: "has", label: "Ticket", options: [{ value: "has", label: "has" }, { value: "has-not", label: "does not have" }] },
       { key: "label", type: "text", default: "", required: true, label: "Label", suggestions: "labels" },
     ],
-    test: (fields) => ({ of: "label", anyOf: filled(fields.label), ...(fields.match === "has-not" ? { not: true } : {}) }),
+    test: (fields) => {
+      const anyOf = filled(fields.label);
+      if (fields.match === "has") return { of: "label", anyOf };
+      return fields.match === "has-not" ? { of: "label", anyOf, not: true } : null;
+    },
   },
   {
     id: "label-value", label: "Label value", description: "The value of a prefix:value label, such as risk:high.",
@@ -328,12 +340,13 @@ const CONDITIONS: readonly ConditionDefinition[] = [
       return scale.includes(String(fields.value)) ? [] : [{ field: "value", message: `Choose one of ${scale.join(", ")}.` }];
     },
     test: (fields) => {
+      const labels = (values: readonly string[]): ConditionTest => ({ of: "label", anyOf: values.map((value) => `${String(fields.prefix)}:${value}`) });
+      if (fields.match === "is") return labels(filled(fields.value));
       const scale = scaleOf(fields) ?? [];
       const at = scale.indexOf(String(fields.value));
-      const values = fields.match === "is" ? filled(fields.value)
-        : at < 0 ? []
-          : fields.match === "at-least" ? scale.slice(at) : scale.slice(0, at + 1);
-      return { of: "label", anyOf: values.map((value) => `${String(fields.prefix)}:${value}`) };
+      if (at < 0) return null;
+      if (fields.match === "at-least") return labels(scale.slice(at));
+      return fields.match === "at-most" ? labels(scale.slice(0, at + 1)) : null;
     },
   },
   {

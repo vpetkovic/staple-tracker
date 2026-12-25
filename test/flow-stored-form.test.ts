@@ -13,6 +13,8 @@ const stored = (stages: string, more = "") => `{${more}"fields":{},"name":"F","s
 const agent = (inside: { gates?: string; outcomes?: string; fields?: string; more?: string }) =>
   `{${inside.more ?? ""}"fields":${inside.fields ?? "{}"},"gates":[${inside.gates ?? ""}],"id":"build","kind":"agent","name":"Build","outcomes":[${inside.outcomes ?? ""}]}`;
 
+const review = (reviewers: string) => `{"fields":{"reviewers":[${reviewers}]},"gates":[],"id":"r","kind":"review","name":"R","outcomes":[]}`;
+
 /** Bytes ordinary JSON code would change: key order, spacing, number spelling, escapes, a repeated key. */
 const ODD = String.raw`{ "z": 1.0, "a":12345678901234567890, "u":"é \" } ] , \\", "z":[ ], "kind":"from-the-future", "__proto__": {"x":1e2} }`;
 
@@ -40,6 +42,17 @@ describe("canonical form", () => {
     expect(flowVersionId(serializeFlow(parseFlow(text)))).toBe(flowVersionId(text));
     const moved = withStage("build", { position: { x: 10, y: 0 } });
     expect(flowVersionId(serializeFlow(moved))).not.toBe(flowVersionId(text));
+  });
+
+  it("names a version by UTF-8 text as it is, wherever it is computed", () => {
+    // Accents, a ligature and an emoji: Latin-1, or any Unicode normalisation, gives another id.
+    const text = serializeFlow(parseFlow(stored("").replace('"F"', '"R\u00e9vision e\u0301 \ufb01 \u{1f6a6}"')));
+    expect(flowVersionId(text)).toBe("fv_014681f3930041a601e360453d1cb56813082152414d43a5b0989c53aab7a77f");
+  });
+
+  it("orders keys by code unit, not by a language's rules", () => {
+    const text = stored(agent({ fields: '{"B":1,"Z":1,"a":1,"b":1,"\u00e4":1}' }));
+    expect(serializeFlow(parseFlow(stored(agent({ fields: '{"\u00e4":1,"b":1,"a":1,"Z":1,"B":1}' }))))).toBe(text);
   });
 
   it("keeps an outcome with no target yet", () => {
@@ -70,7 +83,11 @@ describe("what a newer Staple wrote", () => {
     ["outcome", agent({ outcomes: ODD })],
     ["kind of target", agent({ outcomes: '{"fields":{},"kind":"pass","to":["a", "b"]}' })],
     ["condition", agent({ outcomes: `{"fields":{"when":[${ODD}]},"kind":"pass","to":"x"}` })],
-    ["reviewer condition", `{"fields":{"reviewers":[{"fields":{"when":[${ODD}]},"id":"r"}]},"gates":[],"id":"r","kind":"review","name":"R","outcomes":[]}`],
+    ["reviewer condition", review(`{"fields":{"when":[${ODD}]},"id":"r"}`)],
+    ["member of a reviewer", review(`{"alarm":${ODD},"fields":{},"id":"r"}`)],
+    ["entry among the reviewers", review(`{"fields":{},"id":"r"},${ODD}`)],
+    ["entry among the task types", agent({ outcomes: `{"fields":{"when":[{"fields":{"kinds":["bug",${ODD}]},"kind":"kind"}]},"kind":"pass","to":"x"}` })],
+    ["position out of range", `${agent({}).slice(0, -1)},"position":{"x":1e400,"y":2}}`],
     ["setting of a known stage", agent({ fields: `{"__proto__":${ODD},"instructions":"x","later":${ODD}}` })],
     ["value of a known setting", agent({ fields: `{"instructions":${ODD}}` })],
     ["shape of a known stage", agent({ gates: "" }).replace('"gates":[]', '"gates":{ "all": [] }')],
@@ -81,10 +98,36 @@ describe("what a newer Staple wrote", () => {
     expect(serializeFlow(parseFlow(text))).toBe(text);
   });
 
+  it.each(["12345678901234567890", "3.50", '"3"'])("keeps a round cap of %s as it was written", (cap) => {
+    const text = stored("").replace('"fields":{}', `"fields":{"roundCap":${cap}}`);
+    expect(serializeFlow(parseFlow(text))).toBe(text);
+  });
+
   it("keeps an unknown member of the flow and of `executes`", () => {
     const text = `{"executes":"twice","fields":{},"later":${ODD},"name":"F","schema":1,"stages":[]}`;
     expect(parseFlow(text).executes).toBeUndefined();
     expect(serializeFlow(parseFlow(text))).toBe(text);
+  });
+
+  it("gives back the exact text of 20,000 made-up flows with unknown content in every place", () => {
+    let seed = 1;
+    const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
+    const pick = (from: readonly string[]) => from[Math.floor(random() * from.length)]!;
+    const space = () => pick(["", "", " ", "\n\t"]);
+    const many = (make: () => string) => Array.from({ length: Math.floor(random() * 4) }, () => space() + make() + space()).join(",");
+    const text = () => pick(['"a"', String.raw`"\u00e9"`, String.raw`"\"},]"`, String.raw`"\\"`, '"é"', '"kind"', '"$raw"', '"__proto__"', '"{[:,"', '""']);
+    const value = (depth: number): string => (depth === 0 || random() < 0.4 ? pick([text(), "1.0", "-0", "1e400", "null", "12345678901234567890"])
+      : random() < 0.5 ? `[${many(() => value(depth - 1))}]` : `{${many(() => `${text()}${space()}:${space()}${value(depth - 1)}`)}}`);
+    const unknown = () => `{ "z":${value(3)}, "kind":"zz"}`;
+    const known = (kind: string) => `{"fields":{"later":${value(2)}},"kind":"${kind}","zz":${value(2)}}`;
+    for (let i = 0; i < 20_000; i++) {
+      const when = `"when":[${unknown()},${known("label")}]`;
+      const flow = `{"fields":{"later":${value(2)},"roundCap":${unknown()}},"name":"F","schema":1,"stages":[{"fields":{"instructions":${unknown()},` +
+        `"reviewers":[{"fields":{"later":${value(2)},${when}},"id":"r","zz":${value(2)}}]},"gates":[${unknown()},${known("pr-linked")}],"id":"b","kind":"review","name":"B",` +
+        `"outcomes":[{"fields":{${when}},"kind":"pass","to":null,"zz":${value(2)}},${unknown()}],"position":{"x":1,"y":2},"zz":${value(3)}},${unknown()}],"zz":${value(3)}}`;
+      const written = serializeFlow(parseFlow(flow));
+      if (written !== flow) expect(written).toBe(flow);
+    }
   });
 
   it("survives an edit beside it, and shows its label, place and paths", () => {
@@ -119,6 +162,11 @@ describe("migration", () => {
     expect(migrateStoredFlow(expected, 3, steps)).toBe(expected);
   });
 
+  it("is what reading a flow does first", () => {
+    const titled = '{"fields":{},"schema":1,"stages":[],"title":"F"}';
+    expect(parseFlow(titled, 2, { 1: step(1, "title", "name") })).toEqual({ schema: 2, name: "F", fields: {}, stages: [] });
+  });
+
   it("refuses a schema it has no step from, and a step that goes nowhere", () => {
     expect(() => migrateStoredFlow(old, 3, { 1: steps[1] })).toThrow("cannot read flow schema 2");
     expect(() => migrateStoredFlow(old, 2, { 1: (text) => text })).toThrow("did not reach 2");
@@ -137,7 +185,8 @@ describe("Staple's default flow", () => {
 
   it("is the only flow that may say so", () => {
     const { executes: _, ...copy } = STAPLE_DEFAULT_FLOW;
-    expect(validateFlow({ ...copy, name: "Mine" }, { hasReviewCategoryStatus: true })).toEqual([]);
+    const mine = { ...copy, name: "Mine", fields: { ...copy.fields, escalationOwner: "sam" } };
+    expect(validateFlow(mine, { hasReviewCategoryStatus: true })).toEqual([]);
     expect(validateFlow({ ...STAPLE_DEFAULT_FLOW, name: "Mine" }, { hasReviewCategoryStatus: true })).toMatchObject([{ field: "executes" }]);
   });
 });

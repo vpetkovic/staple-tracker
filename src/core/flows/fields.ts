@@ -54,6 +54,40 @@ export function defaultFields(descriptors: readonly FieldDescriptor[]): Fields {
   return Object.fromEntries(descriptors.map((descriptor) => [descriptor.key, descriptor.default]));
 }
 
+/** Whether the value is of the descriptor's type. False for source kept as `RawJson`. */
+export function hasFieldType(descriptor: FieldDescriptor, value: unknown): boolean {
+  switch (descriptor.type) {
+    case "text":
+    case "select":
+      return typeof value === "string";
+    case "integer":
+      return typeof value === "number";
+    case "toggle":
+      return typeof value === "boolean";
+    case "choices":
+      return Array.isArray(value) && value.every((item) => typeof item === "string");
+    case "conditions":
+      return Array.isArray(value) && value.every((item) => typeof item?.kind === "string" && (item.unknown === true || isRecord(item.fields)));
+    case "list":
+      return Array.isArray(value) && value.every((item) => typeof item?.id === "string" && isRecord(item.fields));
+  }
+}
+
+const isRecord = (value: unknown) => typeof value === "object" && value !== null;
+
+/** Whether this build can say what the value means. An option it does not list may be a newer Staple's. */
+export function isReadable(descriptor: FieldDescriptor, value: unknown): boolean {
+  if (!hasFieldType(descriptor, value)) return false;
+  if (descriptor.type === "integer") return Number.isSafeInteger(value);
+  const options = descriptor.type === "select" || descriptor.type === "choices" ? descriptor.options : "any";
+  return typeof options === "string" || [value].flat().every((choice) => options.some((option) => option.value === choice));
+}
+
+/** The settings no descriptor names: a newer Staple's, kept as written. */
+export function undescribed(descriptors: readonly FieldDescriptor[], fields: Fields): string[] {
+  return Object.keys(fields).filter((key) => !descriptors.some((descriptor) => descriptor.key === key));
+}
+
 /** Every setting with its default filled in, for reading. Never written back. */
 export function filledFields(descriptors: readonly FieldDescriptor[], fields: Fields): Fields {
   return Object.fromEntries(descriptors.map((descriptor) => [descriptor.key, fieldValue(descriptor, fields)]));

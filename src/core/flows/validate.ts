@@ -2,9 +2,8 @@
  * Whether a flow can be published. Pure: the same flow and context give the same problems, in the
  * order a person reads the diagram. A draft is saved with problems; publishing refuses them.
  */
-import { conditionTest, testImplies } from "./conditions.js";
-import { filledFields, type FieldDescriptor } from "./fields.js";
-import { isRawJson } from "./json-source.js";
+import { conditionTest, someTicketTakes, type PathTests } from "./conditions.js";
+import { filledFields, hasFieldType, undescribed, type FieldDescriptor } from "./fields.js";
 import type { Block, ConditionBlock, Fields, FieldValue, Flow, ListItem, OutcomeBlock, Stage, StageBlock, UnknownBlock } from "./model.js";
 import {
   allowedOn, BLOCK_ID_PATTERN, blockFields, flowBlock, FLOW_FIELDS, mandatoryGates, RESERVED_OUTCOME_NAMES,
@@ -37,7 +36,7 @@ const ID_HINT = "An id is lowercase letters, digits, - and _, starting with a le
 /** What the agent records to take this path. */
 export function outcomeName(outcome: OutcomeBlock): string {
   const name = outcome.unknown ? "" : outcome.fields.name;
-  return typeof name === "string" && name !== "" ? name : outcome.kind;
+  return typeof name === "string" && name.trim() !== "" ? name : outcome.kind;
 }
 
 export function validateFlow(flow: Flow, context: FlowContext): FlowProblem[] {
@@ -47,7 +46,7 @@ export function validateFlow(flow: Flow, context: FlowContext): FlowProblem[] {
   if (flow.executes && serializeFlow(flow) !== serializeFlow(STAPLE_DEFAULT_FLOW)) {
     problems.push({ field: "executes", message: "Only Staple's default flow describes work without a flow. Leave it out of a copy." });
   }
-  problems.push(...unknownSettings(flow.extra), ...fieldProblems(FLOW_FIELDS, flow.fields, context));
+  problems.push(...unknownSettings(flow.extra), ...fieldProblems(FLOW_FIELDS, flow.fields, context), ...roundCapProblems(flow));
   flow.stages.forEach((stage, index) => {
     if (flow.stages.findIndex((other) => other.id === stage.id) !== index) problems.push({ stage: stage.id, field: "id", message: `Two stages have the id ${stage.id}.` });
     problems.push(...stageProblems(stage, flow, context).map((problem) => ({ stage: stage.id, ...problem })));
@@ -60,8 +59,10 @@ export function validateFlow(flow: Flow, context: FlowContext): FlowProblem[] {
 const blockLabel = (block: Block | UnknownBlock) => (block.unknown ? block.label : block.kind);
 const unknownBlock = (label: string) => `${label} uses a block this Staple does not know. It is kept as written and cannot be edited here.`;
 
-function unknownSettings(settings: Readonly<Record<string, unknown>> = {}, path = ""): FieldProblem[] {
-  return Object.keys(settings).map((key) => ({
+const unknownSettings = (settings: Readonly<Record<string, unknown>> = {}, path = "") => unknownKeys(Object.keys(settings), path);
+
+function unknownKeys(keys: readonly string[], path: string): FieldProblem[] {
+  return keys.map((key) => ({
     field: path + key, message: `This Staple does not know the setting ${key}. It is kept as written and cannot be edited here.`,
   }));
 }
@@ -74,6 +75,9 @@ function stageProblems(stage: StageBlock, flow: Flow, context: FlowContext): Omi
   if (stage.unknown || !definition) {
     problems.push({ field: "kind", message: unknownBlock(stage.name) });
   } else {
+    if (stage.position && !(Number.isFinite(stage.position.x) && Number.isFinite(stage.position.y))) {
+      problems.push({ field: "position", message: "A stage's place on the diagram is two numbers." });
+    }
     if (stage.name.trim() === "") problems.push({ field: "name", message: "A stage needs a name." });
     if (definition.statusCategory === "review" && !context.hasReviewCategoryStatus) {
       problems.push({ field: "kind", message: `${stage.name} needs a status in the Review category, and this workspace has none.` });
@@ -85,7 +89,7 @@ function stageProblems(stage: StageBlock, flow: Flow, context: FlowContext): Omi
   }
 
   stage.outcomes.forEach((outcome, index) => {
-    const found = [...targetProblems(stage, outcome, flow), ...(stage.unknown ? [] : outcomeProblems(stage, outcome, index, context))];
+    const found = [...targetProblems(stage, outcome, flow), ...(stage.unknown || !definition ? [] : outcomeProblems(stage, outcome, index, context))];
     problems.push(...found.map((problem) => ({ outcome: index, ...problem })));
   });
   return problems;
@@ -130,31 +134,41 @@ function outcomeProblems(stage: Stage, outcome: OutcomeBlock, index: number, con
   else if (name !== outcome.kind && flowBlock("outcome", name)) problems.push({ field: "name", message: `${name} is another kind of outcome. Choose that kind, or another name.` });
   problems.push(...unknownSettings(outcome.extra), ...blockProblems("outcome", outcome, context));
 
-  const earlier = stage.outcomes.slice(0, index).find((other) => outcomeName(other) === name && covers(other, outcome));
-  if (earlier) {
+  const named = (outcomes: readonly OutcomeBlock[]) => outcomes.filter((other) => outcomeName(other) === name).map(pathTests);
+  const earlier = named(stage.outcomes.slice(0, index));
+  const own = pathTests(outcome);
+  if (someTicketTakes(own, [], context.kinds) && !someTicketTakes(own, earlier, context.kinds)) {
     problems.push({
       field: "when",
-      message: conditionsOf(outcome)?.length
-        ? `${pathFrom(stage, outcome)} never takes this path: an earlier one takes every ticket it would.`
-        : `Two ${name} outcomes leave ${stage.name} and no condition separates them.`,
+      message: !own.length && earlier.some((tests) => !tests.length)
+        ? `Two ${name} outcomes leave ${stage.name} and no condition separates them.`
+        : `${pathFrom(stage, outcome)} never takes this path: the earlier ones take every ticket it would.`,
     });
+  }
+  // Even conditions that cover everything today: a version never changes, and the workspace's task types do.
+  if (!named(stage.outcomes.slice(index + 1)).length && [...earlier, own].every((tests) => tests.length)) {
+    problems.push({ field: "when", message: `${pathFrom(stage, outcome)} goes nowhere for a ticket that meets none of its conditions. Leave the last path without any.` });
   }
   return problems;
 }
 
-/** The outcome's conditions, or null when this build cannot read them. */
-function conditionsOf(outcome: OutcomeBlock): readonly ConditionBlock[] | null {
+/** The outcome's conditions as tests; one that cannot be judged when they cannot be read. */
+function pathTests(outcome: OutcomeBlock): PathTests {
   const when = outcome.unknown ? null : outcome.fields.when ?? [];
-  return Array.isArray(when) ? when as readonly ConditionBlock[] : null;
+  return Array.isArray(when) ? (when as readonly ConditionBlock[]).map(conditionTest) : [null];
 }
 
-/** Whether the earlier path takes every ticket the later one would. */
-function covers(earlier: OutcomeBlock, later: OutcomeBlock): boolean {
-  const laterTests = conditionsOf(later)?.map(conditionTest) ?? [];
-  return conditionsOf(earlier)?.every((condition) => {
-    const wide = conditionTest(condition);
-    return wide !== null && laterTests.some((narrow) => narrow !== null && testImplies(narrow, wide));
-  }) ?? false;
+/** At the cap a ticket takes its stage's escalate path, or waits on the flow's escalation owner. It needs one of them. */
+function roundCapProblems(flow: Flow): FieldProblem[] {
+  const owner = flow.fields.escalationOwner ?? "";
+  if (flow.executes || typeof owner !== "string" || owner.trim() !== "") return [];
+  const stranded = flow.stages.filter((stage) =>
+    stage.outcomes.some((outcome) => !outcome.unknown && (outcome.fields.countsRound ?? flowBlock("outcome", outcome.kind)?.countsRound) === true)
+    && !stage.outcomes.some((outcome) => outcome.kind === "escalate"));
+  return stranded.length ? [{
+    field: "escalationOwner",
+    message: `A ticket can reach the round cap at ${stranded.map((stage) => stage.name).join(", ")} with nobody to wait on. Name someone, or give the stage an escalate path.`,
+  }] : [];
 }
 
 // ----------------------------------------------------------------------- settings
@@ -171,22 +185,21 @@ function blockProblems(category: BlockCategory, block: { kind: string; fields: F
 
 function fieldProblems(descriptors: readonly FieldDescriptor[], fields: Fields, context: FlowContext, path = ""): FieldProblem[] {
   const filled = filledFields(descriptors, fields);
-  const unknown = Object.fromEntries(Object.entries(fields).filter(([key]) => !Object.hasOwn(filled, key)));
   return [
     ...descriptors.flatMap((descriptor) => valueProblems(descriptor, filled[descriptor.key]!, context, path + descriptor.key)),
-    ...unknownSettings(unknown, path),
+    ...unknownKeys(undescribed(descriptors, fields), path),
   ];
 }
 
 function valueProblems(descriptor: FieldDescriptor, value: FieldValue, context: FlowContext, field: string): FieldProblem[] {
   const problem = (message: string): FieldProblem[] => [{ field, message }];
-  if (isRawJson(value)) return problem(`${descriptor.label} holds a value this Staple does not know. It is kept as written.`);
+  if (!hasFieldType(descriptor, value)) return problem(`${descriptor.label} holds a value this Staple does not know. It is kept as written.`);
   const empty = typeof value === "string" ? value.trim() === "" : Array.isArray(value) && value.length === 0;
   if (descriptor.required && empty) return problem(descriptor.type === "list" ? `Add at least one ${descriptor.itemLabel}.` : `${descriptor.label} is required.`);
 
   switch (descriptor.type) {
     case "text":
-      return empty || !descriptor.pattern || descriptor.pattern.test.test(value as string) ? [] : problem(`${descriptor.label} is ${descriptor.pattern.hint}.`);
+      return value === "" || !descriptor.pattern || descriptor.pattern.test.test(value as string) ? [] : problem(`${descriptor.label} is ${descriptor.pattern.hint}.`);
     case "integer": {
       const number = value as number;
       return Number.isInteger(number) && number >= descriptor.min && number <= descriptor.max
@@ -202,10 +215,13 @@ function valueProblems(descriptor: FieldDescriptor, value: FieldValue, context: 
       return wrong.length ? problem(`${descriptor.label} has no ${wrong.join(", ")} in this workspace.`) : [];
     }
     case "conditions":
-      return (value as readonly ConditionBlock[]).flatMap((condition, index) =>
-        condition.unknown || !flowBlock("condition", condition.kind)
-          ? [{ field: `${field}.${index}`, message: unknownBlock(`The condition ${blockLabel(condition)}`) }]
-          : [...unknownSettings(condition.extra, `${field}.${index}.`), ...blockProblems("condition", condition, context, `${field}.${index}.`)]);
+      return [
+        ...(value as readonly ConditionBlock[]).flatMap((condition, index) =>
+          condition.unknown || !flowBlock("condition", condition.kind)
+            ? [{ field: `${field}.${index}`, message: unknownBlock(`The condition ${blockLabel(condition)}`) }]
+            : [...unknownSettings(condition.extra, `${field}.${index}.`), ...blockProblems("condition", condition, context, `${field}.${index}.`)]),
+        ...(someTicketTakes((value as readonly ConditionBlock[]).map(conditionTest), [], context.kinds) ? [] : problem("No ticket meets all of these conditions.")),
+      ];
     case "list": {
       const items = value as readonly ListItem[];
       return items.flatMap((item, index) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConditionBlock, Flow, Stage } from "../src/core/flows/model.js";
+import type { ConditionBlock, Flow, Outcome, Stage } from "../src/core/flows/model.js";
 import { validateFlow, type FlowContext, type FlowProblem } from "../src/core/flows/validate.js";
 import { buildAndReview, label, path, stage, withStage } from "./flow-fixtures.js";
 
@@ -7,6 +7,7 @@ const CONTEXT: FlowContext = { hasReviewCategoryStatus: true, kinds: ["task", "b
 const problems = (flow: Flow, context = CONTEXT) => validateFlow(flow, context);
 const stageOf = (id: string) => buildAndReview.stages.find((each) => each.id === id) as Stage;
 const future = { unknown: true, kind: "vote", label: "Vote", raw: "{}" } as const;
+const hasNot = (name: string): ConditionBlock => ({ kind: "label", fields: { match: "has-not", label: name } });
 const pathsFrom = (...outcomes: Stage["outcomes"]) => withStage("build", { outcomes });
 const withReviewer = (fields: Stage["fields"], id = "r") =>
   withStage("security", { fields: { reviewers: [{ id, fields: { name: "R", ...fields } }] } });
@@ -42,7 +43,7 @@ describe("refuses", () => {
     ["two outcomes nothing separates", pathsFrom(path("pass", "security", { name: "done" }), path("pass", "checks", { name: "done" })),
       { stage: "build", outcome: 1, field: "when", message: "Two done outcomes leave Build and no condition separates them." }],
     ["a path behind one that takes everything", pathsFrom(path("pass", "checks"), path("pass", "security", { when: [label("security")] })),
-      { stage: "build", outcome: 1, field: "when", message: "Pass from Build never takes this path: an earlier one takes every ticket it would." }],
+      { stage: "build", outcome: 1, field: "when", message: "Pass from Build never takes this path: the earlier ones take every ticket it would." }],
     ["a review stage with no reviewer", withStage("security", { fields: {} }),
       { stage: "security", field: "reviewers", message: "Add at least one reviewer." }],
     ["two reviewers with one id", withStage("security", { fields: { reviewers: [1, 2].map(() => ({ id: "r", fields: { name: "R" } })) } }),
@@ -65,8 +66,29 @@ describe("refuses", () => {
       { stage: "approval", field: "owner", message: "Who decides is required." }],
     ["a task type the workspace does not have", pathsFrom(path("pass", "security", { when: [{ kind: "kind", fields: { kinds: ["bug", "epic"] } }] }), path("pass", "checks")),
       { stage: "build", outcome: 0, field: "when.0.kinds", message: "Task type has no epic in this workspace." }],
-    ["a round cap out of range", { ...buildAndReview, fields: { roundCap: 0 } },
+    ["a round cap out of range", { ...buildAndReview, fields: { ...buildAndReview.fields, roundCap: 0 } },
       { field: "roundCap", message: "Round cap is a whole number from 1 to 20." }],
+    ["a stage with no name", withStage("build", { name: " " }), { stage: "build", field: "name", message: "A stage needs a name." }],
+    ["a stage id that is not a slug", { ...buildAndReview, stages: [...buildAndReview.stages.slice(0, -2), { ...stageOf("approval"), outcomes: [path("pass", "All Done"), path("send_back", "build")] }, { ...stageOf("finished"), id: "All Done" }] },
+      { stage: "All Done", field: "id", message: "An id is lowercase letters, digits, - and _, starting with a letter." }],
+    ["a reviewer id that is not a slug", withReviewer({}, "R 1"),
+      { stage: "security", field: "reviewers.0.id", message: "An id is lowercase letters, digits, - and _, starting with a letter." }],
+    ["a place that is not two numbers", withStage("build", { position: { x: Number.POSITIVE_INFINITY, y: 0 } }),
+      { stage: "build", field: "position", message: "A stage's place on the diagram is two numbers." }],
+    ["a blank outcome name", withStage("checks", { outcomes: [path("pass", "approval", { name: "  " })] }),
+      { stage: "checks", outcome: 0, field: "name", message: "Outcome is lowercase letters, digits, - and _, starting with a letter." }],
+    ["a value kept as written", withStage("build", { fields: { instructions: { $raw: "[1]" } } }),
+      { stage: "build", field: "instructions", message: "What the agent is told holds a value this Staple does not know. It is kept as written." }],
+    ["a path with conditions and no other", pathsFrom(path("pass", "security"), path("needs_info", "checks", { when: [label("a")] }), path("escalate", "checks", { name: "stuck" })),
+      { stage: "build", outcome: 1, field: "when", message: "Needs_info from Build goes nowhere for a ticket that meets none of its conditions. Leave the last path without any." }],
+    ["paths whose conditions cover everything today", pathsFrom(path("pass", "security", { when: [label("a")] }), path("pass", "checks", { when: [hasNot("a")] })),
+      { stage: "build", outcome: 1, field: "when", message: "Pass from Build goes nowhere for a ticket that meets none of its conditions. Leave the last path without any." }],
+    ["conditions no ticket meets", pathsFrom(path("pass", "security", { when: [label("a"), hasNot("a")] }), path("pass", "checks")),
+      { stage: "build", outcome: 0, field: "when", message: "No ticket meets all of these conditions." }],
+    ["reviewers who all have conditions", withStage("security", { fields: { reviewers: [{ id: "r", fields: { name: "R", when: [label("a")] } }] } }),
+      { stage: "security", field: "reviewers", message: "Every reviewer has conditions, so a ticket can get here with nobody to review it. Leave one without." }],
+    ["a round cap with nobody to wait on", { ...buildAndReview, fields: { escalationOwner: " " } },
+      { field: "escalationOwner", message: "A ticket can reach the round cap at Checks, Approval with nobody to wait on. Name someone, or give the stage an escalate path." }],
     ["a flow with no name", { ...buildAndReview, name: " " }, { field: "name", message: "A flow needs a name." }],
   ];
   it.each(cases)("%s", (_what, flow, problem) => {
@@ -104,6 +126,25 @@ describe("overlapping paths", () => {
     expect(shadowed([risk("medium")], [risk("high")])).toBe(true);
   });
 
+  it("are refused when the earlier ones do so between them", () => {
+    const priority = (...priorities: string[]): ConditionBlock => ({ kind: "priority", fields: { priorities } });
+    const kind = (...kinds: string[]): ConditionBlock => ({ kind: "kind", fields: { kinds } });
+    const last = (first: ConditionBlock, second: ConditionBlock, context = CONTEXT) =>
+      problems(pathsFrom(path("pass", "security", { when: [first] }), path("pass", "checks", { when: [second] }), path("pass", "finished")), context)
+        .map((problem) => [problem.outcome, problem.message]);
+    const refused = [[2, "Pass from Build never takes this path: the earlier ones take every ticket it would."]];
+    expect(last(label("a"), hasNot("a"))).toEqual(refused);
+    expect(last(priority("critical", "low"), priority("high", "medium"))).toEqual(refused);
+    expect(last(kind("bug"), kind("task"))).toEqual(refused);
+    expect(last(kind("bug"), kind("task"), { hasReviewCategoryStatus: true })).toEqual([]);
+    expect(last(priority("critical", "low"), priority("high"))).toEqual([]);
+  });
+
+  it("are refused when they are one and the same", () => {
+    const twice = path("pass", "checks");
+    expect(problems(pathsFrom(path("pass", "security", { name: "done" }), twice, twice)).map((problem) => problem.outcome)).toEqual([2]);
+  });
+
   it("are fine when order decides between them", () => {
     expect(shadowed([label("a")], [label("b")])).toBe(false);
     expect(shadowed([label("a"), label("b")], [label("a")])).toBe(false);
@@ -123,4 +164,46 @@ it("compares label values in order only where they have one", () => {
   expect(when({ prefix: "risk", match: "at-most", value: "huge" })).toEqual([
     { stage: "build", outcome: 0, field: "when.0.value", message: "Choose one of low, medium, high, critical." }]);
   expect(when({ prefix: "surface", value: "web" })).toEqual([]);
+});
+
+describe("members beside the ones it knows", () => {
+  const extra = { later: { $raw: "1" } };
+  const outcomes = (each: Partial<Outcome>) => pathsFrom({ ...path("pass", "security", { name: "done", when: [label("a")] }), ...each }, path("pass", "checks", { name: "done" }));
+  it.each<[string, Flow, Partial<FlowProblem>]>([
+    ["the flow", { ...buildAndReview, extra }, { field: "later" }],
+    ["a stage", withStage("build", { extra }), { stage: "build", field: "later" }],
+    ["a gate", withStage("build", { gates: [{ ...stageOf("build").gates[0] as Stage["gates"][number] & { unknown?: undefined }, extra }] }), { stage: "build", field: "gates.0.later" }],
+    ["an outcome", outcomes({ extra }), { stage: "build", outcome: 0, field: "later" }],
+    ["a condition", outcomes({ fields: { name: "done", when: [{ kind: "label", fields: { label: "a" }, extra }] } }), { stage: "build", outcome: 0, field: "when.0.later" }],
+    ["a reviewer", withStage("security", { fields: { reviewers: [{ id: "r", fields: { name: "R" }, extra }] } }), { stage: "security", field: "reviewers.0.later" }],
+  ])("are refused on %s", (_what, flow, where) => {
+    expect(problems(flow)).toEqual([{ ...where, message: "This Staple does not know the setting later. It is kept as written and cannot be edited here." }]);
+  });
+});
+
+describe("a value of the wrong type", () => {
+  const holds = (label: string) => `${label} holds a value this Staple does not know. It is kept as written.`;
+  it.each<[string, Flow, FlowProblem]>([
+    ["text", withStage("build", { fields: { instructions: 7 } }), { stage: "build", field: "instructions", message: holds("What the agent is told") }],
+    ["integer", { ...buildAndReview, fields: { ...buildAndReview.fields, roundCap: "3" } }, { field: "roundCap", message: holds("Round cap") }],
+    ["select", { ...buildAndReview, fields: { ...buildAndReview.fields, merge: true } }, { field: "merge", message: holds("Merging") }],
+    ["toggle", withStage("checks", { outcomes: [path("pass", "approval", { countsRound: "yes" })] }), { stage: "checks", outcome: 0, field: "countsRound", message: holds("Counts a round") }],
+    ["list", withStage("security", { fields: { reviewers: "sam" } }), { stage: "security", field: "reviewers", message: holds("Reviewers") }],
+    ["list of something else", withStage("security", { fields: { reviewers: ["sam"] } }), { stage: "security", field: "reviewers", message: holds("Reviewers") }],
+    ["choices", pathsFrom(path("pass", "security", { when: [{ kind: "kind", fields: { kinds: "bug" } }] }), path("pass", "checks")),
+      { stage: "build", outcome: 0, field: "when.0.kinds", message: holds("Task type") }],
+    ["conditions", pathsFrom(path("pass", "security", { when: 3 }), path("pass", "checks")), { stage: "build", outcome: 0, field: "when", message: holds("Take this path when") }],
+    ["conditions of something else", pathsFrom(path("pass", "security", { when: ["a"] }), path("pass", "checks")), { stage: "build", outcome: 0, field: "when", message: holds("Take this path when") }],
+  ])("is a problem and not a crash: %s", (_what, flow, problem) => {
+    expect(problems(flow)).toEqual([problem]);
+  });
+});
+
+it("judges only the kind of a stage nothing registered", () => {
+  const flow = withStage("checks", { kind: "later", outcomes: [path("pass", "approval", { name: "show" })] });
+  expect(problems(flow).map((problem) => [problem.stage, problem.field])).toEqual([["checks", "kind"]]);
+});
+
+it("never lets an earlier path with a condition it cannot judge hide a later one", () => {
+  expect(problems(pathsFrom(path("pass", "security", { when: [future] }), path("pass", "checks"))).map((problem) => problem.outcome)).toEqual([0]);
 });

@@ -5,9 +5,11 @@
  *     {"fields":{…},"gates":[{"fields":{},"kind":"…"}],"id":"build","kind":"agent","name":"Build",
  *      "outcomes":[{"fields":{…},"kind":"pass","to":"review"}],"position":{"x":0,"y":0}}]}
  *
- * Keys are sorted and there is no insignificant whitespace, so the same flow is the same text on
- * every device, and a version is named by the hash of that text (`version-id.ts`). Stage and
- * outcome order is meaning and is kept.
+ * Keys are sorted and there is no insignificant whitespace, so builds that know the same blocks
+ * write a flow as the same text, and a version is named by the hash of that text
+ * (`version-id.ts`). Stage and outcome order is meaning and is kept. Two texts can still say the
+ * same thing: a block one build does not know keeps the spacing and key order it came with, where
+ * a build that knows it writes it canonically, and text is not normalised as Unicode.
  *
  * Move and store the TEXT. A flow parsed as ordinary JSON on the way has lost the bytes of the
  * blocks it does not know.
@@ -39,13 +41,13 @@ export class FlowFormatError extends Error {
 
 // ----------------------------------------------------------------------- reading
 
-export function parseFlow(stored: string): Flow {
-  const text = migrateStoredFlow(stored);
+export function parseFlow(stored: string, target = FLOW_SCHEMA, steps = FLOW_MIGRATIONS): Flow {
+  const text = migrateStoredFlow(stored, target, steps);
   const members = flowMembers(text);
   const schema = schemaOf(members);
   const name = scalar(members, "name");
   const stages = itemsOf(members.get("stages") ?? "");
-  if (schema > FLOW_SCHEMA) {
+  if (schema > target) {
     return { schema, name: typeof name === "string" ? name : "", fields: {}, stages: (stages ?? []).map(readUnknownStage), raw: text };
   }
   const fields = readFields(members.get("fields"), FLOW_FIELDS);

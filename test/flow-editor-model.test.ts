@@ -3,7 +3,7 @@
  * palette, the inspector, validation and the stored form.
  */
 import { build } from "esbuild";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { inspectBlock, inspectFields, newStage, paletteEntries } from "../src/core/flows/editor-model.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { FLOW_FIELDS, registerFlowBlock } from "../src/core/flows/registry.js";
@@ -63,7 +63,30 @@ describe("the inspector", () => {
   });
 });
 
+describe("what a newer Staple added to a block this one knows", () => {
+  const value = { $raw: "[1.0]" };
+  const rows = (fields: readonly { field: { key: string }; value: unknown; readOnly: boolean }[]) => fields.filter((field) => field.readOnly).map((field) => [field.field.key, field.value]);
+
+  it("has a read-only row for every setting validation names", () => {
+    const flow = parseFlow('{"alarm":[1.0],"fields":{"later":[1.0]},"name":"F","schema":1,"stages":[{"alarm":[1.0],"fields":{"later":[1.0],"reviewers":[{"alarm":[1.0],"fields":{"later":[1.0],"name":"R"},"id":"r"}]},"gates":[],"id":"r","kind":"review","name":"R","outcomes":[]}]}');
+    const stage = inspectBlock("stage", flow.stages[0]!);
+    expect(rows(inspectFields(FLOW_FIELDS, flow.fields, undefined, flow.extra))).toEqual([["later", value], ["alarm", value]]);
+    expect(rows(stage.fields)).toEqual([["later", value], ["alarm", value]]);
+    expect(rows(stage.fields.find((field) => field.items)!.items![0]!.fields)).toEqual([["later", value], ["alarm", value]]);
+    const named = validateFlow(flow, CONTEXT).map((problem) => problem.field).filter((field) => /later|alarm/.test(field ?? ""));
+    expect(named.sort()).toEqual(["alarm", "alarm", "later", "later", "reviewers.0.alarm", "reviewers.0.later"]);
+  });
+
+  it("shows an option it does not list read-only", () => {
+    expect(rows(inspectBlock("condition", { kind: "label", fields: { match: "starts-with", label: "a" } }).fields)).toEqual([["match", "starts-with"]]);
+    expect(rows(inspectBlock("condition", { kind: "priority", fields: { priorities: ["urgent"] } }).fields)).toEqual([["priorities", ["urgent"]]]);
+    expect(rows(inspectBlock("condition", { kind: "kind", fields: { kinds: ["anything"] } }).fields)).toEqual([]);
+    expect(rows(inspectFields(FLOW_FIELDS, { roundCap: 1.5 }))).toEqual([["roundCap", 1.5]]);
+  });
+});
+
 describe("a block registered from outside", () => {
+  const registered: (() => void)[] = [];
   let before: string;
   let flow: Flow;
 
@@ -73,7 +96,7 @@ describe("a block registered from outside", () => {
       ...buildAndReview,
       stages: [
         ...buildAndReview.stages.map((stage) => (stage.id === "checks" && !stage.unknown ? { ...stage, outcomes: [path("pass", "demo"), path("fail", "build")] } : stage)),
-        { id: "demo", kind: "demo", name: "Demo", fields: { audience: "team", minutes: 15 }, gates: [{ kind: "recording", fields: { url: "x" } }], outcomes: [demoed, path("pass", "approval")] },
+        { id: "demo", kind: "demo", name: "Demo", fields: { audience: "team", minutes: 15 }, gates: [{ kind: "recording", fields: { url: "x" } }], outcomes: [demoed, path("demoed", "finished"), path("pass", "approval")] },
       ],
     } satisfies Flow;
     before = serializeFlow(written);
@@ -81,20 +104,25 @@ describe("a block registered from outside", () => {
     expect(serializeFlow(parseFlow(before))).toBe(before);
     expect(validateFlow(parseFlow(before), CONTEXT).map((problem) => problem.stage)).toEqual(["demo"]);
 
-    registerFlowBlock("stage", {
+    registered.push(registerFlowBlock("stage", {
       id: "demo", label: "Demo", description: "Show it.", icon: "presentation", gates: ["branch-set"], outcomes: ["pass"],
       fields: [
         { key: "audience", type: "select", default: "team", label: "Audience", options: [{ value: "team", label: "The team" }, { value: "all", label: "Everyone" }] },
         { key: "minutes", type: "integer", default: 10, min: 5, max: 60, label: "Minutes" },
       ],
-    });
-    registerFlowBlock("gate", { id: "recording", label: "Recording", description: "It was recorded.", stageKinds: ["demo"], fields: [{ key: "url", type: "text", default: "", required: true, label: "Link" }] });
-    registerFlowBlock("outcome", { id: "demoed", label: "Demoed", description: "Shown.", stageKinds: ["demo"], countsRound: false, line: "forward", fields: [] });
-    registerFlowBlock("condition", {
+    }));
+    registered.push(registerFlowBlock("gate", { id: "recording", label: "Recording", description: "It was recorded.", stageKinds: ["demo"], fields: [{ key: "url", type: "text", default: "", required: true, label: "Link" }] }));
+    registered.push(registerFlowBlock("outcome", { id: "demoed", label: "Demoed", description: "Shown.", stageKinds: ["demo"], countsRound: false, line: "forward", fields: [] }));
+    registered.push(registerFlowBlock("condition", {
       id: "team", label: "Team", description: "Whose ticket it is.", fields: [{ key: "team", type: "text", default: "", required: true, label: "Team" }],
       test: (fields) => ({ of: "label", anyOf: [`team:${String(fields.team)}`] }),
-    });
+    }));
     flow = parseFlow(before);
+  });
+
+  afterAll(() => {
+    for (const remove of registered) remove();
+    expect(labels("stage")).not.toContain("Demo");
   });
 
   it("is in the palette", () => {
