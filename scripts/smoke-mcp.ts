@@ -1066,7 +1066,8 @@ try {
   // Typed relations and source verification add link_tasks and verify_source, 100.
   // File overlaps adds overlaps and overlap_decide, 102.
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
-  assert(wsTargetable.length === 107, `107 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // The two flow tools read and write one workspace's flows, 109.
+  assert(wsTargetable.length === 109, `109 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1302,6 +1303,7 @@ try {
         // Dismissing a row on the attention list records an attention_dismissed event with actor.
         "dismiss_attention",
         "enqueue_task",
+        "flow_write",
         "gate_task",
         // Importing an idea from a file names who imported it, on the idea and its attached file.
         "import_idea",
