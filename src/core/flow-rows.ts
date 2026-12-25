@@ -14,7 +14,6 @@ import { serializeFlow } from "./flows/stored-form.js";
 import { stageRole } from "./flows/validate.js";
 import { settingDefinition } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
-import { flowRow, onFlow } from "./ticket-flow.js";
 
 /** `made`: every flow but Staple's own. */
 export type FlowRowCue = "made" | "every" | "never";
@@ -60,11 +59,11 @@ const rowFlow = ({ flowId, state, stage, place, round, cap, version, newer, held
  * The tickets being worked by today's protocol. No flow state is written for them, so where each one is
  * is read off its status: being worked, or in review. One with tickets under it is worked through them.
  */
-function onStaplesFlow(store: WorkspaceStore): FlowTicket[] {
+function onStaplesFlow(store: WorkspaceStore, only: string | null = null): FlowTicket[] {
   const working = store.openStatusOrder().filter((status) => stapleStage(store, status) !== null);
-  const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NULL AND status IN (SELECT value FROM json_each(?))
+  const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NULL AND (?2 IS NULL OR id = ?2) AND status IN (SELECT value FROM json_each(?1))
       AND NOT EXISTS (SELECT 1 FROM issues child WHERE child.parent_id = issues.id) ORDER BY created_at, rowid`)
-    .all(JSON.stringify(working)) as unknown as FlowTicketRow[];
+    .all(JSON.stringify(working), only) as unknown as FlowTicketRow[];
   return rows.flatMap((row) => stapleTicket(store, row) ?? []);
 }
 
@@ -89,9 +88,8 @@ function stapleTicket(store: WorkspaceStore, row: FlowTicketRow): FlowTicket | n
 /** What a cue on a ticket that follows Staple's own flow opens: where it is, and no history, since none is kept. Null where no such row wears one. */
 export function stapleTrail(store: WorkspaceStore, ref: string, shown: FlowRowCue = flowRowCue(store)): FlowTrail | null {
   if (shown !== "every") return null;
-  const row = flowRow(store.db, store.getIssue(ref).id) as FlowTicketRow;
-  const ticket = onFlow(row) ? null : stapleTicket(store, row);
-  return ticket && {
+  const [ticket] = onStaplesFlow(store, store.getIssue(ref).id);
+  return !ticket ? null : {
     ticket, flow: { id: STAPLE_DEFAULT_FLOW_ID, name: STAPLE_DEFAULT_FLOW.name, stored: serializeFlow(STAPLE_DEFAULT_FLOW) },
     steps: [], gates: null, told: null, decisions: [], roundsSpent: false, move: null,
   };
