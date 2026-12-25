@@ -35,7 +35,7 @@ import { parseIdentifier } from "./ids.js";
 import { IDEA_KIND } from "./plan.js";
 import { FLOWS_AGENT_PROPOSALS, FLOWS_DEFAULT, FLOWS_PUBLISHERS } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
-import { flowRow, readTicketFlow, watchFlow, type FlowChanged, type FlowRow, type TicketFlowRead } from "./ticket-flow.js";
+import { flowRow, readTicketFlow, watchFlows, type FlowChangedTicket, type FlowRow, type TicketFlowRead } from "./ticket-flow.js";
 import { StapleError, type PersonDecision } from "./types.js";
 
 // ------------------------------------------------------------------- the command
@@ -52,7 +52,7 @@ export const FLOW_WRITE_ACTIONS = ["draft", "discard", "duplicate", "propose", "
 const version = "a version: its number, its fv_ id, or `current`";
 export const flowCommandSchema = z.object({
   action: z.enum([...FLOW_READ_ACTIONS, ...FLOW_WRITE_ACTIONS]),
-  flow: z.string().optional().describe(`The flow: its id, the start of its id, or its name. ${STAPLE_DEFAULT_FLOW_ID} is Staple's own`),
+  flow: z.string().optional().describe(`The flow: its id, the start of its id, or its name. ${STAPLE_DEFAULT_FLOW_ID} is Staple's own. move: whose version it is, when a ticket is on one flow and another applies to it`),
   ref: z.string().optional().describe("resolve: the ticket whose flow to find"),
   all: z.boolean().optional().describe("list: removed flows too"),
   version: z.string().optional().describe(`version, restore, duplicate, move: ${version}`),
@@ -68,7 +68,7 @@ export const flowCommandSchema = z.object({
   moves: z.array(z.object({
     ref: z.string().describe("The ticket"),
     stage: z.string().optional().describe("The id of the stage it goes to, when the version has none of its own"),
-    stateVersion: z.number().int().nonnegative().optional().describe("The stateVersion `moves` answered; a ticket that moved since is refused"),
+    stateVersion: z.number({ required_error: "say where you read the ticket: its stateVersion in `moves` or on the ticket, 0 on no flow" }).int().nonnegative().describe("The ticket's stateVersion as you read it, in `moves` or on the ticket; 0 on no flow. A ticket that moved since is refused"),
   }).strict()).optional().describe("publish, move: the tickets to move to the version, all of them or none"),
   replace: z.boolean().optional().describe("restore, adopt: replace the draft that is there. scope, publish: take the place of the flow that is there"),
 });
@@ -573,13 +573,16 @@ function publish(store: WorkspaceStore, flow: Held, command: Command, by: FlowAc
 function move(store: WorkspaceStore, command: Command, by: FlowActor): MovedTicket[] {
   const named = needed(command, "version");
   if (!command.moves?.length) throw new StapleError("validation", "move needs moves: the tickets to move.", { field: "moves" });
-  return command.moves.map((request) => moveTicket(store, request, versionToMoveTo(store, request, named), by.actor));
+  const flow = command.flow === undefined ? null : find(store, command.flow);
+  if (flow) assertEditable(store, flow);
+  return command.moves.map((request) => moveTicket(store, request, versionToMoveTo(store, request, named, flow), by.actor));
 }
 
-function versionToMoveTo(store: WorkspaceStore, { ref }: MoveRequest, named: string): PublishedFlow {
+/** A version of `only`, or else of the flow that applies to the ticket now before the one it is on. */
+function versionToMoveTo(store: WorkspaceStore, { ref }: MoveRequest, named: string, only: Held | null): PublishedFlow {
   const issue = store.writeTarget(ref);
   const at = ticketFlowState(store.db, issue.id)!;
-  const flows = [...new Set([at.flowId, resolveFlow(store, issue.id).flow?.flowId])].flatMap((id) => (id ? readFlow(store.db, id) ?? [] : [])).filter((flow) => !isRetired(store.db, flow));
+  const flows: Held[] = only ? [only] : [...new Set([resolveFlow(store, issue.id).flow?.flowId, at.flowId])].flatMap((id) => (id ? readFlow(store.db, id) ?? [] : [])).filter((flow) => !isRetired(store.db, flow));
   for (const flow of flows) {
     let version: ReturnType<typeof oneVersion>;
     try {
@@ -590,7 +593,7 @@ function versionToMoveTo(store: WorkspaceStore, { ref }: MoveRequest, named: str
     }
     const pinned = flow.id === at.flowId ? versionsOf(store, flow).find((held) => held.versionId === at.flowVersionId) : undefined;
     if (!version.current && !(pinned && version.number > pinned.number)) {
-      throw new StapleError("validation", `${titleOf(flow)} v${version.number} is ${version.versionId === pinned?.versionId ? `the version ${issue.identifier} is on` : "an older version"}. A ticket moves to a newer one.`, { ref: issue.identifier, versionId: version.versionId });
+      throw new StapleError("validation", `${titleOf(flow)} v${version.number} is ${version.versionId === pinned?.versionId ? `the version ${issue.identifier} is on` : "an older version"}. A ticket moves to a newer one.${flows.length > 1 ? ` ${issue.identifier} is on one flow and another applies to it: name the one you mean with --flow.` : ""}`, { ref: issue.identifier, versionId: version.versionId });
     }
     return { flowId: flow.id, name: flowNameIn(version.stored), versionId: version.versionId, number: version.number, stored: version.stored };
   }
@@ -598,15 +601,11 @@ function versionToMoveTo(store: WorkspaceStore, { ref }: MoveRequest, named: str
 }
 
 /** The tickets on a flow that `write` brought under another one. They stay on theirs, and the answer names them. */
-function sayingWhatChanged<T extends object>(store: WorkspaceStore, write: () => T): T & { flowChanged?: Array<{ ref: string } & FlowChanged> } {
-  const rows = store.db.prepare("SELECT * FROM issues WHERE flow_id IS NOT NULL ORDER BY created_at, id").all() as unknown as FlowRow[];
-  const watched = rows.map((row) => ({ ref: row.identifier, change: watchFlow(store, row) }));
+function sayingWhatChanged<T extends object>(store: WorkspaceStore, write: () => T): T & { flowChanged?: FlowChangedTicket[]; flowChangedTotal?: number } {
+  const changed = watchFlows(store, store.db.prepare("SELECT * FROM issues WHERE flow_id IS NOT NULL ORDER BY created_at, rowid").all() as unknown as FlowRow[]);
   const answer = write();
-  const flowChanged = watched.flatMap(({ ref, change }) => {
-    const changed = change();
-    return changed ? [{ ref, ...changed }] : [];
-  });
-  return { ...answer, ...(flowChanged.length ? { flowChanged } : {}) };
+  const { tickets, total } = changed();
+  return { ...answer, ...(total ? { flowChanged: tickets, flowChangedTotal: total } : {}) };
 }
 
 function scope(store: WorkspaceStore, flow: Held, command: Command, by: FlowActor) {

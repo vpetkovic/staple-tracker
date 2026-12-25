@@ -7597,7 +7597,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       /**
        * `POST /api/flow/write { action, ws?, actor?, person?, … }`. `person: true` is the page saying
        * a person pressed the button: what agents follow is a person's, so publish, restore, adopt,
-       * dismiss, scope and remove are refused without it, as on the CLI without `--person`.
+       * dismiss, scope, remove and move are refused without it, as on the CLI without `--person`.
        */
       if (url.pathname === "/api/flow/write") {
         const { ws, actor, person, ...command } = await readBody(req);

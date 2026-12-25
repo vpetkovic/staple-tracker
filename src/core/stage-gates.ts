@@ -212,7 +212,9 @@ function builders(store: WorkspaceStore, issueId: string, history: readonly Line
     if (!flows.has(key)) flows.set(key, readableFlow(readFlowRow(store.db, "flowVersion", key)?.stored ?? ""));
     return flows.get(key)?.stages.find(({ id }) => id === stage)?.kind === "agent";
   };
-  const lines = history.filter((line) => ["enter", "outcome", "refused", "release"].includes(line.kind) && atWork(line));
+  // A ticket started by a status alone says who wrote it, not who works it.
+  const startedOnly = (line: Line) => line.kind === "enter" && line.detail?.to !== undefined && line.session === null;
+  const lines = history.filter((line) => ["enter", "outcome", "refused", "release"].includes(line.kind) && !startedOnly(line) && atWork(line));
   const holder = (line: Line) => (line.kind === "release" ? line.detail?.holder : line.actor);
   const records = flowRecords(store.db, issueId).filter(atWork);
   for (let round = current; round > 0; round -= 1) {

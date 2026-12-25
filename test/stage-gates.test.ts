@@ -224,7 +224,7 @@ describe("a review", () => {
     const { flowId } = ticketFlowState(store.db, ticket.id)!;
     const { revision } = readFlows(store, { action: "show", flow: flowId! }) as { revision: string };
     const draft = write("draft", { flow: flowId, stored: serializeFlow(gated([reviewer("security"), reviewer("risk")])), baseRevision: revision }).flow;
-    write("publish", { flow: flowId, note: "Next", baseRevision: draft.revision, moves: [{ ref: ticket.identifier }] });
+    write("publish", { flow: flowId, note: "Next", baseRevision: draft.revision, moves: [{ ref: ticket.identifier, stateVersion: ticketFlowState(store.db, ticket.id)!.flowStateVersion! }] });
     expect(judged().reviewIds).toHaveLength(2);
     expect(judged().reviewIds).toContain(id);
     expect(gate("independent-review")).toMatchObject({ state: "missing", facts: { reviewers: [{ id: "security", reviews: [{ id }] }, { id: "risk" }] } });
@@ -334,6 +334,14 @@ describe("an independent review", () => {
     expect(independent().state).toBe("met");
   });
 
+  it("is not judged by a person who only started the ticket", () => {
+    ticket = store.createIssue({ title: "Export the report" });
+    store.updateIssue(ticket.id, { status: "in_progress", assignee: "bot" }, "sam");
+    go("security");
+    review(claude("critic"));
+    expect(independent()).toMatchObject({ state: "met", facts: { builders: [{ process: "builder-program" }] } });
+  });
+
   it("is judged by the last work done, in a round that never went back to it", () => {
     built();
     go("approval");
@@ -349,7 +357,7 @@ describe("an independent review", () => {
     const { flowId } = ticketFlowState(store.db, ticket.id)!;
     const renamed = JSON.parse(JSON.stringify(gated()).replaceAll('"build"', '"make"')) as Flow;
     const { revision } = write("draft", { flow: flowId, stored: serializeFlow(renamed), baseRevision: (readFlows(store, { action: "show", flow: flowId! }) as { revision: string }).revision }).flow;
-    write("publish", { flow: flowId, note: "Next", baseRevision: revision, moves: [{ ref: ticket.identifier }] });
+    write("publish", { flow: flowId, note: "Next", baseRevision: revision, moves: [{ ref: ticket.identifier, stateVersion: ticketFlowState(store.db, ticket.id)!.flowStateVersion! }] });
     review(claude("builder"));
     expect(independent().state).toBe("missing");
     review(claude("critic"));
