@@ -61,6 +61,7 @@ import { listConflicts } from "./cloud/conflicts.js";
 import { currentMembers } from "./cloud/members-cache.js";
 import { insertEvent } from "./event-log.js";
 import { Hub } from "./hub.js";
+import { criterionMarkPosition } from "./milestone-goal.js";
 import { isGoalRunGate } from "./milestones.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import { runName } from "./run-references.js";
@@ -638,7 +639,9 @@ export const ATTENTION_KINDS = [
     collect: (context) => {
       const conflicts = listConflicts(context.store.db);
       // Only the issues a conflict names, and no read at all without a conflict.
-      const issueIds = [...new Set(conflicts.filter((conflict) => conflict.entity === "issue").map((conflict) => conflict.entityId))];
+      // A criterion's mark travels under its issue's id too (`criterion-marks.ts`).
+      const onIssue = (conflict: { entity: string; field: string }) => conflict.entity === "issue" || (conflict.entity === "milestone" && criterionMarkPosition(conflict.field) !== null);
+      const issueIds = [...new Set(conflicts.filter(onIssue).map((conflict) => conflict.entityId))];
       const identifiers = new Map<string, { identifier: string; title: string }>();
       for (let at = 0; at < issueIds.length; at += 500) {
         const chunk = issueIds.slice(at, at + 500);
@@ -648,7 +651,7 @@ export const ATTENTION_KINDS = [
         for (const row of rows) identifiers.set(row.id, row);
       }
       return conflicts.map((conflict) => {
-        const issue = conflict.entity === "issue" ? identifiers.get(conflict.entityId) : undefined;
+        const issue = onIssue(conflict) ? identifiers.get(conflict.entityId) : undefined;
         return {
           id: conflict.id,
           conflictId: conflict.id,

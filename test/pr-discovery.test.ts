@@ -103,6 +103,21 @@ describe("finding the pull requests opened for a ticket's branch", () => {
     store.db.close();
   });
 
+  it("reads a merged one again for the ticket that asks, while its checks are not known here", async () => {
+    const { store, service, details } = await setup(() => []);
+    await service.execute({ action: "map", connectionId: "work", containerId: "42", actor: "ada" });
+    const task = store.createIssue({ title: "Merged" });
+    setTicketBranch(store, task.id, { branch: "feat/x" }, "ada");
+    store.externalLinks().link(task.id, pr(12, "merged"), "ada");
+    await service.execute({ action: "discover" });
+    expect(details).not.toHaveBeenCalled();
+    details.mockResolvedValue(pr(12, "merged", "feat/x", { state: "passing", failing: [], completedAt: null }));
+    for (const _ of [1, 2]) await service.execute({ action: "discover", ref: task.identifier });
+    expect(details).toHaveBeenCalledTimes(1);
+    expect(store.externalLinks().pullRequests().get(task.id)).toMatchObject([{ state: "merged", checks: { state: "passing" } }]);
+    store.db.close();
+  });
+
   it("finds nothing, and says why, when gh is not signed in or nothing is mapped", async () => {
     const { store, service, forBranches } = await setup(() => [pr(4, "open")]);
     const task = store.createIssue({ title: "Unmapped" });

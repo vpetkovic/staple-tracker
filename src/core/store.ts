@@ -8,7 +8,7 @@ import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { pathsOverlap } from "./coordination/overlap-paths.js";
 import { producerFact } from "./sources.js";
-import { withHub } from "./hub-read.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { relationScopes } from "./cloud/apply.js";
 import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
@@ -17,6 +17,7 @@ import { existsSync } from "node:fs";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { StatementCache } from "./db.js";
 import { EVENT_ORDER, EVENT_ORDER_DESC, insertEvent } from "./event-log.js";
+import { ticketRecords, type TicketRecordsPage } from "./flow-evidence.js";
 import { canonicalIdeaRef, isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
 import { guardedFormerHolders, aliasedIssueId, removedByRestore, formerHolderOf, formerHolders, formerMove, noteRenumber, recordIdentifierMove, renumbersAcknowledged } from "./identifier-moves.js";
 import { connectionPath } from "./cloud/connection.js";
@@ -95,6 +96,7 @@ import { SORT_ORDER_STEP } from "./migrations/workspace/004-workspace-settings.j
 import {
   encodeStoredSetting,
   readStoredSetting,
+  FLOWS_FLOOR,
   personOnlyRefusal,
   requireSettingDefinition,
   settingDefinitionsFor,
@@ -122,9 +124,13 @@ import {
   type FlagStoreReader,
 } from "./labs-registry.js";
 import { assertFlag } from "./labs-gates.js";
+import { assertFloor } from "./flow-floor.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
-import { flowsBelow, noteClaim, noteRelease, noteStatusWrite, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
+import type { GateFloor } from "./flows/validate.js";
+import type { SessionStamp } from "./session-identity.js";
+import { flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
+import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
 import { rederiveSubtreeDepths, subtreeHeight } from "./tree-depth.js";
@@ -337,7 +343,7 @@ export interface PlanInternal {
   flowOutcome?: boolean;
 }
 
-/** What an update did to the criteria, when it named them. Marks are a milestone's (`followCriterionMarks`). */
+/** What an update did to the criteria, when it named them, and to the marks on them (`followCriterionMarks`). */
 export interface CriteriaChange {
   from: string[];
   to: string[];
@@ -2837,6 +2843,7 @@ export class WorkspaceStore {
     // Same rule for the glyph map: an entry for a kind that does not exist is a dangling pointer.
     if (key === "kinds.appearance") for (const id of Object.keys(next as KindAppearanceMap)) this.assertConfiguredKind(id);
     assertFlowPointers(this, key, next);
+    if (key === FLOWS_FLOOR) assertFloor(this, next as GateFloor);
     return this.atomically(() => {
       if (next === true) this.assertLabRequirementsOn(key);
       const from = this.getSetting(key);
@@ -6245,8 +6252,8 @@ export class WorkspaceStore {
   }
 
   /**
-   * Carry the marks on an issue's criteria across an edit (only a milestone's criteria carry
-   * marks, `milestone_criterion_marks`), replicated as the milestone fields a mark travels as.
+   * Carry the marks on an issue's criteria across an edit, replicated as the fields a mark travels
+   * as (`criterion-marks.ts`).
    */
   private followMarks(
     row: IssueRow,
@@ -6255,10 +6262,12 @@ export class WorkspaceStore {
   ): CriterionMarkMoves {
     const { moves, fields } = followMarksAcrossEdit(this.db, row.id, edit.from, edit.to, edit.positions);
     if (Object.keys(fields).length > 0) {
-      // A mark's move is a change to the milestone and says when, as `markCriterion` does.
-      const now = this.journal.mutationAt();
-      this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
-      this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      if (row.kind === MILESTONE_KIND) {
+        // A mark's move is a change to the milestone and says when, as `markCriterion` does.
+        const now = this.journal.mutationAt();
+        this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
+        this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      }
       this.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: fields, actor });
     }
     return moves;
@@ -8307,7 +8316,7 @@ export class WorkspaceStore {
      * explicit list are validated against the workspace's own vocabulary.
      */
     expectedStatuses?: readonly IssueStatus[],
-    opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions } = {},
+    opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions; stamp?: () => SessionStamp } = {},
   ): Issue & PickupFeedback {
     if (!agent?.trim()) throw new StapleError("validation", "agent is required for checkout");
     assertAttemptOptions(opts.attempt);
@@ -8345,6 +8354,7 @@ export class WorkspaceStore {
       if (this.isActiveStatus(row.status) && row.checkout_agent === agent) {
         // crash-recovery re-claim: the open attempt stays open, or a new one resumes an ended one
         this.attempts().reclaimed(row, agent, opts.attempt);
+        noteReclaim(this, row, agent, opts.stamp);
         const issue = this.toIssue(row);
         const { coordination } = agentCoordination(this, issue);
         const { overlapWarnings } = overlapFeedback(this, issue.id);
@@ -8638,6 +8648,7 @@ export class WorkspaceStore {
                 pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
                 this.attempts().stolen(stolen, agent, this.factsOf(row), opts.attempt);
                 noteRelease(this, row, activeStatus, agent);
+                noteClaim(this, row, activeStatus, agent, opts.stamp);
                 // Transition site 4 of 5. A takeover is a fresh start by a new
                 // agent; if the epic went quiet in the meantime it must light up
                 // again, attributed to whoever took over.
@@ -8701,7 +8712,7 @@ export class WorkspaceStore {
        */
       pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
-      if (!start(row.id, agent)) noteClaim(this, row, activeStatus, agent);
+      if (!start(row.id, agent, opts.stamp)) noteClaim(this, row, activeStatus, agent, opts.stamp);
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have
@@ -9660,7 +9671,7 @@ export class WorkspaceStore {
    */
   context(
     ref: string,
-    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number } = {},
+    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number; recordsBefore?: number; readers?: PeerReaders } = {},
   ): {
     issue: Issue;
     ancestors: Issue[];
@@ -9685,6 +9696,10 @@ export class WorkspaceStore {
     attachments: AttachmentMeta[];
     /** The instructions that reach this issue, nearest first (`instructions`). */
     instructions: ResolvedInstruction[];
+    /** The newest 20 reviews, checks and findings recorded on it, oldest first; absent while there are none. */
+    flowRecords?: TicketRecordsPage;
+    /** A ticket's criteria with their marks, once one is marked. A milestone's are its goal's. */
+    criteriaMarks?: CriteriaCheck;
   } & Partial<Omit<TicketFlowRead, "stored">> {
     const row = this.requireRow(ref);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
@@ -9712,6 +9727,7 @@ export class WorkspaceStore {
     });
     const documents: Array<IssueDocumentMeta & { body?: string }> = this.listDocuments(row.id);
     const gateReleases = isActiveGate(row.gate_state) ? this.gateReleasesOf(row.id) : [];
+    const flowRecords = ticketRecords(this.db, row.id, opts.recordsBefore);
     const pageSize = 20;
     const total = this.commentCount(row.id);
     // An exclusive, zero-based end keeps earlier pages stable as new comments arrive.
@@ -9720,8 +9736,11 @@ export class WorkspaceStore {
     const comments = this.listCommentsPage(row.id, { limit: end - before, offset: before }).items;
     // A ticket on no flow says nothing of one, and costs no read (`ticket-flow.ts`).
     const { stored: _stored, ...onItsFlow } = readTicketFlow(this, row) ?? { stored: null };
+    const issue = this.toIssue(row);
+    const marks = row.kind === MILESTONE_KIND ? null : criteriaMarks(this, issue, opts.readers);
     return {
-      issue: this.toIssue(row),
+      issue,
+      ...(marks ? { criteriaMarks: marks } : {}),
       ancestors,
       children,
       blockedBy: this.blockersOf(row.id).map(toRef),
@@ -9734,6 +9753,7 @@ export class WorkspaceStore {
       sparked: planningVisible ? sparkedIdeasOf(this.db, row.id) : [],
       comments,
       ...(gateReleases.length ? { gateReleases } : {}),
+      ...(flowRecords ? { flowRecords } : {}),
       ...(before > 0 || opts.commentsBefore !== undefined ? { commentPage: { total, before } } : {}),
       ...onItsFlow,
       documents: opts.includeDocuments

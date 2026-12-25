@@ -18,9 +18,14 @@
  * The set is this build's. A flow may hold blocks a newer Staple registered; this one keeps them
  * as written, shows them read-only and refuses to publish them.
  *
- * The gates named by the coordination gates (`coordination/flow-gates.ts`) are those evaluators.
+ * A gate's entry carries its evaluator (`gates.ts`). `stage-gates.ts` asks them of a ticket. The
+ * gates named by the coordination gates (`coordination/flow-gates.ts`) ask those.
  */
 import type { FieldDescriptor, FieldOption } from "./fields.js";
+import {
+  branchSet, checkEvidence, checksPassing, coordinated, criteriaMarked, findingsClassified, independentReview, personDecision, planPresent, prLinked,
+  reviewRecorded, worklogCurrent, type GateEvaluator,
+} from "./gates.js";
 import type { Fields, ListItem } from "./model.js";
 
 interface BlockDefinition {
@@ -56,6 +61,8 @@ export interface GateDefinition extends BlockDefinition {
   readonly stageKinds: readonly string[];
   /** Every stage that takes this gate has it; it cannot be removed. */
   readonly mandatory?: true;
+  /** Says whether a ticket meets it. */
+  readonly evaluator: GateEvaluator;
 }
 
 export interface OutcomeDefinition extends BlockDefinition {
@@ -104,7 +111,7 @@ export const BLOCK_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/;
 export const RESERVED_OUTCOME_NAMES: readonly string[] = [
   "help", "version", "yes", "no", "true", "false", "all", "none",
   "list", "ls", "show", "get", "set", "draft", "publish", "propose", "dismiss", "versions", "diff", "restore",
-  "duplicate", "remove", "rm", "test", "move", "record", "review", "evidence", "finding",
+  "duplicate", "remove", "rm", "test", "move", "moves", "record", "review", "evidence", "finding", "gates", "discard", "adopt", "scope",
 ];
 
 /** Add a block, and return what takes it out again. A bad or repeated id throws and leaves the registry as it was. */
@@ -253,24 +260,24 @@ const STAGES: readonly StageDefinition[] = [
 const HELD = ["agent", "check", "review"] as const;
 const WORKED = [...HELD, "person"] as const;
 
-const gate = (id: string, label: string, description: string, stageKinds: readonly string[], more: Partial<GateDefinition> = {}): GateDefinition =>
-  ({ id, label, description, stageKinds, fields: [], ...more });
+const gate = (id: string, label: string, description: string, stageKinds: readonly string[], evaluator: GateEvaluator, more: Partial<GateDefinition> = {}): GateDefinition =>
+  ({ id, label, description, stageKinds, evaluator, fields: [], ...more });
 
 const GATES: readonly GateDefinition[] = [
-  gate("worklog-current", "Worklog current", "Done, Next and Files touched written since the ticket was claimed.", HELD, { mandatory: true }),
-  gate("branch-set", "Branch recorded", "The ticket names its branch.", HELD),
-  gate("plan-present", "Plan document", "The ticket has a plan document.", HELD),
-  gate("check-evidence", "Check output recorded", "The command, its exit code and a summary, recorded in this stage.", HELD),
-  gate("review-recorded", "Review recorded", "A review recorded since the stage began.", ["review"]),
-  gate("independent-review", "Independent review", "Each reviewer's review comes from a session or provider that did not do the build.", ["review"]),
-  gate("findings-classified", "Findings classified", "Each finding has one of the five dispositions.", WORKED),
-  gate("pr-linked", "Pull request linked", "A pull request on the ticket's branch.", WORKED),
-  gate("checks-passing", "Pull request checks pass", "Every check on the head commit passes.", WORKED),
-  gate("criteria-marked", "Acceptance criteria marked", "Every acceptance criterion is marked met.", WORKED),
-  gate("person-decision", "A person approved", "Approve, send back, or allow one more round.", ["person"]),
-  gate("sources-current", "Sources current", "Nothing the ticket builds on has moved since it was last checked.", WORKED),
-  gate("verified-current", "Sources verified", "Every source is verified at the revision it is at now.", WORKED),
-  gate("checkpoints-met", "Checkpoints met", "Every checkpoint the ticket is verified with is met.", WORKED),
+  gate("worklog-current", "Worklog current", "Done, Next and Files touched written since the ticket was claimed.", HELD, worklogCurrent, { mandatory: true }),
+  gate("branch-set", "Branch recorded", "The ticket names its branch.", HELD, branchSet),
+  gate("plan-present", "Plan document", "The ticket has a plan document.", HELD, planPresent),
+  gate("check-evidence", "Check output recorded", "The command, its exit code and a summary, recorded in this stage.", HELD, checkEvidence),
+  gate("review-recorded", "Review recorded", "A review recorded since the stage began.", ["review"], reviewRecorded),
+  gate("independent-review", "Independent review", "Each reviewer's review comes from a session or provider that did not do the build.", ["review"], independentReview),
+  gate("findings-classified", "Findings classified", "Each finding has one of the five dispositions.", WORKED, findingsClassified),
+  gate("pr-linked", "Pull request linked", "A pull request on the ticket's branch.", WORKED, prLinked),
+  gate("checks-passing", "Pull request checks pass", "Every check on the head commit passes.", WORKED, checksPassing),
+  gate("criteria-marked", "Acceptance criteria marked", "Every acceptance criterion is marked met.", WORKED, criteriaMarked),
+  gate("person-decision", "A person approved", "Approve, send back, or allow one more round.", ["person"], personDecision),
+  gate("sources-current", "Sources current", "Nothing the ticket builds on has moved since it was last checked.", WORKED, coordinated("sources-current")),
+  gate("verified-current", "Sources verified", "Every source is verified at the revision it is at now.", WORKED, coordinated("verified-current")),
+  gate("checkpoints-met", "Checkpoints met", "Every checkpoint the ticket is verified with is met.", WORKED, coordinated("checkpoints-met")),
 ];
 
 // --------------------------------------------------------------------- outcomes

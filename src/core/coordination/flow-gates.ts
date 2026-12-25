@@ -212,12 +212,16 @@ export function evaluateCoordinationFlowGate(store: WorkspaceStore, ref: string,
   return evaluateCoordinationFlowGates(store, ref, [block], options).results[0]!;
 }
 
-/** Load the revisions the gates read, then evaluate them: git is read off the database first. */
+/** Load the revisions the gates read: git is read off the database, before `evaluateCoordinationFlowGates`. */
+export async function loadCoordinationFlowGates(store: WorkspaceStore, ref: string, options: StandingOptions = {}): Promise<void> {
+  if (!store.labFlagState("coordination").effective) return;
+  await loadRevisions(gatherStanding(store, requestOf(store, subjectOf(store, ref)), options));
+}
+
+/** Load what the gates read, then evaluate them. */
 export async function checkCoordinationFlowGates(store: WorkspaceStore, ref: string, blocks: readonly CoordinationFlowGateBlock[],
   options: StandingOptions = {}) {
   assertBlocks(blocks);
-  if (store.labFlagState("coordination").effective) {
-    await loadRevisions(gatherStanding(store, requestOf(store, subjectOf(store, ref)), options));
-  }
+  await loadCoordinationFlowGates(store, ref, options);
   return evaluateCoordinationFlowGates(store, ref, blocks, options);
 }

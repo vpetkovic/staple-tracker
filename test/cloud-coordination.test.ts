@@ -5,6 +5,8 @@ import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/c
 import { countQuarantined } from "../src/core/cloud/quarantine.js";
 import { countOpenConflicts } from "../src/core/cloud/conflicts.js";
 import { localInventory, workspaceHoldings } from "../src/core/cloud/seed.js";
+import { recordReview } from "../src/core/flow-evidence-store.js";
+import { flowReviewRecords } from "../src/core/flow-evidence.js";
 import { journalFor } from "../src/core/journal.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { openWorkspace } from "../src/core/open.js";
@@ -438,6 +440,23 @@ it("retains default horizons used only by a reference or a foreign edge when joi
   await fresh.sync();
   expect(inventory(fresh, "relation", now)).toMatchObject({ typed: [foreign] });
   expect(inventory(fresh, "milestone", next)).toMatchObject({ refs: [remote] });
+});
+
+it("keeps a review recorded on a default horizon when joining", async () => {
+  setup();
+  await fleet.machine("first").sync();
+  const offline = fleet.prepare("offline");
+  const { store } = openWorkspace(offline.dir + "/.staple/staple.db");
+  const now = String(store.db.prepare("SELECT id FROM issues WHERE plan_rank IS NOT NULL AND title = 'Now'").get()!.id);
+  const { id } = recordReview(store, now, { verdict: "pass", reviewer: "sam", findings: 0 }, "sam", { env: {}, process: null });
+  store.db.close();
+  const joined = fleet.connect("offline", offline);
+  await joined.sync();
+  const fresh = fleet.machine("fresh");
+  await fresh.sync();
+  for (const device of [joined, fresh]) {
+    expect(flowReviewRecords(device.db, now).reviews).toMatchObject([{ id, reviewer: "sam" }]);
+  }
 });
 
 it("republishes a producer named by the backup when its create came later", async () => {

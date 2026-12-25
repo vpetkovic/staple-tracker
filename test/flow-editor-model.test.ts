@@ -4,6 +4,7 @@
  */
 import { build } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { planPresent } from "../src/core/flows/gates.js";
 import { inspectBlock, inspectFields, newStage, paletteEntries } from "../src/core/flows/editor-model.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { FLOW_FIELDS, registerFlowBlock } from "../src/core/flows/registry.js";
@@ -111,7 +112,7 @@ describe("a block registered from outside", () => {
         { key: "minutes", type: "integer", default: 10, min: 5, max: 60, label: "Minutes" },
       ],
     }));
-    registered.push(registerFlowBlock("gate", { id: "recording", label: "Recording", description: "It was recorded.", stageKinds: ["demo"], fields: [{ key: "url", type: "text", default: "", required: true, label: "Link" }] }));
+    registered.push(registerFlowBlock("gate", { id: "recording", label: "Recording", description: "It was recorded.", stageKinds: ["demo"], evaluator: planPresent, fields: [{ key: "url", type: "text", default: "", required: true, label: "Link" }] }));
     registered.push(registerFlowBlock("outcome", { id: "demoed", label: "Demoed", description: "Shown.", stageKinds: ["demo"], countsRound: false, line: "forward", fields: [] }));
     registered.push(registerFlowBlock("condition", {
       id: "team", label: "Team", description: "Whose ticket it is.", fields: [{ key: "team", type: "text", default: "", required: true, label: "Team" }],

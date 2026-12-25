@@ -21,6 +21,7 @@ import {
   BUILT_IN_FLOW, FLOWLESS_KINDS, assertFlowToFollow, assertKindFollows, flowPointers, pointersAt, resolveFlow, writeFlowsByKind,
   type FlowResolution, type FlowTarget, type IgnoredFlow, type PublishedFlow,
 } from "./flow-resolution.js";
+import { gateFloor } from "./flow-floor.js";
 import { moveTicket, movableTickets, type MovableTicket, type MoveRequest, type MovedTicket } from "./flow-moves.js";
 import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
@@ -289,7 +290,7 @@ function compare(store: WorkspaceStore, flow: Held, from: string, to: string) {
 }
 
 /** What a ticket on a flow answers: where it is, how it got there, and the flow as it is pinned. */
-export interface TicketFlowResolution extends Pick<TicketFlowRead, "flowChanged" | "flowMoved"> {
+export interface TicketFlowResolution extends Pick<TicketFlowRead, "flowChanged" | "flowMoved" | "floorChanged"> {
   readonly ref: string;
   readonly flow: Omit<TicketFlowRead["flow"], "shadowed"> & Pick<TicketFlowRead, "stored">;
   readonly shadowed: TicketFlowRead["flow"]["shadowed"];
@@ -452,6 +453,7 @@ function problemsIn(store: WorkspaceStore, stored: string): FlowProblem[] {
   return validateFlow(flow, {
     hasReviewCategoryStatus: store.getStatuses().some((status) => status.category === "review"),
     kinds: store.getKinds().map((kind) => kind.id).filter((kind) => !FLOWLESS_KINDS.includes(kind)),
+    floor: gateFloor(store),
   });
 }
 

@@ -129,9 +129,10 @@ const CHECK_STATES = new Set(["passing", "failing", "pending"]);
 /** Whether a value is well-formed pull request details, within their size limits. */
 function pullRequestDetails(value: unknown): value is PullRequestDetails {
   if (!value || typeof value !== "object") return false;
-  const { headBranch, headSha, checks, createdAt } = value as Record<string, unknown>;
+  const { headBranch, headSha, checks, createdAt, noChecks } = value as Record<string, unknown>;
   if (typeof headBranch !== "string" || !headBranch || headBranch.length > 255 || typeof headSha !== "string" || !/^[0-9a-f]{7,64}$/.test(headSha)) return false;
   if (createdAt !== undefined && createdAt !== null && (typeof createdAt !== "string" || createdAt.length > 64)) return false;
+  if (noChecks !== undefined && noChecks !== "none" && noChecks !== "unreadable") return false;
   if (checks === null) return true;
   if (!checks || typeof checks !== "object") return false;
   const { state, failing, completedAt } = checks as Record<string, unknown>;

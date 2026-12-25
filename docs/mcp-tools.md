@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 114 tools, grouped the same way as the
+type for the same thing. The server offers 115 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -46,11 +46,13 @@ The loop an agent follows, described in
 | `relate` | Set a relation with watched `scope` or edit it with `action: "scope"` | `staple relate`, `staple relate scope` | except `check` |
 | `source_change` | Compare a source for one or several consumers | `staple source change` | no |
 | `answer_source` | Verify, file a follow-up or explain why a change has no effect | `staple verify` | yes |
+| `record_flow_evidence` | Record a [review, a check or the answer to a finding](cli.md#reviews-checks-and-findings) (`type`: `review`, `evidence`, `finding`), stamped with the session and program this server runs in, as its environment reports them. `get_task` lists the newest 20 under `flowRecords`; `records_before` reads an earlier page | `staple flow review`, `staple flow evidence`, `staple flow finding` | yes |
 | `reconcile_reviews` | Refresh [source review tasks](queue.md#source-review-tasks) in the consumer workspace | `staple source reconcile` | yes |
-| `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates) | `staple gate check` | no |
+| `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates). For a claimed ticket on a flow, without `blocks`, also `stage`: [each gate of its stage](cli.md#the-gates-of-a-stage), met, missing or unverifiable, with what to do | `staple gate check`, `staple flow gates` | no |
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |
 | `overlaps` | List shared files, `policy`, `uncheckedBranches` and current `decisions` | `staple overlaps` | no |
 | `overlap_decide` | Record a person's [Defer or Proceed anyway decision](#file-overlaps) | `staple overlap defer`, `staple overlap proceed` | yes |
+| `mark_criterion` | Judge one acceptance criterion of a ticket met, unmet or unknown, with evidence. `get_task` then carries `criteriaMarks`: each criterion with what its mark is worth now, and how many are met. See [Mark each criterion](working-a-ticket.md#mark-each-criterion) | `staple criteria <ref> --mark` | yes |
 | `checkout_task` | Claim a ticket and start it; a milestone or horizon is refused, since it holds work rather than being work | `staple start` | yes |
 | `release_task` | Give a claim back | `staple release` | yes |
 | `set_branch` | Record the branch a ticket is worked on and its base commit (`null` clears). Answers the branch and every linked pull request with its state and checks. The pull requests on that branch are found and linked by `integration_write` `discover` and the web UI's poll | `staple branch` | yes |

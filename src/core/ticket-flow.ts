@@ -7,22 +7,26 @@
  *   ever started before a flow applied: a person moves that one (`flow-moves.ts`).
  * - **Nothing but an outcome or a person's move changes its place.** A release, a steal, a block, a
  *   cancel, a reopen, a new parent or another task type leaves the version, the stage and the round
- *   as they were. A claim that ends and a status written past the flow are one line of history each.
+ *   as they were. A claim, one that ends and a status written past the flow are one line of history
+ *   each, with the session of whoever held the ticket: who did the work is read from them.
  * - **A status derivation gives a parent is no line of history.** Every device derives it for itself.
  *
  * The store calls the first half inside the mutation it describes; the reads are the second half.
  */
 import type { DatabaseSync } from "node:sqlite";
 import { stmt } from "./db.js";
-import { flowVersions, stageHistory, ticketFlowState, type FlowPayload, type TicketFlowState } from "./flow-records.js";
+import { floorGates } from "./flow-floor.js";
+import { flowRecords, flowVersions, stageHistory, ticketFlowState, type FlowPayload, type TicketFlowState } from "./flow-records.js";
 import { BUILT_IN_FLOW, resolveFlow, type FlowSource, type ResolvedFlow } from "./flow-resolution.js";
 import { addStageEntry, setTicketFlow } from "./flow-store.js";
-import { testHolds, type TicketFacts } from "./flows/conditions.js";
-import { fieldValue } from "./flows/fields.js";
-import type { Flow } from "./flows/model.js";
-import { FLOW_FIELDS } from "./flows/registry.js";
+import { conditionTest, testHolds, type TicketFacts } from "./flows/conditions.js";
+import { fieldValue, filledFields, hasFieldType } from "./flows/fields.js";
+import type { ReviewerFact } from "./flows/gates.js";
+import type { ConditionBlock, Flow, ListItem, StageBlock } from "./flows/model.js";
+import { flowBlock, FLOW_FIELDS } from "./flows/registry.js";
 import { FlowFormatError, parseFlow } from "./flows/stored-form.js";
 import { pathTests, stageRole } from "./flows/validate.js";
+import type { SessionStamp } from "./session-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { attemptsOfIssue, laneOf, latestSessionOf, transitionsOf } from "./telemetry/attempt-records.js";
 import { StapleError } from "./types.js";
@@ -52,6 +56,25 @@ export function flowRow(db: DatabaseSync, issueId: string): FlowRow {
 
 // -------------------------------------------------------------- what the store calls
 
+export const factsOf = ({ kind, priority, labels }: FlowRow): TicketFacts => ({ kind, priority, labels: JSON.parse(labels) as string[] });
+
+/**
+ * What a stage asks for is fixed as the ticket enters it, on the line of its history that brought it
+ * there: the reviewers whose conditions it met then. Null: this build cannot read which. A condition
+ * it cannot judge leaves its reviewer asked for. Nothing for a stage that names no reviewers.
+ */
+export function askedAtEntry(stage: StageBlock | undefined, ticket: TicketFacts): { reviewers?: ReviewerFact[] | null } {
+  const list = stage && !stage.unknown ? flowBlock("stage", stage.kind)?.fields.find((field) => field.key === "reviewers") : undefined;
+  if (!stage || stage.unknown || list?.type !== "list") return {};
+  const items = fieldValue(list, stage.fields);
+  if (!hasFieldType(list, items)) return { reviewers: null };
+  const asked = (items as readonly ListItem[]).map(({ id, fields }) => ({ id, ...filledFields(list.fields, fields) }) as unknown as ReviewerFact & { when: readonly ConditionBlock[] });
+  return {
+    reviewers: asked.filter(({ when }) => !Array.isArray(when) || when.map(conditionTest).every((test) => test === null || testHolds(test, ticket)))
+      .map(({ id, name, independence }) => ({ id, name: String(name), independence: String(independence) })),
+  };
+}
+
 const starts = (store: WorkspaceStore, status: string): boolean => ["active", "review"].includes(store.categoryOf(status)!);
 
 /**
@@ -69,23 +92,29 @@ export function everStarted(store: WorkspaceStore, row: Pick<FlowRow, "id" | "st
 /**
  * Call it before a write that leaves the ticket in `to`; null for one that is not being created. What
  * it returns puts the ticket on its flow once the write is made, when that was its first start, and
- * says whether it did.
+ * says whether it did. `stamp`: what the program of a claim says of its session, asked for only then.
  */
-export function watchStart(store: WorkspaceStore, before: FlowRow | null, to: string): (issueId: string, actor: string | null) => boolean {
+export function watchStart(store: WorkspaceStore, before: FlowRow | null, to: string): (issueId: string, actor: string | null, stamp?: () => SessionStamp) => boolean {
   if (!starts(store, to) || before?.flow_id || (before && everStarted(store, before))) return () => false;
-  return (issueId, actor) => enter(store, flowRow(store.db, issueId), actor, before?.status ?? null);
+  return (issueId, actor, stamp) => enter(store, flowRow(store.db, issueId), actor, before?.status ?? null, stamp);
 }
 
-function enter(store: WorkspaceStore, row: FlowRow, actor: string | null, from: string | null): boolean {
+function enter(store: WorkspaceStore, row: FlowRow, actor: string | null, from: string | null, stamp?: () => SessionStamp): boolean {
   const { flow } = resolveFlow(store, row.id);
   if (!flow || flow.flowId === BUILT_IN_FLOW.flowId) return false;
-  const stage = firstStage(readableFlow(flow.stored), { kind: row.kind, priority: row.priority, labels: JSON.parse(row.labels) as string[] });
+  const text = readableFlow(flow.stored);
+  const stage = firstStage(text, factsOf(row));
   if (stage === null) {
     throw new StapleError("conflict", `A newer Staple published ${flow.name ?? "the flow"} v${flow.number}, which ${row.identifier} follows, and this one cannot read where it starts. Update Staple to start it, or pick a different task.`, { flowId: flow.flowId, versionId: flow.versionId });
   }
   const held = ticketFlowState(store.db, row.id)!;
   setTicketFlow(store, row.id, { flowId: flow.flowId, flowVersionId: flow.versionId, flowStage: stage, flowRound: 1, flowCapExtra: null }, held.flowStateVersion, actor ?? "unknown");
-  addLine(store, row.id, "enter", actor, row.checkout_agent ?? row.assignee, row.checkout_agent === null ? { from, to: row.status } : null);
+  const said = stamp?.();
+  const detail = {
+    ...(row.checkout_agent === null ? { from, to: row.status } : {}), ...(said ? stampDetail(said) : {}),
+    ...askedAtEntry(text?.stages.find(({ id }) => id === stage), factsOf(row)),
+  };
+  addLine(store, row.id, "enter", actor, row.checkout_agent ?? row.assignee, Object.keys(detail).length ? detail : null, said?.session ? { session: said.session } : {});
   return true;
 }
 
@@ -101,10 +130,13 @@ function firstStage(flow: Flow | null, ticket: TicketFacts): string | null {
   return null;
 }
 
+/** What a line says of the session it is about, beside its `session` (`stageStamp`). */
+const stampDetail = ({ process, sharedSession, provider }: Omit<SessionStamp, "session" | "model">) => ({ process, sharedSession, provider });
+
 /** The claim on a ticket ended with no outcome recorded: `actor` released it, or took it over. With no claim to end, a status was written. */
 export function noteRelease(store: WorkspaceStore, before: FlowRow, to: string, actor: string | null): void {
   if (before.checkout_agent === null) return noteStatusWrite(store, before, to, actor);
-  if (onFlow(before)) addLine(store, before.id, "release", actor, before.checkout_agent, { from: before.status, to, holder: before.checkout_agent });
+  if (onFlow(before)) addHeldLine(store, before, "release", actor, { from: before.status, to });
 }
 
 /**
@@ -116,13 +148,30 @@ export function noteStatusWrite(store: WorkspaceStore, before: FlowRow, to: stri
   const toCategory = store.categoryOf(to);
   const holder = before.checkout_agent;
   if (holder !== null && actor === holder && ["ready", "unstarted", "blocked", "gated"].includes(toCategory!)) return noteRelease(store, before, to, actor);
-  addLine(store, before.id, "override", actor, holder, { from: before.status, to, toCategory, holder });
+  addHeldLine(store, before, "override", actor, { from: before.status, to, toCategory });
 }
 
-/** A claim of a ticket that is not its first start. Only one that reopens a finished ticket is a line: elsewhere the next holder goes on. */
-export function noteClaim(store: WorkspaceStore, before: FlowRow, to: string, agent: string): void {
+/** A claim of a ticket that is not its first start, a takeover included. One that reopens a finished ticket is a status past the flow too. */
+export function noteClaim(store: WorkspaceStore, before: FlowRow, to: string, agent: string, stamp?: () => SessionStamp): void {
+  if (!onFlow(before)) return;
   if (store.isResolvedStatus(before.status)) noteStatusWrite(store, before, to, agent);
+  addClaim(store, before.id, agent, stamp?.());
 }
+
+/** The holder claimed its own ticket again: a line when another session or program does. */
+export function noteReclaim(store: WorkspaceStore, row: FlowRow, agent: string, stamp?: () => SessionStamp): void {
+  const now = onFlow(row) ? stamp?.() : undefined;
+  if (!now || (now.session === null && now.process === null)) return;
+  const last = claimOf(stageHistory(store.db, row.id), agent);
+  if (last?.session !== now.session || last.detail?.process !== now.process) addClaim(store, row.id, agent, now);
+}
+
+function addClaim(store: WorkspaceStore, issueId: string, agent: string, stamp: SessionStamp | undefined): void {
+  addLine(store, issueId, "claim", agent, agent, stamp ? stampDetail(stamp) : null, stamp?.session ? { session: stamp.session } : {});
+}
+
+const claimOf = (history: ReturnType<typeof stageHistory>, holder: string) =>
+  history.filter(({ kind, actor }) => (kind === "enter" || kind === "claim") && actor === holder).at(-1);
 
 /** Call it before a write that can bring a ticket under another flow. What it returns says, after the write, whether it did. */
 export function watchFlow(store: WorkspaceStore, before: FlowRow): () => FlowChanged | null {
@@ -156,8 +205,31 @@ export const flowsBelow = (db: DatabaseSync, issueId: string): FlowRow[] =>
       SELECT id FROM issues WHERE parent_id = ? UNION SELECT i.id FROM issues i JOIN below b ON i.parent_id = b.id
     ) SELECT * FROM issues WHERE id IN (SELECT id FROM below) AND flow_id IS NOT NULL ORDER BY created_at, rowid`).all(issueId) as unknown as FlowRow[];
 
+/** A line about whoever held the ticket, written by them or not. */
+function addHeldLine(store: WorkspaceStore, before: FlowRow, kind: "release" | "override" | "move", actor: string | null, detail: Record<string, unknown>, more: { stage?: string; toStage?: string } = {}): void {
+  const holder = before.checkout_agent;
+  const { session, ...stamp } = holder === null ? {} : heldStamp(store.db, before.id, holder);
+  addLine(store, before.id, kind, actor, holder, { ...detail, holder, ...stamp }, { ...more, ...(session ? { session } : {}) });
+}
+
+/**
+ * The stamp of a ticket's holder: that of its claim, unless its attempt has gone on in another session
+ * since. The rest of that one is on any line or record it wrote. Only the session is known where none is.
+ */
+function heldStamp(db: DatabaseSync, issueId: string, holder: string): { session?: string | null } & Partial<ReturnType<typeof stampDetail>> {
+  const history = stageHistory(db, issueId);
+  const claim = claimOf(history, holder);
+  const attempt = holdersAttempt(db, issueId, holder);
+  const latest = attempt ? latestSessionOf(attempt.harness, transitionsOf(db, attempt.id))?.sessionRef ?? null : null;
+  const session = claim?.session && latest === (attempt?.harness?.sessionRef ?? null) ? claim.session : latest;
+  if (session === null) return claim?.detail?.process === undefined ? {} : stampDetail(claim.detail as unknown as SessionStamp);
+  const known = [...(claim ? [claim] : []), ...history, ...flowRecords(db, issueId).map(({ session, provider, data }) => ({ session, detail: { ...data, provider } }))]
+    .find((each) => each.session === session && typeof each.detail?.process === "string");
+  return { session, ...(known ? stampDetail(known.detail as unknown as SessionStamp) : {}) };
+}
+
 /** One line of a ticket's history, at the place it is in now. `session` is that of whoever held it. */
-function addLine(store: WorkspaceStore, issueId: string, kind: FlowPayload<"flowStage">["kind"], actor: string | null, holder: string | null, detail: Record<string, unknown> | null, more: { stage?: string; toStage?: string } = {}): void {
+function addLine(store: WorkspaceStore, issueId: string, kind: FlowPayload<"flowStage">["kind"], actor: string | null, holder: string | null, detail: Record<string, unknown> | null, more: { stage?: string; toStage?: string; session?: string } = {}): void {
   const at = ticketFlowState(store.db, issueId)!;
   addStageEntry(store, {
     issueId, flowId: at.flowId!, versionId: at.flowVersionId!, stage: at.flowStage!, round: at.flowRound!, kind, outcome: null, toStage: null,
@@ -166,12 +238,14 @@ function addLine(store: WorkspaceStore, issueId: string, kind: FlowPayload<"flow
   }, actor ?? "unknown");
 }
 
-/** The session `holder` worked the ticket in last, as its attempt recorded it. */
-function sessionOf(db: DatabaseSync, issueId: string, holder: string | null): string | null {
-  if (holder === null) return null;
-  const attempt = attemptsOfIssue(db, issueId).filter((each) => each.agent === holder && laneOf(each) === "worker").at(-1);
+/** The session `holder` worked the ticket in last, by `until` when it is given, as its attempt recorded it. */
+export function sessionOf(db: DatabaseSync, issueId: string, holder: string | null, until?: string): string | null {
+  const attempt = holder === null ? undefined : holdersAttempt(db, issueId, holder, until);
   return attempt ? latestSessionOf(attempt.harness, transitionsOf(db, attempt.id))?.sessionRef ?? null : null;
 }
+
+const holdersAttempt = (db: DatabaseSync, issueId: string, holder: string, until?: string) =>
+  attemptsOfIssue(db, issueId).filter((each) => each.agent === holder && laneOf(each) === "worker" && (until === undefined || each.startedAt <= until)).at(-1);
 
 /** Put a ticket at `next`, a place a person chose (`flow-moves.ts`), and say where it came from. */
 export function movePlace(store: WorkspaceStore, before: FlowRow, next: { flowId: string; versionId: string; stage: string }, actor: string): TicketFlowState {
@@ -180,8 +254,23 @@ export function movePlace(store: WorkspaceStore, before: FlowRow, next: { flowId
     flowId: next.flowId, flowVersionId: next.versionId, flowStage: next.stage, flowRound: from.flowRound ?? 1, flowCapExtra: from.flowCapExtra,
   }, from.flowStateVersion, actor);
   const left = from.flowId === null ? null : { flowId: from.flowId, versionId: from.flowVersionId, stage: from.flowStage };
-  addLine(store, before.id, "move", actor, before.checkout_agent, { from: left, holder: before.checkout_agent }, { stage: from.flowStage ?? next.stage, toStage: next.stage });
+  const to = placeOf(store.db, next.flowId, next.versionId, next.stage).flow?.stages.find(({ id }) => id === next.stage);
+  addHeldLine(store, before, "move", actor, { from: left, ...askedAtEntry(to, factsOf(before)) }, { stage: from.flowStage ?? next.stage, toStage: next.stage });
   return state;
+}
+
+/**
+ * A person chose between two places the ticket reached apart. The choice is a move from the one turned
+ * down: a change of place without a line would read, on every device, as one still on its way.
+ */
+export function settlePlace(store: WorkspaceStore, issueId: string, turnedDown: TicketFlowState, actor: string | null): void {
+  const row = flowRow(store.db, issueId);
+  if (!onFlow(row)) return;
+  const { flowId, flowVersionId, flowStage } = ticketFlowState(store.db, issueId)!;
+  const to = placeOf(store.db, flowId!, flowVersionId!, flowStage!).flow?.stages.find(({ id }) => id === flowStage);
+  addHeldLine(store, row, "move", actor, {
+    from: { flowId: turnedDown.flowId, versionId: turnedDown.flowVersionId, stage: turnedDown.flowStage }, settled: true, ...askedAtEntry(to, factsOf(row)),
+  }, { stage: turnedDown.flowStage!, toStage: flowStage! });
 }
 
 // ------------------------------------------------------------------------- reads
@@ -227,17 +316,27 @@ export interface FlowMoved {
   readonly to: FlowPlaceName;
 }
 
+/** The workspace asks for gates at this stage that the ticket's version does not have there (`flows.floor`). It is held to them. */
+export interface FloorChanged {
+  readonly stage: string;
+  readonly gates: readonly { readonly id: string; readonly label: string }[];
+}
+
 export interface TicketFlowRead {
   readonly flow: TicketFlow;
   /** The version's text; null while this device does not hold it. */
   readonly stored: string | null;
   readonly flowChanged?: FlowChanged;
   readonly flowMoved?: FlowMoved;
+  readonly floorChanged?: FloorChanged;
 }
 
 /** A ticket's place in its flow and what its holder has to know of it, or null when it is on none. */
 export function readTicketFlow(store: WorkspaceStore, row: FlowRow): TicketFlowRead | null {
-  if (!onFlow(row)) return null;
+  return onFlow(row) ? store.readScope(() => placeRead(store, row)) : null;
+}
+
+function placeRead(store: WorkspaceStore, row: FlowRow): TicketFlowRead {
   const { db } = store;
   const state = ticketFlowState(db, row.id)!;
   const { flow: follows, shadowed } = resolveFlow(store, row.id);
@@ -245,6 +344,7 @@ export function readTicketFlow(store: WorkspaceStore, row: FlowRow): TicketFlowR
   const roundCap = flow && flow.raw === undefined ? fieldValue(FLOW_FIELDS.find(({ key }) => key === "roundCap")!, flow.fields) : null;
   const changed = store.isResolvedStatus(row.status) || follows?.flowId === state.flowId ? null : flowChanged(db, state, follows);
   const moved = flowMoved(db, row);
+  const raised = store.isResolvedStatus(row.status) ? null : floorChanged(store, flow?.stages.find(({ id }) => id === state.flowStage));
   return {
     flow: {
       ...place, source: follows?.flowId === state.flowId ? follows!.source : null, shadowed: shadowed.filter(({ flowId }) => flowId !== state.flowId),
@@ -253,7 +353,13 @@ export function readTicketFlow(store: WorkspaceStore, row: FlowRow): TicketFlowR
     stored,
     ...(changed ? { flowChanged: changed } : {}),
     ...(moved ? { flowMoved: moved } : {}),
+    ...(raised ? { floorChanged: raised } : {}),
   };
+}
+
+export function floorChanged(store: WorkspaceStore, stage: StageBlock | undefined): FloorChanged | null {
+  const gates = stage ? floorGates(store, stage) : [];
+  return gates.length ? { stage: stage!.id, gates: gates.map((id) => ({ id, label: flowBlock("gate", id)?.label ?? id })) } : null;
 }
 
 function flowChanged(db: DatabaseSync, state: TicketFlowState, to: ResolvedFlow | null): FlowChanged | null {

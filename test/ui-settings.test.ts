@@ -512,6 +512,8 @@ describe("registered settings on /api/settings", () => {
       // Who follows which flow, and who publishes one: served, and edited on their own page.
       "flows.default": { key: "flows.default", scope: "workspace", value: "staple-default", source: "default", version: 1 },
       "flows.byKind": { key: "flows.byKind", scope: "workspace", value: {}, source: "default", version: 1 },
+      "flows.floor": { key: "flows.floor", scope: "workspace", value: {}, source: "default", version: 1 },
+      "flows.unverifiedSessions": { key: "flows.unverifiedSessions", scope: "workspace", value: "refuse", source: "default", version: 1 },
       "flows.publishers": { key: "flows.publishers", scope: "workspace", value: [], source: "default", version: 1 },
       "flows.agentProposals": { key: "flows.agentProposals", scope: "workspace", value: true, source: "default", version: 1 },
       // The Analytics cost model (STA-575): its values are served, its definitions are not (edited on the ROI page).

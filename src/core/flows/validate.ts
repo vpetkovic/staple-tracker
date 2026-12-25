@@ -17,8 +17,22 @@ export interface FlowContext {
   readonly hasReviewCategoryStatus: boolean;
   /** Its task types. Absent: a flow may name any. */
   readonly kinds?: readonly string[];
+  /** The gates a stage of each kind has to have in this workspace (`flows.floor`), beside the mandatory ones. */
+  readonly floor?: GateFloor;
   /** Labels to suggest. A flow may name a label no ticket has yet. */
   readonly labels?: readonly string[];
+}
+
+/** Gate ids by stage kind. */
+export type GateFloor = Readonly<Record<string, readonly string[]>>;
+
+/** What the floor asks of a kind of stage. A kind is a word somebody wrote, so only the floor's own members count. */
+export const floorOf = (floor: GateFloor, kind: string): readonly string[] => (Object.hasOwn(floor, kind) ? floor[kind]! : []);
+
+/** The gates a stage has to have and does not: the mandatory ones and the floor's. */
+export function gatesBelow(stage: StageBlock, floor: GateFloor = {}): string[] {
+  const required = [...mandatoryGates(stage.kind).map((gate) => gate.id), ...floorOf(floor, stage.kind)];
+  return [...new Set(required)].filter((id) => !stage.gates.some((own) => own.kind === id));
 }
 
 export interface FlowProblem {
@@ -96,9 +110,11 @@ function stageProblems(stage: StageBlock, flow: Flow, context: FlowContext): Omi
 }
 
 function gateProblems(stage: Stage, definition: StageDefinition, context: FlowContext): FieldProblem[] {
-  const kept = mandatoryGates(stage.kind).filter((gate) => !stage.gates.some((own) => own.kind === gate.id));
   return [
-    ...kept.map((gate) => ({ field: "gates", message: `${gate.label} cannot be removed from ${stage.name}.` })),
+    ...gatesBelow(stage, context.floor).map((id) => {
+      const gate = flowBlock("gate", id);
+      return { field: "gates", message: gate?.mandatory ? `${gate.label} cannot be removed from ${stage.name}.` : `${stage.name} needs the gate ${gate?.label ?? id}, which this workspace asks of every ${definition.label} stage.` };
+    }),
     ...stage.gates.flatMap((gate, index): FieldProblem[] => {
       const field = `gates.${index}`;
       const known = gate.unknown ? undefined : flowBlock("gate", gate.kind);

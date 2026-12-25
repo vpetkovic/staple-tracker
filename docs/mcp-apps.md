@@ -53,7 +53,8 @@ spent and the estimate.
   [Open in Staple](#open-in-staple) picks.
 - The branch is the newest branch pointer comment on the ticket (`Branch pointer:
   branch feat/x, base 3f2a1bc.`, see [How an agent works a ticket](working-a-ticket.md)).
-  The criteria show as met once the ticket is done; a milestone's show its goal
+  The criteria show their marks once one was [marked](working-a-ticket.md#mark-each-criterion),
+  and until then as met once the ticket is done; a milestone's show its goal
   check.
 
 `checkout_task` draws the same card, so a ticket an agent claims over MCP shows up

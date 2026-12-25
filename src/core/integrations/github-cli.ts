@@ -247,27 +247,28 @@ export class GitHubCliAdapter implements IntegrationAdapter {
     return result;
   }
 
-  /** A pull request with its head, and the checks on that head while it can still change. */
+  /** A pull request with its head and the checks on that commit. */
   private async pullItem(repo: Repository, pull: SourcePull, options?: ProviderReadOptions): Promise<ExternalItem> {
     const url = `${this.repoUrl(repo)}/pull/${pull.number}`;
     if (pull.html_url !== url) throw new StapleError("unavailable", "GitHub resource moved or returned an unexpected URL; resolve its current URL again");
     const state = pull.merged_at ? "merged" : pull.state === "closed" ? "closed" : pull.draft ? "draft" : "open";
-    const live = state === "open" || state === "draft";
+    // A merged one's head has its checks still. One that was closed is nobody's to pass.
+    const checks = state === "closed" ? null : await this.checks(repo, pull.head.sha, options);
     return {
       ref: { ...this.scope, containerId: String(repo.id), id: String(pull.number), kind: "pull_request" },
       key: `${repo.full_name}#${pull.number}`, url, title: pull.title, body: pull.body,
       status: { id: state, name: state }, fetchedAt: this.now().toISOString(),
       ...(pull.merged_at ? { mergedAt: pull.merged_at, mergeCommit: pull.merge_commit_sha ?? undefined } : {}),
-      pullRequest: { headBranch: pull.head.ref, headSha: pull.head.sha, createdAt: pull.created_at ?? null, checks: live ? await this.checks(repo, pull.head.sha, options) : null },
+      pullRequest: { headBranch: pull.head.ref, headSha: pull.head.sha, createdAt: pull.created_at ?? null, ...(checks === null || typeof checks === "string" ? { checks: null, ...(checks ? { noChecks: checks } : {}) } : { checks }) },
     };
   }
 
   /**
    * The latest run of each check on a commit and its commit statuses, summed up as one: any
-   * failure fails, else anything running, unconfirmed or unread is pending. Null when the commit
-   * has neither, or when the part that could be read shows no failure but the rest is unknown.
+   * failure fails, else anything running, unconfirmed or unread is pending. `none` when the commit
+   * has neither, `unreadable` when the part that could be read shows no failure but the rest is unknown.
    */
-  private async checks(repo: Repository, sha: string, options?: ProviderReadOptions): Promise<PullRequestChecks | null> {
+  private async checks(repo: Repository, sha: string, options?: ProviderReadOptions): Promise<PullRequestChecks | "none" | "unreadable"> {
     const base = `repos/${repo.full_name}/commits/${sha}`;
     const [runs, statuses] = await Promise.all([
       this.everyPage(page => `${base}/check-runs?filter=latest&per_page=100&page=${page}`, checkRuns, body => body.check_runs, options),
@@ -285,7 +286,8 @@ export class GitHubCliAdapter implements IntegrationAdapter {
     ];
     const failed = outcomes.filter(outcome => outcome.state === "failing");
     // A source that could not be read is unknown: it cannot make a known failure pass, nor let the rest pass.
-    if (!failed.length && (!runs || !statuses || outcomes.length === 0)) return null;
+    if (!failed.length && (!runs || !statuses)) return "unreadable";
+    if (outcomes.length === 0) return "none";
     const finished = (failed.length ? failed : outcomes).map(outcome => outcome.at).filter((at): at is string => at !== null && Number.isFinite(Date.parse(at))).sort();
     const incomplete = !runs?.complete || !statuses?.complete;
     return {

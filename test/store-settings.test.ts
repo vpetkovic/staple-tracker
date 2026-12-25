@@ -9,6 +9,8 @@ import { DEFAULT_COST_MODEL } from "../src/core/analytics/cost-model.js";
 const FLOW_DEFAULTS = [
   { key: "flows.default", scope: "workspace", value: "staple-default", source: "default", version: 1 },
   { key: "flows.byKind", scope: "workspace", value: {}, source: "default", version: 1 },
+  { key: "flows.floor", scope: "workspace", value: {}, source: "default", version: 1 },
+  { key: "flows.unverifiedSessions", scope: "workspace", value: "refuse", source: "default", version: 1 },
   { key: "flows.publishers", scope: "workspace", value: [], source: "default", version: 1 },
   { key: "flows.agentProposals", scope: "workspace", value: true, source: "default", version: 1 },
 ];

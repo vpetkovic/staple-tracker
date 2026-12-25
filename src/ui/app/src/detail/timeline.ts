@@ -210,6 +210,12 @@ export function describeEvent(
       const to = typeof payload.to === "number" ? payload.to : null;
       return { kind: "lifecycle", summary: to === null ? "removed the estimate" : `set the estimate to ${estimateWords(to)}` };
     }
+    case "criterion_marked": {
+      const verdict = asString(payload.verdict);
+      const words = verdict === "met" ? "as met" : verdict === "unmet" ? "as not met" : "as unknown";
+      const criterion = asString(payload.criterion);
+      return { kind: "lifecycle", summary: criterion ? `marked “${criterion}” ${words}` : `marked a criterion ${words}` };
+    }
     case "gate_requested":
       return { kind: "lifecycle", summary: "asked for a review" };
     case "gate_approved":
@@ -220,6 +226,12 @@ export function describeEvent(
       return { kind: "lifecycle", summary: "added it to the queue" };
     case "queue_dequeued":
       return { kind: "lifecycle", summary: "took it off the queue" };
+    case "review_recorded":
+      return { kind: "lifecycle", summary: payload.verdict === "pass" ? "recorded a review: pass" : "recorded a review: changes needed" };
+    case "evidence_recorded":
+      return { kind: "lifecycle", summary: payload.exitCode === 0 ? "recorded a check that passed" : `recorded a check that failed (exit ${String(payload.exitCode)})` };
+    case "finding_recorded":
+      return { kind: "lifecycle", summary: `answered finding ${String(payload.number)} of a review: ${String(payload.disposition).replace("-", " ")}` };
     case "file_attached": {
       const name = asString(payload.filename);
       return { kind: "lifecycle", summary: name ? `attached ${name}` : "attached a file" };
@@ -433,6 +445,9 @@ function runSummary(entries: TimelineEntry[]): string {
   return `${first.summary} × ${entries.length}`;
 }
 
+/** A recorded review, check or answer says what it came to, so only two that came to the same fold. */
+const sameOutcome = (one: TimelineEntry, other: TimelineEntry): boolean => !one.eventKind?.endsWith("_recorded") || one.summary === other.summary;
+
 /** Fold one day at a time. A comment always breaks a run, even from the same person. */
 export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun[] {
   const groups: TimelineEntry[][] = [];
@@ -441,7 +456,7 @@ export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun
     const previous = group?.[0];
     if (
       group && previous && entry.kind !== "comment" &&
-      previous.kind === entry.kind && previous.eventKind === entry.eventKind &&
+      previous.kind === entry.kind && previous.eventKind === entry.eventKind && sameOutcome(previous, entry) &&
       previous.actor === entry.actor && previous.member?.memberId === entry.member?.memberId
     ) {
       group.push(entry);

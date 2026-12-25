@@ -402,7 +402,7 @@ entity's own primary key.
 | `workspace_statuses` | `id` | `label`, `category`, `sort_order`, `is_builtin` (as `isBuiltin` on a create, below) |
 | `workspace_kinds` | `id` | `label`, `sort_order`, `is_builtin` (as `isBuiltin` on a create, below) |
 | `milestone_meta` | `issue_id` | `target_date`, `start_date`, `updated_at` — `members_revision` is derived, see below |
-| `milestone_criterion_marks` | `(milestone_id, position)` | `criterion`, `verdict`, `evidence`, `revisions`, `note`, `marked_by`, `run_id`, `marked_at` — as the milestone's field `criterion<position>` (a JSON object; null clears it), one field per criterion, so concurrent marks of one criterion are a field conflict and of two criteria are not. No new entity and no protocol change: the service folds a milestone's keys one by one, as it always has ([milestones](milestones.md#goal)) |
+| `milestone_criterion_marks` | `(milestone_id, position)` | `criterion`, `verdict`, `evidence`, `revisions`, `note`, `marked_by`, `run_id`, `marked_at` — as the milestone's field `criterion<position>` (a JSON object; null clears it), one field per criterion, so concurrent marks of one criterion are a field conflict and of two criteria are not. No new entity and no protocol change: the service folds a milestone's keys one by one, as it always has ([milestones](milestones.md#goal)). `milestone_id` is the id of the issue whose criterion it is: a ticket's marks travel the same way, as the `milestone` entity under the ticket's id, and write no `milestone_meta` row ([marks on a ticket's criteria](milestones.md#marks-on-a-tickets-criteria)) |
 | `plan_links` | `(idea_id, issue_id)` | `linked_by`, `linked_at` — as the idea's `milestone` entity field `planLink.<issue id>` (`{ linkedBy, linkedAt }`; null unlinks), one field per link, the criterion-mark shape: two devices linking different work to one idea both arrive, and linking and unlinking one issue is a field conflict. No new entity and no protocol change ([plan](plan.md#links-and-breakdown-rows-one-synced-field-each)) |
 | `attempts` | `id` | `issue_id`, `agent`, `role` (workspace migration 014; a create without it is a `worker` attempt), `opened_by`, `resumes_attempt_id`, `started_at`, `device_id`, `claim_scope`, `claim_fencing_token`, `harness`, `provider_binding`, `estimate_at_start`, `idempotency_key`, `provenance`, `missing` on the create; then only the end: `state`, `outcome`, `end_reason`, `end_detection`, `ended_by`, `ended_at`, `ended_at_source`, always all seven together — protocol 3, see [execution telemetry](execution-telemetry.md#where-it-lives-and-what-synchronizes) |
 | `attempt_transitions` | `id` | `attempt_id`, `kind`, `at`, `actor`, `detection`, `reason`, `detail`, `concurrency` — immutable once written, like a document revision; protocol 3 |
@@ -2914,13 +2914,21 @@ A workspace that defines no flow writes none of this: no entity, and no new key 
 | `flowVersion` | `<flow id>/<version id>` | `create` | `flowId`, `versionId`, `number`, `stored`, `author`, `note`, `publishedAt` |
 | `flowPublication` | UUID | `create` | `flowId`, `versionId`, `author`, `note`, `publishedAt` |
 | `flowProposal` | UUID | `create`, `update` | `flowId`, `baseVersionId`, `stored`, `note`, `proposedBy`, `createdAt`, `updatedAt`, and `decision` (`{ state: "adopted" \| "published" \| "dismissed", by, at, note }`, or null while it waits; the note of a dismissal is why) |
-| `flowStage` | UUID | `create` | `issueId`, `flowId`, `versionId`, `stage`, `round`, `kind` (`enter`, `outcome`, `refused`, `move`, `override`, `release` or `cap`), `outcome`, `toStage`, `stateVersion`, `actor`, `session` (the holder's hashed session ref), `gates` and `conditions` (what was judged, as it read then), `evidenceIds`, `reviewIds`, `note`, `detail`, `at` |
+| `flowStage` | UUID | `create` | `issueId`, `flowId`, `versionId`, `stage`, `round`, `kind` (`enter`, `claim`, `outcome`, `refused`, `move`, `override`, `release` or `cap`), `outcome`, `toStage`, `stateVersion`, `actor`, `session` (the holder's hashed session ref), `gates` and `conditions` (what was judged, as it read then), `evidenceIds`, `reviewIds`, `note`, `detail`, `at` |
 | `flowRecord` | UUID | `create` | `issueId`, `type` (`review`, `evidence` or `finding`), `flowId`, `versionId`, `stage`, `round`, `actor`, `session`, `provider`, `model`, `data`, `at` |
 
 A record's `data` depends on its type: `{ reviewer, verdict: "pass" | "changes", findings, note }`
 for a review, `{ command, exitCode, summary }` for evidence, and `{ reviewId, number, disposition,
 ticket, note }` for a finding, with a disposition of `fix-here`, `blocker`, `follow-up`,
-`independent` or `note-only`. A finding classified again is another record.
+`independent` or `note-only`. A finding classified again is another record. `ticket` is the id of
+the ticket it was filed as, which no renumber changes, and readers show the number it has now.
+`session` is the hashed ref of the harness session that wrote the record
+(`src/core/session-identity.ts`), never the raw id, and null with `provider` and `model` when none
+is known. `data` also carries `process`, the hashed ref of the agent program it ran under
+(`src/core/harness-process.ts`: machine, pid and start time), or null, and
+`sharedSession`, whether the harness gives that session to every sub-agent under one root. A
+`flowStage` entry carries both in `detail`, with `provider`, and the one that brings a ticket to a review stage also carries `reviewers`, those the stage asks for as the ticket entered. `gates` holds each gate with the `facts` it was judged from, so any device reads the same verdict from it (`src/core/stage-gates.ts`), a pull request's checks included, which only the judging computer has a copy of. A ticket whose `flowStateVersion` is past its last entry's has history still to come, and what depends on its stage is unverifiable until then. Independence is judged on the three, all self-reported. Writing a record puts `review_recorded`, `evidence_recorded` or `finding_recorded` on the
+ticket's timeline. A device that applies it writes the same event, keyed and dated by the record.
 
 A create carries every field, with an explicit null for an unused one. A flow is retired, never
 deleted, so there is no tombstone for a late operation to meet.
@@ -3018,9 +3026,11 @@ is written, `stateVersion` the version of that place, `session` that of whoever 
 | `enter` | The first start pins a version and enters its first stage: a claim, or a status in the active or review category | null for a claim, else `from` (null for a ticket born so) and `to`, the statuses |
 | `release` | A claim ends with no outcome: released, stolen, or put back to a ready, unstarted, blocked or gated status by its holder | `from` and `to`, the statuses, and `holder` |
 | `override` | Any other status written past the flow: finished, cancelled, reopened (by a claim too), sent back, a gate answered, or given back with nobody holding it | the same and `toCategory`; `done` and `cancelled` end the stage |
-| `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, and `holder` |
+| `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at. Deciding a contested place writes one too, from the place turned down | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, `holder`, and `settled` for a decision |
+| `claim` | An agent takes the ticket after its first start: another one, a takeover, or its holder in another session | null, or the session's stamp |
 
-Only `enter` and `move` write the ticket's flow state; an outcome does as well, once there is one. A
+Every line about a holder carries what is known of its session: `process`, `sharedSession` and
+`provider`. Only `enter` and `move` write the ticket's flow state; an outcome does as well, once there is one. A
 status that derivation gives a parent writes no line, because every device derives it for itself. A
 new parent, another task type and a blocker leave no line either. Two devices that start a ticket
 apart each keep their line, and agree on the place. A ticket was started before when it has a

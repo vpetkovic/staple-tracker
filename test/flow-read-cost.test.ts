@@ -1,6 +1,6 @@
 /**
  * What the everyday reads cost, in statements, as the CLI and MCP run them. The numbers are the ones
- * from before flows could be stored: no read of a ticket or a list looks a flow up, with a flow on
+ * from before flows could be stored, and one more on a ticket's own read for its reviews and checks: no read of a ticket or a list looks a flow up, with a flow on
  * the ticket or without. A change that means to add a read moves its number here.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -57,7 +57,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const BEFORE_FLOWS = { ls: 65, show: 126, inbox: 60, next: 101, get_task: 98, list_tasks: 22 };
+const BEFORE_FLOWS = { ls: 65, show: 127, inbox: 60, next: 101, get_task: 99, list_tasks: 22 };
 
 it("is what it was, in a workspace with no flow", async () => {
   expect(await costs()).toEqual(BEFORE_FLOWS);
@@ -84,7 +84,7 @@ it("reads a ticket's place in its flow with the ticket once it is on one, and ne
   const plain = await alsoClaimed();
   const lists = ({ ls, inbox, list_tasks }: typeof onFlow) => ({ ls, inbox, list_tasks });
   expect(lists(onFlow)).toEqual(lists(plain));
-  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 17, get_task: 17 });
+  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 15, get_task: 15 });
 }, 90_000);
 
 /** The same workspace and the same claim, with the ticket taken off its flow. */

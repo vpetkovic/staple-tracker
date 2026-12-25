@@ -142,7 +142,8 @@ import { resourcePayload, stackPayload, type ResourceRow } from "../integrations
 import { settleIncomingAttempt } from "./apply-attempts.js";
 import { ATTEMPT_END_FIELDS, settledByApplyRule } from "./attempt-ends.js";
 import { TICKET_FLOW_FIELDS } from "./flow-fold.js";
-import { isFlowEntity, readFlowRow, ticketFlowFrom, ticketFlowUnit } from "../flow-records.js";
+import { isFlowEntity, readFlowRow, ticketFlowFrom, ticketFlowUnit, type TicketFlowState } from "../flow-records.js";
+import { settlePlace } from "../ticket-flow.js";
 import { positionOf } from "./quarantine.js";
 import type { RemoteOperation } from "./wire.js";
 
@@ -1518,6 +1519,15 @@ export function countOpenConflicts(db: DatabaseSync): number {
  */
 /** The entities whose row records when it last changed (`updated_at`). */
 const STAMPED: ReadonlySet<string> = new Set(["issue", "project", "milestone", "flow", "flowProposal"]);
+/**
+ * Whether a resolution says when the entity last changed (`updated_at`). The `milestone` entity
+ * also carries fields of issues that are not milestones (a ticket's criterion marks, an idea's
+ * links), and those keep no `milestone_meta` row for a time to go in.
+ */
+function stamped(db: DatabaseSync, entity: string, entityId: string): boolean {
+  if (entity !== "milestone") return STAMPED.has(entity);
+  return db.prepare("SELECT 1 FROM issues WHERE id = ? AND kind = ?").get(entityId, MILESTONE_KIND) !== undefined;
+}
 
 function resolutionVerb(entity: string, field: string): SyncVerb {
   if (WHOLE[entity] === field) return "replace";
@@ -1690,7 +1700,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
      * decision. Until then each side held its own edit's time; without this they held them for
      * ever, the one column the decision did not name (`test/sync-mutation-convergence.test.ts`).
      */
-    if (STAMPED.has(conflict.entity)) companions.updatedAt = at;
+    if (stamped(db, conflict.entity, conflict.entityId)) companions.updatedAt = at;
     if (conflict.entity === "issue" && status !== null) {
       const row = db.prepare("SELECT status_version FROM issues WHERE id = ?").get(conflict.entityId) as { status_version: number } | undefined;
       if (row !== undefined) companions.statusVersion = row.status_version + 1;
@@ -1725,6 +1735,13 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
         payload,
         actor,
       });
+    }
+
+    const [here, there] = ticketFlow ? [conflict.localValue, conflict.remoteValue].map(ticketFlowFrom) : [];
+    if (here?.flowStage && there?.flowStage) {
+      const { flowVersionId, flowStage } = chosen as TicketFlowState;
+      const choseHere = here.flowVersionId === flowVersionId && here.flowStage === flowStage;
+      settlePlace(new WorkspaceStore(db, "", ""), conflict.entityId, choseHere ? there : here, actor);
     }
 
     let resolution: ResolutionEvent | null = null;

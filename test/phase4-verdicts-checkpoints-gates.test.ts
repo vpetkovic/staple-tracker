@@ -18,12 +18,16 @@ import {
 import { listRetractableActions, retractAction } from "../src/core/coordination/retract.js";
 import { forgetRevisions, primeStanding, standingFromMemory } from "../src/core/coordination/standing.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, followUpKey, sourceReviewOriginId, verifySource } from "../src/core/coordination/verify.js";
+import { writeFlows } from "../src/core/flow-actions.js";
+import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { bindJournal } from "../src/core/journal.js";
 import { heldMarks } from "../src/core/milestone-marks.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { listVerdicts, pinnedEdges, recordVerdict } from "../src/core/source-verdicts.js";
 import { bumpSource, editSource } from "../src/core/sources.js";
+import { checkStageGates } from "../src/core/stage-gates.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { gated } from "./flow-fixtures.js";
 
 let home: string;
 const workspace = (slug: string) => {
@@ -460,6 +464,23 @@ describe("flow gate blocks", () => {
     const released = await checkCoordinationFlowGates(store, consumer, ["sources-current"]);
     expect(released.results[0]).toMatchObject({ passed: false, blocking: [{ state: "Behind", detail: "v1.20 → v1.21" }] });
     expect(producer.id).toBeTruthy();
+  });
+
+  it("is read off git for a stage that asks it, and for no other", async () => {
+    const { source, consumer, local, identity } = setup();
+    const { git } = taggedSource(source);
+    git("tag", "v1.20");
+    recordVerdict(store, { consumer: local.id, source: identity, kind: "pin", tag: "v1.20", commit: git("rev-parse", "HEAD") }, "sam");
+    const by = { actor: "sam", person: { via: "cli" } };
+    const { flow } = writeFlows(store, { action: "duplicate", flow: "staple-default" }, by) as { flow: { id: string; revision: string } };
+    const drafted = writeFlows(store, { action: "draft", flow: flow.id, stored: serializeFlow(gated()), baseRevision: flow.revision }, by) as { flow: { revision: string } };
+    writeFlows(store, { action: "publish", flow: flow.id, note: "First", baseRevision: drafted.flow.revision, scope: "workspace" }, by);
+    store.checkoutIssue(consumer, "bot");
+    const sources = async () => (await checkStageGates(store, local.id))!.gates.find(({ gate }) => gate === "sources-current");
+    expect(await sources()).toMatchObject({ state: "met" });
+    git("-c", "user.name=Tester", "-c", "user.email=test@example.org", "commit", "-q", "--no-gpg-sign", "--allow-empty", "-m", "next");
+    git("tag", "v1.21");
+    expect(await sources()).toMatchObject({ state: "missing", message: `1 source is not current: ${consumer} (Behind). Settle each one.` });
   });
 
   it("passes with a note when coordination is off", () => {

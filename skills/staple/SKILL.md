@@ -136,7 +136,10 @@ An idea's maturity is raw, exploring or shaped (or dropped):
    ... --next ... --files ... [--branch <name>]`) replaces it in one call and can
    record the branch with it. Use `base_revision` when replacing another document;
    re-read and merge after `revision_conflict`.
-5. Verify the outcome and record concrete evidence, including pending checks.
+5. Verify the outcome and record concrete evidence, including pending checks. To show
+   which acceptance criteria hold, mark each one met with a ticket, `ref:document`, URL or
+   text that shows it, or unmet with a note: `mark_criterion` (CLI `staple criteria <ref>
+   --mark 1 met --evidence "CI passed"`).
    Attach screenshots and logs as files, not base64 in documents. Use the project's
    review status while a PR awaits merge. Mark done only when its completion rules
    are met; tracking work never grants permission to commit, merge or deploy it.
@@ -297,7 +300,17 @@ consumer. Pass the reviewed revision as `expected` to `answer_source`
 with the consumer `ref`. Choose `verify` with evidence, `follow_up` to
 file linked work or `not_affected` with a reason. Check each bulk result.
 Only a person can withdraw a verdict. Before advancing a gated flow,
-read `check_flow_gate` for blockers and skipped checks.
+read `check_flow_gate` for blockers and skipped checks. On a ticket that is on
+a flow, its `stage` lists every gate to leave the stage: do what the `message`
+of each one that is not `met` says.
+
+Record a review, a check you ran or the answer to a finding with
+`record_flow_evidence` (on the CLI, `staple flow --help`), on any ticket,
+held or not. A reviewer records its own review. The record is stamped with
+the session and program its environment reports, so a review from your own
+sub-agent reads as yours. That guards against accidental self-review. It
+is not proof, so never set a session variable by hand. A finding you file as a ticket still needs `create_task` with
+`found_in`; name that ticket in the finding's `ticket`.
 
 - For a manual source, record an actual change in its workspace with
   `staple source bump <source> -m "Reset tokens now expire after 30 minutes"`.

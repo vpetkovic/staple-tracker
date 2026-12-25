@@ -26,10 +26,9 @@
  * here, and it builds no view.
  */
 import { z } from "zod";
-import { checkpointEdit, checkpointFacts, checkpointIds, checkpointPlacement, checkpointTicket, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
+import { checkpointEdit, checkpointIds, checkpointPlacement, checkpointViews, editedCheckpoints } from "./milestone-checkpoints.js";
 import { standingFromMemory } from "./coordination/standing.js";
-import { withHub, type PeerReaders } from "./hub-read.js";
-import { stapleHome } from "../config/home.js";
+import type { PeerReaders } from "./hub-read.js";
 import { milestoneCheckpointLinks, milestoneReferences, milestoneStreams, reconcileStoredStreams, writeMilestoneCoordination } from "./cloud/coordination.js";
 import { foreignTicket, referenceCandidate } from "./workspace-tickets.js";
 import { editedStreams, parseStreamEdit } from "./milestone-streams.js";
@@ -59,21 +58,24 @@ import {
 import { planKindRefusal, steeringRefusal } from "./plan.js";
 import type { PlanInternal } from "./store.js";
 import {
-  CRITERION_VERDICTS,
-  type TicketCitation,
-  type CriterionVerdict,
-  criterionMarkField,
+  assertJudgement,
+  assertLocalRef,
+  assertMetEvidence,
+  assertVerdict,
+  citeEvidence,
+  criteriaAt,
+  criteriaCheck,
+  type CriteriaCheck,
+  type CriterionJudgement,
+  judgeMarks,
+  storeMark,
+} from "./criterion-marks.js";
+import {
   criterionMarkValue,
-  type EvidenceItem,
-  type GoalCounts,
   type GoalCriterion,
   type GoalPace,
   type MemberPlan,
-  goalCounts,
   goalPace,
-  isGoalMet,
-  judgeCriterion,
-  parseEvidence,
   parseRevisionSnapshots,
   type RevisionSnapshot,
   placeCriterionMarks,
@@ -81,7 +83,7 @@ import {
 } from "./milestone-goal.js";
 import { COMPARE_MAX_REFS } from "./plan-rollup.js";
 import type { PlanStep } from "./plan-steps.js";
-import { heldMarks, placeMarksBeforeMark, writeCriterionMark } from "./milestone-marks.js";
+import { heldMarks } from "./milestone-marks.js";
 import { withPlannedUnits } from "./plan-accounting.js";
 import type { WorkspaceStore } from "./store.js";
 import { type Issue, MAX_TREE_DEPTH, StapleError, type StatusCategory, nowIso } from "./types.js";
@@ -192,46 +194,16 @@ export interface MilestoneRemaining {
   forecastSeconds: number | null;
 }
 
-/** The milestone's goal as a check reads it now (`milestone-goal.ts`). */
-export interface MilestoneGoal {
-  criteria: GoalCriterion[];
-  counts: GoalCounts;
-  /** Every criterion met; true when the milestone has none. */
-  met: boolean;
+/** The milestone's goal as a check reads it now (`milestone-goal.ts`): its criteria, and the pace. */
+export interface MilestoneGoal extends CriteriaCheck {
   pace: GoalPace;
-  /**
-   * Present only while a stored mark counts for nothing (`placeCriterionMarks`): judged on one
-   * device while another removed its criterion (`removed`), or a second judgement of a criterion
-   * made concurrently on another device, where the later one reads (`superseded`). It stays
-   * reported until the next criteria edit clears it.
-   */
-  cleared?: ClearedCriterionMark[];
 }
-
-/** A mark that counts for nothing: what was judged, how, by whom, when, and why it does not count. */
-export interface ClearedCriterionMark {
-  criterion: string;
-  verdict: CriterionVerdict;
-  markedBy: string;
-  markedAt: string;
-  reason: "removed" | "superseded";
-}
-
-/** Just the criteria half of {@link MilestoneGoal}: what the run's stop rules read. */
-export type MilestoneCriteriaCheck = Omit<MilestoneGoal, "pace">;
 
 /** `milestone criterion`: one criterion judged. */
-export interface MarkCriterionInput {
+export interface MarkCriterionInput extends CriterionJudgement {
   criterionId?: string;
-  verdict: CriterionVerdict;
-  /**
-   * An issue reference, `<ref>:<document key>`, an `https://` URL, `attachment:<id>`,
-   * `revision:<ref>@<revision>`, or free text; a `met` mark needs at least one.
-   */
-  evidence?: readonly string[];
   /** The source revisions the mark was judged against (`milestone-goal.ts`). */
   revisions?: readonly RevisionSnapshot[] | null;
-  note?: string | null;
   /**
    * A follow-up ticket for an `unmet` criterion. Created by the marker's live goal run over
    * this milestone (or `run`), attributed to it, made a member, and counted against its cap.
@@ -466,25 +438,13 @@ export class MilestoneStore {
     assertMilestoneKindConfigured(this.store.getKinds().map((kind) => kind.id));
   }
 
-  /** A foreign identifier is refused by name, before any lookup could say `not_found`. */
-  private assertLocalRef(ref: string): void {
-    const prefix = ticketPrefix(ref);
-    if (prefix && prefix !== this.store.prefix) {
-      throw new StapleError(
-        "validation",
-        `${ref.trim().toUpperCase()} belongs to workspace prefix ${prefix}, not ${this.store.slug} (${this.store.prefix}); use a local reference for this operation.`,
-        { identifier: ref.trim().toUpperCase(), prefix, workspace: this.store.slug },
-      );
-    }
-  }
-
   /**
    * An issue a milestone call names. For a write — the milestone, a member, a neighbour, the
    * epic it is made from — refused through a number this device's issue moved off while that
    * one may be meant (`WorkspaceStore.writeTarget`); a read is answered with the notice.
    */
   private requireIssue(ref: string, forWrite = true): Issue {
-    this.assertLocalRef(ref);
+    assertLocalRef(this.store, ref);
     return forWrite ? this.store.writeTarget(ref) : this.store.getIssue(ref);
   }
 
@@ -1109,123 +1069,24 @@ export class MilestoneStore {
 
   // ---------- goal (milestone-goal.ts) ----------
 
-  /** The issue a ticket or document evidence names, in this workspace; null when there is none. */
-  private evidenceIssue(ref: string): { id: string; identifier: string; status: string } | null {
-    const parsed = parseIdentifier(ref);
-    if (parsed === null || parsed.prefix !== this.store.prefix) return null;
-    return (
-      (this.store.stmt("SELECT id, identifier, status FROM issues WHERE identifier = ?").get(ref) as
-        | { id: string; identifier: string; status: string }
-        | undefined) ?? null
-    );
-  }
-
-  /**
-   * Whether one piece of evidence holds: a ticket while it is done, a document while it
-   * exists. `markedAt` is when it was cited, for `lapsed`.
-   */
-  private evidenceItem(value: string, markedAt: string, factOf: ReturnType<typeof checkpointFacts>, tickets?: TicketCitation[], local: string | null = null): EvidenceItem {
-    const parsed = parseEvidence(value, !!tickets);
-    // A note, a CI run's URL and a revision snapshot are what they say, and always hold.
-    if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") {
-      return { ...parsed, status: null, holds: true, problem: null, lapsed: false };
-    }
-    if (parsed.kind === "attachment") {
-      // A mark cites only a file that exists, so a cited file that is gone was there and has lapsed.
-      const exists = this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!);
-      return exists
-        ? { ...parsed, status: null, holds: true, problem: null, lapsed: false }
-        : { ...parsed, status: null, holds: false, problem: `attachment ${parsed.target} is gone`, lapsed: true };
-    }
-    const ticket = parsed.kind === "ticket" && tickets?.find(item => item.identifier === parsed.ref);
-    if (ticket) {
-      const fact = factOf(ticket);
-      // Another workspace's ticket: open, the checkpoint waits on it; not here, it is unknown here.
-      const foreign = ticket.repositoryId !== local;
-      const problem = fact.unavailable === "Not on this computer" ? `${fact.identifier} · ${fact.unavailable}, unknown here`
-        : fact.unavailable ? `${fact.identifier} · ${fact.unavailable}`
-        : fact.done ? null : foreign ? `waits on ${fact.identifier} (${fact.status})` : `${fact.identifier} is ${fact.status}, not done`;
-      return { ...parsed, ref: fact.identifier, status: fact.status, holds: fact.done, problem, lapsed: fact.lapsed };
-    }
-    if (parsed.kind === "ticket" && tickets) {
-      // Do not let an incomplete identity from a previous writer resolve by a reused number.
-      return { ...parsed, status: null, holds: false, problem: `${parsed.ref} · Missing ticket identity`, lapsed: true };
-    }
-    const issue = this.evidenceIssue(parsed.ref!);
-    // A mark cites only what exists, so a cited issue that is gone was there and has lapsed.
-    if (issue === null) return { ...parsed, status: null, holds: false, problem: `${parsed.ref} is not an issue in this workspace`, lapsed: true };
-    if (parsed.kind === "document") {
-      const exists = this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
-        .get(issue.id, parsed.document!.toLowerCase());
-      return exists
-        ? { ...parsed, ref: issue.identifier, status: issue.status, holds: true, problem: null, lapsed: false }
-        : { ...parsed, ref: issue.identifier, status: issue.status, holds: false, problem: `${issue.identifier} has no document "${parsed.document}"`, lapsed: true };
-    }
-    const done = this.store.categoryOf(issue.status) === "done";
-    return {
-      ...parsed,
-      ref: issue.identifier,
-      status: issue.status,
-      holds: done,
-      problem: done ? null : `${issue.identifier} is ${issue.status}, not done`,
-      lapsed: !done && this.leftDoneSince(issue.id, markedAt),
-    };
-  }
-
-  /**
-   * Whether a ticket that is not done now was done at some point since `since`: it then left
-   * done after that instant, and every status change writes a `status_changed` event naming
-   * the status it left. A change in the very millisecond of the mark, and a device without
-   * the event (history it never received), read false: the cautious "does not hold yet".
-   */
-  private leftDoneSince(issueId: string, since: string): boolean {
-    const rows = this.store.stmt("SELECT payload FROM events WHERE issue_id = ? AND kind = 'status_changed' AND created_at > ?")
-      .all(issueId, since) as Array<{ payload: string }>;
-    return rows.some((row) => {
-      const from = (JSON.parse(row.payload) as { from?: unknown }).from;
-      return typeof from === "string" && this.store.categoryOf(from) === "done";
-    });
-  }
-
   /**
    * Each criterion of the milestone as a check reads it now: the stop rules of a goal run
    * read this (`run-store.ts`), and it is the criteria half of every view's `goal`.
    */
-  criteriaCheck(ref: string, readers?: PeerReaders): MilestoneCriteriaCheck {
+  criteriaCheck(ref: string, readers?: PeerReaders): CriteriaCheck {
     this.assertKindConfigured();
     const issue = this.requireMilestone(ref, false);
     const texts = issue.acceptanceCriteria ?? [];
-    const marks = Array.from(heldMarks(this.db, issue.id), ([position, mark]) => ({ position, ...mark }));
-    const { placed, superseded, cleared } = placeCriterionMarks(texts, marks);
-    const ids = texts.length && this.store.labFlagState("coordination").effective ? checkpointIds(issue.id, texts) : [];
-    const reported = [
-      ...cleared.map((mark) => ({ mark, reason: "removed" as const })),
-      ...superseded.map((mark) => ({ mark, reason: "superseded" as const })),
-    ].sort((a, b) => a.mark.position - b.mark.position);
-    const factOf = checkpointFacts(this.store, [...placed.values()].flatMap(mark =>
-      (mark.tickets ?? []).map(ticket => ({ ticket, since: mark.markedAt }))), readers);
-    const local = readStoredRepositoryId(this.db);
-    const judgedAll = texts.map((text, index) => {
-      const mark = placed.get(index + 1) ?? null;
-      const judged = judgeCriterion(index + 1, text, mark, (mark?.evidence ?? []).map(value => this.evidenceItem(value, mark!.markedAt, factOf, mark!.tickets, local)));
-      if (!ids[index]) return judged;
-      const waitingOn = mark?.criterion === text && mark.verdict === "met" && !judged.evidence.some(item => item.lapsed)
-        ? judged.evidence.flatMap(item => item.kind === "ticket" && item.status !== null && !item.holds && item.ref ? [item.ref] : [])
+    const { judged, placed, cleared } = judgeMarks(this.store, texts, heldMarks(this.db, issue.id), readers);
+    if (texts.length === 0 || !this.store.labFlagState("coordination").effective) return criteriaCheck(judged, cleared);
+    const ids = checkpointIds(issue.id, texts);
+    const criteria = judged.map((criterion, index) => {
+      const waitingOn = criterion.marked === "met" && placed.get(criterion.position)!.criterion === criterion.text && !criterion.evidence.some(item => item.lapsed)
+        ? criterion.evidence.flatMap(item => item.kind === "ticket" && item.status !== null && !item.holds && item.ref ? [item.ref] : [])
         : [];
-      return { ...judged, criterionId: ids[index], ...(waitingOn.length ? { waitingOn } : {}) };
+      return { ...criterion, criterionId: ids[index]!, ...(waitingOn.length ? { waitingOn } : {}) };
     });
-    const criteria = ids.length ? this.checkpointLapses(issue.id, texts, ids, judgedAll, placed, readers) : judgedAll;
-    const counts = goalCounts(criteria);
-    return {
-      criteria,
-      counts,
-      met: isGoalMet(counts),
-      ...(reported.length > 0
-        ? {
-            cleared: reported.map(({ mark: { criterion, verdict, markedBy, markedAt }, reason }) => ({ criterion, verdict, markedBy, markedAt, reason })),
-          }
-        : {}),
-    };
+    return criteriaCheck(this.checkpointLapses(issue.id, texts, ids, criteria, placed, readers), cleared);
   }
 
   /** The tickets Verified with each checkpoint position, by portable identity. */
@@ -1284,21 +1145,6 @@ export class MilestoneStore {
       }
     }
     return [...out.values()];
-  }
-
-  /** `<workspace>:<ticket>` names a ticket in a workspace; null when the text is not that form. */
-  private qualifiedTicket(value: string): { identifier: string } | null {
-    const match = /^([A-Za-z0-9][A-Za-z0-9_-]*):([A-Za-z][A-Za-z0-9]*-\d+)$/.exec(value);
-    if (!match) return null;
-    const workspace = match[1]!.toLowerCase();
-    const ticket = checkpointTicket(this.store, match[2]!.toUpperCase());
-    const names = ticket.repositoryId === readStoredRepositoryId(this.db) ? [this.store.slug, this.store.prefix]
-      : withHub(stapleHome(), [] as string[], hub => (hub.prepare("SELECT slug, prefix FROM workspaces WHERE repository_id = ?")
-        .all(ticket.repositoryId) as Array<{ slug: string; prefix: string }>).flatMap(row => [row.slug, row.prefix]));
-    if (!names.some(name => name.toLowerCase() === workspace)) {
-      throw new StapleError("validation", `Evidence ${value}: ${ticket.identifier} is not in ${match[1]}.`, { evidence: value });
-    }
-    return { identifier: ticket.identifier };
   }
 
   /**
@@ -1365,32 +1211,14 @@ export class MilestoneStore {
    */
   markCriterion(ref: string, position: number, input: MarkCriterionInput, actor: string | null): MilestoneView {
     this.assertKindConfigured();
-    if (!(CRITERION_VERDICTS as readonly string[]).includes(input.verdict)) {
-      throw new StapleError("validation", `A criterion's verdict is met, unmet or unknown; got "${String(input.verdict)}".`);
-    }
+    assertVerdict(input.verdict);
     const milestone = this.requireMilestone(ref);
-    const criteria = milestone.acceptanceCriteria ?? [];
-    if (criteria.length === 0) {
-      throw new StapleError(
-        "validation",
-        `${milestone.identifier} has no acceptance criteria to judge; give it some with \`staple milestone set ${milestone.identifier} --criteria "a;b"\`.`,
-        { identifier: milestone.identifier },
-      );
-    }
-    if (!Number.isInteger(position) || position < 1 || position > criteria.length) {
-      throw new StapleError("validation", `${milestone.identifier} has criteria 1 to ${criteria.length}; got ${position}.`, {
-        identifier: milestone.identifier,
-        criteria: criteria.length,
-      });
-    }
+    const criteria = criteriaAt(milestone, position, `staple milestone set ${milestone.identifier} --criteria "a;b"`);
     if (input.criterionId !== undefined) this.store.assertLabFlag("coordination");
     if (input.criterionId !== undefined && checkpointIds(milestone.id, criteria)[position - 1] !== input.criterionId) {
       throw new StapleError("revision_conflict", "Checkpoint changed. Re-read the milestone before marking it.");
     }
-    if (input.evidence !== undefined && (!Array.isArray(input.evidence) || !input.evidence.every(value => typeof value === "string"))) {
-      throw new StapleError("validation", "Evidence must be a list of tickets, documents or notes.");
-    }
-    if (input.note != null && typeof input.note !== "string") throw new StapleError("validation", "Supply a text note.");
+    assertJudgement(input);
     const coordinated = this.store.labFlagState("coordination").effective;
     // Marked met with nothing given, a checkpoint snapshots what its sources hold now.
     const revisions = input.revisions == null
@@ -1399,53 +1227,12 @@ export class MilestoneStore {
     if (revisions === null) {
       throw new StapleError("validation", "Each revision names its source (repository, issue and identifier) and a commit, digest, number or tag.");
     }
-    const tickets: TicketCitation[] = [];
-    const portable = this.store.labFlagState("coordination").effective && readStoredRepositoryId(this.db);
-    const evidence = (input.evidence ?? []).map((value) => value.trim()).filter(Boolean);
-    for (const [index, given] of evidence.entries()) {
-      // A ticket named with its workspace (`fds:FDS-43`) is stored by its number, like any other.
-      const qualified = portable ? this.qualifiedTicket(given) : null;
-      if (qualified) evidence[index] = qualified.identifier;
-      const value = evidence[index]!;
-      // Check foreign numbers before the legacy parser can accept SDK-3+1 as a note.
-      // Saved notes and local provisional numbers keep their original interpretation.
-      if (!portable && this.isReference(value)) {
-        this.store.assertLabFlag("coordination");
-        throw new StapleError("validation", "Run staple init to give this workspace a repository identity.");
-      }
-      const parsed = parseEvidence(value, !!portable);
-      if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") continue;
-      if (parsed.kind === "attachment") {
-        if (!this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!)) {
-          throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
-        }
-        continue;
-      }
-      if (parsed.kind === "ticket" && portable) {
-        const { repositoryId, issueId, identifier } = checkpointTicket(this.store, parsed.ref!);
-        if (identifier !== parsed.ref) {
-          throw new StapleError("not_found", `Evidence ${value} does not match the current ticket number. Use ${identifier} instead.`);
-        }
-        tickets.push({ repositoryId, issueId, identifier });
-        continue;
-      }
-      this.assertLocalRef(parsed.ref!);
-      const issue = this.evidenceIssue(parsed.ref!);
-      if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
-      if (parsed.kind === "document" && !this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
-        throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
-      }
-    }
+    const { evidence, tickets } = citeEvidence(this.store, input.evidence ?? []);
     const followUp = input.followUp ?? null;
     if (followUp !== null && input.verdict !== "unmet") {
       throw new StapleError("validation", "A follow-up ticket is for an unmet criterion; mark it unmet.");
     }
-    if (input.verdict === "met" && evidence.length === 0) {
-      throw new StapleError(
-        "validation",
-        `A met criterion needs evidence: --evidence <ticket, ticket:document, URL, attachment:<id>, revision:<ticket>@<revision>, or text> (${milestone.identifier} criterion ${position}).`,
-      );
-    }
+    assertMetEvidence(milestone, position, input.verdict, evidence);
     const text = criteria[position - 1]!;
     if (coordinated && input.verdict === "unmet" && !input.note?.trim()) {
       // Reopening a met checkpoint says why, so whoever met it can see what changed.
@@ -1474,7 +1261,8 @@ export class MilestoneStore {
           criterion: { position, text },
         });
         evidence.push(child.identifier);
-        if (portable) tickets.push({ repositoryId: portable, issueId: child.id, identifier: child.identifier });
+        const repositoryId = coordinated ? readStoredRepositoryId(this.db) : null;
+        if (repositoryId) tickets.push({ repositoryId, issueId: child.id, identifier: child.identifier });
       }
       const mark = criterionMarkValue({
         criterion: text,
@@ -1487,27 +1275,11 @@ export class MilestoneStore {
         runId: run?.id ?? null,
         markedAt: this.journal.mutationAt(),
       });
-      // Each mark stored where it reads first, so this one cannot land on a mark judged
-      // elsewhere by an old position (`placeMarksBeforeMark`); the moves journal with it.
-      const placedFields = placeMarksBeforeMark(this.db, milestone.id, criteria, position);
-      writeCriterionMark(this.db, milestone.id, position, mark);
+      storeMark(this.store, milestone.id, criteria, position, mark, actor ?? null);
       // A mark is a change to the milestone, and says when, as a date edit does: the row diff
       // carries `updatedAt` with it, so a device hydrating from the log holds the same time.
       this.ensureMeta(milestone.id, mark.markedAt);
       this.store.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(mark.markedAt, milestone.id);
-      /**
-       * The mark replicates as one field of the milestone (`criterion<n>`, see
-       * `criterionMarkField`): a field of an entity the protocol already carries, so no new
-       * entity and no protocol change. The run it names is this machine's; the id travels as
-       * a label and is never looked up elsewhere.
-       */
-      this.journal.record({
-        entity: "milestone",
-        entityId: milestone.id,
-        verb: "update",
-        payload: { ...placedFields, [criterionMarkField(position)]: mark },
-        actor: actor ?? null,
-      });
       // The event names no issue: it is this device's note of the judgement, never transported.
       insertEvent(this.db, {
         kind: "milestone_criterion_marked",

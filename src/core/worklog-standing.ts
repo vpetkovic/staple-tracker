@@ -43,7 +43,25 @@ export interface WorklogStanding {
 export function holderWorklog(store: WorkspaceStore, ref: string, actor: string | null | undefined): WorklogStanding | null {
   const issue = store.getIssue(ref);
   if (!actor || issue.checkoutAgent !== actor || !issue.checkoutAt) return null;
-  return standingOf(store, issue, issue.checkoutAt);
+  return standingOf(store, issue, issue.checkoutAt, store.claimActivity(issue.identifier)?.lastActivityAt ?? null);
+}
+
+/**
+ * The same standing from what every device holds alike: comments, documents, attempts and flow
+ * records. A heartbeat and an event are this computer's own, so a gate, whose verdict others have to
+ * reach too, does not go by them.
+ */
+export function sharedWorklog(store: WorkspaceStore, issueId: string): Pick<WorklogStanding, "state" | "writtenAt"> | null {
+  const issue = store.getIssue(issueId);
+  if (!issue.checkoutAgent || !issue.checkoutAt) return null;
+  const { at } = store.stmt(`SELECT MAX(at) AS at FROM (
+      SELECT MAX(created_at) AS at FROM comments WHERE issue_id = ?1 AND author = ?2
+      UNION ALL SELECT MAX(created_at) FROM document_revisions WHERE issue_id = ?1 AND author = ?2
+      UNION ALL SELECT MAX(at) FROM flow_records WHERE issue_id = ?1 AND actor = ?2
+      UNION ALL SELECT MAX(t.at) FROM attempts a JOIN attempt_transitions t ON t.attempt_id = a.id WHERE a.issue_id = ?1 AND a.agent = ?2
+    )`).get(issue.id, issue.checkoutAgent) as { at: string | null };
+  const { state, writtenAt } = standingOf(store, issue, issue.checkoutAt, at);
+  return { state, writtenAt };
 }
 
 /**
@@ -55,7 +73,7 @@ export function worklogNudge(store: WorkspaceStore, ref: string, actor: string |
   return standing === null || standing.state === "current" ? {} : { worklog: standing };
 }
 
-function standingOf(store: WorkspaceStore, issue: Issue, tenureSince: string): WorklogStanding {
+function standingOf(store: WorkspaceStore, issue: Issue, tenureSince: string, lastActivityAt: string | null): WorklogStanding {
   let document: ReturnType<WorkspaceStore["getDocument"]> | null = null;
   try {
     document = store.getDocument(issue.id, WORKLOG_KEY);
@@ -63,7 +81,6 @@ function standingOf(store: WorkspaceStore, issue: Issue, tenureSince: string): W
     if (!(error instanceof StapleError && error.code === "not_found")) throw error;
   }
   const writtenAt = document?.createdAt ?? null;
-  const lastActivityAt = store.claimActivity(issue.identifier)?.lastActivityAt ?? null;
   const state: WorklogState =
     document === null || !(Date.parse(document.createdAt) >= Date.parse(tenureSince))
       ? "missing"

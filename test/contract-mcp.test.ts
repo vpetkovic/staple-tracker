@@ -343,7 +343,7 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 121 tools with these annotations and output schemas", async () => {
+  it("exposes exactly these 123 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -412,6 +412,7 @@ describe("tool inventory", () => {
       { name: "source_change", annotations: { title: "See what changed", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "answer_source", annotations: { title: "Answer source review", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "check_flow_gate", annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "record_flow_evidence", annotations: { title: "Record flow evidence", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
       { name: "reconcile_reviews", annotations: { title: "Reconcile source reviews", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       {
         name: "update_task",
@@ -867,6 +868,18 @@ describe("tool inventory", () => {
           readOnlyHint: false,
           destructiveHint: false,
           idempotentHint: false,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      {
+        // Any issue's criterion. No follow-up, so marking again only replaces the mark.
+        name: "mark_criterion",
+        annotations: {
+          title: "Mark criterion",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
           openWorldHint: false,
         },
         hasOutputSchema: true,
@@ -2204,6 +2217,8 @@ describe("tool response shapes (31/31)", () => {
       "verify_source",
       // Exercised over stdio in phase4-review-tasks-cli-mcp.test.ts.
       "source_change", "answer_source", "check_flow_gate", "reconcile_reviews", "relate",
+      // Pinned in test/flow-evidence-surfaces.test.ts, against `staple flow review|evidence|finding --json`.
+      "record_flow_evidence",
       "update_task",
       "set_estimate",
       // Pinned in test/ticket-pull-requests-surfaces.test.ts, against `staple branch --json`.
@@ -2294,6 +2309,8 @@ describe("tool response shapes (31/31)", () => {
       "reset_idea_baseline",
       // Goal mode: pinned in test/milestone-goal-surfaces.test.ts against `milestone criterion --json`.
       "mark_milestone_criterion",
+      // Pinned in test/ticket-criterion-marks-surfaces.test.ts against `criteria --mark --json`.
+      "mark_criterion",
       "get_setting",
       "set_setting",
       // STA-168: the seven queue tools are pinned in test/queue-surfaces.test.ts,

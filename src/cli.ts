@@ -23,7 +23,7 @@ import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { findWorkspaceDb, resolveWorkspace } from "./core/workspace.js";
 import { type NormalizedArgv, normalizeArgv } from "./cli-global-flags.js";
-import { assertNotReservedActor } from "./core/milestones.js";
+import { MILESTONE_KIND, assertNotReservedActor } from "./core/milestones.js";
 import { renderInstructions } from "./core/instructions.js";
 import { ATTEMPT_END_OPTIONS, ATTEMPT_OPEN_OPTIONS, attemptOptionsFrom, withAttempt } from "./commands/attempt.js";
 import { attemptLine } from "./commands/attempts.js";
@@ -77,7 +77,7 @@ import {
   type StapleEvent,
 } from "./core/types.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates, type CoordinationFlowGateBlock } from "./core/coordination/flow-gates.js";
-import { reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
+import { markAnyCriterion, reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
 import { retractAction } from "./core/coordination/retract.js";
 import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
@@ -88,7 +88,9 @@ import { readConnection } from "./core/cloud/connection.js";
 import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
-import { attachHolderSession } from "./core/session-identity.js";
+import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
+import { criteriaMarks, criterionLine, type CriteriaCheck } from "./core/criterion-marks.js";
+import type { CriterionVerdict } from "./core/milestone-goal.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 
 /**
@@ -488,6 +490,17 @@ function criteriaVerbEdit(values: { set?: string; add?: string[]; rm?: string[];
   });
   if (removeCriteria !== undefined && removeCriteria.length === 0) throw new StapleError("validation", "staple criteria --rm needs a position.");
   return { ...(add.length > 0 ? { addCriteria: add } : {}), ...(removeCriteria === undefined ? {} : { removeCriteria }) };
+}
+
+const CRITERIA_USAGE =
+  'staple criteria <ref> [--set "a;b" | --clear | --rm 2,3 --add "c" | --mark N met|unmet|unknown [--evidence E]... [-m note]]';
+
+/** Marked criteria as `staple criteria` and `staple show` print them, and any mark that counts for nothing. */
+function marksLines(marks: CriteriaCheck): string[] {
+  return [
+    ...marks.criteria.map((criterion) => criterionLine(criterion) + (criterion.note ? `  - ${criterion.note}` : "")),
+    ...(marks.cleared ?? []).map((mark) => `  cleared: ${mark.markedBy}'s ${mark.verdict} mark on "${mark.criterion}" (${mark.reason === "removed" ? "the criterion was removed" : "a later mark replaced it"})`),
+  ];
 }
 
 /** Criteria numbered as `staple criteria --rm` names them. */
@@ -1206,6 +1219,7 @@ Workspace
               config.json); a person's decision only, agents read experiments
   flow [list|show|versions|diff|moves] ...    the process agents follow on a ticket: every flow,
               one of them, or the one a ticket follows (staple flow --help)
+  flow gates <ref>    what a ticket on a flow still needs to leave its stage
   flow duplicate|draft|discard|propose <flow> ...
               write a draft, or propose a version for a person to publish
   flow publish|restore|adopt|dismiss|scope|remove <flow> ... --person
@@ -1271,7 +1285,8 @@ Tasks
   ls [--status s1,s2] [--kind k1,k2] [--assignee A] [-q text] [--all] [--mine]
               --mine: in a shared workspace, leave out work assigned to another
               member (yours, unassigned and agents' stay) and say how much it hid
-  show <ref> [--comments-before N]      context with the newest 20 comments or an earlier page
+  show <ref> [--comments-before N] [--records-before N]
+              context with the newest 20 comments and flow records, or an earlier page of either
   tree [ref]                            subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
               of each named issue, side by side, with no tree dump: every planned
@@ -1347,6 +1362,18 @@ Flow
               --branch, record the branch too. The holder's moves out of
               active work (but cancel) and release are refused until it is
               current. See staple checkpoint --help
+  flow review <ref> --verdict pass|changes --reviewer <id> --findings N [-m TEXT]
+              record a review of the ticket's work; anyone may, not only its
+              holder. Prints the review's id, which its findings name
+  flow evidence <ref> --command TEXT --exit N --summary TEXT
+              record a check that was run and what it returned
+  flow finding <ref> --review <id> --n K --disposition D [--ticket REF] [-m TEXT]
+              record how finding K of that review was answered. D: fix-here,
+              blocker, follow-up, independent or note-only; the middle three may
+              name the ticket it was filed as. Answered again, it is another
+              record. All three are stamped with what the environment says of
+              the agent session writing them, hashed: a guard against accidental
+              self-review, not proof. staple show lists them
   release <ref> [--agent A] [--if-stale <dur>]
               give a claim back -> todo; --if-stale frees a claim whose holder
               has been silent at least <dur> (any caller)
@@ -1376,8 +1403,13 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               edit the acceptance criteria instead of recreating the ticket: --set
               replaces them, --rm removes by position (as listed now), then --add
               appends (repeatable; ";" splits). No flag lists them numbered. A
-              milestone criterion's mark follows its words; one removed is cleared,
-              and the output says so
+              criterion's mark follows its words; one removed is cleared, and the
+              output says so
+  criteria <ref> --mark N met|unmet|unknown [--evidence E]... [-m note] [--agent A]
+              judge criterion N, as listed. met needs evidence: a ticket (it counts
+              while done), <ref>:<document key>, attachment:<id>, an https URL or
+              text; repeat --evidence for more. show and get_task then carry what
+              each mark is still worth. On a milestone it is milestone criterion
   move <ref> --parent REF | --none [--agent A]
               move a ticket and everything under it to another parent, or to the
               top level; a loop, the depth cap, an idea and the tree of a pending
@@ -2046,18 +2078,24 @@ async function main() {
     case "show": {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" } },
+        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, "records-before": { type: "string" } },
       });
       const ref = requireRef(positionals[0], "show");
-      const raw = values["comments-before"];
-      if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
-        throw new StapleError("validation", "--comments-before requires a positive integer");
-      }
+      const before = (flag: "comments-before" | "records-before"): number | undefined => {
+        const raw = values[flag];
+        if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
+          throw new StapleError("validation", `--${flag} requires a positive integer`);
+        }
+        return raw === undefined ? undefined : Number(raw);
+      };
+      const commentsBefore = before("comments-before");
+      const recordsBefore = before("records-before");
       const { store } = getStore(values);
       await primeReviewContext(store, ref);
       const ctx = store.context(ref, {
         runId: instructionRunId(store, ref, values.run),
-        commentsBefore: raw === undefined ? undefined : Number(raw),
+        commentsBefore,
+        recordsBefore,
       });
       const dependencies = store.agentContextCoordination(ctx.issue);
       if (values.json) {
@@ -2212,8 +2250,9 @@ async function main() {
       }
       if (i.description) console.log(`\n${i.description}`);
       if (i.acceptanceCriteria?.length) {
-        console.log("\nacceptance criteria:");
-        for (const c of i.acceptanceCriteria) console.log(`  - ${c}`);
+        const marks = ctx.criteriaMarks;
+        console.log(`\nacceptance criteria:${marks ? ` ${marks.counts.met}/${marks.counts.total} met` : ""}`);
+        for (const text of marks ? marksLines(marks) : i.acceptanceCriteria.map((c) => `  - ${c}`)) console.log(text);
       }
       if (ctx.instructions.length > 0) {
         console.log("\ninstructions (follow these while you work it):");
@@ -2304,6 +2343,14 @@ async function main() {
           console.log(`  ${file.filename}  ${file.mediaType}  ${file.size}  ${file.byteSync}  ${file.sha256}`);
         }
       }
+      if (ctx.flowRecords) {
+        const { recordLines } = await import("./commands/flow-records.js");
+        const lines = recordLines(ctx.flowRecords);
+        const { page } = ctx.flowRecords;
+        console.log(page ? `\nreviews and checks ${page.before + 1}–${page.before + lines.length} of ${page.total}:` : "\nreviews and checks:");
+        if (page?.before) console.log(`  Older ones: rerun with --records-before ${page.before}`);
+        console.log(lines.join("\n"));
+      }
       if (ctx.comments.length) {
         const page = ctx.commentPage;
         console.log(page ? `\ncomments ${page.before + 1}–${page.before + ctx.comments.length} of ${page.total}:` : "\ncomments:");
@@ -2382,6 +2429,7 @@ async function main() {
          */
         overrideReason: values.override === true ? (values.message ?? "") : undefined,
         attempt: attemptOptionsFrom(values),
+        stamp: () => sessionStamp(),
       });
       const instructions = store.instructions(issue.id);
       const nudge = worklogNudge(store, issue.identifier, issue.checkoutAgent);
@@ -2748,22 +2796,46 @@ async function main() {
           add: { type: "string", multiple: true },
           rm: { type: "string", multiple: true },
           clear: { type: "boolean" },
+          mark: { type: "string", multiple: true },
+          evidence: { type: "string", multiple: true },
+          note: { type: "string", short: "m" },
         },
       });
       const ref = requireRef(positionals[0], "criteria");
-      if (positionals.length > 1) {
-        throw new StapleError("validation", `usage: staple criteria <ref> [--set "a;b" | --clear | --rm 2,3 --add "c"] (unexpected argument "${positionals[1]}")`);
+      const marking = values.mark !== undefined;
+      if (positionals.length > (marking ? 2 : 1)) {
+        throw new StapleError("validation", `usage: ${CRITERIA_USAGE} (unexpected argument "${positionals[marking ? 2 : 1]}")`);
+      }
+      const edit = criteriaVerbEdit(values);
+      if (!marking && (values.evidence !== undefined || values.note !== undefined)) {
+        throw new StapleError("validation", `--evidence and --note go with a mark; usage: ${CRITERIA_USAGE}`);
       }
       const { store } = getStore(values);
-      const edit = criteriaVerbEdit(values);
+      let marks: CriteriaCheck | null = null;
+      if (marking) {
+        if (edit !== null) throw new StapleError("validation", "Mark a criterion or edit the list, not both in one call: an edit renumbers it.");
+        if (values.mark!.length > 1) throw new StapleError("validation", `One mark at a time; usage: ${CRITERIA_USAGE}`);
+        const position = values.mark![0]!.trim();
+        const verdict = positionals[1];
+        if (!/^\d+$/.test(position) || verdict === undefined) {
+          throw new StapleError("validation", `--mark takes the criterion's number and a verdict, as in --mark 2 met; usage: ${CRITERIA_USAGE}`);
+        }
+        marks = await markAnyCriterion(store, ref, Number(position), { verdict: verdict as CriterionVerdict, evidence: values.evidence ?? [], note: values.note ?? null }, agentName(values.agent));
+      }
       if (edit === null) {
-        // No edit: the list as it stands, numbered as --rm names it.
+        // The list as it stands, numbered as --rm and --mark name it, with the marks once there are any.
         const issue = store.getIssue(ref);
+        if (!marking) {
+          // A milestone's marks weigh its checkpoints, as `milestone show` does.
+          if (issue.kind === MILESTONE_KIND) await primeReviewContext(store);
+          marks = criteriaMarks(store, issue);
+        }
         if (values.json) {
-          outJson({ identifier: issue.identifier, acceptanceCriteria: issue.acceptanceCriteria ?? [] });
+          outJson({ identifier: issue.identifier, acceptanceCriteria: issue.acceptanceCriteria ?? [], ...(marks ? { criteriaMarks: marks } : {}) });
           break;
         }
-        console.log(criteriaLines(issue.acceptanceCriteria ?? []).join("\n") || `${issue.identifier} has no acceptance criteria.`);
+        if (marks) for (const text of marksLines(marks)) console.log(text);
+        else console.log(criteriaLines(issue.acceptanceCriteria ?? []).join("\n") || `${issue.identifier} has no acceptance criteria.`);
         break;
       }
       const { issue, criteriaChange } = store.updateIssueResult(ref, edit, agentName(values.agent));
@@ -4041,10 +4113,16 @@ async function main() {
       break;
     }
 
-    /** `staple flow`: flows, their drafts, versions and proposals (src/commands/flow.ts). */
+    /**
+     * `staple flow`: flows, their drafts, versions and proposals (src/commands/flow.ts), and a
+     * ticket's reviews, checks and findings (src/commands/flow-records.ts).
+     */
     case "flow": {
+      const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
+      const [verb = "", ...args] = rest;
+      if (isFlowRecordVerb(verb) && !asksForHelp(args)) return runFlowRecordCommand(verb, args);
       const { runFlowCommand } = await import("./commands/flow.js");
-      runFlowCommand(rest);
+      await runFlowCommand(rest);
       break;
     }
 
