@@ -11,7 +11,7 @@ import { voidedSql } from "./visibility.js";
 import { readRegistered } from "./workspace-tickets.js";
 
 type StoredReference = ReturnType<typeof milestoneReferences>[number];
-type Ticket = { id: string; identifier: string; kind: string; title: string; status: string; parent_id: string | null; hidden: number };
+type Ticket = { id: string; identifier: string; kind: string; title: string; status: string; parent_id: string | null; hidden?: number };
 export interface MilestoneReference extends StoredReference {
   workspace: string | null;
   title: string | null;
@@ -77,8 +77,8 @@ export function milestoneGroups(store: WorkspaceStore, owner: string, members: S
       for (const row of rows) cache.set(row.id, row);
     }
     function ticket(id: string) {
-      // Only ancestors outside the membership need a separate lookup.
-      if (db && !cache.has(id)) cache.set(id, stmt(db, `SELECT id, identifier, title, kind, status, parent_id, ${voidedSql(db)} AS hidden FROM issues WHERE id = ?`).get(id) as Ticket | undefined);
+      // Only ancestors outside the membership need a separate lookup: every reference, voided or not, was read above.
+      if (db && !cache.has(id)) cache.set(id, stmt(db, "SELECT id, identifier, title, kind, status, parent_id FROM issues WHERE id = ?").get(id) as Ticket | undefined);
       return cache.get(id);
     }
     for (const stream of configured) {
