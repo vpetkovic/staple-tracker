@@ -450,6 +450,34 @@ function problemsIn(store: WorkspaceStore, stored: string): FlowProblem[] {
   return validateFlow(flow, flowContext(store));
 }
 
+function stageIdsIn(stored: string): string[] {
+  try {
+    return parseFlow(stored).stages.map(({ id }) => id).filter(Boolean);
+  } catch (error) {
+    if (error instanceof FlowFormatError) return [];
+    throw error;
+  }
+}
+
+/**
+ * A stage that was removed does not come back as another one under its old id: the tickets still at it on
+ * an older version would be moved to the new one as if it were the same. `carried` are the versions the text
+ * takes its stages from, the one in effect aside. A text begun before the first version takes from none.
+ */
+function assertNoStageReused(store: WorkspaceStore, flow: Held, stored: string, baseVersionId: string | null, ...carried: Array<string | undefined>): void {
+  if (baseVersionId === null) return;
+  const versions = versionsOf(store, flow).map(({ versionId, number, current, stored: text }) => ({ versionId, number, kept: current || versionId === baseVersionId || carried.includes(versionId), ids: stageIdsIn(text) }));
+  const kept = new Set(versions.filter((version) => version.kept).flatMap(({ ids }) => ids));
+  for (const { id, name } of parsed(stored).stages) {
+    const last = kept.has(id) ? undefined : versions.filter(({ ids }) => ids.includes(id)).sort((a, b) => b.number - a.number)[0];
+    if (last) {
+      throw new StapleError("validation", `The stage "${name}" has the id "${id}", which a stage of v${last.number} had before it was removed. Give it a new id: a ticket still at the old one would be moved to it as if they were the same.`, {
+        flowId: flow.id, stage: id, versionId: last.versionId, field: "stored",
+      });
+    }
+  }
+}
+
 // ------------------------------------------------------------------------ writes
 
 function written(store: WorkspaceStore, action: Command["action"], flowId: string, by: FlowActor, more: Record<string, unknown> = {}) {
@@ -458,8 +486,8 @@ function written(store: WorkspaceStore, action: Command["action"], flowId: strin
   return { flow, ...more };
 }
 
-const draftOf = (store: WorkspaceStore, stored: string, baseVersionId: string | null, { actor, person }: FlowActor) =>
-  ({ stored, baseVersionId, author: actor, person: !!person, savedAt: store.journal.mutationAt() });
+const draftOf = (store: WorkspaceStore, stored: string, baseVersionId: string | null, { actor, person }: FlowActor, restored?: string) =>
+  ({ stored, baseVersionId, author: actor, person: !!person, savedAt: store.journal.mutationAt(), ...(restored === undefined ? {} : { restored }) });
 
 /**
  * Saved with whatever problems it has: only publishing refuses them. Its base is the head the writer read,
@@ -470,7 +498,10 @@ function saveDraft(store: WorkspaceStore, flow: Held, command: Command, by: Flow
   assertRevision(flow, command);
   assertOwnDraft(flow, by);
   const base = command.baseVersion === undefined ? flow.headVersionId : command.baseVersion.trim().toLowerCase() === "none" ? null : oneVersion(store, flow, command.baseVersion).versionId;
-  updateFlow(store, flow.id, { draft: draftOf(store, stored, base, by) }, by.actor);
+  // What a person restored into the draft is still there to be changed.
+  const restored = flow.draft?.restored;
+  assertNoStageReused(store, flow, stored, base, restored);
+  updateFlow(store, flow.id, { draft: draftOf(store, stored, base, by, restored) }, by.actor);
   return { ...written(store, "draft", flow.id, by), problems: problemsIn(store, stored) };
 }
 
@@ -487,7 +518,7 @@ function restore(store: WorkspaceStore, flow: Held, command: Command, by: FlowAc
   const { stored, versionId, number } = oneVersion(store, flow, needed(command, "version"));
   assertRevision(flow, command);
   assertMayReplace(flow, command);
-  updateFlow(store, flow.id, { draft: draftOf(store, stored, flow.headVersionId, by) }, by.actor);
+  updateFlow(store, flow.id, { draft: draftOf(store, stored, flow.headVersionId, by, versionId) }, by.actor);
   return { ...written(store, "restore", flow.id, by, { version: { versionId, number } }), problems: problemsIn(store, stored) };
 }
 
@@ -525,6 +556,7 @@ function propose(store: WorkspaceStore, flow: Held, command: Command, by: FlowAc
   const stored = canonical(store, needed(command, "stored"));
   const note = noteIn(command);
   const baseVersionId = command.baseVersion === undefined ? flow.headVersionId : oneVersion(store, flow, command.baseVersion).versionId;
+  assertNoStageReused(store, flow, stored, baseVersionId);
   if (baseVersionId === flowVersionId(stored)) throw new StapleError("validation", "The proposal says what its base version already says.", { field: "stored" });
   const proposal = addFlowProposal(store, { flowId: flow.id, baseVersionId, stored, note }, by.actor);
   return { ...written(store, "propose", flow.id, by, { proposalId: proposal.id, note }), proposal: proposalView(store, flow, proposal) };
@@ -535,6 +567,7 @@ function adopt(store: WorkspaceStore, flow: Held, command: Command, by: FlowActo
   const proposal = findProposal(store, flow, needed(command, "proposal"));
   assertRevision(flow, command);
   assertMayReplace(flow, command);
+  assertNoStageReused(store, flow, proposal.stored, flow.headVersionId);
   updateFlow(store, flow.id, { draft: draftOf(store, proposal.stored, flow.headVersionId, by) }, by.actor);
   decideFlowProposal(store, proposal.id, "adopted", null, by.actor);
   return { ...written(store, "adopt", flow.id, by, { proposalId: proposal.id }), problems: problemsIn(store, proposal.stored) };
@@ -564,6 +597,8 @@ function publish(store: WorkspaceStore, flow: Held, command: Command, by: FlowAc
     });
   }
   if (flowVersionId(next.stored) === flow.headVersionId) throw new StapleError("validation", "This says what the published version already says.", { flowId: flow.id });
+  // A draft can come from another device, so what its save refuses is refused here too.
+  assertNoStageReused(store, flow, next.stored, next.baseVersionId, proposal ? undefined : flow.draft?.restored);
   const problems = problemsIn(store, next.stored);
   if (problems.length) throw new StapleError("validation", `Not published: ${problems.map((problem) => problem.message).join(" ")}`, { flowId: flow.id, problems });
 

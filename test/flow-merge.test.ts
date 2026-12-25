@@ -42,9 +42,11 @@ it("adds and removes the stages either did", () => {
   // The way to the stage that went leads nowhere until a person says where.
   expect(at(flow, "build").outcomes[0]!.to).toBeNull();
   expect(clashes).toEqual([]);
-  // One went and the other changed it: the draft's word stands, and is said.
-  const kept = mergeFlows(oneLine, told("checks", "Changed"), without("checks", oneLine));
-  expect([ids(kept.flow).includes("checks"), kept.clashes]).toEqual([true, [{ stage: "checks", message: "The newer version removed Checks, which the draft changed. The draft's is kept." }]]);
+  // One went and the other changed it: the draft's word stands, and is said. It is a new stage, so it has a new id.
+  const kept = mergeFlows(oneLine, told("checks", "Changed"), without("checks", oneLine), ["checks-2"]);
+  expect(ids(kept.flow)).toEqual(["start", "build", "checks-3", "review", "approval", "finished"]);
+  expect(at(kept.flow, "build").outcomes[0]!.to).toBe("checks-3");
+  expect(kept.clashes).toEqual([{ stage: "checks-3", message: "The newer version removed Checks, which the draft changed. The draft's is kept, as a new stage." }]);
   const gone = mergeFlows(oneLine, without("checks", oneLine), told("checks", "Changed"));
   expect([ids(gone.flow).includes("checks"), gone.clashes[0]!.stage]).toEqual([false, null]);
 });

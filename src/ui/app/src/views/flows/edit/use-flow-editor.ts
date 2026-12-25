@@ -308,7 +308,7 @@ export function useFlowEditor({ active, workspace, detail, context, stage, onCha
       },
       update(base) {
         const was = latest.current!;
-        const merged = mergeFlows(base ?? { ...was.now.flow, stages: [], fields: {} }, was.now.flow, published!);
+        const merged = mergeFlows(base ?? { ...was.now.flow, stages: [], fields: {} }, was.now.flow, published!, context.stageIds);
         write({ ...was, now: { flow: merged.flow, base: headOf(detail) }, past: [...was.past, was.now], future: [], step: null });
         setClashes(merged.clashes);
       },
