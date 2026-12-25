@@ -179,6 +179,15 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
       }
       throw new Error(`Tab never got to ${selector}`);
     };
+    /** From an open list, by the first letters of its name. */
+    const pick = async (name: string) => {
+      await press("Enter");
+      await page.locator('[role="option"]').first().waitFor();
+      await page.keyboard.type(name.slice(0, 3));
+      await page.locator('[role="option"][data-highlighted]', { hasText: name }).waitFor();
+      await press("Enter");
+      await page.locator('[role="option"]').first().waitFor({ state: "detached" });
+    };
     await page.locator('[data-flow-stage="build"]').waitFor();
     await press("e");
     await editing(page).waitFor();
@@ -198,21 +207,19 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await page.keyboard.type("Say what changed.");
     // A way out: its kind from a menu, its target from a select.
     await tabTo('[data-field="outcomes"] > button');
-    await press("Enter", "Enter");
+    await press("Enter");
+    await page.locator('[role="menuitem"][data-highlighted]').waitFor();
+    await press("Enter");
     const form = page.locator("[data-outcome-form]");
     await form.waitFor();
     await tabTo('[data-field="to"] [role="combobox"]');
-    await press("Enter");
-    await page.keyboard.type("Che");
-    await press("Enter");
+    await pick("Checks");
     await soon(() => form.innerText()).toContain("Write the docs → Checks");
     // And the build goes to it.
     await page.locator('[data-flow-stage="build"]').focus();
     await press("Enter");
     await tabTo("[data-goes-to]");
-    await press("Enter");
-    await page.keyboard.type("Wri");
-    await press("Enter");
+    await pick("Write the docs");
     await soon(() => problems(page)).toBe("0");
     await press("Control+s");
     await soon(() => detailOf(store).draft?.problems).toEqual([]);
