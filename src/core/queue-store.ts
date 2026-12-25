@@ -593,7 +593,7 @@ export class QueueStore {
    */
   private unestimatedLeaves(issueId: string): string[] {
     // `nodes()` and the estimates in one scan of `issues`.
-    const rows = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, estimated_seconds FROM issues WHERE ${visibleSql(this.db)}`)
+    const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, estimated_seconds FROM issues")
       .all() as unknown as Array<IssueNode & { estimated_seconds: number | null }>;
     const nodes = new Map<string, IssueNode>();
     const estimates = new Map<string, number | null>();

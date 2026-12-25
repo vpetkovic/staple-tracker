@@ -616,7 +616,7 @@ costs no statement of its own, and none writes its own `voided_at IS NULL`.
 - **Always on.** It never asks whether the `retraction` experiment is on. Turning that off
   brings nothing back.
 - **Left out of** lists and searches, the tree, graphs and boards, the inbox, attention, the
-  queue (plan, effective order, scopes, estimates asked for) and gate checklists; of what is
+  queue (plan, effective order, scopes) and gate checklists; of what is
   read with another ticket: its ancestors, children, blockers, dependents, findings and origin,
   sparked ideas, timing, branch and pull requests; of the instructions a ticket inherits (a
   voided ancestor is passed over, the one above it still reaches); of milestones (members,

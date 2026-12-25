@@ -7,6 +7,7 @@ import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { milestoneReferences } from "../src/core/cloud/coordination.js";
 import { readStoredRepositoryId, repositoryManifestPath, workspaceIdentityDir, writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import type { WorkspaceStore } from "../src/core/store.js";
+import { referenceCandidate } from "../src/core/workspace-tickets.js";
 import { Hub } from "../src/core/hub.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
@@ -324,6 +325,7 @@ it("drops a ticket its own workspace voided, and refuses to tie anything new to 
   a.store.updateIssue(goal, { acceptanceCriteria: ["Published"] }, "sam");
   ms.markCriterion(goal, 1, { verdict: "met", evidence: [item.identifier] }, "sam");
   expect(checkpoint().evidence).toMatchObject([{ status: "in_progress" }]);
+  expect(referenceCandidate(a.store, item.identifier)?.issue.id).toBe(item.id);
   // As its own workspace leaves it. That void could not reach the reference here.
   other.db.prepare("UPDATE issues SET status = 'cancelled', checkout_agent = NULL, voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE id = ?").run(item.id);
 
@@ -332,6 +334,7 @@ it("drops a ticket its own workspace voided, and refuses to tie anything new to 
   expect(view.streams?.flatMap((stream) => stream.members)).toEqual([kept.identifier]);
   expect(checkpoint().evidence).toMatchObject([{ status: null, holds: false }]);
   expect(milestoneReferences(a.store.db, goal)).toHaveLength(2);
+  expect(referenceCandidate(a.store, item.identifier)).toBeNull();
   const second = release(a.store, "Second");
   expect(() => ms.addMember(second, item.identifier, {}, "sam")).toThrow(/is voided in fds/);
   // The leftover is still there to take away.
