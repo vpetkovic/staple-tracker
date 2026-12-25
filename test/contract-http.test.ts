@@ -967,6 +967,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
        * `test/phase4-http-api.test.ts` pins both.
        */
       "/api/retract",
+      // Taking back everything one actor wrote, and what that would take: behind the `retraction` experiment (test/actor-retraction-surfaces.test.ts).
+      "/api/retract-actor",
+      "/api/retract-actor/preview",
       "/api/retractable",
       "/api/revisions",
       /**

@@ -32,12 +32,14 @@ export function changeLines(items: readonly ActorChange[]): string[] {
 /** What a document goes back to: `reverts to revision 2 by Mira Lane`. */
 export const documentInverse = (doc: Pick<RetractedDocumentItem, "to" | "toAuthor">): string => (doc.to === null ? "retracted" : `reverted to revision ${doc.to}${doc.toAuthor === null ? "" : ` by ${doc.toAuthor}`}`);
 
-function section(title: string, lines: readonly string[]): string[] {
-  return lines.length === 0 ? [] : [title, ...lines.map((line) => `  ${line}`)];
+/** A heading over its lines; nothing without any, and no more of them than `listed`. */
+function section(title: string, lines: readonly string[], listed = Infinity): string[] {
+  if (lines.length === 0) return [];
+  return [title, ...lines.slice(0, listed).map((line) => `  ${line}`), ...(lines.length > listed ? [`  … and ${lines.length - listed} more`] : [])];
 }
 
 /** Everything taken back, by kind, each with its inverse; and, once done, how each comes back. */
-function itemLines(preview: Omit<ActorRetractionPreview, "blockers" | "fingerprint">, done: boolean): string[] {
+function itemLines(preview: Omit<ActorRetractionPreview, "blockers" | "fingerprint">, done: boolean, listed?: number): string[] {
   const back = (restore: string): string => (done ? `  · back with ${restore}` : "");
   const records = preview.records.reduce((sum, item) => sum + item.records.length, 0);
   return [
@@ -47,6 +49,7 @@ function itemLines(preview: Omit<ActorRetractionPreview, "blockers" | "fingerpri
             ...recordLines(item.records).map((line, at) => (at === 0 ? `${line.trimStart()}${back(item.restore)}` : line)),
             ...item.others.map((other) => `  ${other.identifier} is ${other.createdBy ?? "somebody"}'s, and goes with it`),
           ]),
+      listed,
     ),
     ...preview.scaffolds.flatMap((item) => [
       ...section(`Scaffold undone: ${item.identifier} "${item.title}", ${plural(item.records.length, "task")} voided`, [
@@ -55,44 +58,48 @@ function itemLines(preview: Omit<ActorRetractionPreview, "blockers" | "fingerpri
         ...item.removes,
         ...item.keeps,
         `The tasks do not come back; scaffolding again makes them afresh: ${item.restore}`,
-      ]),
+      ], listed),
     ]),
     ...section(
       `Retracted: ${plural(preview.comments.length, "comment")}`,
       preview.comments.map((item) => `${item.identifier.padEnd(9)} ${item.at.slice(0, 16)}  ${oneLine(item.excerpt)}${item.warning === null ? "" : `  (${item.warning})`}${back(item.restore)}`),
+      listed,
     ),
     ...section(
       `Taken back: ${plural(preview.documents.length, "document")}`,
       preview.documents.map((item) => `${item.identifier.padEnd(9)} ${item.key}@r${item.revision} ${documentInverse(item)}${back(item.restore)}`),
+      listed,
     ),
     ...(preview.covered.comments + preview.covered.documents > 0
       ? [`${plural(preview.covered.comments, "comment")} and ${plural(preview.covered.documents, "document")} of theirs on what is voided ${done ? "went" : "go"} out of sight with it, and come back with it.`]
       : []),
-    ...section("From the rest of the workspace, until each is restored:", preview.removes),
+    ...section("From the rest of the workspace, until each is restored:", preview.removes, listed),
   ];
 }
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 /** What this does not take back, and how far it could look. */
-function leftLines({ left, changes }: Pick<ActorRetractionPreview, "left" | "changes">): string[] {
-  const listed = changeLines(changes.items);
+function leftLines({ left, changes }: Pick<ActorRetractionPreview, "left" | "changes">, listed?: number): string[] {
   return [
-    ...section("Not taken back:", left.map((item) => `${item.identifier.padEnd(9)} ${oneLine(item.what)}: ${item.why}`)),
-    ...section(`Changed on work that stands, which nothing here reverses (${plural(changes.total, "change")}${changes.groups > changes.items.length ? `, the newest ${changes.items.length} of ${changes.groups} listed` : ""}):`, listed),
+    ...section("Not taken back:", left.map((item) => `${item.identifier.padEnd(9)} ${oneLine(item.what)}: ${item.why}`), listed),
+    ...section(`Changed on work that stands, which nothing here reverses (${plural(changes.total, "change")}${changes.groups > changes.items.length ? `, the newest ${changes.items.length} of ${changes.groups} listed` : ""}):`, changeLines(changes.items)),
     changes.disclosure,
   ];
 }
 
-/** A preview as the terminal prints it, and as an agent's thread reads it where no view is drawn. */
-export function actorPreviewText(preview: ActorRetractionPreview): string {
+/**
+ * A preview as the terminal prints it, and as an agent's thread reads it where no view is drawn:
+ * there with no more than `listed` lines under a heading, each heading still counting them all.
+ */
+export function actorPreviewText(preview: ActorRetractionPreview, listed?: number): string {
   const { actor, since, until, blockers, fingerprint } = preview;
   const window = `from ${since} ${until === null ? "on" : `to ${until}`}`;
-  if (countItems(preview) === 0) return [`${actor} wrote nothing ${window} that can be taken back.`, ...leftLines(preview), "Nothing was written."].join("\n");
+  if (countItems(preview) === 0) return [`${actor} wrote nothing ${window} that can be taken back.`, ...leftLines(preview, listed), "Nothing was written."].join("\n");
   return [
     `Taking back what ${actor} wrote ${window}:`,
-    ...itemLines(preview, false),
-    ...leftLines(preview),
+    ...itemLines(preview, false, listed),
+    ...leftLines(preview, listed),
     ...(blockers.length > 0
       ? [
           "It cannot be taken back yet. It is all or none, and these are in the way:",

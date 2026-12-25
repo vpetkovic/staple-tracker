@@ -71,14 +71,18 @@ const gatedBy: Record<GateSurface, Record<string, string>> = {
     unscaffold_from_view: "retraction",
     retract_comment: "retraction",
     restore_comment: "retraction",
+    retract_actor: "retraction",
+    retract_actor_from_view: "retraction",
   },
-  cli: { void: "retraction" },
+  cli: { void: "retraction", retract: "retraction" },
   http: {
     "/api/void": "retraction",
     "/api/void/preview": "retraction",
     "/api/void/restore": "retraction",
     "/api/unscaffold": "retraction",
     "/api/unscaffold/preview": "retraction",
+    "/api/retract-actor": "retraction",
+    "/api/retract-actor/preview": "retraction",
   },
 };
 

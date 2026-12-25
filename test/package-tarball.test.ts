@@ -235,6 +235,7 @@ describe("the packed artifact", () => {
       "views/about.html",
       "views/progress.html",
       "views/queue.html",
+      "views/retract.html",
       "views/thread.html",
       "views/ticket.html",
       "views/unscaffold.html",
@@ -480,7 +481,8 @@ describe("the installed binary, run from outside this repository", () => {
     // Taking a document back added revert_document, retract_document and restore_document (125).
     // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (127).
     // Taking back a mistaken comment added retract_comment and the app-only restore_comment (129).
-      expect(tools).toHaveLength(129);
+    // Taking an actor's work back added retract_actor and retract_actor_from_view (131).
+      expect(tools).toHaveLength(131);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

@@ -1,0 +1,7 @@
+/* The retract card's own styles. The card system (bar, band, tones) is shared in ../shared/base.css. */
+.retract-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}

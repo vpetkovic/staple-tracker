@@ -185,7 +185,7 @@ describe("the feature_off refusal", () => {
 });
 
 describe("the gate tables", () => {
-  it("gate the guided link tool on coordination, and voiding, taking a comment or document back and undoing a scaffold on retraction", () => {
+  it("gate the guided link tool on coordination, and voiding, taking a comment, a document or an actor's work back and undoing a scaffold on retraction", () => {
     // Read before any test in this file registers a fixture gate (tests in a file run in order).
     expect(featureGates()).toEqual({
       mcp: {
@@ -201,14 +201,18 @@ describe("the gate tables", () => {
         unscaffold_from_view: "retraction",
         retract_comment: "retraction",
         restore_comment: "retraction",
+        retract_actor: "retraction",
+        retract_actor_from_view: "retraction",
       },
-      cli: { void: "retraction" },
+      cli: { void: "retraction", retract: "retraction" },
       http: {
         "/api/void": "retraction",
         "/api/void/preview": "retraction",
         "/api/void/restore": "retraction",
         "/api/unscaffold": "retraction",
         "/api/unscaffold/preview": "retraction",
+        "/api/retract-actor": "retraction",
+        "/api/retract-actor/preview": "retraction",
       },
     });
   });

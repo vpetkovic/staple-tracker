@@ -1432,6 +1432,16 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
   void restore <ref> --person
               bring it back as it was, with everything voided with it, saying what
               could not come back
+  retract --actor A --since T [--until T] [--except REF,REF]
+              [--confirm FINGERPRINT --reason R --person]
+              take back everything one actor wrote from T on, all of it or none:
+              records are voided, scaffolds undone, comments retracted, documents
+              put back to what they said before. T is an ISO instant with a zone or
+              a duration back from now (2h, 3d). Without --confirm: what it would
+              take, each with its inverse, what is in the way and what it cannot
+              reverse, nothing written, exit 2. --except leaves those records and
+              what is above them standing. Each thing comes back on its own.
+              Labs experiment "retraction"
   wait <ref> [--timeout S] [--interval MS]
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
@@ -2891,6 +2901,12 @@ async function main() {
     case "void": {
       const { runVoidCommand } = await import("./commands/void.js");
       runVoidCommand(rest);
+      break;
+    }
+
+    case "retract": {
+      const { runRetractActorCommand } = await import("./commands/retract-actor.js");
+      runRetractActorCommand(rest);
       break;
     }
 

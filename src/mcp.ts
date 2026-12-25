@@ -42,6 +42,8 @@ import { readWorkspaceManifest } from "./core/repo-identity.js";
 import { SurfaceAutoSync } from "./core/cloud/auto-triggers.js";
 import { VIEWS, RESOURCE_MIME_TYPE, linkToolView, readViewHtml, viewToolMeta, viewUri } from "./mcp-views.js";
 import { unscaffoldPreviewText } from "./core/unscaffold-words.js";
+import type { ActorRetractionPreview } from "./core/actor-retraction.js";
+import { actorPreviewText } from "./core/actor-retraction-words.js";
 import { previewText } from "./core/void-words.js";
 import { ticketCard, ticketCardText, type TicketCard } from "./mcp-ticket-card.js";
 import { subtreePullRequestsField } from "./core/subtree-pull-requests.js";
@@ -3060,6 +3062,146 @@ server.registerTool(
       const by = personForWrite();
       const { warnings, ...undone } = store.unscaffolds().unscaffold(ref, { reason, expect }, by, { person: { via: "unscaffold_card" } });
       return { by, ...undone, notes: warnings };
+    }),
+);
+
+/**
+ * Taking back everything one actor wrote in a time window (`core/actor-retraction.ts`). As for a
+ * scaffold: the agent's half reads what it would take and draws it, on a view of its own, and the
+ * person's half is that view's button. The actor is `target_actor`, since `actor` on every other
+ * tool is who is writing.
+ */
+const RETRACT_LISTED = 50;
+const retractItem = { issueId: z.string(), identifier: issueIdentifierSchema, title: z.string() };
+const retractCount = z.number().int();
+const actorRetractionShape = {
+  actor: z.string(),
+  since: z.string().describe("The start of the window, as an instant"),
+  until: z.string().nullable().describe("Its end; null: open"),
+  except: z.array(z.string()).describe("The records left standing"),
+  counts: z
+    .object({ records: retractCount, scaffolds: retractCount, comments: retractCount, documents: retractCount, removes: retractCount, left: retractCount })
+    .describe(`How many there are of each. A list below holds the first ${RETRACT_LISTED}`),
+  records: z
+    .array(
+      z.object({
+        ...retractItem,
+        kind: z.string(),
+        size: retractCount.describe("How many records the void takes: it and everything under it"),
+        records: z.array(voidedRecordShape),
+        others: z.array(z.object({ identifier: issueIdentifierSchema, title: z.string(), createdBy: z.string().nullable() })).describe("Those under it that somebody else created"),
+        restore: z.string(),
+      }),
+    )
+    .describe("Records they created: each voided with everything under it"),
+  scaffolds: z.array(z.object({ ...retractItem, ...unscaffoldShape, size: retractCount.describe("How many tasks it voids"), restore: z.string() })).describe("Scaffolds they confirmed: undone, as unscaffold_idea does"),
+  comments: z
+    .array(z.object({ ...retractItem, commentId: z.string(), at: z.string(), excerpt: z.string(), warning: z.string().nullable(), restore: z.string() }))
+    .describe("Comments they wrote: retracted"),
+  documents: z
+    .array(
+      z.object({
+        ...retractItem,
+        key: z.string(),
+        revision: retractCount,
+        inverse: z.enum(["revert", "retract"]),
+        to: retractCount.nullable().describe("The revision a revert goes back to"),
+        toAuthor: z.string().nullable(),
+        restore: z.string(),
+      }),
+    )
+    .describe("Documents whose current revision is theirs: put back to the newest revision that is not from the window, or retracted when there is none"),
+  covered: z.object({ comments: retractCount, documents: retractCount }).describe("Theirs on what is voided: out of sight with it, and back with it"),
+  removes: z.array(z.string()).describe("What the voids take out of the rest of the workspace"),
+  left: z.array(z.object({ ...retractItem, what: z.string(), why: z.string() })).describe("What they wrote that stays, each with why"),
+  changes: z
+    .object({
+      items: z.array(z.object({ kind: z.string(), identifier: issueIdentifierSchema.nullable(), title: z.string().nullable(), count: retractCount, at: z.string() })),
+      groups: retractCount,
+      total: retractCount,
+      disclosure: z.string().describe("How far this device can see. Tell the person"),
+    })
+    .describe("What they changed on work that stands, which nothing here reverses"),
+};
+const retractWindowShape = {
+  target_actor: z.string().describe("Whose work to take back: the name on it, exactly (an agent's STAPLE_AGENT, or a person's). Not who is asking"),
+  since: z.string().describe("The start of the window: an ISO-8601 instant with a zone, or a duration back from now (90m, 2h, 3d)"),
+  until: z.string().optional().describe("Its end, the same way. Left out, everything since"),
+  except: z.array(refSchema).optional().describe("Records to leave standing, as when one in preview.blockers cannot be settled. What is above one stands with it"),
+};
+const retractReasonSchema = z.string().describe("What was wrong with the work. Required; the person reads it, and may change it, before they confirm");
+
+/** The lists as an answer carries them: the first of each, and how many there are. */
+function listedRetraction<T extends Omit<ActorRetractionPreview, "blockers" | "fingerprint">>({ records, scaffolds, comments, documents, removes, left, changes, ...rest }: T) {
+  const first = <R>(rows: readonly R[]): R[] => rows.slice(0, RETRACT_LISTED);
+  return {
+    ...rest,
+    counts: { records: records.length, scaffolds: scaffolds.length, comments: comments.length, documents: documents.length, removes: removes.length, left: left.length },
+    records: first(records).map((item) => ({ ...item, size: item.records.length, records: first(item.records), others: first(item.others) })),
+    scaffolds: first(scaffolds).map((item) => ({ ...item, size: item.records.length, records: first(item.records) })),
+    comments: first(comments),
+    documents: first(documents),
+    removes: first(removes),
+    left: first(left),
+    changes: { ...changes, items: first(changes.items) },
+  };
+}
+
+server.registerTool(
+  "retract_actor",
+  {
+    description:
+      "Propose taking back everything one actor wrote in a time window, as when an agent misread its brief and left a trail: the records it created are voided, the scaffolds it confirmed undone, its comments retracted, and its documents put back to what they said before. This call writes NOTHING: it answers each item with its inverse, what stays and why (`preview.left`), what it changed that nothing reverses (`preview.changes`, with how far this device can see) and, in `preview.blockers`, every record in the way (claimed, started, done, gated, on a branch or linked to an external issue or pull request). It is all or none; name in `except` the records to leave standing. Only the person takes it back: a host with MCP Apps draws a card with your reason and the button; in any other host tell them to do it from the actor's name on a ticket's Activity tab in the web UI or with the command in the text. For one mistake, take back that one instead: retract_comment, revert_document, void_issue, unscaffold_idea.",
+    inputSchema: { ...retractWindowShape, reason: retractReasonSchema, ws: wsSchema },
+    outputSchema: {
+      reason: z.string(),
+      preview: z.object({
+        ...actorRetractionShape,
+        blockers: z.array(z.object({ identifier: z.string(), title: z.string(), problems: z.array(z.string()) })).describe("What is in the way, by record; [] when the person may take it back"),
+        fingerprint: z.string().describe("Names this preview: the confirmation is refused if anything in it changed since"),
+      }),
+      person: z.string().nullable().describe("The person on this machine (config humanName) it is recorded under; null when unset, and then it is refused"),
+    },
+    annotations: { title: "Propose taking an actor's work back", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    _meta: viewToolMeta("retract"),
+  },
+  ({ target_actor, since, until, except, reason, ws }) => {
+    try {
+      const store = storeFor(ws);
+      if (!reason?.trim()) throw new StapleError("validation", "Say what was wrong with it: taking an actor's work back needs a reason.");
+      const person = configuredHumanName();
+      const preview = store.actorRetractions().preview({ actor: target_actor, since, until, except }, person);
+      const { blockers, fingerprint, ...taken } = preview;
+      const answer = { reason: reason.trim(), preview: { ...listedRetraction(taken), blockers, fingerprint }, person };
+      const confirm = blockers.length > 0 ? "" : `\nYour reason: ${answer.reason}\nThe person confirms it on this card where the host draws one, else from the actor's name on a ticket's Activity tab in the web UI or with that command.`;
+      return { content: [{ type: "text" as const, text: `${actorPreviewText(preview, RETRACT_LISTED)}${confirm}` }], structuredContent: { ...answer } };
+    } catch (error) {
+      return fail(error);
+    }
+  },
+);
+
+server.registerTool(
+  "retract_actor_from_view",
+  {
+    description:
+      "App-only: the Take it back button on the card retract_actor draws. Takes back everything `target_actor` wrote in the window, all of it or none, recorded under the person on this machine (config humanName; refused while unset), never the agent. `expect` is the preview's fingerprint: refused with revision_conflict when anything in it changed since. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ...retractWindowShape, reason: retractReasonSchema, expect: z.string().min(1).describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
+    outputSchema: {
+      by: z.string().describe("The person it is recorded under"),
+      reason: z.string(),
+      ...actorRetractionShape,
+      notes: z.array(z.string()).describe("What could not be done as asked, each as a sentence; [] when all of it was"),
+    },
+    annotations: { title: "Take an actor's work back (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ target_actor, since, until, except, reason, expect, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { warnings, reason: said, ...taken } = store.actorRetractions().retract({ actor: target_actor, since, until, except }, { reason, expect }, by, { person: { via: "retract_card" } });
+      return { by, reason: said, ...listedRetraction(taken), notes: warnings };
     }),
 );
 

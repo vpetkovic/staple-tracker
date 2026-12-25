@@ -156,7 +156,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
     ...verbs("idea new|task|import|propose|promote|convert|adopt|unlink|block|unblock|ask|resolve|defer|decide|reset-baseline", "idea files import|ignore|unignore", "idea task add|set|rm"),
     ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt"),
   ],
-  "a void's preview, or an undone scaffold's, which names what it would take": ["void", "idea unscaffold"],
+  "a void's preview, an undone scaffold's or a taken back actor's, which names what it would take": ["void", "idea unscaffold", "retract"],
   "a file's bytes, by its id": ["file get"],
   "a comparison with another revision of a source": ["source change"],
   "the vocabulary and who holds it: a status a voided ticket is in is still held": verbs("statuses ls|add|rename|recategorize|reorder|rm", "kinds ls|add|rename|reorder|rm"),
@@ -198,7 +198,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
 };
 /** Command modules with no verb of their own, and what they compare that looks like one. */
 const VERBLESS: Record<string, readonly string[]> = Object.fromEntries(
-  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "forecast", "guide", "open", "timing", "discover"].map((name) => [`${name}.ts`, []]),
+  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "forecast", "guide", "open", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
 );
 Object.assign(VERBLESS, { "add.ts": ["adopt", "blocked", "create", "migrate", "open", "resume"], "bare.ts": ["blocked", "create"], "init.ts": ["blocked"], "run-drive.ts": ["attached", "stop", "take", "wait"] });
 
@@ -258,9 +258,9 @@ const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
     ...["update_statuses", "update_kinds", "set_setting", "init", "hub_unregister", "hub_prune", "configure_integration", "integration_write", "record_budget_sample", "forget_budget_samples"],
   ],
   "a card's button, for the person alone": [
-    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "unscaffold_from_view", "restore_document", "restore_comment", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
+    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "unscaffold_from_view", "retract_actor_from_view", "restore_document", "restore_comment", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
   ],
-  "a void's preview, or an undone scaffold's, which names what it would take": ["void_issue", "unscaffold_idea"],
+  "a void's preview, an undone scaffold's or a taken back actor's, which names what it would take": ["void_issue", "unscaffold_idea", "retract_actor"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],
   "this machine, its accounts and services": ["integration_read", "check_guide", "cloud_status", "get_budget", "list_budget_samples", "list_acp_usage"],
   "what two devices disagree on, a void among it, which a person must see to settle": ["conflict_list"],

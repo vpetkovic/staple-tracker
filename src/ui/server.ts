@@ -3053,6 +3053,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           /** Undoing a scaffold made by mistake, and what that would take. */
           url.pathname === "/api/unscaffold" ||
           url.pathname === "/api/unscaffold/preview" ||
+          /** Taking back everything one actor wrote in a time window, and what that would take. */
+          url.pathname === "/api/retract-actor" ||
+          url.pathname === "/api/retract-actor/preview" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -3313,9 +3316,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
-          // Nor does reading what a void, or undoing a scaffold, would take.
+          // Nor does reading what a void, undoing a scaffold, or taking an actor's work back would take.
           url.pathname !== "/api/void/preview" &&
           url.pathname !== "/api/unscaffold/preview" &&
+          url.pathname !== "/api/retract-actor/preview" &&
           // Runtime settings and jobs are local to this machine.
           !url.pathname.startsWith("/api/update/") &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
@@ -7641,6 +7645,28 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             throw new StapleError("validation", "Preview it first, and confirm with the preview's fingerprint (expect).", { field: "expect" });
           }
           return unscaffolds.unscaffold(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: body.expect }, personActor(body), { person: { via: "ui" } });
+        });
+        json(res, 200, result);
+        return;
+      }
+
+      /**
+       * Taking back everything one actor wrote in a time window (`core/actor-retraction.ts`), the page's
+       * person. `targetActor` is whose work it is; `actor`, as on every write, is who takes it back.
+       */
+      if (url.pathname === "/api/retract-actor" || url.pathname === "/api/retract-actor/preview") {
+        const body = await readBody(req);
+        const window = {
+          actor: bodyText(body, "targetActor"),
+          since: bodyText(body, "since"),
+          until: typeof body.until === "string" ? body.until : null,
+          except: Array.isArray(body.except) ? body.except.filter((ref): ref is string => typeof ref === "string") : [],
+        };
+        const retractions = handleFor(body.ws as string | undefined).store.actorRetractions();
+        const by = personActor(body);
+        const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
+          if (url.pathname === "/api/retract-actor/preview") return retractions.preview(window, by);
+          return retractions.retract(window, { reason: typeof body.reason === "string" ? body.reason : "", expect: typeof body.expect === "string" ? body.expect : null }, by, { person: { via: "ui" } });
         });
         json(res, 200, result);
         return;
