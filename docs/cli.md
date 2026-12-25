@@ -189,8 +189,8 @@ staple void restore APP-12 --person                      # bring all of it back
   `voided` over MCP, and Tasks and Plan in the web UI have **Show voided**. It works whether or not the experiment is on.
 - **Restoring.** Restore the record that was voided, not one under it. Each ticket returns to
   the status it had, and everything taken out goes back where both ends still exist. What
-  cannot come back is listed. A task whose idea's scaffold was undone since is refused:
-  scaffold the idea again.
+  cannot come back is listed. A task whose idea's [scaffold was undone](plan.md#undo-a-scaffold)
+  since is refused: scaffold the idea again.
 - **Who.** You, with `--person`, recorded under your `humanName`. An agent runs the preview
   and tells you.
 
@@ -508,6 +508,7 @@ import and title or brief edits do not.
 | `staple idea propose <ref> [--note T]` | Propose a raw or exploring idea shaped, for the person to accept; anyone's, held to the shaped gate. `idea show` prints `proposed shaped by …` and the Plan view lists it under Needs you. It never shapes the idea. |
 | `staple idea promote <ref>` | The idea becomes an epic on the same record and takes its ticket number; its idea number stays with it and still resolves. An agent may promote only a shaped idea. |
 | `staple idea scaffold <ref> [--confirm FP]` | Without `--confirm`, the preview: the epic and every task it would make from the breakdown (estimate, blockers, acceptance, a context page each), what holds it back, and its fingerprint. `--confirm FP` makes exactly that preview, and is refused when the plan changed since. A retry makes only what is missing. Each task keeps the idea and row it came from: `staple show` prints `from I-STA-n · row K`, `--json` carries it as `scaffoldedFrom`, and its context page names both. A sub-idea is scaffolded (or promoted) only once every idea above it is shaped and what it is blocked by has shipped; until then `idea ls` and `idea show` read `waiting on parent` (or `waiting on blockers`) and the preview says what holds it back. When a parent goes back to exploring or is dropped after that, `staple show` of each open ticket beneath it prints a `flagged:` line (`scaffoldedFrom.parentUnsettled` in `--json`); nothing is cancelled. |
+| `staple idea unscaffold <ref> [--reason R --person]` | [Undo a scaffold](plan.md#undo-a-scaffold) made by mistake: void every task it made, here and under the sub-ideas scaffolded with it, take back the plan document and criteria it wrote unless somebody changed them, and make the epic the idea it was. Without `--person` it prints what it would take, what stays and what refuses it, writes nothing and exits 2. `--expect FP` (the preview's `fingerprint` in `--json`) refuses with `revision_conflict` if anything changed since. Scaffolding again makes fresh tickets under the epic's old number. Part of the [Labs experiment](configuration.md#labs-experiments) `retraction`. |
 | `staple idea plan <ref>` | Write plan sections: `--goal`, `--context`, `--acceptance`…, `--dependency`…, `--out-of-scope`, `--risks`, `--source`…. |
 | `staple idea task <ref> add\|set\|rm <key>` | One breakdown row: title, `--estimate`, `--depends`, `--acceptance`, `--owner`, `--notes`. |
 | `staple idea import <file>` | Create an idea from a `.md`, `.html` or `.jsx` file, with `--parent`, and with `--person` `--horizon` and `--maturity`. The original is attached under Files. Markdown maps to sections (it prints what it kept in Context instead of its section); HTML gives its title, JSX its file name. With no `--maturity` the idea waits to be classified: its step asks an agent to read the file, fill the plan and propose it shaped, or leave it raw. Any other file type is refused. |

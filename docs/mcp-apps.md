@@ -59,6 +59,15 @@ spent and the estimate.
 `checkout_task` draws the same card, so a ticket an agent claims over MCP shows up
 without an extra call.
 
+### Undo a scaffold: `unscaffold_idea`
+
+What [undoing an idea's scaffold](plan.md#undo-a-scaffold) would take, when an agent tells you one
+was a mistake: the tasks it would void, what else goes and what stays, and the agent's reason,
+which you can change. **Undo scaffold** does it as you. When something stops it, the card names
+each reason and has no button. If anything changed since the card was drawn, nothing is written
+and **Read it again** shows it as it is now. The card is part of the `retraction`
+[Labs experiment](configuration.md#labs-experiments).
+
 ### Progress: `show_progress`
 
 ![The progress view for REL-4 Debounce the file watcher: the newest milestone, Burst test passes at 500 files, recorded 18 minutes before the snapshot, then time spent 1h 06m beside a 3h estimate, 3 milestones, the last activity, and the activity newest first with two earlier entries folded](../site/static/img/screens/mcp-progress-light.webp)
@@ -166,8 +175,8 @@ the write under the person on this machine:
    ([Configuration](configuration.md#your-name-in-the-views)), or
 2. while that is unset, for a gate decision, the gate's owner, the person the gate
    was waiting on. A comment or an edit has nobody to fall back on, so the card
-   does not offer them until the name is set, and says how to set it. Void and
-   Restore on the ticket card (the `retraction`
+   does not offer them until the name is set, and says how to set it. Undo scaffold
+   does the same. Void and Restore on the ticket card (the `retraction`
    [Labs experiment](configuration.md#labs-experiments)) are refused the same way.
 
 They never record the agent's name (`STAPLE_AGENT`), and they take no name from

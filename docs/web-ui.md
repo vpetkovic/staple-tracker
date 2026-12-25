@@ -355,6 +355,8 @@ With the `retraction` [Labs experiment](configuration.md#labs-experiments) on, `
 also has **Void…**, for a ticket, epic or idea that should never have existed. It shows
 what goes with it and what changes elsewhere, or what stops it, and asks for a reason.
 A voided ticket leaves every list and count, and opens from its link with who voided it, when and why, and **Restore**.
+On an epic that Scaffold made, `⋯` has **Undo scaffold…** too: it voids the tasks the scaffold made
+and makes the epic an idea again, at the same address ([Undo a scaffold](plan.md#undo-a-scaffold)).
 **Show voided** (⊘, beside Done on Tasks and beside the filter on Plan) lists what was voided above
 the rest, each with a badge and who, when and why. On a phone it is the last row of Tasks' Filter
 menu and beside Plan's open filter (with the unified workflow, in Features' **⋯** menu). It is off each time the page loads,

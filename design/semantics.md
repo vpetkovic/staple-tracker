@@ -597,7 +597,8 @@ says what "out of what agents read" means.
   re-derive. Everything taken out returns where both ends still stand, and the answer names
   what could not. An edge whose other end is voided too passes to that record, and comes back
   with it. Refused: a scaffolded task whose idea is an idea again, or whose scaffold has been
-  undone (`scaffold_generation`). A claim that lost to the void leaves nothing: the claim, its
+  [undone](plan.md#undoing-a-scaffold) (`scaffold_generation`). Such a task's `void_root` is the
+  idea, which stands, and that is how a reader tells it from one a restore brings back. A claim that lost to the void leaves nothing: the claim, its
   start and its assignee go, and the assignee it had comes back.
 - **What it counts for.** Nothing. A parent whose only children were voided is an individual
   ticket again: it may be held, and there is nothing under it to gate; converting it into an
