@@ -37,6 +37,7 @@ const NO_PLAN = {
   flow_round: null,
   flow_cap_extra: null,
   flow_state_version: null,
+  flow_status: null,
   pickup_hold: null,
   gate_recalled_by: null,
   source: null,

@@ -33,8 +33,8 @@ const review = {
   issueId: TICKET, type: "review", flowId: FLOW, versionId: SAME_ID, stage: "review", round: 1, actor: "reviewer", session: null,
   provider: null, model: null, data: { reviewer: "security", verdict: "changes", findings: 2, note: null }, at: at(13),
 };
-const state = { flowId: FLOW, flowVersionId: SAME_ID, flowStage: "build", flowRound: 1, flowCapExtra: null, flowStateVersion: 1 };
-const moved = { ...state, flowStage: "review", flowStateVersion: 2 };
+const state = { flowId: FLOW, flowVersionId: SAME_ID, flowStage: "build", flowRound: 1, flowCapExtra: null, flowStateVersion: 1, flowStatus: "todo" };
+const moved = { ...state, flowStage: "review", flowStateVersion: 3 };
 
 export interface FlowOp {
   readonly entity: string;
@@ -60,11 +60,16 @@ export const FLOW_OPS: readonly FlowOp[] = [
   { entity: "flowRecord", entityId: "record-1", verb: "create", payload: review },
   { entity: "flowRecord", entityId: "record-1", verb: "create", payload: { ...review, data: { ...review.data, verdict: "pass" } } },
   { entity: "issue", entityId: TICKET, verb: "update", payload: moved },
+  // The same place, reached in fewer moves on another device: the version does not go back.
+  { entity: "issue", entityId: TICKET, verb: "update", payload: { ...moved, flowStateVersion: 2 } },
+  // What an update may not change, it does not.
+  { entity: "flow", entityId: FLOW, verb: "update", payload: { createdBy: "x", protected: true } },
+  { entity: "flowProposal", entityId: "proposal-1", verb: "update", payload: { stored: "{}", proposedBy: "x" } },
 ];
 
 /** What every reader holds after it: each flow entity, and the ticket's flow fields. */
 export const FLOW_FOLDED = {
-  flow: { ...flow, headVersionId: SAME_ID, updatedAt: at(9) },
+  flow: { ...flow, headVersionId: SAME_ID, updatedAt: at(9), protected: true },
   flowVersion: early,
   flowProposal: { ...proposal, decision, updatedAt: at(11) },
   flowStage: entry,

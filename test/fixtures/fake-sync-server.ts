@@ -30,6 +30,7 @@
  * nothing here is a network primitive.
  */
 import { randomUUID } from "node:crypto";
+import { type FlowVersion, versionMatches } from "../../src/core/flow-records.js";
 import { ATTACH_MAX_BYTES, sha256Hex } from "../../src/core/attachments.js";
 import { isRetryable, type ErrorCode } from "../../worker/src/errors.js";
 import { columnSpellingWins } from "../../src/core/cloud/apply.js";
@@ -1369,6 +1370,10 @@ export class FakeSyncServer {
         { retryable: false, index },
       );
     }
+    // `assertFlowVersions`, `worker/src/envelope.ts`: a version's id is the hash of its text.
+    if (entity === "flowVersion" && !versionMatches(str(op.entityId, "entityId"), op.payload as unknown as FlowVersion)) {
+      throw new ServerError(400, "validation", `${at} is not the flow version it names: its id is not the hash of its stored form`, { index });
+    }
     /**
      * The per-operation cap, ENFORCED — it was advertised by `/v1/capabilities` and never
      * checked, so a 700 KiB operation applied here and 413s against the Worker.
@@ -1665,7 +1670,7 @@ export class FakeSyncServer {
       const spelled = this.legacyFold ? (op.payload as Record<string, unknown>) : columnSpellingWins(op.payload as Record<string, unknown>);
       // An orphan end never overwrites a real end, and leaves no provenance when dropped —
       // `settleAttemptEnd`, as `worker/src/fold.ts` calls it.
-      const carried = entityFields(op.entity, foldedPayload(op.entity, op.entityId, entry.state, spelled));
+      const carried = entityFields(op.entity, foldedPayload(op.entity, op.entityId, op.verb, entry.state, spelled));
       for (const key of this.legacyFold ? [] : Object.keys(carried)) {
         const other = key.includes("_")
           ? key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())
