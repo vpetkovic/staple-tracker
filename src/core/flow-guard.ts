@@ -4,9 +4,10 @@
  * The CLI, MCP and HTTP pass every status write through `throughFlow`; the stop hook and the run
  * driver ask `flowSettles` what a run's ticket has to show.
  *
- * - **Whose.** The holder's, and that of anyone who held the ticket before while nobody does: giving
- *   the claim back first is no way around a gate. Anyone else's stands, as a decision past the flow
- *   that the ticket's history names (`noteStatusWrite`).
+ * - **Whose.** The holder's, and that of anyone who worked the ticket before while nobody holds it:
+ *   giving the claim back first is no way around a gate. Anyone else's stands, as a decision past the
+ *   flow that the ticket's history names (`noteStatusWrite`), and so does a person's on the web page,
+ *   where moving a ticket to In progress is not working it.
  * - **Which.** One in the review, done or cancelled category. Any other puts the ticket back or sets
  *   it aside, which ends the claim and leaves the stage as it is.
  * - **What becomes of it.** With exactly one outcome that leads there, that outcome, gates and all.
@@ -21,6 +22,8 @@ import { attemptsOfIssue, laneOf } from "./telemetry/attempt-records.js";
 import { flowRow, onFlow, placeWords, type FlowRow } from "./ticket-flow.js";
 import { StapleError } from "./types.js";
 
+/** Who the web page writes as. */
+const PAGE = "ui";
 const SPOKEN_FOR: ReadonlySet<string | null> = new Set(["review", "done", "cancelled"]);
 
 function rowOf(store: WorkspaceStore, ref: string): FlowRow | null {
@@ -38,7 +41,8 @@ export function flowDecides(store: WorkspaceStore, ref: string, status: string |
   if (status === undefined || actor === null || !SPOKEN_FOR.has(store.categoryOf(status))) return false;
   const row = rowOf(store, ref);
   if (!row || !onFlow(row) || store.isResolvedStatus(row.status) || store.categoryOf(row.status) === store.categoryOf(status)) return false;
-  return row.checkout_agent === null ? attemptsOfIssue(store.db, row.id).some((attempt) => attempt.agent === actor && laneOf(attempt) === "worker") : row.checkout_agent === actor;
+  if (row.checkout_agent !== null) return row.checkout_agent === actor;
+  return actor !== PAGE && attemptsOfIssue(store.db, row.id).some((attempt) => attempt.agent === actor && laneOf(attempt) === "worker");
 }
 
 export interface StatusWrite {

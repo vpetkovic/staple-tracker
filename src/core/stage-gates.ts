@@ -181,7 +181,6 @@ interface Place {
 }
 
 function evidenceOf(store: WorkspaceStore, row: FlowRow, { stage, round, history, asked, reviews, checks }: Place, { decision, now = Date.now() }: EvaluateOptions): GateEvidence {
-  const { db } = store;
   const definition = stage.unknown ? undefined : flowBlock("stage", stage.kind);
   return {
     settings: stage.unknown || !definition ? {} : filledFields(definition.fields, stage.fields),

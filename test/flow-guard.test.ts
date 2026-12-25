@@ -190,6 +190,16 @@ it("staple done and staple cancel are the same writes, and exit 2 when refused",
   expect(said.stdout).toMatch(new RegExp(`${ref} +cancelled .*\\n +${ref} +drop · Build -> Dropped · round 1 of 2 · cancelled\\n$`));
 }, 60_000);
 
+it("a person who started a ticket on the page finishes it there, past its flow", async () => {
+  const { identifier: ref } = store.createIssue({ title: "Dragged across", kind: "bug", assignee: "sam", allowDuplicate: true });
+  for (const status of ["in_progress", "done"]) expect((await http("/api/action", { type: "status", ref, status })).refused).toBeNull();
+  expect(lines(ref)).toMatchObject([{ kind: "enter" }, { kind: "override", actor: "ui", detail: { to: "done" } }]);
+  // The same two writes on the CLI are work, whoever types them.
+  const other = store.createIssue({ title: "Typed across", kind: "bug", assignee: "bot", allowDuplicate: true }).identifier;
+  expect((await cli("bot", "status", other, "in_progress")).refused).toBeNull();
+  expect((await cli("bot", "done", other)).refused!.message).toMatch(/Nobody holds \S+ Claim it first/);
+}, 60_000);
+
 it("a batch of cancels leaves the row its flow speaks for, and says so", async () => {
   const [ref, plain] = [ticket("bug"), ticket("task")];
   const { body } = await http("/api/batch", { op: "cancel", items: [{ ref }, { ref: plain }], actor: "bot" });
