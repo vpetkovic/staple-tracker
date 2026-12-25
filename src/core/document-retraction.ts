@@ -132,6 +132,19 @@ export function isRetraction(identifier: string, key: string, revision: number):
   return new StapleError("validation", `Revision ${revision} of "${key}" on ${identifier} is a retraction and holds no text. Name a revision that does.`, { key, revision });
 }
 
+/**
+ * The refusal of a restore whose text the record no longer takes, as when the ticket became an idea
+ * and the document one of its sections. Retracting it was still allowed: a text that does not fit is
+ * a good reason to take it out.
+ */
+export function noLongerFits(identifier: string, key: string, why: StapleError): StapleError {
+  return new StapleError(
+    "validation",
+    `"${key}" on ${identifier} cannot be restored: it no longer fits this record. ${why.message} It stays retracted, and its text stays in the history: write the document anew in the shape the record takes.`,
+    { ...why.detail, key },
+  );
+}
+
 /** This machine syncs the workspace: its unsent revisions go out, and may be renumbered there. */
 function connectedHere(db: DatabaseSync): boolean {
   const state = stmt(db, "SELECT repository_id FROM sync_state WHERE id = 1").get() as { repository_id: string | null } | undefined;
@@ -219,7 +232,7 @@ export function restoreDraft(db: DatabaseSync, row: DocumentTarget, key: string,
 
 /** The documents of one ticket that are retracted now: who, when, why, and what a restore gives back. */
 export function retractedDocumentsOf(db: DatabaseSync, issueId: string): RetractedDocument[] {
-  const rows = stmt(db, `SELECT d.key, d.title, d.current_revision AS revision, r.author AS "by", r.created_at AS at, r.change_summary AS reason,
+  const rows = stmt(db, `SELECT d.key, NULLIF(d.title, '') AS title, d.current_revision AS revision, r.author AS "by", r.created_at AS at, r.change_summary AS reason,
              (SELECT MAX(p.revision) FROM document_revisions p WHERE p.issue_id = d.issue_id AND p.key = d.key AND p.retracted = 0) AS restores
         FROM documents d
         JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision

@@ -184,6 +184,28 @@ describe("retract and restore", () => {
     expect(refusal(() => store.retractDocument(ref, "plan", { reason: "r", ...PERSON }, "vp"))).toMatchObject({ code: "conflict", message: expect.stringMatching(/already retracted/) });
   });
 
+  it("gives way to a new document that takes nothing of it, its title included", () => {
+    const epic = store.createIssue({ title: "Epic", kind: "epic" }).identifier;
+    store.putDocument(epic, "rules", "wrong", { author: AGENT, title: "Rules nobody agreed" });
+    store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, "vp");
+    expect(store.retractedDocuments(epic)).toMatchObject([{ title: "Rules nobody agreed" }]);
+    // Restored, it is the same document, under its own title.
+    store.restoreDocument(epic, "rules", PERSON, "vp");
+    expect(store.getDocument(epic, "rules").title).toBe("Rules nobody agreed");
+    store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, "vp");
+    put(epic, "rules", "right", OTHER, { instructions: true });
+    expect(store.getDocument(epic, "rules").title).toBeNull();
+    expect(store.listDocuments(epic).map((doc) => doc.title)).toEqual([null]);
+    expect(store.instructions(epic).map((entry) => entry.title)).toEqual([null]);
+    // And a later revision of the new one brings nothing back.
+    put(epic, "rules", "right again", OTHER);
+    expect(store.getDocument(epic, "rules").title).toBeNull();
+    store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, "vp");
+    expect(store.retractedDocuments(epic)).toMatchObject([{ title: null }]);
+    store.putDocument(epic, "rules", "third", { author: OTHER, title: "House rules" });
+    expect(store.getDocument(epic, "rules").title).toBe("House rules");
+  });
+
   it("gives way to a new document written on the key", () => {
     const ref = ticket();
     put(ref, "plan", "wrong", AGENT, { instructions: true });
@@ -374,6 +396,60 @@ describe("a plan's documents", () => {
     const { body, revision } = store.getDocument(id, "plan");
     expect(revision).toBe(3);
     expect(body).toContain(READY_PLAN.goal!);
+  });
+
+  /** A ticket's own documents, on what is now an idea: they were written to no section's shape. */
+  const converted = (docs: Record<string, string[]>): string => {
+    const id = store.createIssue({ title: "Was a ticket" }).id;
+    for (const [key, bodies] of Object.entries(docs)) for (const body of bodies) put(id, key, body, "vp");
+    plan().convertTicket(id, "vp");
+    return id;
+  };
+
+  it("can be retracted when they no longer fit the record, and then say why they do not come back", () => {
+    const id = converted({ questions: ["Is this prose?\nyes"] });
+    const before = store.getDocument(id, "questions").body;
+    store.retractDocument(id, "questions", { reason: "prose", ...PERSON }, "vp");
+    const error = refusal(() => store.restoreDocument(id, "questions", PERSON, "vp"));
+    expect(error).toMatchObject({ code: "validation", detail: { key: "questions" } });
+    expect(error.message).toMatch(/cannot be restored: it no longer fits this record\. The questions of .* are a checklist.*It stays retracted/s);
+    // Still retracted, still in the history, and the key takes a document that fits.
+    expect(store.retractedDocuments(id)).toMatchObject([{ key: "questions" }]);
+    expect(store.getDocument(id, "questions", 1).body).toBe(before);
+    expect(put(id, "questions", "- [ ] Is this prose?", "vp").revision).toBe(3);
+  });
+
+  it("are not reverted to a text that no longer fits the record", () => {
+    const id = converted({ questions: ["Is this prose?\nyes", "- [ ] Is this prose?"] });
+    expect(refusal(() => store.revertDocument(id, "questions", 1, { reason: "r", ...PERSON }, "vp"))).toMatchObject({ code: "validation", message: expect.stringMatching(/are a checklist/) });
+    expect(store.listDocumentRevisions(id, "questions")).toHaveLength(2);
+  });
+
+  it("move a raw idea to exploring when their text comes back, and not when it goes", () => {
+    const id = converted({ goal: ["the goal"] });
+    const maturity = () => plan().ideaView(id).maturity;
+    expect(maturity()).toBe("raw");
+    store.retractDocument(id, "goal", { reason: "r", ...PERSON }, "vp");
+    expect(maturity()).toBe("raw");
+    store.restoreDocument(id, "goal", PERSON, "vp");
+    expect(maturity()).toBe("exploring");
+  });
+
+  it("are closed on an idea that takes no edit, whatever the key", () => {
+    const id = plan().capture({ title: "Idea", plan: READY_PLAN }, "vp", PERSON).id;
+    put(id, "notes", "one", "vp");
+    put(id, "notes", "two", "vp");
+    put(id, "log", "gone", "vp");
+    store.retractDocument(id, "log", { reason: "r", ...PERSON }, "vp");
+    plan().update(id, { maturity: "dropped" }, "vp", PERSON);
+    for (const write of [
+      () => store.revertDocument(id, "notes", 1, { reason: "r", ...PERSON }, "vp"),
+      () => store.retractDocument(id, "notes", { reason: "r", ...PERSON }, "vp"),
+      () => store.restoreDocument(id, "log", PERSON, "vp"),
+    ]) {
+      expect(refusal(write).message).toMatch(/dropped/);
+    }
+    expect(store.listDocumentRevisions(id, "notes")).toHaveLength(2);
   });
 
   it("read as absent sections, and come back", () => {

@@ -175,8 +175,11 @@ retraction marked `[retracted]`.
   [instruction document](runs.md#instructions-for-everything-in-scope).
 - `--retract` makes the document read as absent everywhere: `staple show`, search, the plan, a
   milestone's evidence and the instructions of every ticket beneath. A new `--put` on the key
-  starts a new document in its place.
-- `--restore` brings a retracted document back as it last read. It is always the person's.
+  starts a new document in its place, with no title until it is given one.
+- `--restore` brings a retracted document back as it last read, title included. It is always the
+  person's. It is refused (exit 2), saying why, when the text no longer fits the record: a ticket's
+  `questions` in prose, once the ticket is an idea and its questions are a checklist. The document
+  stays retracted and its text stays in the history.
 
 In a synced workspace all three may ask you to run `staple cloud sync` first, and write nothing
 (exit 2). They do when the revision they go back to was written on this computer and has not come

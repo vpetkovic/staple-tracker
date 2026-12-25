@@ -347,6 +347,30 @@ describe("a workspace whose connection is gone", () => {
   }, 60_000);
 });
 
+describe("a new document on a retracted key", () => {
+  it("has its own title on every device, one that reads it from a snapshot included", async () => {
+    for (const options of [{}, { maxSnapshotFoldOps: 3 }]) {
+      fleet?.close();
+      const machines = start(options);
+      const a = machines.machine("a");
+      const b = machines.machine("b");
+      await sync(a, b);
+      const { epic } = await world(a, b);
+      on(a, (store) => store.putDocument(epic, "rules", "wrong", { author: "agent", title: "Rules nobody agreed" }));
+      on(a, (store) => store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, "vp"));
+      // Past ten revisions, where a snapshot's page order is not the order they were written in.
+      for (let n = 0; n < 8; n += 1) on(a, (store) => store.putDocument(epic, "rules", `text ${n}`, { author: "agent" }));
+      await sync(a, b);
+      const fresh = machines.machine("fresh");
+      await sync(fresh);
+      expectSame(a, b, fresh);
+      for (const machine of [a, b, fresh]) {
+        expect(on(machine, (store) => store.getDocument(epic, "rules")), machine.label).toMatchObject({ revision: 12, title: null });
+      }
+    }
+  }, 60_000);
+});
+
 describe("the experiment turned off on every device", () => {
   it("still replicates a retraction written before it was, and keeps it hidden", async () => {
     const machines = start();

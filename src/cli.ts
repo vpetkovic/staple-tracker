@@ -643,7 +643,7 @@ function takeBackDocument(
     }
     if (values.retract) {
       const retracted = store.retractDocument(ref, key, options, actor);
-      return [retracted, `${retracted.key} retracted @ revision ${retracted.revision}. The person brings it back: staple doc ${ref} ${retracted.key} --restore --person`] as const;
+      return [retracted, `${retracted.key} retracted @ revision ${retracted.revision}. The person can restore it if it still fits this record: staple doc ${ref} ${retracted.key} --restore --person`] as const;
     }
     const restored = store.restoreDocument(ref, key, options, actor);
     return [restored, `${restored.key} @ revision ${restored.revision}: restored from revision ${restored.restoredFrom}${restored.instructions ? " (instructions)" : ""}`] as const;
@@ -1687,7 +1687,8 @@ Documents & events
               history keeps it. An agent reverts or retracts only its own document, on
               a ticket it holds; --person does it as you (needs humanName)
   doc <ref> <key> --restore [--reason R] --person
-              bring a retracted document back as it last read. These three are the
+              bring a retracted document back as it last read, if it still fits the
+              record. In a synced workspace these three may ask for a sync first. They are the
               Labs experiment retraction (exit 22 while it is off)
   instructions <ref> [--run <id>]       the instructions that apply to a ticket, nearest
               first: its own, its parents', its milestone's, then the run's

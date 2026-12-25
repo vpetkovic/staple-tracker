@@ -20,7 +20,7 @@ import { EVENT_ORDER, EVENT_ORDER_DESC, insertEvent } from "./event-log.js";
 import { canonicalIdeaRef, isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
 import { guardedFormerHolders, aliasedIssueId, removedByRestore, formerHolderOf, formerHolders, formerMove, noteRenumber, recordIdentifierMove, renumbersAcknowledged } from "./identifier-moves.js";
 import { connectionPath } from "./cloud/connection.js";
-import { assertPlaced, isRetracted, isRetraction, restoreDraft, retractDraft, retractedDocumentsOf, revertDraft, type RetractedDocument, type RevisionDraft, type TakeBackOptions } from "./document-retraction.js";
+import { assertPlaced, isRetracted, isRetraction, noLongerFits, restoreDraft, retractDraft, retractedDocumentsOf, revertDraft, type RetractedDocument, type RevisionDraft, type TakeBackOptions } from "./document-retraction.js";
 import { MemberLens, withEventMembers } from "./cloud/member-lens.js";
 import { readMembersCache } from "./cloud/members-cache.js";
 import { REPOSITORY_PREFIX_SETTING } from "./cloud/repository-prefix.js";
@@ -8974,12 +8974,17 @@ export class WorkspaceStore {
     },
   ): { key: string; revision: number; instructions: boolean } {
     const { body, retracted = false } = opts;
-    const current = this.stmt(`SELECT d.current_revision, COALESCE(r.instructions, 0) AS instructions
+    const current = this.stmt(`SELECT d.current_revision, COALESCE(r.instructions, 0) AS instructions, COALESCE(r.retracted, 0) AS retracted
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
           WHERE d.issue_id = ? AND d.key = ?`)
-      .get(row.id, cleanKey) as { current_revision: number; instructions: number } | undefined;
+      .get(row.id, cleanKey) as { current_revision: number; instructions: number; retracted: number } | undefined;
+    /**
+     * An ordinary write on a retracted key starts a new document, which has no title until it is
+     * given one. Said as "", not null: here and on every device a null title keeps the one held.
+     */
+    const title = opts.title ?? (current?.retracted === 1 && opts.event === undefined ? "" : null);
     const currentRevision = current?.current_revision ?? 0;
     const wasInstructions = current?.instructions === 1;
     const instructions = opts.instructions ?? wasInstructions;
@@ -9001,7 +9006,7 @@ export class WorkspaceStore {
            current_revision = excluded.current_revision,
            title = COALESCE(excluded.title, documents.title),
            updated_at = excluded.updated_at`)
-      .run(row.id, cleanKey, revision, opts.title ?? null, now);
+      .run(row.id, cleanKey, revision, title, now);
     this.emitEvent({
       kind: opts.event?.kind ?? "doc_updated",
       issueId: row.id,
@@ -9043,7 +9048,7 @@ export class WorkspaceStore {
         key: cleanKey,
         revision,
         body,
-        title: opts.title ?? null,
+        title,
         changeSummary: opts.changeSummary ?? null,
         // For the same reason a comment carries `createdAt`: a snapshot has no
         // operation to take them from. See `applyDocumentRevision`.
@@ -9076,7 +9081,7 @@ export class WorkspaceStore {
     retracted?: true;
   } {
     const row = this.requireRow(ref);
-    const meta = this.stmt(`SELECT d.key, d.current_revision, d.title, COALESCE(r.retracted, 0) AS retracted
+    const meta = this.stmt(`SELECT d.key, d.current_revision, NULLIF(d.title, '') AS title, COALESCE(r.retracted, 0) AS retracted
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
@@ -9108,7 +9113,7 @@ export class WorkspaceStore {
 
   listDocuments(ref: string): IssueDocumentMeta[] {
     const row = this.requireRow(ref);
-    const rows = this.stmt(`SELECT d.*, COALESCE(r.instructions, 0) AS instructions
+    const rows = this.stmt(`SELECT d.issue_id, d.key, d.current_revision, NULLIF(d.title, '') AS title, d.updated_at, COALESCE(r.instructions, 0) AS instructions
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
@@ -9434,7 +9439,11 @@ export class WorkspaceStore {
       this.plan().assertDocumentWrite(row.id, cleanKey, "");
       const { event, detail, from, ...revision } = draft(row, cleanKey);
       assertPlaced(this.db, row, cleanKey, { body: revision.body, from }, actor);
-      this.plan().assertDocumentWrite(row.id, cleanKey, revision.body);
+      try {
+        this.plan().assertDocumentWrite(row.id, cleanKey, revision.body);
+      } catch (error) {
+        throw event === "retraction_restored" && error instanceof StapleError ? noLongerFits(row.identifier, cleanKey, error) : error;
+      }
       const written = this.writeRevision(row, cleanKey, {
         ...revision,
         baseRevision: opts.baseRevision,

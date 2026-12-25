@@ -108,7 +108,7 @@ beforeEach(() => {
 describe("staple doc", () => {
   it("reverts and retracts as the agent, and restores as the person", async () => {
     expect(await json("doc", ref, "notes", "--revert", "1", "--reason", "wrong text", "--base", "2")).toMatchObject({ key: "notes", revision: 3, instructions: true, revertedTo: 1 });
-    expect((await cli("doc", ref, "notes", "--retract", "--reason", "not needed")).stdout).toContain(`notes retracted @ revision 4. The person brings it back: staple doc ${ref} notes --restore --person`);
+    expect((await cli("doc", ref, "notes", "--retract", "--reason", "not needed")).stdout).toContain(`notes retracted @ revision 4. The person can restore it if it still fits this record: staple doc ${ref} notes --restore --person`);
     expect(await refused("doc", ref, "notes")).toMatchObject({ status: 3, code: "not_found" });
     expect(await refused("doc", ref, "notes", "--restore")).toMatchObject({ status: 2, code: "validation" });
     expect(await json("doc", ref, "notes", "--restore", "--person")).toMatchObject({ revision: 5, instructions: true, restoredFrom: 3 });

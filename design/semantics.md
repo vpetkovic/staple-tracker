@@ -576,7 +576,9 @@ learns of them as it learns of any revision, and the history keeps what was wron
   no `get_document`, no list, no search, no plan section, no milestone evidence, no instruction
   for anything beneath. A scaffold writes a retracted `plan` anew. Reading an old revision by its
   number still works, and says the document is retracted.
-- **Restore** copies the newest revision that is not a retraction, forward. It reads the revisions,
+- **Restore** copies the newest revision that is not a retraction, forward. The record may have
+  changed under it (a ticket became an idea, whose `questions` are a checklist): a text that no longer
+  fits is refused and stays retracted. Retracting one is always allowed. It reads the revisions,
   never the events: a device that joined from a snapshot has none.
 
 **Sync first.** Connected, a device refuses one of these (`validation`, `assertPlaced`) while its own
@@ -587,7 +589,9 @@ author one already has: the log takes the two for one sent twice, and every retr
 is the same empty body, so a second retraction was dropped and the text instructed again.
 `sameRevision` stays as it is, on the client and in the service.
 
-A later write on the key is a new head, so it takes the retracted document's place. That holds
+A later write on the key is a new head, so it takes the retracted document's place. It is a new
+document: it starts without the old one's title, sent as `""` because a null title keeps the title
+a device holds. That holds
 across devices too: of a retraction and a revision written at the same time, the one the log
 places last is the head on every device.
 

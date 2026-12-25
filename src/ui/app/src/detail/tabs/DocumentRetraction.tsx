@@ -47,7 +47,7 @@ function words(take: TakeBack): { title: string; says: string; button: string; p
   if (take.verb === "retract") {
     return {
       title: `Retract ${take.name}?`,
-      says: `Agents, search and the plan stop reading it${take.instructions ? ", and it stops instructing the tickets beneath this one" : ""}. The history keeps it, and you can restore it here.`,
+      says: `Agents, search and the plan stop reading it${take.instructions ? ", and it stops instructing the tickets beneath this one" : ""}. The history keeps it, and a person can restore it if it still fits this record.`,
       button: "Retract",
       placeholder: "Why it is wrong",
     };

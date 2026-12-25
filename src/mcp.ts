@@ -3168,7 +3168,7 @@ server.registerTool(
   "revert_document",
   {
     description:
-      "Put a document of yours back to an earlier revision: writes that revision's text and its instruction flag forward as a new revision, with your reason, and keeps every revision in the history. For your own wrong document only: on a ticket you hold, whose current revision you wrote, and with no revision of anyone else's after the one you name. Anything else is refused with validation and is the person's to do. Retracting the document altogether is retract_document. A document the plan writes itself (breakdown, shape-proposal, classify, import-source, delivered-note) is refused. Same as `staple doc <ref> <key> --revert N --reason R`.",
+      "Put a document of yours back to an earlier revision: writes that revision's text and its instruction flag forward as a new revision, with your reason, and keeps every revision in the history. For your own wrong document only: on a ticket you hold, whose current revision you wrote, and with no revision of anyone else's after the one you name. Anything else is refused with validation and is the person's to do. Retracting the document altogether is retract_document. A document the plan writes itself (breakdown, shape-proposal, classify, import-source, delivered-note) is refused. In a synced workspace a refusal may ask for a sync first (detail.syncFirst); nothing was written, so sync and try again. Same as `staple doc <ref> <key> --revert N --reason R`.",
     inputSchema: {
       ...takeBackShape,
       revision: z.number().int().min(1).describe("The revision to go back to (list_document_revisions)"),
@@ -3193,7 +3193,7 @@ server.registerTool(
   "retract_document",
   {
     description:
-      "Take a document of yours that should not exist out of everything that reads it: get_task, search, the plan, and the instructions of every ticket beneath. It writes an empty revision marked retracted, with your reason; the history keeps the text. Only on a ticket you hold, and only a document whose every revision is yours: when someone else wrote part of it, use revert_document to go back to theirs. Anything else is refused with validation and is the person's to do. Only the person brings it back: show_ticket with retracted: true gives them a Restore button, or they run `staple doc <ref> <key> --restore --person`. Same as `staple doc <ref> <key> --retract --reason R`.",
+      "Take a document of yours that should not exist out of everything that reads it: get_task, search, the plan, and the instructions of every ticket beneath. It writes an empty revision marked retracted, with your reason; the history keeps the text. Only on a ticket you hold, and only a document whose every revision is yours: when someone else wrote part of it, use revert_document to go back to theirs. Anything else is refused with validation and is the person's to do. Only the person can restore it, and only if it still fits the record: show_ticket with retracted: true gives them a Restore button, or they run `staple doc <ref> <key> --restore --person`. In a synced workspace a refusal may ask for a sync first (detail.syncFirst); nothing was written, so sync and try again. Same as `staple doc <ref> <key> --retract --reason R`.",
     inputSchema: {
       ...takeBackShape,
       reason: z.string().describe("Why the document is wrong. Required"),

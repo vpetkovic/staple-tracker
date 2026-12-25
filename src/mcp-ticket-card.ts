@@ -386,7 +386,7 @@ export function ticketCardText(card: TicketCard): string {
     if (documents.length > 0) {
       lines.push(
         restore
-          ? `The person restores one with staple doc ${card.identifier} <key> --restore --person, or on the ticket's Documents tab in the web UI.`
+          ? `The person can restore one that still fits this record with staple doc ${card.identifier} <key> --restore --person, or on the ticket's Documents tab in the web UI.`
           : "Restoring is off while the retraction experiment is: only a person turns it on (staple labs on retraction --person).",
       );
     }
