@@ -200,7 +200,7 @@ export function capBlock(store: WorkspaceStore, row: FlowRow): CapBlock | null {
   const at = ticketFlowState(store.db, row.id)!;
   const lines = stageHistory(store.db, row.id).filter(({ kind }) => kind !== "refused");
   const last = lines.at(-1);
-  if (!last || last.stateVersion !== at.flowStateVersion || (last.toStage ?? last.stage) !== at.flowStage) return null;
+  if (!last || last.stateVersion !== at.flowStateVersion) return null;
   const settled = (line: typeof last) => line.kind === "move" && line.detail?.settled === true;
   const before = settled(last) ? lines.filter((line) => !settled(line)) : [last];
   const block = before.find((line) => line.kind === "cap" && line.toStage === null && line.stage === at.flowStage && line.stateVersion === before.at(-1)!.stateVersion);

@@ -257,6 +257,19 @@ describe("a review", () => {
     await record("pass");
   });
 
+  it("is not passed on a history that has not all arrived, or work under a version this build cannot read", async () => {
+    publish(withStage("security", { gates: [{ kind: "worklog-current", fields: {} }] }));
+    claimed({ labels: ["security"] });
+    await record("done");
+    review("pass", "critic");
+    const passed = async () => (await refused("pass")).detail.gates;
+    store.db.prepare("UPDATE issues SET flow_state_version = 9 WHERE id = ?").run(ticket.id);
+    expect(await passed()).toMatchObject([{ gate: "reviewers-pass", state: "unverifiable", message: expect.stringMatching(/has synced to this computer/) }]);
+    store.db.prepare("UPDATE issues SET flow_state_version = 2 WHERE id = ?").run(ticket.id);
+    store.db.prepare("UPDATE flow_stage_entries SET version_id = 'fv_elsewhere' WHERE issue_id = ? AND kind = 'enter'").run(ticket.id);
+    expect(await passed()).toMatchObject([{ gate: "reviewers-pass", state: "unverifiable", message: expect.stringMatching(/a version of its flow this computer cannot read/) }]);
+  });
+
   it("of an earlier round does not count in the next", async () => {
     await toReview();
     review("pass", "critic");
