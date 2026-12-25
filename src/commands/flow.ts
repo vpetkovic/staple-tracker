@@ -109,7 +109,7 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
     case "gates": {
       const { id, identifier } = store.getIssue(named!);
       const evaluation = await checkStageGates(store, id);
-      if (!evaluation) throw new StapleError("validation", `${identifier} is on no flow. A claim puts it on the one that applies.`, { ref: identifier });
+      if (!evaluation) throw new StapleError("validation", `${identifier} is on no flow, so nothing holds it to a gate.`, { ref: identifier });
       return out(evaluation, printGates);
     }
     case "versions": return out(readFlows(store, { action: "versions", flow: named }) as Versions, printVersions);
