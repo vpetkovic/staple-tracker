@@ -39,6 +39,7 @@ import { stapleHome } from "./config/home.js";
 import { readWorkspaceManifest } from "./core/repo-identity.js";
 import { SurfaceAutoSync } from "./core/cloud/auto-triggers.js";
 import { VIEWS, RESOURCE_MIME_TYPE, linkToolView, readViewHtml, viewToolMeta, viewUri } from "./mcp-views.js";
+import { previewText } from "./core/void-words.js";
 import { ticketCard, ticketCardText, type TicketCard } from "./mcp-ticket-card.js";
 import { subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch } from "./core/ticket-branch.js";
@@ -775,6 +776,10 @@ const issueShape = {
   updatedAt: z.string(),
   ideaNumber: z.string().optional().describe("The permanent idea number, I-<PREFIX>-<n>, on a plan record: an idea's, kept once it is promoted"),
   ticketNumber: z.string().optional().describe("The ticket number an idea kept when a ticket was converted into it (convert_to_idea); the old number still names the idea"),
+  voided: z
+    .object({ at: z.string(), by: z.string().nullable(), reason: z.string().nullable(), root: z.string() })
+    .optional()
+    .describe("Present on a voided record: a person declared it should never have existed. Do not work on it or read it as context; every write is refused until a person restores it. root is the id of the record it was voided with"),
 };
 
 /** Plan provenance (`core/plan-provenance.ts`). */
@@ -1512,6 +1517,16 @@ const ticketCardShape = {
     .string()
     .nullable()
     .describe("The person on this machine (config humanName) a click in a view is recorded under; null when unset: a gate decision then falls to the gate's owner, a comment or edit from a view is refused"),
+  voided: z
+    .object({
+      by: z.string().nullable(),
+      at: z.string(),
+      reason: z.string().nullable(),
+      root: z.string().describe("The record to restore: this one, or the one it was voided with"),
+      restorable: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on"),
+    })
+    .nullable()
+    .describe("Set on a voided record: a person declared it should never have existed. Do not work on it"),
   asOf: z.string().describe("When the card was read: the snapshot time the card shows as its Refresh control"),
 };
 type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof ticketCardShape>>>, Published<TicketCard>>>;
@@ -2809,6 +2824,104 @@ server.registerTool(
         decision: { by: person.name, source: person.source, via: view },
         ticket: ticketCard(store, issue.identifier),
       };
+    }),
+);
+
+/**
+ * Voiding a record that should never have existed, and restoring it (`core/void-store.ts`).
+ *
+ * The agent's half is `void_issue`: it reads what a void would take and draws it on the ticket
+ * card with the reason it proposes. The person's half is the card's own two buttons, app-only like
+ * the gate tools above and recorded under the machine's humanName (refused while it is unset). A
+ * host that draws no views gets the preview as text, naming the command and the page to use.
+ */
+const voidedRecordShape = z.object({
+  id: z.string(),
+  identifier: issueIdentifierSchema,
+  title: z.string(),
+  kind: z.string(),
+  from: z.string().describe("Its status before"),
+  to: z.string().describe("Its status after; the same on an idea and on a ticket already cancelled"),
+});
+const voidRootShape = z.object({ id: z.string(), identifier: issueIdentifierSchema, title: z.string(), kind: z.string() });
+const voidReasonSchema = z.string().describe("Why it should never have existed. Required; the person reads it, and may change it, before they confirm");
+
+server.registerTool(
+  "void_issue",
+  {
+    description:
+      "Propose voiding a ticket, epic or idea that should never have existed (filed, scaffolded or captured by mistake), with everything under it. A void is not a cancel: cancelled work was decided against and stays as context, a voided record is a mistake and leaves what agents read. This call writes NOTHING: it answers what would be taken (`preview.records`, and `preview.removes`: the dependencies, queue entries, memberships and links it holds) and, in `preview.blockers`, every reason it is refused (claimed, started, done, gated, on a branch, linked to an external issue or pull request, in a live run). Only the person voids: a host with MCP Apps draws the ticket card with your reason and a Void button; in any other host tell them to void it in the ticket's detail in the web UI or with the command in the text. Never cancel a mistake as a substitute, and never ask for a void of work that was real.",
+    inputSchema: { ref: refSchema, reason: voidReasonSchema, ws: wsSchema },
+    outputSchema: {
+      reason: z.string(),
+      preview: z.object({
+        root: voidRootShape,
+        records: z.array(voidedRecordShape).describe("The record and everything under it, a parent before its children"),
+        blockers: z.array(z.object({ identifier: issueIdentifierSchema, title: z.string(), problems: z.array(z.string()) })).describe("Why it is refused, by record; [] when the person may void it"),
+        removes: z.array(z.string()).describe("What leaves the rest of the workspace; a restore puts it back"),
+        fingerprint: z.string().describe("Names this preview: the confirmation is refused if anything in it changed since"),
+      }),
+      ticket: z.object(ticketCardShape),
+    },
+    annotations: { title: "Propose a void", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    _meta: viewToolMeta("ticket"),
+  },
+  ({ ref, reason, ws }) => {
+    try {
+      const store = storeFor(ws);
+      if (!reason?.trim()) throw new StapleError("validation", "Say why it should never have existed: a void needs a reason.");
+      const preview = store.voids().preview(ref);
+      const answer = { reason: reason.trim(), preview, ticket: ticketCard(store, preview.root.id) };
+      const confirm = preview.blockers.length > 0 ? "" : `\nYour reason: ${answer.reason}\nThe person confirms it on this card where the host draws one, else in the ticket's detail in the web UI or with that command.`;
+      return { content: [{ type: "text" as const, text: `${previewText(preview)}${confirm}` }], structuredContent: { ...answer } };
+    } catch (error) {
+      return fail(error);
+    }
+  },
+);
+
+const voidDecisionShape = {
+  by: z.string().describe("The person it is recorded under"),
+  records: z.array(voidedRecordShape),
+  notes: z.array(z.string()).describe("What could not be done as asked, each as a sentence; [] when all of it was"),
+  ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it"),
+};
+
+server.registerTool(
+  "void_from_view",
+  {
+    description:
+      "App-only: the Void button on the ticket card void_issue draws. Voids `ref` and everything under it, recorded under the person on this machine (config humanName; refused while unset), never the agent. `expect` is the preview's fingerprint: refused with revision_conflict when anything in it changed since. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: refSchema, reason: voidReasonSchema, expect: z.string().min(1).describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
+    outputSchema: voidDecisionShape,
+    annotations: { title: "Void (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, reason, expect, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { root, records, warnings } = store.voids().void(ref, { reason, expect }, by, { person: { via: "ticket_card" } });
+      return { by, records, notes: warnings, ticket: ticketCard(store, root.id) };
+    }),
+);
+
+server.registerTool(
+  "restore_from_view",
+  {
+    description:
+      "App-only: the Restore button on a voided ticket's card. Brings back `ref` with everything voided with it, recorded under the person on this machine (config humanName; refused while unset), never the agent, and says what could not come back. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: refSchema, ws: wsSchema },
+    outputSchema: voidDecisionShape,
+    annotations: { title: "Restore (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { root, records, notes } = store.voids().restore(ref, by, { person: { via: "ticket_card" } });
+      return { by, records, notes, ticket: ticketCard(store, root.id) };
     }),
 );
 

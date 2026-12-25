@@ -675,6 +675,10 @@ from these, so a decision costs the person one host prompt, not two.
   `gate_changes_requested` (and `gate_child_approved`) event payload carries `via`. The
   comment names the view: "Approved by Mira Lane from the ticket card." for an approval,
   the note followed by "Sent back by Mira Lane from the ticket card." for a send-back.
+- `void_from_view {ref, reason, expect, ws?}` and `restore_from_view {ref, ws?}` follow the
+  same rules, recorded under `humanName` alone (refused while it is unset) with `via:
+  ticket_card`. `void_issue {ref, reason, ws?}` is the agent's half: read-only, it draws the
+  ticket view with the preview, whose `fingerprint` is the `expect` the button sends back.
 - The agent's `approve_task` / `request_changes` are unchanged: the agent's actor, an
   `agent` comment, no `via`.
 - Trust: the server cannot tell a view's call from the model's. The guarantee that an

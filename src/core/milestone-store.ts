@@ -59,10 +59,17 @@ import {
 import { planKindRefusal, steeringRefusal } from "./plan.js";
 import type { PlanInternal } from "./store.js";
 import {
+  type ListPlace,
+  listPlaces,
+  positionBeside,
+} from "./milestones.js";
+import {
   CRITERION_VERDICTS,
   type TicketCitation,
   type CriterionVerdict,
+  type CriterionMarkValue,
   criterionMarkField,
+  criterionMarkPosition,
   criterionMarkValue,
   type EvidenceItem,
   type GoalCounts,
@@ -398,6 +405,20 @@ function cleanCriteria(criteria: readonly string[]): string[] {
   return criteria.map((criterion) => criterion.trim()).filter(Boolean);
 }
 
+/** What the milestones hold of one issue (`MilestoneStore.holdingsOf`): part of what a void keeps. */
+export interface MilestoneHoldings {
+  member?: ListPlace & { milestone: string };
+  references?: Array<{ milestone: string; by: string; at: string; note: string | null }>;
+  /** The marks that cited it, as they were, and the pieces of their evidence that did. */
+  evidence?: Array<{ milestone: string; mark: CriterionMarkValue; values: string[] }>;
+}
+
+/** A mark citing this evidence and no other: a ticket's portable identity goes with its citation. */
+function citing(mark: CriterionMarkValue, evidence: string[]): CriterionMarkValue {
+  const refs = new Set(evidence.map((value) => parseEvidence(value, true).ref));
+  return criterionMarkValue({ ...mark, evidence, tickets: mark.tickets?.filter((ticket) => refs.has(ticket.identifier)) });
+}
+
 function hasPosition(position: MemberPosition): boolean {
   return position.before !== undefined || position.after !== undefined || position.at !== undefined;
 }
@@ -483,9 +504,9 @@ export class MilestoneStore {
    * epic it is made from — refused through a number this device's issue moved off while that
    * one may be meant (`WorkspaceStore.writeTarget`); a read is answered with the notice.
    */
-  private requireIssue(ref: string, forWrite = true): Issue {
+  private requireIssue(ref: string, forWrite = true, options: { voided?: boolean } = {}): Issue {
     this.assertLocalRef(ref);
-    return forWrite ? this.store.writeTarget(ref) : this.store.getIssue(ref);
+    return forWrite ? this.store.writeTarget(ref, options) : this.store.getIssue(ref);
   }
 
   private requireMilestone(ref: string, forWrite = true): Issue {
@@ -593,7 +614,7 @@ export class MilestoneStore {
   /** The 0-based insertion index `position` names among `rows`, or the end. */
   private slotIndex(milestone: Issue, rows: readonly MemberRow[], position: MemberPosition): number {
     const indexOf = (ref: string): number => {
-      const target = this.requireIssue(ref);
+      const target = this.requireIssue(ref, true, { voided: true });
       const index = rows.findIndex((row) => row.issue_id === target.id);
       if (index < 0) {
         throw new StapleError("not_found", `${target.identifier} is not a member of ${milestone.identifier}.`, {
@@ -1416,9 +1437,9 @@ export class MilestoneStore {
       const parsed = parseEvidence(value, !!portable);
       if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") continue;
       if (parsed.kind === "attachment") {
-        if (!this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!)) {
-          throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
-        }
+        const file = this.store.stmt("SELECT issue_id FROM attachments WHERE id = ?").get(parsed.target!) as { issue_id: string } | undefined;
+        if (!file) throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
+        this.store.liveTarget(file.issue_id);
         continue;
       }
       if (parsed.kind === "ticket" && portable) {
@@ -1432,6 +1453,7 @@ export class MilestoneStore {
       this.assertLocalRef(parsed.ref!);
       const issue = this.evidenceIssue(parsed.ref!);
       if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
+      this.store.liveTarget(issue.id);
       if (parsed.kind === "document" && !this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
         throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
       }
@@ -1855,7 +1877,8 @@ export class MilestoneStore {
         this.changeReference(milestone, ref, "remove", options, actor);
         return this.view(milestone.id);
       }
-      const member = this.requireIssue(ref);
+      // A voided one too: added on another device while this one voided it, its row is a leftover.
+      const member = this.requireIssue(ref, true, { voided: true });
       const current = this.membershipOf(member.id);
       if (current === undefined || current.milestone_id !== milestone.id) {
         throw new StapleError("not_found", `${member.identifier} is not a member of ${milestone.identifier}.`, {
@@ -1875,6 +1898,180 @@ export class MilestoneStore {
       this.store.rederiveMilestones([milestone.id], member.identifier, actor ?? null);
       return this.view(milestone.id);
     });
+  }
+
+  // ---------- a voided ticket leaves its milestones (`void-store.ts`) ----------
+
+  /**
+   * What the milestones hold of these issues: each one's membership and where it stood in it, the
+   * references by portable identity a milestone here holds to it, and the criterion marks that
+   * cite it. What a void keeps, so {@link putBack} can return it. Reads only.
+   */
+  holdingsOf(ids: ReadonlySet<string>): Map<string, MilestoneHoldings> {
+    const out = new Map<string, MilestoneHoldings>();
+    const of = (id: string): MilestoneHoldings => {
+      let held = out.get(id);
+      if (!held) out.set(id, (held = {}));
+      return held;
+    };
+    const list = JSON.stringify([...ids]);
+    const homes = this.store.stmt("SELECT DISTINCT milestone_id AS id FROM milestone_members WHERE issue_id IN (SELECT value FROM json_each(?))")
+      .all(list) as Array<{ id: string }>;
+    for (const { id } of homes) {
+      for (const [issueId, place] of listPlaces(this.memberRows(id), ids)) of(issueId).member = { milestone: id, ...place };
+    }
+    const refs = this.store.stmt(`SELECT milestone_id AS milestone, issue_id AS issueId, added_by AS "by", added_at AS at, note FROM milestone_refs
+        WHERE issue_id IN (SELECT value FROM json_each(?)) AND repository_id = ? ORDER BY milestone_id, rank`)
+      .all(list, readStoredRepositoryId(this.db) ?? "") as Array<{ milestone: string; issueId: string; by: string; at: string; note: string | null }>;
+    for (const { issueId, ...reference } of refs) (of(issueId).references ??= []).push(reference);
+    for (const { id: milestone } of this.store.stmt("SELECT DISTINCT milestone_id AS id FROM milestone_criterion_marks ORDER BY milestone_id").all() as Array<{ id: string }>) {
+      for (const mark of heldMarks(this.db, milestone).values()) {
+        const cited = this.citedIn(mark);
+        for (const issueId of new Set(cited.values())) {
+          if (!ids.has(issueId)) continue;
+          const values = [...cited].filter(([, id]) => id === issueId).map(([value]) => value);
+          (of(issueId).evidence ??= []).push({ milestone, mark, values });
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The issues of this workspace a mark's evidence names, by the evidence that names each: a ticket, or a document or a file on one. */
+  private citedIn(mark: CriterionMarkValue): Map<string, string> {
+    const own = readStoredRepositoryId(this.db);
+    const cited = new Map<string, string>();
+    for (const value of mark.evidence) {
+      const parsed = parseEvidence(value, !!mark.tickets);
+      if (parsed.kind === "attachment") {
+        const file = this.store.stmt("SELECT issue_id AS id FROM attachments WHERE id = ?").get(parsed.target!) as { id: string } | undefined;
+        if (file) cited.set(value, file.id);
+      }
+      if (parsed.ref === null) continue;
+      const portable = mark.tickets?.find((ticket) => ticket.identifier === parsed.ref);
+      const id = portable ? (portable.repositoryId === own ? portable.issueId : null) : (this.evidenceIssue(parsed.ref)?.id ?? null);
+      if (id !== null) cited.set(value, id);
+    }
+    return cited;
+  }
+
+  /** Write a milestone's marks and say so once: what `markCriterion` journals, without a new judgement. */
+  private saveMarks(milestoneId: string, fields: Record<string, CriterionMarkValue | null>, actor: string | null): void {
+    const now = this.journal.mutationAt();
+    for (const [field, mark] of Object.entries(fields)) writeCriterionMark(this.db, milestoneId, criterionMarkPosition(field)!, mark);
+    this.ensureMeta(milestoneId, now);
+    this.store.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, milestoneId);
+    this.journal.record({ entity: "milestone", entityId: milestoneId, verb: "update", payload: fields, actor });
+  }
+
+  private saveReferences(milestoneId: string, actor: string | null): void {
+    this.bumpRevision(milestoneId, this.journal.mutationAt());
+    this.journal.record({ entity: "milestone", entityId: milestoneId, verb: "update",
+      payload: { refs: milestoneReferences(this.db, milestoneId), ...this.streamContext(milestoneId, "refs") }, actor });
+  }
+
+  /**
+   * Take voided issues out of every milestone: their memberships, the references to them, and the
+   * evidence that cites them. A criterion marked met that cites nothing else is unmarked: nothing
+   * is left to show it is met.
+   */
+  withdraw(held: ReadonlyMap<string, MilestoneHoldings>, actor: string | null): void {
+    const left = new Set<string>();
+    const unreferenced = new Set<string>();
+    const cited = new Map<string, Set<string>>();
+    for (const [issueId, holdings] of held) {
+      if (holdings.member) {
+        const milestone = holdings.member.milestone;
+        const position = this.positionOf(milestone, issueId);
+        this.deleteMember(issueId);
+        const revision = this.bumpRevision(milestone, this.journal.mutationAt());
+        this.emit("milestone_member_removed", milestone, actor, { identifier: this.store.getIssue(issueId).identifier, position, revision, reason: "voided" });
+        left.add(milestone);
+      }
+      for (const reference of holdings.references ?? []) {
+        this.store.stmt("DELETE FROM milestone_refs WHERE milestone_id = ? AND repository_id = ? AND issue_id = ?")
+          .run(reference.milestone, readStoredRepositoryId(this.db) ?? "", issueId);
+        unreferenced.add(reference.milestone);
+      }
+      for (const { milestone, values } of holdings.evidence ?? []) {
+        const gone = cited.get(milestone) ?? new Set<string>();
+        for (const value of values) gone.add(value);
+        cited.set(milestone, gone);
+      }
+    }
+    for (const milestone of left) this.recordMembership(milestone, actor);
+    for (const milestone of unreferenced) this.saveReferences(milestone, actor);
+    for (const [milestone, gone] of cited) {
+      const fields: Record<string, CriterionMarkValue | null> = {};
+      for (const [position, mark] of heldMarks(this.db, milestone)) {
+        if (!mark.evidence.some((value) => gone.has(value))) continue;
+        const kept = citing(mark, mark.evidence.filter((value) => !gone.has(value)));
+        fields[criterionMarkField(position)] = kept.verdict === "met" && kept.evidence.length === 0 ? null : kept;
+      }
+      this.saveMarks(milestone, fields, actor);
+    }
+    if (left.size > 0) this.store.rederiveMilestones([...left], "void", actor);
+  }
+
+  /** Return what {@link withdraw} took of one issue. Answers what could not go back, each as a sentence. */
+  putBack(issueId: string, holdings: MilestoneHoldings, actor: string | null): string[] {
+    const lost: string[] = [];
+    const issueRow = (id: string) => this.store.issuesById([id]).get(id) ?? null;
+    const milestoneRow = (id: string) => {
+      const row = issueRow(id);
+      return row?.kind === MILESTONE_KIND ? row : null;
+    };
+    const { member } = holdings;
+    if (member) {
+      const milestone = milestoneRow(member.milestone);
+      if (milestone === null) lost.push("its milestone is gone");
+      else if (this.membershipOf(issueId) === undefined) {
+        const position = positionBeside(member, new Set(this.memberRows(milestone.id).map((row) => row.issue_id)));
+        this.insertMember(milestone.id, issueId, this.rankFor(milestone, position ?? {}), { addedBy: member.by, addedAt: member.at, note: member.note });
+        const revision = this.bumpRevision(milestone.id, this.journal.mutationAt());
+        this.emit("milestone_member_added", milestone.id, actor, { identifier: this.store.getIssue(issueId).identifier, position: this.positionOf(milestone.id, issueId), revision });
+        this.recordMembership(milestone.id, actor);
+        this.store.rederiveMilestones([milestone.id], this.store.getIssue(issueId).identifier, actor);
+      }
+    }
+    const own = readStoredRepositoryId(this.db);
+    for (const reference of holdings.references ?? []) {
+      const milestone = milestoneRow(reference.milestone);
+      if (milestone === null || own === null) {
+        lost.push("a milestone that referenced it is gone");
+        continue;
+      }
+      const rank = rankBetween(milestoneReferences(this.db, milestone.id).at(-1)?.rank ?? null, null);
+      this.store.stmt(`INSERT OR IGNORE INTO milestone_refs (milestone_id, repository_id, issue_id, identifier, rank, added_by, added_at, note)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(milestone.id, own, issueId, this.store.getIssue(issueId).identifier, rank, reference.by, reference.at, reference.note);
+      this.saveReferences(milestone.id, actor);
+    }
+    for (const { milestone: milestoneId, mark, values } of holdings.evidence ?? []) {
+      const milestone = issueRow(milestoneId);
+      const words = JSON.stringify(mark.criterion);
+      if (milestone === null) {
+        lost.push(`the milestone whose criterion ${words} it was evidence for is gone`);
+        continue;
+      }
+      const marks = heldMarks(this.db, milestoneId);
+      // The mark it left, wherever an edit of the criteria has moved it since.
+      const same = [...marks].find(([, held]) => held.criterion === mark.criterion && held.markedAt === mark.markedAt && held.markedBy === mark.markedBy);
+      const open = (milestone.acceptanceCriteria ?? []).findIndex((text, index) => text === mark.criterion && !marks.has(index + 1)) + 1;
+      if (same === undefined && open === 0) {
+        lost.push(`${milestone.identifier}'s criterion ${words} was marked again or changed, so it is not its evidence any more`);
+        continue;
+      }
+      // Whatever else the mark cited that is still voided comes back with that record.
+      const cited = this.citedIn(mark);
+      const voided = this.store.issuesById([...new Set(cited.values())]);
+      const kept = same?.[1] ?? citing(mark, mark.evidence.filter((value) => !voided.get(cited.get(value) ?? "")?.voided));
+      const evidence = [...new Set([...mark.evidence.filter((value) => values.includes(value) || kept.evidence.includes(value)), ...kept.evidence])];
+      const tickets = [...new Map([...(mark.tickets ?? []), ...(kept.tickets ?? [])].map((ticket) => [ticket.identifier, ticket])).values()];
+      const back = citing({ ...mark, tickets }, evidence);
+      this.saveMarks(milestoneId, { [criterionMarkField(same?.[0] ?? open)]: back }, actor);
+    }
+    return lost;
   }
 
   /**
@@ -1958,7 +2155,7 @@ export class MilestoneStore {
     const milestone = this.requireMilestone(milestoneRef);
     return this.journaled(() => {
       const rows = this.memberRows(milestone.id);
-      const given = refs.map((ref) => this.requireIssue(ref));
+      const given = refs.map((ref) => this.requireIssue(ref, true, { voided: true }));
       const configured = new Set(rows.map((row) => row.issue_id));
       const seen = new Set<string>();
       for (const issue of given) {

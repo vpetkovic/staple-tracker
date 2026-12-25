@@ -785,7 +785,11 @@ describe("retraction events", () => {
     restoreIssue(a, restored, "vp");
     b.use();
     b.store.updateIssue(claimed, { status: "in_review" }, "bob");
-    b.store.updateIssue(restored, { status: "in_review" }, "bob");
+    // The store refuses a write to a voided record; a build from before voids does not.
+    mutate(b, (at) => {
+      b.db.prepare("UPDATE issues SET status = 'in_review', status_version = status_version + 1, updated_at = ? WHERE id = ?").run(at, restored);
+      insertEvent(b.db, { kind: "status_changed", issueId: restored, actor: "bob", payload: { from: "cancelled", to: "in_review" } });
+    });
     await sync(a, b);
 
     expect(listConflicts(b.db).filter((conflict) => conflict.field === "status").map((conflict) => conflict.entityId).sort()).toEqual([claimed, restored].sort());

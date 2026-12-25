@@ -1001,6 +1001,11 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/update/restart",
       // Harness-agnostic machine usage activity, ACP sessions, and optional plan limits.
       "/api/usage",
+      // Voiding a mistake, what that would take, and restoring it: behind the `retraction`
+      // experiment (test/void-surfaces.test.ts).
+      "/api/void",
+      "/api/void/preview",
+      "/api/void/restore",
     ]);
   });
 

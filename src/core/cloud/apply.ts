@@ -78,6 +78,7 @@ import {
   recordRemovalTarget,
   removalTarget,
   usableTarget,
+  voidedTarget,
   type VocabularyEntity,
 } from "../vocabulary-targets.js";
 import type { RemoteOperation, SnapshotEntity } from "./wire.js";
@@ -797,9 +798,11 @@ function moveOffRemoved(db: DatabaseSync, input: ApplyInput, entity: VocabularyE
   if (to === null) return;
   recordRemovalTarget(db, entity, input.entityId, to, false);
   const column = entity === "status" ? "status" : "kind";
-  const holding = db.prepare(`SELECT id FROM issues WHERE ${column} = ?`).all(input.entityId) as Array<{ id: string }>;
+  const holding = db.prepare(`SELECT id, voided_at IS NOT NULL AND kind <> 'idea' AS voided FROM issues WHERE ${column} = ?`).all(input.entityId) as Array<{ id: string; voided: number }>;
+  // A voided ticket was put in a cancelled status by its void, and stays in one.
+  const voidedTo = entity === "status" && (category === null || category === "cancelled") ? voidedTarget(db, input.entityId, to) : to;
   for (const issue of holding) {
-    db.prepare(`UPDATE issues SET ${column} = ? WHERE id = ?`).run(to, issue.id);
+    db.prepare(`UPDATE issues SET ${column} = ? WHERE id = ?`).run(issue.voided === 1 ? voidedTo : to, issue.id);
     if (held?.own === true || ownClaimSeq(db, "issue", issue.id, [column]) !== null) {
       oweSettlement(db, { entity: "issue", entityId: issue.id, field: column, from: input.entityId });
     }
@@ -818,8 +821,10 @@ function redirectRemoved(db: DatabaseSync, input: ApplyInput, pairs: Array<[stri
     if (isDefined(db, entity, value)) continue;
     const removed = removalTarget(db, entity, value);
     if (removed === null) continue;
-    const to = usableTarget(db, entity, value, removed.to, null);
+    let to = usableTarget(db, entity, value, removed.to, null);
     if (to === null) continue;
+    // A void moves what it takes to a cancelled status, so where its status went is one as well.
+    if (column === "status" && pairs.some(([name, at]) => name === "voided_at" && at !== null)) to = voidedTarget(db, value, to);
     pairs[index] = [column, to];
     if (removed.own) oweSettlement(db, { entity: "issue", entityId: input.entityId, field: column, from: value });
   }

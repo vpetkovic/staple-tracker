@@ -294,6 +294,18 @@ export type IssuePriority = (typeof ISSUE_PRIORITIES)[number];
 
 export type CommentAuthorType = "user" | "agent" | "system";
 
+/** What `POST /api/void/preview` answers (src/core/void-store.ts `VoidPreview`). */
+export interface VoidPreview {
+  root: { id: string; identifier: string; title: string; kind: string };
+  /** The record and everything under it, a parent before its children. */
+  records: Array<{ id: string; identifier: string; title: string; kind: string; from: string; to: string }>;
+  /** Why it is refused, by record; empty when it may be voided. */
+  blockers: Array<{ identifier: string; title: string; problems: string[] }>;
+  /** What leaves the rest of the workspace, as sentences. */
+  removes: string[];
+  fingerprint: string;
+}
+
 export interface Issue {
   id: string;
   /**
@@ -320,6 +332,8 @@ export interface Issue {
   acceptanceCriteria: string[] | null;
   blockParentUntilDone: boolean;
   pickupHold?: { owner: string; action: string };
+  /** Present only on a voided record: who declared it should never have existed, when and why, and the id of the record it was voided with. */
+  voided?: { at: string; by: string | null; reason: string | null; root: string };
   unblockOwner: string | null;
   unblockAction: string | null;
   originKind: string;
@@ -1571,6 +1585,8 @@ export interface IssueDetail {
    * own route — the same line `deps` draws on `/api/issues`.
    */
   childrenQueued: GateQueueEntry[];
+  /** The record another's void took this one along with; absent when its own void, or none, is on it. */
+  voidedWith?: { id: string; identifier: string; title: string };
   gateReleases?: GateRelease[];
   /**
    * The milestone this issue counts toward: its own membership, else the nearest

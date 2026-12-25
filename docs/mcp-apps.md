@@ -166,7 +166,9 @@ the write under the person on this machine:
    ([Configuration](configuration.md#your-name-in-the-views)), or
 2. while that is unset, for a gate decision, the gate's owner, the person the gate
    was waiting on. A comment or an edit has nobody to fall back on, so the card
-   does not offer them until the name is set, and says how to set it.
+   does not offer them until the name is set, and says how to set it. Void and
+   Restore on the ticket card (the `retraction`
+   [Labs experiment](configuration.md#labs-experiments)) are refused the same way.
 
 They never record the agent's name (`STAPLE_AGENT`), and they take no name from
 whoever calls them. The comment the decision leaves is yours, and says where it

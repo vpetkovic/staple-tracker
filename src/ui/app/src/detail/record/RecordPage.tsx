@@ -47,6 +47,7 @@ import { useIssueActions, type IssueActionsController } from "../use-issue-actio
 import { useQueueAhead } from "../use-queue-ahead";
 import { opensPlan } from "../MilestoneParts";
 import { PlanOverflow, PlanPrimary } from "../PlanActions";
+import { VoidDialog, VoidedNotice } from "../VoidRecord";
 import { EmptyValue, PropertyList, PropertyRow } from "../PropertyGrid";
 import { RelativeTime } from "../parts";
 import { isIdeaDetail, planRecordOf, STATE_WORDS } from "../plan-record";
@@ -217,7 +218,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
               <AddWorkDialog view={detail.milestonePlan} workspace={detail.workspace} />}
             <Primary detail={detail} kind={kind} controller={controller} />
             {idea ? (
-              <PlanOverflow workspace={detail.workspace} idea={planRecordOf(detail)!.idea} controller={controller} triggerClassName={cn("text-text-secondary", ICON_TAP)} />
+              <PlanOverflow detail={detail} idea={planRecordOf(detail)!.idea} controller={controller} triggerClassName={cn("text-text-secondary", ICON_TAP)} />
             ) : (
               <OverflowMenu detail={detail} controller={controller} onRequestApproval={() => setRequestOpen(true)} keepDone={showsQueue(detail, kind)} triggerClassName={cn("text-text-secondary", ICON_TAP)} />
             )}
@@ -269,6 +270,10 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
         </div>
       ) : null}
 
+      <div className="mx-4 empty:hidden md:mx-6 [&:not(:empty)]:mt-3">
+        <VoidedNotice detail={detail} controller={controller} />
+      </div>
+      <VoidDialog detail={detail} controller={controller} />
       <ActionRefusal controller={controller} className="mx-4 mt-3 md:mx-6" />
       <div className="mx-4 empty:hidden md:mx-6 [&:not(:empty)]:mt-3" data-record-gate="">
         <GateSection detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={() => setRequestOpen(false)} />
@@ -451,7 +456,7 @@ export function Primary({ detail, kind, controller }: { detail: IssueDetail; kin
 
 /** A started feature's page shows Queue as its one action, and Mark done moves into ⋯; so does a plain epic not started yet, whose Queue starts it. */
 export function showsQueue(detail: IssueDetail, kind: RecordKind): boolean {
-  if (kind !== "feature" || isIdeaDetail(detail)) return false;
+  if (kind !== "feature" || isIdeaDetail(detail) || detail.issue.voided) return false;
   const { state } = featureFacts(detail, statusCategory);
   return state === "started" || state === "not_started";
 }

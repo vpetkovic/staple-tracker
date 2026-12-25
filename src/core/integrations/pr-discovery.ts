@@ -194,6 +194,8 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
         const opened = item.pullRequest!.createdAt;
         if (opened !== null && opened !== undefined && opened < issue.createdAt) continue;
         if (links.wasUnlinked(issue.id, resourceId)) continue;
+        // Voided on another device while it was worked on here: nothing is written to it.
+        if (issue.voided) continue;
         links.link(issue.id, item, deps.actor);
         report.linked.push({ ref: issue.identifier, key: item.key, url: item.url });
       }

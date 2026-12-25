@@ -107,7 +107,7 @@ export function firstStatusIn(
 export interface ActionContext {
   /** The workspace the detail was loaded from: every write carries it (hub mode needs it). */
   ws: string;
-  issue: Pick<Issue, "id" | "identifier" | "status" | "checkoutAgent" | "assignee" | "pickupHold">;
+  issue: Pick<Issue, "id" | "identifier" | "status" | "checkoutAgent" | "assignee" | "pickupHold" | "voided">;
   claim: ClaimActivity | null;
   gate: IssueGate | null;
   queuedBy: QueuedBy | null;
@@ -348,6 +348,7 @@ function reopenItem(ctx: ActionContext): ActionItem {
 /**
  * THE ONE PRIMARY ACTION, chosen by state:
  *
+ *   voided                             → none: its notice offers Restore, the one write it takes
  *   parked behind a review             → Review
  *   done and behind its source         → none: the Behind card's answers are the actions,
  *                                        and Reopen leads the ⋯ menu (I-STA-9 §4.6)
@@ -359,6 +360,7 @@ function reopenItem(ctx: ActionContext): ActionItem {
  */
 export function primaryItem(ctx: ActionContext): ActionItem | null {
   const category = ctx.categoryOf(ctx.issue.status);
+  if (ctx.issue.voided) return null;
   if (ctx.parked) return { id: "review", label: ACTION_WORDS.review };
   if (category === "gated") return { id: "review", label: ACTION_WORDS.review, disabledReason: "Waiting for approval." };
   if (doneAndBehind(ctx)) return null;
@@ -387,6 +389,7 @@ export function overflowItems(ctx: ActionContext): ActionItem[] {
   const primary = primaryItem(ctx);
   const resolved = category === "done" || category === "cancelled";
   const items: ActionItem[] = [];
+  if (ctx.issue.voided) return items;
 
   // Done and behind its source: Reopen is the first item here, never the filled button.
   if (primary === null && doneAndBehind(ctx)) items.push(reopenItem(ctx));
@@ -459,7 +462,8 @@ export function statusItems(ctx: ActionContext): StatusItem[] {
     // Into the active category is starting work by another door: it is held back for every
     // reason Start work is, so the menu never offers a way round a gate, a blocker or the queue.
     const cannotStart = category === "active" ? startBlocker(ctx) : null;
-    if (currentCategory === "gated") item.disabledReason = "Approve it or send it back first.";
+    if (ctx.issue.voided) item.disabledReason = "It was voided. Restore it first.";
+    else if (currentCategory === "gated") item.disabledReason = "Approve it or send it back first.";
     else if (ctx.issue.pickupHold && (category === "done" || category === "cancelled")) item.disabledReason = "Resolve the pickup hold first.";
     else if (cannotStart) item.disabledReason = cannotStart;
     else if (category === "active" && !ctx.issue.assignee) item.disabledReason = "Use Start work, so the tracker knows who is on it.";
@@ -487,7 +491,7 @@ export interface StatusSentence {
 export interface SentenceInput {
   issue: Pick<
     Issue,
-    "status" | "checkoutAgent" | "checkoutAt" | "startedAt" | "completedAt" | "cancelledAt" | "createdAt" | "updatedAt" | "unblockOwner" | "unblockAction" | "pickupHold"
+    "status" | "checkoutAgent" | "checkoutAt" | "startedAt" | "completedAt" | "cancelledAt" | "createdAt" | "updatedAt" | "unblockOwner" | "unblockAction" | "pickupHold" | "voided"
   >;
   claim: ClaimActivity | null;
   gate: IssueGate | null;
@@ -515,6 +519,7 @@ export function statusSentence(input: SentenceInput, categoryOf: (status: string
   const { issue, claim, gate } = input;
   const category = categoryOf(issue.status);
 
+  if (issue.voided) return { lead: "Voided", atPrefix: "", at: issue.voided.at, tone: "attention" };
   if (input.parked && gate) {
     if (gate.state === "changes_requested") {
       return { lead: "Changes asked for by", person: { name: gate.resolvedBy ?? gate.owner, kind: "human" }, atPrefix: "", at: gate.resolvedAt ?? gate.requestedAt, tone: "attention" };
@@ -571,6 +576,7 @@ export function plainRefusal(message: string, code: string): string {
   if (/Cannot set "[^"]+" directly/.test(message)) return "To wait for someone's approval, use Ask for approval in the ⋯ menu.";
   if (/parked behind a review gate/.test(message)) return "This waits for approval. Approve it or send it back before changing its status.";
   if ((m = /queued behind (\S+), awaiting approval by ([^.]+)\./.exec(message))) return `This waits for ${m[2]} to approve ${m[1]} first.`;
+  if (/ was voided by /.test(message)) return "This was voided, so nothing about it can change. Restore it first.";
   if (/requires an assignee/.test(message)) return "Use Start work, so the tracker knows who is on it.";
   if ((m = /Checkout refused: status is "([^"]+)"/.exec(message))) return "This task can't be started from its current status.";
   if ((m = /is a milestone with (\d+) members?( and dates)?;/.exec(message))) return `This is a milestone. ${rekindReason(Number(m[1]), Boolean(m[2]))}`;

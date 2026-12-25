@@ -19,6 +19,10 @@
  * Details, which opens without a tool call. The snapshot time in the bar is Refresh: it reads
  * the card again through `show_ticket`, on a click only.
  *
+ * `void_issue` draws the same card with what voiding the ticket would take and the reason the agent
+ * proposes: Void calls the app-only `void_from_view`, with the reason as the person leaves it. A
+ * voided ticket's card says who voided it and why, and offers Restore (`restore_from_view`).
+ *
  * Under the facts the card lists the ticket's pull requests (`pull-requests.ts`): a parent's
  * with its descendants', a leaf's its own. A row asks the host to open the pull request.
  */
@@ -86,8 +90,22 @@ interface Card {
   subtreePullRequests?: unknown;
   /** The ticket's own pull requests, drawn when it has no subtree set. Read defensively. */
   pullRequests?: unknown;
+  /** Set on a voided record; absent from an older server's card. */
+  voided?: { by: string | null; at: string; reason: string | null; root: string; restorable: boolean } | null;
   /** When the card was read; absent from an older server's card. */
   asOf?: string;
+  /** What `void_issue` proposes; on no other tool's answer. */
+  proposal?: Proposal;
+}
+
+interface Proposal {
+  reason: string;
+  preview: {
+    records: Array<{ identifier: string | null; title: string }>;
+    blockers: Array<{ identifier: string | null; title: string; problems: string[] }>;
+    removes: string[];
+    fingerprint: string;
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -95,8 +113,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function read(result: CallToolResult): Card | null {
-  const ticket = isRecord(result.structuredContent) ? result.structuredContent.ticket : undefined;
-  return isRecord(ticket) && typeof ticket.identifier === "string" && Array.isArray(ticket.criteria) ? (ticket as unknown as Card) : null;
+  const content = isRecord(result.structuredContent) ? result.structuredContent : {};
+  const { ticket, preview, reason } = content;
+  if (!isRecord(ticket) || typeof ticket.identifier !== "string" || !Array.isArray(ticket.criteria)) return null;
+  const card = ticket as unknown as Card;
+  if (isRecord(preview) && Array.isArray(preview.records) && Array.isArray(preview.blockers) && typeof reason === "string") {
+    return { ...card, proposal: { reason, preview } as unknown as Proposal };
+  }
+  return card;
 }
 
 const root = document.getElementById("view")!;
@@ -104,7 +128,18 @@ const root = document.getElementById("view")!;
 /** The app-only tools the buttons call; the server records the person, not the agent. */
 const APPROVE_TOOL = "approve_gate_from_view";
 const SEND_BACK_TOOL = "request_changes_from_view";
+const VOID_TOOL = "void_from_view";
+const RESTORE_TOOL = "restore_from_view";
 type GateTool = typeof APPROVE_TOOL | typeof SEND_BACK_TOOL;
+type PersonTool = GateTool | typeof VOID_TOOL | typeof RESTORE_TOOL;
+
+/** What each button is asking the host for, and what it is called when it does not go through. */
+const ASKING: Record<PersonTool, [asking: string, name: string]> = {
+  [APPROVE_TOOL]: ["Asking the host to approve the gate…", "Approve"],
+  [SEND_BACK_TOOL]: ["Asking the host to send it back…", "Request changes"],
+  [VOID_TOOL]: ["Asking the host to void it…", "Void"],
+  [RESTORE_TOOL]: ["Asking the host to restore it…", "Restore"],
+};
 
 /** `from the card`, `from the queue`: where a person decided, as the card says it. */
 function viaWords(via: string | null | undefined): string | null {
@@ -114,8 +149,15 @@ function viaWords(via: string | null | undefined): string | null {
 
 /** The person a view decision was recorded under, from the tool's answer. */
 function decidedBy(result: CallToolResult): string | null {
-  const decision = (result.structuredContent as { decision?: { by?: unknown } } | undefined)?.decision;
-  return typeof decision?.by === "string" && decision.by !== "" ? decision.by : null;
+  const content = result.structuredContent as { decision?: { by?: unknown }; by?: unknown } | undefined;
+  const by = content?.decision?.by ?? content?.by;
+  return typeof by === "string" && by !== "" ? by : null;
+}
+
+/** What a void or a restore could not do as asked. */
+function notesOf(result: CallToolResult): string {
+  const notes = (result.structuredContent as { notes?: unknown } | undefined)?.notes;
+  return Array.isArray(notes) && notes.length > 0 ? ` But ${notes.join("; ")}.` : "";
 }
 
 /** What survives a re-render (a theme change re-renders): per ticket, the open form and notes. */
@@ -124,6 +166,8 @@ const state = {
   busy: false,
   composing: false,
   draft: "",
+  /** The reason for a void, as the person left it; null until they touch it. */
+  reason: null as string | null,
   note: "",
   noteTone: "info" as "info" | "error",
   /**
@@ -141,7 +185,7 @@ const state = {
 
 function resetFor(identifier: string): void {
   if (state.identifier === identifier) return;
-  Object.assign(state, { identifier, busy: false, composing: false, draft: "", note: "", noteTone: "info", stale: false, refreshing: false, open: new Set<string>() });
+  Object.assign(state, { identifier, busy: false, composing: false, draft: "", reason: null, note: "", noteTone: "info", stale: false, refreshing: false, open: new Set<string>() });
 }
 
 /** The `ws` the agent called with, passed on so every follow-up call reads the same workspace. */
@@ -169,13 +213,13 @@ function rerender(host: ViewHost): void {
   if (lastShown) render(lastShown, host);
 }
 
-async function act(host: ViewHost, card: Card, tool: GateTool, args: Record<string, unknown>, done: string): Promise<void> {
+async function act(host: ViewHost, card: Card, tool: PersonTool, args: Record<string, unknown>, done: string): Promise<void> {
   state.busy = true;
-  state.note = tool === APPROVE_TOOL ? "Asking the host to approve the gate…" : "Asking the host to send it back…";
+  state.note = ASKING[tool][0];
   state.noteTone = "info";
   rerender(host);
   try {
-    const result = await host.callTool(tool, { ref: card.identifier, view: "ticket_card", ...args, ...wsArgument(host) });
+    const result = await host.callTool(tool, { ref: card.identifier, ...args, ...wsArgument(host) });
     if (result.isError) {
       state.busy = false;
       state.note = refusal(result);
@@ -186,10 +230,13 @@ async function act(host: ViewHost, card: Card, tool: GateTool, args: Record<stri
     state.composing = false;
     state.draft = "";
     const by = decidedBy(result);
+    const next = read(result);
+    // The answer may be another ticket's card: a voided one's Restore brings back what it was voided with.
+    if (next) resetFor(next.identifier);
     state.busy = false;
-    state.note = by ? `${done} Recorded as ${by}.` : done;
+    state.note = `${by ? `${done} Recorded as ${by}.` : done}${notesOf(result)}`;
     state.noteTone = "info";
-    if (read(result) === null) {
+    if (next === null) {
       // The write went through, but the answer has no card to redraw from.
       state.stale = true;
       state.note += " The card below predates it.";
@@ -200,7 +247,7 @@ async function act(host: ViewHost, card: Card, tool: GateTool, args: Record<stri
     host.show(result);
   } catch (error) {
     state.busy = false;
-    state.note = `${tool === APPROVE_TOOL ? "Approve" : "Request changes"} did not go through: ${errorText(error)}`;
+    state.note = `${ASKING[tool][1]} did not go through: ${errorText(error)}`;
     state.noteTone = "error";
     rerender(host);
   }
@@ -213,7 +260,12 @@ async function refresh(host: ViewHost, card: Card): Promise<void> {
   state.refreshing = true;
   rerender(host);
   try {
-    const result = await host.callTool("show_ticket", { ref: identifier, ...wsArgument(host) });
+    const { proposal } = card;
+    const result = await host.callTool(proposal ? "void_issue" : "show_ticket", {
+      ref: identifier,
+      ...(proposal ? { reason: state.reason?.trim() || proposal.reason } : {}),
+      ...wsArgument(host),
+    });
     state.refreshing = false;
     // Another ticket arrived while this read was out: it is already on screen.
     if (identifier !== state.identifier) return;
@@ -299,7 +351,7 @@ function gateActions(card: Card, host: ViewHost): HTMLElement {
     send.addEventListener("click", () => {
       const comment = state.draft.trim();
       if (comment === "") return;
-      void act(host, card, SEND_BACK_TOOL, { comment }, "Sent back with your note.");
+      void act(host, card, SEND_BACK_TOOL, { view: "ticket_card", comment }, "Sent back with your note.");
     });
     cancel.addEventListener("click", () => {
       state.composing = false;
@@ -323,7 +375,7 @@ function gateActions(card: Card, host: ViewHost): HTMLElement {
     approve.disabled = state.busy;
     // The server records the person (humanName, else the gate's owner) and writes the
     // comment that says it came from the card; the host asked them first.
-    approve.addEventListener("click", () => void act(host, card, APPROVE_TOOL, {}, "Approved."));
+    approve.addEventListener("click", () => void act(host, card, APPROVE_TOOL, { view: "ticket_card" }, "Approved."));
     buttons.append(approve);
   }
   if (card.actions.requestChanges) {
@@ -339,6 +391,63 @@ function gateActions(card: Card, host: ViewHost): HTMLElement {
   }
   wrap.append(buttons);
   return wrap;
+}
+
+/** `APP-3 Wrong epic`, up to `most` of them, then how many more. */
+function named(rows: ReadonlyArray<{ identifier: string | null; title: string }>, most = 6): HTMLElement {
+  return h(
+    "ul",
+    { class: "ticket-void-list" },
+    ...rows.slice(0, most).map((row) => h("li", {}, row.identifier ? h("span", { class: "view-ref" }, row.identifier) : null, row.identifier ? " " : "", row.title)),
+    rows.length > most ? h("li", { class: "view-muted" }, `and ${rows.length - most} more`) : null,
+  );
+}
+
+/** A void: what an agent proposes, for the person to confirm; or who voided this one, and Restore. */
+function voidSection(card: Card, host: ViewHost): HTMLElement | null {
+  const { voided, proposal } = card;
+  if (voided) {
+    const restore = h("button", { class: "view-button", type: "button", "data-action": "restore", title: `Restore ${voided.root} with everything voided with it. The host asks first.` }, voided.root === card.identifier ? "Restore" : `Restore ${voided.root}`);
+    restore.disabled = state.busy;
+    restore.addEventListener("click", () => void act(host, { ...card, identifier: voided.root }, RESTORE_TOOL, {}, "Restored."));
+    return h(
+      "section",
+      { class: "view-band ticket-void", "data-void": "voided", "aria-label": "Voided" },
+      h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "Voided"), ` by ${voided.by ?? "somebody"} · ${when(voided.at, host)}`, ...(voided.root === card.identifier ? [] : [" with ", h("span", { class: "view-ref" }, voided.root)]))),
+      h("p", { class: "view-band-detail" }, voided.reason ?? "No reason recorded."),
+      voided.restorable && !state.stale ? h("div", { class: "view-buttons" }, restore) : null,
+    );
+  }
+  if (!proposal) return null;
+  const { records, blockers, removes, fingerprint } = proposal.preview;
+  if (blockers.length > 0) {
+    return h(
+      "section",
+      { class: "view-band ticket-void", "data-void": "refused", "aria-label": "Void" },
+      h("p", { class: "view-band-line" }, icon("alert"), h("strong", {}, "This cannot be voided")),
+      h("ul", { class: "ticket-void-list" }, ...blockers.map((entry) => h("li", {}, h("span", { class: "view-ref" }, entry.identifier ?? entry.title), ` ${entry.problems.join(", ")}`))),
+    );
+  }
+  const field = h("textarea", { class: "view-field ticket-note-field", rows: "2", "aria-label": "Why it should never have existed", "data-void-reason": "", "data-focus-key": "void-reason" });
+  field.value = state.reason ?? proposal.reason;
+  field.disabled = state.busy;
+  const confirm = h("button", { class: "view-button view-button-primary", type: "button", "data-action": "void" }, records.length === 1 ? "Void" : `Void all ${records.length}`);
+  confirm.disabled = state.busy || field.value.trim() === "";
+  field.addEventListener("input", () => {
+    state.reason = field.value;
+    confirm.disabled = state.busy || field.value.trim() === "";
+  });
+  confirm.addEventListener("click", () => void act(host, card, VOID_TOOL, { reason: field.value.trim(), expect: fingerprint }, "Voided."));
+  return h(
+    "section",
+    { class: "view-band ticket-void", "data-void": "proposed", "data-tone": "warning", "aria-label": "Void" },
+    h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "Void this?"), " It should never have existed, and leaves what agents read.")),
+    records.length > 1 ? named(records) : null,
+    removes.length > 0 ? h("ul", { class: "ticket-void-list view-muted" }, ...removes.map((line) => h("li", {}, line))) : null,
+    field,
+    state.stale ? null : h("div", { class: "view-buttons" }, confirm),
+    h("p", { class: "view-band-detail" }, "Reversible: Restore brings all of it back."),
+  );
 }
 
 const CRITERION_MARKS: Record<Mark, [IconName, string | null, string]> = {
@@ -438,7 +547,7 @@ async function openLink(host: ViewHost, url: string): Promise<void> {
 function renderCard(card: Card, host: ViewHost): void {
   resetFor(card.identifier);
   const meta = [card.kind.label, `${card.priority} priority`, card.assignee ? card.assignee : "unassigned"];
-  const decide = gateSection(card, host);
+  const deciding = [voidSection(card, host), gateSection(card, host)].filter((part): part is HTMLElement => part !== null);
   const snapshot = card.asOf
     ? snapshotControl({
         asOf: card.asOf,
@@ -466,8 +575,8 @@ function renderCard(card: Card, host: ViewHost): void {
       h("p", { class: "card-meta" }, statusPill(card.status, card.gate?.state === "pending"), h("span", { class: "ticket-meta" }, meta.join(" · "))),
       h(
         "div",
-        { class: `ticket-body${decide ? " ticket-body-decide" : ""}` },
-        decide ? h("div", { class: "ticket-decide" }, decide) : null,
+        { class: `ticket-body${deciding.length > 0 ? " ticket-body-decide" : ""}` },
+        deciding.length > 0 ? h("div", { class: "ticket-decide" }, ...deciding) : null,
         h(
           "div",
           { class: "ticket-main" },

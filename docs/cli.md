@@ -78,7 +78,7 @@ Guide: [Install and first workspace](getting-started.md).
 | `staple skill [status] [--json]` | Show the [Staple agent skill](connect-your-agent.md#install-the-reusable-staple-skill) in Claude Code, Codex and `~/.agents`, and in registered repositories, which Staple only reads. |
 | `staple skill install [--harness claude\|codex\|agents\|all] [--yes]` | Add the bundled skill to the harnesses named, all three by default. Without `--yes` it previews and exits 2. A skill already there that is linked, unknown or duplicated is left alone (exit 4). |
 | `staple skill update [--replace-modified] [--yes]` | Update the skills Staple installed or released. Without `--yes` it previews and exits 2. A skill you edited is kept; `--replace-modified` copies it to `SKILL.md.bak-<time>` and replaces it. |
-| `staple doctor [--json] [--db <path> \| --ws <slug>]` | Check the home, config, workspace, UI port, runtime selection, stale update locks, agent skill conflicts and retained version disk usage, read-only. Without `--db` or `--ws` it checks the workspace found from the current directory (`--dir` names another directory). Exits 1 when a check fails and prints the repair. |
+| `staple doctor [--json] [--db <path> \| --ws <slug>]` | Check the home, config, workspace, UI port, runtime selection, stale update locks, voids another device disagreed with, agent skill conflicts and retained version disk usage, read-only. Without `--db` or `--ws` it checks the workspace found from the current directory (`--dir` names another directory). Exits 1 when a check fails and prints the repair. |
 | `staple doctor --fix --only <check> --yes` | Apply one named repair. |
 | `staple mcp` | Start the MCP server on stdio. Your agent's client runs it ([Connect your agent](connect-your-agent.md)). |
 | `staple config` | This machine's settings and where each came from. |
@@ -126,6 +126,8 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple status <ref> <status>` | Move a ticket to any status the rules allow. |
 | `staple criteria <ref>` | Edit a ticket's acceptance criteria instead of recreating it. `--set "a;b"` replaces them, `--clear` empties them, `--rm 2,3` removes by position and `--add "c"` appends (repeatable). With no flag it lists them, numbered. A milestone criterion's met or unmet mark follows its words; the output names any mark the change cleared. |
 | `staple move <ref> --parent R` | Move a ticket, with everything under it, under another parent; `--none` makes it top-level. A loop, the depth cap, an idea and the tree of a pending gate are refused. Both parents re-derive their status, and a child made to block its parent until done now blocks the new one. |
+| `staple void <ref> [--reason R --person]` | Take a ticket, epic or idea that should never have existed, with everything under it, out of what agents read ([Void a mistake](#void-a-mistake)). Without `--person` it prints what it would take and what refuses it, writes nothing and exits 2. Part of the [Labs experiment](configuration.md#labs-experiments) `retraction`. |
+| `staple void restore <ref> --person` | Bring a voided record back as it was, with everything voided with it, and say what could not come back. |
 | `staple branch <ref> [<name>] [--base <sha>]` | The branch a ticket is worked on, its base commit and every pull request linked to it, each with its state (draft, open, merged or closed) and checks. With `<name>` it records the branch; record it at checkout. A changed branch drops the old base unless `--base` comes with it; `--clear` forgets the field. While the field is empty, an existing `Branch pointer: ... branch <name>, base <sha>` comment answers. `--discover` looks for the pull requests whose head is the branch in the GitHub repositories mapped to the workspace, through the local `gh`, and links them; the web UI's poll does the same every two minutes. A merged pull request never finishes the ticket: the output suggests `staple done` instead. See [Provider integrations](integrations.md#pull-requests-for-a-tickets-branch). |
 | `staple checkpoint <ref> [--done T] [--next T] [--files T] [--branch NAME]` | The handoff in one call. It replaces the ticket's worklog with one new revision whose whole body is `## Done`, `## Next` and `## Files touched`, in that order, and with `--branch` records the branch as `staple branch <ref> <name>` does, in the same write. A second checkpoint replaces the first; the earlier one stays in `staple doc <ref> worklog --revisions`. An omitted section is written as its heading with nothing under it, so a thin handoff shows; write "none" for a section with nothing to report. One section may be `-` to read it from stdin. A blank `--branch` is refused (exit 2). |
 | `staple comment <ref> <text>` | Add a comment. |
@@ -153,6 +155,44 @@ Taking over from an agent that died:
 staple start APP-3 --steal-if-stale 30m        # take over a silent claim
 staple release APP-3 --if-stale 2h             # or just free it
 ```
+
+### Void a mistake
+
+Cancelling a ticket says you decided against the work, and that stays useful to the next
+reader. Voiding says the ticket was a mistake: scaffolded twice, filed in the wrong place,
+an idea nobody had. Turn the experiment on first
+(`staple labs on retraction --person`), then look before you confirm:
+
+```bash
+staple void APP-12                                       # what it would take; nothing written, exit 2
+staple void APP-12 --reason "scaffolded twice" --person  # void it and everything under it
+staple void restore APP-12 --person                      # bring all of it back
+```
+
+- **What it does.** The ticket and everything under it move to your workspace's cancelled
+  status; an idea keeps its status, which never moves. All of it says who voided it, when
+  and why. Dependencies, queue entries, milestone memberships, the evidence that cites it,
+  plan links, idea blockers, horizons and cross-workspace links are taken out, and kept for
+  a restore.
+- **What refuses it.** Anything in it that is claimed, leased, started, done, behind a
+  review gate, on a branch, linked to an external issue or pull request, part of a typed
+  dependency, depended on by another workspace, held by a live run or with an open attempt.
+  Every reason is named. Cancel work somebody started. Horizons and milestones are never voided.
+- **After it.** Nothing can be written to a voided record, by anyone, until it is restored.
+  Whoever still holds it can only release it.
+  `staple show` still reads it and leads with the void. Its parent no longer counts it.
+- **Restoring.** Restore the record that was voided, not one under it. Each ticket returns to
+  the status it had, and everything taken out goes back where both ends still exist. What
+  cannot come back is listed. A task whose idea's scaffold was undone since is refused:
+  scaffold the idea again.
+- **Who.** You, with `--person`, recorded under your `humanName`. An agent runs the preview
+  and tells you.
+
+`--expect <fingerprint>` (from the preview's `--json`) refuses with `revision_conflict` if
+anything it would take changed since. Turning the experiment off hides the command and the
+buttons; what is voided stays voided and protected. If another device claimed a ticket while
+yours voided it, both stand until you decide: the ticket stays in sight,
+`staple doctor` names it, and no agent is handed it.
 
 ## Planning
 

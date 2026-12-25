@@ -58,9 +58,15 @@ export interface FeatureOffDetail {
  * command or route (`test/contract-labs-gates.test.ts` checks every entry against them). Add a flag to the registry and its surfaces here.
  */
 const gatedBy: Record<GateSurface, Record<string, string>> = {
-  mcp: { link_tasks: "coordination", relate: "coordination" },
-  cli: {},
-  http: {},
+  mcp: {
+    link_tasks: "coordination",
+    relate: "coordination",
+    void_issue: "retraction",
+    void_from_view: "retraction",
+    restore_from_view: "retraction",
+  },
+  cli: { void: "retraction" },
+  http: { "/api/void": "retraction", "/api/void/preview": "retraction", "/api/void/restore": "retraction" },
 };
 
 const NAME_PATTERN: Record<GateSurface, RegExp> = {

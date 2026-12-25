@@ -73,6 +73,7 @@ import { usePropertiesOpen } from "./properties-pref";
 import { Properties, PropertiesPanel, PropertiesRail, PropertiesSheet, planWindowWords } from "./PropertyGrid";
 import { CompactTrack } from "./record/CompactTrack";
 import { openDetailTab } from "./tabs/open-tab";
+import { VoidDialog, VoidedNotice } from "./VoidRecord";
 import { useHeaderOutOfView } from "./use-header-out-of-view";
 import { contextOf, openBlockerCount, type IssueActionsController } from "./use-issue-actions";
 import { useIssueDetail } from "./use-issue-detail";
@@ -633,7 +634,7 @@ export function DetailContent({
           {sheetLinks}
         </div>
       ) : null}
-      <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={idea ? !offers(idea.idea, "edit") : false} />
+      <InlineTitle issue={issue} workspace={detail.workspace} refresh={refresh} size={sheet ? "heading" : "display"} readOnly={issue.voided !== undefined || (idea ? !offers(idea.idea, "edit") : false)} />
       <div ref={titleSentinelRef} aria-hidden className="h-0" data-detail-title-sentinel="" />
       {statusLine}
       {/* The expanded page has the rail; everywhere else the facts line carries what is read. */}
@@ -673,11 +674,13 @@ export function DetailContent({
               {sheet ? null : (
                 <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
                   <PlanPrimary workspace={detail.workspace} idea={idea.idea} controller={controller} />
-                  <PlanOverflow workspace={detail.workspace} idea={idea.idea} controller={controller} />
+                  <PlanOverflow detail={detail} idea={idea.idea} controller={controller} />
                 </div>
               )}
             </IdeaStatusLine>,
           )}
+          <VoidedNotice detail={detail} controller={controller} className="mt-4" />
+          <VoidDialog detail={detail} controller={controller} />
           {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
           <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
         </div>
@@ -707,6 +710,7 @@ export function DetailContent({
         {detail.readiness ? <ReadinessStrip readiness={detail.readiness} className="mt-3" /> : null}
         <CoordinationNotices detail={detail} refresh={refresh} className="mt-3" />
         <CloseBehindDialog controller={controller} />
+        <VoidDialog detail={detail} controller={controller} />
 
         {planRecordOf(detail)?.idea.promoted ? (
           <a
