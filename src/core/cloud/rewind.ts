@@ -40,7 +40,7 @@ import type { Journal, SyncEntity } from "../journal.js";
 import { moveIdentifier, recordRemovedHolder } from "../identifier-moves.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
 import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, nowIso } from "../types.js";
-import { applyToDatabase, settingsMoved, snapshotToInput } from "./apply.js";
+import { ISSUE_FIELDS, MARKED_UNITS, applyToDatabase, settingsMoved, snapshotToInput } from "./apply.js";
 import { forgetRemovedIssueLease } from "./lease-store.js";
 import { localInventory } from "./seed.js";
 import { recordReconciledEpoch, withheldEntities } from "./sync-state.js";
@@ -202,6 +202,20 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
     Object.keys(parsedPayload(op.payload)).map((field) => JSON.stringify([op.entity, op.id, field])),
   ));
   const clearSource = db.prepare("UPDATE issues SET source = NULL WHERE id = ? AND source IS NOT NULL");
+  /**
+   * A retraction made after the backup goes with it. Its fields are null until one is made, so
+   * the epoch's row does not name them, and applying that row would leave this device alone
+   * holding the void. The mark and what describes it go or stay together: with any of it still
+   * to be sent, all of it is this device's (`MARKED_UNITS`).
+   */
+  const clearColumns = (table: string, columns: readonly string[]) =>
+    db.prepare(`UPDATE ${table} SET ${columns.map((column) => `${column} = NULL`).join(", ")} WHERE id = ?`);
+  const clearUnits = Object.entries({ issue: "issues", comment: "comments" }).map(([entity, table]) => {
+    const unit = MARKED_UNITS[entity]!;
+    const own = [unit.mark, ...unit.companions];
+    return { entity, keys: own.map(({ key }) => key), clear: clearColumns(table, own.map(({ column }) => column)) };
+  });
+  const clearScaffold = (["scaffoldGeneration", "scaffoldPromoted"] as const).map((key) => [key, clearColumns("issues", [ISSUE_FIELDS[key]!.column])] as const);
   const clearTyped = db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect')");
   const clearForeign = db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?");
   const clearMilestone = Object.entries(milestoneTables).map(([field, table]) =>
@@ -215,6 +229,8 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
   for (const { entity, entityId, state } of [...entities, ...absent]) {
     const missing = (field: string) => !(field in state) && !pendingFields.has(JSON.stringify([entity, entityId, field]));
     if (entity === "issue" && missing("source")) clearSource.run(entityId);
+    for (const unit of clearUnits) if (entity === unit.entity && unit.keys.every(missing)) unit.clear.run(entityId);
+    if (entity === "issue") for (const [field, clear] of clearScaffold) if (missing(field)) clear.run(entityId);
     if (entity === "relation" && missing("blockedBy")) initialBlockers.add(entityId);
     if (entity === "relation" && missing("typed")) {
       clearTyped.run(entityId);

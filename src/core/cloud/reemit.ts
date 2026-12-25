@@ -11,8 +11,8 @@
  *
  * ## What travels, and what is derived here
  *
- * A local mutation notes every status-moving and blocker-set event it writes, and its
- * operation carries them as `originEvents` (`Journal.noteEvent`, `Journal.flush`): the kind,
+ * A local mutation notes every status-moving, blocker-set and retraction event it writes, and
+ * its operation carries them as `originEvents` (`Journal.noteEvent`, `Journal.flush`): the kind,
  * the actor, the payload and the instant. Applying the operation writes the same events here,
  * with the origin's instant, its place in the origin's order (`origin_device`, `origin_seq`)
  * and a `deviceId` in the payload.
@@ -26,6 +26,8 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "../event-log.js";
+import { heldRevision } from "./apply.js";
+import { keepIfWithheld } from "./withheld-events.js";
 import type { RemoteOperation } from "./wire.js";
 
 /** What the apply is about to change, read before it: whether the issue existed, and its status. */
@@ -36,8 +38,20 @@ export interface BeforeApply {
 
 const STATUS_MOVING = new Set(["issue_created", "status_changed", "checkout", "claim_stolen", "release", "claim_released_stale"]);
 
-/** Read what an issue or relation operation may change, before it is applied. */
+/**
+ * The events that narrate a mark, `voided_at` or a comment's `deleted_at`, being set or cleared,
+ * and for a ticket the status that moved with it. Withheld with either, and kept until it is
+ * decided (`withheld-events.ts`).
+ */
+const MARKING = new Set(["comment_retracted", "issue_voided", "retraction_restored"]);
+
+/** The entities whose operations carry `originEvents` only when they have some (`Journal.flush`). */
+const OCCASIONAL = new Set(["comment", "documentRevision"]);
+
+/** Read what an operation that can narrate may change, before it is applied. */
 export function beforeApply(db: DatabaseSync, op: Pick<RemoteOperation, "entity" | "entityId">): BeforeApply | null {
+  // Nothing about the issue decides what these narrate.
+  if (OCCASIONAL.has(op.entity)) return { status: null, exists: true };
   if (op.entity !== "issue" && op.entity !== "relation") return null;
   const row = db.prepare("SELECT status FROM issues WHERE id = ?").get(op.entityId) as { status: string } | undefined;
   return { status: row?.status ?? null, exists: row !== undefined };
@@ -73,6 +87,13 @@ function carriedEvents(payload: Record<string, unknown>, entityId: string): Carr
   return out;
 }
 
+/** The issue an operation is about: its own entity, or the one its comment or revision is on. */
+function issueOf(db: DatabaseSync, op: Pick<RemoteOperation, "entity" | "entityId">): string | null {
+  if (op.entity === "documentRevision") return op.entityId.slice(0, op.entityId.indexOf("/"));
+  if (op.entity !== "comment") return op.entityId;
+  return (db.prepare("SELECT issue_id FROM comments WHERE id = ?").get(op.entityId) as { issue_id: string } | undefined)?.issue_id ?? null;
+}
+
 const born = (db: DatabaseSync, issueId: string): boolean =>
   db.prepare("SELECT 1 FROM events WHERE issue_id = ? AND kind = 'issue_created' LIMIT 1").get(issueId) !== undefined;
 
@@ -91,28 +112,40 @@ const born = (db: DatabaseSync, issueId: string): boolean =>
 export function reemitEvents(db: DatabaseSync, op: RemoteOperation, before: BeforeApply | null, localDeviceId: string): void {
   if (before === null || op.deviceId === localDeviceId || op.verb === "delete") return;
   const payload = op.payload ?? {};
-  const row = db.prepare("SELECT status, identifier, title FROM issues WHERE id = ?").get(op.entityId) as
+  if (OCCASIONAL.has(op.entity) && !Array.isArray(payload.originEvents)) return;
+  const issueId = issueOf(db, op);
+  if (issueId === null) return;
+  const row = db.prepare("SELECT status, identifier, title FROM issues WHERE id = ?").get(issueId) as
     | { status: string; identifier: string; title: string }
     | undefined;
   if (!row) return;
   /**
    * A status a conflict withheld did not land here, so neither did the transition its events
-   * narrate: the replay would otherwise walk a path the row never took. They wait on the
-   * conflict record, and are written if it is resolved to that side (`conflicts.ts`).
+   * narrate: the replay would otherwise walk a path the row never took. They are not written
+   * later either: the decision writes its own `status_changed` (`conflicts.ts`).
    */
   const statusWithheld = op.entity === "issue" && typeof payload.status === "string" && row.status !== payload.status;
 
-  const carried = carriedEvents(payload, op.entityId);
+  const carried = carriedEvents(payload, issueId);
   if (carried !== null) {
-    for (const event of carried) {
-      if (STATUS_MOVING.has(event.kind) && statusWithheld && event.issueId === op.entityId) continue;
-      if (event.issueId !== op.entityId && identifierOf(db, event.issueId) === null) continue;
+    /**
+     * What a revision's events are about is the revision this device holds for it: the log may
+     * have placed it under another number, or taken it for one it already had, which is
+     * retracted or not whatever this operation says (`sameRevision` does not compare the flag).
+     */
+    const revision = op.entity === "documentRevision" ? heldRevision(db, payload) : null;
+    for (const [index, event] of carried.entries()) {
+      if (STATUS_MOVING.has(event.kind) && statusWithheld && event.issueId === issueId) continue;
+      if (event.issueId !== issueId && identifierOf(db, event.issueId) === null) continue;
       if (event.kind === "issue_created" && born(db, event.issueId)) continue;
+      if (op.entity === "documentRevision" && revision?.retracted !== (event.kind === "document_retracted")) continue;
+      const body = { ...event.payload, ...(revision === null ? {} : { revision: revision.revision }), deviceId: op.deviceId };
+      if (MARKING.has(event.kind) && event.issueId === issueId && keepIfWithheld(db, op, { ...event, payload: body }, index)) continue;
       insertEvent(db, {
         kind: event.kind,
         issueId: event.issueId,
         actor: event.actor,
-        payload: { ...event.payload, deviceId: op.deviceId },
+        payload: body,
         createdAt: event.at,
         originDevice: op.deviceId,
         originSeq: event.seq,

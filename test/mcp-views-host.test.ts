@@ -134,6 +134,7 @@ describe("the views over MCP", () => {
       labs: [
         { id: "unifiedWorkflow", scope: "computer", stage: "experimental", title: "Unified workflow", effective: false, source: "default", stored: null },
         { id: "coordination", scope: "workspace", stage: "experimental", title: "Cross-workspace coordination", effective: false, source: "default", stored: null, ws: slug },
+        { id: "retraction", scope: "workspace", stage: "experimental", title: "Retract mistaken output", effective: false, source: "default", stored: null, ws: slug },
       ],
       views: [
         { name: "about", uri: "ui://staple/about" },

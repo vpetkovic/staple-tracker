@@ -180,6 +180,21 @@ const flags: LabFlagDefinition[] = [
     schemaImpact: "additive-migration",
     since: "0.7.0",
   }),
+  Object.freeze<LabFlagDefinition>({
+    id: "retraction",
+    scope: "workspace",
+    stage: "experimental",
+    title: "Retract mistaken output",
+    summary: "Takes a mistaken comment, document, ticket or scaffold out of what agents read, with a recorded reason and a way back.",
+    whenOn: "Retract and restore comments and documents, void and restore tickets, undo a scaffold, and retract what one agent wrote in a period.",
+    whenOff: "Existing retractions stay hidden and protected, still sync and can still be inspected. Nothing can be retracted or restored until it is on again.",
+    surfaces: Object.freeze(["cli", "mcp", "http", "ui"] as const),
+    takesEffect: "immediately",
+    requires: Object.freeze([]),
+    schemaImpact: "additive-migration",
+    since: "0.7.0",
+    default: false,
+  }),
 ];
 
 /** Ids that left the registry, reserved forever. Append only. */
