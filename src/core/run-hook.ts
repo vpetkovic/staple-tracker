@@ -55,7 +55,7 @@ import { join, sep } from "node:path";
 import { stapleHome } from "../config/home.js";
 import { writeFileAtomic } from "../config/atomic.js";
 import { reviewedSince } from "./flow-evidence.js";
-import { mergeRule } from "./run-brief.js";
+import { mergeRule, resumedAt } from "./run-brief.js";
 import { flowSettles } from "./flow-guard.js";
 import { blockText, nextSessionStage, stageBlock, stageOf, type Merging } from "./flow-stage-block.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
@@ -549,7 +549,7 @@ export function takeReason(input: { answer: Extract<ContinueAnswer, { action: "t
   const onFlow = stageOf(answer);
   const lines = [
     `staple autopilot: next ticket ${ref} "${answer.title}". It is already checked out to ${run.actor} for you: do not check it out again.`,
-    answer.resumed ? `Resuming: ${ref} was left unfinished. Read its comments, plan and worklog first and carry on from there; an earlier review does not count.` : answer.why,
+    answer.resumed && onFlow ? `Resuming: ${resumedAt(ref, onFlow)}` : answer.resumed ? `Resuming: ${ref} was left unfinished. Read its comments, plan and worklog first and carry on from there; an earlier review does not count.` : answer.why,
     `Run every staple command as the run's actor, on its workspace: ${as} staple ...`,
     worklogReminder(ref),
   ];
@@ -576,7 +576,9 @@ export function takeReason(input: { answer: Extract<ContinueAnswer, { action: "t
       `5. File separate follow-ups with staple new "<title>" --found-in ${ref}. Leave them detached (no --parent, queue add or milestone add). Use high or critical for urgent findings. Add --blocks only for a blocker.`,
       `6. Comment the evidence, then: staple status ${ref} in_review --json.`,
     );
-    if (milestone !== null) lines.push(`This run's goal is milestone ${milestone}: when your work is evidence that one of its criteria is met, mark it (staple milestone criterion ${milestone} <n> --met --evidence ${ref}). Mark only what your work shows.`);
+  }
+  if (!goalCheck && milestone !== null) {
+    lines.push(`This run's goal is milestone ${milestone}: when your work is evidence that one of its criteria is met, mark it (staple milestone criterion ${milestone} <n> --met --evidence ${ref}). Mark only what your work shows.`);
   }
   const effective = answer.instructions.filter((entry) => entry.effective);
   if (effective.length > 0) {

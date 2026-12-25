@@ -7,13 +7,15 @@ import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { openDb } from "../src/core/db.js";
 import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
 import { recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
-import { recordOutcome, type OutcomeRecorder } from "../src/core/flow-outcomes.js";
-import { blockText, landsByFlow, nextSessionStage, stageBlock, stageBlockText } from "../src/core/flow-stage-block.js";
+import { allowRound, recordOutcome, type OutcomeRecorder } from "../src/core/flow-outcomes.js";
+import { blockText, landsByFlow, landsTooEarly, nextSessionStage, stageBlock, stageBlockText } from "../src/core/flow-stage-block.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
+import type { ExternalItem } from "../src/core/integrations/contracts.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { sessionStamp, type StampSource } from "../src/core/session-identity.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { setTicketBranch } from "../src/core/ticket-branch.js";
 import type { Issue } from "../src/core/types.js";
 import { buildAndReview, label, path, reviewer, withStage } from "./flow-fixtures.js";
 
@@ -21,6 +23,8 @@ const SAM: FlowActor = { actor: "sam", person: { via: "cli" } };
 const claude = (id: string): StampSource => ({ env: { CLAUDE_CODE_SESSION_ID: id }, process: `${id}-program` });
 const by = (session: string): OutcomeRecorder => ({ actor: "bot", stamp: () => sessionStamp(claude(session)) });
 const EVER = "2000";
+/** The main line, moved to the merge of the linked pull request in a while. */
+const MERGED = { commits: ["2".repeat(40)], at: Number.MAX_SAFE_INTEGER };
 
 let store: WorkspaceStore;
 let ticket: Issue;
@@ -45,7 +49,14 @@ function claimed(input: Partial<Parameters<WorkspaceStore["createIssue"]>[0]> = 
 const checkpoint = () => writeCheckpoint(store, ticket.id, { done: "built", next: "ship it", filesTouched: "a.ts" }, "bot");
 const record = (outcome: string, who: OutcomeRecorder = by("builder"), note?: string) => recordOutcome(store, ticket.id, { outcome, note }, who);
 const block = () => stageBlock(store, ticket.id)!;
-const review = (verdict: "pass" | "changes", findings: number, session = "critic") => recordReview(store, ticket.id, { verdict, reviewer: "security", findings }, "critic", claude(session));
+/** Never two in one instant: which came first would be read off their ids. */
+const pause = () => {
+  for (const at = Date.now(); Date.now() <= at + 1;) { /* a millisecond or two */ }
+};
+const review = (verdict: "pass" | "changes", findings: number, session = "critic") => {
+  pause();
+  return recordReview(store, ticket.id, { verdict, reviewer: "security", findings }, "critic", claude(session));
+};
 
 /** Build, then a security review by another session, which sends back or passes to sam. */
 const reviewed = (more: Flow["fields"] = {}, change: Parameters<typeof withStage>[1] = {}): Flow =>
@@ -59,7 +70,7 @@ describe("a ticket on no flow", () => {
     claimed();
     expect(stageBlock(store, ticket.id)).toBeNull();
     publish(buildAndReview);
-    expect([stageBlock(store, ticket.id), stageBlockText(store, ticket.id), nextSessionStage(store, ticket.id, EVER), landsByFlow(store, ticket.id, EVER)]).toEqual([null, null, null, false]);
+    expect([stageBlock(store, ticket.id), stageBlockText(store, ticket.id), nextSessionStage(store, ticket.id, EVER), landsByFlow(store, ticket.id, EVER, MERGED)]).toEqual([null, null, null, false]);
     expect(stageBlock(store, store.createIssue({ title: "Not started" }).id)).toBeNull();
   });
 });
@@ -178,9 +189,8 @@ describe("the findings to fix", () => {
     checkpoint();
     await record("pass");
     const { id } = review("changes", 3);
-    /** Never two in one instant: which came last would be read off their ids. */
     const answer = (number: number, disposition: string, note: string) => {
-      for (const at = Date.now(); Date.now() === at;) { /* a millisecond */ }
+      pause();
       recordFinding(store, ticket.id, { review: id, number, disposition, note } as Parameters<typeof recordFinding>[2], "bot", claude("critic"));
     };
     answer(1, "note-only", "Never mind");
@@ -197,9 +207,38 @@ describe("the findings to fix", () => {
     expect(blockText(block())).toContain("\nfix        Totals are off by one\n           Finding 3 by security, which nobody has classified\n");
   });
 
-  it("are there too where sending back counts no round", async () => {
+  it("are there too where sending back counts no round, and only those of the last time", async () => {
     await sentBack(reviewed({}, { outcomes: [path("pass", "approval"), path("changes", "build", { countsRound: false })] }));
     expect(block()).toMatchObject({ flow: { round: 1 }, stage: { id: "build", fix: [{ number: 1 }, { number: 3 }] } });
+    await record("pass");
+    const { id } = review("changes", 1, "second");
+    await record("changes", by("second"));
+    expect(block().stage.fix).toEqual([{ review: id, number: 1, reviewer: "security", note: null, unanswered: true }]);
+  });
+
+  it("are asked of the stage it was sent back to, and of none after it", async () => {
+    await sentBack(reviewed());
+    expect(block().stage.fix).toHaveLength(2);
+    // Whoever claims it there next is told as well.
+    store.releaseIssue(ticket.id, "bot");
+    expect(block().stage.fix).toHaveLength(2);
+    store.checkoutIssue(ticket.id, "bot");
+    checkpoint();
+    await record("pass");
+    expect(block()).toMatchObject({ flow: { round: 2 }, stage: { id: "security", fix: [] } });
+    review("pass", 0, "second");
+    await record("pass", by("second"));
+    expect(block()).toMatchObject({ flow: { round: 2 }, stage: { id: "approval", fix: [] } });
+    // The person's own word is a note, and the reviews before it had nothing left to fix.
+    await recordOutcome(store, ticket.id, { outcome: "send_back", note: "Again" }, SAM);
+    expect(block()).toMatchObject({ flow: { round: 3 }, stage: { id: "build", fix: [] } });
+  });
+
+  it("are there when a person allows the round they need", async () => {
+    await sentBack(reviewed({ roundCap: 1 }));
+    expect(block().stage).toMatchObject({ id: "security", fix: [] });
+    allowRound(store, ticket.id, SAM);
+    expect(block()).toMatchObject({ flow: { stage: "build", round: 2 }, stage: { fix: [{ number: 1 }, { number: 3 }] } });
   });
 });
 
@@ -249,35 +288,95 @@ describe("a stage another session has to do", () => {
 describe("merging", () => {
   /** Build, then a stage that merges, held to the branch it names. */
   const ships = (merge: string): Flow => withStage("build", { outcomes: [path("pass", "checks")] }, withStage("checks", {
-    kind: "agent", name: "Ship", fields: { instructions: "Merge it." }, gates: [{ kind: "worklog-current", fields: {} }, { kind: "branch-set", fields: {} }], outcomes: [path("pass", "finished"), path("merged", "finished")],
+    kind: "agent", name: "Ship", fields: { instructions: "Merge it." }, gates: [{ kind: "worklog-current", fields: {} }, { kind: "branch-set", fields: {} }], outcomes: [path("pass", "finished"), path("merged", "finished"), path("fail", "build")],
   }, { ...buildAndReview, fields: { ...buildAndReview.fields, merge }, stages: buildAndReview.stages.filter(({ id }) => id !== "security" && id !== "approval") }));
+
+  /** The ticket's pull request, as it was merged. */
+  const link = () => store.externalLinks().link(ticket.id, {
+    ref: { providerId: "github", host: "github.com", scopeId: "host", containerId: "42", id: "7", kind: "pull_request" },
+    key: "acme/api#7", url: "https://github.com/acme/api/pull/7", title: "Export", body: null, status: { id: "merged", name: "merged" }, mergedAt: new Date().toISOString(), mergeCommit: "2".repeat(40),
+    fetchedAt: new Date().toISOString(), pullRequest: { headBranch: "feat/export", headSha: "a".repeat(40), checks: null },
+  } satisfies ExternalItem, "bot");
+  async function atShip(merge = "agent-when-gates-pass"): Promise<void> {
+    publish(ships(merge));
+    claimed();
+    link();
+    checkpoint();
+    await record("pass");
+  }
+  const branch = () => setTicketBranch(store, ticket.id, { branch: "feat/export" }, "bot");
+  const lands = (move: Partial<typeof MERGED> = {}, since = EVER) => landsByFlow(store, ticket.id, since, { ...MERGED, ...move });
+  const early = (since = EVER) => landsTooEarly(store, ticket.id, since);
 
   it("is a person's, unless the flow says the agent merges, and then at the stage that has it alone", async () => {
     publish(ships("agent-when-gates-pass"));
     claimed();
     checkpoint();
-    expect(block().stage.merge).toBe("not-here");
-    expect(landsByFlow(store, ticket.id, EVER)).toBe(false);
+    expect([block().stage.merge, early()]).toEqual(["not-here", true]);
     await record("pass");
-    expect(block().stage.merge).toBe("agent-when-gates-pass");
     // Not every gate is met there.
-    expect(landsByFlow(store, ticket.id, EVER)).toBe(false);
-    store.addComment(ticket.id, "working on branch feat/export", "bot");
-    expect(block().stage.gates.map(({ state }) => state)).toEqual(["met", "met"]);
-    expect(landsByFlow(store, ticket.id, EVER)).toBe(true);
-    // And once the ticket went on from there, from the time it did.
-    await record("pass");
-    expect(store.getIssue(ticket.id).status).toBe("done");
-    expect([landsByFlow(store, ticket.id, EVER), landsByFlow(store, ticket.id, "2999")]).toEqual([true, false]);
-  });
-
-  it("is never allowed by a flow where a person merges", async () => {
-    publish(ships("person"));
-    claimed();
+    expect([block().stage.merge, early()]).toEqual(["agent-when-gates-pass", true]);
+    branch();
+    expect(early()).toBe(false);
+    publish(ships("person"), "kind:bug");
+    claimed({ title: "Other", kind: "bug" });
     checkpoint();
     await record("pass");
-    store.addComment(ticket.id, "working on branch feat/export", "bot");
-    expect(block().stage).toMatchObject({ merge: "person", gates: [{ state: "met" }, { state: "met" }] });
-    expect(landsByFlow(store, ticket.id, EVER)).toBe(false);
+    branch();
+    expect([block().stage.merge, early()]).toEqual(["person", true]);
+  });
+
+  it("is the flow's doing once its holder recorded it, for that commit, made at that stage", async () => {
+    await atShip();
+    branch();
+    expect(lands()).toBe(false);
+    await record("merged");
+    expect(store.getIssue(ticket.id).status).toBe("done");
+    expect([lands(), early()]).toEqual([true, false]);
+    expect(lands({ commits: ["a".repeat(40)] })).toBe(true);
+    for (const commits of [["3".repeat(40)], [null], ["2".repeat(40), "3".repeat(40)]] as string[][]) expect(lands({ commits }), String(commits)).toBe(false);
+    // Before the ticket came to the stage, and recorded before the session.
+    expect(lands({ at: Date.parse(store.getIssue(ticket.id).createdAt) - 1 })).toBe(false);
+    expect([lands({}, "2999"), early("2999")]).toEqual([false, true]);
+    // Lines another Staple wrote: of a flow where a person merges, and with a gate that was not met.
+    const rewrite = (from: string, to: string) => store.db.prepare("UPDATE flow_versions SET stored = replace(stored, ?, ?)").run(from, to);
+    rewrite('"merge":"agent-when-gates-pass"', '"merge":"person"');
+    expect(lands()).toBe(false);
+    rewrite('"merge":"person"', '"merge":"agent-when-gates-pass"');
+    expect(lands()).toBe(true);
+    store.db.prepare("UPDATE flow_stage_entries SET gates = replace(gates, '\"met\"', '\"missing\"') WHERE outcome = 'merged'").run();
+    expect(lands()).toBe(false);
+  });
+
+  it.each(["pass", "fail"])("is not the flow's doing where %s was recorded in its place", async (outcome) => {
+    await atShip();
+    branch();
+    await record(outcome);
+    expect([lands(), early()]).toEqual([false, true]);
+  });
+
+  it("is not the holder's to have done where a person recorded it", async () => {
+    await atShip();
+    branch();
+    await record("merged", SAM);
+    expect(store.getIssue(ticket.id).status).toBe("done");
+    expect([lands(), early()]).toEqual([false, true]);
+  });
+
+  it("is not a voided ticket's", async () => {
+    await atShip();
+    branch();
+    await record("merged");
+    if (!store.db.prepare("SELECT 1 FROM pragma_table_info('issues') WHERE name = 'voided_at'").get()) store.db.exec("ALTER TABLE issues ADD COLUMN voided_at TEXT");
+    store.db.prepare("UPDATE issues SET voided_at = '2026-01-01' WHERE id = ?").run(ticket.id);
+    expect([lands(), early()]).toEqual([false, true]);
+  });
+
+  it("is said to whoever claims a ticket nobody holds as it is to its holder", async () => {
+    await atShip();
+    const held = block().stage.outcomes;
+    expect(held.map(({ outcome, person }) => [outcome, person])).toEqual([["pass", false], ["merged", false], ["fail", false]]);
+    store.releaseIssue(ticket.id, "bot");
+    expect(block().stage.outcomes).toEqual(held);
   });
 });

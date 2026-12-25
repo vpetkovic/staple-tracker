@@ -8339,7 +8339,7 @@ export class WorkspaceStore {
      * explicit list are validated against the workspace's own vocabulary.
      */
     expectedStatuses?: readonly IssueStatus[],
-    opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions; stamp?: () => SessionStamp } = {},
+    opts: { stealIfIdleSeconds?: number; override?: boolean; overrideReason?: string; attempt?: AttemptOptions; stamp?: () => SessionStamp; /** Called for a ticket on a flow, which has a stage to hand out with it. */ onFlow?: () => void } = {},
     /** `waitsOnPerson`: why whoever claimed it does not hold it, in a flow that begins with a person. */
   ): Issue & PickupFeedback & { waitsOnPerson?: string } {
     if (!agent?.trim()) throw new StapleError("validation", "agent is required for checkout");
@@ -8379,6 +8379,7 @@ export class WorkspaceStore {
         // crash-recovery re-claim: the open attempt stays open, or a new one resumes an ended one
         this.attempts().reclaimed(row, agent, opts.attempt);
         noteReclaim(this, row, agent, opts.stamp);
+        if (row.flow_id) opts.onFlow?.();
         const issue = this.toIssue(row);
         const { coordination } = agentCoordination(this, issue);
         const { overlapWarnings } = overlapFeedback(this, issue.id);
@@ -8677,6 +8678,7 @@ export class WorkspaceStore {
                 this.attempts().stolen(stolen, agent, this.factsOf(row), opts.attempt);
                 noteRelease(this, row, activeStatus, agent);
                 noteClaim(this, row, activeStatus, agent, opts.stamp);
+                if (row.flow_id) opts.onFlow?.();
                 // Transition site 4 of 5. A takeover is a fresh start by a new
                 // agent; if the epic went quiet in the meantime it must light up
                 // again, attributed to whoever took over.
@@ -8742,6 +8744,7 @@ export class WorkspaceStore {
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
       const started = start(row.id, agent, opts.stamp);
       if (!started) noteClaim(this, row, activeStatus, agent, opts.stamp);
+      if (started || row.flow_id) opts.onFlow?.();
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have

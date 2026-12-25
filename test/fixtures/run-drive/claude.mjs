@@ -7,12 +7,21 @@
  *   pass     every stage passes
  *   changes  the first review sends the ticket back
  *   stay     exits at once, with the ticket as it was
- *   land     passes, and moves .git/refs/heads/master at the stage called Ship
- *   land-early  moves it at the first stage, and exits
+ *   bounce   every review sends the ticket back
+ *   retry    the first session checkpoints and dies; the ones after it pass
+ *
+ * The rest move .git/refs/heads/master to the merge the tests link, and wait for the driver to see it:
+ *
+ *   land          at the stage called Ship, once its gates are met, and records it as merged
+ *   land-pass     the same, but records the stage as passed
+ *   land-fail     the same, but records it as failed
+ *   land-ungated  at Ship before its branch is recorded, then records both
+ *   land-build    at Build, then goes on and records it as merged at Ship
+ *   land-exit     at the first stage, and exits
  */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,15 +38,29 @@ function staple(...args) {
   return JSON.parse(stdout);
 }
 
+async function land() {
+  writeFileSync(".git/refs/heads/master", `${"2".repeat(40)}\n`);
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+}
+
 for (let first = true; mode !== "stay"; first = false) {
   const { issue, stage, flow } = staple("show", ref);
   if (issue.checkoutAgent !== process.env.STAPLE_AGENT || (stage.newSession && !first)) break;
-  if (mode === "land-early" || (mode === "land" && stage.name === "Ship")) writeFileSync(".git/refs/heads/master", "2222222222222222222222222222222222222222\n");
-  if (mode === "land-early") break;
-  staple("checkpoint", ref, "--done", `Did ${stage.name}.`, "--next", "The next stage.", "--files", "none", "--branch", "feat/export");
-  const outcome = mode === "changes" && stage.kind === "review" && flow.round === 1 ? "changes" : stage.outcomes[0].outcome;
+  if (mode === "land-exit" || (mode === "land-build" && stage.name === "Build")) await land();
+  if (mode === "land-exit") break;
+  const ships = mode.startsWith("land") && stage.name === "Ship";
+  if (ships && mode === "land-ungated") await land();
+  staple("checkpoint", ref, "--done", `Did ${stage.name}.`, "--next", "The next stage.", "--files", "none", ...(mode === "land-ungated" && !ships ? [] : ["--branch", "feat/export"]));
+  if (mode === "retry" && !existsSync("retried")) {
+    writeFileSync("retried", "");
+    process.exit(1);
+  }
+  if (ships && ["land", "land-pass", "land-fail"].includes(mode)) await land();
+  const back = stage.kind === "review" && (mode === "bounce" || (mode === "changes" && flow.round === 1));
+  const outcome = back ? "changes" : ships ? { "land-pass": "pass", "land-fail": "fail" }[mode] ?? "merged" : stage.outcomes[0].outcome;
   if (stage.kind === "review") {
     staple("flow", "review", ref, "--verdict", outcome, "--reviewer", stage.reviewers[0].id, "--findings", "0");
   }
   staple("flow", "record", ref, outcome);
+  if (mode === "land-fail" && ships) break;
 }

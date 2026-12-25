@@ -105,8 +105,9 @@ Follow-up from ${input.followUp.foundIn} (${input.followUp.priority}). Work to t
 Evidence is a ticket (${input.ref}: it counts once the ticket is done), a document on a ticket (${input.ref}:plan), or plain text. A met criterion needs evidence; unknown is the default and is always honest.`;
   if (input.goalCheck) {
     const review = input.onFlow
-      ? `Step 1 below does not apply (no branch, no commit). Review your verdicts`
+      ? `Steps 1 and 6 below do not apply (no branch, no commit). Review your verdicts`
       : `Steps 1 and 6 below do not apply (no branch, no commit). Step 5 does, on your verdicts: review them`;
+    const held = input.onFlow ? "" : " (the driver fails a ticket handed on without one, a goal check included)";
     const close = input.onFlow ? "record what came of its stage (step 4)" : `close it: \`staple done ${input.ref} --json\``;
     return `
 ## This ticket is the goal check of ${m} "${goal.milestone.title}"
@@ -120,7 +121,7 @@ For every criterion you judge unmet, file the work that would meet it with --fol
 The criteria now:
 ${criteria}
 
-${review} as a skeptic whose job is to find a criterion marked met that the evidence does not show, or an unmet one whose follow-up would not meet it; re-read the evidence rather than the tickets' claims, and correct any mark it overturns. Record it as \`staple comment ${input.ref} "review: ..."\` (the driver fails a ticket handed on without one, a goal check included). Then comment your verdicts and ${close}.
+${review} as a skeptic whose job is to find a criterion marked met that the evidence does not show, or an unmet one whose follow-up would not meet it; re-read the evidence rather than the tickets' claims, and correct any mark it overturns. Record it as \`staple comment ${input.ref} "review: ..."\`${held}. Then comment your verdicts and ${close}.
 `;
   }
   return `
@@ -168,10 +169,14 @@ const NEVER_MERGE = "NEVER merge anything into master or main, never push to mas
 
 const WORKLOG_RULE = 'Before handing on, store a worklog written during THIS session with Done, Next, and Files touched sections, each with content (say "none" when appropriate). A missing, old or incomplete worklog fails the session as no_worklog, even for a goal check. Comments alone do not count.';
 
+/** What a session is told that gets a ticket on a flow which earlier ones worked. */
+export const resumedAt = (ref: string, { stage }: TicketStage): string =>
+  `an earlier session took ${ref} to ${stage.name ?? stage.id}, and you go on from there. ${stage.newSession ? "You did none of its work, which is why you are asked to review it: judge what is there, and build nothing at this stage. " : ""}Read its comments, plan and worklog first, and check its branch for what is already done. A review from the stage's last round does not count.`;
+
 /** Who merges, for a session at a stage of a flow. */
 export const mergeRule = (merge: Merging): string => ({
   person: "Never merge to master or main, never push to them.",
-  "agent-when-gates-pass": "This flow has you merge the pull request at the stage you are at, once every gate of it is met (`staple flow gates`), and then record it. Until then, and at any other stage, merge nothing and never push to master or main.",
+  "agent-when-gates-pass": "This flow has you merge the pull request at the stage you are at, once every gate of it is met (`staple flow gates`), and then record it as `merged`, not by another outcome. If you bring your local master or main up to date, bring it to that merge and no further. Until then, and at any other stage, merge nothing and never push to master or main.",
   "not-here": "This flow has you merge the pull request, but at another stage: the one whose `merging` in `staple show` says it is yours, once every gate of it is met. Until you are there merge nothing, and never push to master or main.",
 })[merge];
 
@@ -209,7 +214,7 @@ export function buildBrief(input: BriefInput): string {
   const resumed =
     input.resumed === true && onFlow
       ? `
-RESUMING: an earlier session took ${input.ref} to ${onFlow.stage.name ?? onFlow.stage.id}, and you go on from there. ${onFlow.stage.newSession ? "You did none of its work, which is why you are asked to review it: judge what is there, and build nothing at this stage. " : ""}Read its comments, plan and worklog first, and check its branch for what is already done. A review from the stage's last round does not count.
+RESUMING: ${resumedAt(input.ref, onFlow)}
 `
     : input.resumed === true
       ? `

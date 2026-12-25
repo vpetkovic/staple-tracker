@@ -90,7 +90,7 @@ until a stop rule, run by the tracker, says otherwise.
 
 Stop reasons, first match wins, stable in --json: stopped_by_human,
 touched_main_line (run drive saw a session move master or main), budget
-(detail.budget: tickets | time | ceiling | goal_children), failure_streak (two failed tickets in
+(detail.budget: tickets | time | ceiling | goal_children | sessions), failure_streak (two failed tickets in
 a row), scope_gone (the scope issue was deleted or holds nothing any more),
 vp_blocked (a ticket the run took is blocked on a person, or nothing is
 workable and something in scope is, a ticket whose flow begins with a person

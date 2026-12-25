@@ -59,6 +59,7 @@ export function stageReads(store: WorkspaceStore, rows: readonly StageRow[]) {
     records: (id: string) => records()(id),
     pullRequests: (id: string) => links().get(id) ?? [],
     pullRequestHead: (resourceId: string) => heads().get(resourceId)?.pullRequest,
+    mergeCommit: (resourceId: string): string | null => heads().get(resourceId)?.mergeCommit ?? null,
     criteria: (id: string) => criteria().get(id)!,
     branch: (id: string): string | null => branches().get(id)?.name ?? null,
     isBlockedBy: (id: string, identifier: string): boolean => blockers().has(`${id} ${identifier}`),

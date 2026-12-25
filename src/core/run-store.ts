@@ -16,7 +16,8 @@
  *   budget            a budget ran out: `detail.budget` is `tickets` (the run took its
  *                     `--max-tickets` distinct tickets; retrying one is not another),
  *                     `time` (`--until` has passed) or `ceiling` (a current rate-limit
- *                     window's high-water use reached `--ceiling`)
+ *                     window's high-water use reached `--ceiling`) or `sessions` (the ticket it
+ *                     works went to a fresh session for a review too often, `sessionsHanded`)
  *   failure_streak    the last two recorded outcomes are both `failed`
  *   scope_gone        the scope no longer resolves: its issue was deleted, or it no
  *                     longer holds anything (a parent that lost every child)
@@ -116,7 +117,7 @@ import { GOAL_CHILD_CAP_DEFAULT, type GoalCounts, RUN_ORIGIN_KIND } from "./mile
 import { MILESTONE_KIND, goalRunGateRequester, isGoalRunGate } from "./milestones.js";
 import { RUN_MODES, isRunMode } from "./plan-lifecycle-table.js";
 import { databaseFile, type DriverAttachment, readDriver } from "./run-attachment.js";
-import { nextSessionStage, stageBlock, type TicketStage } from "./flow-stage-block.js";
+import { nextSessionStage, sessionsHanded, stageBlock, type TicketStage } from "./flow-stage-block.js";
 import type { SessionStamp } from "./session-identity.js";
 import { flowRow, personFirst } from "./ticket-flow.js";
 import type { WorkspaceStore } from "./store.js";
@@ -156,8 +157,8 @@ export type RunStopReason = (typeof RUN_STOP_REASONS)[number];
 export const RUN_WAIT_REASONS = ["paused", "waiting_on_others", "out_of_order"] as const;
 export type RunWaitReason = (typeof RUN_WAIT_REASONS)[number];
 
-/** Which budget ran out, in `detail.budget` of a `budget` stop; `goal_children` is a goal run's cap. */
-export type RunBudgetKind = "tickets" | "time" | "ceiling" | "goal_children";
+/** Which budget ran out, in `detail.budget` of a `budget` stop; `goal_children` is a goal run's cap, `sessions` how often one ticket goes to a fresh session. */
+export type RunBudgetKind = "tickets" | "time" | "ceiling" | "goal_children" | "sessions";
 
 export const RUN_TICKET_OUTCOMES = ["done", "failed"] as const;
 export type RunTicketOutcome = (typeof RUN_TICKET_OUTCOMES)[number];
@@ -343,6 +344,8 @@ export interface RunFacts {
   personBlocks: Array<{ issueId: string; identifier: string; owner: string; action: string | null }>;
   /** Null when the run has no ceiling. */
   ceiling: RunCeilingFact | null;
+  /** The run's current ticket, on a flow: how often it went to a fresh session for a review, and how often it may. */
+  sessions?: { identifier: string; handed: number; limit: number };
   /**
    * Why the scope can no longer be resolved (its issue was deleted, or it no longer holds
    * anything: a parent that lost every child), or null. Nothing is inside a gone scope.
@@ -523,6 +526,12 @@ function ordinaryDecision(run: RunForRules, facts: RunFacts, pick: "drain" | "pr
       { budget: "ceiling", ceilingPercent, usedPercent: used, accountRef, limitKey },
       `${which} is at ${used}% used, at or over the run's ${ceilingPercent}% ceiling.`,
     );
+  }
+
+  if (facts.sessions && facts.sessions.handed > facts.sessions.limit) {
+    const { identifier, handed, limit } = facts.sessions;
+    return stop("budget", { budget: "sessions", ticket: identifier, handed, limit },
+      `${identifier} went to a fresh session for a review ${handed} times in this run, more than the ${limit} it may. Look at the ticket, or at its flow: one that sends work back without counting a round never ends.`);
   }
 
   const recorded = run.tickets.filter((ticket) => ticket.outcome !== null);
@@ -1050,7 +1059,12 @@ export class RunStore {
       .filter((row) => (row.gate_state === "pending" || (row.gate_state === "changes_requested" && !isGoalRunGate(row.gate_requested_by))) && !ownGoalGate(row))
       .map((row) => ({ issueId: row.id, identifier: row.identifier, owner: row.gate_owner, state: row.gate_state! }));
     const personBlocks: RunFacts["personBlocks"] = [];
+    let sessions: Pick<RunFacts, "sessions"> = {};
     for (const row of unresolved) {
+      if (row.flow_id && current?.issueId === row.id) {
+        const handed = sessionsHanded(this.store, row.id, current.takenAt);
+        if (handed) sessions = { sessions: { identifier: row.identifier, ...handed } };
+      }
       const hold = row.pickup_hold ? this.store.getIssue(row.id).pickupHold : undefined;
       if (hold || (this.store.categoryOf(row.status) === "blocked" && row.unblock_owner?.trim())) {
         personBlocks.push({ issueId: row.id, identifier: row.identifier,
@@ -1075,6 +1089,7 @@ export class RunStore {
       ceiling,
       scopeGone: null,
       goal: this.goalFacts(run),
+      ...sessions,
       ...drains,
       ...queue.pickupSteps(effective.scope, null),
       ...(elsewhereOpen.open.length ? { foreignWaiting: elsewhereOpen.open } : {}),
@@ -1796,7 +1811,7 @@ export class RunStore {
           pick = prospective.pick!;
           why =
             resume !== null
-              ? nextSessionStage(this.store, pick.issueId, "") !== null
+              ? facts.sessions && nextSessionStage(this.store, pick.issueId, "") !== null
                 ? `${pick.identifier} is this run's current ticket, at a stage whose review has to come from another session than the work: a session that did none of it carries on.`
                 : `${pick.identifier} is this run's current ticket and you still hold it: carry on with it.`
               : pick.held
@@ -1804,9 +1819,13 @@ export class RunStore {
                 : `${pick.identifier} is next in ${scopeLabel(run.scope)} by the pickup queue's order.`;
         }
         let issue;
-        const stamp = (): SessionStamp => ({ ...(input.stamp?.() ?? { session: null, sharedSession: false, process: null, provider: null, model: null }), run: true });
+        let onFlow = false;
+        const claim = {
+          stamp: (): SessionStamp => ({ ...(input.stamp?.() ?? { session: null, sharedSession: false, process: null, provider: null, model: null }), run: true }),
+          onFlow: () => { onFlow = true; },
+        };
         try {
-          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { stamp });
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, claim);
         } catch (error) {
           if (!(error instanceof StapleError) || error.code !== "out_of_order") throw error;
           if (run.override === null) {
@@ -1828,7 +1847,7 @@ export class RunStore {
             };
           }
           // The refused checkout wrote nothing (its savepoint rolled back): take it again, on the record.
-          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override, stamp });
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { ...claim, overrideReason: run.override });
           why = `${why} It steps over the plan by this run's override: ${run.override}`;
         }
         /**
@@ -1852,7 +1871,7 @@ export class RunStore {
         if (coordination.releaseRequested) {
           why = `${why} ${coordination.releaseRequested.message} Checkpoint and release it at your next handoff; the run will not hand it back until ${coordination.releaseRequested.otherIdentifier} is done.`;
         }
-        return { action: "take", ref: issue.identifier, issueId: issue.id, title: issue.title, why, resumed: resume !== null, recorded, run: taken, goal: this.goalReport(taken), ...context, ...handed, ...stageBlock(this.store, issue.id), ...steps, ...coordination };
+        return { action: "take", ref: issue.identifier, issueId: issue.id, title: issue.title, why, resumed: resume !== null, recorded, run: taken, goal: this.goalReport(taken), ...context, ...handed, ...(onFlow ? stageBlock(this.store, issue.id) : {}), ...steps, ...coordination };
       };
       return dispatch(selectNextAction(run, facts, resume));
     });

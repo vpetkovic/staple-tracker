@@ -8,17 +8,18 @@
  * A ticket on no flow has none, and costs no read.
  */
 import { agentMerges, choicePastCap, outcomeChoices, readPlace, type OutcomePlace } from "./flow-outcomes.js";
-import { flowReviewRecords, type ReviewRecord } from "./flow-evidence.js";
+import { flowReviewRecords } from "./flow-evidence.js";
 import { flowVersions, stageHistory } from "./flow-records.js";
 import type { FlowSource } from "./flow-resolution.js";
 import type { ConditionTest } from "./flows/registry.js";
 import { REVIEWER_INDEPENDENCE, flowBlock } from "./flows/registry.js";
 import type { GateState, ReviewerFact } from "./flows/gates.js";
-import type { Flow, ListItem, Stage, StageBlock as AuthoredStage } from "./flows/model.js";
+import type { ListItem, Stage, StageBlock as AuthoredStage } from "./flows/model.js";
 import { outcomeName, pathTests } from "./flows/validate.js";
-import { evaluateStageGates } from "./stage-gates.js";
+import type { MainLineMove } from "./main-line-guard.js";
+import { evaluateStageGates, PULL_REQUEST_GATES } from "./stage-gates.js";
 import type { WorkspaceStore } from "./store.js";
-import { arrives, askedAtEntry, capWords, decisionWords, flowRow, placeWords, readTicketFlow, readableFlow, stays, versionWords, type FlowChanged, type FlowRow, type StageLine, type TicketFlowRead } from "./ticket-flow.js";
+import { arrives, askedAtEntry, capWords, decisionWords, flowRow, onFlow, placeWords, readTicketFlow, readableFlow, stays, versionWords, type FlowChanged, type FlowRow, type StageLine, type TicketFlowRead } from "./ticket-flow.js";
 
 type StageName = { readonly id: string; readonly name: string };
 
@@ -108,13 +109,14 @@ function told(store: WorkspaceStore, row: FlowRow, read: TicketFlowRead): StageT
   const gates = evaluateStageGates(store, row.id)!.gates.map(({ gate, state, message, floor }) => ({ gate, label: gateLabel(gate), state, message, ...(floor ? { floor } : {}) }));
   if (!place) return { ...here, ...NOTHING, gates };
   const { stage, flow, capped } = place;
-  const arrival = arrivalAt(stageHistory(store.db, row.id), stage.id);
+  const history = stageHistory(store.db, row.id);
+  const arrival = arrivalAt(history, stage.id);
   const reviewers = stage.kind === "review" ? reviewersAsked(place, arrival) : undefined;
   return {
     ...here, instructions: setting(stage, "instructions"), ...(stage.kind === "check" ? { command: setting(stage, "command") ?? "" } : {}),
     suggestedAgent: setting(stage, "suggestedAgent"), ...(reviewers === undefined ? {} : { reviewers }), newSession: apart(reviewers ?? []),
     waitsOn: capped ? capWords(row.identifier, capped) : stage.kind === "person" ? decisionWords(row.identifier, stage) : null,
-    fix: toFix(store, row.id, read.flow.round, arrival), gates, outcomes: outcomesOf(place),
+    fix: toFix(store, row, stage, history, arrival), gates, outcomes: outcomesOf(place),
     merge: !agentMerges(flow) ? "person" : merges(stage) ? "agent-when-gates-pass" : "not-here",
   };
 }
@@ -142,14 +144,20 @@ function reviewersAsked({ stage, facts }: Pick<OutcomePlace, "facts"> & { readon
 const apart = (reviewers: readonly Pick<StageReviewer, "independence">[]): boolean => reviewers.some(({ independence }) => independence !== "none");
 
 /**
- * What is left of the reviews before this round, and of the ones the ticket was sent back over within
- * it: the findings kept to be fixed here, and the ones nobody has answered.
+ * At a stage of work that the ticket was sent back to: the findings of the reviews it was sent back
+ * over, that were kept to be fixed here or that nobody has answered. Those are the ones its history
+ * names between the last time it left the stage and its return. No other stage has any to fix.
  */
-function toFix(store: WorkspaceStore, issueId: string, round: number, arrival: StageLine | undefined): StageFinding[] {
-  const { reviews, findings } = flowReviewRecords(store.db, issueId);
-  const over = new Set(arrival && flowBlock("outcome", kindTaken(arrival))?.line === "back" ? arrival.reviewIds ?? [] : []);
-  const before = reviews.filter((review): review is ReviewRecord & { findings: number } => (review.findings ?? 0) > 0 && (review.round === round - 1 || over.has(review.id)));
-  return before.flatMap((review) => Array.from({ length: review.findings }, (_, index) => index + 1).flatMap((number): StageFinding[] => {
+function toFix(store: WorkspaceStore, row: FlowRow, stage: Stage, history: readonly StageLine[], arrival: StageLine | undefined): StageFinding[] {
+  // A round allowed past the cap takes the ticket on where its outcome was sending it.
+  const sentBack = arrival?.kind === "cap" || (arrival !== undefined && flowBlock("outcome", kindTaken(arrival))?.line === "back");
+  if (!arrival || !sentBack || stage.kind === "review" || stage.kind === "person") return [];
+  const back = history.indexOf(arrival);
+  const left = history.slice(0, back).map((line) => line.kind !== "refused" && line.stage === stage.id && line.toStage !== null && line.toStage !== stage.id).lastIndexOf(true);
+  const over = new Set(history.slice(left + 1, back + 1).flatMap((line) => (line.kind === "refused" ? [] : line.reviewIds ?? [])));
+  if (over.size === 0) return [];
+  const { reviews, findings } = flowReviewRecords(store.db, row.id);
+  return reviews.filter(({ id }) => over.has(id)).flatMap((review) => Array.from({ length: review.findings ?? 0 }, (_, index) => index + 1).flatMap((number): StageFinding[] => {
     const answer = findings.filter((finding) => finding.reviewId === review.id && finding.number === number).at(-1);
     if (answer && answer.disposition !== "fix-here") return [];
     return [{ review: review.id, number, reviewer: review.reviewer, note: answer?.note ?? null, ...(answer ? {} : { unanswered: true as const }) }];
@@ -165,7 +173,9 @@ function outcomesOf(place: OutcomePlace): StageOutcome[] {
     const found = flow.stages.find((each) => each.id === id);
     return found ? { id: found.id, name: found.name } : null;
   };
-  return outcomeChoices(place, { actor: row.checkout_agent ?? "" }).map(({ name, to, person }) => {
+  // A ticket nobody holds is read by whoever may claim it, so it says what its holder can record.
+  const holder = row.checkout_agent ?? "holder";
+  return outcomeChoices({ ...place, row: { ...row, checkout_agent: holder } }, { actor: holder }).map(({ name, to, person }) => {
     const paths = stage.outcomes.filter((path) => outcomeName(path) === name).map((path) => ({ to: named(path.to), when: pathTests(path).map((test) => test && conditionWords(test)) }));
     const past = choicePastCap(place, name);
     return {
@@ -198,21 +208,54 @@ export function nextSessionStage(store: WorkspaceStore, issueId: string, since: 
   return arrival?.kind === "outcome" && arrival.at >= since && apart(reviewersAsked(place, arrival) ?? []) ? place.stage.name : null;
 }
 
+/** The outcome from `since` on by which the ticket's holder said its work is merged, where its flow has them merge and every gate was met. */
+function mergeRecorded(store: WorkspaceStore, history: readonly StageLine[], since: string): StageLine | undefined {
+  return history.filter((line) => line.kind === "outcome" && line.at >= since && line.detail?.person === undefined && kindTaken(line) === "merged").find(({ flowId, versionId, stage, gates }) => {
+    const flow = readableFlow(flowVersions(store.db, flowId).find((each) => each.versionId === versionId)?.stored ?? "");
+    return flow !== null && agentMerges(flow) && flow.stages.some((each) => each.id === stage && merges(each)) && (gates ?? []).every(({ state }) => state === "met");
+  });
+}
+
 /**
- * Whether the ticket's flow let its holder merge at some time from `since` on: at a stage it has an
- * agent merge at, with every gate of it met, as the outcome that took the ticket on from there was
- * judged, or as they stand now.
+ * Whether the main line moved because the ticket's flow has its holder merge: they recorded it as
+ * merged from `since` on, at a stage that has that outcome, with every gate met, and the main line is
+ * at that merge, put there after the ticket came to the stage. Anything else is not the flow's doing.
  */
-export function landsByFlow(store: WorkspaceStore, issueId: string, since: string): boolean {
+export function landsByFlow(store: WorkspaceStore, issueId: string, since: string, { commits, at }: MainLineMove): boolean {
+  if (!onFlow(flowRow(store.db, issueId))) return false;
+  const history = stageHistory(store.db, issueId);
+  const line = mergeRecorded(store, history, since);
+  if (!line) return false;
+  const facts = line.gates!.find(({ gate }) => gate === "pull-request-merged")?.facts as { headSha?: string | null; mergeCommit?: string | null } | null | undefined;
+  const merged = [facts?.mergeCommit, facts?.headSha].filter(Boolean);
+  const came = history.filter((each) => arrives(each) && !stays(each) && each.stateVersion < line.stateVersion).at(-1);
+  return commits.every((commit) => merged.includes(commit)) && came !== undefined && at >= Date.parse(came.at);
+}
+
+/**
+ * Asked as the main line is seen to move: whether it is certain that the flow does not have its holder
+ * merge yet, because the ticket is at another stage or a gate there is missing. A gate that goes by a
+ * pull request is not asked: the copy here can be older than what the holder merged on.
+ */
+export function landsTooEarly(store: WorkspaceStore, issueId: string, since: string): boolean {
   const row = flowRow(store.db, issueId);
-  if (!row.flow_id) return false;
-  const mayMerge = (flow: Flow | null, id: string): boolean => !!flow && agentMerges(flow) && flow.stages.some((stage) => stage.id === id && merges(stage));
-  const taken = stageHistory(store.db, row.id).filter(({ kind, at, detail }) => kind === "outcome" && at >= since && detail?.person === undefined);
-  const judged = taken.some(({ flowId, versionId, stage, gates }) =>
-    (gates ?? []).every(({ state }) => state === "met") && mayMerge(readableFlow(flowVersions(store.db, flowId).find((each) => each.versionId === versionId)?.stored ?? ""), stage));
-  if (judged) return true;
-  const now = stageBlock(store, row)!.stage;
-  return now.merge === "agent-when-gates-pass" && now.gates.every(({ state }) => state === "met");
+  if (!onFlow(row) || mergeRecorded(store, stageHistory(store.db, issueId), since)) return !onFlow(row);
+  const { merge, gates } = stageBlock(store, row)!.stage;
+  return merge !== "agent-when-gates-pass" || gates.some(({ gate, state }) => state === "missing" && !PULL_REQUEST_GATES.includes(gate));
+}
+
+/**
+ * How often a run has handed the ticket to a fresh session for a review since `since`, and how often it
+ * may: twice for each round the ticket has, or once for each such review its flow has where that is more.
+ */
+export function sessionsHanded(store: WorkspaceStore, issueId: string, since: string): { readonly handed: number; readonly limit: number } | null {
+  const row = flowRow(store.db, issueId);
+  const read = readTicketFlow(store, row);
+  if (!read) return null;
+  const handed = stageHistory(store.db, issueId).filter(({ kind, at, toStage, stage, detail }) =>
+    kind === "outcome" && at >= since && toStage !== stage && Array.isArray(detail?.reviewers) && apart(detail.reviewers as ReviewerFact[])).length;
+  const reviews = (readableFlow(read.stored ?? "")?.stages ?? []).filter(({ kind }) => kind === "review").length;
+  return { handed, limit: Math.max(4, Math.max(2, reviews) * (read.flow.cap ?? 1)) };
 }
 
 // ---------------------------------------------------------------------- the words

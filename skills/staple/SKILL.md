@@ -358,8 +358,8 @@ name that ticket in the finding's `ticket`.
 moves it. `floorChanged` names gates the workspace adds.
 
 Merge only where `stage.merge` is `agent-when-gates-pass`, once every gate there is met, and then
-record it. `person` means a person merges, and `not-here` that you do at another stage. Only a
-person publishes, moves a ticket between versions or decides at a person's stage.
+record it as `merged`. `person` means a person merges, and `not-here` that you do at another
+stage. Only a person publishes, moves a ticket between versions or decides at a person's stage.
 
 ## Check shared files
 

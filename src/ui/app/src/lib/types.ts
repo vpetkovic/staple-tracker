@@ -4229,6 +4229,7 @@ export type RunDecision =
 export interface RunFacts {
   followUps?: import("../../../../core/run-store.js").RunFacts["followUps"];
   drainable?: import("../../../../core/run-store.js").RunFacts["drainable"];
+  sessions?: import("../../../../core/run-store.js").RunFacts["sessions"];
   now: string;
   workable: Array<{ issueId: string; identifier: string; held: boolean }>;
   waiting: Array<{ issueId: string; identifier: string; eligibility: string; reason: string | null }>;

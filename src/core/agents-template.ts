@@ -295,7 +295,7 @@ stays on its own until a person moves it. \`floorChanged\` names gates the works
 
 **Merging is the flow's to say.** \`stage.merge\` is \`person\` unless the flow lets its agent
 merge. With \`agent-when-gates-pass\` you merge the pull request at this stage, once every
-gate of it is met, and then record it. With \`not-here\` you do that at another stage.
+gate of it is met, and then record it as \`merged\`. With \`not-here\` you do that at another stage.
 
 **You cannot change a flow, but you can propose a change.** When one asks for something that does
 not work, say so on the ticket and propose a version for a person to publish or dismiss:

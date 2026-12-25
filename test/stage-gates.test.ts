@@ -395,6 +395,65 @@ describe("an independent review", () => {
     expect(independent().state).toBe("unverifiable");
   });
 
+  describe.each(["session", "provider"])("asked to come from another %s than a run's", (independence) => {
+    const run = { stamp: () => ({ ...sessionStamp(NOBODY), run: true as const }) };
+    const taken = () => store.checkoutIssue(ticket.id, "bot", undefined, run);
+    const reviewer1 = { session: claude("critic"), provider: codex("critic") }[independence]!;
+    const same = { session: claude("builder"), provider: claude("another") }[independence]!;
+    beforeEach(() => {
+      const flow = gated([reviewer("security", { independence })]);
+      const epic = store.createIssue({ title: "Epic", kind: "epic" });
+      publish({ ...flow, name: independence }, epic.identifier);
+      ticket = store.createIssue({ title: "Export the report", parent: epic.id });
+      taken();
+    });
+    /** What is judged of a review by the builder, and then by somebody else. */
+    const judgements = () => [same, reviewer1].map((source) => {
+      review(source, {}, "bot");
+      return independent().state;
+    });
+
+    it("tells the builder's own from another's, when each of its sessions said who it was", () => {
+      evidence("npm test", 0, claude("first"));
+      store.releaseIssue(ticket.id, "bot");
+      taken();
+      go("security");
+      expect(judgements()).toEqual(["missing", "met"]);
+    });
+
+    it("never opens for one that died and said nothing, whoever built after it", () => {
+      writeCheckpoint(store, ticket.id, { done: "half", next: "the rest", filesTouched: "a.ts" }, "bot");
+      store.releaseIssue(ticket.id, "bot");
+      taken();
+      evidence("npm test", 0);
+      go("security");
+      expect(judgements()).toEqual(["missing", "unverifiable"]);
+    });
+
+    it("never opens for one that died, for what was written once its claim had ended", () => {
+      store.releaseIssue(ticket.id, "bot");
+      evidence("npm test", 0, claude("first"));
+      taken();
+      go("security");
+      expect(judgements()).toEqual(["missing", "unverifiable"]);
+    });
+
+    it("never opens for one that said nothing after one that did, nor for the last one", () => {
+      evidence("npm test", 0, claude("first"));
+      store.releaseIssue(ticket.id, "bot");
+      taken();
+      go("security", { source: NOBODY });
+      expect(judgements()).toEqual([independence === "session" ? "unverifiable" : "missing", "unverifiable"]);
+    });
+  });
+
+  it("knows a run's session by its program alone, where that is all it says", () => {
+    ticket = store.createIssue({ title: "Export the report" });
+    store.checkoutIssue(ticket.id, "bot", undefined, { stamp: () => ({ ...sessionStamp(NOBODY), run: true as const }) });
+    go("security", { source: { env: {}, process: "builder-program" } });
+    expect((independent().facts as { builders: unknown[] }).builders).toEqual([{ session: null, sharedSession: false, process: "builder-program", provider: null }]);
+  });
+
   it("is not that of someone who built in an earlier round, whoever builds now", () => {
     built(claude("one"));
     store.releaseIssue(ticket.id, "bot");

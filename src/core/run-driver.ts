@@ -40,8 +40,8 @@
  *   exit 0, handed on        nothing stated: the tracker reads the ended attempt or the
  *                            status (review or done is done) and records it
  *   master or main moved     failed, `touched_main_line: …`, and the run is stopped; only
- *                            reported when the ticket's flow has its agent land the work at
- *                            a stage it was at, every gate of it met (`landsByFlow`)
+ *                            reported when the session recorded, as the ticket's flow has its
+ *                            agent do, that it landed the work there (`landsByFlow`)
  *
  * ## Nothing outlives its session
  *
@@ -82,8 +82,8 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { reviewedSince } from "./flow-evidence.js";
 import { flowSettles } from "./flow-guard.js";
-import { landsByFlow, stageOf } from "./flow-stage-block.js";
-import { mainLineGuardGap, mainLineMoves, mainLineSnapshot } from "./main-line-guard.js";
+import { landsByFlow, landsTooEarly, stageOf } from "./flow-stage-block.js";
+import { mainLineGuardGap, mainLineMove, mainLineMoves, mainLineSnapshot, type MainLineSnapshot } from "./main-line-guard.js";
 import { acquireDriverLock, clearDriver, ensureRunDirectory, groupAlive, readDriver, writeDriver, type DriverRecord } from "./run-attachment.js";
 import { buildBrief, type DriveFinish } from "./run-brief.js";
 import { checkpointedSince, worklogReminder } from "./run-worklog.js";
@@ -444,16 +444,25 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
 
       const sessionStartedAt = nowIso();
       const mainLineBefore = mainLineSnapshot(options.cwd);
+      const mainLine = watchMainLine(options, answer.issueId, mainLineBefore, sessionStartedAt);
+      const heartbeat = attemptHeartbeat(options, answer.ref, answer.run.actor);
       const result = await runSession(
         options,
         command,
         env,
         { stdout: `${stem}.stdout.log`, stderr: `${stem}.stderr.log`, ref: answer.ref, brief: values.brief_file },
         beat,
-        attemptHeartbeat(options, answer.ref, answer.run.actor),
+        () => {
+          try {
+            mainLine.look();
+          } catch {
+            // A ref file can go as it is read (git packs them). The next poll looks again.
+          }
+          heartbeat();
+        },
       );
       const moves = mainLineMoves(mainLineBefore, mainLineSnapshot(options.cwd));
-      const byFlow = moves.length > 0 && landsByFlow(store, answer.issueId, sessionStartedAt);
+      const byFlow = moves.length > 0 && mainLine.byFlow();
       if (byFlow) options.report({ event: "main_line_moved", ref: answer.ref, moves, byFlow });
       if (moves.length > 0 && !byFlow) {
         const why = `touched_main_line: the session on ${answer.ref} moved ${moves.join(", ")}`;
@@ -487,6 +496,28 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
   } finally {
     clearDriver(dbFile, runId);
   }
+}
+
+/**
+ * What the main line does while a session works, looked at on every poll: a move is judged by where
+ * the ticket was as it was seen, and again by what the session recorded in the end.
+ */
+function watchMainLine({ store, cwd }: DriveOptions, issueId: string, before: MainLineSnapshot | null, since: string): { look: () => void; byFlow: () => boolean } {
+  let seen = before;
+  let early = false;
+  const look = (): void => {
+    const now = mainLineSnapshot(cwd);
+    if (mainLineMoves(seen, now).length > 0) early ||= landsTooEarly(store, issueId, since);
+    seen = now;
+  };
+  return {
+    look,
+    byFlow: () => {
+      look();
+      const move = mainLineMove(cwd, before, seen);
+      return !early && move !== null && landsByFlow(store, issueId, since, move);
+    },
+  };
 }
 
 interface SessionOutcome {

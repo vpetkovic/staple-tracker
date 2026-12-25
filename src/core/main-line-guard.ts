@@ -81,6 +81,23 @@ export function mainLineSnapshot(cwd: string): MainLineSnapshot | null {
   return { master: read("master"), main: read("main") };
 }
 
+/** What the main line was moved to between two snapshots, and when the last of it was written, in milliseconds. */
+export interface MainLineMove {
+  /** The commit of each branch that moved; null for one that is gone. */
+  readonly commits: readonly (string | null)[];
+  readonly at: number;
+}
+
+/** Null when nothing moved, or there is nothing to read. */
+export function mainLineMove(cwd: string, before: MainLineSnapshot | null, after: MainLineSnapshot | null): MainLineMove | null {
+  const common = commonDirectory(cwd);
+  if (common === null || before === null || after === null) return null;
+  const moved = MAIN_LINE_BRANCHES.filter((branch) => before[branch] !== after[branch]);
+  if (moved.length === 0) return null;
+  const written = moved.map((branch) => [join(common, "refs", "heads", branch), join(common, "packed-refs")].find((path) => existsSync(path)));
+  return { commits: moved.map((branch) => after[branch]), at: Math.max(...written.map((path) => (path === undefined ? Date.now() : statSync(path).mtimeMs))) };
+}
+
 /** The branches that moved between two snapshots, as `master a1b2c3d -> e4f5a6b`. */
 export function mainLineMoves(before: MainLineSnapshot | null, after: MainLineSnapshot | null): string[] {
   if (before === null || after === null) return [];

@@ -31,6 +31,9 @@ import { sharedWorklog } from "./worklog-standing.js";
 /** A copy of a pull request older than this is too old to go by. */
 export const PULL_REQUEST_FRESH_MINUTES = 10;
 
+/** The gates that go by the copy of a pull request here, which may be behind the provider's. */
+export const PULL_REQUEST_GATES: readonly string[] = ["pr-linked", "checks-passing"];
+
 /** One gate, what it was judged from, and the verdict. */
 export interface GateResult extends GateVerdict {
   readonly gate: string;
@@ -194,7 +197,7 @@ export async function checkStageGates(store: WorkspaceStore, issueId: string, op
   const asked = stage ? [...stage.gates.map(({ kind }) => kind), ...floorGates(store, stage)] : [];
   if (asked.some((kind) => (COORDINATION_FLOW_GATE_BLOCKS as readonly string[]).includes(kind))) await loadCoordinationFlowGates(store, issueId);
   const evaluation = evaluateStageGates(store, issueId, rest);
-  const waiting = evaluation?.gates.some(({ gate, state }) => gate === "pull-request-merged" || (state !== "met" && (gate === "pr-linked" || gate === "checks-passing")));
+  const waiting = evaluation?.gates.some(({ gate, state }) => gate === "pull-request-merged" || (state !== "met" && PULL_REQUEST_GATES.includes(gate)));
   if (!operations || !waiting) return evaluation;
   await operations.discover({ ref: evaluation!.ref }).catch(() => undefined);
   return evaluateStageGates(store, issueId, rest);
@@ -260,9 +263,18 @@ interface Stay {
   readonly worked: Set<string>;
   /** Lines that only say who had it: a claim that ended, or somebody else's status or move. */
   readonly had: Array<{ readonly holder: string; readonly stamp: BuilderStamp; readonly brought: boolean }>;
-  /** Claims a run made for a session nobody knew yet, and who has work here that names its session. */
-  readonly forRun: Array<{ readonly holder: string; readonly stamp: BuilderStamp }>;
-  readonly named: Set<string>;
+  /** Claims a run made here for a session nobody knew yet. */
+  readonly forRun: RunClaim[];
+}
+
+/** A run's claim, from when it was made until the next claim or the end of it: whose work it was is told by what was written in between. */
+interface RunClaim {
+  readonly holder: string;
+  readonly stamp: BuilderStamp;
+  readonly from: string;
+  until: string | null;
+  /** Something its holder wrote at the stage in that time says which session it was. */
+  named: boolean;
 }
 
 const names = ({ session, process }: BuilderStamp): boolean => session !== null || process !== null;
@@ -275,9 +287,10 @@ const recordStamp = ({ session, provider, data }: Pick<StoredRecord, "session" |
  * builds or checks, in any round. A claim there, an outcome tried or taken, a status its holder wrote and
  * the holder's records are work. A line that only says who had the ticket counts too, but not for one
  * who brought it along from another stage, such as the review that sent it back, and did none of
- * those. A run's own claim is no session's: who worked for it is read off what they wrote there, and
- * only where nothing says is the claim left as one nobody can tell. Null when a line is of a version or a stage this build cannot read: whether it was work
- * cannot be told.
+ * those. A run claims before its session begins, so who worked for it is read off what was written there
+ * until the next claim or release. Where that names nobody, the claim stands for a session nobody can
+ * tell, whoever took the work on after it. Null when a line is of a version or a stage this build
+ * cannot read: whether it was work cannot be told.
  */
 function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, history: readonly Line[], now: At, complete: Completer): BuilderStamp[] | null {
   const read = new Map<string, StageBlock | undefined>();
@@ -290,13 +303,14 @@ function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, hist
   const stamps: BuilderStamp[] = [];
   const visits: Stay[] = [];
   const begin = (work: boolean): Stay => {
-    const stay: Stay = { work, places: new Set(), holders: new Set(), worked: new Set(), had: [], forRun: [], named: new Set() };
+    const stay: Stay = { work, places: new Set(), holders: new Set(), worked: new Set(), had: [], forRun: [] };
     visits.push(stay);
     return stay;
   };
 
   let stay: Stay | undefined;
   let held: { readonly by: string; readonly since: Stay } | null = null;
+  let run: RunClaim | null = null;
   for (const line of history) {
     // A move is written at the version it goes to, and names the place it leaves; null on no flow, where any work was the build.
     const left = line.kind === "move" ? line.detail?.from as Omit<At, "round"> | null : line;
@@ -309,15 +323,23 @@ function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, hist
     const claims = line.kind === "claim" || (line.kind === "enter" && line.detail?.to === undefined);
     const own = claims || ["outcome", "refused", "cap"].includes(line.kind) || (line.kind === "override" && holder === line.actor);
     if (claims) held = { by: line.actor, since: stay };
+    if (run && (claims || line.kind === "release")) {
+      run.until = line.at;
+      run = null;
+    }
     if (own && line.detail?.person === undefined) {
       const stamp = lineStamp(line);
       stay.holders.add(line.actor);
       stay.worked.add(line.actor);
       // A run claims before the session that does the work begins. The attempt names it once it has.
       const known = claims && stamp.session === null ? { ...stamp, session: sessionOf(store.db, row.id, line.actor, line.at) } : stamp;
-      if (names(known)) stay.named.add(line.actor);
-      if (stay.work && claims && line.detail?.run === true && !names(known)) stay.forRun.push({ holder: line.actor, stamp: known });
-      else if (stay.work) stamps.push(known);
+      if (stay.work && claims && line.detail?.run === true && !names(known)) {
+        run = { holder: line.actor, stamp: known, from: line.at, until: null, named: false };
+        stay.forRun.push(run);
+      } else if (stay.work) {
+        if (run && names(known) && run.holder === line.actor && stay.forRun.includes(run)) run.named = true;
+        stamps.push(known);
+      }
     } else if (holder) {
       stay.holders.add(holder);
       stay.had.push({ holder, stamp: lineStamp(line), brought: held?.by === holder && held.since !== stay });
@@ -336,15 +358,17 @@ function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, hist
   stay?.places.add(placeKey(now));
 
   const records = reads.records(row.id).stored;
-  for (const { places, holders, worked, had, forRun, named } of visits.filter(({ work }) => work)) {
+  for (const { places, holders, worked, had, forRun } of visits.filter(({ work }) => work)) {
     for (const record of records) {
       if (record.stage === null || !holders.has(record.actor) || !places.has(placeKey(record as At))) continue;
       const stamp = recordStamp(record);
       worked.add(record.actor);
-      if (names(stamp)) named.add(record.actor);
       stamps.push(stamp);
+      for (const claim of forRun) {
+        if (names(stamp) && claim.holder === record.actor && record.at >= claim.from && (claim.until === null || record.at < claim.until)) claim.named = true;
+      }
     }
-    stamps.push(...forRun.filter(({ holder }) => !named.has(holder)).map(({ stamp }) => stamp));
+    stamps.push(...forRun.filter(({ named }) => !named).map(({ stamp }) => stamp));
     for (const { holder, stamp, brought } of had) {
       if (worked.has(holder) ? names(stamp) : !brought) stamps.push(stamp);
     }
@@ -385,7 +409,7 @@ function pullRequests(reads: StageReads, issueId: string, now: number): PullRequ
       // The head of a merged one moves no more: checks that ended stay as they were read.
       const settled = state === "merged" && (checks?.state === "passing" || checks?.state === "failing");
       return {
-        key, url, state, branch: head?.headBranch ?? null, headSha: head?.headSha ?? null, checks: checks && { state: checks.state, failing: checks.failing }, noChecks: checks ? null : head?.noChecks ?? null,
+        key, url, state, branch: head?.headBranch ?? null, headSha: head?.headSha ?? null, mergeCommit: reads.mergeCommit(resourceId), checks: checks && { state: checks.state, failing: checks.failing }, noChecks: checks ? null : head?.noChecks ?? null,
         fetchedAt, staleMinutes: !settled && minutes >= PULL_REQUEST_FRESH_MINUTES ? minutes : null,
       };
     });

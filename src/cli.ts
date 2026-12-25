@@ -32,7 +32,7 @@ import type { AttemptOptions } from "./core/telemetry/attempts.js";
 import { checksPhrase, subtreePullRequests, subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch, ticketBranch } from "./core/ticket-branch.js";
 import { versionWords } from "./core/ticket-flow.js";
-import { blockText, changedWords, stageBlock, stageLines } from "./core/flow-stage-block.js";
+import { blockText, changedWords, stageBlock, stageBlockText, stageLines } from "./core/flow-stage-block.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
 import { assertFeatureGate, featureGate } from "./core/labs-gates.js";
 import { CLI_COMMAND_TRIGGERS, runCommandTrigger } from "./core/cloud/auto-triggers.js";
@@ -2458,7 +2458,9 @@ async function main() {
       await primeReviewContext(store, ref);
       const stale = values["steal-if-stale"];
       const before = stale === undefined ? null : store.claimActivity(ref);
+      let onFlow = false;
       const issue = store.checkoutIssue(ref, agentName(values.agent), undefined, {
+        onFlow: () => { onFlow = true; },
         stealIfIdleSeconds:
           stale === undefined ? undefined : parseDuration(stale, "steal-if-stale"),
         /**
@@ -2473,7 +2475,7 @@ async function main() {
       });
       const instructions = store.instructions(issue.id);
       const nudge = worklogNudge(store, issue.identifier, issue.checkoutAgent);
-      const stage = stageBlock(store, issue.id);
+      const stage = onFlow ? stageBlock(store, issue.id) : null;
       if (values.json) {
         outJson({ ...withAttempt(store, issue), instructions, ...stage, ...nudge });
         break;
@@ -4086,8 +4088,8 @@ async function main() {
       console.log(`next     ${next.identifier} (position ${next.position}) ${next.title}`);
       if (next.reviewSummary) console.log(next.reviewSummary);
       printPickup(next);
-      const stage = result.nextOnFlow ? stageBlock(store, next.issueId) : null;
-      if (stage) console.log(indentBlock(blockText(stage), "  "));
+      const stage = result.nextOnFlow ? stageBlockText(store, next.issueId) : null;
+      if (stage) console.log(indentBlock(stage, "  "));
       break;
     }
 

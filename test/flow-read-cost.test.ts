@@ -21,10 +21,30 @@ const env = () => ({ STAPLE_HOME: home, STAPLE_AGENT: "agent-x" });
 const counting = () => ({ ...env(), STAPLE_TEST_STATEMENTS: counted, NODE_OPTIONS: `--import ${join(REPO_ROOT, "test", "fixtures", "count-statements-preload.mjs")}` });
 const total = () => Number(readFileSync(counted, "utf8"));
 
-async function cost(...args: string[]): Promise<number> {
-  const result = await runCliAsync([...args, "--ws", WS, "--json"], counting());
+const cost = (...args: string[]): Promise<number> => costIn(WS, ...args);
+async function costIn(ws: string, ...args: string[]): Promise<number> {
+  const result = await runCliAsync([...args, "--ws", ws, "--json"], counting());
   expect(result.status, result.stderr).toBe(0);
   return total();
+}
+
+/** A claim of a ticket of its own, on the CLI and over MCP, in a workspace with no flow. */
+async function claimCosts() {
+  const ws = "meadow";
+  expect((await runCliAsync(["init", "--global", ws], env())).status).toBe(0);
+  const { store } = resolveWorkspace({ ws });
+  const [one, warm, two] = ["CLI", "Warm", "MCP"].map((title) => store.createIssue({ title, status: "todo", allowDuplicate: true }).identifier) as [string, string, string];
+  store.db.close();
+  const onCli = await costIn(ws, "checkout", one);
+  mcp = await startMcpClient({ home, cwd: home, agent: "agent-x", env: counting() });
+  try {
+    await mcp.call("checkout_task", { ws, ref: warm });
+    const before = total();
+    expect((await mcp.call("checkout_task", { ws, ref: two })).isError).toBeFalsy();
+    return { checkout: onCli, checkout_task: total() - before };
+  } finally {
+    await mcp.close();
+  }
 }
 
 async function costs() {
@@ -63,6 +83,10 @@ it("is what it was, in a workspace with no flow", async () => {
   expect(await costs()).toEqual(BEFORE_FLOWS);
 }, 60_000);
 
+it("is what it was to claim a ticket, on no flow", async () => {
+  expect(await claimCosts()).toEqual({ checkout: 185, checkout_task: 236 });
+}, 60_000);
+
 it("is what it was, for a ticket that follows one", async () => {
   const { store } = resolveWorkspace({ ws: WS });
   const person = { actor: "sam", person: { via: "cli" } };
@@ -84,7 +108,7 @@ it("reads a ticket's place in its flow with the ticket once it is on one, and ne
   const plain = await alsoClaimed();
   const lists = ({ ls, inbox, list_tasks }: typeof onFlow) => ({ ls, inbox, list_tasks });
   expect(lists(onFlow)).toEqual(lists(plain));
-  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 27, get_task: 27 });
+  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 25, get_task: 25 });
 }, 90_000);
 
 it("reads the stage of the ticket it hands out as next, and of no other", async () => {
@@ -99,7 +123,7 @@ it("reads the stage of the ticket it hands out as next, and of no other", async 
   }) as [string, string];
   store.db.prepare("UPDATE issues SET flow_id = NULL WHERE title = 'On none, put back'").run();
   store.db.close();
-  expect(await next(epic) - await next(plain)).toBe(38);
+  expect(await next(epic) - await next(plain)).toBe(36);
 }, 90_000);
 
 /** The same workspace and the same claim, with the ticket taken off its flow. */

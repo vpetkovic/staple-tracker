@@ -2614,7 +2614,9 @@ server.registerTool(
     return runTracked(() => {
       assertThreadInput(threadInput);
       const store = storeFor(ws);
+      let onFlow = false;
       const issue = store.checkoutIssue(ref, requireActor(actor, agent), expected_statuses as IssueStatus[] | undefined, {
+        onFlow: () => { onFlow = true; },
         stealIfIdleSeconds: steal_if_idle_seconds,
         override, overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt, server.server.getClientVersion()?.name),
@@ -2626,7 +2628,7 @@ server.registerTool(
       return {
         ...withAttemptResult(store, issue),
         instructions: store.instructions(issue.id),
-        ...stageBlock(store, issue.id),
+        ...(onFlow ? stageBlock(store, issue.id) : {}),
         ...worklogNudge(store, issue.identifier, issue.checkoutAgent),
         ticket: ticketCard(store, issue.identifier),
         ...(thread ? { thread } : {}),
@@ -5125,6 +5127,8 @@ const runFactsShape = z
     waiting: z.array(z.object({ issueId: z.string(), identifier: z.string(), eligibility: z.string(), reason: z.string().nullable() })),
     pendingGates: z.array(z.object({ issueId: z.string(), identifier: z.string(), owner: z.string().nullable(), state: z.string().optional().describe("pending, or a person's changes_requested") })),
     personBlocks: z.array(z.object({ issueId: z.string(), identifier: z.string(), owner: z.string(), action: z.string().nullable() })),
+    sessions: z.object({ identifier: z.string(), handed: z.number(), limit: z.number() }).optional()
+      .describe("The run's current ticket, on a flow: how often it went to a fresh session for a review, and how often it may"),
     ceiling: z
       .object({ usedPercent: z.number().nullable(), accountRef: z.string().nullable(), limitKey: z.string().nullable(), missing: z.string().nullable() })
       .nullable(),
@@ -5269,7 +5273,7 @@ server.registerTool(
   "run_status",
   {
     description:
-      "Autopilot runs, their followUps policy, cap, drained and parked findings, and what the stop rules make of them now, without changing anything. A run whose scope no longer resolves reads decision scope_gone rather than failing. With run_id (full id, or a prefix of 8+ characters): that run. Without: actor's live (active or paused) runs; with all: every run of every actor, newest first. Each entry is {run, decision, facts}. decision.reason is one of, first match wins: stopped_by_human, touched_main_line (run drive saw a session move master or main), budget (detail.budget tickets | time | ceiling | goal_children), failure_streak (two failed tickets in a row), scope_gone (the scope issue was deleted or holds nothing any more), vp_blocked (a ticket the run took is blocked on a person, or nothing is workable and something in scope is), gate_pending (the scope issue holds a person's open gate, pending or with changes requested, or nothing is workable and something in scope does; detail.gates[].state says which; a goal run's gate on its milestone is not one), planning_needed (with planning on: nothing left to take but a horizon in scope still lists plan steps, in detail.planSteps, with detail.earliestWait when every one waits), goal_met (a goal run: nothing left and every criterion met; ends completed, the milestone left gated), scope_empty (nothing left; the run ends completed). A goal run with its scope empty short of its goal answers {stop:false, goalCheck}: the next continue_run creates and takes a goal-check ticket; past its cap it stops budget (detail.budget goal_children). goal is the goal run's goal check (criteria with verdicts and evidence, pace, the run's tickets against its cap, the gate), null on any other run. driver is the `staple run drive` process working the run ({pid, host, agent, heartbeatAt, ticket, sessionPid, logDir, alive}), or null when none is attached; stop_run stops it mid-ticket. Same payload as `staple run status --json`.",
+      "Autopilot runs, their followUps policy, cap, drained and parked findings, and what the stop rules make of them now, without changing anything. A run whose scope no longer resolves reads decision scope_gone rather than failing. With run_id (full id, or a prefix of 8+ characters): that run. Without: actor's live (active or paused) runs; with all: every run of every actor, newest first. Each entry is {run, decision, facts}. decision.reason is one of, first match wins: stopped_by_human, touched_main_line (run drive saw a session move master or main), budget (detail.budget tickets | time | ceiling | goal_children | sessions), failure_streak (two failed tickets in a row), scope_gone (the scope issue was deleted or holds nothing any more), vp_blocked (a ticket the run took is blocked on a person, or nothing is workable and something in scope is), gate_pending (the scope issue holds a person's open gate, pending or with changes requested, or nothing is workable and something in scope does; detail.gates[].state says which; a goal run's gate on its milestone is not one), planning_needed (with planning on: nothing left to take but a horizon in scope still lists plan steps, in detail.planSteps, with detail.earliestWait when every one waits), goal_met (a goal run: nothing left and every criterion met; ends completed, the milestone left gated), scope_empty (nothing left; the run ends completed). A goal run with its scope empty short of its goal answers {stop:false, goalCheck}: the next continue_run creates and takes a goal-check ticket; past its cap it stops budget (detail.budget goal_children). goal is the goal run's goal check (criteria with verdicts and evidence, pace, the run's tickets against its cap, the gate), null on any other run. driver is the `staple run drive` process working the run ({pid, host, agent, heartbeatAt, ticket, sessionPid, logDir, alive}), or null when none is attached; stop_run stops it mid-ticket. Same payload as `staple run status --json`.",
     inputSchema: {
       run_id: z.string().optional(),
       all: z.boolean().optional().describe("Every run, any actor or state"),

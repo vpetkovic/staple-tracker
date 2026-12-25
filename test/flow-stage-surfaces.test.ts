@@ -2,29 +2,36 @@
  * The stage of a ticket on a flow, wherever an agent reads or takes the ticket: the CLI and MCP hand
  * out the same facts, and neither says a word of a flow for a ticket on none.
  */
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { writeFlows } from "../src/core/flow-actions.js";
+import { stageHistory } from "../src/core/flow-records.js";
 import { stageBlock } from "../src/core/flow-stage-block.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
+import { sessionStamp } from "../src/core/session-identity.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
+import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
-import { buildAndReview } from "./flow-fixtures.js";
+import { buildAndReview, path, withStage } from "./flow-fixtures.js";
 
 const WS = "orchard";
 const KEYS = ["flow", "stage", "flowChanged", "flowMoved", "floorChanged"] as const;
 let home: string;
 let store: WorkspaceStore;
 let mcp: McpHarness;
+let ui: UiHandle;
 
-async function said(...args: string[]): Promise<string> {
-  const { status, stdout, stderr } = await runCliAsync([...args, "--ws", WS], { STAPLE_HOME: home, STAPLE_AGENT: "agent-x" });
+async function saidIn(session: string | null, ...args: string[]): Promise<string> {
+  const { status, stdout, stderr } = await runCliAsync([...args, "--ws", WS], { STAPLE_HOME: home, STAPLE_AGENT: "agent-x", ...(session ? { CLAUDE_CODE_SESSION_ID: session } : {}) });
   expect(status, stderr).toBe(0);
   return stdout;
 }
+const said = (...args: string[]) => saidIn(null, ...args);
 const cli = async (...args: string[]): Promise<any> => JSON.parse(await said(...args, "--json"));
 const tool = async (name: string, input: object): Promise<any> => toolPayload(await mcp.call(name, { ws: WS, ...input }));
 const blockIn = (answer: Record<string, unknown>) => Object.fromEntries(KEYS.flatMap((key) => (key in answer ? [[key, answer[key]]] : [])));
@@ -55,11 +62,18 @@ beforeAll(async () => {
   const made = write("duplicate", { flow: "staple-default" }).flow;
   const { revision } = write("draft", { flow: made.id, stored: serializeFlow(buildAndReview), baseRevision: made.revision }).flow;
   write("publish", { flow: made.id, note: "First", baseRevision: revision, scope: "kind:bug" });
+  const asks = write("duplicate", { flow: made.id, name: "Ask first" }).flow;
+  const personFirst = withStage("start", { outcomes: [path("pass", "approval")] }, withStage("approval", { outcomes: [path("pass", "finished")] }));
+  const drafted = write("draft", { flow: asks.id, stored: serializeFlow({ ...personFirst, name: "Ask first", stages: personFirst.stages.filter(({ id }) => ["start", "approval", "finished"].includes(id)) }), baseRevision: asks.revision }).flow;
+  write("publish", { flow: asks.id, note: "First", baseRevision: drafted.revision, scope: "kind:spike" });
   store.setSetting("flows.floor", { agent: ["branch-set"] }, "sam", { via: "cli" });
-  mcp = await startMcpClient({ home, cwd: home, agent: "agent-x" });
+  mcp = await startMcpClient({ home, cwd: home, agent: "agent-x", env: { CLAUDE_CODE_SESSION_ID: "over-mcp" } });
+  ui = startUiServer({ port: 0, hub: true });
+  await once(ui.server, "listening");
 }, 60_000);
 afterAll(async () => {
   await mcp?.close();
+  ui?.close();
   store?.db.close();
   if (home) rmSync(home, { recursive: true, force: true });
 });
@@ -80,6 +94,30 @@ it("is the same on the CLI and over MCP, on every road to the ticket, and is wha
   store.runs().stop(store.runs().liveRunOf("agent-x").id, "agent-x", null);
 }, 120_000);
 
+/** What the web page asks for what is next. */
+async function nextOverHttp(scope: string): Promise<any> {
+  const origin = `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}`;
+  return (await fetch(`${origin}/api/queue/next?ws=${WS}&scope=${scope}`, { headers: { "x-staple-token": ui.token, origin } })).json();
+}
+
+it("is with what is next over HTTP too", async () => {
+  const [onFlow, plain] = [putBack("bug"), putBack("task")];
+  expect(blockIn(await nextOverHttp(onFlow.scope))).toEqual(JSON.parse(JSON.stringify(stageBlock(store, onFlow.id))));
+  const { next, ...rest } = await nextOverHttp(plain.scope);
+  expect([next.identifier, blockIn(rest)]).toEqual([plain.ref, {}]);
+}, 60_000);
+
+it("a run that is asked for its next ticket says which session asked, on the CLI and over MCP", async () => {
+  const asks = [["on-the-cli", () => saidIn("on-the-cli", "run", "continue", "--json")], ["over-mcp", () => tool("continue_run", {})]] as const;
+  for (const [session, ask] of asks) {
+    const { id, scope } = putBack("bug");
+    store.runs().start({ actor: "agent-x", scope });
+    await ask();
+    expect(stageHistory(store.db, id).at(-1), session).toMatchObject({ kind: "claim", session: sessionStamp({ env: { CLAUDE_CODE_SESSION_ID: session } }).session, detail: { run: true, provider: "anthropic" } });
+    store.runs().stop(store.runs().liveRunOf("agent-x").id, "agent-x", null);
+  }
+}, 60_000);
+
 it("is on no road for a ticket that is on no flow, though its workspace has one", async () => {
   const { ref, scope } = putBack("task");
   store.runs().start({ actor: "agent-x", scope });
@@ -99,6 +137,14 @@ describe("in a terminal", () => {
     expect(await said("next", "--scope", scope)).toContain(indented(2, all));
     expect(await said("checkout", ref)).toContain(`its flow (do what the stage asks, then record what came of it):\n${indented(2, all)}`);
     expect(await said("show", ref)).toContain(`flow   Build and review v1 · at Build · round 1 of 3\n${indented(7, ["this workspace also asks for Branch recorded here", ...asks])}`);
+  }, 60_000);
+
+  it("is not what whoever claims a ticket for a person is asked to do", async () => {
+    const { identifier: ref } = store.createIssue({ title: "Ask first", kind: "spike" });
+    const text = await said("checkout", ref);
+    expect(text).toMatch(/^not claimed: /m);
+    expect(text).not.toContain("its flow (do what the stage asks");
+    expect((await cli("show", ref)).stage).toMatchObject({ kind: "person", waitsOn: expect.stringContaining("on a decision by sam") });
   }, 60_000);
 
   it("is handed out with a run's ticket too", async () => {

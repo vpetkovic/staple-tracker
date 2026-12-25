@@ -112,6 +112,8 @@ export interface PullRequestFact {
   /** Null, with `headSha`, when there is no copy with its head here. */
   readonly branch: string | null;
   readonly headSha: string | null;
+  /** The commit it was merged as, where the provider said. */
+  readonly mergeCommit: string | null;
   readonly checks: { readonly state: string; readonly failing: readonly string[] } | null;
   /** Why there are none: `none` ran on the head, or the connection could not read them (`unreadable`). Null when the copy does not say. */
   readonly noChecks: string | null;
@@ -359,7 +361,7 @@ export const pullRequestMerged = evaluator((evidence) => {
   const linked = evidence.pullRequests();
   const pr = onBranch(branch, linked).at(-1);
   return {
-    branch, pr: pr?.url ?? null, key: pr?.key ?? null, headSha: pr?.headSha ?? null, state: pr?.state ?? null,
+    branch, pr: pr?.url ?? null, key: pr?.key ?? null, headSha: pr?.headSha ?? null, mergeCommit: pr?.mergeCommit ?? null, state: pr?.state ?? null,
     fetchedAt: pr?.fetchedAt ?? null, staleMinutes: pr?.staleMinutes ?? null, unread: unread(linked),
   };
 }, ({ branch, key, state, staleMinutes, unread }, { ref }) => {
