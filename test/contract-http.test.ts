@@ -661,8 +661,19 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/events",
       // The bytes of one attachment. GET-only. The type is sniffed again on the way out.
       "/api/file",
+      /**
+       * Agent flows: `/api/flows` and the reads under `/api/flow` are GET-only; `/api/flow/write` is
+       * POST-only and Origin-checked. `test/flow-surfaces.test.ts` pins them against the CLI and MCP.
+       */
+      "/api/flow",
       // The coordination gate blocks on a ticket or milestone (sources-current, verified-current, checkpoints-met). GET-only.
       "/api/flow-gates/check",
+      "/api/flow/compare",
+      "/api/flow/resolve",
+      "/api/flow/version",
+      "/api/flow/versions",
+      "/api/flow/write",
+      "/api/flows",
       // `staple forecast` / MCP `forecast`: GET-only, a read.
       "/api/forecast",
       /**

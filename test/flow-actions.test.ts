@@ -103,6 +103,7 @@ describe("the draft", () => {
     const baseRevision = show(flow.id).revision;
     expect(refusal(() => write("draft", { flow: flow.id, stored: "{", baseRevision })).code).toBe("validation");
     expect(refusal(() => write("draft", { flow: flow.id, stored: serializeFlow(STAPLE_DEFAULT_FLOW), baseRevision })).message).toMatch(/Leave `executes` out/);
+    expect(refusal(() => write("draft", { flow: flow.id, stored: named("x".repeat(300_000)), baseRevision })).message).toMatch(/at most/);
   });
 });
 

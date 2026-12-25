@@ -130,7 +130,7 @@ describe("a server started with no workspace in reach", () => {
     await client?.close();
   });
 
-  it("still connects and still lists all 119 tools", async () => {
+  it("still connects and still lists all 121 tools", async () => {
     const { tools } = await client.listTools();
     // The inventory does not shrink when there is nowhere to write: a harness
     // configured before the user ever ran `init` sees the full tool set.
@@ -164,7 +164,7 @@ describe("a server started with no workspace in reach", () => {
     // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
     // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
     // STA-780 added catch_up (110).
-    expect(tools).toHaveLength(119);
+    expect(tools).toHaveLength(121);
   });
 
   it("pins the not_found guidance a read tool returns instead of an empty result", async () => {

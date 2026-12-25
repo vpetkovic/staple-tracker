@@ -34,9 +34,12 @@ import { StapleError, type PersonDecision } from "./types.js";
 
 export const FLOW_READ_ACTIONS = ["list", "show", "resolve", "versions", "version", "compare"] as const;
 /** The ones only a person may do. */
-const PERSON_ACTIONS = ["publish", "restore", "adopt", "dismiss", "scope", "remove"] as const;
-export const FLOW_WRITE_ACTIONS = ["draft", "discard", "duplicate", "propose", ...PERSON_ACTIONS] as const;
-type PersonAction = (typeof PERSON_ACTIONS)[number];
+const PERSON_ACTIONS = {
+  publish: "publish a flow", restore: "restore a version of a flow", adopt: "adopt a proposal", dismiss: "dismiss a proposal",
+  scope: "choose where a flow applies", remove: "remove a flow",
+} as const;
+type PersonAction = keyof typeof PERSON_ACTIONS;
+export const FLOW_WRITE_ACTIONS = ["draft", "discard", "duplicate", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove"] as const;
 
 const version = "a version: its number, its fv_ id, or `current`";
 export const flowCommandSchema = z.object({
@@ -82,7 +85,7 @@ export function writeFlows(store: WorkspaceStore, input: unknown, by: FlowActor)
   const command = commandIn(input, FLOW_WRITE_ACTIONS);
   const { action } = command;
   // Before anything is judged, so an agent learns who decides and not what to send.
-  if ((PERSON_ACTIONS as readonly string[]).includes(action)) assertPerson(store, action as PersonAction, by);
+  if (action in PERSON_ACTIONS) assertPerson(store, action as PersonAction, by);
   else assertAgentsWrite(store, by);
   return store.journaled(() => {
     const flow = find(store, needed(command, "flow"));
@@ -163,7 +166,7 @@ export interface FlowSummary {
 }
 
 /** Staple's own first, then the workspace's, oldest first. */
-export function flowSummaries(store: WorkspaceStore, removed = false): FlowSummary[] {
+function flowSummaries(store: WorkspaceStore, removed = false): FlowSummary[] {
   return [BUILT_IN, ...flowRows(store.db, "flow").map(({ entityId }) => readFlow(store.db, entityId)!)]
     .map((flow) => summary(store, flow))
     .filter((flow) => removed || !flow.retired);
@@ -293,7 +296,7 @@ function revisionOf({ headVersionId, draft }: Held): string {
 function assertPerson(store: WorkspaceStore, action: PersonAction, { person }: FlowActor): void {
   if (person) return;
   const enable = `staple flow ${action} <flow> … --ws ${store.slug} --person`;
-  throw new StapleError("validation", `Only a person can ${action} here: on the Flows page, or with \`${enable}\`. An agent can propose a version with \`staple flow propose\`.`, { action, enable });
+  throw new StapleError("validation", `Only a person can ${PERSON_ACTIONS[action]}, with \`${enable}\`. An agent can propose a version with \`staple flow propose\`.`, { action, enable });
 }
 
 function assertAgentsWrite(store: WorkspaceStore, { person }: FlowActor): void {
@@ -348,11 +351,16 @@ function parsed(stored: string): Flow {
 
 const NOT_LEGACY = "Only Staple's default flow describes work without a flow. Leave `executes` out.";
 
+/** Half of what one synced operation may carry (`JOURNAL_MAX_OP_BYTES`): the text travels as a JSON string, its quotes escaped. */
+const STORED_MAX_BYTES = 256 * 1024;
+
 /** A text somebody wrote, as it is stored. */
 function canonical(stored: string): string {
   const flow = parsed(stored);
   if (flow.executes) throw new StapleError("validation", NOT_LEGACY, { field: "stored" });
-  return serializeFlow(flow);
+  const text = serializeFlow(flow);
+  if (Buffer.byteLength(text) > STORED_MAX_BYTES) throw new StapleError("validation", `A flow is at most ${STORED_MAX_BYTES} bytes.`, { field: "stored" });
+  return text;
 }
 
 function problemsIn(store: WorkspaceStore, stored: string): FlowProblem[] {

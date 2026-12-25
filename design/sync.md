@@ -2969,7 +2969,14 @@ come from the same two writes.
 
 A `flow` conflicts field by field (`scope`, `draft`, `headVersionId`, `protected`, `settings`,
 `retiredAt`), a draft whole, on its text and base. A proposal conflicts on what was decided: two
-devices that both dismissed it agree. `updatedAt` is bookkeeping, as everywhere.
+devices that both dismissed it agree. `updatedAt` is bookkeeping, as everywhere. Settling either
+kind takes a person's decision and one of the two sides: anything else would put a version in
+effect that nobody published.
+
+**Where a flow applies** is its own `scope` for an issue, and the settings `flows.byKind` and
+`flows.default` for a task type and the workspace. A flow whose issue is gone reads as retired on
+every device, and nothing is written to say so. Two flows set on one issue apart both stay: the one
+created first is followed, and the other is reported as hidden.
 
 `refused` rows replicate like any other stage row. A local event does not travel, so without them
 no other device could count refusals.

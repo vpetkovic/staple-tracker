@@ -29,7 +29,7 @@ export function registerFlowTools(server: McpServer, { storeFor, requireActor, r
 
   server.registerTool("flow_write", {
     description:
-      "Change a flow without changing what anyone follows. propose: suggest a version, with a note saying why; it waits for a person beside any draft. duplicate: copy a flow, Staple's own (staple-default) included, into a new draft. draft and discard: save or drop a draft nobody else holds, from the baseRevision you read; a stale one is refused with revision_conflict. publish, restore, adopt, dismiss, scope and remove are a person's and are always refused here: tell the person, who does it on the Flows page or with staple flow --person.",
+      "Change a flow without changing what anyone follows. propose: suggest a version, with a note saying why; it waits for a person beside any draft. duplicate: copy a flow, Staple's own (staple-default) included, into a new draft. draft and discard: save or drop a draft nobody else holds, from the baseRevision you read; a stale one is refused with revision_conflict. publish, restore, adopt, dismiss, scope and remove are a person's and are always refused here: tell the person, who does it with staple flow <action> --person.",
     inputSchema: { action: z.enum(FLOW_WRITE_ACTIONS), flow, version, stored, baseRevision, baseVersionId, proposal, note, name, scope, replace, actor: actorSchema, ws: wsSchema },
     annotations: { title: "Change flows", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, ({ ws, actor, acknowledgeRenumber: _, ...command }: Record<string, unknown>) =>

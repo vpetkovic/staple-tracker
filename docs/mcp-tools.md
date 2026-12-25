@@ -235,7 +235,7 @@ the `speculative` contracts it had when taken.
 |---|---|---|---|
 | `cloud_status` | Whether this machine syncs this repository, from local files | `staple cloud` | no |
 | `conflict_list` | Fields two machines set differently | `staple cloud conflicts` | no |
-| `conflict_resolve` | Settle one conflict | `staple cloud resolve` | yes |
+| `conflict_resolve` | Settle one conflict. One on a flow is a person's | `staple cloud resolve` | yes |
 
 Connecting, disconnecting, automatic sync, backups, revoking and purging have no
 tool. They are a person's decisions.
@@ -271,6 +271,15 @@ Turning budget capture on is a person's decision and has no tool
 ([Budget and estimates](budget-and-estimates.md)). Neither has reporting a request's
 tokens and cost, which is the CLI's
 [`budget ingest --source host-usage`](budget-and-estimates.md#usage-reported-by-a-host).
+
+## Agent flows
+
+| Tool | What it does | CLI | Writes |
+|---|---|---|---|
+| `flow_read` | The flows of a workspace. `action`: `list`, `show`, `resolve` (the flow a ticket follows), `versions`, `version`, `compare` | `staple flow list`, `show`, `versions`, `diff` | no |
+| `flow_write` | `propose` a version with a note, `duplicate` a flow, `draft` or `discard` a draft nobody else holds. `publish`, `restore`, `adopt`, `dismiss`, `scope` and `remove` are a person's and always refused here | `staple flow propose` (and the rest) | yes |
+
+What a flow is and which one a ticket follows: [Agent flows](cli.md#agent-flows).
 
 ## Setup and settings
 

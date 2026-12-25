@@ -152,6 +152,10 @@ syncs it sees the same value.
 | `queue.silentClaimMinutes` | 1 to 10080 | `30` | How long a claim's holder may write nothing and send no attempt heartbeat before `staple attention` lists the claim. It never releases or takes over the claim |
 | `queue.preserveAssignee` | `true`, `false` | `false` | Keep an assigned team or person on checkout and takeover. The worker appears in `checkoutAgent`. An explicit reassignment during work survives release. An unassigned ticket still takes its first worker's name. Existing shared member rules continue to apply. This setting does not restrict who may claim work. |
 | `queue.requireEstimate` | `true`, `false` | `false` | When on, `staple queue add` refuses work with no estimate and names it: a ticket by its own estimate, an epic or milestone by the open tickets it would hand to agents. A person queues it anyway with `--override -m "<why>"` (MCP `override_reason`), which is recorded. The check runs when work is added: entries already queued, and work added later under a queued epic, are not checked |
+| `flows.default` | a flow's id | `staple-default` | The [flow](cli.md#agent-flows) a ticket follows when nothing nearer sets one |
+| `flows.byKind` | a JSON object of task types and flow ids | `{}` | The flow each task type follows, `{"bug":"<flow id>"}`. Removing a task type removes its entry |
+| `flows.publishers` | a JSON list of names | `[]` | Who may publish a flow. Empty: every person. An agent never can |
+| `flows.agentProposals` | `true`, `false` | `true` | Whether agents may write flow drafts and proposals |
 | `filters.saved` | a JSON list of `{"name", "address"}` | `[]` | The web UI's [saved filters](web-ui.md#3-tasks-the-whole-tree), saved, renamed and deleted from its command palette. Each address is the query string the page writes for a view, its filters and its search, such as `?view=tasks&status=in_review`, at most 2000 characters, and never carries the workspace, an open ticket or a token. A name is one line of at most 80 characters, used once ignoring case, and a workspace keeps at most 50 |
 | `kinds.default` | a kind from `staple kinds ls` | `task` | The kind a new ticket gets when none is given |
 | `kinds.appearance` | an icon per kind | built-in icons | The icon each kind shows; set it in the web UI under **Settings → Task types** |
@@ -171,7 +175,8 @@ queue.overlapPolicy = warn  (default)
 A value outside the list is refused with exit 2 and names the key. Every change is
 recorded with who made it. Agents read these with the `get_setting` tool and should
 change them only when a person asks. Workspace [Labs experiments](#labs-experiments)
-are workspace settings too (`labs.<id>`), and only a person changes them.
+are workspace settings too (`labs.<id>`), and only a person changes them. The `flows.*`
+settings are a person's too: pass `--person`.
 
 Statuses and kinds are workspace settings too, with their own commands:
 `staple statuses` and `staple kinds` ([CLI reference](cli.md#set-up-and-diagnose)).
