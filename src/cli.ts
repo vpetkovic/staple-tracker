@@ -3463,7 +3463,7 @@ async function main() {
       const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
       const [verb, ...args] = rest;
       if (isFlowRecordVerb(verb)) return runFlowRecordCommand(verb, args);
-      throw new StapleError("validation", `${verb === undefined ? "staple flow needs a subcommand" : `Unknown subcommand "${verb}"`}. Use: review, evidence, finding. See staple flow --help.`);
+      throw new StapleError("validation", `${verb === undefined || verb.startsWith("-") ? "staple flow needs a subcommand" : `Unknown subcommand "${verb}"`}. Use: review, evidence, finding. See staple flow --help.`);
     }
 
     case "branch": {

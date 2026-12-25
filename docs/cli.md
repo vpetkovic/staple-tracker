@@ -128,6 +128,9 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple move <ref> --parent R` | Move a ticket, with everything under it, under another parent; `--none` makes it top-level. A loop, the depth cap, an idea and the tree of a pending gate are refused. Both parents re-derive their status, and a child made to block its parent until done now blocks the new one. |
 | `staple branch <ref> [<name>] [--base <sha>]` | The branch a ticket is worked on, its base commit and every pull request linked to it, each with its state (draft, open, merged or closed) and checks. With `<name>` it records the branch; record it at checkout. A changed branch drops the old base unless `--base` comes with it; `--clear` forgets the field. While the field is empty, an existing `Branch pointer: ... branch <name>, base <sha>` comment answers. `--discover` looks for the pull requests whose head is the branch in the GitHub repositories mapped to the workspace, through the local `gh`, and links them; the web UI's poll does the same every two minutes. A merged pull request never finishes the ticket: the output suggests `staple done` instead. See [Provider integrations](integrations.md#pull-requests-for-a-tickets-branch). |
 | `staple checkpoint <ref> [--done T] [--next T] [--files T] [--branch NAME]` | The handoff in one call. It replaces the ticket's worklog with one new revision whose whole body is `## Done`, `## Next` and `## Files touched`, in that order, and with `--branch` records the branch as `staple branch <ref> <name>` does, in the same write. A second checkpoint replaces the first; the earlier one stays in `staple doc <ref> worklog --revisions`. An omitted section is written as its heading with nothing under it, so a thin handoff shows; write "none" for a section with nothing to report. One section may be `-` to read it from stdin. A blank `--branch` is refused (exit 2). |
+| `staple flow review <ref> --verdict pass\|changes --reviewer <id> --findings N [-m text]` | Record a review of the ticket's work. Anyone may, not only its holder. It prints the review's id, which the answers to its findings name. See [Reviews, checks and findings](#reviews-checks-and-findings). |
+| `staple flow evidence <ref> --command <text> --exit N --summary <text>` | Record a check that was run and what it returned. |
+| `staple flow finding <ref> --review <id> --n K --disposition <answer> [--ticket <ref>] [-m text]` | Record how finding `K` of that review was answered: `fix-here`, `blocker`, `follow-up`, `independent` or `note-only`. The middle three may name the ticket it was filed as. |
 | `staple comment <ref> <text>` | Add a comment. |
 | `staple doc <ref> <key> --put <file>` | Store a document on a ticket (a plan, a worklog). Without `--put` it prints the latest; `--revisions` lists the history. `--instructions` makes it an [instruction document](runs.md#instructions-for-everything-in-scope), handed to every ticket beneath `<ref>`; `--no-instructions` turns that off. |
 | `staple instructions <ref> [--run <id>]` | The instructions that apply to a ticket, nearest first: its own, its parents', its milestone's, then the run's. |
@@ -153,6 +156,28 @@ Taking over from an agent that died:
 staple start APP-3 --steal-if-stale 30m        # take over a silent claim
 staple release APP-3 --if-stale 2h             # or just free it
 ```
+
+### Reviews, checks and findings
+
+```bash
+staple flow evidence APP-12 --command "npm test" --exit 0 --summary "214 passed"
+staple flow review APP-12 --verdict changes --reviewer security --findings 1 -m "The export drops rows"
+staple flow finding APP-12 --review 5b1f0c9e --n 1 --disposition fix-here -m "Fixed in 3f2a1bc"
+```
+
+A finding names its review by id, or by the first 8 characters or more. `--n` counts that review's
+findings from 1. A record is never changed: to answer a finding differently, record it again. The
+records are listed by `staple show <ref>`, under `flowRecords` with `--json`, and a ticket without
+any shows nothing. They sync like comments do.
+
+Each record is stamped with the agent session that wrote it, read from the variable an agent such as
+Claude Code, Codex or Gemini CLI sets for the commands it runs. Only a hash of the session id is kept, with the provider and model where they are known. You cannot state it
+yourself. In a shell that belongs to no agent, or to two at once, `session` is null: the record
+stands, and nothing vouches for who wrote it. A sub-agent runs in its parent's session, so its
+review carries the same stamp as the work and is no independent review.
+
+A `review: ...` comment still counts as a review for [autopilot runs](runs.md), and so does a
+recorded one.
 
 ## Planning
 

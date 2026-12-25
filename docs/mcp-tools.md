@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 114 tools, grouped the same way as the
+type for the same thing. The server offers 115 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -46,6 +46,7 @@ The loop an agent follows, described in
 | `relate` | Set a relation with watched `scope` or edit it with `action: "scope"` | `staple relate`, `staple relate scope` | except `check` |
 | `source_change` | Compare a source for one or several consumers | `staple source change` | no |
 | `answer_source` | Verify, file a follow-up or explain why a change has no effect | `staple verify` | yes |
+| `record_flow_evidence` | Record a [review, a check or the answer to a finding](cli.md#reviews-checks-and-findings) (`type`: `review`, `evidence`, `finding`), stamped with the session this server runs in. `get_task` lists them under `flowRecords` | `staple flow review`, `staple flow evidence`, `staple flow finding` | yes |
 | `reconcile_reviews` | Refresh [source review tasks](queue.md#source-review-tasks) in the consumer workspace | `staple source reconcile` | yes |
 | `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates) | `staple gate check` | no |
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |

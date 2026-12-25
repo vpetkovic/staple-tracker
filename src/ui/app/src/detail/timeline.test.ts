@@ -37,6 +37,16 @@ describe("timeline runs", () => {
     expect(foldTimelineRuns(items)[0]?.summary).toBe("updated plan and notes · 3 revisions");
   });
 
+  it("says what a review, a check and an answer to a finding came to", () => {
+    const events = ([["review_recorded", { verdict: "pass" }], ["review_recorded", { verdict: "changes" }], ["evidence_recorded", { exitCode: 0 }],
+      ["evidence_recorded", { exitCode: 2 }], ["finding_recorded", { number: 3, disposition: "fix-here" }]] as const)
+      .map(([kind, payload], seq) => ({ kind, seq, actor: "Ada", createdAt: entry("11").at, payload }));
+    expect(buildTimeline({ comments: [], revisions: [], events }).map((item) => item.summary)).toEqual([
+      "recorded a review: pass", "recorded a review: changes needed", "recorded a check that passed", "recorded a check that failed (exit 2)",
+      "answered finding 3 of a review: fix here",
+    ]);
+  });
+
   it("groups attachment ids for thumbnails without absorbing other lifecycle events", () => {
     const items = buildTimeline({ comments: [], revisions: [], events: ["file_attached", "file_attached", "file_removed", "checkout"]
       .map((kind, seq) => ({ kind, seq, actor: "Ada", createdAt: entry("11").at, payload: { id: String(seq), filename: "a.png" } })) });
