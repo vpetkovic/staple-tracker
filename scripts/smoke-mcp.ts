@@ -118,7 +118,8 @@ try {
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
   // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
-  assert(tools.tools.length === 119, `tools/list exposes ${tools.tools.length} tools`);
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 122.
+  assert(tools.tools.length === 122, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
