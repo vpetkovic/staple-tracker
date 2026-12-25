@@ -10,6 +10,8 @@ import { oneLine, path, stage, withStage } from "../../../../../../../test/flow-
 import { EditToolbar } from "./EditorBar";
 import { Inspector } from "./Inspector";
 import { StoredForm } from "./StoredForm";
+import { TestResults } from "./TestResults";
+import { resultFor, scopeWords, type DraftTest } from "./use-draft-test";
 import type { FlowEditor } from "./use-flow-editor";
 
 const CONTEXT = { hasReviewCategoryStatus: true, kinds: ["task", "bug"], labels: ["security"], floor: {}, offerBulkMove: true, prefix: "APP", stageIds: [] };
@@ -105,4 +107,50 @@ it("draws every field at 16px on a phone", () => {
     expect(fields.length).toBeGreaterThan(3);
     for (const className of fields) expect(className).toMatch(/(^| )text-base( |$).*md:text-body/);
   }
+});
+
+describe("what a test of the draft found", () => {
+  type Last = NonNullable<DraftTest["last"]>;
+  const ticket = (more: Partial<Last["test"]["tickets"][number]> = {}): Last["test"]["tickets"][number] =>
+    ({ ref: "APP-1", title: "Export the report", finishedAt: null, version: 1, result: "different", why: "Why.", path: [], missing: [], untested: [], because: [], currentValues: [], ...more });
+  const result = (scope: Last["test"]["scope"], tickets = [ticket()], stored = serializeFlow(oneLine), testedAt = "2026-12-01T10:00:00.000Z"): Last => ({
+    stored, test: { flow: { id: "f", name: "F" }, draft: { versionId: "fv_1", revision: "fr_1", savedAt: testedAt, behind: null }, testedAt, scope, capped: false, counts: { same: 0, different: 1, refused: 0, not_testable: 0 }, tickets },
+  });
+  const MONTH = { since: "2026-11-01T00:00:00.000Z", days: 30, tickets: null };
+  const drawn = (last: Last | null, more: Partial<FlowEditor> = {}, test: Partial<DraftTest> = {}) => words(renderToStaticMarkup(
+    <TestResults editor={editor(oneLine, null, more)} test={{ last, of: () => null, running: false, savedFirst: false, refusal: null, picked: null, run() {}, pick() {}, ...test }} />));
+
+  it("names the tickets it took, and not the ones another test would", () => {
+    expect([MONTH, { ...MONTH, days: 365 }, { ...MONTH, days: 12 }, { ...MONTH, days: null }, { since: null, days: null, tickets: ["APP-1"] }, { since: null, days: null, tickets: ["APP-1", "APP-2"] }].map((scope) => scopeWords(scope, new Date("2026-12-20T00:00:00.000Z"))))
+      .toEqual(["last 30 days", "last year", "last 12 days", "since Nov 1", "only APP-1", "2 chosen tickets"]);
+    expect(drawn(result({ since: null, days: null, tickets: ["APP-1"] }))).toContain("Tested · only APP-1");
+    expect(drawn(result(MONTH))).toContain("Finished on this flow · last 30 days");
+  });
+
+  it("reads right whatever it had to read as it is now", () => {
+    const asked = (...of: ("kind" | "label" | "priority")[]) => {
+      const one = ticket({ currentValues: of.map((each) => ({ of: each, anyOf: ["x"], stage: { id: "build", name: "Build" } })) });
+      return /Current value only: (.*?now\.)/.exec(drawn(result(MONTH, [one]), {}, { picked: one }))![1];
+    };
+    expect([asked("label"), asked("kind"), asked("priority", "priority"), asked("label", "priority")]).toEqual([
+      "its labels were not recorded then, and are read as they are now.", "its task type was not recorded then, and is read as it is now.",
+      "its priority was not recorded then, and is read as it is now.", "its labels and its priority were not recorded then, and are read as they are now.",
+    ]);
+  });
+
+  it("says that a draft of an older version leaves out what came since, before a test and after", () => {
+    for (const last of [null, result(MONTH)]) {
+      expect(drawn(last, { olderThan: { base: "fv_0" } })).toContain("This draft starts from an older version, so a test of it leaves out what v3 changed. Update the draft first.");
+      expect(drawn(last)).not.toContain("older version");
+    }
+  });
+
+  it("shows the result of the text the draft is, before a newer one of another", () => {
+    const [mine, newer] = [result(MONTH), result(MONTH, [], "other", "2026-12-02T10:00:00.000Z")];
+    const again = result(MONTH, [], mine.stored, "2026-12-01T11:00:00.000Z");
+    expect(resultFor([newer, mine], mine.stored)).toBe(mine);
+    expect(resultFor([newer, mine, again], mine.stored)).toBe(again);
+    expect(resultFor([mine, newer], "neither")).toBe(newer);
+    expect(resultFor([], mine.stored)).toBeNull();
+  });
 });

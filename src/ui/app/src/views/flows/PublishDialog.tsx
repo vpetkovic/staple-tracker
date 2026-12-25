@@ -18,6 +18,8 @@ import { useBackToClose } from "@/lib/back-to-close";
 import { cn } from "@/lib/utils";
 import { AppliesTo, isPlace, takesPlace, type Scope } from "./edit/AppliesTo";
 import { FIELD, HELP, Problem } from "./edit/BlockForm";
+import { countWords, StaleTest } from "./edit/TestResults";
+import { changedSince, type DraftTest } from "./edit/use-draft-test";
 import { ChangeList, changesBetween, StoredDiff } from "./ChangeList";
 
 export interface Published {
@@ -47,10 +49,12 @@ export function movesOf(tickets: readonly MovableTicket[], choice: MoveChoice, l
   };
 }
 
-export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, offerMove, onClose, onPublished, onChanged }: {
+export function PublishDialog({ workspace, detail, next, test, scope, onScope, kinds, offerMove, onClose, onPublished, onChanged }: {
   workspace: string;
   detail: FlowDetail;
   next: ToPublish;
+  /** What was tested on this computer. */
+  test: Pick<DraftTest, "last" | "of">;
   /** Where it applies from now on, for a flow with no version yet. */
   scope: Scope;
   onScope: (scope: Scope) => void;
@@ -97,6 +101,8 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
   }, [workspace, detail.id, next.proposal, at, asked]);
 
   const changes = useMemo(() => changesBetween(detail.stored, next.stored), [detail.stored, next.stored]);
+  // A proposal is not the draft: only a test of the same text is of it.
+  const tested = test.of(next.stored) ?? (next.proposal === null ? test.last : null);
   const tickets = read?.moves.tickets ?? [];
   const { moves, lost } = movesOf(tickets, choice, left, targets);
   const version = `v${read?.number ?? (detail.published?.number ?? 0) + 1}`;
@@ -164,7 +170,8 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
               </section>
               <section className="flex flex-col gap-1.5">
                 <h3 className="m-0 text-body font-medium">Last test</h3>
-                <p className="m-0 flex items-center gap-1.5 text-label text-text-tertiary" data-last-test=""><FlaskConical aria-hidden className="size-3.5" />Not tested</p>
+                <p className="m-0 flex items-center gap-1.5 text-label text-text-tertiary" data-last-test=""><FlaskConical aria-hidden className="size-3.5 shrink-0" />{tested ? countWords(tested.test) : "Not tested"}</p>
+                {tested ? <StaleTest changes={changedSince(tested, next.stored)} /> : null}
               </section>
             </div>
             <div className="flex min-h-0 min-w-0 flex-col gap-3 p-5 max-md:border-t">

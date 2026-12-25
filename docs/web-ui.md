@@ -316,8 +316,11 @@ flow is protected: **Duplicate to edit** makes a copy that is yours.
 - Add a stage from the row over the diagram, by dragging it or pressing it, and draw a line
   from a stage's handle to where its outcome goes. Everything has a field in the panel too.
 - **Save draft** keeps your changes. Agents follow the published version until you publish.
+- **Test draft** runs it against tickets you already finished and says which it would refuse or
+  send another way. Select one to see its path on the diagram and why. Unsaved changes are saved to the draft first;
+  the test itself writes nothing.
 - **Publish…** asks what changed and which active tickets move to the new version. Finished
-  tickets keep the one they were done under.
+  tickets keep the one they were done under. It also says what the last test found.
 - **Versions** compares any two, and brings an older one back as a draft.
 
 An agent can propose a version. It waits in a purple strip over the diagram, where you

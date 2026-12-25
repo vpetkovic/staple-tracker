@@ -18,12 +18,12 @@ interface Tools {
 }
 
 export function registerFlowTools(server: McpServer, { storeFor, requireActor, run, wsSchema, actorSchema }: Tools): void {
-  const { flow, ref, all, version, from, to, stored, baseRevision, baseVersion, proposal, note, name, scope, replace, moves } = flowCommandSchema.shape;
+  const { flow, ref, all, version, from, to, stored, baseRevision, baseVersion, proposal, note, name, scope, replace, moves, tickets, since } = flowCommandSchema.shape;
 
   server.registerTool("flow_read", {
     description:
-      "Read the flows of a workspace: the process agents follow on a ticket. list: every flow with where it applies, its published version, its draft and its waiting proposals. show: one flow with its stored form, its draft and proposals and what keeps each from being published. resolve: the flow a ticket follows, where it comes from, the flows a nearer one hides and, once it is claimed, its stage, round and history. versions and version: what was published, by whom and why. compare: two texts of a flow, for a line diff. moves: the active tickets publishing the draft or a proposal could move to it, each with the stage it would keep. Only a published version is ever followed.",
-    inputSchema: { action: z.enum(FLOW_READ_ACTIONS), flow, ref, all, version, from, to, proposal, scope, ws: wsSchema },
+      "Read the flows of a workspace: the process agents follow on a ticket. list: every flow with where it applies, its published version, its draft and its waiting proposals. show: one flow with its stored form, its draft and proposals and what keeps each from being published. resolve: the flow a ticket follows, where it comes from, the flows a nearer one hides and, once it is claimed, its stage, round and history. versions and version: what was published, by whom and why. compare: two texts of a flow, for a line diff. moves: the active tickets publishing the draft or a proposal could move to it, each with the stage it would keep. test: what the draft would have done with finished tickets, from what was recorded of them: which would take a different route, which a gate would have refused, which cannot be told and why, and which go the same way. It writes nothing. Only a published version is ever followed.",
+    inputSchema: { action: z.enum(FLOW_READ_ACTIONS), flow, ref, all, version, from, to, proposal, scope, tickets, since, ws: wsSchema },
     annotations: { title: "Read flows", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   }, ({ ws, ...command }) => run(() => readFlows(storeFor(ws as string | undefined), command)));
 

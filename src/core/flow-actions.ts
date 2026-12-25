@@ -23,6 +23,7 @@ import {
 } from "./flow-resolution.js";
 import { flowContext } from "./flow-editor.js";
 import { moveTicket, movableTickets, type MovableTicket, type MoveRequest, type MovedTicket } from "./flow-moves.js";
+import { keepTest, readingOnly, testDraft, type FlowTest } from "./flow-test.js";
 import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
 import type { Flow, ListItem } from "./flows/model.js";
@@ -39,7 +40,7 @@ import { StapleError, type PersonDecision } from "./types.js";
 
 // ------------------------------------------------------------------- the command
 
-export const FLOW_READ_ACTIONS = ["list", "show", "resolve", "versions", "version", "compare", "moves"] as const;
+export const FLOW_READ_ACTIONS = ["list", "show", "resolve", "versions", "version", "compare", "moves", "test"] as const;
 /** The ones only a person may do. */
 const PERSON_ACTIONS = {
   publish: "publish a flow", restore: "restore a version of a flow", adopt: "adopt a proposal", dismiss: "dismiss a proposal",
@@ -69,6 +70,8 @@ export const flowCommandSchema = z.object({
     stage: z.string().optional().describe("The id of the stage it goes to, when the version has none of its own"),
     stateVersion: z.number({ required_error: "say where you read the ticket: its stateVersion in `moves` or on the ticket, 0 on no flow" }).int().nonnegative().describe("The ticket's stateVersion as you read it, in `moves` or on the ticket; 0 on no flow. A ticket that moved since is refused"),
   }).strict()).optional().describe("publish, move: the tickets to move to the version, all of them or none"),
+  tickets: z.array(z.string()).optional().describe("test: the finished tickets to test, by ref. Default: the ones finished on this flow since `since`"),
+  since: z.string().optional().describe("test: how far back to take finished tickets from, a number of days (30d, the default) or a date"),
   replace: z.boolean().optional().describe("restore, adopt: replace the draft that is there. scope, publish: take the place of the flow that is there"),
 });
 type Command = z.infer<typeof flowCommandSchema>;
@@ -88,6 +91,7 @@ export function readFlows(store: WorkspaceStore, input: unknown) {
       case "show": return detail(store, find(store, needed(command, "flow")));
       case "versions": return versionList(store, find(store, needed(command, "flow")));
       case "version": return oneVersion(store, find(store, needed(command, "flow")), needed(command, "version"));
+      case "test": return test(store, command);
       case "moves": return moves(store, find(store, needed(command, "flow")), command);
       default: return compare(store, find(store, needed(command, "flow")), command.from ?? "current", command.to ?? "draft");
     }
@@ -315,6 +319,16 @@ function moves(store: WorkspaceStore, flow: Held, command: Command): { flow: str
   const versionId = flowVersionId(stored);
   const version = { flowId: flow.id, name: flowNameIn(stored), versionId, number: 0, stored };
   return { flow: flow.id, revision: revisionOf(flow), versionId, ...movableTickets(store, { flow: version, ...(command.scope === undefined ? {} : { target: targetIn(store, command.scope) }) }) };
+}
+
+/** What the draft would have done with finished tickets. It writes nothing to the workspace (`flow-test.ts`). */
+function test(store: WorkspaceStore, command: Command): FlowTest {
+  const { result, stored } = readingOnly(store, (reading) => {
+    const flow = find(reading, needed(command, "flow"));
+    return { result: testDraft(reading, flow, revisionOf(flow), command), stored: flow.draft!.stored };
+  });
+  keepTest(store, result, stored);
+  return result;
 }
 
 // ----------------------------------------------------------------------- finding

@@ -18,8 +18,8 @@ import { floorGates } from "./flow-floor.js";
 import { flowReviewRecords, stageStamp, type StoredRecord, type TicketRecord } from "./flow-evidence.js";
 import { flowRecords, readFlowRow, stageHistory, ticketFlowState, versionEntityId, type FlowPayload, type TicketFlowState, type WithId } from "./flow-records.js";
 import { filledFields, isLegible } from "./flows/fields.js";
-import type { BuilderStamp, DeclaredFindings, GateAbout, GateEvidence, GateVerdict, PullRequestFact, ReviewerFact } from "./flows/gates.js";
-import type { GateBlock, StageBlock } from "./flows/model.js";
+import type { BuilderStamp, DeclaredFindings, GateAbout, GateEvaluator, GateEvidence, GateVerdict, PullRequestFact, ReviewerFact } from "./flows/gates.js";
+import type { Fields, GateBlock, StageBlock } from "./flows/model.js";
 import { evaluatorOf, flowBlock, outcomeChecks } from "./flows/registry.js";
 import type { IntegrationOperations } from "./integrations/operations.js";
 import { FLOWS_UNVERIFIED_SESSIONS } from "./settings-registry.js";
@@ -119,7 +119,7 @@ function stageIn(store: WorkspaceStore, flowId: string, versionId: string, stage
 }
 
 /** Whether this build knows the kind of stage and what all of its settings mean. */
-function isWhole(stage: StageBlock): boolean {
+export function isWhole(stage: StageBlock): boolean {
   const definition = stage.unknown ? undefined : flowBlock("stage", stage.kind);
   return !stage.unknown && !!definition && Object.keys(stage.extra ?? {}).length === 0 && isLegible(definition.fields, stage.fields);
 }
@@ -159,15 +159,22 @@ function visitOf(history: readonly Line[], { flowStage: stage, flowRound: round,
   };
 }
 
-function ask(gate: GateBlock, evidence: GateEvidence, about: GateAbout): GateResult {
+/** A gate's evaluator with its settings, or null where this build does not know the gate, or what all of its settings mean. */
+export function readGate(gate: GateBlock): { readonly evaluator: GateEvaluator; readonly settings: Fields } | null {
   const definition = gate.unknown ? undefined : flowBlock("gate", gate.kind);
-  const legible = !gate.unknown && definition && !Object.keys(gate.extra ?? {}).length && isLegible(definition.fields, gate.fields);
-  return judged(gate.kind, legible ? definition.evaluator.read(evidence, filledFields(definition.fields, gate.fields)) as Record<string, unknown> : null, about);
+  if (gate.unknown || !definition || Object.keys(gate.extra ?? {}).length || !isLegible(definition.fields, gate.fields)) return null;
+  return { evaluator: definition.evaluator, settings: filledFields(definition.fields, gate.fields) };
+}
+
+function ask(gate: GateBlock, evidence: GateEvidence, about: GateAbout): GateResult {
+  const read = readGate(gate);
+  return judged(gate.kind, read ? read.evaluator.read(evidence, read.settings) as Record<string, unknown> : null, about);
 }
 
 const judged = (gate: string, facts: GateResult["facts"], about: GateAbout): GateResult => ({ gate, facts, ...judge(gate, facts, about) });
 
-function judge(gate: string, facts: GateResult["facts"], about: GateAbout): GateVerdict {
+/** The verdict facts give. Of a gate this build cannot read there are none, and the message says so. */
+export function judge(gate: string, facts: GateResult["facts"], about: GateAbout): GateVerdict {
   if (gate === UNREAD_STAGE) {
     return { state: "unverifiable", message: facts?.unread === "version"
       ? `The version of the flow ${about.ref} is on has not synced to this computer, or a newer Staple wrote it. Sync, or update Staple.`

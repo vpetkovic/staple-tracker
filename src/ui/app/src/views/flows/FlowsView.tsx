@@ -46,6 +46,8 @@ import { EditPanel } from "./edit/EditPanel";
 import { addOutcome, canRemove, flagWords, removeOutcome, removeStage } from "./edit/flow-edits";
 import { OlderStrip } from "./edit/OlderStrip";
 import { Outline } from "./edit/Outline";
+import { hasNothingToTest } from "./edit/TestResults";
+import { useDraftTest } from "./edit/use-draft-test";
 import { editable, useFlowEditor, type FlowEditor } from "./edit/use-flow-editor";
 import { FlowControls, StoredFormDialog, type FlowDialog } from "./FlowControls";
 import { FlowPanel, usePeek } from "./FlowPanel";
@@ -133,6 +135,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const waits = useMemo(() => waitingProposals(detail.data), [detail.data]);
   const context = useResource((signal) => getFlowEditor(workspace, id, signal), [workspace, id, version], onAuthError, id, !id || !(asked || dialog || waits.length), { stable: true });
   const editor = useFlowEditor({ active: asked, workspace, detail: detail.data, context: context.data, stage: place.stage, onChanged: changed });
+  const test = useDraftTest({ workspace, id, version, active: asked || dialog?.kind === "publish", editor, onAuthError });
   const canEdit = useMemo(() => editable(detail.data) !== null, [detail.data]);
   const edit = useCallback(() => setFlowsPlace({ flow: id, ticket: null, proposal: null, mode: "edit" }), [id]);
   useEffect(() => {
@@ -202,6 +205,9 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
     };
   }, []);
 
+  // The finished ticket a test is looked at by: the way it would have gone is lit on the draft.
+  const tested = editor?.tab === "test" ? test.picked : null;
+  const testedWay = useMemo(() => tested?.path.map(({ stage, to, line, outcome, recorded }) => ({ stage, to, line, assumed: !recorded, kind: outcome === null ? "move" as const : "outcome" as const })), [tested]);
   const phoneSlot = usePhoneHeaderSlot();
   const deskSlot = useTopBarLensSlot(PAGE_SLOT);
   const verbsSlot = useTopBarLensSlot(VERBS_SLOT);
@@ -253,7 +259,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const proposalView = drawsProposal && detail.data ? <ProposalView detail={detail.data} proposal={proposal} phone={!desk} onDraft={() => setDialog({ kind: "adopt", proposal: proposal.id })} /> : null;
   // A link outlives what it names.
   const answered = named?.decision && !asked ? <p className="m-0 shrink-0 border-b bg-surface-sunken px-page py-2 text-label text-text-secondary" data-proposal-answered="">{named.decision.by} {named.decision.state === "adopted" ? "opened that proposal as a draft" : `${named.decision.state} that proposal`} {dayWords(named.decision.at)}.{named.decision.note ? ` ${named.decision.note}` : ""}</p> : null;
-  const parts = editor && detail.data ? { editor, detail: detail.data, workspace, onChanged: changed } : null;
+  const parts = editor && detail.data ? { editor, test, detail: detail.data, workspace, onChanged: changed } : null;
   const older = parts ? <OlderStrip editor={parts.editor} detail={parts.detail} workspace={workspace} onAuthError={onAuthError} /> : null;
   // While it is published nothing on the page takes a key or a press.
   const inert = editor?.locked || undefined;
@@ -263,7 +269,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" data-flows-page={flow.id} data-mode={editor ? "edit" : "view"}>
-      {editor && verbsSlot ? createPortal(<div className="contents" inert={inert}><EditVerbs editor={editor} onPublish={() => void publishDraft()} /></div>, verbsSlot) : null}
+      {editor && verbsSlot ? createPortal(<div className="contents" inert={inert}><EditVerbs editor={editor} testing={test.running} onTest={() => { editor.openTab("test"); if (!hasNothingToTest(editor)) test.run(); }} onPublish={() => void publishDraft()} /></div>, verbsSlot) : null}
       {slot ? createPortal(desk ? controls : <div className="flex min-w-0 items-center justify-end gap-1.5">{isAllWorkspaces(session) ? <FlowsWorkspaceMenu compact /> : null}{controls}</div>, slot) : null}
       {failure && read.data ? <StaleLine message={failure.message} /> : null}
       {desk ? (
@@ -283,7 +289,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
                   <FlowDiagram
                     key={id} flow={drawn} peeked={peeked} onPeek={onPeek} tickets={editor ? NO_TICKETS : tickets} selected={{ stage: place.stage, ticket }} steps={trail.data?.steps} state={only} added={newStages}
                     onStage={canvas ? canvas.onStage : drawsProposal ? (picked) => worked.some((each) => each.id === picked) && openStage(picked) : openStage} onTicket={openTicket} edit={canvas?.edit}
-                    hint={editor ? "Drag a block on to the canvas. Drag from a stage's handle to another stage to add an outcome." : drawsProposal ? `Showing the proposed v${next}. ${flow.published ? `Agents follow v${flow.published.number}.` : ""}` : undefined}
+                    way={testedWay} hint={tested ? `Showing the path ${tested.ref} would take` : editor ? "Drag a block on to the canvas. Drag from a stage's handle to another stage to add an outcome." : drawsProposal ? `Showing the proposed v${next}. ${flow.published ? `Agents follow v${flow.published.number}.` : ""}` : undefined}
                     covered={over && (editor ? beside : stage || ticket) ? PANEL_WIDTH : 0} className="size-full"
                   />
                 </Band>
@@ -341,7 +347,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
       ) : null}
       {dialog?.kind === "publish" && detail.data && context.data ? (
         <PublishDialog
-          workspace={workspace} detail={detail.data} next={dialog.next} scope={scope} onScope={(next) => setMeant({ flow: id, scope: next })} kinds={context.data.kinds} offerMove={context.data.offerBulkMove} onClose={closeDialog} onChanged={changed}
+          workspace={workspace} detail={detail.data} next={dialog.next} test={test} scope={scope} onScope={(next) => setMeant({ flow: id, scope: next })} kinds={context.data.kinds} offerMove={context.data.offerBulkMove} onClose={closeDialog} onChanged={changed}
           onPublished={(done) => {
             closeDialog();
             setPublished(done);

@@ -8,6 +8,7 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
+import { lastTests } from "../core/flow-test.js";
 import { flowEditorContext } from "../core/flow-editor.js";
 import { allowRound, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
 import { rowFlows, stapleTrail } from "../core/flow-rows.js";
@@ -414,6 +415,7 @@ const FLOW_READS: Readonly<Record<string, (typeof FLOW_READ_ACTIONS)[number]>> =
   "/api/flow/version": "version",
   "/api/flow/compare": "compare",
   "/api/flow/moves": "moves",
+  "/api/flow/test": "test",
 };
 
 /**
@@ -7620,8 +7622,15 @@ export function startUiServer(options: UiServerOptions): UiHandle {
        */
       const flowRead = FLOW_READS[url.pathname];
       if (flowRead) {
-        const { ws, token: _, all, ...query } = Object.fromEntries(url.searchParams);
-        json(res, 200, readFlows(handleFor(ws).store, { ...query, action: flowRead, ...(all === "1" ? { all: true } : {}) }));
+        const { ws, token: _, all, tickets, ...query } = Object.fromEntries(url.searchParams);
+        json(res, 200, readFlows(handleFor(ws).store, { ...query, action: flowRead, ...(all === "1" ? { all: true } : {}), ...(tickets ? { tickets: tickets.split(",") } : {}) }));
+        return;
+      }
+
+      /** `GET /api/flow/tests?flow=<id>`: the last tests of the flow's draft on this computer, each with the text it was of, the newest first. */
+      if (url.pathname === "/api/flow/tests") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        json(res, 200, { tests: lastTests(store, url.searchParams.get("flow") ?? "") });
         return;
       }
 
