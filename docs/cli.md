@@ -285,7 +285,10 @@ instants.
 - **All or none.** One thing in the way (a ticket that is claimed, started, done, gated, on a branch or
   linked to an external issue or pull request) refuses the whole write and is named. A ticket once
   started can never be voided, so `--except APP-5,APP-6` leaves records standing, with what is above
-  them; what else the actor wrote on them is still taken back. Cancel those yourself.
+  them; what else the actor wrote on them is still taken back. Cancel those yourself. A scaffold that
+  made one of them stays whole, wherever the task was moved, with the plan and context it wrote. What
+  leaving a record standing would not clear says what it needs instead: a document that must sync
+  first, one on an idea you dropped, or a ticket two devices disagree on.
 - **What you saw is what goes.** `--confirm` takes the preview's fingerprint. If anything in it changed
   since, nothing is written and the answer is `revision_conflict` (exit 7): preview again.
 - **Undoing it.** There is no batch to restore. Each thing comes back with its own command, which the

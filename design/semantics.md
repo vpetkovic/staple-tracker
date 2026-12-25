@@ -764,8 +764,14 @@ undone. There is no batch record: each piece is restored by its own restore, on 
   is itself a retraction, the keys the plan layer writes, a comment that records a gate decision, a
   milestone and a horizon. These have no inverse here and are not in the way.
 - **In the way:** every refusal of the void and unscaffold guards, a document that must sync first, a record
-  two devices disagree on. All are named by record, and any one refuses the write. `except` names
-  records that stand; what is above one stands too, and a scaffold with one in it is not undone.
+  two devices disagree on. All are named by record, and any one refuses the write. Somebody else's work
+  under the actor's own addition to a scaffold's task is asked like any other under it.
+- **Left standing.** `except` names records that stand, one two devices disagree on included. What is above
+  one stands too. A scaffold is one thing they confirmed: when a task it made stands, wherever that was
+  moved, or a record under it does, all of it stands, what it wrote on its epic and tasks with it, and
+  so does what its other tasks sit under now. Each blocker says whether `except` clears it (`leave`), and
+  otherwise what has to happen first (`needs`): a refusal of a document or a comment is about writing to
+  the record, which leaving it standing does not change. A surface offers only what clears.
 - **One transaction.** The window is read again inside the write and compared with the preview's
   fingerprint, which covers every item, its inverse, the statuses and heads read, what blocks, what is
   left and the changes listed. A difference is `revision_conflict`; an empty fingerprint never passes.
