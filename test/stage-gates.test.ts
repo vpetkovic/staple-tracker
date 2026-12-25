@@ -592,6 +592,25 @@ describe("an independent review", () => {
   });
 });
 
+it("a person's move fixes the reviewers of the stage it goes to, as an outcome does", () => {
+  const flow = publish(gated([reviewer("security"), reviewer("risk", { when: [label("risky")] })]));
+  claimed();
+  const renamed = JSON.parse(serializeFlow(gated([reviewer("security"), reviewer("risk", { when: [label("risky")] })])).replaceAll('"build"', '"make"')) as object;
+  const { revision } = write("draft", { flow, stored: JSON.stringify(renamed), baseRevision: (readFlows(store, { action: "show", flow }) as { revision: string }).revision }).flow;
+  write("publish", { flow, note: "Next", baseRevision: revision, moves: [{ ref: ticket.identifier, stage: "security", stateVersion: 1 }] });
+  store.updateIssue(ticket.id, { labels: ["risky"] }, "bot");
+  expect(gate("independent-review").facts).toMatchObject({ reviewers: [{ id: "security" }] });
+});
+
+it("a coordination gate says what it waits on and what it could not look at", () => {
+  const { judge } = flowBlocks("gate").find(({ id }) => id === "sources-current")!.evaluator;
+  const said = (passed: boolean, blocking: object[], notes: string[]) => judge({ passed, reason: "2 sources are not current", blocking, notes } as never, { ref: "APP-1", stageName: "Build", round: 1 });
+  expect(said(false, [{ ref: "APP-1", state: "Behind" }, { ref: "APP-2", state: "Follow-up open" }], ["APP-3: SDK is not tracked here"])).toEqual({
+    state: "missing", message: "2 sources are not current: APP-1 (Behind) and APP-2 (Follow-up open). Settle each one. Not checked: APP-3: SDK is not tracked here.",
+  });
+  expect(said(true, [], ["one", "two"])).toEqual({ state: "met", message: "2 sources are not current. Not checked: one and two." });
+});
+
 describe("the findings of a review", () => {
   it("are each answered, and a blocker by a ticket that blocks this one", () => {
     publish(gated());
@@ -667,6 +686,15 @@ describe("the pull request", () => {
     // One whose branch is not known here may be a third.
     link(pr(4, { branch: null }));
     expect(states()).toEqual(["met", "unverifiable"]);
+  });
+
+  it("is the merged one linked last, whatever order a person put them in", () => {
+    setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
+    const failing = { state: "failing" as const, failing: ["test"], completedAt: null };
+    const { resource } = link(pr(1, { state: "merged", checks: failing }));
+    link(pr(2, { state: "merged" }));
+    store.externalLinks().setStack(ticket.id, resource.id, { parentResourceId: null, position: 5 }, "bot");
+    expect(gate("checks-passing", now)).toMatchObject({ state: "met", facts: { prs: [{ key: "acme/api#2" }] } });
   });
 
   it("merged, is judged by the checks its head had, however old the copy", () => {
