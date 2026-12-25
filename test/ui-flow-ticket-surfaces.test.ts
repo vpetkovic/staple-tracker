@@ -126,6 +126,8 @@ const PHONE: BrowserContextOptions = { viewport: { width: 390, height: 844 }, ha
 async function open(options: BrowserContextOptions = DESK, { ws = "orchard", ready = "Export the report" } = {}) {
   const context = await browser.newContext(options);
   const page = await context.newPage();
+  // Under the test's own limit, so a step that hangs says which it was.
+  page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/?ws=${ws}&view=tasks&token=${ui.token}`);
@@ -389,6 +391,12 @@ describe.skipIf(Boolean(reason))("a ticket's stage on its row", () => {
     expect(await sheet.locator(".staple-stepper-name").allInnerTexts()).toEqual([expect.stringMatching(/^Build\s*Passed/), expect.stringMatching(/^Checks\s*Passed/), expect.stringMatching(/^Review\s*Passed/), expect.stringMatching(/^Approval\s*Waiting on sam/)]);
     await sheet.getByRole("button", { name: "Open the diagram" }).tap();
     const screen = page.locator("[data-flow-diagram-screen]");
+    // Not before the screen has its own entry in the history, or Back is the sheet's.
+    const back = async () => {
+      await soon(() => page.evaluate(() => (history.state as { stapleOverlay?: string[] } | null)?.stapleOverlay?.length)).toBe(2);
+      await page.goBack();
+      await soon(() => screen.count()).toBe(0);
+    };
     await screen.locator('[data-flow-stage="approval"]').waitFor();
     // At its own size, with the ticket's stage on the screen; another is read where it is tapped.
     await soon(() => screen.locator(".react-flow__viewport").evaluate((view) => new DOMMatrix(getComputedStyle(view).transform).a)).toBe(1);
@@ -397,13 +405,11 @@ describe.skipIf(Boolean(reason))("a ticket's stage on its row", () => {
     await screen.locator('[data-flow-stage="approval"]').press("ArrowLeft");
     await page.keyboard.press("Enter");
     await soon(() => screen.locator("[data-stage-view]").getAttribute("data-stage-view")).toBe("review");
-    await page.goBack();
-    await soon(() => screen.count()).toBe(0);
+    await back();
     // Opened again it is on the ticket's stage, not the one last read.
     await sheet.getByRole("button", { name: "Open the diagram" }).tap();
     await soon(() => screen.locator("[data-stage-view]").getAttribute("data-stage-view")).toBe("approval");
-    await page.goBack();
-    await soon(() => screen.count()).toBe(0);
+    await back();
     await sheet.getByRole("button", { name: "Approve", exact: true }).tap();
     await soon(() => sheet.locator("[data-flow-decision]").count()).toBe(0);
     await soon(() => sheet.innerText()).toContain("Done · 1 round");
