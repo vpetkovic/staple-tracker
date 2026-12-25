@@ -48,7 +48,8 @@ export function FlowTrail({ trail, now, className }: { trail: Trail; now: number
                     <OutcomeTag tone={STATE_TONES[ticket.state] ?? "plain"}>{ticket.state === "needs_you" ? `waiting on ${ticket.waitsOn}` : ticket.state}</OutcomeTag>
                   </Head>
                   <p className="staple-step-who">{nowWords(ticket)}</p>
-                  {gates?.length ? <GateList label={`To leave ${ticket.stage.name}`} gates={gates.map((gate) => judgedGate(gate))} /> : null}
+                  {/* What is still to do is anyone's only once it is unblocked. */}
+                  {gates?.length && ticket.state !== "blocked" ? <GateList label={`To leave ${ticket.stage.name}`} gates={gates.map((gate) => judgedGate(gate))} /> : null}
                 </div>
               </li>
             ) : null}

@@ -44,11 +44,13 @@ describe("what it says of the ticket", () => {
     expect(panel({ ticket: { ...finished, cancelled: true } }).all).toMatch(/Cancelled · 1 round(?!.*Done)/);
   });
   it("names who it is blocked on and what they have to do, and calls nobody the next agent", () => {
-    const { all } = panel({ told: "stage Build", roundsSpent: false, ticket: { state: "blocked", waitsOn: "vendor", unblock: "Send the key", stage: { id: "build", name: "Build", kind: "agent" } } });
+    const gates = [{ gate: "worklog-current", label: "Worklog current", state: "missing" as const, message: "Nobody holds APP-12. Claim it, then checkpoint." }];
+    expect(panel({ gates, ticket: { state: "waiting", waitsOn: null } }).all).toContain("Claim it, then checkpoint");
+    const { all } = panel({ told: "stage Build", gates, roundsSpent: false, ticket: { state: "blocked", waitsOn: "vendor", unblock: "Send the key", stage: { id: "build", name: "Build", kind: "agent" } } });
     expect(all).toContain("Blocked on vendor");
     expect(all).toContain("Blocked on vendor. Send the key");
     expect(all).toContain("What the ticket says now");
-    expect(all).not.toMatch(/next agent|Nobody holds it/);
+    expect(all).not.toMatch(/next agent|Nobody holds|Claim it/);
   });
   it("draws the stages of the version the ticket is on, and none where that is not here", () => {
     const older = serializeFlow({ ...oneLine, stages: oneLine.stages.filter(({ id }) => id !== "checks") });
