@@ -4,7 +4,6 @@ import type { FlowTicket, FlowTicketState } from "../../../../../core/flow-ticke
 import { FLOW_FIELDS } from "../../../../../core/flows/registry";
 import { fieldValue } from "../../../../../core/flows/fields";
 import type { Flow } from "../../../../../core/flows/model";
-import { parseFlow } from "../../../../../core/flows/stored-form";
 import { formatRowDate } from "@/components/task-list/row-date";
 import { kindLabel } from "@/lib/settings";
 
@@ -33,17 +32,6 @@ export function openingFlow(flows: readonly FlowSummary[], asked: string | null,
     ?? flows.find((flow) => !flow.builtIn && flow.published && flow.appliesTo.some(({ kind }) => kind === "workspace"))
     ?? flows.find((flow) => !flow.builtIn && flow.published)
     ?? flows[0];
-}
-
-/** The flow a text says, or null where there is none or a newer Staple wrote it. */
-export function readFlow(stored: string | null | undefined): Flow | null {
-  if (!stored) return null;
-  try {
-    const flow = parseFlow(stored);
-    return flow.raw === undefined ? flow : null;
-  } catch {
-    return null;
-  }
 }
 
 /** Another device's flow with neither a version nor a draft here yet. A flow is made with a draft, so it has one somewhere. */

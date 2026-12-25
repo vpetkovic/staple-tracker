@@ -1,4 +1,5 @@
 import { RelateMount } from "@/components/relate/RelateMount";
+import { FlowModalMount } from "@/components/flows/FlowModalMount";
 import { SourceReviewMount } from "@/components/review/SourceReviewMount";
 import { browserStorage, loadPlanMemory, savePlanMemory, withPlanLens } from "./views/plan/plan-memory";
 /**
@@ -1249,6 +1250,7 @@ export function App() {
         <MountBoundary label="New task" placement="overlay"><CreateIssueMount /></MountBoundary>
         <MountBoundary label="Relate" placement="overlay"><RelateMount /></MountBoundary>
         <MountBoundary label="What changed" placement="overlay"><SourceReviewMount /></MountBoundary>
+        <MountBoundary label="A ticket in its flow" placement="overlay"><FlowModalMount /></MountBoundary>
         <MountBoundary label="Link issue or PR" placement="overlay"><LinkExternalMount /></MountBoundary>
         <MountBoundary label="Task details" placement="overlay"><IssueDetailMount /></MountBoundary>
         {/*

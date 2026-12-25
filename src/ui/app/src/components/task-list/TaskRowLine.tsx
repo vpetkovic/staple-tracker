@@ -53,13 +53,14 @@ import { ParentRollupBar } from "./ParentRollup";
 import { PrBadge } from "./PrBadge";
 import { isSubtreeSet, rowEntry, worstChecks } from "@/integrations/pull-requests";
 import { PrioritySignal } from "./PrioritySignal";
-import { AxesCompactChip, DeskPickupCue, FlowStageCue, HorizonCompactChip, HorizonCue, MilestoneChip, MilestoneCue, PickupCue, PickupPill } from "./RowCues";
+import { AxesCompactChip, DeskPickupCue, HorizonCompactChip, HorizonCue, MilestoneChip, MilestoneCue, PickupCue, PickupPill } from "./RowCues";
 import { rowAxisCues, rowMilestoneCue } from "./row-cues";
 import { StatusIcon } from "./StatusIcon";
 import { Avatar, RowClaimSlot } from "./WorkingPill";
 import { AutopilotBadge } from "@/components/autopilot/AutopilotBadge";
 import { WorklogCue } from "./WorklogCue";
 import { WhoCue } from "./WhoCue";
+import { FlowCueButton } from "@/components/flows/FlowCueButton";
 import "./desktop-row.css";
 import type { TaskListConfig } from "./config";
 import { useLongPress } from "./long-press";
@@ -399,6 +400,8 @@ function TaskRowLineBody({
    * and the total: the counted link badge that would stand in knows only the parent's own.
    */
   const prBadge = Boolean(columns.pr && row.pullRequests?.length && (plan.prBadge || isSubtreeSet(row.pullRequests, issue.identifier, row.pullRequestCounts)));
+  /** Last of the signals. The server sends a place only for a row that wears a cue, so any other row has no element here. */
+  const flowCue = columns.flow && row.flow && !row.ghost ? <FlowCueButton row flow={row.flow} workspace={row.workspace} issueRef={issue.identifier} name={plan.stageName} /> : null;
   /** Without the badge, the counted link badge carries the checks mark for the row's pull requests. */
   const prChecks = prBadge ? null : worstChecks((row.pullRequests ?? []).map((pr) => rowEntry(pr, issue.identifier)));
   /**
@@ -730,7 +733,6 @@ function TaskRowLineBody({
             {milestoneCue && plan.milestoneMark ? <MilestoneCue cue={milestoneCue} onOpen={openMilestone} chip /> : null}
             {axes && plan.milestoneMark ? (
               <>
-                {axes.flowStage ? <FlowStageCue stage={axes.flowStage} /> : null}
                 {axes.horizon ? <HorizonCue cue={axes.horizon} onOpen={openHorizon} /> : null}
                 {axes.milestone ? <MilestoneChip cue={axes.milestone} others={axes.others} onOpen={openPlainMilestone} /> : null}
               </>
@@ -744,6 +746,7 @@ function TaskRowLineBody({
             {/* Last of the signals, so the who slot and the trailing slot after them stay clean columns. */}
             <ExternalLinkBadges summary={row.externalLinks} workspace={row.workspace} issueId={issue.id} issueRef={issue.identifier} withoutPullRequests={prBadge} pullRequestChecks={prChecks} />
             {prBadge ? <PrBadge pullRequests={row.pullRequests} counts={row.pullRequestCounts} showNumber={plan.prNumber} counted={!plan.prBadge} workspace={row.workspace} issueId={issue.id} issueRef={issue.identifier} /> : null}
+            {flowCue}
           </span>
           {columns.claim || columns.assignee ? (
             <WhoCue
@@ -868,6 +871,7 @@ function TaskRowLineBody({
         ) : null}
         <ExternalLinkBadges summary={row.externalLinks} workspace={row.workspace} issueId={issue.id} issueRef={issue.identifier} withoutPullRequests={prBadge} pullRequestChecks={prChecks} />
         {prBadge ? <PrBadge pullRequests={row.pullRequests} counts={row.pullRequestCounts} showNumber={plan.prNumber} counted={!plan.prBadge} workspace={row.workspace} issueId={issue.id} issueRef={issue.identifier} /> : null}
+        {flowCue}
         {columns.date && plan.date ? (
           <time className="staple-row-date" dateTime={issue.updatedAt} title={issue.updatedAt}>
             {formatRowDate(issue.updatedAt, now)}

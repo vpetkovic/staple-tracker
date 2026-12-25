@@ -2790,7 +2790,7 @@ one. Tasks › Graph is the `graph` view written as `?view=tasks&lens=graph`
 
 **Row cues.** `/api/issues` names a row's horizon and its milestones as two axes
 (`horizonsOf(…, { decoupled: true })`, `milestonesOf`): `◇ <horizon>` and a bordered
-signpost chip (`+N` for more). A flow stage cue is drawn only when a row carries one.
+signpost chip (`+N` for more). A row's place in its flow (`flow` on `/api/issues`) draws `FlowCue` last of the signals, one width at every stage and round of the flow, with no version. On a crowded row its stage's name goes first, then the horizon, milestone and labels narrow, and the title keeps 140px (`desktop-row.css`). A row without one has no element there and keeps its own widths.
 
 **Record page.** A feature's or milestone's page is the open ticket shown as a page,
 `?issue=<ref>&page=full&tab=<id>` (`lib/record-page.ts`, `detail/record/`). It renders

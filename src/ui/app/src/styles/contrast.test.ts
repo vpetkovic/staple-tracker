@@ -253,7 +253,7 @@ describe("overlay fills stay inside the scope", () => {
   });
 
   it("every overlay paints with a scoped class, outside its comments", () => {
-    const overlays = ["components/ui/command.tsx", "components/ui/popover.tsx", "components/ui/dropdown-menu.tsx", "components/ui/select.tsx", "components/ui/dialog.tsx", "components/nav/BottomSheet.tsx", "settings/SettingsDialog.tsx", "settings/form/ConfirmDialog.tsx", "components/command-palette/CommandPalette.tsx", "components/join/JoinRequestToast.tsx", "components/join/LinkJoinMount.tsx", "components/analytics/chart-parts.tsx"];
+    const overlays = ["components/ui/command.tsx", "components/ui/popover.tsx", "components/ui/dropdown-menu.tsx", "components/ui/select.tsx", "components/ui/dialog.tsx", "components/nav/BottomSheet.tsx", "settings/SettingsDialog.tsx", "settings/form/ConfirmDialog.tsx", "components/command-palette/CommandPalette.tsx", "components/join/JoinRequestToast.tsx", "components/join/LinkJoinMount.tsx", "components/analytics/chart-parts.tsx", "components/flows/FlowModal.tsx"];
     for (const file of overlays) expect(code(file), file).toMatch(SCOPED);
     // Anything that renders a Radix overlay primitive directly is one of them, or the detail panel:
     // a card-coloured side panel, not an overlay surface.

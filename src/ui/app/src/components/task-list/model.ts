@@ -9,6 +9,7 @@ import type { ExternalRowSummary } from "../../../../../core/integrations/link-s
  *
  * Nothing here renders, reads a clock, or touches storage.
  */
+import type { RowFlow } from "../../../../../core/flow-rows";
 import { LINE_GEOMETRY, type RowGeometry } from "./row-layout";
 import { isStaleClaim } from "@/lib/claim";
 import type {
@@ -20,7 +21,6 @@ import type {
   PullRequestCounts,
   PullRequestRef,
   RowCues,
-  RowFlowStage,
   RowHorizon,
   RowMilestone,
   WorklogSummary,
@@ -224,8 +224,8 @@ export interface TaskRow {
    * the row to draw the horizon and the milestone as two cues.
    */
   milestones?: RowMilestone[];
-  /** The row's flow stage, carried from `IssueRow` unchanged. Not sent today. */
-  flowStage?: RowFlowStage | null;
+  /** Where the ticket is in its flow, carried from `IssueRow` unchanged: absent on a row that wears no cue. */
+  flow?: RowFlow;
 }
 
 /**
@@ -588,18 +588,19 @@ export interface TaskSource {
   cues?: RowCues | null;
   horizon?: RowHorizon | null;
   milestones?: RowMilestone[];
-  flowStage?: RowFlowStage | null;
+  flow?: RowFlow;
 }
 
 /**
- * The unified workflow's two row fields, copied only when the row has them, so a row built
- * while the experiment is off is the same object it always was (no `milestones: undefined`).
+ * The fields only some rows have, the unified workflow's milestones and the ticket's place in its flow,
+ * copied only when the row has them, so any other row is the same object it always was (no
+ * `milestones: undefined`).
  */
-export function decoupledAxes(source: Pick<TaskSource, "milestones" | "flowStage">): Pick<TaskRow, "milestones" | "flowStage"> {
-  if (source.milestones === undefined && source.flowStage == null) return {};
+export function decoupledAxes(source: Pick<TaskSource, "milestones" | "flow">): Pick<TaskRow, "milestones" | "flow"> {
+  if (source.milestones === undefined && source.flow === undefined) return {};
   return {
     ...(source.milestones !== undefined ? { milestones: source.milestones } : {}),
-    ...(source.flowStage != null ? { flowStage: source.flowStage } : {}),
+    ...(source.flow !== undefined ? { flow: source.flow } : {}),
   };
 }
 

@@ -253,8 +253,8 @@
     [priority] 16px
     [identifier] var(--row-id-width)
     [status] 20px
-    [title] minmax(0, 1fr)
-    [meta] auto;
+    [title] minmax(var(--row-title-min, 0px), 1fr)
+    [meta] var(--row-meta-track, auto);
   column-gap: 8px;
   align-items: center;
   height: var(--row-height);
@@ -1354,6 +1354,11 @@
   margin-left: 8px;
 }
 
+/* The flow cue's box reaches 4px into the gap already, and its target no further. */
+.staple-row[data-layout="compact"] .staple-row-meta > .staple-flow-cue-button + .staple-row-actions {
+  margin-left: 9px;
+}
+
 .staple-row[data-layout="compact"] .staple-row-actions::before {
   content: "";
   position: absolute;
@@ -1444,6 +1449,9 @@
   }
   .staple-row .staple-row-meta > :is(.staple-dep-badges, .staple-pr-badge) + .staple-row-actions {
     margin-left: 8px;
+  }
+  .staple-row .staple-row-meta > .staple-flow-cue-button + .staple-row-actions {
+    margin-left: 9px;
   }
   .staple-row .staple-row-actions::before {
     content: "";

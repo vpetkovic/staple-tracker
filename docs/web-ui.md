@@ -123,6 +123,12 @@ page name switches to the graph with the same filters, and each row shows its ho
 (`◇ Now`) and its milestone chip side by side. Change a status from its
 icon, and click a ticket to open it (step 7).
 
+A ticket being worked on a flow your workspace made also shows its **stage**: a dot for
+each stage, the stage's name, and `r2` from the second round. Point at it to see what it
+still takes to leave the stage. Click it for the ticket in its flow, with the diagram
+beside everything that has happened to it. On a phone, tap it for the stages as a list,
+with **Approve** and **Send back** when the ticket waits on a person.
+
 To act on many tickets at once, select them: Space selects the focused row,
 Shift-↑ and Shift-↓ extend the selection, and **Select** in a row's `⋯` menu adds
 it without the keyboard. A bar above the list then offers **Queue**, **Priority**,
@@ -326,7 +332,7 @@ adds **Plan** after Overview. An unpromoted idea starts on Plan and skips Overvi
 
 | Tab | What you can do |
 | --- | --- |
-| **Overview** | Read the description, criteria, latest worklog, blockers, code and latest comment. |
+| **Overview** | Read the description, criteria, stage in its flow, latest worklog, blockers, code and latest comment. |
 | **Plan** | Check the schedule, decisions and proposed work where a plan exists. |
 | **Activity** | Write a comment at the top. Events and comments start newest first. Your preferred order is remembered. An unsent comment stays with this ticket for the browser session and clears when sent. |
 | **Documents** | Read a document, compare revisions or restore a version. |

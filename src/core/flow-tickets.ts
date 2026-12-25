@@ -79,7 +79,7 @@ export interface FlowTicketsQuery {
   readonly finishedSince?: string;
 }
 
-interface Row extends FlowRow {
+export interface FlowTicketRow extends FlowRow {
   readonly title: string;
   readonly completed_at: string | null;
   readonly cancelled_at: string | null;
@@ -119,10 +119,10 @@ const pullRequestsOf = (linked: Parameters<typeof rowPullRequests>[0]): Pick<Flo
   return pullRequests ? { pullRequests } : {};
 };
 
-function rowsOf(store: WorkspaceStore, { flowId, finishedSince }: FlowTicketsQuery): Row[] {
+export function rowsOf(store: WorkspaceStore, { flowId, finishedSince }: FlowTicketsQuery): FlowTicketRow[] {
   const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NOT NULL AND (?1 IS NULL OR flow_id = ?1)
       AND (status IN (SELECT value FROM json_each(?2)) OR COALESCE(completed_at, cancelled_at) >= ?3) ORDER BY created_at, rowid`)
-    .all(flowId ?? null, JSON.stringify(store.openStatusOrder()), finishedSince ?? null) as unknown as Row[];
+    .all(flowId ?? null, JSON.stringify(store.openStatusOrder()), finishedSince ?? null) as unknown as FlowTicketRow[];
   return rows.filter(onFlow);
 }
 
@@ -132,9 +132,12 @@ interface Version {
   readonly flow: Flow | null;
 }
 
-function ticketsOf(store: WorkspaceStore, rows: readonly Row[]): FlowTicket[] {
+/** The flows the tickets are on, each read once. */
+export const flowReads = (store: WorkspaceStore, rows: readonly FlowTicketRow[]): ReadonlyMap<string, FlowRead> =>
+  new Map([...new Set(rows.map((row) => row.flow_id))].map((id) => [id, flowRead(store.db, id)]));
+
+export function ticketsOf(store: WorkspaceStore, rows: readonly FlowTicketRow[], flows = flowReads(store, rows)): FlowTicket[] {
   if (rows.length === 0) return [];
-  const flows = new Map([...new Set(rows.map((row) => row.flow_id))].map((id) => [id, flowRead(store.db, id)]));
   const ids = rows.map(({ id }) => id);
   const histories = historiesOf(store.db, ids);
   const blockers = store.unresolvedBlockersFor(ids);
@@ -171,7 +174,7 @@ export function inOrder(a: Pick<FlowTicket, "place" | "since">, b: Pick<FlowTick
 }
 
 /** What keeps a ticket from being taken on, other than its flow: a block or a hold somebody wrote on it, a gate of its own, or open tickets it waits for. */
-function stopOf(store: WorkspaceStore, row: Row, blockers: readonly string[]): { on: string | null; action: string | null } | null {
+function stopOf(store: WorkspaceStore, row: FlowTicketRow, blockers: readonly string[]): { on: string | null; action: string | null } | null {
   const hold = row.pickup_hold ? (JSON.parse(row.pickup_hold) as { owner?: string; action?: string }) : null;
   if (hold) return { on: hold.owner || null, action: hold.action || null };
   const category = store.categoryOf(row.status);
@@ -184,8 +187,13 @@ function stopOf(store: WorkspaceStore, row: Row, blockers: readonly string[]): {
 const nameOf = (id: string, stage: StageBlock | undefined): FlowStageName => ({ id, name: stage?.name ?? id, kind: stage?.kind ?? null });
 const ownerOf = (stage: StageBlock | undefined): string => (!stage || stage.unknown ? "" : String(stage.fields.owner ?? "").trim());
 
+interface FlowRead {
+  readonly version: (id: string) => Version | null;
+  readonly head: { readonly id: string; readonly number: number } | null;
+}
+
 /** A flow's versions by id, each read once however many tickets are on it, and the published one. */
-function flowRead(db: DatabaseSync, flowId: string): { version: (id: string) => Version | null; head: { id: string; number: number } | null } {
+function flowRead(db: DatabaseSync, flowId: string): FlowRead {
   const held = new Map<string, FlowVersion>(flowVersions(db, flowId).map((version) => [version.versionId, version]));
   const read = new Map<string, Version | null>();
   const version = (id: string): Version | null => {
@@ -288,7 +296,7 @@ export interface FlowTrail {
 export function flowTrail(store: WorkspaceStore, ref: string): FlowTrail | null {
   const { id } = store.getIssue(ref);
   return store.readScope(() => {
-    const row = flowRow(store.db, id) as Row;
+    const row = flowRow(store.db, id) as FlowTicketRow;
     if (!onFlow(row)) return null;
     const [ticket] = ticketsOf(store, [row]);
     const { version } = flowRead(store.db, row.flow_id);
@@ -343,7 +351,7 @@ function pathOf({ kind, outcome, detail }: Line, stage: StageBlock | undefined):
 function stepsOf(store: WorkspaceStore, issueId: string): TrailStep[] {
   const history = stageHistory(store.db, issueId);
   const { evidence, findings, reviews } = flowReviewRecords(store.db, issueId);
-  const flows = new Map<string, ReturnType<typeof flowRead>>();
+  const flows = new Map<string, FlowRead>();
   const versionOf = ({ flowId, versionId }: { flowId: string; versionId: string }): Version | null => {
     if (!flows.has(flowId)) flows.set(flowId, flowRead(store.db, flowId));
     return flows.get(flowId)!.version(versionId);

@@ -1022,12 +1022,8 @@ export interface IssueRow {
    * ancestor that is the member, null for the row itself.
    */
   milestones?: RowMilestone[];
-  /**
-   * Reserved for Flows, like `pickupState` below: the stage of the flow this row is in, when a
-   * workspace has a flow of its own. `/api/issues` does not send it today, so no row draws the
-   * stage cue; a row that carries one draws it beside its horizon and milestone.
-   */
-  flowStage?: RowFlowStage | null;
+  /** Where the ticket is in its flow. Only on a row that wears a cue: an active ticket on a flow `flows.rowCue` shows. */
+  flow?: import("../../../../core/flow-rows.js").RowFlow;
   /**
    * Linked pull requests, the ones still moving first (open, draft, unknown, merged, closed),
    * newest first within a state. Absent when the row has none — see `PullRequestRef`.
@@ -1168,31 +1164,8 @@ export interface RowHorizon {
   rank: number;
 }
 
-/** Where a row stands in its flow (`IssueRow.flowStage`): `Review 3/4`, yours when the stage is a person's. */
-export interface RowFlowStage {
-  /** The stage's name: `Review`. */
-  name: string;
-  /** Its place in the flow, from 1, and how many stages the flow has. */
-  position: number;
-  count: number;
-  /** The flow's name, for the sentence: "in Build and review". */
-  flow: string;
-  /** The stage waits on the person reading the page. */
-  yours?: boolean;
-  /**
-   * What the stage's hover card says (DESIGN-SPEC §6.7), each part drawn only when sent: the
-   * flow's version, its stages in order, the gate to leave this one, the round, and when the
-   * ticket entered the stage.
-   */
-  version?: string | number | null;
-  stages?: readonly string[];
-  gate?: string | null;
-  round?: { at: number; of: number } | null;
-  enteredAt?: string | null;
-}
-
 /**
- * Reserved for Flows, like `IssueRow.flowStage`: the flow a feature's tickets follow (the Overview's
+ * Reserved for Flows: the flow a feature's tickets follow (the Overview's
  * Process card, DESIGN-SPEC §6.7), where it is set, and how many of the feature's tickets are in
  * each stage. Nothing sends it today, so no Overview draws the card.
  */
@@ -1594,6 +1567,8 @@ export interface IssueDetail {
   epicHorizon?: EpicHorizonDetail;
   /** With the unified workflow on, on a plain epic: its state as the Roadmap lists it (not started until work under it begins). Else absent. */
   epicState?: PlainEpicState | null;
+  /** Where it is in its flow. Absent on none. */
+  flow?: import("../../../../core/ticket-flow.js").TicketFlow;
   /** Reserved for Flows (`FeatureProcess`): the flow a feature's tickets follow. Not sent today. */
   process?: FeatureProcess | null;
 }

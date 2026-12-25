@@ -1,0 +1,96 @@
+/**
+ * Where a ticket is in its flow, for its row in a list: the Flows page's own reading of it, without what
+ * a row does not say. `flows.rowCue` says which rows wear one: the tickets on a flow the workspace made,
+ * every active ticket, or none. A ticket that is finished, or never started, has none in any case.
+ *
+ * It costs a list the same few statements however many tickets there are, one beside the workspace's
+ * statuses where none is on a flow, and none where no row wears one (`test/flow-rows.test.ts`).
+ */
+import { stmt } from "./db.js";
+import { flowReads, rowsOf, ticketsOf, type FlowTicket, type FlowTicketRow, type FlowTrail } from "./flow-tickets.js";
+import type { StageBlock } from "./flows/model.js";
+import { STAPLE_DEFAULT_FLOW, STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
+import { serializeFlow } from "./flows/stored-form.js";
+import { stageRole } from "./flows/validate.js";
+import { settingDefinition } from "./settings-registry.js";
+import type { WorkspaceStore } from "./store.js";
+
+/** `made`: every flow but Staple's own. */
+export type FlowRowCue = "made" | "every" | "never";
+
+/** What a cue draws of a ticket. */
+export type FlowPlace = Pick<FlowTicket, "state" | "stage" | "place" | "round" | "cap" | "version" | "newer" | "heldBy" | "waitsOn">;
+
+export interface RowFlow extends FlowPlace {
+  readonly id: string;
+  /** Null while this device does not hold the ticket's version. */
+  readonly name: string | null;
+  /** The names of the stages where work is done, in order: a cue is as wide as the widest, whichever it is at. */
+  readonly stages: readonly string[];
+}
+
+const ROW_CUE = "flows.rowCue";
+export const flowRowCue = (store: WorkspaceStore): FlowRowCue => (settingDefinition(ROW_CUE) ? (store.getSetting(ROW_CUE) as FlowRowCue) : "made");
+
+const workedStages = (stages: readonly StageBlock[]): StageBlock[] => stages.filter((stage) => stageRole(stage) === undefined);
+
+/** By ticket id. One that wears no cue is not in it. */
+export function rowFlows(store: WorkspaceStore, shown: FlowRowCue = flowRowCue(store)): ReadonlyMap<string, RowFlow> {
+  if (shown === "never") return new Map();
+  return store.readScope(() => {
+    const rows = rowsOf(store, {});
+    const flows = flowReads(store, rows);
+    const versions = new Map(rows.map((row) => [row.id, flows.get(row.flow_id)!.version(row.flow_version_id)?.flow ?? null]));
+    const made = ticketsOf(store, rows, flows).map((ticket) => {
+      const flow = versions.get(ticket.id);
+      return [ticket.id, rowFlow(ticket, flow?.name ?? null, flow?.stages ?? [])] as const;
+    });
+    const staples = shown === "every" ? onStaplesFlow(store).map((ticket) => [ticket.id, rowFlow(ticket, STAPLE_DEFAULT_FLOW.name, STAPLE_DEFAULT_FLOW.stages)] as const) : [];
+    return new Map([...made, ...staples]);
+  });
+}
+
+const rowFlow = ({ flowId, state, stage, place, round, cap, version, newer, heldBy, waitsOn }: FlowTicket, name: string | null, stages: readonly StageBlock[]): RowFlow =>
+  ({ id: flowId, name, stages: workedStages(stages).map((each) => each.name), state, stage, place, round, cap, version, newer, heldBy, waitsOn });
+
+// ------------------------------------------------------------------------ Staple's own flow
+
+/**
+ * The tickets being worked by today's protocol. No flow state is written for them, so where each one is
+ * is read off its status: being worked, or in review. One with tickets under it is worked through them.
+ */
+function onStaplesFlow(store: WorkspaceStore, only: string | null = null): FlowTicket[] {
+  const working = store.openStatusOrder().filter((status) => stapleStage(store, status) !== null);
+  const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NULL AND (?2 IS NULL OR id = ?2) AND status IN (SELECT value FROM json_each(?1))
+      AND NOT EXISTS (SELECT 1 FROM issues child WHERE child.parent_id = issues.id) ORDER BY created_at, rowid`)
+    .all(JSON.stringify(working), only) as unknown as FlowTicketRow[];
+  return rows.flatMap((row) => stapleTicket(store, row) ?? []);
+}
+
+function stapleStage(store: WorkspaceStore, status: string): StageBlock | null {
+  const category = store.categoryOf(status);
+  const id = category === "active" ? "work" : category === "review" ? "in-review" : null;
+  return STAPLE_DEFAULT_FLOW.stages.find((stage) => stage.id === id) ?? null;
+}
+
+function stapleTicket(store: WorkspaceStore, row: FlowTicketRow): FlowTicket | null {
+  const stage = stapleStage(store, row.status);
+  if (!stage || row.voided_at) return null;
+  const { id, name, kind } = stage;
+  const stages = workedStages(STAPLE_DEFAULT_FLOW.stages);
+  return {
+    id: row.id, ref: row.identifier, title: row.title, status: row.status, state: row.checkout_agent === null ? "waiting" : "working",
+    flowId: STAPLE_DEFAULT_FLOW_ID, version: { id: "", number: null }, newer: null, stage: { id, name, kind }, place: { index: stages.indexOf(stage) + 1, count: stages.length },
+    round: 1, cap: null, blockedAtCap: false, heldBy: row.checkout_agent, waitsOn: null, unblock: null, since: null, finishedAt: null, cancelled: false, stateVersion: 0,
+  };
+}
+
+/** What a cue on a ticket that follows Staple's own flow opens: where it is, and no history, since none is kept. Null where no such row wears one. */
+export function stapleTrail(store: WorkspaceStore, ref: string, shown: FlowRowCue = flowRowCue(store)): FlowTrail | null {
+  if (shown !== "every") return null;
+  const [ticket] = onStaplesFlow(store, store.getIssue(ref).id);
+  return !ticket ? null : {
+    ticket, flow: { id: STAPLE_DEFAULT_FLOW_ID, name: STAPLE_DEFAULT_FLOW.name, stored: serializeFlow(STAPLE_DEFAULT_FLOW) },
+    steps: [], gates: null, told: null, decisions: [], roundsSpent: false, move: null,
+  };
+}
