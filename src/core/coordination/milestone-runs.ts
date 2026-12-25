@@ -312,21 +312,27 @@ function registeredSlug(hub: DatabaseSync | null, repositoryId: string): string 
   }
 }
 
-/** The issues and every descendant of them, in one database, but the voided ones. */
-function descendants(db: DatabaseSync, roots: readonly string[]): Set<string> {
-  if (roots.length === 0) return new Set();
-  const rows = db.prepare(`WITH RECURSIVE tree(id, depth) AS (
-      SELECT id, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?)) AND ${visibleSql(db)}
-      UNION SELECT i.id, t.depth + 1 FROM issues i JOIN tree t ON i.parent_id = t.id WHERE t.depth < ${MAX_TREE_DEPTH} AND ${visibleSql(db, "i")}
-    ) SELECT DISTINCT id FROM tree`).all(JSON.stringify(roots)) as Array<{ id: string }>;
-  return new Set(rows.map((row) => row.id));
+/**
+ * The issues and every descendant of them, in one database, each with the one it stands under
+ * there. A voided one is left out, and what sits beneath it stands under the ancestor above it.
+ */
+function descendants(db: DatabaseSync, roots: readonly string[]): Map<string, string | null> {
+  const out = new Map<string, string | null>();
+  if (roots.length === 0) return out;
+  const rows = db.prepare(`WITH RECURSIVE tree(id, depth, under, hidden) AS (
+      SELECT id, 0, NULL, 0 FROM issues WHERE id IN (SELECT value FROM json_each(?)) AND ${visibleSql(db)}
+      UNION SELECT i.id, t.depth + 1, CASE WHEN t.hidden THEN t.under ELSE t.id END, ${voidedSql(db, "i")}
+        FROM issues i JOIN tree t ON i.parent_id = t.id WHERE t.depth < ${MAX_TREE_DEPTH}
+    ) SELECT DISTINCT id, under FROM tree WHERE NOT hidden`).all(JSON.stringify(roots)) as Array<{ id: string; under: string | null }>;
+  for (const row of rows) out.set(row.id, row.under ?? out.get(row.id) ?? null);
+  return out;
 }
 
 /** What the owner's database says about the milestone: itself, its own members, its references and its streams. */
 type OwnerRead = {
   identifier: string;
   title: string;
-  members: Set<string>;
+  members: ReturnType<typeof descendants>;
   refs: ReturnType<typeof milestoneReferences>;
   streams: MilestoneStream[];
 };
@@ -368,7 +374,7 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
   }
 
   // Members by workspace: the owner's own, and each referenced workspace's part of it.
-  const memberSets = new Map<string, { ws: MilestoneRunStore; ids: Set<string> }>();
+  const memberSets = new Map<string, { ws: MilestoneRunStore; ids: OwnerRead["members"] }>();
   const absent = new Map<string, MilestoneRunGroup["absentWorkspaces"][number]>();
   if (ownerWs && owner) memberSets.set(draft.repositoryId, { ws: ownerWs, ids: owner.members });
   if (!ownerWs && !owner) {
@@ -394,7 +400,7 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
 
   // Observed overlaps that touch the group's work: a member or a ticket one of its runs holds.
   const groupTickets = new Set([...currentOf.keys()]);
-  for (const [repositoryId, set] of memberSets) for (const id of set.ids) groupTickets.add(`${repositoryId}:${id}`);
+  for (const [repositoryId, set] of memberSets) for (const id of set.ids.keys()) groupTickets.add(`${repositoryId}:${id}`);
   const overlaps: GroupedOverlap[] = [];
   const unchecked = new Map<string, UncheckedBranch>();
   const collectUnchecked = (branches: UncheckedBranch[]) => {
@@ -438,9 +444,9 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
   for (const [, { ws, ids }] of memberSets) ws.store.readScope(() => {
     const store = ws.store;
     if (ids.size === 0) return;
-    const facts = store.db.prepare(`SELECT id, identifier, title, status, parent_id, checkout_agent FROM issues WHERE id IN (SELECT value FROM json_each(?))`)
-      .all(JSON.stringify([...ids])) as Array<{ id: string; identifier: string; title: string; status: string; parent_id: string | null; checkout_agent: string | null }>;
-    const parents = new Set(facts.map((row) => row.parent_id).filter((id): id is string => id !== null && ids.has(id)));
+    const facts = store.db.prepare(`SELECT id, identifier, title, status, checkout_agent FROM issues WHERE id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify([...ids.keys()])) as Array<{ id: string; identifier: string; title: string; status: string; checkout_agent: string | null }>;
+    const parents = new Set(ids.values());
     for (const row of facts) {
       if (parents.has(row.id)) continue;
       total += 1;
@@ -514,13 +520,13 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
     .map((item) => item.view);
 
   const ticketsTaken: GroupedTicketTaken[] = entries.flatMap((entry) => {
+    const { tickets } = shownRun(entry.ws.store, entry.run);
     const named = new Map((entry.ws.store.db.prepare("SELECT id, title FROM issues WHERE id IN (SELECT value FROM json_each(?))")
       .all(JSON.stringify(tickets.map((ticket) => ticket.issueId))) as Array<{ id: string; title: string }>).map((row) => [row.id, row.title]));
     return tickets.map((ticket) => ({
       runId: entry.run.id, workspace: ticket.workspace ?? entry.ws.slug, actor: entry.run.actor, issueId: ticket.issueId, identifier: ticket.identifier,
       title: named.get(ticket.issueId) ?? null, outcome: ticket.outcome, takenAt: ticket.takenAt, recordedAt: ticket.recordedAt, speculative: ticket.speculative,
     }));
-    const { tickets } = shownRun(entry.ws.store, entry.run);
   }).sort((a, b) => a.takenAt.localeCompare(b.takenAt) || a.runId.localeCompare(b.runId));
 
   const startedAt = entries.map((entry) => entry.run.startedAt).sort()[0]!;

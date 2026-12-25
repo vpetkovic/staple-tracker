@@ -380,8 +380,8 @@ interface TreeRow {
 /** Every issue's place in the tree, read once for a whole view (`MilestoneStore.treeIndex`). */
 interface TreeIndex {
   byId: ReadonlyMap<string, TreeRow & { identifier: string; hidden: number }>;
-  /** Children a reader shows, in row order, the order a `parent_id IN (...)` read returns them per parent. */
-  childrenOf: ReadonlyMap<string, ReadonlyArray<TreeRow & { identifier: string }>>;
+  /** Children in row order, voided ones too: work may sit beneath them ({@link MilestoneStore.descendants}). Row order is the order a `parent_id IN (...)` read returns them per parent. */
+  childrenOf: ReadonlyMap<string, ReadonlyArray<TreeRow & { identifier: string; hidden: number }>>;
 }
 
 const META_COLUMNS = "issue_id, target_date, start_date, members_revision, updated_at";
@@ -587,7 +587,7 @@ export class MilestoneStore {
     return [...this.memberRows(milestoneId).filter((row) => row.hidden === 0), ...derived];
   }
 
-  /** The milestone an issue is in, put there or derived by the plan. */
+  /** The milestone an issue is in, put there or derived by the plan. A voided one is in none, and passes none down. */
   private effectiveMembershipOf(issueId: string): { milestone_id: string } | undefined {
     return this.db.prepare(`SELECT m.milestone_id FROM ${MILESTONE_MEMBERSHIP} m JOIN issues i ON i.id = m.issue_id WHERE m.issue_id = ? AND ${visibleSql(this.db, "i")}`).get(issueId) as { milestone_id: string } | undefined;
   }
@@ -741,9 +741,9 @@ export class MilestoneStore {
       const rows = this.store.stmt(`SELECT id, parent_id, identifier, status, ${voidedSql(this.db)} AS hidden FROM issues`).all() as unknown as Array<
         TreeRow & { identifier: string; hidden: number }
       >;
-      const childrenOf = new Map<string, Array<TreeRow & { identifier: string }>>();
+      const childrenOf = new Map<string, Array<TreeRow & { identifier: string; hidden: number }>>();
       for (const row of rows) {
-        if (row.parent_id === null || row.hidden === 1) continue;
+        if (row.parent_id === null) continue;
         const siblings = childrenOf.get(row.parent_id);
         if (siblings) siblings.push(row);
         else childrenOf.set(row.parent_id, [row]);
@@ -778,24 +778,30 @@ export class MilestoneStore {
     return out;
   }
 
-  /** Every descendant of `rootId`, at any depth, as progress nodes. */
+  /**
+   * Every descendant of `rootId`, at any depth, as progress nodes. One beneath a voided ticket
+   * stands under the nearest ancestor shown, as in the tree and in pickup.
+   */
   private descendants(rootId: string, index: TreeIndex | null = this.treeIndex()): ProgressNode[] {
     const out: ProgressNode[] = [];
     let frontier = [rootId];
     const seen = new Set<string>([rootId]);
+    const shownAbove = new Map<string, string>();
     for (let depth = 0; depth < MAX_TREE_DEPTH && frontier.length > 0; depth += 1) {
       // From the index, in the order the query returns them: parents by id, children by row.
       const rows =
         index !== null
           ? [...frontier].sort().flatMap((parentId) => index.childrenOf.get(parentId) ?? [])
           : (this.db
-              .prepare(`SELECT id, parent_id, status FROM issues WHERE parent_id IN (${frontier.map(() => "?").join(",")}) AND ${visibleSql(this.db)}`)
-              .all(...(frontier as never[])) as unknown as TreeRow[]);
+              .prepare(`SELECT id, parent_id, status, ${voidedSql(this.db)} AS hidden FROM issues WHERE parent_id IN (${frontier.map(() => "?").join(",")})`)
+              .all(...(frontier as never[])) as unknown as Array<TreeRow & { hidden: number }>);
       frontier = [];
       for (const row of rows) {
         if (seen.has(row.id)) continue;
         seen.add(row.id);
-        out.push({ id: row.id, parentId: row.parent_id, category: this.category(row.status) });
+        const parentId = shownAbove.get(row.parent_id!) ?? row.parent_id!;
+        if (row.hidden === 1) shownAbove.set(row.id, parentId);
+        else out.push({ id: row.id, parentId, category: this.category(row.status) });
         frontier.push(row.id);
       }
     }

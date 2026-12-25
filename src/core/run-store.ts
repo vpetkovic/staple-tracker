@@ -2214,7 +2214,8 @@ export class RunStore {
     }
     if (issue.kind === MILESTONE_KIND) return { kind: "milestone", issueId: issue.id, identifier: issue.identifier };
     const child = this.store.stmt(`SELECT 1 AS hit FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} LIMIT 1`).get(issue.id);
-    if (!child) {
+    // One beneath a voided child of it is work of its own scope too (`QueueStore.holdsWork`).
+    if (!child && !this.store.queue().holdsWork(issue.id)) {
       throw new StapleError(
         "validation",
         `${issue.identifier} has no children, so there is nothing to run over; check it out instead (staple checkout ${issue.identifier}).`,
