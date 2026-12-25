@@ -1696,7 +1696,7 @@ export class QueueStore {
 
 /** `detail.conflict` of a row a person voided that is open all the same: nobody may take it, nor carry on with it. */
 export const VOIDED_CONFLICT = "voided_conflict";
-const VOIDED_CONFLICT_REASON = "was voided while it was open on another device: a person restores it, or voids it again.";
+const VOIDED_CONFLICT_REASON = "was voided while open on another device; only a person can restore it.";
 
 /** The eligibility ladder, in order. The first rule that matches wins. */
 export type QueueEligibility =

@@ -569,6 +569,16 @@ describe("a voided idea counts as a dropped one", () => {
     expect(read()).toMatchObject({ status: "done", umbrella: { progress: 1, linkCount: 1, resolvedLinks: 1 }, horizon: { ideaCount: 2, complete: true } });
   });
 
+  it("and a voided task leaves its epic work of its own, as if it had never been under it", () => {
+    const { plan, wrong, read } = umbrella();
+    const epic = plan.promote(wrong, VP, PERSON).identifier!;
+    const before = read();
+    const only = task("Never needed", { parent: epic });
+    voided(only.id);
+    expect(read()).toEqual(before);
+    expect(before.umbrella.units).toMatchObject({ done: 1, open: 1 });
+  });
+
   it("for the shaped gate, which one sub-idea passes and none that stands does not", () => {
     const plan = store.plan();
     const { breakdown: _rows, ...noRows } = READY_PLAN;

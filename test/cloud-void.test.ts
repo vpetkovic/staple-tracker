@@ -256,7 +256,7 @@ describe("a void one device makes while another works", () => {
       const answer = store.queue().effectiveQueue({ actor: "bot" });
       expect(answer.next?.issueId).toBe(next);
       expect(answer.skipped).toMatchObject([{ issueId: id, eligibility: "unavailable", detail: { conflict: "voided_conflict" } }]);
-      expect(answer.skipped[0]!.reason).toMatch(new RegExp(`^${identifier} was voided while it was open on another device: a person restores it`));
+      expect(answer.skipped[0]!.reason).toMatch(new RegExp(`^${identifier} was voided while open on another device; only a person can restore it`));
       const inbox = store.inbox();
       expect(inbox.ready.map((entry) => entry.id)).not.toContain(id);
       expect(inbox.blocked.map((entry) => entry.id)).toContain(id);
