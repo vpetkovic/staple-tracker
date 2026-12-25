@@ -484,9 +484,14 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   Autopilot, and expand it for setup and recovery. [Budget capture](budget-and-estimates.md) has separate controls.
   On a desk Settings opens here, on *General*; a phone opens on the list.
 - **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here) and *Queue* (the queue's advisory or strict policy), for the
-  workspace you pick in the row under the heading. [Planning](plan.md) has no
+  milestones here), *Queue* (the queue's advisory or strict policy) and *Flows*, for
+  the workspace you pick in the row under the heading. [Planning](plan.md) has no
   switch: every workspace has it.
+  - *Flows* holds the [`flows.*` settings](configuration.md#workspace-settings): the
+    [flow](cli.md#agent-flows) the workspace and each task type follow, what a new flow
+    starts with, the gates every flow keeps, whether a review with no known session
+    counts, which ticket rows show the stage, and who publishes. Each says who changed
+    it last and when. Only flows with a published version can be chosen.
 - **Sync & sharing:** *Workspace sync* (that workspace's [cloud sync](cloud-sync.md)),
   *Members*, *Sync overview* (how each workspace on this computer syncs; adding
   and removing them is on the *Workspaces* page, which it links to), *Workspace

@@ -152,7 +152,7 @@ function isDescribedChoice(definition: SettingDefinitionView): boolean {
   return definition.schema.values.every((value) => options?.[value]?.description);
 }
 
-function ResetButton({ label, disabled, onReset }: { label: string; disabled: boolean; onReset: () => void }) {
+export function ResetButton({ label, disabled, onReset }: { label: string; disabled: boolean; onReset: () => void }) {
   return (
     <button type="button" className={ICON_BUTTON} title="Reset to default" aria-label={`Reset ${label} to default`} disabled={disabled} onClick={onReset}>
       <RotateCcw aria-hidden className="size-3.5" />
@@ -245,13 +245,14 @@ function Control({
         </Select>
       );
     case "kindAppearance":
-      // Edited by the glyph picker on the Task types page; never a `fields` row.
+    case "json":
+      // Edited on its own page (Task types, Flows); never a `fields` row.
       return null;
   }
 }
 
 /** The described choice: one radio per value, each its label and its sentence. */
-function Choice({
+export function Choice({
   definition,
   value,
   disabled,

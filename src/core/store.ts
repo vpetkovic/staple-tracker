@@ -2728,32 +2728,37 @@ export class WorkspaceStore {
   }
 
   /**
-   * Who last changed each `labs.<id>` key here, and when: its newest `setting_changed` event, but
-   * only while that event still explains what is stored. A change that arrived by sync, or a
-   * conflict resolution, writes no event on this device, so the newest local one can describe a
-   * value that has since been replaced; then nothing is reported rather than the wrong person.
+   * Who last changed each setting under `prefix` here, and when: its newest `setting_changed`
+   * event, but only while that event still explains what is stored. A change that arrived by sync,
+   * or a conflict resolution, writes no event on this device, so the newest local one can describe
+   * a value that has since been replaced; then nothing is reported rather than the wrong person.
    */
-  private labFlagProvenance(): Map<string, FlagProvenance> {
+  settingChanges(prefix: string): Map<string, { by: string | null; at: string }> {
     const { values, unreadable } = this.settings();
-    const out = new Map<string, FlagProvenance>();
+    const out = new Map<string, { by: string | null; at: string }>();
     const decided = new Set<string>();
-    const rows = this.stmt(`SELECT json_extract(payload, '$.key') AS key, json_extract(payload, '$.action') AS action,
-           json_extract(payload, '$.to') AS "to", actor, created_at FROM events
-         WHERE kind = 'setting_changed' AND json_extract(payload, '$.key') LIKE '${LAB_KEY_PREFIX}%'
+    const rows = this.stmt(`SELECT payload, actor, created_at FROM events
+         WHERE kind = 'setting_changed' AND substr(json_extract(payload, '$.key'), 1, ?) = ?
          ORDER BY seq DESC`)
-      .all() as Array<{ key: string; action: string | null; to: unknown; actor: string | null; created_at: string }>;
+      .all(prefix.length, prefix) as Array<{ payload: string; actor: string | null; created_at: string }>;
     for (const row of rows) {
-      const id = labFlagIdFromKey(row.key);
-      if (id === null || decided.has(id)) continue;
-      decided.add(id);
+      const { key, action, to } = JSON.parse(row.payload) as { key: string; action?: string; to?: unknown };
+      if (decided.has(key)) continue;
+      decided.add(key);
       // A row this build cannot read was written by nobody it can name: no event explains it.
-      if (unreadable.has(row.key)) continue;
-      const stored = values.get(row.key);
-      // json_extract answers a JSON boolean as 1 or 0.
-      const explains = row.action === "reset" ? stored === undefined : stored !== undefined && (row.to === 1) === stored.value && (row.to === 0 || row.to === 1);
-      if (explains) out.set(id, { by: row.actor, at: row.created_at });
+      if (unreadable.has(key)) continue;
+      const stored = values.get(key);
+      const explains = action === "reset" ? stored === undefined : stored !== undefined && canonicalJson(to) === canonicalJson(stored.value);
+      if (explains) out.set(key, { by: row.actor, at: row.created_at });
     }
     return out;
+  }
+
+  private labFlagProvenance(): Map<string, FlagProvenance> {
+    return new Map([...this.settingChanges(LAB_KEY_PREFIX)].flatMap(([key, change]) => {
+      const id = labFlagIdFromKey(key);
+      return id === null ? [] : [[id, change] as const];
+    }));
   }
 
   /**

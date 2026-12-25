@@ -19,6 +19,7 @@ export function demoAssetAllowed(path: string): boolean { return path === '/app/
 READS.add('/api/cloud/status');
 READS.add('/api/cloud/shared-workspaces');
 READS.add('/api/queue');
+READS.add('/api/flow-settings');
 // Settings → Labs shows the unified workflow this demo turns on; switching it stays a write, refused.
 READS.add('/api/labs');
 for (const path of ['/api/overlaps', '/api/sources/detect', '/api/sources/change', '/api/source-repositories', '/api/flow-gates/check', '/api/retractable']) READS.add(path);

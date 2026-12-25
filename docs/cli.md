@@ -554,7 +554,7 @@ something a newer Staple added. A stage this Staple cannot read whole has the ga
 never met. `staple integrations discover --ref APP-12` reads the
 pull request again.
 
-A person sets two rules for the whole workspace:
+A person sets two rules for the whole workspace, here or under [Settings → Flows](web-ui.md#11-settings):
 
 ```bash
 staple settings set flows.floor '{"review":["independent-review"]}' --person
@@ -617,6 +617,10 @@ staple flow record APP-12 send_back -m "Name the columns" --person
 ```bash
 staple settings set flows.defaultsForNew '{"roundCap":4,"escalationOwner":"sam","merge":"person","independence":"provider"}' --person
 ```
+
+Where it does not say who may review, the copy asks for a new session (`"independence":"session"`).
+Unless anyone may (`none`), its review stage also gets the `independent-review` gate, which holds a
+ticket to it.
 
 ## Autopilot runs
 

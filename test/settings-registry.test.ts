@@ -93,8 +93,10 @@ describe("the registered set", () => {
       "flows.floor",
       "flows.unverifiedSessions",
       "flows.defaultsForNew",
+      "flows.rowCue",
       "flows.publishers",
       "flows.agentProposals",
+      "flows.offerBulkMove",
       // The Analytics cost model (STA-575): five parts, edited on the ROI page.
       "analytics.roles",
       "analytics.roleMapping",
@@ -115,7 +117,7 @@ describe("the registered set", () => {
       "statuses:workspace:statuses",
       "kinds:workspace:kinds",
       "queue:workspace:fields",
-      "flows:workspace:page",
+      "flows:workspace:flows",
       // Edited on its own page; `settingRegistryView` leaves it out of the Settings screen.
       "analytics:workspace:page",
       "plan:workspace:page",
@@ -330,18 +332,24 @@ describe("wire views", () => {
 
   it("serves the whole registry in shell order", () => {
     const view = settingRegistryView();
-    expect(view.categories.map((c) => c.id)).toEqual(["statuses", "kinds", "queue", "integrations", "machine"]);
+    expect(view.categories.map((c) => c.id)).toEqual(["statuses", "kinds", "queue", "integrations", "flows", "machine"]);
     expect(view.definitions.map((d) => d.key)).toEqual([
       "integrations.mapping",
+      "flows.default",
       "integrations.repositories",
       "kinds.default",
       "machine.browser",
       "queue.policy",
+      "flows.byKind",
+      "flows.defaultsForNew",
       "machine.startupWorkspace",
       "queue.overlapPolicy",
+      "flows.floor",
       "kinds.appearance",
       "machine.port",
       "queue.silentClaimMinutes",
+      "flows.unverifiedSessions",
+      "flows.rowCue",
       "machine.setupComplete",
       "queue.requireEstimate",
       "queue.preserveAssignee",
@@ -352,7 +360,10 @@ describe("wire views", () => {
       "queue.followUpUrgentAttention",
       "queue.followUpStaleDays",
       "machine.attentionNotifications",
+      "flows.publishers",
       "machine.openScope",
+      "flows.agentProposals",
+      "flows.offerBulkMove",
       "machine.tailnetUrl",
       "machine.openDestination",
     ]);

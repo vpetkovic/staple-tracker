@@ -25,7 +25,8 @@ import { gateFloor } from "./flow-floor.js";
 import { moveTicket, movableTickets, type MovableTicket, type MoveRequest, type MovedTicket } from "./flow-moves.js";
 import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
-import type { Flow, ListItem } from "./flows/model.js";
+import type { Flow, GateBlock, ListItem } from "./flows/model.js";
+import { REVIEWER_INDEPENDENCE } from "./flows/registry.js";
 import { STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { FlowFormatError, parseFlow, serializeFlow } from "./flows/stored-form.js";
 import { validateFlow, type FlowProblem } from "./flows/validate.js";
@@ -510,17 +511,20 @@ function duplicate(store: WorkspaceStore, flow: Held, command: Command, by: Flow
 /**
  * What a copy starts with. Staple's own flow describes work nothing runs, so a copy of it takes the
  * workspace's settings for a new flow, and the person who made it is who waits at its round cap when
- * nobody else is named. A copy of any other flow keeps what that one says.
+ * nobody else is named. Where they do not say who may review, a new session does; the gate that judges
+ * it comes along, unless anyone may. A copy of any other flow keeps what that one says.
  */
 function startedWith(store: WorkspaceStore, flow: Flow, staples: boolean, { actor, person }: FlowActor): Flow {
-  const { independence, ...settings } = store.getSetting(FLOWS_DEFAULTS_FOR_NEW) as NewFlowDefaults;
+  const { independence = REVIEWER_INDEPENDENCE.default as string, ...settings } = store.getSetting(FLOWS_DEFAULTS_FOR_NEW) as NewFlowDefaults;
   const owner = settings.escalationOwner?.trim() || (person && staples ? actor : "");
   if (!staples) return flow.fields.escalationOwner || !owner ? flow : { ...flow, fields: { ...flow.fields, escalationOwner: owner } };
-  const reviewer = (item: ListItem): ListItem => ({ ...item, fields: { ...item.fields, independence: independence! } });
+  const reviewer = (item: ListItem): ListItem => ({ ...item, fields: { ...item.fields, independence } });
+  const judged = (gates: readonly GateBlock[]): readonly GateBlock[] =>
+    (independence === "none" || gates.some(({ kind }) => kind === "independent-review") ? gates : [...gates, { kind: "independent-review", fields: {} }]);
   return {
     ...flow, fields: { ...flow.fields, ...settings, ...(owner ? { escalationOwner: owner } : {}) },
-    stages: independence === undefined ? flow.stages : flow.stages.map((stage) => (!stage.unknown && Array.isArray(stage.fields.reviewers)
-      ? { ...stage, fields: { ...stage.fields, reviewers: (stage.fields.reviewers as readonly ListItem[]).map(reviewer) } } : stage)),
+    stages: flow.stages.map((stage) => (!stage.unknown && Array.isArray(stage.fields.reviewers)
+      ? { ...stage, fields: { ...stage.fields, reviewers: (stage.fields.reviewers as readonly ListItem[]).map(reviewer) }, gates: judged(stage.gates) } : stage)),
   };
 }
 

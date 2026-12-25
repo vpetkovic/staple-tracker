@@ -105,6 +105,22 @@ export const FIELD_COPY: Readonly<Record<string, FieldCopy>> = {
     unit: "days",
     description: "A follow-up still waiting this long shows up in the Inbox. Zero turns this off.",
   },
+  "flows.default": { description: "Used when nothing nearer sets a flow. A flow set on a ticket, its epic or its milestone wins." },
+  "flows.unverifiedSessions": {
+    label: "When a review has no session",
+    description: "Some harnesses do not report which session did the work, so Staple cannot prove a review was independent.",
+    options: {
+      refuse: { label: "Refuse the review", description: "The ticket stays in review until a session Staple knows reviews it." },
+      allow: { label: "Accept it and mark it unverified", description: "The review counts, and says nobody could check who wrote it." },
+    },
+  },
+  "flows.rowCue": {
+    description: "Staple default adds nothing to a row unless you choose Every flow.",
+    options: { made: { label: "Flows you made" }, every: { label: "Every flow" }, never: { label: "Never" } },
+  },
+  "flows.publishers": { description: "An agent can never publish." },
+  "flows.agentProposals": { description: "A proposal waits in the Inbox for a person. Off, agents write no drafts and no proposals." },
+  "flows.offerBulkMove": { description: "Off, tickets stay on their version until a person moves them." },
   "machine.humanName": {
     group: YOU,
     description: "Approvals you give from inside an agent's thread are recorded under this name.",

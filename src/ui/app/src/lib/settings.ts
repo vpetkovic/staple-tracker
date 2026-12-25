@@ -156,7 +156,7 @@ export const SEED_SETTINGS: WorkspaceSettings = SEED;
  */
 export type SettingScope = "workspace" | "global";
 export type SettingValueSource = "default" | "workspace" | "config" | "env";
-export type SettingCategoryEditor = "fields" | "statuses" | "kinds";
+export type SettingCategoryEditor = "fields" | "statuses" | "kinds" | "flows";
 
 export interface SettingCategoryView {
   id: string;
@@ -172,7 +172,8 @@ export type SettingSchemaView =
   | { type: "integer"; min?: number; max?: number }
   | { type: "string"; pattern?: string; patternHint?: string }
   | { type: "enum"; values: string[] }
-  | { type: "kindAppearance" };
+  | { type: "kindAppearance" }
+  | { type: "json"; hint: string };
 
 export type SettingControl = "toggle" | "number" | "text" | "select" | "glyph";
 

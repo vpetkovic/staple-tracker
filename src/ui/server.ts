@@ -21,6 +21,7 @@ import type { OverlapNotice } from "../core/coordination/standing.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
 import { throughFlow } from "../core/flow-guard.js";
+import { flowSettingChoices } from "../core/flow-settings.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
 import { IncomingIssues } from "./incoming.js";
 import { IssueInbox } from "../core/integrations/issue-inbox.js";
@@ -846,6 +847,15 @@ function bodyActor(body: Record<string, unknown>): string {
   const actor = (body.actor as string) || "ui";
   assertNotReservedActor(actor);
   return actor;
+}
+
+/**
+ * Who a setting's change is recorded under. The page is this computer's person: their configured
+ * name, as the CLI's `--person` records, unless the page names somebody.
+ */
+function settingAuthor(body: Record<string, unknown>): string {
+  const actor = bodyActor(body);
+  return actor === "ui" ? (configuredHumanName() ?? actor) : actor;
 }
 
 /**
@@ -6117,7 +6127,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           if (body === null || typeof body !== "object" || Array.isArray(body)) throw new StapleError("validation", "The cost model write must be a JSON object.");
           const { response, written } = writeCostModel(costModelCandidates(), body as unknown as CostModelWrite, {
             scopeSlug: scopeSlugOf(scope),
-            actor: bodyActor(body),
+            actor: settingAuthor(body),
             now: nowIso(),
           });
           syncTargets(res, options.hub ? written : [undefined]);
@@ -6579,8 +6589,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // an op means or about which of them is refused. `settings` (R6a) writes
         // registered WORKSPACE values the same way; a global key is refused by the
         // store with the sentence that names `staple config set`. The page is the person, so its
-        // writes carry the person's decision, which a `personOnly` setting (Labs) requires.
-        if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], actor, { via: "settings" });
+        // writes carry the person's decision, which a `personOnly` setting requires, and their
+        // name.
+        if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], settingAuthor(body), { via: "settings" });
         else if (target === "statuses") writeHandle.store.applyStatusOps(ops as VocabularyOp[], actor);
         else writeHandle.store.applyKindOps(ops as VocabularyOp[], actor);
         // The workspace is named in the body, which the post-write trigger cannot read.
@@ -6629,12 +6640,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // The workspace the answer is about is resolved before anything is written: a write is
         // never answered with a refusal. On a hub that is every workspace (`all`), or one named.
         if (!(options.hub && (body.all === true || noneListed(ws)) && ws === undefined)) handleFor(ws);
-        /**
-         * The page is this computer's person: recorded under their configured name, as the CLI's
-         * `--person` is, unless the page names somebody. Members read it as who changed the flag.
-         */
-        const named = typeof body.actor === "string" && body.actor !== "" && body.actor !== "ui";
-        const actor = named ? bodyActor(body) : (configuredHumanName() ?? bodyActor(body));
+        const actor = settingAuthor(body);
         const person = { via: "settings" };
         if (body.op === "set" || body.op === "reset") {
           if (body.op === "set" && typeof body.value !== "boolean") throw new StapleError("validation", 'labs set requires value: true or false');
@@ -7607,6 +7613,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       if (flowRead) {
         const { ws, token: _, all, ...query } = Object.fromEntries(url.searchParams);
         json(res, 200, readFlows(handleFor(ws).store, { ...query, action: flowRead, ...(all === "1" ? { all: true } : {}) }));
+        return;
+      }
+
+      /** `GET /api/flow-settings?ws=`: what Settings → Flows offers, and who last changed each `flows.*` setting. */
+      if (url.pathname === "/api/flow-settings") {
+        json(res, 200, flowSettingChoices(handleFor(url.searchParams.get("ws") ?? undefined).store));
         return;
       }
 

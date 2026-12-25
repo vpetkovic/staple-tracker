@@ -2001,7 +2001,7 @@ computer* is first: *General* (the machine's `config.json` preferences,
 `staple open` serves), *Updates*, *Integrations* and *Usage*. A bare `?settings` lands on
 *General* whether or not a workspace is chosen (`landingCategory`). *Workspace*,
 with its workspace picker on a row of its own under the heading: *Statuses*,
-*Task types* and *Queue*. *Sync & sharing*, directly under it so the picker is
+*Task types*, *Queue* and *Flows*. *Sync & sharing*, directly under it so the picker is
 above every row it governs: *Workspace sync*, *Members*, *Sync overview* (how
 each workspace on this computer syncs; it lists no removal, and links to the
 [Workspaces](#workspaces) view, which links back), *Workspace list backup* and
@@ -2031,7 +2031,12 @@ persisted. Esc closes, as every dialog in the app does.
 What a registry section holds is decided by its `editor`: `statuses` and
 `kinds` are the two vocabulary editors below; a `fields` section renders a
 control per registered definition (see
-[Registry-driven categories](#registry-driven-categories)).
+[Registry-driven categories](#registry-driven-categories)). `flows` is one more
+editor of its own (`settings/FlowsSection.tsx`): several of its settings are a
+map or a list drawn as many rows. It drafts and saves as a `fields` section does,
+asks `GET /api/flow-settings` for what can be chosen and who changed what, and
+shows the store's refusal on the row it is about. Its fields hold 16px text
+below 768px, so a phone does not zoom into them.
 
 ### Form primitives
 
