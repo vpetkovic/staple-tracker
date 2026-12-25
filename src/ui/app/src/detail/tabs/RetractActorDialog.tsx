@@ -317,7 +317,7 @@ export function RetractActorDialog({ asked, workspace, onClose, onDone }: { aske
                         {preview.blockers.map((entry) => (
                           <li key={entry.identifier} className="wrap-anywhere">
                             <span className="font-mono text-text-tertiary">{entry.identifier} </span>
-                            {entry.title} {entry.problems.join(", ")}
+                            {entry.title}: {entry.problems.join(", ")}
                             {entry.needs ? <span className="block text-foreground">First: {entry.needs}</span> : null}
                           </li>
                         ))}
