@@ -117,8 +117,8 @@ try {
   // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
-  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
-  assert(tools.tools.length === 119, `tools/list exposes ${tools.tools.length} tools`);
+  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119, voiding a mistake to 122.
+  assert(tools.tools.length === 122, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -127,7 +127,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 46 &&
+    readOnly.length === 47 &&
       [
         "integration_read",
         "inbox",
@@ -201,8 +201,10 @@ try {
         // Source changes and coordination flow gates are pure reads.
         "source_change",
         "check_flow_gate",
+        // What voiding a mistake would take; only the person's click voids.
+        "void_issue",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 46 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 47 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1016,7 +1018,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 119,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 122,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
