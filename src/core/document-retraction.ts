@@ -19,9 +19,9 @@
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
-import { ownRevisionOf, ownRevisions } from "./cloud/claims.js";
+import { ownRevisionOf, unplacedRevisions } from "./cloud/claims.js";
 import { connectionPath } from "./cloud/connection.js";
-import { writtenSummary } from "./cloud/revision-placement.js";
+import { sameRevision, writtenSummary } from "./cloud/revision-placement.js";
 import { stmt } from "./db.js";
 import { IDEA_KIND } from "./plan.js";
 import { StapleError, type PersonDecision } from "./types.js";
@@ -57,6 +57,8 @@ export interface RevisionDraft {
   event: "document_reverted" | "document_retracted" | "retraction_restored";
   /** The event's payload beside the key and the revision it wrote. */
   detail: Record<string, unknown>;
+  /** The older revision whose text this is, which the summary and the event name. Absent on a retraction. */
+  from?: number;
 }
 
 /** The ticket a document is on, as far as these rules read it. */
@@ -136,6 +138,33 @@ function connectedHere(db: DatabaseSync): boolean {
   return !!state?.repository_id && existsSync(connectionPath(stapleHome(), state.repository_id));
 }
 
+/**
+ * Refuse a draft that is only safe once this device knows where its own work sits in the log.
+ * Two hazards, both of a device that writes while it is behind, and both gone after a sync:
+ *
+ *   - `from` is a revision of this device's own that may still be renumbered, so the summary and
+ *     the event would come to name somebody else's text;
+ *   - the draft says what an unplaced revision of this device's own already says. The log takes
+ *     two such revisions for one sent twice (`placeRevision`), and the second is dropped once the
+ *     numbers move. Every retraction by one person is the same empty text, so retracting again
+ *     was lost, and the wrong text read as the document again on every device.
+ *
+ * Only while this machine is connected: with the connection gone no sync is coming to wait for.
+ */
+export function assertPlaced(db: DatabaseSync, row: DocumentTarget, key: string, draft: Pick<RevisionDraft, "body" | "from">, author: string | null): void {
+  if (!connectedHere(db)) return;
+  const unplaced = unplacedRevisions(db, row.id, key);
+  if (unplaced.length === 0) return;
+  const refuse = (why: string) =>
+    new StapleError("validation", `${why} Nothing was written. Sync first (staple cloud sync), read the document's revisions again, then decide.`, { key, syncFirst: true });
+  if (draft.from !== undefined && ownRevisionOf(unplaced, bodyOf(db, row.id, key, draft.from)) !== null) {
+    throw refuse(`Revision ${draft.from} of "${key}" on ${row.identifier} was written on this machine and has not come back from a sync, so its number may still change.`);
+  }
+  if (unplaced.some((mine) => sameRevision(mine, { body: draft.body, author }))) {
+    throw refuse(`This machine already wrote a revision of "${key}" on ${row.identifier} with the same text by ${author ?? "nobody"}, and it has not come back from a sync: the two would be taken for one.`);
+  }
+}
+
 /** Revert to `revision`: its text and its instruction flag, forward. */
 export function revertDraft(db: DatabaseSync, row: DocumentTarget, key: string, revision: number, options: TakeBackOptions, actor: string | null): RevisionDraft {
   const reason = required(options.reason, "reverting");
@@ -146,20 +175,7 @@ export function revertDraft(db: DatabaseSync, row: DocumentTarget, key: string, 
   if (target === history[0]) throw new StapleError("conflict", `Revision ${revision} of "${key}" on ${row.identifier} is already the current revision.`, { key, revision });
   if (target.retracted === 1) throw isRetraction(row.identifier, key, revision);
   if (!options.person) assertOwn(row, key, history, actor, revision);
-  const { body, author, createdAt } = bodyOf(db, row.id, key, revision);
-  /**
-   * A number this device gave a revision and has not sent is not settled: another device's,
-   * written at the same time, may hold it in the log, and this one moves up (`design/sync.md`,
-   * "Two revisions written as one number"). A revert naming it would then name another text.
-   */
-  const own = ownRevisionOf(ownRevisions(db, row.id, key), { body, author, createdAt });
-  if (own !== null && own.seq === Number.POSITIVE_INFINITY && connectedHere(db)) {
-    throw new StapleError(
-      "conflict",
-      `Revision ${revision} of "${key}" on ${row.identifier} has not been synced yet, so its number may still change. Sync first (staple cloud sync), read the revisions again, then revert.`,
-      { key, revision, unsent: true },
-    );
-  }
+  const { body } = bodyOf(db, row.id, key, revision);
   return {
     body,
     instructions: target.instructions === 1,
@@ -167,6 +183,7 @@ export function revertDraft(db: DatabaseSync, row: DocumentTarget, key: string, 
     changeSummary: `revert to revision ${revision}: ${reason}`,
     event: "document_reverted",
     detail: { to: revision, reason },
+    from: revision,
   };
 }
 
@@ -194,6 +211,7 @@ export function restoreDraft(db: DatabaseSync, row: DocumentTarget, key: string,
     instructions: last.instructions === 1,
     retracted: false,
     changeSummary: `restore revision ${last.revision}${reason === null ? "" : `: ${reason}`}`,
+    from: last.revision,
     event: "retraction_restored",
     detail: { from: last.revision, ...(reason === null ? {} : { reason }) },
   };

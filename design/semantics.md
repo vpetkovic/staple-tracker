@@ -570,9 +570,7 @@ Revert, retract and restore (`src/core/document-retraction.ts`, the Labs experim
 `retraction`) each write **one new revision and change no old one**. Every read and every device
 learns of them as it learns of any revision, and the history keeps what was wrong.
 
-- **Revert** copies revision N's body and `instructions` flag forward, with a reason. N may not be
-  a revision this device has written and not sent while it syncs: its number is not settled
-  ([Two revisions written as one number](sync.md#conflicts-are-preserved-never-resolved-silently)).
+- **Revert** copies revision N's body and `instructions` flag forward, with a reason.
 - **Retract** writes an empty body with `retracted = 1` and `instructions = 0`; the change summary is
   the reason. **A document is retracted while its head revision is**, and then it reads as absent:
   no `get_document`, no list, no search, no plan section, no milestone evidence, no instruction
@@ -580,6 +578,14 @@ learns of them as it learns of any revision, and the history keeps what was wron
   number still works, and says the document is retracted.
 - **Restore** copies the newest revision that is not a retraction, forward. It reads the revisions,
   never the events: a device that joined from a snapshot has none.
+
+**Sync first.** Connected, a device refuses one of these (`validation`, `assertPlaced`) while its own
+work on the key is unplaced: not sent, or sent and not read back past
+([Two revisions written as one number](sync.md#conflicts-are-preserved-never-resolved-silently)).
+It may not name such a revision, whose number can still move. And it may not write the body and
+author one already has: the log takes the two for one sent twice, and every retraction by one person
+is the same empty body, so a second retraction was dropped and the text instructed again.
+`sameRevision` stays as it is, on the client and in the service.
 
 A later write on the key is a new head, so it takes the retracted document's place. That holds
 across devices too: of a retraction and a revision written at the same time, the one the log

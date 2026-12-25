@@ -167,7 +167,7 @@ describe("a revert naming a revision this device has not sent", () => {
     });
     // On A "revision 3" is A's text; the log is about to give that number to B's.
     const revert = (machine: Machine, revision: number) => on(machine, (store) => store.revertDocument(epic, "rules", revision, { reason: "r", ...PERSON }, "vp"));
-    expect(code(() => revert(a, 3))).toBe("conflict");
+    expect(code(() => revert(a, 3))).toBe("validation");
     // A revision the log holds keeps its number, so it can be named.
     await sync(b, a);
     expect(on(a, (store) => store.getDocument(epic, "rules", 3).body)).toBe("B's third");
@@ -176,6 +176,157 @@ describe("a revert naming a revision this device has not sent", () => {
     await sync(a, b);
     expectSame(a, b);
     expect(on(b, (store) => store.getDocument(epic, "rules").body)).toBe("A's third");
+  }, 60_000);
+});
+
+/** A sync whose push lands and whose pull never does: the machine's own work is acknowledged, and unplaced. */
+async function pushOnly(server: FakeSyncServer, machine: Machine): Promise<void> {
+  const fetchImpl = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    const method = input instanceof Request ? input.method : (init?.method ?? "GET");
+    if (method === "GET" && /\/(ops|operations|pull)\b/.test(url)) return Promise.reject(new TypeError("offline"));
+    return server.fetch(input as never, init as never);
+  }) as typeof fetch;
+  await expect(machine.sync({ attempts: 1, fetchImpl })).rejects.toThrow();
+  const pending = machine.db.prepare("SELECT COUNT(*) AS n FROM sync_outbox WHERE acknowledged_seq IS NULL").get() as { n: number };
+  expect(pending.n).toBe(0);
+}
+
+describe("a revision that was sent and not placed yet", () => {
+  /** B's r2 is in the log first; A's own r2 is acknowledged after it, and A has not pulled. */
+  async function unplaced(write: (store: Machine["store"], epic: string) => void) {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    await sync(a, b);
+    const { epic } = await world(a, b);
+    on(b, (store) => store.putDocument(epic, "rules", "B's third", { author: "bob" }));
+    on(a, (store) => write(store, epic));
+    await b.sync();
+    await pushOnly(machines.server, a);
+    return { a, b, epic };
+  }
+
+  it("is not reverted to by a number that is about to be somebody else's", async () => {
+    const { a, b, epic } = await unplaced((store, id) => {
+      store.putDocument(id, "rules", "A's third", { author: "alice" });
+      store.putDocument(id, "rules", "A's fourth", { author: "alice" });
+    });
+    const revert = (revision: number) => on(a, (store) => store.revertDocument(epic, "rules", revision, { reason: "r", ...PERSON }, "vp"));
+    expect(code(() => revert(3))).toBe("validation");
+    await sync(a);
+    expect(revert(4)).toMatchObject({ revision: 6, revertedTo: 4 });
+    await sync(a, b);
+    expect(on(b, (store) => store.getDocument(epic, "rules").body)).toBe("A's third");
+    expectSame(a, b);
+  }, 60_000);
+
+  it("is not restored under that number either", async () => {
+    const { a, b, epic } = await unplaced((store, id) => {
+      store.putDocument(id, "rules", "A's third", { author: "alice" });
+      store.retractDocument(id, "rules", { reason: "r", ...PERSON }, "vp");
+    });
+    const restore = () => on(a, (store) => store.restoreDocument(epic, "rules", PERSON, "vp"));
+    expect(code(restore)).toBe("validation");
+    await sync(a);
+    expect(restore()).toMatchObject({ revision: 6, restoredFrom: 4 });
+    await sync(a, b);
+    expect(on(b, (store) => [store.getDocument(epic, "rules").body, store.listDocumentRevisions(epic, "rules")[0]!.changeSummary])).toEqual(["A's third", "restore revision 4"]);
+    expectSame(a, b);
+  }, 60_000);
+
+  it("is settled on a machine that joined, and on one that read it all from a snapshot", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const { epic } = await world(a);
+    // Nobody else ever writes: the machine's own operations, back from the log, are what settles them.
+    expect(on(a, (store) => store.revertDocument(epic, "rules", 1, { reason: "r", ...PERSON }, "vp"))).toMatchObject({ revision: 3 });
+    await sync(a);
+    a.db.exec("UPDATE sync_state SET cursor = NULL, bootstrap_cursor = NULL; DELETE FROM sync_applied");
+    await sync(a);
+    expect(on(a, (store) => store.revertDocument(epic, "rules", 2, { reason: "r", ...PERSON }, "vp"))).toMatchObject({ revision: 4 });
+  }, 60_000);
+
+  it("is settled by a snapshot whose cutoff passes it, though the log merged it away", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    await sync(a, b);
+    const { epic } = await world(a, b);
+    // One empty text, by one person, on two devices: the log keeps B's, and A's is no entity of its own.
+    for (const machine of [b, a]) on(machine, (store) => store.putDocument(epic, "rules", "", { author: "vp" }));
+    await sync(b, a);
+    a.db.exec("UPDATE sync_state SET cursor = NULL, bootstrap_cursor = NULL; DELETE FROM sync_applied");
+    const retract = () => on(a, (store) => store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, "vp"));
+    // Mid-bootstrap it holds none of the log for certain.
+    expect(code(retract)).toBe("validation");
+    await sync(a);
+    expect(retract()).toMatchObject({ revision: 4 });
+    await sync(a, b);
+    expect(on(b, (store) => store.listDocuments(epic))).toEqual([]);
+    expectSame(a, b);
+  }, 60_000);
+});
+
+describe("a document taken back twice before the first is placed", () => {
+  // Every retraction by one person is the same empty text, and the log takes one of a device's
+  // own revisions sent twice for one (`placeRevision`). Written, the second was dropped once its
+  // number moved, and the text it retracted instructed everybody again.
+  it("asks for a sync before a second retraction, which then holds everywhere", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    await sync(a, b);
+    const { epic, child } = await world(a, b);
+    on(b, (store) => {
+      store.putDocument(epic, "rules", "p", { author: "bob" });
+      store.putDocument(epic, "rules", "q", { author: "bob" });
+    });
+    const retract = (reason: string) => on(a, (store) => store.retractDocument(epic, "rules", { reason, ...PERSON }, "vp"));
+    retract("first");
+    on(a, (store) => store.restoreDocument(epic, "rules", PERSON, "vp"));
+    expect(code(() => retract("final"))).toBe("validation");
+    await sync(b, a, b);
+    retract("final");
+    await sync(a, b);
+    const fresh = machines.machine("fresh");
+    await sync(fresh);
+    expectSame(a, b, fresh);
+    for (const machine of [a, b, fresh]) {
+      expect(on(machine, (store) => store.listDocuments(epic)), machine.label).toEqual([]);
+      expect(bodies(machine, child), machine.label).toEqual([]);
+      expect(on(machine, (store) => store.retractedDocuments(epic)), machine.label).toMatchObject([{ reason: "final" }]);
+    }
+  }, 60_000);
+
+  it("asks the same after the person emptied the document themselves", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    const b = machines.machine("b");
+    await sync(a, b);
+    const { epic } = await world(a, b);
+    on(b, (store) => store.putDocument(epic, "rules", "p", { author: "bob" }));
+    on(a, (store) => store.putDocument(epic, "rules", "", { author: "vp" }));
+    const retract = (by: string) => on(a, (store) => store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, by));
+    expect(code(() => retract("vp"))).toBe("validation");
+    // Somebody else's empty text is not the same revision, so it needs no sync.
+    expect(code(() => retract("mira"))).toBe("written");
+    await sync(b, a, b);
+    expectSame(a, b);
+    expect(on(b, (store) => store.retractedDocuments(epic))).toMatchObject([{ by: "mira" }]);
+  }, 60_000);
+
+  it("asks the same before a second revert to one text", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    await sync(a);
+    const { epic } = await world(a);
+    const revert = () => on(a, (store) => store.revertDocument(epic, "rules", 1, { reason: "r", ...PERSON }, "vp"));
+    revert();
+    on(a, (store) => store.putDocument(epic, "rules", "wrong again", { author: "agent" }));
+    expect(code(revert)).toBe("validation");
+    await sync(a);
+    expect(revert()).toMatchObject({ revision: 5 });
   }, 60_000);
 });
 
@@ -190,7 +341,7 @@ describe("a workspace whose connection is gone", () => {
       store.putDocument(epic, "rules", "wrong", { author: "vp" });
     });
     const revert = () => on(a, (store) => store.revertDocument(epic, "rules", 3, { reason: "r", ...PERSON }, "vp"));
-    expect(code(revert)).toBe("conflict");
+    expect(code(revert)).toBe("validation");
     deleteConnection(a.home, REPO);
     expect(revert()).toMatchObject({ revision: 5, revertedTo: 3 });
   }, 60_000);

@@ -172,13 +172,17 @@ Each writes one new revision and changes no old one, so `--revisions` still show
 retraction marked `[retracted]`.
 
 - `--revert N` writes revision N's text forward, and whether it was an
-  [instruction document](runs.md#instructions-for-everything-in-scope). It is refused (exit 4) while
-  revision N has not been synced yet, because its number may still change: run `staple cloud sync`
-  first.
+  [instruction document](runs.md#instructions-for-everything-in-scope).
 - `--retract` makes the document read as absent everywhere: `staple show`, search, the plan, a
   milestone's evidence and the instructions of every ticket beneath. A new `--put` on the key
   starts a new document in its place.
 - `--restore` brings a retracted document back as it last read. It is always the person's.
+
+In a synced workspace all three may ask you to run `staple cloud sync` first, and write nothing
+(exit 2). They do when the revision they go back to was written on this computer and has not come
+back from a sync, because its number may still change; and when this computer already wrote the same
+text under the same name since the last sync, as when you retract a document, restore it and retract
+it again.
 
 `--revert` and `--retract` need `--reason`; `--restore` takes one if you give it. `--base N` refuses
 the write (exit 7) when somebody wrote a newer revision than the one you read. `--person` records

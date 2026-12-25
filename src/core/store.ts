@@ -20,7 +20,7 @@ import { EVENT_ORDER, EVENT_ORDER_DESC, insertEvent } from "./event-log.js";
 import { canonicalIdeaRef, isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
 import { guardedFormerHolders, aliasedIssueId, removedByRestore, formerHolderOf, formerHolders, formerMove, noteRenumber, recordIdentifierMove, renumbersAcknowledged } from "./identifier-moves.js";
 import { connectionPath } from "./cloud/connection.js";
-import { isRetracted, isRetraction, restoreDraft, retractDraft, retractedDocumentsOf, revertDraft, type RetractedDocument, type RevisionDraft, type TakeBackOptions } from "./document-retraction.js";
+import { assertPlaced, isRetracted, isRetraction, restoreDraft, retractDraft, retractedDocumentsOf, revertDraft, type RetractedDocument, type RevisionDraft, type TakeBackOptions } from "./document-retraction.js";
 import { MemberLens, withEventMembers } from "./cloud/member-lens.js";
 import { readMembersCache } from "./cloud/members-cache.js";
 import { REPOSITORY_PREFIX_SETTING } from "./cloud/repository-prefix.js";
@@ -9432,7 +9432,8 @@ export class WorkspaceStore {
       const row = this.requireTarget(ref);
       this.assertIdeaContentWrite(row);
       this.plan().assertDocumentWrite(row.id, cleanKey, "");
-      const { event, detail, ...revision } = draft(row, cleanKey);
+      const { event, detail, from, ...revision } = draft(row, cleanKey);
+      assertPlaced(this.db, row, cleanKey, { body: revision.body, from }, actor);
       this.plan().assertDocumentWrite(row.id, cleanKey, revision.body);
       const written = this.writeRevision(row, cleanKey, {
         ...revision,
