@@ -234,6 +234,12 @@ describe("the web UI's routes", () => {
     expect(preview.status).toBe(200);
     expect(preview.body).toEqual(JSON.parse(JSON.stringify(store.voids().preview(epic.id))));
     expect((await http("/api/void", { ref: epic.identifier, reason: " ", expect: preview.body.fingerprint })).body).toMatchObject({ code: "validation" });
+    // It confirms what the page showed: without its fingerprint, or with an old one, nothing is voided.
+    for (const expected of [undefined, ""]) {
+      expect((await http("/api/void", { ref: epic.identifier, reason: REASON, expect: expected })).body).toMatchObject({ code: "validation", message: expect.stringContaining("Preview it first") });
+    }
+    expect((await http("/api/void", { ref: epic.identifier, reason: REASON, expect: "0123456789abcdef" })).body).toMatchObject({ code: "revision_conflict" });
+    expect(store.getIssue(epic.id).voided).toBeUndefined();
     const voided = await http("/api/void", { ref: epic.identifier, reason: REASON, expect: preview.body.fingerprint });
     expect(voided.status, JSON.stringify(voided.body)).toBe(200);
     expect(store.getIssue(child.id).voided).toMatchObject({ by: PERSON, reason: REASON });

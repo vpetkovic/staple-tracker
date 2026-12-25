@@ -469,6 +469,36 @@ describe("a voided record", () => {
     expect(refused(() => store.plan().convertTicket(parent.id, "agent")).message).toContain(`${late.identifier} "Filed meanwhile" sits under a voided ticket`);
   });
 
+  it("is no part of the milestone it was filed under", () => {
+    const { milestone } = store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string } };
+    const wrong = task("Wrong", { parent: milestone.id });
+    store.updateIssue(wrong.id, { status: "blocked", unblockOwner: VP, unblockAction: "decide" }, "agent");
+    expect(statusOf(milestone.id)).toBe("blocked");
+    voided(wrong.id);
+    expect(statusOf(milestone.id)).toBe("backlog");
+  });
+
+  it("releases an epic that only waited on it as a finding", () => {
+    const epic = task("Epic", { kind: "epic" });
+    const only = task("Its work", { parent: epic.id });
+    const finding = task("Not a finding after all", { foundIn: only.id, blocks: epic.id });
+    store.checkoutIssue(only.id, "bot");
+    store.updateIssue(only.id, { status: "done" }, "bot");
+    expect(store.categoryOf(statusOf(epic.id))).not.toBe("done");
+    voided(finding.id);
+    expect(statusOf(epic.id)).toBe("done");
+  });
+
+  it("counts as moved, so a write that read it before is stale", () => {
+    const { id } = task("Wrong", { status: "todo" });
+    const version = () => (store.db.prepare("SELECT status_version AS v FROM issues WHERE id = ?").get(id) as { v: number }).v;
+    const was = version();
+    voided(id);
+    expect(version()).toBe(was + 1);
+    restore(id);
+    expect(version()).toBe(was + 2);
+  });
+
   it("leaves a parent's status a person set", () => {
     const epic = task("Epic", { kind: "epic" });
     store.updateIssue(epic.id, { status: "blocked", unblockOwner: VP, unblockAction: "think" }, VP);
@@ -718,6 +748,27 @@ describe("what names it is taken out, kept, and put back", () => {
     expect(restore(y.id).notes).toEqual([]);
     expect(blockers(b.id)).toEqual([a.id]);
     expect(store.db.prepare("SELECT idea_id, blocker_id FROM plan_blockers").all()).toEqual([{ idea_id: y.id, blocker_id: x.id }]);
+  });
+
+  it("a plan link between two records voided apart comes back with the second, whichever that is", () => {
+    const plan = store.plan();
+    const idea = plan.capture({ title: "Idea", plan: READY_PLAN }, "agent");
+    const work = task("Its work");
+    plan.update(idea.id, { maturity: "shaped" }, VP, PERSON);
+    plan.adopt(idea.id, work.id, "alice");
+    const links = () => store.db.prepare("SELECT * FROM plan_links").all();
+    const was = links();
+    for (const [first, second] of [[idea.id, work.id], [work.id, idea.id]] as const) {
+      for (const back of [[first, second], [second, first]] as const) {
+        voided(first);
+        voided(second);
+        // The first one voided holds the link: only its own restore has something to say of the other.
+        expect(restore(back[0]).notes).toEqual(back[0] === first ? [expect.stringMatching(/place in the plan beside .* comes back when/)] : []);
+        expect(links()).toEqual([]);
+        expect(restore(back[1]).notes).toEqual([]);
+        expect(links()).toEqual(was);
+      }
+    }
   });
 
   it("an edge that would close a loop by now is not restored, and says so", () => {

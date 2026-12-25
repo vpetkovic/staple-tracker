@@ -91,6 +91,10 @@ function build(machine: Machine) {
     for (const id of [first!, ready, last!]) store.milestones().addMember(milestone.id, id, {}, "alice");
     store.milestones().markCriterion(milestone.id, 1, { verdict: "met", evidence: [store.getIssue(ready).identifier] }, "bot");
     store.milestones().markCriterion(milestone.id, 2, { verdict: "unmet", evidence: [store.getIssue(waiting).identifier, "a note"], note: "no" }, "bot");
+    // Another milestone names one of them without holding it.
+    store.setSetting("labs.coordination", true, VP, PERSON.person);
+    const november = (store.milestones().create({ title: "November" }, "agent") as { milestone: { id: string } }).milestone.id;
+    store.milestones().addMember(november, store.getIssue(waiting).identifier, { reference: true, note: "watch it" }, "carol");
     const idea = plan.capture({ title: "Real idea", plan: READY_PLAN }, "agent").id;
     const other = plan.capture({ title: "Other idea" }, "agent").id;
     plan.update(idea, { maturity: "shaped", horizon: plan.view().horizons[0]!.id }, VP, PERSON);
@@ -112,6 +116,7 @@ function facts(machine: Machine) {
     queue: strip("queue_entries"),
     members: strip("milestone_members"),
     marks: strip("milestone_criterion_marks"),
+    references: strip("milestone_refs"),
     plan: planOf(machine),
   };
 }
@@ -128,6 +133,7 @@ for (const fold of ["service", "tail"] as const) {
       await sync(a, b);
       expectSame(a, b);
       const was = facts(a);
+      expect(was.references).toHaveLength(1);
 
       const result = voidOn(a, made.epic);
       expect(result.records.map((row) => row.id).sort()).toEqual([...made.ids].sort());
@@ -140,6 +146,7 @@ for (const fold of ["service", "tail"] as const) {
           expect(rowOf(machine, id), machine.label).toEqual(rowOf(a, id));
           expect(reads(machine, id), machine.label).toEqual({ voided: 1, conflict: 0 });
         }
+        expect(machine.db.prepare("SELECT COUNT(*) AS n FROM milestone_refs").get(), machine.label).toEqual({ n: 0 });
         expect(machine.db.prepare("SELECT COUNT(*) AS n FROM relations WHERE blocker_id = ? OR blocked_id = ?").get(made.ready, made.ready), machine.label).toEqual({ n: 0 });
       }
       expectSame(a, b, joined);
