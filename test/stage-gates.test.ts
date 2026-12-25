@@ -52,9 +52,14 @@ function claimed(source: StampSource = claude("builder"), input: Partial<Paramet
   return ticket;
 }
 type Walk = NonNullable<Parameters<typeof walkTo>[3]>;
+const pass = (at: number) => { while (Date.now() <= at) { /* a millisecond */ } };
+/** Records of one instant are read in the order of their ids, which is none. */
+function apart<T>(written: T): T {
+  pass(Date.now());
+  return written;
+}
 /** Never in the same instant as what was written before or is written after: a comment counts by its time. */
 function go(to: string, walk: Partial<Walk> = {}): void {
-  const pass = (at: number) => { while (Date.now() <= at) { /* a millisecond */ } };
   pass(Date.now());
   walkTo(store, ticket.id, to, { source: claude("builder"), ...walk });
   pass(Date.parse(stageHistory(store.db, ticket.id).at(-1)!.at));
@@ -65,8 +70,8 @@ function claim(agent: string, session: string, options: object = {}, expected?: 
 const judged = (options?: EvaluateOptions) => evaluateStageGates(store, ticket.id, options)!;
 const gate = (id: string, options?: EvaluateOptions) => judged(options).gates.find((each) => each.gate === id)!;
 const checkpoint = () => writeCheckpoint(store, ticket.id, { done: "built", next: "ship it", filesTouched: "a.ts" }, "bot");
-const evidence = (command: string, exitCode: number, source = claude("builder"), actor = "bot") => recordEvidence(store, ticket.id, { command, exitCode, summary: "ran" }, actor, source);
-const review = (source: StampSource, input: Partial<Parameters<typeof recordReview>[2]> = {}, actor = "critic") => recordReview(store, ticket.id, { verdict: "pass", reviewer: "security", findings: 0, ...input }, actor, source);
+const evidence = (command: string, exitCode: number, source = claude("builder"), actor = "bot") => apart(recordEvidence(store, ticket.id, { command, exitCode, summary: "ran" }, actor, source));
+const review = (source: StampSource, input: Partial<Parameters<typeof recordReview>[2]> = {}, actor = "critic") => apart(recordReview(store, ticket.id, { verdict: "pass", reviewer: "security", findings: 0, ...input }, actor, source));
 
 it("every gate has an evaluator, and says what to do when it is not met", () => {
   publish(gated());
@@ -461,6 +466,17 @@ describe("an independent review", () => {
     expect(independent().state).toBe("met");
   });
 
+  it("is not that of someone who took it on after an outcome was refused", () => {
+    claimed(claude("one"));
+    go("security", { kind: "refused", source: claude("one") });
+    store.releaseIssue(ticket.id, "bot");
+    claim("two", "two");
+    store.releaseIssue(ticket.id, "two");
+    go("security", { source: claude("one") });
+    review(claude("two"), {}, "two");
+    expect(independent().state).toBe("missing");
+  });
+
   it("is not that of who worked it before it was on a flow", () => {
     write("scope", { flow: store.getSetting("flows.default"), scope: "none" });
     claimed(claude("one"));
@@ -650,7 +666,7 @@ describe("the findings of a review", () => {
     go("security");
     expect(gate("findings-classified").state).toBe("met");
     const { id } = review(claude("critic"), { findings: 2 });
-    const answer = (number: number, disposition: string, filed?: string) => recordFinding(store, ticket.id, { review: id, number, disposition, ticket: filed }, "bot", claude("builder"));
+    const answer = (number: number, disposition: string, filed?: string) => apart(recordFinding(store, ticket.id, { review: id, number, disposition, ticket: filed }, "bot", claude("builder")));
     answer(1, "fix-here");
     expect(gate("findings-classified")).toMatchObject({ state: "missing", message: expect.stringContaining(`finding 2 of review ${id.slice(0, 8)}`) });
     answer(2, "blocker");
