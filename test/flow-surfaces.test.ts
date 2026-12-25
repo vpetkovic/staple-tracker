@@ -9,7 +9,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createFlow } from "../src/core/flow-store.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
+import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { buildAndReview } from "./flow-fixtures.js";
@@ -194,6 +196,11 @@ describe("an agent and a person", () => {
 
 describe("the edges of each surface", () => {
   it("takes a ticket's reference for the ticket, and refuses a write under a reserved name", async () => {
+    // No surface lets a flow take such a name. Another device's can arrive with one.
+    const { store } = resolveWorkspace({ ws: WS });
+    createFlow(store, { draft: { stored: named(ticket), baseVersionId: null, author: "sam", person: true, savedAt: "2026-12-01T10:00:00.000Z" } }, "sam");
+    store.db.close();
+    expect((await mcpRead("show", { flow: ticket })).name).toBe(ticket);
     expect((await cliJson("flow", "show", ticket)).ref).toBe(ticket);
     for (const person of [true, false]) {
       const refused = await post({ action: "duplicate", flow: "staple-default", actor: "goal-run:bot", person });
