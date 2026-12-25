@@ -95,7 +95,10 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const flows = list.data?.flows;
   // The first answer picks the flow, and it stays picked: a count that changes under the page does not turn it over.
   const opened = useRef<string | null>(null);
-  const flow = flows && openingFlow(flows, place.flow ?? opened.current, waiting);
+  // A link to a ticket that names no flow opens on the ticket's.
+  const { ticket } = place;
+  const trail = useTrail(workspace, ticket, version, onAuthError);
+  const flow = flows && openingFlow(flows, place.flow ?? trail.data?.flow.id ?? opened.current, waiting);
   if (flow) opened.current = flow.id;
   const id = flow?.id ?? "";
   const since = startOfDay(clock);
@@ -105,12 +108,10 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const text = useMemo(() => readFlow(stored), [stored]);
   const tickets = useMemo(() => read.data?.tickets ?? [], [read.data]);
 
-  const ticket = place.ticket;
-  const trail = useTrail(workspace, ticket, version, onAuthError);
   const stage = text?.stages.find((each) => each.id === place.stage) ?? null;
   const close = useCallback(() => setFlowsPlace({ stage: null, ticket: null }), []);
-  const openStage = useCallback((next: string) => setFlowsPlace({ stage: next, ticket: null }), []);
-  const openTicket = useCallback((ref: string) => setFlowsPlace({ stage: null, ticket: ref }), []);
+  const openStage = useCallback((next: string) => setFlowsPlace({ flow: id, stage: next, ticket: null }), [id]);
+  const openTicket = useCallback((ref: string) => setFlowsPlace({ flow: id, stage: null, ticket: ref }), [id]);
   const choose = useCallback((next: string) => {
     setOnly(null);
     setFlowsPlace({ flow: next, stage: null, ticket: null });

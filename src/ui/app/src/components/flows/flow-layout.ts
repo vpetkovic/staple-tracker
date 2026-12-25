@@ -18,7 +18,7 @@ import { flowBlock } from "../../../../../core/flows/registry";
 import { outcomeName, stageRole } from "../../../../../core/flows/validate";
 
 export const STAGE_WIDTH = 148;
-export const STAGE_GAP = 44;
+const STAGE_GAP = 44;
 export const TERMINAL_SIZE = 28;
 /** Tickets named on a stage before the rest are counted. */
 export const TOKENS_SHOWN = 3;
@@ -76,7 +76,7 @@ export interface FlowLayout {
 }
 
 /** The ticket rows drawn on a stage: three at most, then how many more. */
-export const tokenRows = (tickets: number): number => Math.min(tickets, TOKENS_SHOWN) + (tickets > TOKENS_SHOWN ? 1 : 0);
+const tokenRows = (tickets: number): number => Math.min(tickets, TOKENS_SHOWN) + (tickets > TOKENS_SHOWN ? 1 : 0);
 
 export function stageHeight(tickets: number): number {
   const rows = tokenRows(tickets);
@@ -180,7 +180,7 @@ function wayOf(stages: readonly LaidStage[], from: LaidStage, to: LaidStage, lin
 }
 
 /** A path through right-angled points, its corners rounded. */
-export function roundedPath(points: readonly Point[]): string {
+function roundedPath(points: readonly Point[]): string {
   const [first, ...rest] = points.filter((point, index) => index === 0 || point.x !== points[index - 1]!.x || point.y !== points[index - 1]!.y);
   let path = `M${first!.x} ${first!.y}`;
   let before = first!;

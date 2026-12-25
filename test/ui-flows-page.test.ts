@@ -43,18 +43,21 @@ beforeAll(async () => {
   // Listed first, with nothing in it: the page must not open here while a ticket waits elsewhere.
   initWorkspace({ global: true, slug: "harbor" }).store.db.close();
   const { store } = initWorkspace({ global: true, slug: "orchard" });
-  const { flow } = writeFlows(store, { action: "duplicate", flow: "staple-default" }, SAM);
-  const revision = () => (readFlows(store, { action: "show", flow: flow.id }) as { revision: string }).revision;
-  writeFlows(store, { action: "draft", flow: flow.id, stored: serializeFlow(oneLine), baseRevision: revision() }, SAM);
-  writeFlows(store, { action: "publish", flow: flow.id, note: "First", baseRevision: revision(), scope: "workspace" }, SAM);
-  const claim = (title: string) => {
-    const { id, identifier } = store.createIssue({ title });
+  for (const [name, scope] of [["Bug fix", "kind:bug"], ["Build and review", "workspace"]]) {
+    const { flow } = writeFlows(store, { action: "duplicate", flow: "staple-default" }, SAM);
+    const revision = () => (readFlows(store, { action: "show", flow: flow.id }) as { revision: string }).revision;
+    writeFlows(store, { action: "draft", flow: flow.id, stored: serializeFlow({ ...oneLine, name: name! }), baseRevision: revision() }, SAM);
+    writeFlows(store, { action: "publish", flow: flow.id, note: "First", baseRevision: revision(), scope }, SAM);
+  }
+  const claim = (title: string, kind = "task") => {
+    const { id, identifier } = store.createIssue({ title, kind });
     refs[title] = identifier;
     store.checkoutIssue(id, "claude");
     writeCheckpoint(store, id, { done: "d", next: "n", filesTouched: "f" }, "claude");
     return id;
   };
   claim("Being built");
+  claim("A bug", "bug");
   for (const title of ["Approve me", "Send me back"]) {
     const id = claim(title);
     for (const outcome of ["done", "pass"]) await recordOutcome(store, id, { outcome }, { actor: "claude" });
@@ -85,6 +88,8 @@ async function open(query: string, options: BrowserContextOptions = DESK) {
   await page.locator("[data-flows-page]").waitFor({ timeout: 10_000 });
   return { page, errors, close: () => context.close() };
 }
+/** `expect.poll`, with the time a loaded machine takes. */
+const soon = <T>(read: () => T | Promise<T>) => expect.poll(read, { timeout: 10_000 });
 const param = (page: Page, name: string) => new URL(page.url()).searchParams.get(name);
 /** How large the diagram is drawn. */
 const zoom = (page: Page) => page.locator(".react-flow__viewport").evaluate((view) => new DOMMatrix(getComputedStyle(view).transform).a);
@@ -95,13 +100,13 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     const { page, errors, close } = await open("view=flows");
     // The one with tickets that wait on a person, not the first on the list.
     await page.locator('[data-flows-workspace="orchard"]').waitFor();
-    await expect.poll(() => param(page, "workspace")).toBe("orchard");
+    await soon(() => param(page, "workspace")).toBe("orchard");
     expect(param(page, "ws")).toBeNull();
     expect(await page.locator('[data-nav-item="view:flows"] [data-flows-waiting]').getAttribute("data-flows-waiting")).toBe("2");
 
     await page.locator("[data-flows-workspace]").click();
     await page.locator('[data-flows-workspace-option="harbor"]').click();
-    await expect.poll(() => param(page, "workspace")).toBe("harbor");
+    await soon(() => param(page, "workspace")).toBe("harbor");
     expect(param(page, "ws")).toBeNull();
     expect(await page.locator('[data-workspace-switcher="head"]').innerText()).toContain("All workspaces");
     // Nobody has made a flow there: Staple's own, drawn and protected, with nothing on it.
@@ -113,7 +118,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     expect(await panel(page).innerText()).toContain("Duplicate to edit");
 
     await page.locator('[data-nav-item="view:analytics"]').click();
-    await expect.poll(() => param(page, "view")).toBe("analytics");
+    await soon(() => param(page, "view")).toBe("analytics");
     for (const name of ["workspace", "flow", "flow-stage"]) expect(param(page, name), name).toBeNull();
     // It comes back to the workspace it was on, with nothing open.
     await page.locator('[data-nav-item="view:flows"]').click();
@@ -126,39 +131,49 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
   it("draws the flow at its own size, opens what is pressed beside it, and lights the way a ticket took", async () => {
     const { page, errors, close } = await open("ws=orchard&view=flows");
     await page.locator("[data-flow-token]").first().waitFor();
-    await expect.poll(() => zoom(page)).toBe(1);
+    await soon(() => zoom(page)).toBe(1);
     expect(await page.locator("[data-flow-chip]").allInnerTexts()).toEqual(["Needs you\n2", "Working\n1"]);
     expect(await page.locator("tbody[data-flow-group]").evaluateAll((groups) => groups.map((group) => group.getAttribute("data-flow-group")))).toEqual(["needs_you", "working"]);
 
     await page.locator(`[data-flow-token="${refs["Approve me"]}"]`).click();
     await panel(page).getByText("Approve me").waitFor();
-    await expect.poll(() => param(page, "flow-ticket")).toBe(refs["Approve me"]);
-    await expect.poll(() => page.locator('[data-flow-way][data-strength="lit"]').evaluateAll((ways) => ways.map((each) => each.getAttribute("data-flow-way")).sort()))
+    await soon(() => param(page, "flow-ticket")).toBe(refs["Approve me"]);
+    await soon(() => page.locator('[data-flow-way][data-strength="lit"]').evaluateAll((ways) => ways.map((each) => each.getAttribute("data-flow-way")).sort()))
       .toEqual(["build>checks:forward", "checks>review:forward", "review>approval:forward", "start>build:forward"]);
     // Every arrow that is drawn has its own head in the page.
     expect(await page.evaluate(() => [...document.querySelectorAll("[data-flow-way] path[marker-end]")].every((path) => document.querySelectorAll(path.getAttribute("marker-end")!.slice(4, -1)).length === 1))).toBe(true);
+    // The address names the flow with the ticket, so the link opens the same page tomorrow.
+    expect(await page.locator("[data-flows-page]").getAttribute("data-flows-page")).toBe(param(page, "flow"));
     // Beside the panel it still fits, smaller.
-    await expect.poll(() => zoom(page)).toBeLessThan(1);
+    await soon(() => zoom(page)).toBeLessThan(1);
     expect(await panel(page).evaluate((each) => each.getBoundingClientRect().width)).toBe(384);
 
     await page.keyboard.press("Escape");
-    await expect.poll(() => panel(page).count()).toBe(0);
-    await expect.poll(() => zoom(page)).toBe(1);
+    await soon(() => panel(page).count()).toBe(0);
+    await soon(() => zoom(page)).toBe(1);
     // The arrows walk the stages, and Enter opens the one they are on.
     await page.locator('[data-flow-stage="build"]').focus();
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Enter");
-    await expect.poll(() => param(page, "flow-stage")).toBe("checks");
+    await soon(() => param(page, "flow-stage")).toBe("checks");
     expect(await panel(page).innerText()).toContain("Check · stage 2 of 4 · 0 tickets here");
     // The panel's title has the focus, and what opened it takes it back.
     expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-panel-title"))).toBe(true);
     await page.keyboard.press("Escape");
-    await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement).dataset.flowStage)).toBe("checks");
+    await soon(() => panel(page).count()).toBe(0);
+    await soon(() => page.evaluate(() => (document.activeElement as HTMLElement).dataset.flowStage)).toBe("checks");
 
     await page.locator('[data-flow-chip="working"]').click();
     expect(await page.locator("[data-flow-row]").count()).toBe(1);
     expect(await page.locator("[data-flow-token][data-dim]").count()).toBe(2);
     expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("opens a link to a ticket on the flow the ticket is on", async () => {
+    const { page, close } = await open(`ws=orchard&view=flows&flow-ticket=${refs["A bug"]}`);
+    await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Bug fix");
+    expect(await panel(page).innerText()).toContain("A bug");
     await close();
   });
 
@@ -174,13 +189,13 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.getByLabel("What needs to change").fill("Round the totals");
     await page.getByRole("button", { name: "Send back", exact: true }).click();
     await page.locator('tbody[data-flow-group="waiting"]').waitFor();
-    await expect.poll(() => panel(page).innerText()).toContain("Round the totals");
-    await expect.poll(() => mark.getAttribute("data-flows-waiting")).toBe("1");
+    await soon(() => panel(page).innerText()).toContain("Round the totals");
+    await soon(() => mark.getAttribute("data-flows-waiting")).toBe("1");
 
     await row("Approve me").click();
     await page.getByRole("button", { name: "Approve", exact: true }).click();
     await page.locator('tbody[data-flow-group="finished"]').waitFor();
-    await expect.poll(() => mark.count()).toBe(0);
+    await soon(() => mark.count()).toBe(0);
     // Finished work is folded, and off the diagram.
     expect(await row("Approve me").count()).toBe(0);
     expect(await page.locator(`[data-flow-token="${refs["Approve me"]}"]`).count()).toBe(0);
@@ -198,7 +213,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await sheet.getByText("What claude is told now").waitFor();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.goBack();
-    await expect.poll(() => sheet.count()).toBe(0);
+    await soon(() => sheet.count()).toBe(0);
     expect(param(page, "view")).toBe("flows");
 
     // A field a finger lands on does not zoom the page.
@@ -208,7 +223,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     expect(await name.evaluate((input) => getComputedStyle(input).fontSize)).toBe("16px");
     await name.fill("Docs and chores");
     await page.getByRole("button", { name: "Create draft" }).tap();
-    await expect.poll(() => page.locator("[data-flow-picker]").innerText()).toContain("Docs and chores");
+    await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Docs and chores");
     expect(await page.locator("[data-empty-state]").innerText()).toContain("This flow is a draft");
     expect(errors).toEqual([]);
     await close();
