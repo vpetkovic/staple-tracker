@@ -515,6 +515,16 @@ function assertFlowChoice(conflict: ConflictRecord, { person, choice }: ResolveR
   if (choice === "custom") throw new StapleError("validation", "Take one side of a flow's conflict, then edit the flow.", { id: conflict.id });
 }
 
+/**
+ * The status of a ticket on a flow says how far its work was taken, as its place does: an agent that
+ * could pick one would finish it with no gate asked.
+ */
+function assertFlowStatusChoice(db: DatabaseSync, conflict: ConflictRecord, { person }: ResolveRequest): void {
+  if (person || (db.prepare("SELECT flow_id FROM issues WHERE id = ?").get(conflict.entityId) as { flow_id: string | null } | undefined)?.flow_id == null) return;
+  const enable = `staple cloud resolve ${conflict.id} --take local|remote --person`;
+  throw new StapleError("validation", `Only a person can settle where a ticket on a flow stands: in the web UI, or with \`${enable}\`.`, { id: conflict.id, enable });
+}
+
 /** A stored setting envelope's value; anything that is not one, as it is. */
 function settingValueOf(stored: unknown): unknown {
   if (typeof stored !== "string") return stored;
@@ -1587,6 +1597,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     const chosen = ticketFlow && ticketFlowFrom(picked) !== null ? { ...ticketFlowFrom(picked), flowStatus } : picked;
     if (conflict.entity === "setting") assertPersonOnlyChoice(conflict.entityId, chosen, request.person);
     if (conflict.entity === "flow" || conflict.entity === "flowProposal") assertFlowChoice(conflict, request);
+    if (conflict.entity === "issue" && (ticketFlow || conflict.field === "status")) assertFlowStatusChoice(db, conflict, request);
     if (conflict.entity === "issue" && conflict.field === "source" && request.choice === "custom") {
       throw new StapleError("validation", "Choose the local or remote source, then edit its agreement.");
     }

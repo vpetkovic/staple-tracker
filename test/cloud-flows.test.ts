@@ -404,7 +404,7 @@ describe("a ticket's place in its flow", () => {
 
     // One decision settles the stage, the status it came with and the end of the work.
     a.use();
-    resolveConflict(a.db, { id: conflict.id, choice: "remote", actor: "sam" });
+    resolveConflict(a.db, { id: conflict.id, choice: "remote", actor: "sam", person: { via: "cli" } });
     expect(listConflicts(a.db)).toEqual([]);
     await sync(a, b, a);
     const fresh = await expectConverged(a, b);
@@ -563,7 +563,7 @@ describe("a contested place and the status that goes with it", () => {
     const decide = (on: "a" | "b", side: "a" | "b") => {
       by[on].use();
       const [conflict] = listConflicts(by[on].db).filter(({ field }) => field === "flow");
-      resolveConflict(by[on].db, { id: conflict!.id, choice: on === side ? "local" : "remote", actor: "sam" });
+      resolveConflict(by[on].db, { id: conflict!.id, choice: on === side ? "local" : "remote", actor: "sam", person: { via: "cli" } });
     };
     const expectPair = async (pair: Pair) => {
       const fresh = await expectConverged(made.a, made.b);
@@ -629,7 +629,7 @@ describe("a contested place and the status that goes with it", () => {
             by.decide("a", side);
           } else {
             const [conflict] = listConflicts(c.db).filter(({ field }) => field === "flow");
-            resolveConflict(c.db, { id: conflict!.id, choice: order[0] === side ? "local" : "remote", actor: "sam" });
+            resolveConflict(c.db, { id: conflict!.id, choice: order[0] === side ? "local" : "remote", actor: "sam", person: { via: "cli" } });
           }
           await sync(c, by.a, by.b, c, by.a, by.b);
           const pair: Pair = side === "a" ? ["approval", later ?? "in_review"] : ["build", later ?? "blocked"];
@@ -662,11 +662,11 @@ describe("a contested place and the status that goes with it", () => {
       listConflicts(machine.db).find(({ field, remoteValue }) => field === "settings" && (remoteValue as { from: string }).from === from)!;
     // A decides for B, from its record of the two; B, without having heard, for C, from its own.
     a.use();
-    resolveConflict(a.db, { id: openOn(a, "build").id, choice: "remote", actor: "sam" });
+    resolveConflict(a.db, { id: openOn(a, "build").id, choice: "remote", actor: "sam", person: { via: "cli" } });
     resolveConflict(a.db, { id: settingsOn(a, "b").id, choice: "remote", actor: "sam", person: { via: "cli" } });
     await tick();
     b.use();
-    resolveConflict(b.db, { id: openOn(b, "checks").id, choice: "remote", actor: "sam" });
+    resolveConflict(b.db, { id: openOn(b, "checks").id, choice: "remote", actor: "sam", person: { via: "cli" } });
     resolveConflict(b.db, { id: settingsOn(b, "c").id, choice: "remote", actor: "sam", person: { via: "cli" } });
     await sync(a, c, b, a, c, b);
     await expectPair(["checks", "todo"]);
