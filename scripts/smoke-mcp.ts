@@ -1065,7 +1065,8 @@ try {
   // Typed relations and source verification add link_tasks and verify_source, 100.
   // File overlaps adds overlaps and overlap_decide, 102.
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
-  assert(wsTargetable.length === 107, `107 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // retract_comment and restore_comment take back one workspace's comment, 109.
+  assert(wsTargetable.length === 109, `109 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1073,6 +1074,7 @@ try {
     "request_changes_from_view",
     "comment_from_view",
     "edit_from_view",
+    "restore_comment",
     "capture_idea_from_view",
     "ask_question_from_view",
     "answer_question_from_view",
@@ -1329,6 +1331,8 @@ try {
         "reorder_queue",
         "request_changes",
         "resume_run",
+        // Taking back a comment names who did, and whose it was decides whether it may.
+        "retract_comment",
         // Scaffolding creates an epic's tasks: attributed like any write.
         "scaffold_idea",
         "set_blocked_by",
