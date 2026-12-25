@@ -1405,6 +1405,7 @@ export class QueueStore {
       overlapPolicy,
       rows: answer,
       next: nextIndex < 0 ? null : answer[nextIndex]!,
+      ...(nextIndex >= 0 && nodes.get(answer[nextIndex]!.issueId)?.flow_id ? { nextOnFlow: true as const } : {}),
       skipped: nextIndex < 0 ? answer : answer.slice(0, nextIndex),
       ...(opts.memberOrder ? { memberOrder, memberNext } : {}),
       ...(virtual ? { scope: VIRTUAL_SCOPE } : {}),
@@ -1721,6 +1722,8 @@ export interface EffectiveQueue {
   rows: EffectiveQueueRow[];
   /** The first `eligible` row for the actor, or null when nothing is takeable. */
   next: EffectiveQueueRow | null;
+  /** `next` is on a flow, so there is a stage to hand out with it (`flow-stage-block.ts`). */
+  nextOnFlow?: true;
   /** The rows before `next`, each carrying why it was passed over. */
   skipped: EffectiveQueueRow[];
   /**

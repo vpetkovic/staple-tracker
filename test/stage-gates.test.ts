@@ -373,6 +373,26 @@ describe("an independent review", () => {
     expect(independent().state).toBe("met");
   });
 
+  it("is judged by what a run's sessions wrote themselves, when the run claimed the ticket before they began", () => {
+    const run = { stamp: () => ({ ...sessionStamp(NOBODY), run: true as const }) };
+    const { session } = sessionStamp(claude("builder"));
+    ticket = store.createIssue({ title: "Export the report" });
+    store.checkoutIssue(ticket.id, "bot", undefined, run);
+    go("security");
+    review(claude("builder"), {}, "bot");
+    expect((independent().facts as { builders: unknown[] }).builders).toEqual([{ session, sharedSession: false, process: "builder-program", provider: "anthropic" }]);
+    expect(independent().state).toBe("missing");
+    review(claude("critic"), {}, "bot");
+    expect(independent().state).toBe("met");
+
+    // Nobody who worked for the run said who they are, so nobody can tell it from the review.
+    ticket = store.createIssue({ title: "Print the report" });
+    store.checkoutIssue(ticket.id, "bot", undefined, run);
+    go("security", { source: NOBODY });
+    review(claude("critic"), {}, "bot");
+    expect(independent().state).toBe("unverifiable");
+  });
+
   it("is not that of someone who built in an earlier round, whoever builds now", () => {
     built(claude("one"));
     store.releaseIssue(ticket.id, "bot");

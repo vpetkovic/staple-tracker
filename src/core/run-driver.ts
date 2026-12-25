@@ -34,9 +34,14 @@
  *   exit 0, on a flow        the two above are not asked: the flow's gates were, as the
  *                            outcome that handed it on was recorded (`flow-guard.ts`). One
  *                            handed on by a status past its flow is failed, `past_flow`
+ *   exit 0, on a flow, held  nothing stated, when an outcome took the ticket to a stage whose
+ *                            review has to come from another session: this one is done with
+ *                            it, and the next continue hands it to a fresh one (resumed)
  *   exit 0, handed on        nothing stated: the tracker reads the ended attempt or the
  *                            status (review or done is done) and records it
- *   master or main moved     failed, `touched_main_line: …`, and the run is stopped
+ *   master or main moved     failed, `touched_main_line: …`, and the run is stopped; only
+ *                            reported when the ticket's flow has its agent land the work at
+ *                            a stage it was at, every gate of it met (`landsByFlow`)
  *
  * ## Nothing outlives its session
  *
@@ -77,6 +82,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { reviewedSince } from "./flow-evidence.js";
 import { flowSettles } from "./flow-guard.js";
+import { landsByFlow, stageOf } from "./flow-stage-block.js";
 import { mainLineGuardGap, mainLineMoves, mainLineSnapshot } from "./main-line-guard.js";
 import { acquireDriverLock, clearDriver, ensureRunDirectory, groupAlive, readDriver, writeDriver, type DriverRecord } from "./run-attachment.js";
 import { buildBrief, type DriveFinish } from "./run-brief.js";
@@ -208,7 +214,8 @@ export type DriveEvent =
   | { event: "attached"; runId: string; pid: number; host: string; agent: string; logDir: string }
   | { event: "stale_session_forgotten"; pid: number; ticket: string | null; driverPid: number }
   | { event: "main_line_unguarded"; reason: string }
-  | { event: "main_line_moved"; ref: string; moves: string[] }
+  /** `byFlow`: the ticket's flow has its agent land the work, so it is reported and nothing stops. */
+  | { event: "main_line_moved"; ref: string; moves: string[]; byFlow?: true }
   | { event: "take"; ref: string; title: string; resumed: boolean; why: string; recorded: ContinueAnswer["recorded"] }
   | { event: "session_started"; ref: string; pid: number; command: string; brief: string; stdout: string; stderr: string }
   | { event: "attempt_heartbeat_failed"; ref: string; message: string }
@@ -219,7 +226,7 @@ export type DriveEvent =
   | { event: "overlap_warning"; ref: string; overlaps: Array<{ pairKey: string; otherRef: string; otherWorkspace: string; otherAgent: string | null; files: string[] }> }
   /** A person deferred the session's ticket for an overlap: release it at the next handoff. Said once per request; never ends the session. */
   | { event: "release_requested"; ref: string; otherIdentifier: string; by: string; message: string }
-  | { event: "session_ended"; ref: string; ended: SessionResult["ended"]; exitCode: number | null; signal: string | null; seconds: number; outcome: RunTicketOutcome | null; reason: string | null }
+  | { event: "session_ended"; ref: string; ended: SessionResult["ended"]; exitCode: number | null; signal: string | null; seconds: number; outcome: RunTicketOutcome | null; reason: string | null; /** The stage a fresh session takes the ticket on at. */ nextSession?: string }
   | { event: "wait"; reason: string; message: string; retryAfterSeconds: number; recorded: ContinueAnswer["recorded"] }
   | { event: "stop"; reason: string; message: string; detail: Record<string, unknown>; recorded: ContinueAnswer["recorded"] };
 
@@ -362,7 +369,7 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
   if (unguarded !== null) options.report({ event: "main_line_unguarded", reason: unguarded });
 
   let sessions = 0;
-  let stated: { outcome?: RunTicketOutcome; reason?: string } = {};
+  let stated: SessionOutcome = {};
   try {
     for (;;) {
       const answer = runs.continue({ run: runId, outcome: stated.outcome, reason: stated.reason ?? null });
@@ -410,6 +417,7 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
           instructionsFile: `${stem}.instructions.json`,
           planSteps: answer.planSteps,
           coordination: answer.coordination,
+          onFlow: stageOf(answer),
         }),
         brief_file: `${stem}.brief.md`,
         workspace: options.cwd,
@@ -445,7 +453,9 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
         attemptHeartbeat(options, answer.ref, answer.run.actor),
       );
       const moves = mainLineMoves(mainLineBefore, mainLineSnapshot(options.cwd));
-      if (moves.length > 0) {
+      const byFlow = moves.length > 0 && landsByFlow(store, answer.issueId, sessionStartedAt);
+      if (byFlow) options.report({ event: "main_line_moved", ref: answer.ref, moves, byFlow });
+      if (moves.length > 0 && !byFlow) {
         const why = `touched_main_line: the session on ${answer.ref} moved ${moves.join(", ")}`;
         stated = { outcome: "failed", reason: why };
         options.report({ event: "main_line_moved", ref: answer.ref, moves });
@@ -463,6 +473,7 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
         seconds: result.seconds,
         outcome: stated.outcome ?? null,
         reason: stated.reason ?? null,
+        ...(stated.nextSession ? { nextSession: stated.nextSession } : {}),
       });
       beat({ ticket: null, sessionPid: null, sessionStartedAt: null });
       // Nothing is recorded: the ticket stays held, and the next driver's continue hands it back
@@ -478,6 +489,12 @@ async function driveLocked(options: DriveOptions): Promise<DriveResult> {
   }
 }
 
+interface SessionOutcome {
+  outcome?: RunTicketOutcome;
+  reason?: string;
+  nextSession?: string;
+}
+
 /**
  * What the next `continue` states about the session's ticket. Nothing, when the session
  * exited cleanly and the ticket left its hands: the tracker reads that off the attempt or
@@ -490,7 +507,7 @@ function outcomeOf(
   result: SessionResult,
   timeoutMs: number | null,
   sessionStartedAt: string,
-): { outcome?: RunTicketOutcome; reason?: string } {
+): SessionOutcome {
   if (result.ended === "stopped") return { outcome: "failed", reason: `${result.stopReason ?? "stopped_by_human"}: the driver ended the session after ${result.seconds}s` };
   if (result.ended === "interrupted") return {};
   if (result.ended === "timeout") return { outcome: "failed", reason: `timed out: the session ran past ${Math.round((timeoutMs ?? 0) / 1000)}s and was ended` };
@@ -500,6 +517,7 @@ function outcomeOf(
   const issue = store.getIssue(ref);
   const flow = flowSettles(store, issue.id, actor, sessionStartedAt);
   if (issue.checkoutAgent === actor && store.isActiveStatus(issue.status)) {
+    if (flow?.nextSession) return { nextSession: flow.nextSession };
     return { outcome: "failed", reason: `session exited 0 but left ${ref} ${issue.status} and still held${flow === null ? "" : `. Its flow goes on by an outcome: ${flow.record.trim().replaceAll(/\n\s*/g, "; ")}`}` };
   }
   // Handed on by an outcome of its flow, whose gates asked for the review and the worklog it wants.

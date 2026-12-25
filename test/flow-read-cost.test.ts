@@ -1,7 +1,7 @@
 /**
  * What the everyday reads cost, in statements, as the CLI and MCP run them. The numbers are the ones
- * from before flows could be stored, and one more on a ticket's own read for its reviews and checks: no read of a ticket or a list looks a flow up, with a flow on
- * the ticket or without. A change that means to add a read moves its number here.
+ * from before flows could be stored, and one more on a ticket's own read for its reviews and checks: no list looks a flow up, and no read of a ticket does
+ * until the ticket is on one. A change that means to add a read moves its number here.
  */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -84,7 +84,22 @@ it("reads a ticket's place in its flow with the ticket once it is on one, and ne
   const plain = await alsoClaimed();
   const lists = ({ ls, inbox, list_tasks }: typeof onFlow) => ({ ls, inbox, list_tasks });
   expect(lists(onFlow)).toEqual(lists(plain));
-  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 15, get_task: 15 });
+  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 27, get_task: 27 });
+}, 90_000);
+
+it("reads the stage of the ticket it hands out as next, and of no other", async () => {
+  const next = (scope: string) => cost("queue", "next", "--scope", scope);
+  const { store } = resolveWorkspace({ ws: WS });
+  const [epic, plain] = ["On a flow", "On none"].map((title) => {
+    const { id, identifier } = store.createIssue({ title, kind: "epic" });
+    const issue = store.createIssue({ title: `${title}, put back`, parent: id, status: "todo" });
+    store.checkoutIssue(issue.id, "agent-x");
+    store.releaseIssue(issue.id, "agent-x");
+    return identifier;
+  }) as [string, string];
+  store.db.prepare("UPDATE issues SET flow_id = NULL WHERE title = 'On none, put back'").run();
+  store.db.close();
+  expect(await next(epic) - await next(plain)).toBe(38);
 }, 90_000);
 
 /** The same workspace and the same claim, with the ticket taken off its flow. */

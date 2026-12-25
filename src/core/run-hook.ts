@@ -55,7 +55,9 @@ import { join, sep } from "node:path";
 import { stapleHome } from "../config/home.js";
 import { writeFileAtomic } from "../config/atomic.js";
 import { reviewedSince } from "./flow-evidence.js";
+import { mergeRule } from "./run-brief.js";
 import { flowSettles } from "./flow-guard.js";
+import { blockText, nextSessionStage, stageBlock, stageOf, type Merging } from "./flow-stage-block.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import type { ContinueAnswer, Run, RunStore } from "./run-store.js";
 import { shellQuote } from "./run-driver.js";
@@ -101,6 +103,7 @@ export type HookAllowWhy =
   | "run_gone"
   | "waiting"
   | "stopped"
+  | "next_session"
   | "repeat_guard"
   | "block_guard"
   | "error";
@@ -432,7 +435,16 @@ export function decideStop(input: {
       const as = actorPrefix(run.actor, binding.db);
       const flow = flowSettles(store, issue.id, run.actor, current.takenAt);
       if (issue.checkoutAgent === run.actor && store.isActiveStatus(issue.status)) {
-        return block("unfinished", ref, unfinishedReason({ ref, title: issue.title, status: issue.status, run, as, record: flow?.record }));
+        // Taken there by this session, which was bound when it was. A session bound since is the one to do it.
+        const next = flow && nextSessionStage(store, issue.id, binding.boundAt > current.takenAt ? binding.boundAt : current.takenAt);
+        if (next) {
+          return allow(
+            "next_session",
+            `staple autopilot: ${ref} is at ${next} now, and its review has to come from another session than the work. This session is done with it. In a new one: staple run hook bind --run ${short(run.id)}, then work ${ref}, which run ${short(run.id)} still holds. Or let a driver go on: staple run drive --run ${short(run.id)}.`,
+            true,
+          );
+        }
+        return block("unfinished", ref, unfinishedReason({ ref, title: issue.title, status: issue.status, run, as, record: flow?.record, merge: flow === null ? "person" : stageBlock(store, issue.id)?.stage.merge ?? "person" }));
       }
       const category = store.categoryOf(issue.status);
       const handedOn = category === "done" || category === "review" || category === "gated";
@@ -512,14 +524,14 @@ function actorPrefix(actor: string, db: string): string {
   return `STAPLE_AGENT=${shellQuote(actor)} STAPLE_DB=${shellQuote(db)}`;
 }
 
-function unfinishedReason(input: { ref: string; title: string; status: string; run: Run; as: string; record?: string }): string {
+function unfinishedReason(input: { ref: string; title: string; status: string; run: Run; as: string; record?: string; merge: Merging }): string {
   const { ref, run, record } = input;
   return `staple autopilot: ${ref} "${input.title}" is still checked out to ${run.actor} and ${input.status}: finish it before you stop. Run every staple command as the run's actor, on its workspace: ${input.as} staple ...
 ${record === undefined ? `- Finish: run its gates, review the change adversarially and record it (staple comment ${ref} "review: ..."), comment the evidence, then hand it on: staple status ${ref} in_review --json`
     : `- It is on a flow. Do what its stage asks (staple flow show ${ref}, staple flow gates ${ref}), then record what came of it:\n${record}`}
 - Cannot finish: comment exactly why, then staple run continue --run ${short(run.id)} --outcome failed --reason "<why>" --json, and do what it answers.
 - The person asked you to stop the autopilot: staple run stop ${short(run.id)} -m "<why>" --json
-Never merge to master or main.`;
+${input.merge === "person" ? "Never merge to master or main." : mergeRule(input.merge)}`;
 }
 
 function noReviewReason(input: { ref: string; status: string; as: string }): string {
@@ -534,6 +546,7 @@ export function takeReason(input: { answer: Extract<ContinueAnswer, { action: "t
   const as = actorPrefix(run.actor, input.db);
   const goalCheck = run.goal?.children.some((child) => child.identifier === ref && child.purpose === "goal_check") === true;
   const milestone = answer.followUp ? null : answer.goal?.milestone.identifier ?? null;
+  const onFlow = stageOf(answer);
   const lines = [
     `staple autopilot: next ticket ${ref} "${answer.title}". It is already checked out to ${run.actor} for you: do not check it out again.`,
     answer.resumed ? `Resuming: ${ref} was left unfinished. Read its comments, plan and worklog first and carry on from there; an earlier review does not count.` : answer.why,
@@ -543,7 +556,16 @@ export function takeReason(input: { answer: Extract<ContinueAnswer, { action: "t
   if (answer.resumed && answer.followUp) lines.push(`Follow-up from ${answer.followUp.foundIn} (${answer.followUp.priority}).`);
   if (goalCheck && milestone !== null) {
     lines.push(
-      `This is the goal check of milestone ${milestone}: change no code. Judge each criterion that is not met against the evidence, and record each verdict: staple milestone criterion ${milestone} <n> --met --evidence <ticket|ticket:doc|text>, or --unmet --evidence "<what is missing>" --follow-up "<title of the work that meets it>". Review your verdicts adversarially, comment "review: ...", then close it: staple done ${ref} --json.`,
+      `This is the goal check of milestone ${milestone}: change no code. Judge each criterion that is not met against the evidence, and record each verdict: staple milestone criterion ${milestone} <n> --met --evidence <ticket|ticket:doc|text>, or --unmet --evidence "<what is missing>" --follow-up "<title of the work that meets it>". Review your verdicts adversarially, comment "review: ...", then ${onFlow ? "record what came of its stage" : `close it: staple done ${ref} --json`}.`,
+      ...(onFlow ? [`It is on a flow:\n${blockText(onFlow)}`] : []),
+    );
+  } else if (onFlow) {
+    lines.push(
+      `It is on a flow, which says what to do and how it goes on:\n${blockText(onFlow)}`,
+      `1. Read it: staple show ${ref} --json. Its acceptance criteria are the definition of done, and the stage above is what to do now.`,
+      `2. Work on a branch and record it: staple branch ${ref} <name>. Keep a worklog. ${mergeRule(onFlow.stage.merge)}`,
+      `3. Record what the gates go by: staple flow evidence, staple flow review and staple flow finding (staple flow --help). staple flow gates ${ref} says what is still missing.`,
+      `4. Record what came of the stage with one of its commands above, never with a status. Then read ${ref} again: go on with the stage it is at now, unless that waits on a person or its review has to come from a new session. There, end your turn.`,
     );
   } else {
     lines.push(

@@ -125,10 +125,11 @@ import {
 } from "./labs-registry.js";
 import { assertFlag } from "./labs-gates.js";
 import { assertFloor } from "./flow-floor.js";
+import { stageBlock, type TicketStage } from "./flow-stage-block.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
 import type { GateFloor } from "./flows/validate.js";
 import type { SessionStamp } from "./session-identity.js";
-import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, onFlow, personStageWords, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
+import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, onFlow, personStageWords, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
@@ -9732,7 +9733,7 @@ export class WorkspaceStore {
     flowRecords?: TicketRecordsPage;
     /** A ticket's criteria with their marks, once one is marked. A milestone's are its goal's. */
     criteriaMarks?: CriteriaCheck;
-  } & Partial<Omit<TicketFlowRead, "stored">> {
+  } & Partial<TicketStage> {
     const row = this.requireRow(ref);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
     const planningVisible = this.planningOn();
@@ -9766,8 +9767,6 @@ export class WorkspaceStore {
     const end = Math.min(opts.commentsBefore ?? total, total);
     const before = Math.max(0, end - pageSize);
     const comments = this.listCommentsPage(row.id, { limit: end - before, offset: before }).items;
-    // A ticket on no flow says nothing of one, and costs no read (`ticket-flow.ts`).
-    const { stored: _stored, ...onItsFlow } = readTicketFlow(this, row) ?? { stored: null };
     const issue = this.toIssue(row);
     const marks = row.kind === MILESTONE_KIND ? null : criteriaMarks(this, issue, opts.readers);
     return {
@@ -9787,7 +9786,7 @@ export class WorkspaceStore {
       ...(gateReleases.length ? { gateReleases } : {}),
       ...(flowRecords ? { flowRecords } : {}),
       ...(before > 0 || opts.commentsBefore !== undefined ? { commentPage: { total, before } } : {}),
-      ...onItsFlow,
+      ...stageBlock(this, row),
       documents: opts.includeDocuments
         ? documents.map((doc) => ({ ...doc, body: this.getDocument(row.id, doc.key).body }))
         : documents,

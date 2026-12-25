@@ -116,6 +116,8 @@ import { GOAL_CHILD_CAP_DEFAULT, type GoalCounts, RUN_ORIGIN_KIND } from "./mile
 import { MILESTONE_KIND, goalRunGateRequester, isGoalRunGate } from "./milestones.js";
 import { RUN_MODES, isRunMode } from "./plan-lifecycle-table.js";
 import { databaseFile, type DriverAttachment, readDriver } from "./run-attachment.js";
+import { nextSessionStage, stageBlock, type TicketStage } from "./flow-stage-block.js";
+import type { SessionStamp } from "./session-identity.js";
 import { flowRow, personFirst } from "./ticket-flow.js";
 import type { WorkspaceStore } from "./store.js";
 import { normalizeInstant, parseRelativeSeconds } from "./telemetry/formats.js";
@@ -716,7 +718,7 @@ export const CONTINUE_RETRY_AFTER_SECONDS = 60;
  * (design/runs.md). Exactly one of three actions.
  */
 export type ContinueAnswer =
-  | {
+  | (Partial<TicketStage> & {
       action: "take";
       followUp?: NonNullable<EffectiveQueueRow["followUp"]>;
       ref: string;
@@ -750,7 +752,7 @@ export type ContinueAnswer =
       coordination?: CoordinationBriefContext;
       /** A person deferred this ticket for an overlap: release it at the next handoff. Absent otherwise. */
       releaseRequested?: NonNullable<ReturnType<typeof releaseRequestedFor>>;
-    }
+    })
   | {
       action: "wait";
       reason: RunWaitReason;
@@ -780,6 +782,8 @@ export interface ContinueInput {
   /** The previous ticket's outcome, when the caller knows it. */
   outcome?: RunTicketOutcome;
   reason?: string | null;
+  /** What the program of a session that asks for itself says of it. Absent from a driver, whose sessions start after. */
+  stamp?: () => SessionStamp;
 }
 
 /** Reads this machine's budget; injected by tests, `readBudget` over the staple home otherwise. */
@@ -1661,6 +1665,10 @@ export class RunStore {
    *     begins with a person is started for them, never handed out and never counted; when
    *     nothing else is left the run stops on it (`vp_blocked`).
    *
+   * A ticket its actor's outcome took to a stage whose review has to come from another session is
+   * one the actor still holds, so it is handed back the same way: whoever asks next is to be a
+   * fresh session (`run drive` always is, and the stop hook lets the old one go).
+   *
    * On a resume the ticket budget is not read: `--max-tickets` caps what a run TAKES, and
    * handing back the ticket it is still working takes nothing. Every other rule applies.
    */
@@ -1788,14 +1796,17 @@ export class RunStore {
           pick = prospective.pick!;
           why =
             resume !== null
-              ? `${pick.identifier} is this run's current ticket and you still hold it: carry on with it.`
+              ? nextSessionStage(this.store, pick.issueId, "") !== null
+                ? `${pick.identifier} is this run's current ticket, at a stage whose review has to come from another session than the work: a session that did none of it carries on.`
+                : `${pick.identifier} is this run's current ticket and you still hold it: carry on with it.`
               : pick.held
                 ? `${pick.identifier} is in scope and already held by you: finish it before taking more.`
                 : `${pick.identifier} is next in ${scopeLabel(run.scope)} by the pickup queue's order.`;
         }
         let issue;
+        const stamp = (): SessionStamp => ({ ...(input.stamp?.() ?? { session: null, sharedSession: false, process: null, provider: null, model: null }), run: true });
         try {
-          issue = this.store.checkoutIssue(pick.issueId, run.actor);
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { stamp });
         } catch (error) {
           if (!(error instanceof StapleError) || error.code !== "out_of_order") throw error;
           if (run.override === null) {
@@ -1817,7 +1828,7 @@ export class RunStore {
             };
           }
           // The refused checkout wrote nothing (its savepoint rolled back): take it again, on the record.
-          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override });
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override, stamp });
           why = `${why} It steps over the plan by this run's override: ${run.override}`;
         }
         /**
@@ -1841,7 +1852,7 @@ export class RunStore {
         if (coordination.releaseRequested) {
           why = `${why} ${coordination.releaseRequested.message} Checkpoint and release it at your next handoff; the run will not hand it back until ${coordination.releaseRequested.otherIdentifier} is done.`;
         }
-        return { action: "take", ref: issue.identifier, issueId: issue.id, title: issue.title, why, resumed: resume !== null, recorded, run: taken, goal: this.goalReport(taken), ...context, ...handed, ...steps, ...coordination };
+        return { action: "take", ref: issue.identifier, issueId: issue.id, title: issue.title, why, resumed: resume !== null, recorded, run: taken, goal: this.goalReport(taken), ...context, ...handed, ...stageBlock(this.store, issue.id), ...steps, ...coordination };
       };
       return dispatch(selectNextAction(run, facts, resume));
     });

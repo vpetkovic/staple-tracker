@@ -260,8 +260,12 @@ interface Stay {
   readonly worked: Set<string>;
   /** Lines that only say who had it: a claim that ended, or somebody else's status or move. */
   readonly had: Array<{ readonly holder: string; readonly stamp: BuilderStamp; readonly brought: boolean }>;
+  /** Claims a run made for a session nobody knew yet, and who has work here that names its session. */
+  readonly forRun: Array<{ readonly holder: string; readonly stamp: BuilderStamp }>;
+  readonly named: Set<string>;
 }
 
+const names = ({ session, process }: BuilderStamp): boolean => session !== null || process !== null;
 const lineStamp = (line: Line): BuilderStamp => ({ ...stageStamp(line), provider: typeof line.detail?.provider === "string" ? line.detail.provider : null });
 const recordStamp = ({ session, provider, data }: Pick<StoredRecord, "session" | "provider" | "data">): BuilderStamp =>
   ({ session, sharedSession: data.sharedSession === true, process: data.process ?? null, provider });
@@ -271,7 +275,8 @@ const recordStamp = ({ session, provider, data }: Pick<StoredRecord, "session" |
  * builds or checks, in any round. A claim there, an outcome tried or taken, a status its holder wrote and
  * the holder's records are work. A line that only says who had the ticket counts too, but not for one
  * who brought it along from another stage, such as the review that sent it back, and did none of
- * those. Null when a line is of a version or a stage this build cannot read: whether it was work
+ * those. A run's own claim is no session's: who worked for it is read off what they wrote there, and
+ * only where nothing says is the claim left as one nobody can tell. Null when a line is of a version or a stage this build cannot read: whether it was work
  * cannot be told.
  */
 function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, history: readonly Line[], now: At, complete: Completer): BuilderStamp[] | null {
@@ -285,7 +290,7 @@ function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, hist
   const stamps: BuilderStamp[] = [];
   const visits: Stay[] = [];
   const begin = (work: boolean): Stay => {
-    const stay: Stay = { work, places: new Set(), holders: new Set(), worked: new Set(), had: [] };
+    const stay: Stay = { work, places: new Set(), holders: new Set(), worked: new Set(), had: [], forRun: [], named: new Set() };
     visits.push(stay);
     return stay;
   };
@@ -309,7 +314,10 @@ function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, hist
       stay.holders.add(line.actor);
       stay.worked.add(line.actor);
       // A run claims before the session that does the work begins. The attempt names it once it has.
-      if (stay.work) stamps.push(claims && stamp.session === null ? { ...stamp, session: sessionOf(store.db, row.id, line.actor, line.at) } : stamp);
+      const known = claims && stamp.session === null ? { ...stamp, session: sessionOf(store.db, row.id, line.actor, line.at) } : stamp;
+      if (names(known)) stay.named.add(line.actor);
+      if (stay.work && claims && line.detail?.run === true && !names(known)) stay.forRun.push({ holder: line.actor, stamp: known });
+      else if (stay.work) stamps.push(known);
     } else if (holder) {
       stay.holders.add(holder);
       stay.had.push({ holder, stamp: lineStamp(line), brought: held?.by === holder && held.since !== stay });
@@ -328,15 +336,17 @@ function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, hist
   stay?.places.add(placeKey(now));
 
   const records = reads.records(row.id).stored;
-  for (const { places, holders, worked, had } of visits.filter(({ work }) => work)) {
+  for (const { places, holders, worked, had, forRun, named } of visits.filter(({ work }) => work)) {
     for (const record of records) {
       if (record.stage === null || !holders.has(record.actor) || !places.has(placeKey(record as At))) continue;
+      const stamp = recordStamp(record);
       worked.add(record.actor);
-      stamps.push(recordStamp(record));
+      if (names(stamp)) named.add(record.actor);
+      stamps.push(stamp);
     }
+    stamps.push(...forRun.filter(({ holder }) => !named.has(holder)).map(({ stamp }) => stamp));
     for (const { holder, stamp, brought } of had) {
-      const says = stamp.session !== null || stamp.process !== null;
-      if (worked.has(holder) ? says : !brought) stamps.push(stamp);
+      if (worked.has(holder) ? names(stamp) : !brought) stamps.push(stamp);
     }
   }
   return [...new Map(stamps.flatMap(complete).map((stamp) => [JSON.stringify(stamp), stamp])).values()];

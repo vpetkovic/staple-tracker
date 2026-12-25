@@ -8,14 +8,14 @@ import { parseArgs } from "node:util";
 import { createTwoFilesPatch } from "diff";
 import { readFlows, writeFlows, type FlowPlace, type FlowSummary } from "../core/flow-actions.js";
 import { ticketFlowState } from "../core/flow-records.js";
+import { changedWords, noticeLines, sourceWords } from "../core/flow-stage-block.js";
 import type { MoveRequest, MovedTicket } from "../core/flow-moves.js";
-import type { FlowSource } from "../core/flow-resolution.js";
 import type { Flow } from "../core/flows/model.js";
 import { parseFlow } from "../core/flows/stored-form.js";
 import { outcomeName, type FlowProblem } from "../core/flows/validate.js";
 import { readInputFile } from "../core/input-file.js";
 import { checkStageGates, type StageEvaluation } from "../core/stage-gates.js";
-import { placeWords as stageWords, versionWords, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "../core/ticket-flow.js";
+import { placeWords as stageWords, versionWords, type FlowChangedTicket, type TicketFlowRead } from "../core/ticket-flow.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
@@ -184,7 +184,6 @@ interface Written { flow: FlowSummary; problems?: FlowProblem[]; version?: { num
 
 const day = (at: string) => at.slice(0, 10);
 const placeWords = (place: FlowPlace) => (place.kind === "issue" ? place.ref : place.kind === "kind" ? `task type ${place.id}` : "workspace");
-const sourceWords = ({ kind, ref }: FlowSource) => (kind === "kind" ? `task type ${ref}` : kind === "workspace" ? "workspace default" : kind === "built-in" ? "built in" : `${kind} ${ref}`);
 
 function lineOf(flow: Pick<FlowSummary, "id" | "name" | "builtIn" | "protected" | "retired" | "appliesTo" | "published" | "waitingProposals"> & { draft: { author: string; savedAt: string; stale: boolean } | null }): string {
   const { draft } = flow;
@@ -219,21 +218,16 @@ function printMoves({ stages, tickets }: Moves): void {
 const printMoved = ({ ref, from, to, heldBy }: MovedTicket): void =>
   console.log(`${ref} moved ${from ? `from ${stageWords(from)} ` : ""}to ${stageWords(to)}${heldBy ? ` · ${heldBy} holds it and is told` : ""}`);
 
-/** The one line for a ticket another flow applies to now. */
-export const changedWords = ({ from, to, source }: FlowChanged): string => `keeps ${versionWords(from)}; ${versionWords(to)} applies now · ${sourceWords(source)}`;
-
 export const changedLines = (tickets: readonly FlowChangedTicket[], total: number): string[] => [
   ...tickets.map(({ ref, ...change }) => `${ref} ${changedWords(change)}`),
   ...(total > tickets.length ? [`and ${total - tickets.length} more`] : []),
 ];
 
 /** What a ticket's holder has to know of its flow, one line each: `staple show` and `staple flow show`. */
-export function ticketFlowLines({ flow, flowChanged, flowMoved, floorChanged }: Omit<TicketFlowRead, "stored">): string[] {
+export function ticketFlowLines({ flow, ...notices }: Omit<TicketFlowRead, "stored">): string[] {
   return [
     `at ${flow.stageName ?? flow.stage} · round ${flow.round}${flow.cap === null ? "" : ` of ${flow.cap}`}`,
-    ...(flowMoved ? [`${flowMoved.by} moved it ${flowMoved.from ? `from ${stageWords(flowMoved.from)} ` : ""}to ${stageWords(flowMoved.to)}`] : []),
-    ...(flowChanged ? [changedWords(flowChanged)] : []),
-    ...(floorChanged ? [`this workspace also asks for ${floorChanged.gates.map(({ label }) => label).join(", ")} here`] : []),
+    ...noticeLines(notices),
   ];
 }
 

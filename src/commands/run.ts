@@ -22,6 +22,8 @@ import { renderCoordinationBrief } from "../core/coordination/brief-lines.js";
 import { readInputFile } from "../core/input-file.js";
 import { type InstructionChange, type RunInstruction, renderInstructions, runInstructionKey } from "../core/instructions.js";
 import { type ContinueAnswer, type Run, type RunGoalReport, type RunStatus, RUN_TICKET_OUTCOMES, type RunTicketOutcome, scopeLabel } from "../core/run-store.js";
+import { blockText, stageOf } from "../core/flow-stage-block.js";
+import { sessionStamp } from "../core/session-identity.js";
 import { resolveWorkspace } from "../core/workspace.js";
 import { StapleError } from "../core/types.js";
 
@@ -340,6 +342,7 @@ export function runRunCommand(rest: string[]): void {
       run: values.run ?? null,
       outcome: outcome as RunTicketOutcome | undefined,
       reason: values.reason ?? null,
+      stamp: () => sessionStamp(),
     });
     if (values.json) return console.log(JSON.stringify(answer));
     return printAnswer(answer);
@@ -368,6 +371,8 @@ function printAnswer(answer: ContinueAnswer): void {
       const note = renderCoordinationBrief(answer.coordination);
       if (note) console.log(note.split("\n").map((row) => (row === "" ? row : `  ${row}`)).join("\n"));
     }
+    const onFlow = stageOf(answer);
+    if (onFlow) console.log(`  its flow (do what the stage asks, then record what came of it):\n${blockText(onFlow).split("\n").map((row) => `    ${row}`).join("\n")}`);
     for (const change of answer.instructionsChanged) console.log(`  ${instructionChangeLine(change)}`);
     if (answer.instructions.length > 0) {
       console.log("  instructions (follow these while you work it):");
