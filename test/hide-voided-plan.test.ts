@@ -122,7 +122,7 @@ describe("the plan's records", () => {
     expect(plan.view().ideas).toMatchObject([{ title: "Claimed epic", voided: { reason: "elsewhere" }, actions: [] }]);
     expect(plan.view({ voided: true }).ideas).toEqual([]);
     // Nor is it left behind as a voided child is: somebody holds it, so the ticket is not converted from over them.
-    expect(() => plan.convertTicket(ticket.id, "agent")).toThrow(new RegExp(`${child.identifier} "Claimed task" under it .*claimed`));
+    expect(() => plan.convertTicket(ticket.id, "agent")).toThrow(new RegExp(`${child.identifier} "Claimed task" under it is checked out by bot`));
     store.db.prepare("UPDATE issues SET checkout_agent = NULL, checkout_at = NULL WHERE id = ?").run(child.id);
     expect(plan.convertTicket(ticket.id, "agent").converted.map((entry) => entry.title)).toEqual(["Ticket"]);
   });
