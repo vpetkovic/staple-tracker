@@ -58,7 +58,8 @@ import {
 } from "@/lib/api";
 import { buildRunsState, RunsContext } from "@/lib/runs";
 import { AttentionContext } from "@/lib/attention";
-import { readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
+import { NOTHING_OPEN, readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
+import { leaving } from "@/lib/leave-guard";
 import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
@@ -677,15 +678,15 @@ export function App() {
    * next time somebody clicked the tab.
    */
   const goToView = useCallback(
-    (next: ViewName) => {
+    (next: ViewName) => leaving(() => {
       setMilestoneFocus(null);
       setRun(null);
       // Flows opens on the flow it was on, with nothing beside it.
-      setFlowsPlace({ stage: null, ticket: null });
+      setFlowsPlace(NOTHING_OPEN);
       const landing = viewLanding(next, ws, (landingSeq.current += 1));
       setAnalyticsLanding(landing.analytics);
       setView(landing.view);
-    },
+    }),
     [ws],
   );
 
@@ -801,17 +802,17 @@ export function App() {
   // Read when the switch happens, so the callback keeps one identity while the filters move.
   const switchFrom = useRef({ ws, view, filters, hubMode });
   switchFrom.current = { ws, view, filters, hubMode };
-  const setWs = useCallback((next: string) => {
+  const setWs = useCallback((next: string) => leaving(() => {
     const landing = afterWorkspaceSwitch({ view: switchFrom.current.view }, next, () => switchFrom.current.filters);
     // What is open on the Flows page is the workspace's that is left.
-    if (next !== switchFrom.current.ws) setFlowsPlace({ flow: null, stage: null, ticket: null });
+    if (next !== switchFrom.current.ws) setFlowsPlace({ flow: null, ...NOTHING_OPEN });
     setWsState(landing.ws);
     setView(landing.view);
     setMilestoneFocus(landing.focus);
     setRun(landing.run);
     if (switchFrom.current.hubMode) rememberLastWorkspace(landing.ws);
     if (next) rememberWorkspace(next);
-  }, []);
+  }), []);
 
   /**
    * lib/session.ts `openHorizon`: Plan's Horizons lens, landing on the horizon. Planning is the

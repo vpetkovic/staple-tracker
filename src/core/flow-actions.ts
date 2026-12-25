@@ -18,10 +18,10 @@ import { z } from "zod";
 import { insertEvent } from "./event-log.js";
 import { flowNameIn, flowProposals, flowPublications, flowVersions, isRetired, listFlows, readFlow, stageHistory, ticketFlowState, type FlowPayload, type FlowVersion, type WithId } from "./flow-records.js";
 import {
-  BUILT_IN_FLOW, FLOWLESS_KINDS, assertFlowToFollow, assertKindFollows, flowPointers, pointersAt, resolveFlow, writeFlowsByKind,
+  BUILT_IN_FLOW, assertFlowToFollow, assertKindFollows, flowPointers, pointersAt, resolveFlow, writeFlowsByKind,
   type FlowResolution, type FlowTarget, type IgnoredFlow, type PublishedFlow,
 } from "./flow-resolution.js";
-import { gateFloor } from "./flow-floor.js";
+import { flowContext } from "./flow-editor.js";
 import { moveTicket, movableTickets, type MovableTicket, type MoveRequest, type MovedTicket } from "./flow-moves.js";
 import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
@@ -452,11 +452,7 @@ function problemsIn(store: WorkspaceStore, stored: string): FlowProblem[] {
   }
   // The validator allows it on a text that is Staple's own, which no flow here is.
   if (flow.executes) return [{ field: "executes", message: NOT_LEGACY }];
-  return validateFlow(flow, {
-    hasReviewCategoryStatus: store.getStatuses().some((status) => status.category === "review"),
-    kinds: store.getKinds().map((kind) => kind.id).filter((kind) => !FLOWLESS_KINDS.includes(kind)),
-    floor: gateFloor(store),
-  });
+  return validateFlow(flow, flowContext(store));
 }
 
 // ------------------------------------------------------------------------ writes

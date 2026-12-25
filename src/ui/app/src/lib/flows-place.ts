@@ -15,14 +15,24 @@ export interface FlowsPlace {
   readonly flow: string | null;
   readonly stage: string | null;
   readonly ticket: string | null;
+  /** The proposed version drawn in place of the published one. */
+  readonly proposal: string | null;
+  /** The flow's draft is being edited on the same canvas. */
+  readonly mode: "edit" | null;
 }
+
+/** The page with nothing beside the diagram and nothing being edited. */
+export const NOTHING_OPEN = { stage: null, ticket: null, proposal: null, mode: null } as const;
 
 const LAST_KEY = "staple:flows:workspace:v1";
 
 export function readFlowsPlace(search: string): FlowsPlace {
   const params = new URLSearchParams(search);
   const value = (key: string) => params.get(key)?.trim() || null;
-  return { workspace: value(FLOWS_PARAMS.workspace) ?? "", flow: value(FLOWS_PARAMS.flow), stage: value(FLOWS_PARAMS.stage), ticket: value(FLOWS_PARAMS.ticket) };
+  return {
+    workspace: value(FLOWS_PARAMS.workspace) ?? "", flow: value(FLOWS_PARAMS.flow), stage: value(FLOWS_PARAMS.stage), ticket: value(FLOWS_PARAMS.ticket),
+    proposal: value(FLOWS_PARAMS.proposal), mode: value(FLOWS_PARAMS.mode) === "edit" ? "edit" : null,
+  };
 }
 
 /** The address with the page's place in it. `workspace` only where the page chose it for itself. */
@@ -53,7 +63,7 @@ export function chooseFlowsWorkspace(workspace: string): void {
   } catch {
     /* a per-browser preference, best effort */
   }
-  setFlowsPlace({ workspace, flow: null, stage: null, ticket: null });
+  setFlowsPlace({ workspace, flow: null, ...NOTHING_OPEN });
 }
 
 function lastWorkspace(): string {
@@ -72,6 +82,9 @@ export function useFlowsPlace(): FlowsPlace {
     return () => void listeners.delete(listener);
   }, currentFlowsPlace, currentFlowsPlace);
 }
+
+/** Whether a flow is being edited where the page is: the shell gives its primary action's place to the editor's. */
+export const useFlowsEditing = (): boolean => useFlowsPlace().mode === "edit";
 
 /**
  * The workspace the page draws: the scope's, or on All workspaces the one chosen here, else the one last

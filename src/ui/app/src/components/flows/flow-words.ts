@@ -9,7 +9,7 @@ import { conditionTest } from "../../../../../core/flows/conditions";
 import type { ConditionBlock, Flow, ListItem, OutcomeBlock, StageBlock } from "../../../../../core/flows/model";
 import { flowBlock, REVIEWER_INDEPENDENCE } from "../../../../../core/flows/registry";
 import { parseFlow } from "../../../../../core/flows/stored-form";
-import { outcomeLine, stageRole } from "../../../../../core/flows/validate";
+import { outcomeLine, outcomeName, stageRole } from "../../../../../core/flows/validate";
 import { outcomeLabel, type EdgeLine, type FlowLayout } from "./flow-layout";
 
 const ICONS: Readonly<Record<string, LucideIcon>> = { "circle-dot": CircleDot, bot: Bot, "square-terminal": SquareTerminal, "scan-eye": ScanEye, user: User, "circle-check": CircleCheck };
@@ -99,6 +99,14 @@ export function whenWords(outcome: OutcomeBlock): string {
     if (!test) return block.unknown ? block.label : (flowBlock("condition", block.kind)?.label ?? block.kind).toLowerCase();
     return `${test.of === "kind" ? "task type" : test.of} is ${test.not ? "not " : ""}${test.anyOf.join(" or ")}`;
   }).join(" and ");
+}
+
+/** When a stage's outcome is taken: its conditions, or "otherwise" for the last of several paths. Nothing for one that is always taken. */
+export function pathWords(stage: StageBlock, index: number): string {
+  const outcome = stage.outcomes[index]!;
+  const when = whenWords(outcome);
+  if (when || stage.outcomes.findIndex((other) => outcomeName(other) === outcomeName(outcome)) === index) return when;
+  return "otherwise";
 }
 
 // ----------------------------------------------------------------------- tickets

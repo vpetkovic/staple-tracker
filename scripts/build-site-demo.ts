@@ -67,7 +67,7 @@ try {
             node.reads[demoReadKey(path)] = data({status: response.status, body});
             return body;
           };
-          for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/overlaps', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started', '/api/flows/waiting', '/api/flows', '/api/flow?flow=staple-default', '/api/flow/tickets?flow=staple-default']) await capture(route);
+          for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/overlaps', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started', '/api/flows/waiting', '/api/flows', '/api/flow?flow=staple-default', '/api/flow/versions?flow=staple-default', '/api/flow/editor', '/api/flow/tickets?flow=staple-default']) await capture(route);
           if (snapshot.coordination) {
             await capture('/api/source-repositories');
             await capture('/api/retractable');
