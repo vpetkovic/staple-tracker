@@ -96,8 +96,9 @@ staple start APP-4 --steal-if-stale 1h      # take over a dead agent's claim
 A **run** is one agent working a scope (the pickup queue, an epic or a milestone)
 ticket after ticket, within a budget: a ticket count, an end time, a rate-limit
 ceiling. After every ticket the agent asks `staple run continue`, and the tracker
-answers `take`, `wait` or `stop`. Autopilot never merges: each ticket's work stays on
-its own branch for a person to review.
+answers `take`, `wait` or `stop`. Each ticket's work stays on its own branch for a
+person to review and merge, unless a [flow](https://github.com/vpetkovic/staple-tracker/blob/master/docs/flows.md)
+you publish lets the agent merge once its gates pass.
 
 ```bash
 staple run start --scope queue --max-tickets 5 --until 4h

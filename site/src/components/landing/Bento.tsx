@@ -265,7 +265,7 @@ export default function Bento(): ReactNode {
               </Cell>
               <Cell title="Ticket after ticket, then stop" scene={<AutopilotRun fade="none" />}>
                 An autopilot run has a budget: a ticket count, an end time or a rate-limit ceiling. Work lands as
-                branches and pull requests for a person to merge.
+                branches and pull requests for you to merge, unless a flow you publish lets the agent.
               </Cell>
               <Cell title="Know what the work costs" scene={<Budget fade="none" />}>
                 Estimate a ticket when you plan it; staple measures the agent work against it, and warns when your pace
