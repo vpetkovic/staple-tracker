@@ -105,7 +105,7 @@ describe("undoing a scaffold", () => {
     for (const task of made) expect(row(task.id)).toMatchObject({ status: "cancelled", voided_by: VP, void_reason: "wrong breakdown", void_root: id });
     expect(tasks(id)).toEqual([]);
     expect(store.retractedDocuments(id)).toMatchObject([{ key: "plan", by: VP, reason: "wrong breakdown" }]);
-    expect(store.queue().effectiveQueue().rows).toEqual([]);
+    expect(store.queue().entries()).toEqual([]);
     // It is an idea by both its numbers, with everything else on it.
     expect(store.getIssue(epic.identifier)).toMatchObject({ id, identifier: before.identifier, ticketNumber: epic.identifier });
     expect(store.listComments(id)).toHaveLength(1);
@@ -433,6 +433,9 @@ describe("what refuses it", () => {
     scaffold(id);
     store.setSetting("labs.retraction", false, VP, PERSON.person);
     expect(refused(() => preview(id), "feature_off").message).toBeTruthy();
+    expect(refused(() => undo(id), "feature_off").message).toBeTruthy();
+    // Refused by the undo itself, not by the document it would retract.
+    store.putDocument(id, "plan", "# Mine\n", { author: "agent" });
     expect(refused(() => undo(id), "feature_off").message).toBeTruthy();
     store.setSetting("labs.retraction", true, VP, PERSON.person);
     const old = tasks(id);
