@@ -126,6 +126,25 @@ describe("lists", () => {
     expect(titles(store.listIssues({ includeResolved: true }))).toEqual(["Claimed"]);
   });
 
+  it("show one that is claimed whatever its status, until the claim is given up", () => {
+    const claimed = task("Claimed");
+    claimedMeanwhile(claimed.id);
+    // The void won the status, on a device that still holds the claim.
+    store.db.prepare("UPDATE issues SET status = 'cancelled' WHERE id = ?").run(claimed.id);
+    expect(titles(store.listIssues({ includeResolved: true }))).toEqual(["Claimed"]);
+    expect(store.listIssues({ voided: true })).toEqual([]);
+    expect(nested(store.tree())).toEqual(["Claimed"]);
+    expect(store.queue().effectiveQueue().next).toBeNull();
+    expect(() => store.releaseIssue(claimed.id, "somebody else")).toThrow(/held by bot/);
+    expect(store.releaseIssue(claimed.id, "bot")).toMatchObject({ status: "cancelled", checkoutAgent: null, voided: { by: VP } });
+    expect(store.listIssues({ includeResolved: true }).filter((issue) => issue.id === claimed.id)).toEqual([]);
+    expect(titles(store.listIssues({ voided: true }))).toEqual(["Claimed"]);
+    // Only the leftover of a void: any other cancelled ticket has no claim to give up.
+    const dropped = task("Dropped");
+    store.updateIssue(dropped.id, { status: "cancelled" }, "agent");
+    expect(() => store.releaseIssue(dropped.id, "bot")).toThrow(/Cannot release: status is "cancelled"/);
+  });
+
   it("the tree, which keeps in sight what sits under it, and the voided ones nested as they were", () => {
     const top = task("Epic", { kind: "epic" });
     const wrong = task("Wrong epic", { kind: "epic", parent: top.id });
@@ -220,6 +239,18 @@ describe("a ticket's context", () => {
     store.db.prepare("UPDATE issues SET created_at = ?, updated_at = ?").run(at, at);
     store.db.prepare("UPDATE events SET created_at = ?").run(at);
     expect(rollup(mistaken)).toBe(rollup(clean));
+  });
+
+  it("plans around no voided blocker from outside", () => {
+    const epic = task("Epic", { kind: "epic" });
+    const child = task("Child", { parent: epic.id, estimatedSeconds: 60 });
+    const [wrong, right] = [task("Wrong"), task("Right")];
+    store.setBlockedBy(child.id, [wrong.id, right.id], "agent");
+    const outside = () => store.planSummary(epic.id)!.criticalPath.crossSubtreeBlockers.map((entry) => entry.blocker);
+    expect(outside()).toEqual([wrong.identifier, right.identifier]);
+    voidedElsewhere(wrong.id);
+    expect(outside()).toEqual([right.identifier]);
+    expect(JSON.stringify(store.comparePlans([epic.id]))).not.toContain(wrong.identifier);
   });
 
   it("does not say it was scaffolded from a voided idea, and a restore still reads which it was", () => {
@@ -367,6 +398,15 @@ describe("pickup", () => {
     store.queue().enqueue(loose.id, { at: 2 }, "alice");
     expect(plan()).toEqual([["Last", 1], ["Loose", 2], ["First", 3]]);
     expect(() => store.queue().reorder([last.id, first.id], {}, "alice")).toThrow(`missing ${loose.identifier}.`);
+    // Its place is counted over what is shown, asked for and told alike.
+    const [third, fourth] = [task("Third"), task("Fourth")];
+    store.db.prepare("UPDATE queue_entries SET rank = -5000 WHERE issue_id = ?").run(wrong.id);
+    store.queue().enqueue(third.id, { at: 3 }, "alice");
+    expect(plan().map(([title]) => title)).toEqual(["Last", "Loose", "Third", "First"]);
+    store.queue().enqueue(fourth.id, {}, "alice");
+    const told = store.listEvents(0, 5000).filter((event) => event.kind === "queue_enqueued").slice(-2);
+    expect(told.map((event) => event.payload.position)).toEqual([3, 5]);
+    for (const id of [third.id, fourth.id]) store.queue().dequeue(id, {}, "alice");
     // Nor is one named as the parent of an entry that stands.
     const under = task("Under", { parent: task("Wrong parent", { kind: "epic" }).id });
     store.queue().enqueue(under.id, {}, "alice");
@@ -390,6 +430,31 @@ describe("pickup", () => {
     const epic = task("Wrong epic", { kind: "epic" });
     voided(epic.id);
     expect(() => store.queue().effectiveQueue({ scope: epic.identifier })).toThrow(/was voided by Ada Person/);
+  });
+
+  it("finds work beneath a voided ticket under the ancestor above it, for a scope, a run and a milestone", () => {
+    const { milestone } = store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string; identifier: string } };
+    const top = task("Top", { kind: "epic" });
+    const mid = task("Mid", { kind: "epic", parent: top.id });
+    const low = task("Low", { kind: "epic", parent: mid.id });
+    const leaf = task("Leaf", { parent: low.id });
+    store.milestones().addMember(milestone.id, top.id, {}, "alice");
+    store.queue().enqueue(top.id, {}, "alice");
+    voidedElsewhere(mid.id, low.id);
+    expect(nested(store.tree(top.identifier))).toEqual([["Top", ["Leaf"]]]);
+    const row = { title: "Leaf", planPosition: 1, via: top.identifier, parent: top.identifier, epicPath: [top.identifier], eligibility: "eligible" };
+    expect(store.queue().effectiveQueue().rows).toMatchObject([row]);
+    expect(store.queue().effectiveQueue({ scope: top.identifier }).rows).toMatchObject([row]);
+    const view = store.milestones().get(milestone.id);
+    expect(view.next).toMatchObject({ identifier: leaf.identifier });
+    expect(view.progress).toMatchObject({ countable: 1, counts: { done: 0 } });
+    expect(store.milestones().leafProgress(milestone.id).countable).toBe(1);
+    for (const actor of ["one", "two"]) store.runs().start({ actor, scope: milestone.identifier });
+    const [group] = listGroupedMilestoneRuns(null, [{ slug: "test", store }]);
+    expect(group!.tiles.total).toBe(1);
+    expect(group!.upNext.map((entry) => entry.identifier)).toEqual([leaf.identifier]);
+    store.runs().start({ actor: "bot", scope: top.identifier });
+    expect(store.runs().continue({ actor: "bot" })).toMatchObject({ action: "take", ref: leaf.identifier });
   });
 
   it("follows up on nothing when what it was found in is voided: it is work of its own", () => {
@@ -423,6 +488,23 @@ describe("pickup", () => {
     expect(store.queuedBy(leaf.id)).toMatchObject({ identifier: other.identifier });
     store.approveGate(other.id, { children: [leaf.identifier] }, VP);
     expect(store.gateReleasesOf(other.id).map((entry) => entry.title)).toEqual(["Leaf"]);
+    // Released, and voided since: it is no release to look at or to recall.
+    voidedElsewhere(leaf.id);
+    expect(store.gateReleasesOf(other.id)).toEqual([]);
+
+    // A voided sub-idea keeps its open status, and is no open work under a ticket whose own is done.
+    const third = task("Third epic", { kind: "epic" });
+    const done = task("All done", { parent: third.id, kind: "epic" });
+    task("Still open", { parent: third.id });
+    store.updateIssue(task("Finished", { parent: done.id }).id, { status: "done" }, "bot");
+    store.updateIssue(done.id, { status: "todo" }, VP);
+    const idea = store.plan().capture({ title: "Voided sub-idea" }, "agent");
+    store.db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(done.id, idea.id);
+    store.gateIssue(third.id, { owner: VP }, "agent");
+    const held = () => store.gateQueueOf(third.id).map((entry) => entry.title);
+    expect(held()).toContain("All done");
+    voidedElsewhere(idea.id);
+    expect(held()).toEqual(["Still open"]);
 
     const alone = task("Alone", { kind: "epic" });
     voided(task("Only child", { parent: alone.id }).id);
@@ -482,6 +564,38 @@ describe("milestones and runs", () => {
     expect(parentOf()).not.toBeNull();
     voidedElsewhere(beneath.parentId!);
     expect(parentOf()).toBeNull();
+  });
+
+  it("names no voided member as what puts a ticket in a milestone, and still finds the one above it", () => {
+    const milestoneOf = (title: string) => (store.milestones().create({ title }, "agent") as { milestone: { id: string; identifier: string } }).milestone;
+    const [october, november] = [milestoneOf("October"), milestoneOf("November")];
+    const top = task("Top", { kind: "epic" });
+    const wrong = task("Wrong", { kind: "epic", parent: top.id });
+    const leaf = task("Leaf", { parent: wrong.id });
+    store.milestones().addMember(november.id, top.id, {}, "alice");
+    store.milestones().addMember(october.id, wrong.id, {}, "alice");
+    const read = () => ({
+      effective: [store.milestones().effectiveMilestone(leaf.id)?.title, store.milestones().effectiveMilestone(leaf.id)?.via?.title],
+      milestone: store.milestones().milestoneOf(leaf.id),
+      listed: store.milestones().milestonesOf([leaf.id], new Set()).get(leaf.id)!.map((entry) => [entry.title, entry.via]),
+    });
+    expect(read()).toEqual({ effective: ["October", "Wrong"], milestone: october.identifier, listed: [["October", wrong.identifier], ["November", top.identifier]] });
+    voidedElsewhere(wrong.id);
+    expect(read()).toEqual({ effective: ["November", "Top"], milestone: november.identifier, listed: [["November", top.identifier]] });
+    voidedElsewhere(top.id);
+    expect(store.milestones().effectiveMilestone(leaf.id)).toBeNull();
+    expect(store.milestones().milestonesOf([leaf.id], new Set()).size).toBe(0);
+  });
+
+  it("counts a member's place over the ones shown, asked for and told alike", () => {
+    const { milestone } = store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string } };
+    const [wrong, first, second, third] = [task("Wrong"), task("First"), task("Second"), task("Third", { parent: task("Wrong parent", { kind: "epic" }).id })];
+    for (const id of [wrong.id, first.id, second.id]) store.milestones().addMember(milestone.id, id, {}, "alice");
+    voidedElsewhere(wrong.id, third.parentId!);
+    // The view an edit answers with is read outside a read scope, by its own queries.
+    const added = store.milestones().addMember(milestone.id, third.id, { at: 2 }, "alice");
+    expect(added.members.map((member) => [member.title, member.position, member.parent])).toEqual([["First", 1, null], ["Third", 2, null], ["Second", 3, null]]);
+    expect(store.listEvents(0, 5000).filter((event) => event.kind === "milestone_member_added").at(-1)!.payload).toMatchObject({ identifier: third.identifier, position: 2 });
   });
 
   it("tells who owns a milestone that its work landed, naming no voided member", () => {
@@ -632,6 +746,11 @@ describe("the hub", () => {
       expect(hub.listCrossLinks()).toHaveLength(3);
       expect(hub.shownCrossLinks().map((link) => link.blockerIdentifier)).toEqual([done.identifier, done.identifier]);
       expect(hub.graph().edges.map((edge) => edge.from)).toEqual([done.identifier, done.identifier]);
+      // The waiting end voided takes its links along the same way.
+      here!.store.db.prepare("UPDATE issues SET status = 'cancelled', voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE id = ?").run(waits.id);
+      expect(hub.graph().edges.map((edge) => edge.to)).toEqual([other.identifier]);
+      expect(hub.shownCrossLinks().map((link) => link.blockedIdentifier)).toEqual([other.identifier]);
+      here!.store.db.prepare("UPDATE issues SET status = 'backlog', voided_at = NULL, void_root = NULL WHERE id = ?").run(waits.id);
       expect(blocking()).toEqual([done.identifier]);
       expect(held()).toBe("eligible");
       expect(titles(hub.unifiedIssues().map((row) => row.issue))).toEqual(["Waits", "Other"]);
