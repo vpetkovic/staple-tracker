@@ -83,6 +83,7 @@ const SECONDS: Record<string, number> = {
   "test/ui-selection-actions.test.ts": 7,
   "src/ui/app/src/components/analytics/widgets-browser.test.tsx": 6,
   "test/ui-inbox-autopilot.test.ts": 6,
+  "test/ui-inbox-flows.test.ts": 6,
   // Unit lane (measured on GitHub Actions)
   "test/plan-lifecycle-surfaces.test.ts": 88,
   "test/run-drive.test.ts": 57,

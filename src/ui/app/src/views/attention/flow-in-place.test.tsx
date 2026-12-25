@@ -11,7 +11,7 @@ import { attentionGo } from "./attention-model";
 import { proposalHref } from "./inbox-model";
 import { decisionBody } from "./use-attention";
 
-const APPROVE = { outcome: "pass", label: "Approve", back: false };
+const APPROVE = { outcome: "pass", label: "Approve", back: false, approves: true as const };
 const SEND_BACK = { outcome: "send_back", label: "Send back to Build", back: true };
 const STAGE: AttentionStage = {
   name: "Approval", flow: "Build and review", version: 3, owner: "sam", asked: "Is the export safe to ship?", note: "Built and checked", round: 1, cap: 3, atCap: false, stateVersion: 4,
@@ -70,6 +70,20 @@ describe("a ticket at a person's stage", () => {
     expect(buttons(draw(staged({ round: 3, atCap: true }), true))).toEqual([["Approve", "outline"], ["Send back to Build…", "outline"], ["Allow one more round", "outline"]]);
     expect(buttons(draw(staged({ atCap: true, decisions: [] }), true))).toEqual([["Allow one more round", "default"]]);
     expect(draw(staged({ round: 2 }), true)).not.toContain("Allow one more round");
+  });
+
+  it("has a filled button and a key only for what is alone in what it does", () => {
+    const keys = (html: string) => [...html.matchAll(/<button\b[^>]*data-stage-press="([a-z]+)"[^>]*>([\s\S]*?)<\/button>/g)].map(([, key, words]) => [key, words]);
+    const merged = { outcome: "merged", label: "Record merged", back: false };
+    const mergedFirst = draw(staged({ decisions: [merged, APPROVE, SEND_BACK] }), true);
+    expect(buttons(mergedFirst)).toEqual([["Record merged", "outline"], ["Approve", "default"], ["Send back to Build…", "outline"]]);
+    expect(keys(mergedFirst)).toEqual([["approve", "Approve"], ["back", "Send back to Build…"]]);
+    const several = [merged, { outcome: "ship", label: "Approve as ship", back: false }, { outcome: "stage", label: "Approve as stage", back: false }, SEND_BACK, { ...SEND_BACK, outcome: "redo", label: "Send back to Plan" }];
+    const none = draw(staged({ decisions: several }), true);
+    expect(new Set(buttons(none).map(([, variant]) => variant))).toEqual(new Set(["outline"]));
+    expect(keys(none)).toEqual([]);
+    // One more round is a button of its own, and no key's.
+    expect(keys(draw(staged({ atCap: true, decisions: [] }), true))).toEqual([]);
   });
 
   it("counts the findings nobody classified, unless a gate already says so", () => {

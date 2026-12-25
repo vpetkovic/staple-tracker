@@ -5,7 +5,7 @@
  * a field that opens in the row. Nothing is published from here: Review in Flows goes to where it is.
  */
 import { Check, Circle, CircleHelp } from "lucide-react";
-import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { LinkGlyph } from "@/integrations/parts";
@@ -123,10 +123,14 @@ function NoteForm({ label, required, hint, verb, busy, tabIndex, onSend, onCance
 }
 
 /** The button that opened a form has the focus again once the form is put away. */
-function useNoteForm(): { open: boolean; opener: Ref<HTMLButtonElement>; show: () => void; hide: () => void } {
+function useNoteForm(): { open: boolean; show: (event: MouseEvent<HTMLButtonElement>) => void; hide: () => void } {
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
-  return { open, opener, show: () => setOpen(true), hide: () => { setOpen(false); opener.current?.focus(); } };
+  return {
+    open,
+    show: (event) => { opener.current = event.currentTarget; setOpen(true); },
+    hide: () => { setOpen(false); opener.current?.focus(); },
+  };
 }
 
 const GATE_MARK = { met: { icon: Check, words: "met" }, missing: { icon: Circle, words: "not met" }, unverifiable: { icon: CircleHelp, words: "not verified" } } as const;
@@ -166,9 +170,11 @@ function PullRequest({ pr, tabIndex }: { pr: AttentionStage["pullRequests"][numb
 }
 
 export function StageInPlace({ id, row, stage, busy, tabIndex, handlers }: Opened & { stage: AttentionStage }) {
-  const { open, opener, show, hide } = useNoteForm();
+  const { open, show, hide } = useNoteForm();
   const [back, setBack] = useState<StageDecision | null>(null);
-  const lead = stage.decisions.find((decision) => !decision.back);
+  // Only what is alone in what it does is filled, or has a key.
+  const lead = stage.decisions.find(({ approves }) => approves);
+  const backs = stage.decisions.filter((decision) => decision.back);
   const press = (event: { currentTarget: HTMLElement }, act: () => void) => {
     if (busy) return;
     // The row can stay with this button gone from it: the focus is the row's, which outlives both.
@@ -183,7 +189,7 @@ export function StageInPlace({ id, row, stage, busy, tabIndex, handlers }: Opene
         facts={
           <>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span>{stage.version === null ? stage.flow : `${stage.flow} · v${stage.version}`}</span>
+              <span>{`${stage.flow} · v${stage.version}`}</span>
               <span className="inline-flex items-center gap-1.5 font-medium text-[var(--status-task-in_review)]" title={`Waits on ${stage.owner}`}>
                 <span aria-hidden className="size-1.5 rounded-full bg-current" />
                 {stage.name}
@@ -213,18 +219,17 @@ export function StageInPlace({ id, row, stage, busy, tabIndex, handlers }: Opene
             {stage.decisions.map((decision) => (
               <Button
                 key={decision.outcome}
-                ref={decision.back ? opener : undefined}
                 // One filled button at a time: the note's own, while it is open.
                 variant={decision === lead && !open && !stage.atCap ? "default" : "outline"}
                 size="sm"
                 tabIndex={tabIndex}
                 aria-disabled={busy || undefined}
                 aria-expanded={decision.back ? open && back === decision : undefined}
-                data-stage-press={decision === lead ? "approve" : decision.back ? "back" : undefined}
+                data-stage-press={decision === lead ? "approve" : backs.length === 1 && decision.back ? "back" : undefined}
                 onClick={(event) => {
                   if (!decision.back) return press(event, () => handlers.decide?.(row, decision));
                   setBack(decision);
-                  show();
+                  show(event);
                 }}
                 className={cn(ACTION, open && back === decision && "bg-surface-selected")}
               >
@@ -232,7 +237,7 @@ export function StageInPlace({ id, row, stage, busy, tabIndex, handlers }: Opene
               </Button>
             ))}
             {stage.atCap ? (
-              <Button variant={lead ? "outline" : "default"} size="sm" tabIndex={tabIndex} aria-disabled={busy || undefined} data-stage-press={lead ? undefined : "approve"} onClick={(event) => press(event, () => handlers.allowRound?.(row))} className={ACTION}>
+              <Button variant={stage.decisions.length ? "outline" : "default"} size="sm" tabIndex={tabIndex} aria-disabled={busy || undefined} onClick={(event) => press(event, () => handlers.allowRound?.(row))} className={ACTION}>
                 Allow one more round
               </Button>
             ) : null}
@@ -256,7 +261,7 @@ export function StageInPlace({ id, row, stage, busy, tabIndex, handlers }: Opene
 }
 
 export function ProposalInPlace({ id, row, proposal, allWorkspaces, busy, tabIndex, handlers }: Opened & { proposal: AttentionProposal; allWorkspaces: boolean }) {
-  const { open, opener, show, hide } = useNoteForm();
+  const { open, show, hide } = useNoteForm();
   return (
     <Place id={id} label={`${proposal.flow}: ${row.title}`}>
       <Split
@@ -264,7 +269,7 @@ export function ProposalInPlace({ id, row, proposal, allWorkspaces, busy, tabInd
           <>
             {proposal.note ? <Said>{proposal.note}</Said> : null}
             <ul role="list" aria-label="What it changes" className="m-0 flex list-none flex-col gap-1 p-0">
-              {proposal.changes.map((change) => <li key={change} className="wrap-anywhere">{change}</li>)}
+              {proposal.changes.map((change, index) => <li key={index} className="wrap-anywhere">{change}</li>)}
             </ul>
             {proposal.stale ? <p className="m-0 text-[var(--plain-tight-fg)]">Another version was published since. It goes into a draft before it can be published.</p> : null}
           </>
@@ -274,7 +279,7 @@ export function ProposalInPlace({ id, row, proposal, allWorkspaces, busy, tabInd
             <Button variant={open ? "outline" : "default"} size="sm" asChild className={ACTION}>
               <a href={proposalHref(row.workspace, proposal, allWorkspaces)} tabIndex={tabIndex}>Review in Flows</a>
             </Button>
-            <Button ref={opener} variant="outline" size="sm" tabIndex={tabIndex} aria-expanded={open} onClick={show} className={cn(ACTION, open && "bg-surface-selected")}>Dismiss…</Button>
+            <Button variant="outline" size="sm" tabIndex={tabIndex} aria-expanded={open} onClick={show} className={cn(ACTION, open && "bg-surface-selected")}>Dismiss…</Button>
           </>
         }
       />
