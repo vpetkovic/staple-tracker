@@ -85,7 +85,7 @@ export function TestResults({ editor, test: { last, running, savedFirst, refusal
           <SelectContent>{TEST_SPANS.map((each) => <SelectItem key={each.days} value={String(each.days)}>Finished on this flow · {each.label}</SelectItem>)}</SelectContent>
         </Select>
         <Button type="button" variant="outline" className="h-8 min-h-0 shrink-0 gap-1.5 px-2.5 text-body" disabled={running} onClick={() => run()}>
-          {running ? <LoaderCircle aria-hidden className="size-3.5 animate-spin motion-reduce:animate-none" /> : <RotateCcw aria-hidden className="size-3.5" />}{running ? "Testing" : editor.unsaved ? "Save and test" : "Run again"}
+          {running ? <LoaderCircle aria-hidden className="size-3.5 animate-spin motion-reduce:animate-none" /> : <RotateCcw aria-hidden className="size-3.5" />}{running ? "Testing" : "Run again"}
         </Button>
       </div>
       {behind}
