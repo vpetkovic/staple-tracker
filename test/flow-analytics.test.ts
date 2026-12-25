@@ -166,6 +166,20 @@ describe("the figures", () => {
     expect(read(world).stages).toMatchObject([{ name: "Build", medianHours: 10, medianAgentHours: 3 }]);
   });
 
+  it("count at most twelve hours of one attempt, whatever its pauses", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = world.claim("Export the report");
+    at(5);
+    world.store.recordAttemptEvent(ticket.id, "pause", "bot", { reason: "operator" });
+    at(6);
+    world.store.recordAttemptEvent(ticket.id, "resume", "bot", {});
+    at(40);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    expect(read(world).stages).toMatchObject([{ name: "Build", medianHours: 40, medianAgentHours: 12 }]);
+  });
+
   it("count what gates refused by gate, of the outcomes each held", async () => {
     const world = new World("orchard", "APP");
     world.publish(withStage("build", { gates: [{ kind: "worklog-current", fields: {} }, { kind: "branch-set", fields: {} }] }));

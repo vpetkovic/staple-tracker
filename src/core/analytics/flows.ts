@@ -22,7 +22,7 @@ import { flowBlock } from "../flows/registry.js";
 import { StapleError } from "../types.js";
 import type { AnalyticsWorkspaceRef, FlowCapRow, FlowGateRow, FlowMoveRow, FlowsReport, FlowStageTime, FlowWaitingRow } from "./contract.js";
 import type { FlowLine, FlowRows, FlowTicket, FlowVersionRow, Span } from "./flow-rows.js";
-import { ANALYTICS_DEFINITIONS, bucketKey, quantileOf, resolvePeriodOver, round2, type AnalyticsQuery } from "./metrics.js";
+import { bucketKey, quantileOf, resolvePeriodOver, round2, type AnalyticsQuery } from "./metrics.js";
 
 export interface FlowsQuery extends Omit<AnalyticsQuery, "rules"> {
   /** `<workspace>:<flow id>`; absent for every flow. */
@@ -109,13 +109,13 @@ function walk(ticket: FlowTicket, stageAt: StageAt): Walk {
   return { visits, since: (here as { from: number } | null)?.from ?? null, finish };
 }
 
-/** Milliseconds of `[from, to)` in which any of `work` was under way. An attempt counts for its first 12 hours, as on the other lenses. */
+/** Milliseconds of `[from, to)` in which any of `work` was under way. */
 function workedWithin(work: readonly Span[], from: number, to: number): number {
   let worked = 0;
   let upTo = from;
   for (const [start, end] of [...work].sort((a, b) => a[0] - b[0])) {
     const begin = Math.max(start, upTo);
-    const stop = Math.min(end, to, start + ANALYTICS_DEFINITIONS.attemptCapHours * HOUR);
+    const stop = Math.min(end, to);
     if (stop <= begin) continue;
     worked += stop - begin;
     upTo = stop;

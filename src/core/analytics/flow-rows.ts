@@ -15,6 +15,7 @@ import { evaluateIssue, EVIDENCE_TRANSITIONS, type IssueFacts } from "../telemet
 import { attemptsOfIssues, isWorkerAttempt, type AttemptRecord, type AttemptTransition } from "../telemetry/attempt-records.js";
 import { effectiveEnd, pausesOf } from "../telemetry/effort.js";
 import { readableFlow } from "../ticket-flow.js";
+import { ANALYTICS_DEFINITIONS } from "./metrics.js";
 
 /** `[from, to)`, in epoch milliseconds. */
 export type Span = readonly [from: number, to: number];
@@ -59,7 +60,7 @@ export interface FlowTicket {
   readonly round: number;
   /** In the order they happened: `state_version` says, because the clocks of two devices may not agree. */
   readonly lines: readonly FlowLine[];
-  /** When its agents were at work on it, pauses left out. */
+  /** When its agents were at work on it, pauses left out, at most `attemptCapHours` of one attempt. */
   readonly work: readonly Span[];
 }
 
@@ -173,12 +174,19 @@ function readWork(db: DatabaseSync, issues: readonly IssueRow[]): Map<string, Sp
       ].sort();
       const { end } = effectiveEnd(attempt, moves, evidence, evaluation.get(attempt.id), facts, held[index + 1]?.startedAt ?? null);
       if (end <= attempt.startedAt) return;
+      // A session left open does not count for longer here than on the other lenses.
+      let left = ANALYTICS_DEFINITIONS.attemptCapHours * 3_600_000;
+      const worked = (from: number, to: number): void => {
+        const stop = Math.min(to, from + left);
+        left -= stop - from;
+        if (stop > from) push(out, row.id, [from, stop]);
+      };
       let from = Date.parse(attempt.startedAt);
       for (const [pausedFrom, pausedTo] of pausesOf(moves, attempt.startedAt, end)) {
-        push(out, row.id, [from, Date.parse(pausedFrom)]);
+        worked(from, Date.parse(pausedFrom));
         from = Date.parse(pausedTo);
       }
-      push(out, row.id, [from, Date.parse(end)]);
+      worked(from, Date.parse(end));
     });
   }
   return out;

@@ -22,7 +22,7 @@ READS.add('/api/queue');
 // Settings → Labs shows the unified workflow this demo turns on; switching it stays a write, refused.
 READS.add('/api/labs');
 for (const path of ['/api/overlaps', '/api/sources/detect', '/api/sources/change', '/api/source-repositories', '/api/flow-gates/check', '/api/retractable']) READS.add(path);
-for (const path of ['/api/analytics', '/api/analytics/roi', '/api/analytics/roi/tickets', '/api/analytics/cost-model']) READS.add(path);
+for (const path of ['/api/analytics', '/api/analytics/flows', '/api/analytics/roi', '/api/analytics/roi/tickets', '/api/analytics/cost-model']) READS.add(path);
 
 interface Session {scenario: DemoScenario; store: WorkspaceStore; ui: UiHandle; port: number; dir: string; seen: number; busy: boolean; actions: string[]}
 export async function createSession(root: string, revision = 0): Promise<Session> {
