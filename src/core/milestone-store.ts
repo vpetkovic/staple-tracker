@@ -1437,9 +1437,9 @@ export class MilestoneStore {
       const parsed = parseEvidence(value, !!portable);
       if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") continue;
       if (parsed.kind === "attachment") {
-        if (!this.store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!)) {
-          throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
-        }
+        const file = this.store.stmt("SELECT issue_id FROM attachments WHERE id = ?").get(parsed.target!) as { issue_id: string } | undefined;
+        if (!file) throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
+        this.store.liveTarget(file.issue_id);
         continue;
       }
       if (parsed.kind === "ticket" && portable) {
@@ -1453,6 +1453,7 @@ export class MilestoneStore {
       this.assertLocalRef(parsed.ref!);
       const issue = this.evidenceIssue(parsed.ref!);
       if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
+      this.store.liveTarget(issue.id);
       if (parsed.kind === "document" && !this.store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
         throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
       }
