@@ -94,6 +94,8 @@ describe("the lines between them", () => {
     expect(exit.label).toBe("round cap");
     expect(Math.min(...points(exit.path).map(([, y]) => y))).toBeLessThan(0);
     expect(points(edge(laid, "review", "approval").path).every(([, y]) => y === 22)).toBe(true);
+    const alone = layoutFlow({ ...oneLine, stages: oneLine.stages.map((each) => (each.id === "review" ? { ...each, outcomes: [path("escalate", "approval")] } as StageBlock : each)) });
+    expect(Math.min(...points(edge(alone, "review", "approval", "exit").path).map(([, y]) => y))).toBeLessThan(0);
   });
 
   it("takes a way past a stage over it, and one to an end below under the lane back", () => {

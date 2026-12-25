@@ -154,8 +154,8 @@ describe("a ticket's trail", () => {
     await recordOutcome(store, id, { outcome: "done", note: "Built it" }, by("bot"));
     wait(5);
     await recordOutcome(store, id, { outcome: "pass" }, by("bot"));
-    await expect(recordOutcome(store, id, { outcome: "pass" }, by("bot"))).rejects.toThrow(/refused/);
     const record = recordReview(store, id, { verdict: "changes", reviewer: "Reviewer", findings: 2 }, "critic", claude("critic"));
+    await expect(recordOutcome(store, id, { outcome: "pass" }, by("bot"))).rejects.toThrow(/refused/);
     recordFinding(store, id, { review: record.id, number: 1, disposition: "fix-here", note: "Totals are off by one" } as any, "bot", claude("builder"));
     const filed = store.createIssue({ title: "Later" });
     recordFinding(store, id, { review: record.id, number: 2, disposition: "follow-up", ticket: filed.identifier, note: "Dates need a zone" } as any, "bot", claude("builder"));
@@ -169,7 +169,8 @@ describe("a ticket's trail", () => {
     const [built, , refused, changes] = trail.steps;
     expect(built).toMatchObject({ session: sessionStamp(claude("builder")).session, note: "Built it", checks: [{ command: "npm test", exitCode: 0 }], gates: [{ label: "Worklog current", state: "met" }], person: false });
     expect(trail.steps[1]!.startedAt).toBe(built!.at);
-    expect(refused!.gates.filter(({ state }) => state !== "met").map(({ label }) => label)).toContain("Review recorded");
+    expect(refused!.gates.filter(({ state }) => state !== "met").map(({ label }) => label)).toEqual(["A pass from every reviewer"]);
+    // The review it was refused over is told where it was taken.
     expect(refused).toMatchObject({ findings: [], reviews: [] });
     expect(changes!.reviews).toMatchObject([{ reviewer: "Reviewer", session: sessionStamp(claude("critic")).session, verdict: "changes", findings: 2 }]);
     expect(changes!.findings.map(({ number, disposition, ticket, note }) => [number, disposition, ticket, note])).toEqual([
