@@ -326,6 +326,11 @@ it("drops a ticket its own workspace voided, and refuses to tie anything new to 
   ms.markCriterion(goal, 1, { verdict: "met", evidence: [item.identifier] }, "sam");
   expect(checkpoint().evidence).toMatchObject([{ status: "in_progress" }]);
   expect(referenceCandidate(a.store, item.identifier)?.issue.id).toBe(item.id);
+  const waits = a.store.createIssue({ title: "Waits" });
+  a.store.db.prepare(`INSERT INTO foreign_relations (id, local_issue_id, other_repository_id, other_issue_id, other_identifier, type, created_by, created_at)
+    VALUES ('edge', ?, ?, ?, ?, 'blocks', 'sam', '2026-11-01T00:00:00.000Z')`).run(waits.id, readStoredRepositoryId(other.db), item.id, item.identifier);
+  const blocking = () => (a.store.crossBlockers().get(waits.identifier) ?? []).map((row) => row.identifier);
+  expect(blocking()).toEqual([item.identifier]);
   // As its own workspace leaves it. That void could not reach the reference here.
   other.db.prepare("UPDATE issues SET status = 'cancelled', checkout_agent = NULL, voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE id = ?").run(item.id);
 
@@ -335,6 +340,7 @@ it("drops a ticket its own workspace voided, and refuses to tie anything new to 
   expect(checkpoint().evidence).toMatchObject([{ status: null, holds: false }]);
   expect(milestoneReferences(a.store.db, goal)).toHaveLength(2);
   expect(referenceCandidate(a.store, item.identifier)).toBeNull();
+  expect(blocking()).toEqual([]);
   const second = release(a.store, "Second");
   expect(() => ms.addMember(second, item.identifier, {}, "sam")).toThrow(/is voided in fds/);
   // The leftover is still there to take away.

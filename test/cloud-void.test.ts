@@ -277,6 +277,25 @@ describe("a void one device makes while another works", () => {
     }, 60_000);
   }
 
+  it("sends the blockers it stores, the one its readers leave out too", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    enable(a);
+    const { first, second, waits } = on(a, (store) => {
+      const [first, second, waits] = ["First", "Second", "Waits"].map((title) => store.createIssue({ title }).id) as [string, string, string];
+      store.setBlockedBy(waits, [first, second], "agent");
+      return { first, second, waits };
+    });
+    // Voided on another device, its edge added here meanwhile: hidden, and still a row every device holds.
+    a.db.prepare("UPDATE issues SET status = 'cancelled', voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE id = ?").run(first);
+    voidOn(a, second);
+    await sync(a);
+    expect(a.store.blockersOf(waits)).toEqual([]);
+    const sent = machines.server.ops.filter((op) => op.entity === "relation" && op.entityId === waits).at(-1)!.payload as { blockedBy: string[]; edges: object };
+    expect(sent.blockedBy).toEqual([first]);
+    expect(Object.keys(sent.edges)).toEqual([first]);
+  }, 60_000);
+
   it("says a restore is a reopen, so what it was filed for is its again on every device", async () => {
     const machines = start();
     const a = machines.machine("a");
