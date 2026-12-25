@@ -48,6 +48,10 @@ spent and the estimate.
   Request changes asks for a note, which becomes a comment on the ticket
   ([Approval gates](approval-gates.md)). Once decided, the card says who and
   where: **Gate approved** by Mira Lane · from the card.
+- **Retracted comments** folds away the comments taken back on the ticket: who
+  retracted each, when and why, without its text. While the
+  [Retract mistaken output](configuration.md#labs-experiments) experiment is on,
+  **Restore** brings one back, as you.
 - **Open in Staple** opens the ticket in the [web UI](web-ui.md), at
   `<base>?ws=<workspace>&issue=<REF>`, on the destination
   [Open in Staple](#open-in-staple) picks.
@@ -67,6 +71,16 @@ which you can change. **Undo scaffold** does it as you. When something stops it,
 each reason and has no button. If anything changed since the card was drawn, nothing is written
 and **Read it again** shows it as it is now. The card is part of the `retraction`
 [Labs experiment](configuration.md#labs-experiments).
+
+### Take back an actor's work: `retract_actor`
+
+Everything [one actor wrote in a time window](cli.md#retract-an-actors-work), when an agent tells you
+another one (or it itself) went astray: the records that would be voided, the scaffolds undone, the
+comments retracted and the documents put back, then what others wrote that is hidden with them, what stays, what nothing reverses and how far
+this computer can see. You can change the agent's reason. **Take it back** does all of it as you.
+When something is in the way the card names it, offers to leave standing what may stand, and says what the rest needs first. If
+anything changed since the card was drawn, nothing is written and **Read it again** shows it as it is
+now. The card is part of the `retraction` [Labs experiment](configuration.md#labs-experiments).
 
 ### Progress: `show_progress`
 
@@ -168,7 +182,7 @@ to Staple as it always does; nothing in the conversation authenticates.
 
 The buttons on the card, the queue and the In this thread card do not call the
 tools an agent uses. They call tools only a view can call, `approve_gate_from_view`,
-`request_changes_from_view`, `comment_from_view` and `edit_from_view`, which record
+`request_changes_from_view`, `comment_from_view`, `edit_from_view` and `restore_comment`, which record
 the write under the person on this machine:
 
 1. the name you set with `staple config set humanName "Mira Lane"`

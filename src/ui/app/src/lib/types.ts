@@ -331,6 +331,40 @@ export interface UnscaffoldPreview {
   fingerprint: string;
 }
 
+interface RetractedItem {
+  issueId: string;
+  identifier: string;
+  title: string;
+}
+
+/** What taking one actor's work back does, or did (src/core/actor-retraction.ts `ActorRetractionResult`). */
+export interface ActorRetraction {
+  actor: string;
+  since: string;
+  until: string | null;
+  /** The records left standing, by number. */
+  except: string[];
+  records: Array<RetractedItem & { records: VoidPreview["records"]; others: Array<{ identifier: string; title: string; createdBy: string | null }> }>;
+  scaffolds: Array<RetractedItem & Pick<UnscaffoldPreview, "root" | "subIdeas" | "records" | "removes" | "keeps">>;
+  comments: Array<RetractedItem & { commentId: string; at: string; excerpt: string; warning: string | null }>;
+  documents: Array<RetractedItem & { key: string; revision: number; to: number | null; toAuthor: string | null }>;
+  covered: { comments: number; documents: number };
+  /** Theirs on the tasks of an undone scaffold, which do not come back. */
+  onTasks: { comments: number; documents: number };
+  /** What somebody else, or they at another time, wrote on the records that go. */
+  hidden: Array<RetractedItem & { kind: "comment" | "document" | "file"; what: string; by: string | null; at: string }>;
+  removes: string[];
+  left: Array<RetractedItem & { what: string; why: string }>;
+  changes: { items: Array<{ kind: string; identifier: string | null; title: string | null; count: number; at: string }>; groups: number; total: number; disclosure: string };
+}
+
+/** What `POST /api/retract-actor/preview` answers. */
+export interface ActorRetractionPreview extends ActorRetraction {
+  /** `leave`: leaving it standing clears it. Else `needs` is what has to happen first. */
+  blockers: Array<VoidPreview["blockers"][number] & { leave: boolean; needs: string | null }>;
+  fingerprint: string;
+}
+
 export interface Issue {
   id: string;
   /**
@@ -684,6 +718,12 @@ export interface IssueComment {
   idempotencyKey: string | null;
   deletedAt: string | null;
   createdAt: string;
+}
+
+/** A comment taken out of what agents read: `deletedAt` says when. */
+export interface RetractedComment extends IssueComment {
+  retractedBy: string | null;
+  retractionReason: string | null;
 }
 
 export interface IssueDocumentMeta {
@@ -1583,8 +1623,8 @@ export interface IssueDetail {
   comments: IssueComment[];
   commentPage?: { total: number; before: number };
   documents: IssueDocumentMeta[];
-  /** What was retracted here. Absent when nothing was, and from an older server. */
-  retracted?: { documents: RetractedDocument[] };
+  /** What was retracted here, which no agent's read carries. Absent when nothing was, and from an older server. */
+  retracted?: { comments: RetractedComment[]; documents: RetractedDocument[] };
   /** File metadata. Empty when the ticket has no files. The bytes are a separate request. */
   attachments: IssueAttachment[];
   /** The instructions that reach this issue, nearest first: its own, its parents', its milestone's. */
@@ -1876,6 +1916,10 @@ export type ActionPayload =
   /** Retract a document, and bring a retracted one back (`core/document-retraction.ts`). */
   | { type: "doc_retract"; key: string; baseRevision: number; reason: string }
   | { type: "doc_unretract"; key: string; baseRevision: number; reason?: string }
+  /** Take a mistaken comment out of what agents read, or give it back. Refused while the `retraction` experiment is off. */
+  /** `acknowledgeGate`: the person was warned that a gate decision the comment may record stands. */
+  | { type: "comment_retract"; commentId: string; reason: string; acknowledgeGate?: boolean }
+  | { type: "comment_restore"; commentId: string }
   /**
    * Create a task from the page (U5). The only action with no `ref` — there is no
    * issue yet — which is why `action()`'s target type in lib/api.ts makes `ref`

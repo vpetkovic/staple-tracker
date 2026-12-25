@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 // claim's scope without this file acquiring a dependency on the cloud layer at
 // runtime, and without the cycle `scope.js -> repo-identity.js -> types.js`.
 import type { ClaimLease, ClaimScope } from "./cloud/lease-store.js";
+import type { RetractedDocument } from "./document-retraction.js";
 // Re-exported so a consumer of `ClaimActivity` can name the types of its own
 // fields from the same module it got the interface from, rather than having to
 // know that the scope vocabulary happens to live in the cloud layer.
@@ -1054,8 +1055,29 @@ export interface IssueComment {
   body: string;
   /** Retry token, unique per issue: a repeat replays this comment (see store.addCommentResult). */
   idempotencyKey: string | null;
+  /** When it was retracted (`staple comment retract`): set only on a comment a read asked for by naming retracted ones. */
   deletedAt: string | null;
   createdAt: string;
+}
+
+/** A comment taken out of what agents read: who retracted it and why; `deletedAt` says when. */
+export interface RetractedComment extends IssueComment {
+  retractedBy: string | null;
+  retractionReason: string | null;
+}
+
+/** The retractions on one issue without the words taken back: a count, and the newest few. */
+export interface RetractedCommentNotes {
+  total: number;
+  latest: Array<{ id: string; author: string; at: string; retractedBy: string | null; retractedAt: string; reason: string | null }>;
+}
+
+/** What was retracted on one issue, by type: what `show --retracted` lists. */
+export interface RetractedOutput {
+  /** The newest retraction first. */
+  comments: RetractedComment[];
+  /** By key. */
+  documents: RetractedDocument[];
 }
 
 export interface IssueDocumentMeta {

@@ -113,7 +113,7 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple update <ref> --paths p1,p2` | Replace the list for [overlap checks](#file-overlaps). Pass `--paths ""` to clear it. |
 | `staple new <title> --found-in R [--blocks [S]]` | File a review finding. `--found-in R` records the ticket it was found in: `staple show` lists it under that ticket's findings and names R as its found-in ticket. `--blocks` also makes it a blocker of R, in the same write; `--blocks S` blocks S instead (an identifier such as `APP-1`), which must be R's parent, an ancestor or its milestone. A finding is a blocker while it blocks one of those, and a follow-up otherwise. Blocking a finished ticket is refused, naming the open parent or milestone to block instead. |
 | `staple ls` | List open tickets. `--status s1,s2`, `--kind k`, `--assignee A`, `-q text`; `--all` includes finished ones. `--voided` lists the [voided](#void-a-mistake) ones instead. |
-| `staple show <ref> [--comments-before N] [--retracted]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). `--retracted` also lists what was [retracted](#take-a-document-back) on the ticket, with who, when and why (`retracted` in `--json`); without it nothing retracted shows. |
+| `staple show <ref> [--comments-before N] [--retracted]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). `--retracted` also lists what was retracted on the ticket, [comments](#retract-a-mistaken-comment) and [documents](#take-a-document-back), with who, when and why (`retracted` in `--json`); it works whether or not the experiment is on. |
 | `staple tree [ref]` | Tickets as a tree under their epics. `--voided` shows the voided ones instead. |
 | `staple board` | A kanban board in the terminal. `--voided` as for `tree`. |
 | `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. `--voided` lists what was voided instead. |
@@ -131,6 +131,9 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple branch <ref> [<name>] [--base <sha>]` | The branch a ticket is worked on, its base commit and every pull request linked to it, each with its state (draft, open, merged or closed) and checks. With `<name>` it records the branch; record it at checkout. A changed branch drops the old base unless `--base` comes with it; `--clear` forgets the field. While the field is empty, an existing `Branch pointer: ... branch <name>, base <sha>` comment answers. `--discover` looks for the pull requests whose head is the branch in the GitHub repositories mapped to the workspace, through the local `gh`, and links them; the web UI's poll does the same every two minutes. A merged pull request never finishes the ticket: the output suggests `staple done` instead. See [Provider integrations](integrations.md#pull-requests-for-a-tickets-branch). |
 | `staple checkpoint <ref> [--done T] [--next T] [--files T] [--branch NAME]` | The handoff in one call. It replaces the ticket's worklog with one new revision whose whole body is `## Done`, `## Next` and `## Files touched`, in that order, and with `--branch` records the branch as `staple branch <ref> <name>` does, in the same write. A second checkpoint replaces the first; the earlier one stays in `staple doc <ref> worklog --revisions`. An omitted section is written as its heading with nothing under it, so a thin handoff shows; write "none" for a section with nothing to report. One section may be `-` to read it from stdin. A blank `--branch` is refused (exit 2). |
 | `staple comment <ref> <text>` | Add a comment. |
+| `staple comment retract <comment-id> --reason <text> [--person]` | [Retract a mistaken comment](#retract-a-mistaken-comment) (experiment). |
+| `staple comment restore <comment-id> --person` | Bring a retracted comment back (experiment). |
+| `staple retract --actor A --since T [--until T]` | Take back everything one actor wrote in a time window. Without `--confirm` it is a preview. See [Retract an actor's work](#retract-an-actors-work) (experiment). |
 | `staple doc <ref> <key> --put <file>` | Store a document on a ticket (a plan, a worklog). Without `--put` it prints the latest; `--revisions` lists the history. `--instructions` makes it an [instruction document](runs.md#instructions-for-everything-in-scope), handed to every ticket beneath `<ref>`; `--no-instructions` turns that off. |
 | `staple doc <ref> <key> --revert N --reason R` | Go back to revision N, or `--retract` the whole document, or `--restore` a retracted one. See [Take a document back](#take-a-document-back). |
 | `staple instructions <ref> [--run <id>]` | The instructions that apply to a ticket, nearest first: its own, its parents', its milestone's, then the run's. |
@@ -245,6 +248,89 @@ are the person's to take back. The documents a plan writes itself (`breakdown`, 
 
 Turning the experiment off keeps what is retracted out of sight. `staple show --retracted` works
 either way.
+
+### Retract an actor's work
+
+An agent misread its brief and left a trail: tickets, comments, rewritten documents, a scaffold.
+`staple retract` takes back everything one actor wrote in a time window, in one write. It is part of
+the same Labs experiment (`staple labs on retraction --person`) and it is yours to do.
+
+```bash
+staple retract --actor codex-2 --since 2h                # what it would take; nothing written, exit 2
+staple retract --actor codex-2 --since 2026-12-20T10:00:00Z --until 2026-12-20T12:00:00Z
+staple retract --actor codex-2 --since 2026-12-20T10:00:00.000Z --confirm 3f9a1c07d2e84b65 \
+  --reason "it misread the brief" --person               # take all of it back
+```
+
+`--actor` is the name on the work, exactly. `--since` and `--until` take an ISO-8601 instant with a
+zone, or a duration back from now (`90m`, `2h`, `3d`); both ends are in the window, and without
+`--until` it is still open. The preview ends with the command that confirms it, its window written as
+instants.
+
+- **What is taken back, each by its own inverse.** A record they created is
+  [voided](#void-a-mistake), with everything under it. A scaffold they confirmed is
+  [undone](plan.md#undo-a-scaffold). A comment they wrote is [retracted](#retract-a-mistaken-comment).
+  A document whose current revision is theirs goes [back](#take-a-document-back) to the newest
+  revision that is not from the window, or is retracted when there is none: what somebody else wrote,
+  and what they wrote themselves before the window, stays.
+- **What goes along.** Nothing is taken back twice. What is under a voided record, and their comments
+  and documents on it, go out of sight with it and come back with it. Their comments and documents on
+  the tasks of an undone scaffold go with those tasks and do not come back: scaffolding again makes the
+  tasks and their context afresh.
+- **What others lose sight of.** Whatever else is on those records is hidden too: what somebody else
+  filed under them, and the comments, documents and files that are not the actor's from the window. The
+  preview lists all of it under *Also hidden with it*, so read that before you confirm.
+- **What stays, and is named.** A document somebody wrote on since, a comment that records a gate
+  decision, a document the plan writes itself, a milestone, a horizon.
+- **What nothing reverses.** Status moves, claims, dependencies, edits and files on work that stands
+  are listed so you can put them right by hand. The list is read from this device's event log: edits
+  made on another device that a sync does not repeat here, and anything from before this device
+  joined, are not in it, and the output says so.
+- **All or none.** One thing in the way (a ticket that is claimed, started, done, gated, on a branch or
+  linked to an external issue or pull request, or one filed under a scaffold's task, by anybody: it
+  would go with a task that never comes back) refuses the whole write and is named. Move such a ticket
+  out, or leave its scaffold standing. A ticket once
+  started can never be voided, so `--except APP-5,APP-6` leaves records standing, with what is above
+  them; what else the actor wrote on them is still taken back. Cancel those yourself. A scaffold that
+  made one of them stays whole, wherever the task was moved, with the plan and context it wrote. What
+  leaving a record standing would not clear says what it needs instead: a document that must sync
+  first, one on an idea you dropped, or a ticket two devices disagree on.
+- **What you saw is what goes.** `--confirm` takes the preview's fingerprint. If anything in it changed
+  since, nothing is written and the answer is `revision_conflict` (exit 7): preview again. That
+  includes anything anybody did to a record that goes: an edit, a comment, a document, a file.
+- **Undoing it.** There is no batch to restore. Each thing comes back with its own command, which the
+  output prints: `staple void restore`, `staple comment restore`, `staple doc --restore` or
+  `--revert`. A scaffold is made again instead, and a ticket the actor filed on its epic is restored
+  after that, because the idea holds no tickets until then: the printed command has both steps.
+
+`--json` prints the same preview or result. Cross-workspace links live in this computer's hub and are
+removed after the write; one that could not be is a warning.
+
+### Retract a mistaken comment
+
+Part of the [Retract mistaken output](configuration.md#labs-experiments) experiment. While it is
+off, both commands refuse with `feature_off` (exit 22); what was already retracted stays hidden.
+
+`staple comment retract <comment-id> --reason "why"` takes a wrong comment out of what agents
+read: `show`, search, the event feed, the autopilot's review check, the branch a comment names,
+analytics. The history keeps it. `staple show <ref>` prints each comment's id while the experiment is on, and
+`--json` always has it.
+
+- An agent retracts its own comment, on a ticket it holds. Anything else is refused (exit 2)
+  without `--person`, which records the retraction under your `humanName`. Nobody holds an
+  idea, so a comment on one is always a person's to retract.
+- A comment that records a gate approval or a send-back is refused, for a person too: hiding
+  the words would leave the decision standing. Decide the gate again instead.
+- On a ticket that has been through a gate, a comment posted without a retry key may record a
+  decision from before Staple marked them. An agent is refused, and `--person` prints a warning
+  that the decision stands, then retracts it.
+- `staple show <ref> --retracted` lists what was retracted: who, when and why.
+- `staple comment restore <comment-id> --person` brings a comment back as it was. Only a person
+  can.
+
+A retracted comment still counts as activity: the ticket's measured work, its running clock and
+the last sign of life from whoever holds it do not change. It syncs like any other edit, so it is hidden, and can
+be restored, on every device.
 
 ## Planning
 

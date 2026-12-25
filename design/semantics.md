@@ -585,7 +585,8 @@ says what "out of what agents read" means.
   attempt. So is anything with a typed dependency or a source agreement, and anything a
   ticket or a milestone checkpoint of another workspace on this machine depends on, which is
   named. The whole subtree is asked, a record voided on its own before and the work under it
-  included, though that record keeps its own void.
+  included, though that record keeps its own void. One voided on another device and open again
+  here is in the way too: it is in sight, and would stay so under a voided parent.
 - **Nothing writes to it but a restore.** `requireTarget`, the one door every write goes
   through, refuses a voided record, always. So do the writes that never asked it (a
   branch, an external link, a run over it, an overlap decision, evidence that cites it), and
@@ -596,7 +597,7 @@ says what "out of what agents read" means.
   row with that root. Statuses come back, a removed one as where its tickets went; epics
   re-derive. Everything taken out returns where both ends still stand, and the answer names
   what could not. An edge whose other end is voided too passes to that record, and comes back
-  with it. Refused: a scaffolded task whose idea is an idea again, or whose scaffold has been
+  with it. An epic of the plan comes back under the idea it sat under. Refused: a scaffolded task whose idea is an idea again, or whose scaffold has been
   [undone](plan.md#undoing-a-scaffold). That is decided by the generation in the task's origin
   against the idea's `scaffold_generation` (`undoneScaffoldOf`), never by what is voided now.
   Restoring the idea, or the epic scaffolded from it again, passes such tasks over, although they
@@ -740,6 +741,52 @@ refused for everybody (`PlanStore.assertDocumentWrite`).
 with it off, so turning it off never shows a retracted document again. The plain restore of an
 old revision, which takes no reason, predates the experiment and is behind none; it refuses a
 document that is retracted.
+
+### Retracting an actor's work
+
+`src/core/actor-retraction.ts`, the same experiment: everything one actor wrote in a time window,
+taken back in one write. **It is a composition and adds no inverse of its own.** A record they created
+(`issues.created_by`) is voided, a comment (`comments.author`) retracted, a document whose head is
+theirs from the window (`document_revisions.author`) reverted or retracted, a scaffold they confirmed
+undone. There is no batch record: each piece is restored by its own restore, on any device.
+
+- **Found in replicated rows, never in `events`**, so a device that joined from a snapshot finds the
+  same. A scaffold is theirs when every task of the idea's current generation was created by them in the
+  window; one task that was not leaves the scaffold standing and their own tasks are voided one by one.
+  An epic with no task of its own, above sub-ideas scaffolded with it, is told by the `plan` revision
+  that scaffold wrote (`scaffold_promoted`, `scaffoldScope`).
+- **Covered once.** What is under a voided record goes with it, and so do comments and documents on it:
+  they are counted, not taken back again, so a restore of the record brings it back whole. Each root is a
+  void of its own (`VoidStore.writeEach`): `void_root` never names a batch. What they wrote on an undone
+  scaffold's tasks is counted apart (`onTasks`): those tasks are never restored, so it does not come back.
+- **What else is hidden is said** (`hidden`): every comment, document and file on a record that goes that is
+  not theirs from the window.
+- **A document goes back to the newest revision that is not theirs from the window.** A revision by
+  somebody else inside the window stays, and so does their own from before it. When that revision is a
+  retraction, or there is none, the document is retracted.
+- **Left, with why:** a head somebody else wrote since, their own head from after the window, a head that
+  is itself a retraction, the keys the plan layer writes, a comment that records a gate decision, a
+  milestone and a horizon. These have no inverse here and are not in the way.
+- **In the way:** every refusal of the void and unscaffold guards, a document that must sync first, a record
+  two devices disagree on. All are named by record, and any one refuses the write. A record under a
+  scaffold's task is one, whoever filed it, the actor included: voided with that task, no restore would
+  reach it.
+- **Left standing.** `except` names records that stand, one two devices disagree on included. What is above
+  one stands too. A scaffold is one thing they confirmed: when a task it made stands, wherever that was
+  moved, or a record under it does, all of it stands, what it wrote on its epic and tasks with it, and
+  so does what its other tasks sit under now. Each blocker says whether `except` clears it (`leave`), and
+  otherwise what has to happen first (`needs`): a refusal of a document or a comment is about writing to
+  the record, which leaving it standing does not change. A surface offers only what clears.
+- **One transaction.** The window is read again inside the write and compared with the preview's
+  fingerprint, which covers every item and its inverse; each record that goes or is an idea again as it
+  stands (`updated_at`, `status_version`), with every comment, document head and file on it, whoever wrote
+  them; what blocks, what is left and the changes listed. A difference is `revision_conflict`; an empty fingerprint never passes.
+  Order: comments, documents, voids, scaffolds, because an epic that is an idea again takes no document
+  write in every state. The hub is another database, so its links are cut after the commit, best effort.
+- **`changes` is this device's event log** and says so in the answer (`CHANGES_DISCLOSURE`): only the kinds
+  a sync re-emits ([sync.md](sync.md#retractions)) reach another device, and none from before a snapshot.
+  A change made in the same instant as a record that goes is that record's own making, taken back with it.
+- **The person's**, like a void. An agent previews it (`retract_actor`).
 
 ## Duplicate and replay guards
 

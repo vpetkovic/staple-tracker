@@ -94,6 +94,7 @@ interface Row {
   voided_at: string | null;
   void_root: string | null;
   void_prior: string | null;
+  plan_maturity: string | null;
 }
 
 /** One record a void would take, or a restore brought back. */
@@ -172,6 +173,9 @@ export interface VoidSet {
   removes: string[];
   fingerprint: string;
 }
+
+/** One device voided it and another has it open: it is in sight, and would stay so under a voided parent (`voidConflictSql`). */
+export const CONTESTED = "was voided on one device and worked on on another (staple doctor says how to settle it)";
 
 /** What the guards read of the whole subtree at once ({@link VoidStore.problems}). */
 interface Evidence {
@@ -342,6 +346,7 @@ export class VoidStore {
       if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
     } else if (row.checkout_agent !== null) problems.push(`is checked out by ${row.checkout_agent}`);
     else if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
+    if (row.voided_at !== null && !settled && row.kind !== IDEA_KIND) problems.push(CONTESTED);
     if (leaving && row.derived_status === row.status) {
       // A report about its children, who answer for themselves.
     } else if (category === "done") problems.push(`is ${row.status}`);
@@ -470,6 +475,26 @@ export class VoidStore {
     for (const parentId of parents) if (this.row(parentId)!.kind !== IDEA_KIND) this.seam.childLeft(parentId, root.identifier, actor);
   }
 
+  /**
+   * Void a set gathered for several roots, none under another, as that many voids: each root is the
+   * one its own subtree names, so each is restored without the others.
+   */
+  writeEach(set: VoidSet, rootIds: readonly string[], reason: string, actor: string | null, person: PersonDecision): void {
+    const parents = new Map(set.rows.map((row) => [row.id, row.parent_id]));
+    const rootOf = (id: string): string => {
+      let at = id;
+      for (let parent = parents.get(at); !rootIds.includes(at) && parent != null && parents.has(parent); parent = parents.get(at)) at = parent;
+      return at;
+    };
+    const roots = new Map(set.rows.map((row) => [row.id, rootOf(row.id)]));
+    for (const rootId of rootIds) {
+      const mine = (id: string): boolean => roots.get(id) === rootId;
+      const rows = set.rows.filter((row) => mine(row.id));
+      const priors = new Map([...set.priors].filter(([id]) => mine(id)));
+      this.write({ ...set, rows, leaving: [], priors, records: set.records.filter((record) => mine(record.id)) }, rows[0]!, reason, actor, person);
+    }
+  }
+
   /** Each issue whose blocker set these edges changed says so once. */
   private blockersMoved(edges: readonly Edge[], actor: string | null): void {
     const finding = this.store.stmt("SELECT 1 AS hit FROM issues WHERE id = ? AND origin_kind = 'finding'");
@@ -524,7 +549,8 @@ export class VoidStore {
         { identifier: root.identifier, parent: parent.identifier, restore: above.identifier },
       );
     }
-    if (parent !== undefined && parent.kind === IDEA_KIND && !isPlanKind(root.kind)) {
+    // An epic of the plan stands under an idea: a sub-idea scaffolded before the one above it.
+    if (parent !== undefined && parent.kind === IDEA_KIND && !isPlanKind(root.kind) && root.plan_maturity === null) {
       throw new StapleError(
         "validation",
         `${root.identifier} "${root.title}" sits under ${displayRef(parent)}, which is an idea ${scaffoldedFromOf(this.db, root) === null

@@ -49,6 +49,7 @@ const SOURCES = {
   PlanStore: "src/core/plan-store.ts",
   VoidStore: "src/core/void-store.ts",
   UnscaffoldStore: "src/core/unscaffold.ts",
+  ActorRetractionStore: "src/core/actor-retraction.ts",
 } as const;
 type StoreName = keyof typeof SOURCES;
 
@@ -78,9 +79,11 @@ const READS: Record<StoreName, readonly string[]> = {
     "readScope", "inScope", "stmt",
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
-    "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage",
+    "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage", "retractedOutput", "retractedCommentNotes", "listIssueEvents",
     "getDocument", "listDocuments", "listDocumentRevisions", "retractedDocuments", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
-    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids", "unscaffolds", "scaffoldUndone",
+    "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget", "liveTarget", "voids", "unscaffolds", "actorRetractions", "scaffoldUndone",
+    // What a comment and a document say to being taken back, asked for a preview.
+    "gateStanding", "takeBackRefusal",
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
     "attempts",
     // The attempt read surfaces: pure reads, which write no stored orphan end either.
@@ -120,7 +123,8 @@ const READS: Record<StoreName, readonly string[]> = {
   // What a void would take, and why it may not.
   // `cutCrossLinks` writes only this machine's hub, after the workspace's own write.
   VoidStore: ["preview", "gather", "cutCrossLinks"],
-  UnscaffoldStore: ["preview"],
+  UnscaffoldStore: ["preview", "scope", "gather"],
+  ActorRetractionStore: ["preview"],
 };
 
 /** A workspace root holding plan files, made once: the plan-file scenarios read it on device A. */
@@ -413,6 +417,23 @@ const SCENARIOS: readonly Scenario[] = [
     run: (w) => {
       w.a.store.addCommentResult(w.ids["Everything"]!, "Once", "alice", "user", { idempotencyKey: "comment-1" } as never);
       w.a.store.addCommentResult(w.ids["Everything"]!, "Once", "alice", "user", { idempotencyKey: "comment-1" } as never);
+    },
+  },
+  {
+    method: "WorkspaceStore.retractComment",
+    name: "retract a comment",
+    run: (w) => {
+      w.a.store.setSetting("labs.retraction", true, "alice", { via: "test" });
+      const comment = w.a.store.addComment(w.ids["Everything"]!, "A mistaken comment", "alice");
+      w.a.store.retractComment(comment.id, { reason: "mistaken", person: { via: "test" } }, "alice");
+    },
+  },
+  {
+    method: "WorkspaceStore.restoreComment",
+    name: "restore a retracted comment",
+    run: (w) => {
+      const [retracted] = w.a.store.retractedOutput(w.ids["Everything"]!).comments;
+      w.a.store.restoreComment(retracted!.id, { person: { via: "test" } }, "alice");
     },
   },
   { method: "WorkspaceStore.putDocument", name: "write a document", run: (w) => void w.a.store.putDocument(w.ids["Everything"]!, "spec", "v1", { author: "alice", title: "Spec" }) },
@@ -920,6 +941,37 @@ const SCENARIOS: readonly Scenario[] = [
       run: (w) => {
         w.a.store.unscaffolds().unscaffold(w.ids[title]!, { reason: "a mistake" }, "vp", PERSON);
         if (index === 1) confirm(w);
+      },
+    };
+  }),
+  // The batch is made of the inverses above, in one mutation: the voids of several roots at once, and an undo inside it.
+  ...(["ActorRetractionStore.retract", "VoidStore.writeEach", "UnscaffoldStore.within"] as const).map((method, index): Scenario => {
+    const [bot, title] = [`stray-agent-${index}`, `Astray ${index}`];
+    return {
+      method,
+      name: `take back everything an actor wrote${["", ", its records under several parents", ", its scaffold too"][index]!}`,
+      prep: (w) => {
+        const { store } = w.a;
+        store.setSetting("labs.retraction", true, "vp", PERSON.person);
+        const kept = issue(w, `Kept from ${bot}`);
+        store.putDocument(kept, "notes", "right", { author: "vp" });
+        store.putDocument(kept, "notes", "wrong", { author: bot });
+        store.addComment(kept, "wrong", bot, "agent");
+        store.createIssue({ title: `Stray of ${bot}`, createdBy: bot });
+        if (index === 0) return;
+        const under = store.createIssue({ title: `Stray child of ${bot}`, parent: kept, createdBy: bot });
+        store.setBlockedBy(kept, [under.id], bot);
+        if (index === 1) return;
+        const plan = store.plan();
+        const { id } = plan.capture({ title, maturity: "shaped", plan: READY_PLAN }, "vp", PERSON);
+        plan.scaffold(id, plan.scaffoldPreview(id).fingerprint, bot, PERSON);
+      },
+      run: (w) => {
+        const window = { actor: bot, since: "2020-01-01T00:00:00Z" };
+        const retractions = w.a.store.actorRetractions();
+        const shown = retractions.preview(window, "vp");
+        expect([shown.records.length, shown.scaffolds.length, shown.comments.length, shown.documents.length, shown.blockers]).toEqual([index === 0 ? 1 : 2, index === 2 ? 1 : 0, 1, 1, []]);
+        retractions.retract(window, { reason: "it went astray", expect: shown.fingerprint }, "vp", PERSON);
       },
     };
   }),

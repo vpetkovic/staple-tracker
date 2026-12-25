@@ -58,12 +58,14 @@ const refs = {
   rereadFails: "",
   /** An epic with a pending gate nobody decides: the layout and keyboard checks read it. */
   pending: "",
+  /** A task with a comment retracted on it, the experiment on. */
+  retracted: "",
   /** A todo task nobody holds, for checkout_task. */
   free: "",
   /** A done task: its criteria read as met. */
   finished: "",
   /** A task whose `notes` were retracted. */
-  retracted: "",
+  retractedDocument: "",
 };
 
 async function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
@@ -129,15 +131,19 @@ beforeAll(async () => {
     s.gateIssue(epic.identifier, { owner: "reviewer", comment: "Ready for review." }, "pat");
     refs[role] = epic.identifier;
   }
+  s.setSetting("labs.retraction", true, "reviewer", { via: "settings" });
+  refs.retracted = s.createIssue({ title: "Clear the price cache" }).identifier;
+  const wrong = s.addComment(refs.retracted, "The cache is safe to delete.", "pat", "agent");
+  s.retractComment(wrong.id, { reason: "It holds the live prices", person: { via: "cli" } }, "Mira Lane");
   refs.free = s.createIssue({ title: "Show the order summary on phones", status: "todo" }).identifier;
   const finished = s.createIssue({ title: "Add saved cards", acceptanceCriteria: ["Cards are tokenised"] });
   s.checkoutIssue(finished.identifier, "pat");
   s.updateIssue(finished.identifier, { status: "done" }, "pat");
   refs.finished = finished.identifier;
-  refs.retracted = s.createIssue({ title: "Send receipts by email" }).identifier;
+  refs.retractedDocument = s.createIssue({ title: "Send receipts by email" }).identifier;
   s.setSetting("labs.retraction", true, "Mira Lane", { via: "settings" });
-  s.putDocument(refs.retracted, "notes", "Use the old template.", { author: "pat" });
-  s.retractDocument(refs.retracted, "notes", { reason: "The old template is gone.", person: { via: "test" } }, "Mira Lane");
+  s.putDocument(refs.retractedDocument, "notes", "Use the old template.", { author: "pat" });
+  s.retractDocument(refs.retractedDocument, "notes", { reason: "The old template is gone.", person: { via: "test" } }, "Mira Lane");
   ws.store.db.close();
   if (!reason) browser = await chromium.launch();
 }, 60_000);
@@ -190,7 +196,7 @@ describe("the ticket card over MCP", () => {
         branch: { name: "fix/payment-retry", base: "9c41d07", author: "pat" },
         timing: { estimatedSeconds: 3 * 3600 },
         url: `${UI_BASE}?ws=${slug}&issue=${refs.worked}`,
-        actions: { approve: false, requestChanges: false },
+        actions: { approve: false, requestChanges: false, restoreComments: false },
       },
     });
     // The card's snapshot time, which its Refresh reads again.
@@ -207,7 +213,7 @@ describe("the ticket card over MCP", () => {
       ticket: {
         status: { id: "awaiting_approval" },
         gate: { state: "pending", owner: "reviewer", requestedBy: "pat", resolvedBy: null },
-        actions: { approve: true, requestChanges: true },
+        actions: { approve: true, requestChanges: true, restoreComments: false },
       },
     });
   });
@@ -456,7 +462,7 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
   it("lists what was retracted when asked, and Restore brings a document back under the configured humanName", async () => {
     updateConfig(process.env.STAPLE_HOME!, { humanName: "Mira Lane" });
     const client = await connect({ apps: true });
-    const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.retracted, retracted: true }), { theme: "light", width: WIDTH });
+    const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.retractedDocument, retracted: true }), { theme: "light", width: WIDTH });
     try {
       expectPainted(await measurePaint(view), "light", WIDTH);
       const row = view.frame.locator('[data-retracted="notes"]');
@@ -470,7 +476,7 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
       expect((await view.record()).toolCalls).toEqual(["show_ticket", "restore_document"]);
       const now = store();
       try {
-        expect(now.getDocument(refs.retracted, "notes")).toMatchObject({ body: "Use the old template.", author: "Mira Lane" });
+        expect(now.getDocument(refs.retractedDocument, "notes")).toMatchObject({ body: "Use the old template.", author: "Mira Lane" });
       } finally {
         now.db.close();
       }
@@ -505,6 +511,32 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
         now.db.close();
       }
     } finally {
+      await view.context.close();
+    }
+  });
+
+  it("Restore gives a retracted comment back as the person, and never shows its words before", async () => {
+    updateConfig(process.env.STAPLE_HOME!, { humanName: "Mira Lane" });
+    const view = await card(refs.retracted);
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      await view.frame.getByText("Retracted comment").click();
+      const row = view.frame.locator("[data-retracted] li");
+      expect(await row.innerText()).toMatch(/pat's comment · .*Retracted by Mira Lane · .*: It holds the live prices/s);
+      expect(await view.frame.locator("body").innerText()).not.toContain("safe to delete");
+      expect((await view.record()).toolCalls).toEqual([]);
+      await view.frame.locator('[data-action="restore-comment"]').click();
+      await view.frame.getByText("Comment restored. Recorded as Mira Lane.").waitFor();
+      expect(await view.frame.locator("[data-retracted]").count()).toBe(0);
+      expect((await view.record()).toolCalls).toEqual(["restore_comment"]);
+      const now = store();
+      try {
+        expect(now.listComments(refs.retracted).map((comment) => comment.body)).toEqual(["The cache is safe to delete."]);
+      } finally {
+        now.db.close();
+      }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
       await view.context.close();
     }
   });

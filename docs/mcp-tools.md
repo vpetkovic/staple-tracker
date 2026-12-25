@@ -57,6 +57,7 @@ The loop an agent follows, described in
 | `checkpoint` | Write a session's handoff in one call: replace the worklog with `done`, `next` and `filesTouched` as `## Done`, `## Next` and `## Files touched`, and set the branch when `branch` is given. An omitted section is written empty; a second call replaces the first | `staple checkpoint` | yes |
 | `add_comment` | Add a comment | `staple comment` | yes |
 | `list_comments` | A ticket's comments, oldest first | `staple show` | no |
+| `retract_comment` | Take back a comment you wrote that is wrong, with a `reason` ([below](#retract-a-comment)) | `staple comment retract` | yes |
 | `put_document` | Store a plan, worklog or other document on a ticket. `instructions: true` makes it an instruction document for everything beneath the ticket | `staple doc --put` | yes |
 | `get_document` | Read a document, latest or by revision | `staple doc` | no |
 | `list_document_revisions` | Revision history of one document on a ticket, newest revision first; `retracted` marks a revision that retracted it | `staple doc --revisions` | no |
@@ -67,6 +68,7 @@ The loop an agent follows, described in
 | `export_file` | Write one file's bytes to a path | `staple file get` | yes |
 | `remove_file` | Remove a file | `staple file rm` | yes |
 | `void_issue` | Propose voiding a ticket, epic or idea that should never have existed, with your `reason`: what it would take (`preview.records`, `preview.removes`) and every reason it is refused (`preview.blockers`). Writes nothing; the person confirms on the ticket card it draws, in the web UI or with the command. Refused with `feature_off` while the [Labs experiment](configuration.md#labs-experiments) `retraction` is off | `staple void` without `--person` | no |
+| `retract_actor` | Propose taking back everything one actor (`target_actor`) wrote between `since` and `until`, with your `reason`: each thing under its inverse, what stays (`preview.left`), what nothing reverses (`preview.changes`) and what is in the way (`preview.blockers`): `except` leaves standing those with `leave: true`, and `needs` says what the others wait for. Lists hold the first 50 and `preview.counts` them all. Writes nothing; the person takes it back on the card, on the Activity tab or with [`staple retract`](cli.md#retract-an-actors-work). Labs experiment `retraction` | `staple retract` | no |
 | `events_since` | What changed since a point in the event log | `staple events --since` | no |
 | `record_attempt_event` | Report a pause, resume, checkpoint, heartbeat or interruption on the ticket you hold. A heartbeat keeps your claim from reading as silent and stays on this machine | `staple attempt pause` (and `resume`, `milestone`, `heartbeat`, `interrupt`) | yes |
 
@@ -313,7 +315,7 @@ them on or off: that is the person's, in Settings → Labs or with
   return `feature_off`. Existing blockers and contracts still govern pickup.
   Read `get_task` for [the separate reasons](cli.md#start-dependencies).
 - `retraction` applies per workspace. While it is off, `void_issue`, `unscaffold_idea`,
-  `revert_document`, `retract_document` and the buttons of their cards return `feature_off`. What is retracted stays out of `get_task` and every
+  `retract_actor`, `revert_document`, `retract_document` and the buttons of their cards return `feature_off`. What is retracted stays out of `get_task` and every
   other read whether it is on or off; `get_task` with `retracted: true` lists it, with who, when
   and why.
 - `unifiedWorkflow` changes how the person's web UI
@@ -339,6 +341,7 @@ an agent calls them.
 | `show_ticket` | One ticket as a card: status, criteria, gate, attempt, branch, time, its own pull requests, a parent's subtree pull requests, and a link to it. `retracted: true` adds what was retracted on it, with Restore for the person | `ui://staple/ticket` | no |
 | `void_issue` | The same card with what voiding the ticket would take, your reason and a Void button | `ui://staple/ticket` | no |
 | `unscaffold_idea` | What undoing an idea's scaffold would take and leave, your reason and an Undo scaffold button | `ui://staple/unscaffold` | no |
+| `retract_actor` | Everything one actor wrote in a time window under its inverse, what stays and what nothing reverses, your reason and a Take it back button | `ui://staple/retract` | no |
 | `show_progress` | One ticket's current attempt: its milestones, time against the estimate, last activity | `ui://staple/progress` | no |
 | `show_queue` | The pickup queue in lanes: Ready in pickup order, Gated with the owner, In progress with who holds what | `ui://staple/queue` | no |
 | `show_thread` | What this conversation follows as the In this thread card: decisions and blockers, what changed since the last read, the rest; track, stop tracking, mark read and open items inside the card | `ui://staple/thread` | no (an item's first read records its baseline on this machine) |
@@ -358,7 +361,7 @@ HTML file with nothing to download, shipped inside `staple-cli`. A tool names it
 
 ### Buttons in a view
 
-Approve, Request changes, Void and Restore on the ticket card, Undo scaffold on the undo card,
+Approve, Request changes, Void and Restore on the ticket card, Undo scaffold on the undo card, Take it back on the retract card,
 Approve on the queue view, Approve, Request changes, Comment and Edit in the In this thread card, and Open in Staple's Remember on
 this machine call tools that only a view may call. They declare MCP Apps
 `_meta.ui.visibility: ["app"]`, so a
@@ -374,7 +377,9 @@ tool list.
 | `void_from_view` | Void `ref` and everything under it as the person, for the `reason` they left, if nothing changed since the preview `expect` names | Void on the card `void_issue` draws | yes |
 | `restore_from_view` | Restore a voided `ref`, with everything voided with it, as the person; `notes` says what could not come back | Restore on a voided ticket's card | yes |
 | `unscaffold_from_view` | Undo the scaffold of `ref` as the person, for the `reason` they left, if nothing changed since the preview `expect` names | Undo scaffold on the card `unscaffold_idea` draws | yes |
+| `retract_actor_from_view` | Take back everything `target_actor` wrote in the window, all of it or none, as the person, for the `reason` they left, if nothing changed since the preview `expect` names | Take it back on the card `retract_actor` draws | yes |
 | `restore_document` | Bring a retracted document back as it last read, as the person. Labs experiment `retraction` | the card's Restore beside a retracted document (`view`: `ticket_card`), on a card shown with `retracted: true` | yes |
+| `restore_comment` | Bring the retracted comment `comment_id` back as the person | the ticket card's Restore (`view`: `ticket_card`) | yes |
 | `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
 A gate decision may name the gate it saw (`expected_gate_state`, and with it
@@ -391,7 +396,7 @@ that is unset, never under `STAPLE_AGENT`. The comment they write is the person'
 type `user`) and names the view, for example "Approved by Mira Lane from the ticket card.",
 and the `gate_approved` or `gate_changes_requested` event carries `via`. `show_ticket` reports
 the decision as `ticket.decision` (`by`, `via`), and its text says "from the ticket card".
-A comment, an edit, a void, an undone scaffold or a restore has no gate owner to fall back on, so it is refused until
+A comment, an edit, a void, an undone scaffold, an actor's work taken back or a restore, of a comment too, has no gate owner to fall back on, so it is refused until
 `humanName` is set; the comment is the person's words as written, and its `comment_added` event, like an edit's
 `issue_edited` event, carries `via`. In a host that draws no card, the person restores a document
 with `staple doc <ref> <key> --restore --person`, or on the Documents tab in the web UI.
@@ -402,6 +407,26 @@ itself, with no `via`.
 The client enforces the visibility, not staple: the server cannot tell a view's call from
 an agent's. A client that ignores `visibility` would let an agent call these tools under the
 person's name ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you)).
+
+## Retract a comment
+
+`retract_comment` and `restore_comment` belong to the
+[Retract mistaken output](configuration.md#labs-experiments) experiment, and refuse with
+`feature_off` while it is off. The rules are the CLI's
+([Retract a mistaken comment](cli.md#retract-a-mistaken-comment)): an agent retracts its own
+comment on a ticket it holds, a comment that records a gate decision is refused, and only a
+person restores one. On a ticket that has been through a gate, a comment posted without an
+`idempotency_key` may record a decision, so an agent is refused that one too. An agent that wants a comment back asks the person to run
+`staple comment restore <comment-id> --person` or press **Restore** in the web UI or on the
+ticket card; a client that does not draw the card gets the same instruction in the card's text.
+
+A retracted comment leaves `get_task`, `list_comments`, `list_tasks` with `q`, the ticket and
+progress cards and `thread_snapshot`. In `events_since` its `comment_added` event stays, with
+`preview: null` and `retracted: true`. `get_task` with `retracted: true` adds `retracted.comments`, each with `retractedBy`,
+`retractionReason` and, in `deletedAt`, when. The ticket card counts them and names the newest five without their text.
+`add_comment` with the `idempotency_key` of a comment retracted since answers with that
+comment, `deletedAt` set: it neither comes back nor is posted again. A key starting
+`gate-decision:` is refused: the prefix is reserved for the comment a gate decision writes.
 
 ## Following work in a conversation
 

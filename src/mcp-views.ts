@@ -40,7 +40,7 @@ export const VIEWS: readonly ViewDefinition[] = [
     name: "ticket",
     title: "Ticket card",
     description:
-      "One ticket: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer and estimate against elapsed. Approve and Request changes while a gate is pending (app-only tools, recorded under the person, not the agent); Open in Staple.",
+      "One ticket: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer and estimate against elapsed. Approve and Request changes while a gate is pending, and Restore on a retracted comment (app-only tools, recorded under the person, not the agent); Open in Staple.",
   },
   {
     name: "progress",
@@ -59,6 +59,12 @@ export const VIEWS: readonly ViewDefinition[] = [
     title: "Undo a scaffold",
     description:
       "What undoing an idea's scaffold would take: the tasks it voids, what it takes back and what it leaves, or every reason it cannot. The person changes the reason and confirms (the app-only unscaffold_from_view, recorded under the person, not the agent).",
+  },
+  {
+    name: "retract",
+    title: "Take back an actor's work",
+    description:
+      "Everything one actor wrote in a time window and what taking it back would do: records voided, scaffolds undone, comments retracted, documents put back, what is left and what it cannot reverse, or every reason it cannot. The person changes the reason, leaves out what stands and confirms (the app-only retract_actor_from_view, recorded under the person, not the agent).",
   },
   {
     name: "thread",

@@ -137,7 +137,7 @@ import type {
 } from "./types";
 // Type-only, so the cycle with lib/settings.ts (which imports `getSettings`) is erased.
 import type { SettingExpectOp, SettingOp, WorkspaceSettingsEnvelope } from "./settings";
-import type { LabsReport, LabsWrite, UnscaffoldPreview, VoidPreview } from "./types";
+import type { ActorRetraction, ActorRetractionPreview, LabsReport, LabsWrite, UnscaffoldPreview, VoidPreview } from "./types";
 import type {
   ComputerPolicyAnswer,
   ComputerPolicyInput,
@@ -1254,6 +1254,24 @@ export const previewUnscaffold = (body: { ws: string; ref: string }) => postJson
 /** Undo a scaffold made by mistake, as the preview `expect` names showed it. */
 export const unscaffold = (body: { ws: string; ref: string; reason: string; expect: string; actor?: string }) =>
   postJson<{ warnings: string[] }>("/api/unscaffold", body);
+
+/** Whose work, and from when to when. `until` left out: everything since. `except`: records to leave standing. */
+export interface ActorWindowBody {
+  ws: string;
+  targetActor: string;
+  since: string;
+  until?: string;
+  except?: string[];
+  /** Who takes it back. */
+  actor?: string;
+}
+
+/** Everything one actor wrote in a time window, what taking it back would do, and what is in the way. Writes nothing. */
+export const previewRetractActor = (body: ActorWindowBody) => postJson<ActorRetractionPreview>("/api/retract-actor/preview", body);
+
+/** Take it all back, or none of it, as the preview `expect` names showed it. */
+export const retractActor = (body: ActorWindowBody & { reason: string; expect: string }) =>
+  postJson<ActorRetraction & { warnings: string[] }>("/api/retract-actor", body);
 
 /** Raise a manual source's revision by hand, with a note (`staple source bump`). */
 export const bumpSource = (target: { ws: string; ref: string; message: string; actor?: string }) =>
