@@ -145,6 +145,10 @@ describe("a document taken back while another device writes it", () => {
         }
         expect(on(machine, (store) => store.listDocumentRevisions(epic, "rules").filter((rev) => rev.retracted)), machine.label).toHaveLength(1);
       }
+      // Its event names the number the log gave it, on the device that wrote it and on the other.
+      for (const machine of [a, b]) {
+        expect(events(machine, "document_retracted").map((event) => event.payload.revision), machine.label).toEqual([first === "the retraction" ? 3 : 4]);
+      }
     }, 60_000);
   }
 });
