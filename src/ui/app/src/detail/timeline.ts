@@ -57,6 +57,8 @@ export interface TimelineRevision {
   author: string | null;
   changeSummary: string | null;
   createdAt: string;
+  /** This revision retracted the document; its summary is the reason. */
+  retracted?: boolean;
 }
 
 export type TimelineKind = "comment" | "status" | "blocker" | "revision" | "checkpoint" | "lifecycle";
@@ -124,6 +126,11 @@ export function humanizeStatus(id: string): string {
   const words = id.replace(/_/g, " ").trim();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : id;
 }
+
+/** The events that narrate one document revision each: an ordinary write, or one that takes the document back. */
+const WROTE_A_REVISION: ReadonlySet<string> = new Set(["doc_updated", "document_reverted", "document_retracted", "retraction_restored"]);
+
+const retractedWords = (key: string, reason: string | null): string => `retracted ${key}${reason ? `: ${reason}` : ""}`;
 
 /** An estimate in words: `8 hours`, `90 minutes`, `2½ hours` — the way it was typed, near enough. */
 function estimateWords(seconds: number): string {
@@ -201,6 +208,17 @@ export function describeEvent(
       };
     }
 
+    case "document_reverted":
+    case "document_retracted":
+    case "retraction_restored": {
+      const key = asString(payload.key);
+      const reason = asString(payload.reason);
+      if (key === null) return { kind: "lifecycle", summary: event.kind.replace(/_/g, " ") };
+      if (event.kind === "document_retracted") return { kind: "lifecycle", summary: retractedWords(key, reason) };
+      const summary = event.kind === "document_reverted" ? `reverted ${key} to revision ${String(payload.to)}` : `restored ${key}`;
+      return { kind: "lifecycle", summary: `${summary}${reason ? `: ${reason}` : ""}` };
+    }
+
     // The rest of the log, in words a reader who never saw the event table can follow.
     case "attempt_started":
       return { kind: "lifecycle", summary: "began a work session" };
@@ -267,7 +285,7 @@ export function buildTimeline(input: {
       const commentId = asString(event.payload?.commentId);
       if (commentId) commentMembers.set(commentId, event.member);
     }
-    if (event.kind !== "doc_updated") continue;
+    if (!WROTE_A_REVISION.has(event.kind)) continue;
     const key = asString(event.payload?.key);
     const revision = event.payload?.revision;
     if (!key || typeof revision !== "number") continue;
@@ -292,7 +310,11 @@ export function buildTimeline(input: {
     });
   }
 
+  // A document taken back is one row: its revision's, or its event's when the revision is not
+  // listed, which is while the document is retracted.
+  const listed = new Set(input.revisions.map((revision) => `${revision.key}@${revision.revision}`));
   for (const event of input.events) {
+    if (WROTE_A_REVISION.has(event.kind) && listed.has(`${asString(event.payload?.key)}@${String(event.payload?.revision)}`)) continue;
     const described = describeEvent(event, input.noun);
     if (!described) continue;
     entries.push({
@@ -323,7 +345,7 @@ export function buildTimeline(input: {
   for (const revision of input.revisions) {
     const id = `${revision.key}@${revision.revision}`;
     const isCheckpoint = revision.key === worklogKey;
-    const written = revision.changeSummary ?? `wrote ${revision.key}`;
+    const written = revision.retracted ? retractedWords(revision.key, revision.changeSummary) : (revision.changeSummary ?? `wrote ${revision.key}`);
     entries.push({
       id: `revision:${id}`,
       kind: isCheckpoint ? "checkpoint" : "revision",

@@ -25,6 +25,7 @@ function category(entry: TimelineEntry): Exclude<Filter, "all"> | null {
   if (entry.kind === "comment") return "comments";
   if (entry.kind === "status") return "status";
   if (entry.document || entry.eventKind === "file_attached" || entry.eventKind === "file_removed") return "docs";
+  if (entry.eventKind === "document_retracted" || entry.eventKind === "document_reverted") return "docs";
   return null;
 }
 

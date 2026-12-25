@@ -97,6 +97,14 @@ export function useDocument({ detail, workspace, onAuthError, refresh }: TabProp
     setMode("history");
   };
 
+  /** After a write on this document: the latest revision, everything read again. */
+  const reread = () => {
+    setReading(null);
+    refresh();
+    revisions.reload();
+    body.reload();
+  };
+
   const restore = async (revision: number) => {
     if (arming !== revision) {
       setArming(revision);
@@ -108,10 +116,7 @@ export function useDocument({ detail, workspace, onAuthError, refresh }: TabProp
       const write = restoreWrite(workspace, detail.issue.id, key, revision, currentRevision, personActor());
       await action(write.target, write.payload);
       setArming(null);
-      setReading(null);
-      refresh();
-      revisions.reload();
-      body.reload();
+      reread();
     } catch (caught) {
       // AuthError never lands here — the api client hands those to the shell.
       setWriteError(
@@ -133,6 +138,6 @@ export function useDocument({ detail, workspace, onAuthError, refresh }: TabProp
   };
   return {
     ref, locked, reading, setReading, range, setRange, arming, busy, writeError, meta, currentRevision,
-    revisions, body, from, to, diff, openDiff, restore, readRevision, defaultFrom: Math.max(1, currentRevision - 1),
+    revisions, body, from, to, diff, openDiff, restore, reread, readRevision, defaultFrom: Math.max(1, currentRevision - 1),
   };
 }

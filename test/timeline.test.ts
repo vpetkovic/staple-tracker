@@ -60,6 +60,13 @@ describe("describeEvent", () => {
     expect(describeEvent(event(1, "doc_updated", "2026-09-01T10:00:00Z", { key: "plan", revision: 2 }))).toBeNull();
   });
 
+  it("says a document was taken back in plain words, with the reason", () => {
+    const say = (kind: string, payload: Record<string, unknown>) => describeEvent(event(1, kind, "2026-09-01T10:00:00Z", payload))!.summary;
+    expect(say("document_retracted", { key: "plan", revision: 3, reason: "wrong ticket" })).toBe("retracted plan: wrong ticket");
+    expect(say("document_reverted", { key: "plan", revision: 3, to: 1, reason: "wrong text" })).toBe("reverted plan to revision 1: wrong text");
+    expect(say("retraction_restored", { key: "plan", revision: 4, from: 2 })).toBe("restored plan");
+  });
+
   it("phrases a status change in plain words, and keeps where it came from", () => {
     const described = describeEvent(event(1, "status_changed", "2026-09-01T10:00:00Z", {
       from: "todo",
@@ -370,5 +377,17 @@ describe("humanizeStatus", () => {
   it("turns a status id into sentence-case words", () => {
     expect(humanizeStatus("in_progress")).toBe("In progress");
     expect(humanizeStatus("done")).toBe("Done");
+  });
+});
+
+describe("a document taken back", () => {
+  const at = (hour: number) => `2026-09-01T1${hour}:00:00Z`;
+  const retraction = { ...revision(2, at(1), "wrong ticket", "vp"), retracted: true };
+  const events = [event(5, "document_retracted", at(1), { key: "plan", revision: 2, reason: "wrong ticket" }, "vp"), event(6, "retraction_restored", at(2), { key: "plan", revision: 3, from: 1 }, "vp")];
+
+  it("is one row: the event's while its revisions are not listed, the revision's once they are", () => {
+    const summaries = (revisions: DocumentRevision[]) => buildTimeline({ comments: [], events, revisions: revisions as never }).map((entry) => entry.summary);
+    expect(summaries([])).toEqual(["retracted plan: wrong ticket", "restored plan"]);
+    expect(summaries([revision(1, at(0), "first"), retraction, revision(3, at(2), "restore revision 1", "vp")])).toEqual(["first", "retracted plan: wrong ticket", "restore revision 1"]);
   });
 });
