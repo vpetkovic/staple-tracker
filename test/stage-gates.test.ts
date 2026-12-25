@@ -344,6 +344,18 @@ describe("an independent review", () => {
     expect(independent().state).toBe("met");
   });
 
+  it("is judged by the work done under the version the ticket was on then", () => {
+    built();
+    const { flowId } = ticketFlowState(store.db, ticket.id)!;
+    const renamed = JSON.parse(JSON.stringify(gated()).replaceAll('"build"', '"make"')) as Flow;
+    const { revision } = write("draft", { flow: flowId, stored: serializeFlow(renamed), baseRevision: (readFlows(store, { action: "show", flow: flowId! }) as { revision: string }).revision }).flow;
+    write("publish", { flow: flowId, note: "Next", baseRevision: revision, moves: [{ ref: ticket.identifier }] });
+    review(claude("builder"));
+    expect(independent().state).toBe("missing");
+    review(claude("critic"));
+    expect(independent().state).toBe("met");
+  });
+
   it("comes from another provider, or from anyone, where the stage says so", () => {
     publish(gated([reviewer("security", { independence: "provider" })]));
     built();

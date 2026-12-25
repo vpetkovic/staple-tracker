@@ -16,7 +16,7 @@ import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS, evaluateCoor
 import { ticketCriteriaMarks } from "./criterion-marks.js";
 import { floorGates } from "./flow-floor.js";
 import { flowReviewRecords, stageStamp, type TicketRecord } from "./flow-evidence.js";
-import { flowRecords, flowVersions, stageHistory, ticketFlowState, type FlowPayload, type WithId } from "./flow-records.js";
+import { flowRecords, readFlowRow, stageHistory, ticketFlowState, versionEntityId, type FlowPayload, type WithId } from "./flow-records.js";
 import { filledFields, undescribed } from "./flows/fields.js";
 import type { BuilderStamp, DeclaredFindings, GateAbout, GateEvidence, GateVerdict, PullRequestFact, ReviewerFact } from "./flows/gates.js";
 import type { Flow, GateBlock, StageBlock } from "./flows/model.js";
@@ -69,9 +69,9 @@ export function evaluateStageGates(store: WorkspaceStore, issueId: string, optio
     const row = flowRow(store.db, issueId);
     if (!onFlow(row)) return null;
     const at = ticketFlowState(store.db, row.id)!;
-    const flow = readableFlow(flowVersions(store.db, at.flowId!).find(({ versionId }) => versionId === at.flowVersionId)?.stored ?? "");
-    const stage = flow?.stages.find(({ id }) => id === at.flowStage);
-    if (!flow || !stage) {
+    const version = readFlowRow(store.db, "flowVersion", versionEntityId(at.flowId!, at.flowVersionId!));
+    const stage = readableFlow(version?.stored ?? "")?.stages.find(({ id }) => id === at.flowStage);
+    if (!stage) {
       throw new StapleError("unavailable", `This computer cannot read the version of the flow ${row.identifier} is on. Sync, or update Staple, and try again.`, { ref: row.identifier, flowId: at.flowId, versionId: at.flowVersionId });
     }
     const round = at.flowRound!;
@@ -82,7 +82,7 @@ export function evaluateStageGates(store: WorkspaceStore, issueId: string, optio
     const [reviews, checks] = [here(records.reviews), here(records.evidence)];
 
     const about = { ref: row.identifier, stageName: stage.name, round };
-    const evidence = evidenceOf(store, row, { flow, stage, round, history, asked: visit?.detail?.reviewers as ReviewerFact[] | null | undefined, reviews, checks }, options);
+    const evidence = evidenceOf(store, row, { stage, round, history, asked: visit?.detail?.reviewers as ReviewerFact[] | null | undefined, reviews, checks }, options);
     const gates = [
       ...stage.gates.map((gate) => ask(gate, evidence, about)),
       ...floorGates(store, stage).map((kind): GateResult => ({ ...ask({ kind, fields: {} }, evidence, about), floor: true })),
@@ -158,7 +158,6 @@ export async function checkStageGates(store: WorkspaceStore, issueId: string, op
 // ------------------------------------------------------------------- the evidence
 
 interface Place {
-  readonly flow: Flow;
   readonly stage: StageBlock;
   readonly round: number;
   readonly history: readonly Line[];
@@ -168,7 +167,7 @@ interface Place {
   readonly checks: ReturnType<typeof flowReviewRecords>["evidence"];
 }
 
-function evidenceOf(store: WorkspaceStore, row: FlowRow, { flow, stage, round, history, asked, reviews, checks }: Place, { decision, now = Date.now() }: EvaluateOptions): GateEvidence {
+function evidenceOf(store: WorkspaceStore, row: FlowRow, { stage, round, history, asked, reviews, checks }: Place, { decision, now = Date.now() }: EvaluateOptions): GateEvidence {
   const { db } = store;
   const definition = stage.unknown ? undefined : flowBlock("stage", stage.kind);
   return {
@@ -187,7 +186,7 @@ function evidenceOf(store: WorkspaceStore, row: FlowRow, { flow, stage, round, h
     checks: () => checks,
     declaredFindings: () => declaredFindings(store, row.id),
     reviewers: () => (asked === undefined ? askedAtEntry(stage, factsOf(row)).reviewers ?? null : asked),
-    builders: () => builders(store, row.id, flow, history, round),
+    builders: () => builders(store, row.id, history, round),
     unverifiedSessions: () => store.getSetting(FLOWS_UNVERIFIED_SESSIONS) as "refuse" | "allow",
     pullRequests: () => pullRequests(store, row.id, now),
     criteria: () => ticketCriteriaMarks(store, row.id),
@@ -204,11 +203,18 @@ function evidenceOf(store: WorkspaceStore, row: FlowRow, { flow, stage, round, h
  * lines and the records they wrote there. A round that never went back to one (a person's note
  * answered in review) is judged by the last one that did.
  */
-function builders(store: WorkspaceStore, issueId: string, flow: Flow, history: readonly Line[], current: number): BuilderStamp[] {
-  const working = new Set(flow.stages.flatMap((stage) => (stage.kind === "agent" && !stage.unknown ? [stage.id] : [])));
-  const lines = history.filter((line) => working.has(line.stage) && ["enter", "outcome", "refused", "release"].includes(line.kind));
+function builders(store: WorkspaceStore, issueId: string, history: readonly Line[], current: number): BuilderStamp[] {
+  const flows = new Map<string, Flow | null>();
+  // Asked of the version it was written under: the ticket can be on another one since.
+  const atWork = ({ flowId, versionId, stage }: Pick<TicketRecord, "flowId" | "versionId" | "stage">): boolean => {
+    if (flowId === null || versionId === null) return false;
+    const key = versionEntityId(flowId, versionId);
+    if (!flows.has(key)) flows.set(key, readableFlow(readFlowRow(store.db, "flowVersion", key)?.stored ?? ""));
+    return flows.get(key)?.stages.find(({ id }) => id === stage)?.kind === "agent";
+  };
+  const lines = history.filter((line) => ["enter", "outcome", "refused", "release"].includes(line.kind) && atWork(line));
   const holder = (line: Line) => (line.kind === "release" ? line.detail?.holder : line.actor);
-  const records = flowRecords(store.db, issueId).filter((record) => record.stage !== null && working.has(record.stage));
+  const records = flowRecords(store.db, issueId).filter(atWork);
   for (let round = current; round > 0; round -= 1) {
     const own = lines.filter((line) => line.round === round);
     const holders = new Set(own.map(holder));
