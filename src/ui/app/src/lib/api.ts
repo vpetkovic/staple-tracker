@@ -1250,8 +1250,10 @@ export const getFlowTrail = (ws: string, ref: string, signal?: AbortSignal) => r
 /** How many tickets wait on a person, by workspace and flow. */
 export const getFlowsWaiting = (signal?: AbortSignal) => request<FlowsWaiting>("/api/flows/waiting", signal ? { signal } : undefined);
 /** What the workspace judges a flow being edited by, and offers for one. */
-export const getFlowEditor = (ws: string, signal?: AbortSignal) => request<FlowEditorContext>(`/api/flow/editor${qs({ ws })}`, signal ? { signal } : undefined);
+export const getFlowEditor = (ws: string, flow: string, signal?: AbortSignal) => request<FlowEditorContext>(`/api/flow/editor${qs({ ws, flow })}`, signal ? { signal } : undefined);
 export const getFlowVersions = (ws: string, flow: string, signal?: AbortSignal) => request<{ versions: FlowVersionInfo[] }>(`/api/flow/versions${qs({ ws, flow })}`, signal ? { signal } : undefined);
+/** One version with its text: by its number, its id, or `current`. */
+export const getFlowVersion = (ws: string, flow: string, version: string, signal?: AbortSignal) => request<FlowVersionInfo & { stored: string }>(`/api/flow/version${qs({ ws, flow, version })}`, signal ? { signal } : undefined);
 /** Two texts of a flow, each on indented lines. A side is a version's number, `draft` or a proposal's id. */
 export const compareFlow = (ws: string, flow: string, from: string, to: string, signal?: AbortSignal) =>
   request<{ from: FlowSide; to: FlowSide }>(`/api/flow/compare${qs({ ws, flow, from, to })}`, signal ? { signal } : undefined);
@@ -1265,9 +1267,10 @@ export interface FlowMoves { readonly revision: string; readonly versionId: stri
 const writeFlow = <T = { flow: FlowSummary }>(action: string, body: { ws: string; flow: string } & Record<string, unknown>) => postJson<T>("/api/flow/write", { ...body, action, person: true });
 /** A copy of a flow, as a draft that applies nowhere yet. */
 export const duplicateFlow = (body: { ws: string; flow: string; name: string }) => writeFlow("duplicate", body);
-export const saveFlowDraft = (body: { ws: string; flow: string; stored: string; baseRevision: string }) => writeFlow("draft", body);
+/** `baseVersion` is the version the text was made from, or `none`: a draft older than the published version stays so until it takes that one in. */
+export const saveFlowDraft = (body: { ws: string; flow: string; stored: string; baseRevision: string; baseVersion?: string }) => writeFlow("draft", body);
 export const discardFlowDraft = (body: { ws: string; flow: string; baseRevision: string }) => writeFlow("discard", body);
-export const removeFlow = (body: { ws: string; flow: string }) => writeFlow("remove", body);
+export const removeFlow = (body: { ws: string; flow: string; baseRevision: string; note?: string }) => writeFlow("remove", body);
 export const restoreFlowVersion = (body: { ws: string; flow: string; version: string; baseRevision: string; replace?: boolean }) => writeFlow("restore", body);
 export const adoptFlowProposal = (body: { ws: string; flow: string; proposal: string; baseRevision: string; replace?: boolean }) => writeFlow("adopt", body);
 export const dismissFlowProposal = (body: { ws: string; flow: string; proposal: string; note?: string }) => writeFlow("dismiss", body);

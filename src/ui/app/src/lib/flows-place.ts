@@ -6,6 +6,7 @@
  * The crumb, the page and the address read this one store, so none of them owns it.
  */
 import { useSyncExternalStore } from "react";
+import { leaving } from "./leave-guard";
 import { FLOWS_PARAMS } from "./session-url";
 import { currentWorkspace, isAllWorkspaces, type WorkspaceScope } from "./session";
 
@@ -49,21 +50,29 @@ export function withFlowsPlace(href: string, place: FlowsPlace, all: boolean): s
 let place: FlowsPlace = readFlowsPlace(typeof location === "undefined" || !/[?&]view=flows\b/.test(location.search) ? "" : location.search);
 const listeners = new Set<() => void>();
 
+/** The one way the page moves. Off a flow that is being edited it is asked about first (`lib/leave-guard.ts`). */
 export function setFlowsPlace(next: Partial<FlowsPlace>): void {
-  const merged = { ...place, ...next };
-  if ((Object.keys(merged) as (keyof FlowsPlace)[]).every((key) => merged[key] === place[key])) return;
-  place = merged;
-  for (const listener of listeners) listener();
+  const go = () => {
+    const merged = { ...place, ...next };
+    if ((Object.keys(merged) as (keyof FlowsPlace)[]).every((key) => merged[key] === place[key])) return;
+    place = merged;
+    for (const listener of listeners) listener();
+  };
+  const { mode, flow, workspace } = { ...place, ...next };
+  if (place.mode === "edit" && (mode !== "edit" || flow !== place.flow || workspace !== place.workspace)) leaving(go);
+  else go();
 }
 
 /** The workspace shown from now on. What was open belongs to the one left. */
 export function chooseFlowsWorkspace(workspace: string): void {
-  try {
-    window.localStorage.setItem(LAST_KEY, workspace);
-  } catch {
-    /* a per-browser preference, best effort */
-  }
-  setFlowsPlace({ workspace, flow: null, ...NOTHING_OPEN });
+  leaving(() => {
+    try {
+      window.localStorage.setItem(LAST_KEY, workspace);
+    } catch {
+      /* a per-browser preference, best effort */
+    }
+    setFlowsPlace({ workspace, flow: null, ...NOTHING_OPEN });
+  });
 }
 
 function lastWorkspace(): string {
