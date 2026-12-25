@@ -92,7 +92,18 @@ const ENTITIES_BY_PROTOCOL: ReadonlyArray<readonly [number, ReadonlySet<string>]
    * below 6 is refused a page or a fold that holds one.
    */
   [6, new Set(["verdict"])],
+  /**
+   * Agent flows. `flow` and `flowProposal` are keyed by UUID and are created, then updated.
+   * `flowVersion` (keyed `<flow id>/<version id>`), `flowStage` and `flowRecord` (each by UUID)
+   * are `create` only and immutable once written. A flow is retired by a field, never deleted,
+   * so a ticket pinned to one of its versions can always read it. A client below 7 is refused a
+   * page or a fold that holds any of the five.
+   */
+  [7, new Set(["flow", "flowVersion", "flowProposal", "flowStage", "flowRecord"])],
 ];
+
+/** The flow entities that are immutable once written. */
+const FLOW_CREATE_ONLY: ReadonlySet<string> = new Set(["flowVersion", "flowStage", "flowRecord"]);
 
 /** The registry entities, named once so three files can ask about them. */
 export const REGISTRY_ENTITIES: ReadonlySet<string> = new Set(["registration", "crossLink"]);
@@ -313,6 +324,12 @@ export function validateEnvelope(
   if (entity === "verdict" && verb !== "create") {
     throw new SyncError("validation", `${at}.verb '${verb}' is never valid for a verdict: it is immutable once written`, { index });
   }
+  if (FLOW_CREATE_ONLY.has(entity) && verb !== "create") {
+    throw new SyncError("validation", `${at}.verb '${verb}' is never valid for a ${entity}: it is immutable once written`, { index });
+  }
+  if ((entity === "flow" || entity === "flowProposal") && verb !== "create" && verb !== "update") {
+    throw new SyncError("validation", `${at}.verb '${verb}' is never valid for a ${entity}: it is created, then updated`, { index });
+  }
   /**
    * An attachment is created and deleted. There is no edit: a changed file is a new
    * attachment. Refused here rather than merely not emitted, for the same reason as
@@ -389,6 +406,25 @@ export function validateEnvelope(
     clientSeq: int(op.clientSeq, `${at}.clientSeq`, index),
     createdAt: str(op.createdAt, `${at}.createdAt`, index),
   };
+}
+
+/**
+ * Refuse a flow version that is not the one it says: its id is `fv_` and the SHA-256 of its stored
+ * text, and its entity id names its flow and that id. The one payload this service looks into,
+ * because a pin is that id: a version holding another text would change what every ticket pinned to
+ * it follows, and no device may apply it. Apart from {@link validateEnvelope} because hashing here
+ * is asynchronous.
+ */
+export async function assertFlowVersions(ops: readonly Envelope[]): Promise<void> {
+  for (const [index, op] of ops.entries()) {
+    if (op.entity !== "flowVersion") continue;
+    const { flowId, versionId, stored } = op.payload as Record<string, unknown>;
+    const digest = typeof stored === "string" ? await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stored)) : new ArrayBuffer(0);
+    const hash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (versionId !== `fv_${hash}` || op.entityId !== `${String(flowId)}/${versionId}`) {
+      throw new SyncError("validation", `ops[${index}] is not the flow version it names: its id is not the hash of its stored form`, { index });
+    }
+  }
 }
 
 function str(value: unknown, field: string, index: number): string {

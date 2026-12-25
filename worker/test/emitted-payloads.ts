@@ -186,6 +186,125 @@ export const EMITTED_PAYLOADS: ReadonlyArray<{
     }
   },
   {
+    "entity": "flow",
+    "verb": "create",
+    "payload": {
+      "scope": {
+        "kind": "issue",
+        "id": "00000000-0000-4000-8000-000000000000"
+      },
+      "draft": null,
+      "headVersionId": null,
+      "protected": false,
+      "settings": null,
+      "retiredAt": null,
+      "createdBy": "emitter",
+      "createdAt": "2026-09-10T00:00:00.000Z",
+      "updatedAt": "2026-09-10T00:00:00.000Z"
+    }
+  },
+  {
+    "entity": "flow",
+    "verb": "update",
+    "payload": {
+      "headVersionId": "fv_ce5c3fb0054744459ee1e2afef0cd1f0b0769893f3095d9ac573697b70def629",
+      "updatedAt": "2026-09-10T00:00:00.000Z",
+      "collectionBases": {
+        "headVersionId": null
+      }
+    }
+  },
+  {
+    "entity": "flowProposal",
+    "verb": "create",
+    "payload": {
+      "flowId": "00000000-0000-4000-8000-000000000000",
+      "baseVersionId": "fv_ce5c3fb0054744459ee1e2afef0cd1f0b0769893f3095d9ac573697b70def629",
+      "stored": "{\"fields\":{},\"name\":\"Build\",\"schema\":1,\"stages\":[]}",
+      "note": null,
+      "proposedBy": "emitter",
+      "createdAt": "2026-09-10T00:00:00.000Z",
+      "decision": null,
+      "updatedAt": "2026-09-10T00:00:00.000Z"
+    }
+  },
+  {
+    "entity": "flowProposal",
+    "verb": "update",
+    "payload": {
+      "decision": {
+        "state": "dismissed",
+        "by": "emitter",
+        "at": "2026-09-10T00:00:00.000Z",
+        "note": "Not yet"
+      },
+      "updatedAt": "2026-09-10T00:00:00.000Z",
+      "collectionBases": {
+        "decision": null
+      }
+    }
+  },
+  {
+    "entity": "flowRecord",
+    "verb": "create",
+    "payload": {
+      "issueId": "00000000-0000-4000-8000-000000000000",
+      "type": "review",
+      "flowId": "00000000-0000-4000-8000-000000000000",
+      "versionId": "fv_ce5c3fb0054744459ee1e2afef0cd1f0b0769893f3095d9ac573697b70def629",
+      "stage": "build",
+      "round": 1,
+      "actor": "emitter",
+      "session": null,
+      "provider": null,
+      "model": null,
+      "data": {
+        "reviewer": "security",
+        "verdict": "pass",
+        "findings": 0,
+        "note": null
+      },
+      "at": "2026-09-10T00:00:00.000Z"
+    }
+  },
+  {
+    "entity": "flowStage",
+    "verb": "create",
+    "payload": {
+      "issueId": "00000000-0000-4000-8000-000000000000",
+      "flowId": "00000000-0000-4000-8000-000000000000",
+      "versionId": "fv_ce5c3fb0054744459ee1e2afef0cd1f0b0769893f3095d9ac573697b70def629",
+      "stage": "build",
+      "round": 1,
+      "kind": "enter",
+      "outcome": null,
+      "toStage": null,
+      "stateVersion": 1,
+      "actor": "emitter",
+      "session": null,
+      "gates": null,
+      "conditions": null,
+      "evidenceIds": null,
+      "reviewIds": null,
+      "note": null,
+      "detail": null,
+      "at": "2026-09-10T00:00:00.000Z"
+    }
+  },
+  {
+    "entity": "flowVersion",
+    "verb": "create",
+    "payload": {
+      "flowId": "00000000-0000-4000-8000-000000000000",
+      "versionId": "fv_ce5c3fb0054744459ee1e2afef0cd1f0b0769893f3095d9ac573697b70def629",
+      "number": 1,
+      "stored": "{\"fields\":{},\"name\":\"Build\",\"schema\":1,\"stages\":[]}",
+      "author": "emitter",
+      "note": "first",
+      "publishedAt": "2026-09-10T00:00:00.000Z"
+    }
+  },
+  {
     "entity": "issue",
     "verb": "create",
     "payload": {

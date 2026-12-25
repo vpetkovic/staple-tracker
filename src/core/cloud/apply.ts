@@ -70,6 +70,9 @@ import { type OwnRevision, holderYields, oweSettlement, ownClaimSeq, ownOriginCl
 import { applyAttempt, applyAttemptTransition } from "./apply-attempts.js";
 import { applyExternal } from "./apply-external.js";
 import { applyVerdict } from "./apply-verdicts.js";
+import { applyFlowEntity } from "./apply-flows.js";
+import { TICKET_FLOW_FIELDS, isTicketFlowField, keepFlowVersion } from "./flow-fold.js";
+import { isFlowEntity } from "../flow-records.js";
 import { applyAttachment } from "./apply-attachments.js";
 import { writeEventRow } from "../event-row.js";
 import { placeRevision, sameRevision, summaryAt } from "./revision-placement.js";
@@ -184,12 +187,21 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   planTicketNumber: col("plan_ticket_number"),
   // An idea made more complete while raw: it reads exploring (migration 029, plan.ts `MATURITY_READ`).
   planExplored: col("plan_explored"),
+  // The ticket's place in its flow (migration 039): written, sent and contested as one.
+  flowId: col("flow_id"),
+  flowVersionId: col("flow_version_id"),
+  flowStage: col("flow_stage"),
+  flowRound: col("flow_round"),
+  flowCapExtra: col("flow_cap_extra"),
+  flowStateVersion: col("flow_state_version"),
+  flowStatus: col("flow_status"),
 };
 
 /**
  * The fields left out of an issue's `create` while they are null: the plan fields, null on
- * every issue that is not an idea or a horizon, and the ticket branch, null until someone
- * records one. A task's create carries exactly the fields it carried before either existed,
+ * every issue that is not an idea or a horizon, the ticket branch, null until someone
+ * records one, and the flow state, null on a ticket that is on no flow. A task's create carries
+ * exactly the fields it carried before any of them existed,
  * and an absent key on a create reads as null on the receiver, which is the value the column
  * defaults to.
  */
@@ -212,6 +224,7 @@ export const SPARSE_ISSUE_FIELDS: ReadonlySet<string> = new Set([
   "paths",
   "gateRecalledBy",
   "source",
+  ...TICKET_FLOW_FIELDS,
 ]);
 
 export const COMMENT_FIELDS: Record<string, Column> = {
@@ -344,9 +357,11 @@ export function payloadFromRow(
 ): Record<string, unknown> {
   const fields = table === "issues" ? ISSUE_FIELDS : table === "comments" ? COMMENT_FIELDS : PROJECT_FIELDS;
   const payload: Record<string, unknown> = {};
+  // A ticket's flow state goes whole or not at all: left out, a cleared field reads as untouched.
+  const onFlow = table === "issues" && TICKET_FLOW_FIELDS.some((field) => (row[ISSUE_FIELDS[field]!.column] ?? null) !== null);
   for (const [key, mapped] of Object.entries(fields)) {
     if (!(mapped.column in row)) continue;
-    if (table === "issues" && SPARSE_ISSUE_FIELDS.has(key) && row[mapped.column] === null) continue;
+    if (table === "issues" && SPARSE_ISSUE_FIELDS.has(key) && row[mapped.column] === null && !(onFlow && isTicketFlowField(key))) continue;
     payload[key] = decodeColumn(row[mapped.column], mapped.encoding);
   }
   return payload;
@@ -690,6 +705,7 @@ export function applyToDatabase(db: DatabaseSync, input: ApplyInput): boolean {
        */
       return false;
     default:
+      if (isFlowEntity(input.entity)) return applyFlowEntity(db, { ...input, entity: input.entity });
       throw new StapleError(
         "validation",
         `Operation names entity "${input.entity}", which this build does not know. ` +
@@ -795,7 +811,10 @@ function settleDerivedStatus(db: DatabaseSync, entityId: string, payload: Record
 function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
   if (input.verb === "delete") return tombstone(db, input, "issues", "id");
 
-  const { payload } = input;
+  const payload =
+    "flowStateVersion" in input.payload
+      ? keepFlowVersion((db.prepare("SELECT flow_state_version AS held FROM issues WHERE id = ?").get(input.entityId) as { held: number | null } | undefined)?.held, input.payload)
+      : input.payload;
   // A derived column is computed here from what is written, never taken from the operation.
   const pairs = project(payload, ISSUE_COLUMNS).filter(([column]) => !DERIVED_ISSUE_COLUMNS.has(column));
   redirectRemoved(db, input, pairs);

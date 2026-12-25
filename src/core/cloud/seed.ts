@@ -54,6 +54,7 @@ import { completeSnapshot, recordReconciledEpoch } from "./sync-state.js";
 import { attemptPayload, noteAttemptsSeededHere, readAttempt, readTransition, transitionPayload } from "../telemetry/attempt-records.js";
 import type { SnapshotEntity } from "./wire.js";
 import { listVerdicts, verdictPayload } from "../source-verdict-records.js";
+import { FLOW_ENTITIES, countFlowRows, flowAuthor, flowRows } from "../flow-records.js";
 import { criterionMarkPosition } from "../milestone-goal.js";
 import { criterionMarkFields } from "../milestone-marks.js";
 import { planLinkFields, planLinkIssue } from "../plan-links.js";
@@ -204,6 +205,11 @@ const NOUNS: Record<string, [string, string]> = {
   externalResource: ["external resource", "external resources"],
   externalLink: ["external link", "external links"],
   verdict: ["source verdict", "source verdicts"],
+  flow: ["flow", "flows"],
+  flowVersion: ["flow version", "flow versions"],
+  flowProposal: ["flow proposal", "flow proposals"],
+  flowStage: ["stage entry", "stage entries"],
+  flowRecord: ["flow record", "flow records"],
 };
 
 function counted(n: number, entity: string): string {
@@ -312,6 +318,7 @@ export function workspaceHoldings(db: DatabaseSync): { total: number; summary: s
     externalLink: count("SELECT COUNT(*) AS n FROM external_links"),
     attachment: count("SELECT COUNT(*) AS n FROM attachments"),
     verdict: count("SELECT COUNT(*) AS n FROM source_verdicts"),
+    ...Object.fromEntries(FLOW_ENTITIES.map((entity) => [entity, countFlowRows(db, entity)])),
   };
   const total = Object.values(byEntity).reduce((sum, n) => sum + n, 0);
   return { total, summary: breakdown(byEntity) };
@@ -357,6 +364,10 @@ function isComplete(entity: SnapshotEntity): boolean {
       return typeof state.issueId === "string" && typeof state.filename === "string";
     case "verdict":
       return typeof state.consumerIssueId === "string";
+    case "flow":
+      return typeof state.createdAt === "string";
+    case "flowProposal":
+      return typeof state.flowId === "string";
     default:
       return true;
   }
@@ -781,6 +792,15 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
       actor: verdict.actor,
       at: verdict.at,
     });
+  }
+
+  // Flows, each entity after what it names, and every row as it stands.
+  for (const entity of FLOW_ENTITIES) {
+    for (const { entityId, payload } of flowRows(db, entity)) {
+      const { actor, at } = flowAuthor(payload);
+      const label = "issueId" in payload ? `${entity} on ${identifierOf(db, payload.issueId)}` : `${entity} ${entityId}`;
+      out.push({ entity, entityId, label, payload, actor, at });
+    }
   }
 
   for (const row of db.prepare("SELECT * FROM external_resources ORDER BY id").all() as unknown as ResourceRow[]) {

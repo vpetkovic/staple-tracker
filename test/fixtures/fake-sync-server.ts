@@ -30,6 +30,7 @@
  * nothing here is a network primitive.
  */
 import { randomUUID } from "node:crypto";
+import { type FlowVersion, versionMatches } from "../../src/core/flow-records.js";
 import { ATTACH_MAX_BYTES, sha256Hex } from "../../src/core/attachments.js";
 import { isRetryable, type ErrorCode } from "../../worker/src/errors.js";
 import { columnSpellingWins } from "../../src/core/cloud/apply.js";
@@ -47,8 +48,8 @@ import {
 } from "../../worker/src/fold-revisions.js";
 import { countEscapes, parseWork, runWork, serveWork, writeWork } from "../../worker/src/fold-work.js";
 
-import { ORPHAN_END_REASONS, settleAttemptEnd } from "../../src/core/cloud/attempt-ends.js";
-import { coordinationPayload, foldFields } from "../../src/core/cloud/coordination-fields.js";
+import { ORPHAN_END_REASONS } from "../../src/core/cloud/attempt-ends.js";
+import { foldFields, foldedPayload } from "../../src/core/cloud/coordination-fields.js";
 import { entityFields } from "../../src/core/cloud/narration.js";
 import { ORIGIN_RELEASING_STATUSES } from "../../src/core/types.js";
 
@@ -361,6 +362,8 @@ const ENTITIES_BY_PROTOCOL: ReadonlyArray<readonly [number, ReadonlySet<string>]
   [5, new Set(["externalResource", "externalLink", "externalStack"])],
   // Source verdicts, create-only — `worker/src/envelope.ts`.
   [6, new Set(["verdict"])],
+  // Flows — `worker/src/envelope.ts`.
+  [7, new Set(["flow", "flowVersion", "flowProposal", "flowStage", "flowRecord"])],
 ];
 const REGISTRY_ENTITIES = new Set(["registration", "crossLink"]);
 const VERBS = new Set(["create", "update", "delete", "replace", "renumber"]);
@@ -471,7 +474,7 @@ export class FakeSyncServer {
       orphanEndReasons: [...ORPHAN_END_REASONS].sort(),
       // Matches `worker/src/limits.ts`. `min` did not move with `max`, which is what
       // keeps every protocol-1 client working.
-      protocol: { min: 1, max: 6 },
+      protocol: { min: 1, max: 7 },
       vocabulary: null,
       enrollmentSecret: null,
       rateLimit: null,
@@ -1328,6 +1331,12 @@ export class FakeSyncServer {
     if (entity === "verdict" && verb !== "create") {
       throw new ServerError(400, "validation", `${at}.verb '${verb}' is never valid for a verdict: it is immutable once written`);
     }
+    if ((entity === "flowVersion" || entity === "flowStage" || entity === "flowRecord") && verb !== "create") {
+      throw new ServerError(400, "validation", `${at}.verb '${verb}' is never valid for a ${entity}: it is immutable once written`);
+    }
+    if ((entity === "flow" || entity === "flowProposal") && verb !== "create" && verb !== "update") {
+      throw new ServerError(400, "validation", `${at}.verb '${verb}' is never valid for a ${entity}: it is created, then updated`);
+    }
     if (entity === "externalLink" && verb !== "create" && verb !== "delete") {
       throw new ServerError(400, "validation", "Associations are created or deleted; stack choices are separate");
     }
@@ -1360,6 +1369,10 @@ export class FakeSyncServer {
           "and an array or a scalar has none.",
         { retryable: false, index },
       );
+    }
+    // `assertFlowVersions`, `worker/src/envelope.ts`: a version's id is the hash of its text.
+    if (entity === "flowVersion" && !versionMatches(str(op.entityId, "entityId"), op.payload as unknown as FlowVersion)) {
+      throw new ServerError(400, "validation", `${at} is not the flow version it names: its id is not the hash of its stored form`, { index });
     }
     /**
      * The per-operation cap, ENFORCED — it was advertised by `/v1/capabilities` and never
@@ -1657,7 +1670,7 @@ export class FakeSyncServer {
       const spelled = this.legacyFold ? (op.payload as Record<string, unknown>) : columnSpellingWins(op.payload as Record<string, unknown>);
       // An orphan end never overwrites a real end, and leaves no provenance when dropped —
       // `settleAttemptEnd`, as `worker/src/fold.ts` calls it.
-      const carried = entityFields(op.entity, op.entity === "attempt" ? settleAttemptEnd(entry.state, spelled) : coordinationPayload(op.entity, op.entityId, spelled));
+      const carried = entityFields(op.entity, foldedPayload(op.entity, op.entityId, op.verb, entry.state, spelled));
       for (const key of this.legacyFold ? [] : Object.keys(carried)) {
         const other = key.includes("_")
           ? key.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())

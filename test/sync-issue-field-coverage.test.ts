@@ -71,6 +71,13 @@ const EXCLUDED: Record<string, string> = {
   plan_idea_number: "null at create; promotion journals the number a promoted idea keeps, and the plan layer journals a legacy record's (test/cloud-idea-numbers.test.ts)",
   plan_ticket_number: "null at create; converting a ticket into an idea journals the ticket number it keeps (test/plan-convert-ticket.test.ts)",
   plan_explored: "null at create; the plan layer journals it when a write makes a raw idea more complete (test/plan-maturity-enrichment.test.ts)",
+  flow_id: "null at create, and left out of a create while null; the write that puts a ticket on a flow journals all seven flow columns (test/cloud-flows.test.ts)",
+  flow_version_id: "as flow_id",
+  flow_stage: "as flow_id",
+  flow_round: "as flow_id",
+  flow_cap_extra: "as flow_id",
+  flow_state_version: "as flow_id",
+  flow_status: "as flow_id",
 };
 
 function armed(): WorkspaceStore {

@@ -39,6 +39,7 @@ import { migration as m035 } from "./035-stream-matches.js";
 import { migration as m036 } from "./036-source-verdicts.js";
 import { migration as m037 } from "./037-phase3-scheduling-overlap-runs.js";
 import { migration as m038 } from "./038-phase4-relation-scope.js";
+import { migration as m039 } from "./039-flows.js";
 
 /**
  * The workspace database — the per-repo (or global) task store.
@@ -95,13 +96,15 @@ import { migration as m038 } from "./038-phase4-relation-scope.js";
  * 031 (hot-path indexes) follows: nine indexes on `events`, `issues`, `plan_links`, `external_resources` and `runs`, local to the
  * file, no table touched and nothing replicated. 036 (source verdicts) follows: `source_verdicts`, the consumer's append-only
  * pin and verification log, one row per create-only `verdict` entity (protocol 6), and one nullable
- * `milestone_criterion_marks` column, the revisions a mark was judged against, riding the mark's `criterion<n>` field.
+ * `milestone_criterion_marks` column, the revisions a mark was judged against, riding the mark's `criterion<n>` field. 039 (flows) follows: `flows`,
+ * `flow_versions`, `flow_proposals`, `flow_stage_entries` and `flow_records`, the five flow entities (protocol 7), and seven nullable
+ * `issues` columns, a ticket's place in its flow, that ride the `issue` entity as fields.
  */
 export const WORKSPACE_TARGET: MigrationTarget = {
   label: "workspace database",
   // `issues` has existed since version 1, so its absence means an empty file.
   sentinelTable: "issues",
-  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032, m033, m034, m035, m036, m037, m038],
+  migrations: [m001, m002, m003, m004, m005, m006, m007, m008, m009, m010, m011, m012, m013, m014, m015, m016, m017, m018, m019, m020, m021, m022, m023, m024, m025, m026, m027, m028, m029, m030, m031, m032, m033, m034, m035, m036, m037, m038, m039],
   consolidated: CONSOLIDATED_DDL,
 };
 

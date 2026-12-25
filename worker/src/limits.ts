@@ -64,7 +64,9 @@ export const PROTOCOL_MIN = 1;
 // Protocol 6 adds `verdict`, the consumer's create-only source verdict log. Same terms: this
 // Worker is deployed first, and a page or fold holding a verdict is refused to a client below 6
 // with `protocol_unsupported` and `requiredProtocol: 6`.
-export const PROTOCOL_MAX = 6;
+// Protocol 7 adds the flow entities (`flow`, `flowVersion`, `flowProposal`, `flowStage`,
+// `flowRecord`), on the same terms: deployed first, and refused to a client below 7.
+export const PROTOCOL_MAX = 7;
 
 /**
  * The binding constraint on batch size is D1's queries-per-Worker-invocation limit:

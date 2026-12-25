@@ -18,7 +18,7 @@ const verdict = (clientSeq: number, entityId: string, verb = "create", payload: 
 describe("source verdicts are protocol 6", () => {
   it("refuses a verdict pushed below 6, naming the version that admits it", async () => {
     const refused = await expectError(await pushOps([{ ...verdict(1, "v-1"), protocol: 5 }], { token, protocol: 5 }), "protocol_unsupported", 426);
-    expect(refused).toMatchObject({ requiredProtocol: 6, max: 6 });
+    expect(refused).toMatchObject({ requiredProtocol: 6, max: 7 });
     const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM ops").first<{ n: number }>();
     expect(count!.n).toBe(0);
   });

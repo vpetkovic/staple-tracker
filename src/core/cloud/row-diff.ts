@@ -39,6 +39,7 @@ import {
   decodeColumn,
   type Column,
 } from "./apply.js";
+import { TICKET_FLOW_FIELDS } from "./flow-fold.js";
 
 export interface CapturedTable {
   readonly table: string;
@@ -57,13 +58,15 @@ export interface CapturedTable {
   readonly insertNullsAreDefaults?: boolean;
   /** The same rule for named fields only: the plan fields, null on every row but an idea or a horizon. */
   readonly nullOmittedOnInsert?: ReadonlySet<string>;
+  /** Fields that travel together: when one changed, all of them are part of the change. */
+  readonly unit?: readonly string[];
 }
 
 const withoutDerived = (fields: Record<string, Column>): Record<string, Column> =>
   Object.fromEntries(Object.entries(fields).filter(([field]) => !DERIVED_ISSUE_FIELDS.has(field)));
 
 export const CAPTURED_TABLES: readonly CapturedTable[] = [
-  { table: "issues", entity: "issue", key: "id", fields: withoutDerived(ISSUE_FIELDS), nullOmittedOnInsert: SPARSE_ISSUE_FIELDS },
+  { table: "issues", entity: "issue", key: "id", fields: withoutDerived(ISSUE_FIELDS), nullOmittedOnInsert: SPARSE_ISSUE_FIELDS, unit: TICKET_FLOW_FIELDS },
   { table: "comments", entity: "comment", key: "id", fields: COMMENT_FIELDS },
   { table: "projects", entity: "project", key: "id", fields: PROJECT_FIELDS },
   { table: "milestone_meta", entity: "milestone", key: "issue_id", fields: MILESTONE_FIELDS, insertNullsAreDefaults: true },
@@ -168,6 +171,9 @@ export function takeRowChanges(db: DatabaseSync): RowChange[] {
       if (before === null && spec.insertNullsAreDefaults === true && (after === null || after === undefined)) continue;
       if (before === null && spec.nullOmittedOnInsert?.has(field) === true && (after === null || after === undefined)) continue;
       fields[field] = decodeColumn(after, column.encoding);
+    }
+    if (spec.unit?.some((field) => field in fields)) {
+      for (const field of spec.unit) fields[field] = decodeColumn(row[spec.fields[field]!.column], spec.fields[field]!.encoding);
     }
     if (Object.keys(fields).length === 0) continue;
     changes.push({ entity: spec.entity, entityId: captured.row_key, created: before === null, fields });

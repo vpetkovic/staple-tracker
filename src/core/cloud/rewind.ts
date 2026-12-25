@@ -38,6 +38,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
 import type { Journal, SyncEntity } from "../journal.js";
 import { moveIdentifier, recordRemovedHolder } from "../identifier-moves.js";
+import { FLOW_ENTITIES, deleteFlowRow, flowRows, isFlowEntity, readFlowRow, versionEntityId } from "../flow-records.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
 import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, nowIso } from "../types.js";
 import { applyToDatabase, settingsMoved, snapshotToInput } from "./apply.js";
@@ -202,6 +203,9 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
     Object.keys(parsedPayload(op.payload)).map((field) => JSON.stringify([op.entity, op.id, field])),
   ));
   const clearSource = db.prepare("UPDATE issues SET source = NULL WHERE id = ? AND source IS NOT NULL");
+  // Whole, whatever the epoch says of it: the epoch's own state is read next, and its version may be lower.
+  const clearFlow = db.prepare(`UPDATE issues SET flow_id = NULL, flow_version_id = NULL, flow_stage = NULL, flow_round = NULL,
+    flow_cap_extra = NULL, flow_state_version = NULL, flow_status = NULL WHERE id = ? AND flow_state_version IS NOT NULL`);
   const clearTyped = db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect')");
   const clearForeign = db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?");
   const clearMilestone = Object.entries(milestoneTables).map(([field, table]) =>
@@ -215,6 +219,7 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
   for (const { entity, entityId, state } of [...entities, ...absent]) {
     const missing = (field: string) => !(field in state) && !pendingFields.has(JSON.stringify([entity, entityId, field]));
     if (entity === "issue" && missing("source")) clearSource.run(entityId);
+    if (entity === "issue" && !pendingFields.has(JSON.stringify([entity, entityId, "flowStateVersion"]))) clearFlow.run(entityId);
     if (entity === "relation" && missing("blockedBy")) initialBlockers.add(entityId);
     if (entity === "relation" && missing("typed")) {
       clearTyped.run(entityId);
@@ -409,6 +414,7 @@ export function reconcileAfterRead(db: DatabaseSync, journal: Journal, plan: Rec
   restoreInitialBlockers(db, plan);
   const givenBack = giveBackFreedNumbers(db);
   settleListRecords(db);
+  settleFlowRecords(db);
   for (const entity of ["status", "kind"] as const) freshOrder(db, entity, plan.entities, plan.kept);
   settingsMoved(db, true);
 
@@ -501,6 +507,28 @@ function parsedPayload(raw: string): Record<string, unknown> {
   }
 }
 
+/** The flow and the version a ticket or a stage entry is pinned to. */
+function pinnedVersion(flowId: unknown, versionId: unknown): Array<readonly [string, string]> {
+  if (typeof flowId !== "string") return [];
+  return [["flow", flowId], ...(typeof versionId === "string" ? [["flowVersion", versionEntityId(flowId, versionId)] as const] : [])];
+}
+
+/**
+ * What a flow entity names. Only its ticket has to be there for it to apply, but a rewind keeps
+ * the rest beside it too: sent alone, it would name a version no device in the epoch holds.
+ */
+function flowReferents(entity: string, entityId: string, fields: Record<string, unknown>): Array<readonly [string, string]> {
+  if (entity === "flow") {
+    const { baseVersionId } = (fields.draft ?? {}) as { baseVersionId?: unknown };
+    const { kind, id } = (fields.scope ?? {}) as { kind?: unknown; id?: unknown };
+    const versions = [fields.headVersionId, baseVersionId].flatMap((version) => pinnedVersion(entityId, version).slice(1));
+    return kind === "issue" && typeof id === "string" ? [["issue", id], ...versions] : versions;
+  }
+  const out = pinnedVersion(fields.flowId, entity === "flowProposal" ? fields.baseVersionId : entity === "flowVersion" ? null : fields.versionId);
+  if (typeof fields.issueId === "string") out.unshift(["issue", fields.issueId]);
+  return out;
+}
+
 /** What an operation names that a receiver must already hold to apply it (`apply.ts`). */
 function operationReferents(entity: string, entityId: string, payload: Record<string, unknown>): Array<readonly [string, string]> {
   const out: Array<readonly [string, string]> = [];
@@ -516,6 +544,7 @@ function operationReferents(entity: string, entityId: string, payload: Record<st
       if (typeof payload.projectId === "string") out.push(["project", payload.projectId]);
       if (typeof payload.status === "string") out.push(["status", payload.status]);
       if (typeof payload.kind === "string") out.push(["kind", payload.kind]);
+      out.push(...pinnedVersion(payload.flowId, payload.flowVersionId));
       break;
     case "comment":
     case "documentRevision":
@@ -563,6 +592,7 @@ function operationReferents(entity: string, entityId: string, payload: Record<st
       issue(payload.consumerIssueId);
       break;
     default:
+      if (isFlowEntity(entity)) out.push(...flowReferents(entity, entityId, payload));
       break;
   }
   return out;
@@ -595,6 +625,7 @@ function foldNeeds(entities: readonly SnapshotEntity[]): Set<Key> {
         need("project", field(state, "projectId", "project_id"));
         need("status", state.status);
         need("kind", state.kind);
+        for (const [entity, id] of pinnedVersion(field(state, "flowId", "flow_id"), field(state, "flowVersionId", "flow_version_id"))) need(entity, id);
         break;
       case "comment":
         if (entity.createdSeq === null) need("comment", entity.entityId);
@@ -638,6 +669,7 @@ function foldNeeds(entities: readonly SnapshotEntity[]): Set<Key> {
         need("issue", state.consumerIssueId);
         break;
       default:
+        if (isFlowEntity(entity.entity)) for (const [named, id] of flowReferents(entity.entity, entity.entityId, state)) need(named, id);
         break;
     }
   }
@@ -667,6 +699,7 @@ function heldEntities(db: DatabaseSync): Array<readonly [SyncEntity, string]> {
   for (const id of ids("SELECT id FROM external_links")) out.push(["externalLink", id]);
   for (const id of ids("SELECT id FROM attachments")) out.push(["attachment", id]);
   for (const id of ids("SELECT id FROM source_verdicts")) out.push(["verdict", id]);
+  for (const entity of FLOW_ENTITIES) for (const { entityId } of flowRows(db, entity)) out.push([entity, entityId]);
   return out;
 }
 
@@ -706,7 +739,7 @@ function holds(db: DatabaseSync, entity: string, id: string): boolean {
     case "verdict":
       return hit("SELECT 1 FROM source_verdicts WHERE id = ?", id);
     default:
-      return false;
+      return isFlowEntity(entity) && readFlowRow(db, entity, id) !== null;
   }
 }
 
@@ -716,14 +749,15 @@ function referents(db: DatabaseSync, entity: string, id: string): Array<readonly
     (db.prepare(sql).all(...params) as Array<{ id: string | null }>).map((row) => row.id).filter((value): value is string => typeof value === "string");
   switch (entity) {
     case "issue": {
-      const row = db.prepare("SELECT parent_id, project_id, status, kind FROM issues WHERE id = ?").get(id) as
-        | { parent_id: string | null; project_id: string | null; status: string; kind: string | null }
+      const row = db.prepare("SELECT parent_id, project_id, status, kind, flow_id, flow_version_id FROM issues WHERE id = ?").get(id) as
+        | { parent_id: string | null; project_id: string | null; status: string; kind: string | null; flow_id: string | null; flow_version_id: string | null }
         | undefined;
       if (!row) return [];
       const out: Array<readonly [string, string]> = [["status", row.status]];
       if (row.parent_id) out.push(["issue", row.parent_id]);
       if (row.project_id) out.push(["project", row.project_id]);
       if (row.kind) out.push(["kind", row.kind]);
+      out.push(...pinnedVersion(row.flow_id, row.flow_version_id));
       return out;
     }
     case "comment":
@@ -749,7 +783,7 @@ function referents(db: DatabaseSync, entity: string, id: string): Array<readonly
     case "verdict":
       return column("SELECT consumer_issue_id AS id FROM source_verdicts WHERE id = ?", id).map((issue) => ["issue", issue] as const);
     default:
-      return [];
+      return isFlowEntity(entity) ? flowReferents(entity, id, readFlowRow(db, entity, id) ?? {}) : [];
   }
 }
 
@@ -829,7 +863,7 @@ function remove(db: DatabaseSync, entity: SyncEntity, id: string): number {
     case "verdict":
       return gone(db.prepare("DELETE FROM source_verdicts WHERE id = ?").run(id).changes);
     default:
-      return 0;
+      return isFlowEntity(entity) && deleteFlowRow(db, entity, id) ? 1 : 0;
   }
 }
 
@@ -909,6 +943,22 @@ function settleListRecords(db: DatabaseSync): void {
     } else if (local !== record.local_value || remote !== record.remote_value) {
       db.prepare("UPDATE sync_conflicts SET local_value = ?, remote_value = ? WHERE id = ?").run(local, remote, record.id);
     }
+  }
+}
+
+/**
+ * An open record of where a ticket is in its flow, when the rewind removed the version either side
+ * is pinned to: the move was made on the timeline the restore left, and choosing it would pin the
+ * ticket to a version no device holds.
+ */
+function settleFlowRecords(db: DatabaseSync): void {
+  const open = db
+    .prepare("SELECT id, local_value, remote_value FROM sync_conflicts WHERE entity = 'issue' AND field = 'flow' AND resolved_at IS NULL")
+    .all() as Array<{ id: string; local_value: string | null; remote_value: string | null }>;
+  for (const record of open) {
+    const sides = [record.local_value, record.remote_value].map((raw) => parsedPayload(raw ?? "null"));
+    if (sides.every((side) => pinnedVersion(side.flowId, side.flowVersionId).every(([entity, id]) => holds(db, entity, id)))) continue;
+    db.prepare("UPDATE sync_conflicts SET resolved_at = ?, resolved_by = 'staple', resolution = ? WHERE id = ?").run(nowIso(), JSON.stringify("rewound by a restore"), record.id);
   }
 }
 
