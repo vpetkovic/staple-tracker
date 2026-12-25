@@ -343,7 +343,8 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 119 tools with these annotations and output schemas", async () => {
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 119 -> 122.
+  it("exposes exactly these 122 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -673,6 +674,21 @@ describe("tool inventory", () => {
       {
         name: "list_document_revisions",
         annotations: { title: "List document revisions", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "revert_document",
+        annotations: { title: "Revert document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "retract_document",
+        annotations: { title: "Retract document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "restore_document",
+        annotations: { title: "Restore document (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
         hasOutputSchema: true,
       },
       {
@@ -2359,6 +2375,11 @@ describe("tool response shapes (31/31)", () => {
       "list_settings",
       "dismiss_attention",
       "list_acp_usage",
+      // Taking a document back: pinned in test/document-retraction-surfaces.test.ts, and the
+      // card's Restore through the view in test/mcp-views-ticket.test.ts.
+      "revert_document",
+      "retract_document",
+      "restore_document",
     ]);
     expect([...covered].sort()).toEqual([...tools].sort());
   });
