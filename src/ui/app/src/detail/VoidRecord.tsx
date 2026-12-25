@@ -128,7 +128,7 @@ export function VoidDialog({ detail, controller }: { detail: IssueDetail; contro
               Reading what this would take…
             </p>
           ) : null}
-          {refused ? <Listed of="blockers" rows={preview.blockers.map((entry) => `${entry.identifier} ${entry.title}: ${entry.problems.join(", ")}`)} /> : null}
+          {refused ? <Listed of="blockers" rows={preview.blockers.map((entry) => `${entry.identifier} ${entry.title} ${entry.problems.join(", ")}`)} /> : null}
           {preview !== null && !refused ? (
             <>
               {preview.records.length > 1 ? (
@@ -192,7 +192,7 @@ export function VoidedNotice({ detail, controller, className }: { detail: IssueD
           {root ? (
             <>
               {" with "}
-              <button type="button" className="focus-ring rounded underline underline-offset-2 hover:text-foreground" onClick={() => session?.open(detail.workspace, root.identifier)}>
+              <button type="button" className="focus-ring rounded underline underline-offset-2 hover:text-foreground pointer-coarse:min-h-0" onClick={() => session?.open(detail.workspace, root.identifier)}>
                 {root.identifier}
               </button>
             </>
