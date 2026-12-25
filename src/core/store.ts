@@ -8217,7 +8217,7 @@ export class WorkspaceStore {
   private planRelations(subtree: PlanNode[]) {
     const rows = this.stmt(`SELECT r.blocker_id, r.blocked_id, b.identifier AS blocker_identifier, b.status AS blocker_status
       FROM relations r JOIN issues b ON b.id = r.blocker_id
-      WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?))`)
+      WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?)) AND ${visibleSql(this.db, "b")}`)
       .all(JSON.stringify(subtree.map(node => node.id))) as Array<{
         blocker_id: string; blocked_id: string; blocker_identifier: string; blocker_status: string;
       }>;
@@ -8793,7 +8793,7 @@ export class WorkspaceStore {
             },
           );
         }
-      } else if (agent && row.checkout_agent && row.checkout_agent !== agent) {
+      } else if (ifIdleSeconds === undefined && agent && row.checkout_agent && row.checkout_agent !== agent) {
         throw new StapleError(
           "conflict",
           `Cannot release: held by ${row.checkout_agent}, not ${agent}`,
