@@ -218,6 +218,44 @@ Record each finding on the ticket it was found in as one comment,
 and `findings` on its origin. A person's ruling on an open ticket never gets its own
 ticket: comment it there and make the change in the same branch and pull request.
 
+## Correcting a mistake
+
+Something you wrote is wrong and should not be read: take it back. The history keeps
+it, with who, when and why. This is the Labs experiment `retraction`: read whether it is
+on with `show_about` (its `labs`), `get_setting` with `labs.retraction` or
+`staple labs --json`. On `feature_off` (exit 22), do not retry: tell the person what
+is wrong and the enable path the refusal names.
+
+**Yours to take back:** your own comment or document, on a ticket you hold, with a
+reason. Do it before you hand the ticket on.
+
+| What is wrong | Command | MCP |
+|---|---|---|
+| A comment you wrote | `staple comment retract <comment-id> --reason "<why>"` | `retract_comment` |
+| Your latest revisions of a document | `staple doc <ref> <key> --revert <N> --reason "<why>"` | `revert_document` |
+| A document only you wrote, which should not exist | `staple doc <ref> <key> --retract --reason "<why>"` | `retract_document` |
+
+**The person's:** everything below. Ask for it: say what is wrong and why, and give
+them the command. The MCP tool, or the command without `--person`, shows what would go
+and what refuses it, and writes nothing.
+
+| What is wrong | The person runs | You propose it with |
+|---|---|---|
+| A ticket, epic or idea that should never have existed | `staple void <ref> --reason "<why>" --person` | `void_issue` |
+| A scaffold made from the wrong breakdown | `staple idea unscaffold <ref> --reason "<why>" --person` | `unscaffold_idea` |
+| Much of what one actor wrote in a stretch of time | `staple retract --actor <name> --since 2h`, then the confirm command it prints | `retract_actor` |
+
+Restoring anything is the person's too, and so is a comment or document on an idea,
+which nobody holds.
+
+- **Never cancel a mistake.** Cancelled means decided against, and it stays in sight as
+  a decision. Leave the ticket as it is until the person voids it, and do not claim it:
+  a ticket that was started cannot be voided.
+- **Never take back another actor's output.** Say in a comment what is wrong with it and
+  tell the person. Never pass `--person` yourself to get past a refusal.
+- **When you are told to sync first**, nothing was written. Run `staple cloud sync`,
+  read the document's revisions again, then decide whether it is still wrong.
+
 ## Link provider issues and pull requests
 
 Staple can link a ticket to a GitHub issue or pull request, a Linear issue, an Azure DevOps work

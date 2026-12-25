@@ -159,6 +159,47 @@ Then the agent goes back to step 1.
   growing this one. [Plans become tickets](plans-to-tickets.md#6-file-new-work-under-the-same-epic)
   shows how.
 
+## Correcting a mistake
+
+Agents write to the wrong ticket, misread a brief, scaffold a plan twice. Taking that back
+keeps it out of what the next agent reads, and the history still says who took it back,
+when and why. It is the [Labs experiment](configuration.md#labs-experiments) `retraction`,
+off until you run `staple labs on retraction --person`. Until then these commands answer
+`feature_off` (exit 22), and an agent that meets it stops and tells you.
+
+**What an agent takes back by itself** is its own comment or document, on a ticket it holds,
+with a reason:
+
+```bash
+staple comment retract <comment-id> --reason "Posted on the wrong ticket"      # MCP retract_comment
+staple doc APP-12 plan --revert 2 --reason "Revision 3 is about another service"  # MCP revert_document
+staple doc APP-12 notes --retract --reason "Written on the wrong ticket"       # MCP retract_document
+```
+
+`staple show APP-12` prints comment ids while the experiment is on. The rules are under
+[Retract a mistaken comment](cli.md#retract-a-mistaken-comment) and
+[Take a document back](cli.md#take-a-document-back). A comment that records a gate decision
+stays, and anything on an idea is yours to take back, since nobody holds an idea.
+
+**What it asks you for** is everything else. The agent says what is wrong and why. Its MCP
+tool, or the command without `--person`, only shows what would go. You decide:
+
+| The mistake | You run | In the web UI |
+|---|---|---|
+| A ticket, epic or idea that should never have existed | [`staple void APP-12 --reason "…" --person`](cli.md#void-a-mistake) | **Void…** in its `⋯` menu |
+| A scaffold made from the wrong breakdown | [`staple idea unscaffold APP-12 --reason "…" --person`](plan.md#undo-a-scaffold) | **Undo scaffold…** in the epic's `⋯` menu |
+| Much of what one actor wrote in a stretch of time | [`staple retract --actor codex-2 --since 2h`](cli.md#retract-an-actors-work), then the confirm command it prints | **Retract their work…** on their name on the Activity tab |
+
+Restoring is yours too, whoever took the thing back.
+
+- **A mistake is voided, never cancelled.** Cancelled means you decided against the work, and
+  the ticket stays in sight to say so. An agent leaves a ticket filed by mistake as it is,
+  unclaimed, until you void it. Once started, a ticket cannot be voided.
+- **An agent never takes back another actor's output.** It comments on what is wrong and
+  tells you.
+- **"Sync first" means nothing was written.** Run `staple cloud sync`, read the document's
+  revisions again, then decide whether it is still wrong.
+
 ## What the agent actually receives
 
 `staple show APP-1` prints everything on the ticket: its status, who holds it, its
