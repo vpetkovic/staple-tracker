@@ -286,6 +286,7 @@ describe("a void one device makes while another works", () => {
       store.setBlockedBy(waits, [first, second], "agent");
       return { first, second, waits };
     });
+    await sync(a);
     // Voided on another device, its edge added here meanwhile: hidden, and still a row every device holds.
     a.db.prepare("UPDATE issues SET status = 'cancelled', voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE id = ?").run(first);
     voidOn(a, second);
