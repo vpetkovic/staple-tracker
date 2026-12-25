@@ -322,14 +322,16 @@ to loosen the rules it is held to is refused.
 | Gates every flow keeps | Gates every stage of a kind must have, whatever a flow says | None beyond *Worklog current* |
 | Reviews without a session | Whether an independent review counts when nothing shows which session wrote it | It does not |
 | Ticket rows | Which rows show the stage: flows you made, every ticket or none | Flows you made |
-| Publishing | Who may publish, whether agents may propose, and whether publishing offers to move active tickets | Every person, yes, yes |
+| Publishing | Who may publish, whether agents may draft or propose, and whether publishing offers to move active tickets | Every person, yes, yes |
 
 [Workspace settings](configuration.md#workspace-settings) lists the keys. A gate you add under *Gates
 every flow keeps* holds tickets that are already on their way, too.
 
 **Merging** is set on each flow. A person merges unless you choose *The agent may merge once every
-gate passes*. Then the agent that holds the ticket may merge the pull request at the stage with the
-*Merged* outcome, and records it. Staple reads the pull request to check. It never merges.
+gate passes*. Then an agent may merge the pull request at the stage with the *Merged* outcome and record
+it, once every gate there is met. It is the agent that holds the ticket, or any agent where that is a
+person's stage and nobody holds it. With the gate *A person approved* on that stage, it still waits for you.
+Staple reads the pull request to check that it is merged. It never merges one.
 
 ## 8. See where everything is
 
