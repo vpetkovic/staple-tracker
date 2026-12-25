@@ -41,6 +41,7 @@ import { stapleHome } from "./config/home.js";
 import { readWorkspaceManifest } from "./core/repo-identity.js";
 import { SurfaceAutoSync } from "./core/cloud/auto-triggers.js";
 import { VIEWS, RESOURCE_MIME_TYPE, linkToolView, readViewHtml, viewToolMeta, viewUri } from "./mcp-views.js";
+import { unscaffoldPreviewText } from "./core/unscaffold-words.js";
 import { previewText } from "./core/void-words.js";
 import { ticketCard, ticketCardText, type TicketCard } from "./mcp-ticket-card.js";
 import { subtreePullRequestsField } from "./core/subtree-pull-requests.js";
@@ -1543,7 +1544,8 @@ const ticketCardShape = {
       at: z.string(),
       reason: z.string().nullable(),
       root: z.string().describe("The record to restore: this one, or the one it was voided with"),
-      restorable: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on"),
+      scaffoldUndone: z.boolean().describe("The scaffold that made it was undone: root is the idea to scaffold again, and no restore brings it back"),
+      restorable: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on, and a restore brings it back"),
     })
     .nullable()
     .describe("Set on a voided record: a person declared it should never have existed. Do not work on it"),
@@ -2954,6 +2956,84 @@ server.registerTool(
       const by = personForWrite();
       const { root, records, notes } = store.voids().restore(ref, by, { person: { via: "ticket_card" } });
       return { by, records, notes, ticket: ticketCard(store, root.id) };
+    }),
+);
+
+/**
+ * Undoing a scaffold made by mistake (`core/unscaffold.ts`). As for a void: the agent's half reads
+ * what it would take and draws it, on a view of its own, and the person's half is that view's
+ * button, app-only and recorded under the machine's humanName.
+ */
+const unscaffoldedRecordShape = z.object({
+  id: z.string(),
+  title: z.string(),
+  identifier: z.string().nullable().describe("Its ticket number before; null on an idea that holds none"),
+  number: z.string().nullable().describe("Its permanent idea number, which it goes back to"),
+  becomesIdea: z.boolean().describe("Scaffold made it an epic, so it goes back to being an idea; false: it stays an epic and loses its tasks"),
+});
+const unscaffoldShape = {
+  root: unscaffoldedRecordShape,
+  subIdeas: z.array(unscaffoldedRecordShape).describe("The sub-ideas scaffolded under it as child epics, undone with it"),
+  records: z.array(voidedRecordShape).describe("Every task the scaffolds made, voided"),
+  removes: z.array(z.string()).describe("What else goes: the documents and criteria the scaffold wrote, and what named its work elsewhere"),
+  keeps: z.array(z.string()).describe("What the scaffold touched and this leaves, each with why"),
+};
+const scaffoldedRefSchema = refSchema.describe("The scaffolded idea: its epic's ticket number, its idea number (I-APP-12) or its id");
+const unscaffoldReasonSchema = z.string().describe("What was wrong with the scaffold. Required; the person reads it, and may change it, before they confirm");
+
+server.registerTool(
+  "unscaffold_idea",
+  {
+    description:
+      "Propose undoing a scaffold made by mistake (the wrong breakdown, or an idea that was not ready). It voids every task the scaffold made, here and under the sub-ideas scaffolded with it, takes back the plan document and acceptance criteria it wrote unless somebody changed them, and makes the epic the idea it was, under its idea number, so its plan can be corrected and scaffolded again into fresh tickets. This call writes NOTHING: it answers what would go (`preview.records`, `preview.removes`), what stays (`preview.keeps`) and, in `preview.blockers`, every reason it is refused (a task claimed, started, done, gated, on a branch or linked to an external issue or pull request; work somebody added under the epic; delivery links). Only the person undoes it: a host with MCP Apps draws a card with your reason and an Undo button; in any other host tell them to do it in the epic's ⋯ menu in the web UI or with the command in the text. Never cancel a scaffold's tasks as a substitute.",
+    inputSchema: { ref: scaffoldedRefSchema, reason: unscaffoldReasonSchema, ws: wsSchema },
+    outputSchema: {
+      reason: z.string(),
+      preview: z.object({
+        ...unscaffoldShape,
+        blockers: z.array(z.object({ identifier: z.string(), title: z.string(), problems: z.array(z.string()) })).describe("Why it is refused, by record; [] when the person may undo it"),
+        fingerprint: z.string().describe("Names this preview: the confirmation is refused if anything in it changed since"),
+      }),
+      person: z.string().nullable().describe("The person on this machine (config humanName) the undo is recorded under; null when unset, and then it is refused"),
+    },
+    annotations: { title: "Propose undoing a scaffold", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    _meta: viewToolMeta("unscaffold"),
+  },
+  ({ ref, reason, ws }) => {
+    try {
+      const store = storeFor(ws);
+      if (!reason?.trim()) throw new StapleError("validation", "Say what was wrong with it: undoing a scaffold needs a reason.");
+      const preview = store.unscaffolds().preview(ref);
+      const answer = { reason: reason.trim(), preview, person: configuredHumanName() };
+      const confirm = preview.blockers.length > 0 ? "" : `\nYour reason: ${answer.reason}\nThe person confirms it on this card where the host draws one, else in the epic's ⋯ menu in the web UI or with that command.`;
+      return { content: [{ type: "text" as const, text: `${unscaffoldPreviewText(preview)}${confirm}` }], structuredContent: { ...answer } };
+    } catch (error) {
+      return fail(error);
+    }
+  },
+);
+
+server.registerTool(
+  "unscaffold_from_view",
+  {
+    description:
+      "App-only: the Undo scaffold button on the card unscaffold_idea draws. Undoes the scaffold of `ref`, recorded under the person on this machine (config humanName; refused while unset), never the agent. `expect` is the preview's fingerprint: refused with revision_conflict when anything in it changed since. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: scaffoldedRefSchema, reason: unscaffoldReasonSchema, expect: z.string().min(1).describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
+    outputSchema: {
+      by: z.string().describe("The person it is recorded under"),
+      reason: z.string(),
+      ...unscaffoldShape,
+      notes: z.array(z.string()).describe("What could not be done as asked, each as a sentence; [] when all of it was"),
+    },
+    annotations: { title: "Undo a scaffold (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, reason, expect, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { warnings, ...undone } = store.unscaffolds().unscaffold(ref, { reason, expect }, by, { person: { via: "unscaffold_card" } });
+      return { by, ...undone, notes: warnings };
     }),
 );
 

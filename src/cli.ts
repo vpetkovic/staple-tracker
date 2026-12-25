@@ -1600,6 +1600,14 @@ Next, which are milestones, are set up when a workspace is first opened)
               parent" and may still be scheduled on any horizon. A parent going back to
               exploring or dropped flags the tickets already scaffolded beneath it, never
               cancels them
+  idea unscaffold <ref> [--reason R --person [--expect FINGERPRINT]]
+              undo a scaffold made by mistake: void every task it made, here and under
+              the sub-ideas scaffolded with it, take back the plan document and
+              acceptance criteria it wrote unless somebody changed them, and make the
+              epic the idea it was, under its idea number. Without --person: what it
+              would take and what refuses it, nothing written, exit 2. Scaffolding
+              again makes fresh tickets under the epic's old number; the voided ones do
+              not come back. Labs experiment "retraction"
   idea convert <ref>                    a ticket that should have been an idea becomes a raw idea
               on the same record: its comments, documents, files and history stay, and its
               ticket number still names it. Its children become its sub-ideas. Refused,

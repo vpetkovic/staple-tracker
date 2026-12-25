@@ -119,7 +119,8 @@ try {
   // STA-780 added catch_up: 110.
   // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119, voiding a mistake to 122.
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 125.
-  assert(tools.tools.length === 125, `tools/list exposes ${tools.tools.length} tools`);
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 127.
+  assert(tools.tools.length === 127, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -128,7 +129,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 47 &&
+    readOnly.length === 48 &&
       [
         "integration_read",
         "inbox",
@@ -204,8 +205,9 @@ try {
         "check_flow_gate",
         // What voiding a mistake would take; only the person's click voids.
         "void_issue",
+        "unscaffold_idea",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 47 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 48 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1019,7 +1021,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 125,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 127,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1069,7 +1071,8 @@ try {
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
   // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 110.
   // Taking a document back adds revert_document, retract_document and restore_document, 113.
-  assert(wsTargetable.length === 113, `113 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 115.
+  assert(wsTargetable.length === 115, `115 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1079,6 +1082,7 @@ try {
     "edit_from_view",
     "void_from_view",
     "restore_from_view",
+    "unscaffold_from_view",
     "capture_idea_from_view",
     "ask_question_from_view",
     "answer_question_from_view",

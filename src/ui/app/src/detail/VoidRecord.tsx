@@ -28,12 +28,12 @@ import type { IssueActionsController } from "./use-issue-actions";
 
 export const RETRACTION_LAB = "retraction";
 
-const enabledFor = (session: Pick<StapleSession, "labs"> | null, detail: Pick<IssueDetail, "workspace">): boolean =>
+export const retractionOn = (session: Pick<StapleSession, "labs"> | null, detail: Pick<IssueDetail, "workspace">): boolean =>
   session !== null && labEnabled(session.labs, RETRACTION_LAB, detail.workspace);
 
 /** Whether ⋯ offers Void: the experiment is on, and the record is one that can be voided at all. */
 export function voidOffered(session: Pick<StapleSession, "labs"> | null, detail: Pick<IssueDetail, "workspace" | "issue">): boolean {
-  return enabledFor(session, detail) && detail.issue.kind !== MILESTONE_KIND && !detail.issue.voided;
+  return retractionOn(session, detail) && detail.issue.kind !== MILESTONE_KIND && !detail.issue.voided;
 }
 
 /** Void in a ⋯ menu; nothing where it is not offered. */
@@ -51,7 +51,7 @@ export function VoidMenuItem({ detail, controller, className }: { detail: IssueD
 /** Rows listed before the rest is counted: a mistaken scaffold can hold dozens. */
 const LISTED = 8;
 
-function Listed({ rows, of }: { rows: string[]; of: string }) {
+export function Listed({ rows, of }: { rows: string[]; of: string }) {
   if (rows.length === 0) return null;
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0 text-label text-text-secondary" data-void-list={of}>
@@ -105,7 +105,7 @@ export function VoidDialog({ detail, controller }: { detail: IssueDetail; contro
   };
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next && !controller.busy) controller.cancelVoid(); }}>
+    <Dialog open onOpenChange={(next) => { if (!next && !controller.busy) controller.closeDialog(); }}>
       <DialogContent data-void-dialog={refused ? "refused" : "confirm"} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[480px]">
         <DialogHeader>
           <DialogTitle>{refused ? `${issue.identifier} can't be voided` : `Void ${issue.identifier}?`}</DialogTitle>
@@ -160,7 +160,7 @@ export function VoidDialog({ detail, controller }: { detail: IssueDetail; contro
           ) : null}
           {problem ? <p className="m-0 text-label text-destructive wrap-anywhere" role="alert" data-void-problem="">{problem}</p> : null}
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={controller.busy} onClick={controller.cancelVoid}>{refused ? "Close" : "Cancel"}</Button>
+            <Button type="button" variant="outline" disabled={controller.busy} onClick={controller.closeDialog}>{refused ? "Close" : "Cancel"}</Button>
             {refused ? null : (
               <Button type="submit" variant="destructive" disabled={preview === null || !reason.trim() || controller.busy} data-void-confirm="">
                 {taken > 1 ? `Void ${records(taken)}` : "Void"}
@@ -201,14 +201,18 @@ export function VoidedNotice({ detail, controller, className }: { detail: IssueD
       }
       detail={voided.reason ?? "No reason recorded."}
       actions={
-        enabledFor(session, detail) ? (
+        retractionOn(session, detail) && !root?.scaffoldUndone ? (
           <Button variant="outline" size="sm" disabled={controller.busy} data-action="restore" onClick={() => void controller.restore({ ws: detail.workspace, ref: voided.root })}>
             {root ? `Restore ${target}` : "Restore"}
           </Button>
         ) : undefined
       }
     >
-      {enabledFor(session, detail) ? null : <p className="m-0 mt-0.5 text-label text-text-secondary">To restore it, turn on Retract mistaken output in Settings → Labs.</p>}
+      {root?.scaffoldUndone ? (
+        <p className="m-0 mt-0.5 text-label text-text-secondary">Its scaffold was undone. Scaffold {root.identifier} again to make this task afresh.</p>
+      ) : retractionOn(session, detail) ? null : (
+        <p className="m-0 mt-0.5 text-label text-text-secondary">To restore it, turn on Retract mistaken output in Settings → Labs.</p>
+      )}
     </DetailNotice>
   );
 }

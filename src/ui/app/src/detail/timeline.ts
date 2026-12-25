@@ -177,9 +177,10 @@ export function describeEvent(
       const reason = asString(payload.reason);
       return { kind: "lifecycle", summary: reason ? `voided it: ${reason}` : "voided it" };
     }
-    case "retraction_restored":
-      // The same event says a comment or a document came back, and names it.
-      return { kind: "lifecycle", summary: payload.to === undefined ? "restored something that was retracted" : "restored it after a void" };
+    case "idea_unscaffolded": {
+      const reason = asString(payload.reason);
+      return { kind: "lifecycle", summary: reason ? `undid its scaffold: ${reason}` : "undid its scaffold" };
+    }
 
     case "issue_created":
       return { kind: "lifecycle", summary: noun === "idea" ? "captured this idea" : "created this task" };
@@ -222,7 +223,11 @@ export function describeEvent(
     case "retraction_restored": {
       const key = asString(payload.key);
       const reason = asString(payload.reason);
-      if (key === null) return { kind: "lifecycle", summary: event.kind.replace(/_/g, " ") };
+      if (key === null) {
+        // The same event says a voided record or a comment came back: a void's names the status it returned to.
+        if (event.kind !== "retraction_restored") return { kind: "lifecycle", summary: event.kind.replace(/_/g, " ") };
+        return { kind: "lifecycle", summary: payload.to === undefined ? "restored something that was retracted" : "restored it after a void" };
+      }
       // Named, so the row is found among the documents as its revision's is.
       const document = typeof payload.revision === "number" ? { document: { key, revision: payload.revision } } : {};
       if (event.kind === "document_retracted") return { kind: "lifecycle", summary: retractedWords(key, reason), ...document };

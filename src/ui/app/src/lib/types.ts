@@ -306,6 +306,31 @@ export interface VoidPreview {
   fingerprint: string;
 }
 
+/** One record whose scaffold is undone (src/core/unscaffold.ts `UnscaffoldedRecord`). */
+export interface UnscaffoldedRecord {
+  id: string;
+  title: string;
+  /** Its ticket number before; null on an idea that holds none. */
+  identifier: string | null;
+  /** Its permanent idea number, which it goes back to. */
+  number: string | null;
+  becomesIdea: boolean;
+}
+
+/** What `POST /api/unscaffold/preview` answers (src/core/unscaffold.ts `UnscaffoldPreview`). */
+export interface UnscaffoldPreview {
+  root: UnscaffoldedRecord;
+  /** The sub-ideas scaffolded under it as child epics, undone with it. */
+  subIdeas: UnscaffoldedRecord[];
+  /** Every task the scaffolds made, voided. */
+  records: VoidPreview["records"];
+  blockers: VoidPreview["blockers"];
+  /** What else goes, and what the scaffold touched and this leaves, as sentences. */
+  removes: string[];
+  keeps: string[];
+  fingerprint: string;
+}
+
 export interface Issue {
   id: string;
   /**
@@ -1603,7 +1628,13 @@ export interface IssueDetail {
    */
   childrenQueued: GateQueueEntry[];
   /** The record another's void took this one along with; absent when its own void, or none, is on it. */
-  voidedWith?: { id: string; identifier: string; title: string };
+  voidedWith?: {
+    id: string;
+    identifier: string;
+    title: string;
+    /** That record is an idea whose scaffold was undone: scaffolding it again is the way back, not a restore. */
+    scaffoldUndone?: true;
+  };
   gateReleases?: GateRelease[];
   /**
    * The milestone this issue counts toward: its own membership, else the nearest

@@ -73,6 +73,7 @@ import { usePropertiesOpen } from "./properties-pref";
 import { Properties, PropertiesPanel, PropertiesRail, PropertiesSheet, planWindowWords } from "./PropertyGrid";
 import { CompactTrack } from "./record/CompactTrack";
 import { openDetailTab } from "./tabs/open-tab";
+import { UnscaffoldDialog } from "./UndoScaffold";
 import { VoidDialog, VoidedNotice } from "./VoidRecord";
 import { useHeaderOutOfView } from "./use-header-out-of-view";
 import { contextOf, openBlockerCount, type IssueActionsController } from "./use-issue-actions";
@@ -711,6 +712,7 @@ export function DetailContent({
         <CoordinationNotices detail={detail} refresh={refresh} className="mt-3" />
         <CloseBehindDialog controller={controller} />
         <VoidDialog detail={detail} controller={controller} />
+        <UnscaffoldDialog detail={detail} controller={controller} />
 
         {planRecordOf(detail)?.idea.promoted ? (
           <a

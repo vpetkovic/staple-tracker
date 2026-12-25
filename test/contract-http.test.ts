@@ -996,6 +996,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/sources/detect",
       "/api/sources/verify",
       "/api/timing/quality",
+      // Undoing a scaffold and what that would take: behind the `retraction` experiment (test/unscaffold-surfaces.test.ts).
+      "/api/unscaffold",
+      "/api/unscaffold/preview",
       // The updater's request to make way for the selected runtime: this computer only, with the
       // token in the header (test/updates-restart.test.ts).
       "/api/update/restart",
