@@ -3492,7 +3492,10 @@ export class PlanStore {
         fingerprint: preview.fingerprint,
       });
     }
-    this.store.journaled(() => this.build(row, preview, actor, options));
+    this.store.journaled(() => {
+      this.build(row, preview, actor, options);
+      this.assertMadeWork(row, preview);
+    });
     return this.previewOf(this.row(row.id, false));
   }
 
@@ -3522,6 +3525,27 @@ export class PlanStore {
             acceptanceCriteria: planned.acceptance,
             paths: planned.paths,
             labels: planned.acceptanceInherited ? [INHERITED_ACCEPTANCE_LABEL] : [],
+  /**
+   * A scaffold that leaves no task standing made an epic with nothing to work on: every task its
+   * rows name was made before and voided. Undone, so nothing is written. The count of undone
+   * scaffolds, which keeps the ids of the next one new, only goes up (`cloud/apply.ts`), so this is
+   * reached when each task was voided by itself, or the count is wrong.
+   */
+  private assertMadeWork(row: PlanRow, preview: ScaffoldPreview): void {
+    const all = (entry: ScaffoldPreview): string[] => {
+      const { generation } = this.store.stmt("SELECT scaffold_generation AS generation FROM issues WHERE id = ?").get(entry.idea.id) as { generation: number | null };
+      return [...entry.tasks.map((task) => scaffoldTaskId(entry.idea.id, task.rowId, generation)), ...entry.children.flatMap(all)];
+    };
+    const ids = all(preview);
+    if (ids.length === 0 || ids.some((id) => !this.isVoided(id))) return;
+    throw new StapleError(
+      "conflict",
+      `Scaffolding ${displayRef(row)} would make no task: every one of its breakdown was made before and voided. ` +
+        `Restore the ones that were right (staple void restore <ref> --person), or undo the scaffold and scaffold it again. If it was undone already, sync first (staple cloud sync).`,
+      { voided: ids.length },
+    );
+  }
+
             estimatedSeconds: planned.estimatedSeconds,
             blockedBy: blockers,
             allowDuplicate: true,

@@ -233,8 +233,8 @@ const DERIVED: Record<string, string> = {
   derived_status: "status",
   /**
    * What describes a void or a retraction, from the mark that makes it one (`MARKED_UNITS`,
-   * `apply.ts`). `scaffold_generation` and `scaffold_promoted` are not here: each is a fact of
-   * its own, and two devices that set one differently disagree about it.
+   * `apply.ts`). `scaffold_promoted` is not here: it is a fact of its own, and two devices that
+   * set it differently disagree about it. `scaffold_generation` is never contested (`contest`).
    */
   ...Object.fromEntries(Object.values(MARKED_UNITS).flatMap((unit) => unit!.companions.map(({ column }) => [column, unit!.mark.column]))),
 };
@@ -1003,6 +1003,8 @@ function contest(
     if (op.entity === "issue" && named.name === "plan_ticket_number") continue;
     if (op.entity === "issue" && named.name === "plan_rank" && ("planTicketNumber" in op.payload || conversionOp(db, localWrites.get(named.name)?.opId ?? null))) continue;
     // One record per field: an attempt's end is seven keys and one field.
+    // Nor how often its scaffold was undone: the higher count is the value (`keepHighestGeneration`, `apply.ts`).
+    if (op.entity === "issue" && named.name === "scaffold_generation") continue;
     if (contested.has(named.name)) continue;
     const side = localWrites.get(named.name);
     if (!side) continue;

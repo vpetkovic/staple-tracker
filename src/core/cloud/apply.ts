@@ -882,6 +882,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
   const pairs = wholeMark("issue", project(payload, ISSUE_COLUMNS)).filter(([column]) => !DERIVED_ISSUE_COLUMNS.has(column));
   redirectRemoved(db, input, pairs);
   settleDerivedStatus(db, input.entityId, payload, pairs);
+  keepHighestGeneration(db, input, pairs);
 
   const exists = db.prepare("SELECT 1 AS hit FROM issues WHERE id = ?").get(input.entityId) as
     | { hit: number }
@@ -982,6 +983,36 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
     writeBlockers(db, input.entityId, payload.blockedBy as unknown[], input);
   }
   return true;
+}
+
+/**
+ * How often a record's scaffold was undone only ever goes up (`unscaffold.ts`): it is part of the
+ * ids of the next scaffold's tasks, and one that went back would name tasks already voided. So a
+ * lower count than the one held here writes nothing, whichever is later in the log.
+ *
+ * The service folds the last write, so the log has to end on the highest for a device that joins:
+ * a device that meets a higher count than its own, in an operation the log holds before its own
+ * write, states the higher one again (`settleOne`, `claims.ts`). That is always the device whose
+ * lower write is last, and it reads every operation, so exactly one does.
+ *
+ * A snapshot says what its epoch holds, a restored backup's lower count included, and is taken as
+ * it stands; only a count this device has not sent yet outlives it.
+ */
+function keepHighestGeneration(db: DatabaseSync, input: ApplyInput, pairs: Array<[string, unknown]>): void {
+  const index = pairs.findIndex(([column]) => column === "scaffold_generation");
+  if (index < 0) return;
+  const held = db.prepare("SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(input.entityId) as { n: number | null } | undefined;
+  if (held === undefined) return;
+  const fields = ["scaffoldGeneration", "scaffold_generation"];
+  const mine = ownClaimSeq(db, "issue", input.entityId, fields);
+  if (input.read !== undefined && mine !== Number.POSITIVE_INFINITY) return;
+  const incoming = Number(pairs[index]![1] ?? 0);
+  if (incoming <= (held.n ?? 0)) {
+    pairs.splice(index, 1);
+    return;
+  }
+  const theirs = claimSeqOf(input, fields);
+  if (mine !== null && theirs !== null && mine > theirs) oweSettlement(db, { entity: "issue", entityId: input.entityId, field: "scaffoldGeneration", from: String(held.n ?? 0) });
 }
 
 /**
