@@ -53,9 +53,9 @@ describe("a voided record", () => {
   });
 
   it("names the record it was voided with, and restores that one", () => {
-    const html = render(of({ voided: { ...VOIDED, root: "root" } }, { voidedWith: { id: "root", identifier: "STA-80", title: "Wrong epic" } }), true);
-    expect(html).toContain(">STA-80</button>");
-    expect(html).toMatch(/data-action="restore"[^>]*>Restore STA-80</);
+    const html = render(of({ voided: { ...VOIDED, root: "root" } }, { voidedWith: { id: "root", identifier: "APP-80", title: "Wrong epic" } }), true);
+    expect(html).toContain(">APP-80</button>");
+    expect(html).toMatch(/data-action="restore"[^>]*>Restore APP-80</);
   });
 
   it("offers no other action, edit of its title or status", () => {

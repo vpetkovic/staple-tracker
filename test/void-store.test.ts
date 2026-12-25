@@ -421,9 +421,9 @@ describe("what names it is taken out, kept, and put back", () => {
   it("queue entries, back beside the tickets they stood beside, in their order", () => {
     const epic = task("Epic", { kind: "epic" });
     const [a, b] = [task("A"), task("B")];
-    const [w1, w2, w3] = [1, 2, 3].map((n) => task(`Wrong ${n}`, { parent: epic.id }));
-    // Not the order they were made in: a restore follows the queue's.
-    const order = [w3!.id, a.id, w2!.id, w1!.id, b.id];
+    const [w1, w2, w3, w4] = [1, 2, 3, 4].map((n) => task(`Wrong ${n}`, { parent: epic.id }));
+    // Not the order they were made in: a restore follows the queue's, at its end too.
+    const order = [w4!.id, a.id, b.id, w3!.id, w2!.id, w1!.id];
     for (const id of order) store.queue().enqueue(id, { note: `note ${id}` }, "alice");
     voided(epic.id);
     expect(queued()).toEqual([a.id, b.id]);
