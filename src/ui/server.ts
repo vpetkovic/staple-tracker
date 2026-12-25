@@ -2120,7 +2120,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    */
   function issueDetail(handle: ReturnType<typeof handleFor>, ref: string): Record<string, unknown> {
     return handle.store.readScope(() => {
-    const context = handle.store.context(ref);
+    const context = handle.store.context(ref, { readers: milestoneReaders() });
     const openByPath = coordinationReaders();
     /**
      * WHAT THIS GATE IS HOLDING — the detail panel's review checklist (Q2, STA-144;
@@ -5982,6 +5982,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const payload = handle.store.readScope(() => {
           const context = handle.store.context(ref, {
             includeDocuments: url.searchParams.get("documents") === "1",
+            readers: milestoneReaders(),
           });
           const openByPath = coordinationReaders();
           // get_task carries `claim` and the timing pair, so this route must too —

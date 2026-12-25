@@ -8,7 +8,7 @@ import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { pathsOverlap } from "./coordination/overlap-paths.js";
 import { producerFact } from "./sources.js";
-import { withHub } from "./hub-read.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { relationScopes } from "./cloud/apply.js";
 import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
@@ -126,6 +126,7 @@ import { assertFlag } from "./labs-gates.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
 import { enterOnClaim, noteRelease, noteStatusWrite, readTicketFlow, watchFlow, type FlowChanged, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
+import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
 import { rederiveSubtreeDepths, subtreeHeight } from "./tree-depth.js";
@@ -338,7 +339,7 @@ export interface PlanInternal {
   flowOutcome?: boolean;
 }
 
-/** What an update did to the criteria, when it named them. Marks are a milestone's (`followCriterionMarks`). */
+/** What an update did to the criteria, when it named them, and to the marks on them (`followCriterionMarks`). */
 export interface CriteriaChange {
   from: string[];
   to: string[];
@@ -6239,8 +6240,8 @@ export class WorkspaceStore {
   }
 
   /**
-   * Carry the marks on an issue's criteria across an edit (only a milestone's criteria carry
-   * marks, `milestone_criterion_marks`), replicated as the milestone fields a mark travels as.
+   * Carry the marks on an issue's criteria across an edit, replicated as the fields a mark travels
+   * as (`criterion-marks.ts`).
    */
   private followMarks(
     row: IssueRow,
@@ -6249,10 +6250,12 @@ export class WorkspaceStore {
   ): CriterionMarkMoves {
     const { moves, fields } = followMarksAcrossEdit(this.db, row.id, edit.from, edit.to, edit.positions);
     if (Object.keys(fields).length > 0) {
-      // A mark's move is a change to the milestone and says when, as `markCriterion` does.
-      const now = this.journal.mutationAt();
-      this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
-      this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      if (row.kind === MILESTONE_KIND) {
+        // A mark's move is a change to the milestone and says when, as `markCriterion` does.
+        const now = this.journal.mutationAt();
+        this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
+        this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      }
       this.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: fields, actor });
     }
     return moves;
@@ -9653,7 +9656,7 @@ export class WorkspaceStore {
    */
   context(
     ref: string,
-    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number; recordsBefore?: number } = {},
+    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number; recordsBefore?: number; readers?: PeerReaders } = {},
   ): {
     issue: Issue;
     ancestors: Issue[];
@@ -9680,6 +9683,8 @@ export class WorkspaceStore {
     instructions: ResolvedInstruction[];
     /** The newest 20 reviews, checks and findings recorded on it, oldest first; absent while there are none. */
     flowRecords?: TicketRecordsPage;
+    /** A ticket's criteria with their marks, once one is marked. A milestone's are its goal's. */
+    criteriaMarks?: CriteriaCheck;
   } & Partial<Omit<TicketFlowRead, "stored">> {
     const row = this.requireRow(ref);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
@@ -9716,8 +9721,11 @@ export class WorkspaceStore {
     const comments = this.listCommentsPage(row.id, { limit: end - before, offset: before }).items;
     // A ticket on no flow says nothing of one, and costs no read (`ticket-flow.ts`).
     const { stored: _stored, ...onItsFlow } = readTicketFlow(this, row) ?? { stored: null };
+    const issue = this.toIssue(row);
+    const marks = row.kind === MILESTONE_KIND ? null : criteriaMarks(this, issue, opts.readers);
     return {
-      issue: this.toIssue(row),
+      issue,
+      ...(marks ? { criteriaMarks: marks } : {}),
       ancestors,
       children,
       blockedBy: this.blockersOf(row.id).map(toRef),

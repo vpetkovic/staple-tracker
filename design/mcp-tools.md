@@ -22,7 +22,7 @@ Common tools by area
 
 | Area | Tools |
 |---|---|
-| Issues and claims | `inbox`, `list_tasks`, `get_task`, `create_task`, `update_task`, `set_estimate`, `checkout_task`, `release_task`, [`link_tasks`](../docs/cli.md#choose-a-relation), `set_blocked_by`, `record_attempt_event`, `record_flow_evidence` |
+| Issues and claims | `inbox`, `list_tasks`, `get_task`, `create_task`, `update_task`, `set_estimate`, `mark_criterion`, `checkout_task`, `release_task`, [`link_tasks`](../docs/cli.md#choose-a-relation), `set_blocked_by`, `record_attempt_event`, `record_flow_evidence` |
 | Comments, documents, events | `add_comment`, `list_comments`, `put_document` (`instructions` flags an instruction document), `get_document`, `events_since` |
 | Approval gates | `gate_task`, `approve_task`, `request_changes` |
 | Pickup queue | `list_queue`, `next_task`, `enqueue_task`, `dequeue_task`, `move_queue_entry`, `reorder_queue`, `prune_queue` |
@@ -86,6 +86,8 @@ addedAt, note}], next, goal: {criteria, counts, met, pace}}`.
   itself; a criterion reworded since, or a `met` one whose cited ticket is not
   done, reads `unknown` again. `follow_up` (on `unmet`) files a ticket through
   your live goal run over the milestone ([milestones.md](milestones.md#goal)).
+  `mark_criterion` `{ref, position, verdict, evidence?, note?}` is the same mark on
+  any issue's criteria ([milestones.md](milestones.md#marks-on-a-tickets-criteria)).
 - **`add_milestone_member`** `{milestone, ref, before? | after? | at?,
   base_revision?, note?, reference?}`, **`remove_milestone_member`** `{milestone, ref, reference?,
   base_revision?}`, **`move_milestone_member`** `{ref, before? | after? | at? |

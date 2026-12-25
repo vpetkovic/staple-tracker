@@ -23,7 +23,7 @@ import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { findWorkspaceDb, resolveWorkspace } from "./core/workspace.js";
 import { type NormalizedArgv, normalizeArgv } from "./cli-global-flags.js";
-import { assertNotReservedActor } from "./core/milestones.js";
+import { MILESTONE_KIND, assertNotReservedActor } from "./core/milestones.js";
 import { renderInstructions } from "./core/instructions.js";
 import { ATTEMPT_END_OPTIONS, ATTEMPT_OPEN_OPTIONS, attemptOptionsFrom, withAttempt } from "./commands/attempt.js";
 import { attemptLine } from "./commands/attempts.js";
@@ -77,7 +77,7 @@ import {
   type StapleEvent,
 } from "./core/types.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates, type CoordinationFlowGateBlock } from "./core/coordination/flow-gates.js";
-import { reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
+import { markAnyCriterion, reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
 import { retractAction } from "./core/coordination/retract.js";
 import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
@@ -89,6 +89,8 @@ import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
 import { attachHolderSession } from "./core/session-identity.js";
+import { criteriaMarks, criterionLine, type CriteriaCheck } from "./core/criterion-marks.js";
+import type { CriterionVerdict } from "./core/milestone-goal.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 
 /**
@@ -488,6 +490,17 @@ function criteriaVerbEdit(values: { set?: string; add?: string[]; rm?: string[];
   });
   if (removeCriteria !== undefined && removeCriteria.length === 0) throw new StapleError("validation", "staple criteria --rm needs a position.");
   return { ...(add.length > 0 ? { addCriteria: add } : {}), ...(removeCriteria === undefined ? {} : { removeCriteria }) };
+}
+
+const CRITERIA_USAGE =
+  'staple criteria <ref> [--set "a;b" | --clear | --rm 2,3 --add "c" | --mark N met|unmet|unknown [--evidence E]... [-m note]]';
+
+/** Marked criteria as `staple criteria` and `staple show` print them, and any mark that counts for nothing. */
+function marksLines(marks: CriteriaCheck): string[] {
+  return [
+    ...marks.criteria.map((criterion) => criterionLine(criterion) + (criterion.note ? `  - ${criterion.note}` : "")),
+    ...(marks.cleared ?? []).map((mark) => `  cleared: ${mark.markedBy}'s ${mark.verdict} mark on "${mark.criterion}" (${mark.reason === "removed" ? "the criterion was removed" : "a later mark replaced it"})`),
+  ];
 }
 
 /** Criteria numbered as `staple criteria --rm` names them. */
@@ -1389,8 +1402,13 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               edit the acceptance criteria instead of recreating the ticket: --set
               replaces them, --rm removes by position (as listed now), then --add
               appends (repeatable; ";" splits). No flag lists them numbered. A
-              milestone criterion's mark follows its words; one removed is cleared,
-              and the output says so
+              criterion's mark follows its words; one removed is cleared, and the
+              output says so
+  criteria <ref> --mark N met|unmet|unknown [--evidence E]... [-m note] [--agent A]
+              judge criterion N, as listed. met needs evidence: a ticket (it counts
+              while done), <ref>:<document key>, attachment:<id>, an https URL or
+              text; repeat --evidence for more. show and get_task then carry what
+              each mark is still worth. On a milestone it is milestone criterion
   move <ref> --parent REF | --none [--agent A]
               move a ticket and everything under it to another parent, or to the
               top level; a loop, the depth cap, an idea and the tree of a pending
@@ -2231,8 +2249,9 @@ async function main() {
       }
       if (i.description) console.log(`\n${i.description}`);
       if (i.acceptanceCriteria?.length) {
-        console.log("\nacceptance criteria:");
-        for (const c of i.acceptanceCriteria) console.log(`  - ${c}`);
+        const marks = ctx.criteriaMarks;
+        console.log(`\nacceptance criteria:${marks ? ` ${marks.counts.met}/${marks.counts.total} met` : ""}`);
+        for (const text of marks ? marksLines(marks) : i.acceptanceCriteria.map((c) => `  - ${c}`)) console.log(text);
       }
       if (ctx.instructions.length > 0) {
         console.log("\ninstructions (follow these while you work it):");
@@ -2775,22 +2794,46 @@ async function main() {
           add: { type: "string", multiple: true },
           rm: { type: "string", multiple: true },
           clear: { type: "boolean" },
+          mark: { type: "string", multiple: true },
+          evidence: { type: "string", multiple: true },
+          note: { type: "string", short: "m" },
         },
       });
       const ref = requireRef(positionals[0], "criteria");
-      if (positionals.length > 1) {
-        throw new StapleError("validation", `usage: staple criteria <ref> [--set "a;b" | --clear | --rm 2,3 --add "c"] (unexpected argument "${positionals[1]}")`);
+      const marking = values.mark !== undefined;
+      if (positionals.length > (marking ? 2 : 1)) {
+        throw new StapleError("validation", `usage: ${CRITERIA_USAGE} (unexpected argument "${positionals[marking ? 2 : 1]}")`);
+      }
+      const edit = criteriaVerbEdit(values);
+      if (!marking && (values.evidence !== undefined || values.note !== undefined)) {
+        throw new StapleError("validation", `--evidence and --note go with a mark; usage: ${CRITERIA_USAGE}`);
       }
       const { store } = getStore(values);
-      const edit = criteriaVerbEdit(values);
+      let marks: CriteriaCheck | null = null;
+      if (marking) {
+        if (edit !== null) throw new StapleError("validation", "Mark a criterion or edit the list, not both in one call: an edit renumbers it.");
+        if (values.mark!.length > 1) throw new StapleError("validation", `One mark at a time; usage: ${CRITERIA_USAGE}`);
+        const position = values.mark![0]!.trim();
+        const verdict = positionals[1];
+        if (!/^\d+$/.test(position) || verdict === undefined) {
+          throw new StapleError("validation", `--mark takes the criterion's number and a verdict, as in --mark 2 met; usage: ${CRITERIA_USAGE}`);
+        }
+        marks = await markAnyCriterion(store, ref, Number(position), { verdict: verdict as CriterionVerdict, evidence: values.evidence ?? [], note: values.note ?? null }, agentName(values.agent));
+      }
       if (edit === null) {
-        // No edit: the list as it stands, numbered as --rm names it.
+        // The list as it stands, numbered as --rm and --mark name it, with the marks once there are any.
         const issue = store.getIssue(ref);
+        if (!marking) {
+          // A milestone's marks weigh its checkpoints, as `milestone show` does.
+          if (issue.kind === MILESTONE_KIND) await primeReviewContext(store);
+          marks = criteriaMarks(store, issue);
+        }
         if (values.json) {
-          outJson({ identifier: issue.identifier, acceptanceCriteria: issue.acceptanceCriteria ?? [] });
+          outJson({ identifier: issue.identifier, acceptanceCriteria: issue.acceptanceCriteria ?? [], ...(marks ? { criteriaMarks: marks } : {}) });
           break;
         }
-        console.log(criteriaLines(issue.acceptanceCriteria ?? []).join("\n") || `${issue.identifier} has no acceptance criteria.`);
+        if (marks) for (const text of marksLines(marks)) console.log(text);
+        else console.log(criteriaLines(issue.acceptanceCriteria ?? []).join("\n") || `${issue.identifier} has no acceptance criteria.`);
         break;
       }
       const { issue, criteriaChange } = store.updateIssueResult(ref, edit, agentName(values.agent));

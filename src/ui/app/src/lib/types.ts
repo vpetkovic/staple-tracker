@@ -1579,6 +1579,8 @@ export interface IssueDetail {
   milestone?: EffectiveMilestone | null;
   /** On a milestone's own detail: its plan (dates, state, progress, members). Else null. */
   milestonePlan?: MilestoneView | null;
+  /** A ticket's criteria with their marks; absent while none was marked, and on a milestone. */
+  criteriaMarks?: CriteriaMarks;
   /**
    * A plan record's plan detail (state, offered actions, brief, questions, decisions, links), or
    * null when the issue is not part of the plan. An unpromoted idea is drawn from this, never from
@@ -2254,18 +2256,22 @@ export interface GoalPace {
   message: string;
 }
 
-export interface MilestoneGoal {
+/** Criteria as a check reads their marks. Mirrors core `CriteriaCheck`. */
+export interface CriteriaMarks {
   criteria: GoalCriterion[];
   counts: GoalCounts;
-  /** Every criterion met; true when the milestone has none. */
+  /** Every criterion met; true when there are none. */
   met: boolean;
-  pace: GoalPace;
   /**
    * Present only while a mark counts for nothing: judged on one device while another removed its
    * criterion (`removed`), or an earlier of two concurrent judgements of one criterion
    * (`superseded`). The next criteria edit clears it. Mirrors core.
    */
   cleared?: ClearedCriterionMark[];
+}
+
+export interface MilestoneGoal extends CriteriaMarks {
+  pace: GoalPace;
 }
 
 /** A mark that counts for nothing, and why. Mirrors core `ClearedCriterionMark`. */
