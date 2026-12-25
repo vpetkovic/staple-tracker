@@ -102,7 +102,7 @@ import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange
 import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
 import { evaluateStageGates } from "./core/stage-gates.js";
 import { flowDecides, throughFlow } from "./core/flow-guard.js";
-import { recordOutcome, type OutcomeRecorder } from "./core/flow-outcomes.js";
+import { decideAtStage, recordOutcome, type OutcomeRecorder } from "./core/flow-outcomes.js";
 import { flowRecordsField, recordFlowEvidence, recordFlowEvidenceInput } from "./mcp-flow-records.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
@@ -2744,7 +2744,7 @@ server.registerTool(
   "approve_task",
   {
     description:
-      "Approve a gate. With no `children`: the gate is resolved, the whole subtree is released, and the parent's status is re-derived from its children. With `children`: only those refs (and everything underneath them) are released, and the parent STAYS parked with the gate still pending — granular approval, for letting one thread proceed without ending the review. Refused when there is no unresolved gate; a `changes_requested` gate can be approved, which is one of the two ways that queue ends.",
+      "Approve a gate. With no `children`: the gate is resolved, the whole subtree is released, and the parent's status is re-derived from its children. With `children`: only those refs (and everything underneath them) are released, and the parent STAYS parked with the gate still pending — granular approval, for letting one thread proceed without ending the review. Refused when there is no unresolved gate, and for a ticket that waits on a person at a stage of its flow, which a person decides; a `changes_requested` gate can be approved, which is one of the two ways that queue ends.",
     inputSchema: {
       ref: refSchema,
       children: z
@@ -2772,8 +2772,10 @@ server.registerTool(
     },
   },
   ({ ref, children, comment, actor, ws }) =>
-    run(() => {
+    runAsync(async () => {
       const store = storeFor(ws);
+      // A ticket that waits on a person at its stage: refused, with what the person does.
+      if (!children?.length) await decideAtStage(store, ref, "approve", comment, recorderFor(store, requireActor(actor)));
       const issue = store.approveGate(ref, { children, comment }, requireActor(actor));
       return { ...issue, gate: store.gate(issue.id) };
     }),
@@ -2783,7 +2785,7 @@ server.registerTool(
   "request_changes",
   {
     description:
-      "Send a gated parent back. Posts your note as a comment on `ref`, returns it to todo for the next agent, and keeps the queued children parked until you approve. Pickable by anyone afterwards, with no automatic re-checkout: 'changes requested' is not 'released', so the queue holds until an approve_task or a fresh gate_task cycle. The note is required. (Surfaced to humans as 'Send back'; the tool name is unchanged.)",
+      "Send a gated parent back. Posts your note as a comment on `ref`, returns it to todo for the next agent, and keeps the queued children parked until you approve. Pickable by anyone afterwards, with no automatic re-checkout: 'changes requested' is not 'released', so the queue holds until an approve_task or a fresh gate_task cycle. The note is required. Refused for a ticket that waits on a person at a stage of its flow, which a person decides. (Surfaced to humans as 'Send back'; the tool name is unchanged.)",
     inputSchema: {
       ref: refSchema,
       comment: z
@@ -2806,8 +2808,9 @@ server.registerTool(
     },
   },
   ({ ref, comment, actor, ws }) =>
-    run(() => {
+    runAsync(async () => {
       const store = storeFor(ws);
+      await decideAtStage(store, ref, "request_changes", comment, recorderFor(store, requireActor(actor)));
       const issue = store.requestChanges(ref, { comment }, requireActor(actor));
       return { ...issue, gate: store.gate(issue.id) };
     }),
@@ -5842,7 +5845,7 @@ const attentionRowShape = {
   since: z.string().describe("When it started waiting"),
   ageSeconds: z.number(),
   action: z.object({
-    verb: z.enum(["review", "open", "unblock", "inspect", "resolve", "assess", "view_run"]),
+    verb: z.enum(["decide", "review", "open", "unblock", "inspect", "resolve", "assess", "view_run"]),
     label: z.string(),
     command: z.string().describe("The CLI command that acts on it"),
   }),
@@ -5864,13 +5867,23 @@ const attentionRowShape = {
     isDone: z.boolean(),
     claimedBy: z.string().nullable().optional(),
   })).optional(),
+  stage: z.object({
+    name: z.string(), flow: z.string(), version: z.number().nullable(), owner: z.string(), asked: z.string().nullable(), note: z.string().nullable(),
+    round: z.number(), cap: z.number().nullable(), atCap: z.boolean(), stateVersion: z.number(),
+    gates: z.array(z.object({ gate: z.string(), label: z.string(), state: z.string(), message: z.string() })),
+    pullRequests: z.array(z.record(z.unknown())),
+    decisions: z.array(z.object({ outcome: z.string(), label: z.string(), back: z.boolean() })),
+  }).optional().describe("On stage_reached: the stage of its flow a ticket waits at, and what a person can record there. Never an agent's to record"),
+  proposal: z.object({
+    flowId: z.string(), flow: z.string(), proposalId: z.string(), by: z.string(), note: z.string().nullable(), stale: z.boolean(), summary: z.string(), changes: z.array(z.string()),
+  }).optional().describe("On flow_proposal: the version of a flow an agent proposed and what it changes. A person publishes or dismisses it"),
 };
 
 server.registerTool(
   "attention",
   {
     description:
-      "The work waiting on a PERSON, as rows: pending gates, resubmitted gates, blockers whose unblock owner is a person, tickets in review, pull requests with failing checks, open tickets whose pull request merged, tickets made ready because their cross-workspace blockers closed, stopped autopilot runs, live autopilot runs whose driver process on this machine stopped, claims silent past queue.silentClaimMinutes, urgent and stale detached findings, completed runs with open parked findings, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers first; within a kind the longest waiting first. The same rows as `staple attention` and the web view's Attention page. A ready ticket is never on it because it is in the pickup queue (that is inbox/list_queue). A silent claim is shown, never something to steal from here. Call it when a person asks what is waiting on them; it is not where an agent picks work.",
+      "The work waiting on a PERSON, as rows: tickets that reached a person's stage of their flow, pending gates, versions of a flow an agent proposed, resubmitted gates, blockers whose unblock owner is a person, tickets in review, pull requests with failing checks, open tickets whose pull request merged, tickets made ready because their cross-workspace blockers closed, stopped autopilot runs, live autopilot runs whose driver process on this machine stopped, claims silent past queue.silentClaimMinutes, urgent and stale detached findings, completed runs with open parked findings, and sync conflicts. Each row names its workspace, how long it has waited and one action. A person's stage, gates and person-owned blockers first; within a kind the longest waiting first. The same rows as `staple attention` and the web view's Attention page. A ready ticket is never on it because it is in the pickup queue (that is inbox/list_queue). A silent claim is shown, never something to steal from here. Call it when a person asks what is waiting on them; it is not where an agent picks work.",
     inputSchema: {
       hub: z.boolean().optional().describe("Every workspace this machine's hub knows, instead of one"),
       ws: wsSchema,

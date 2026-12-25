@@ -505,8 +505,8 @@ describe("personRule", () => {
   it("keeps the registry one entry per kind", () => {
     const kinds = ATTENTION_KINDS.map((spec) => spec.kind);
     expect(new Set(kinds).size).toBe(kinds.length);
-    // DESIGN-SPEC §9.7: approvals, then a source that moved and a revoked agreement, then blockers and urgent follow-ups.
-    expect(kinds.slice(0, 8)).toEqual(["external_issue", "gate_pending", "gate_resubmitted", "behind_source", "agreement_revoked", "overlap", "person_blocked", "follow_up_urgent"]);
+    // A person's stage, approvals and proposals, then a source that moved and a revoked agreement, then blockers and urgent follow-ups.
+    expect(kinds.slice(0, 10)).toEqual(["stage_reached", "external_issue", "gate_pending", "gate_resubmitted", "flow_proposal", "behind_source", "agreement_revoked", "overlap", "person_blocked", "follow_up_urgent"]);
     expect(kinds[kinds.indexOf("claim_silent") + 1]).toBe("follow_up_stale");
   });
 });

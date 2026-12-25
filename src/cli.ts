@@ -697,6 +697,19 @@ async function deciding({ agent, person }: { agent?: string; person?: boolean })
   return { actor, person: options.person };
 }
 
+/** `approve` and `request-changes` on a ticket that waits on a person at its stage. False where a parent's gate has the say. */
+async function printStageDecision(store: WorkspaceStore, ref: string, decision: "approve" | "request_changes", { json, message }: { json?: boolean; message?: string }, by: FlowActor): Promise<boolean> {
+  const { decideAtStage } = await import("./core/flow-outcomes.js");
+  const { cliRecorder } = await import("./commands/flow-outcome.js");
+  const decided = await decideAtStage(store, ref, decision, message, { ...cliRecorder(store, by.actor), person: by.person });
+  if (!decided) return false;
+  if (store.isResolvedStatus(decided.issue.status)) notifyHubResolvedSafe(store.slug, decided.issue.identifier);
+  const issue = { ...decided.issue, flowOutcome: decided.outcome };
+  if (json) outJson(issue);
+  else await printMoved(issue);
+  return true;
+}
+
 /** The issue a status write left, and the outcome it was on the ticket's flow. */
 async function printMoved(issue: Issue & { flowOutcome?: RecordedOutcome }): Promise<void> {
   console.log(line(issue));
@@ -1340,8 +1353,9 @@ Tasks
               QUEUED is work a HUMAN has to release (see Approval gates below) and
               checkout of it is refused; BLOCKED is work waiting on other WORK;
               --hub = all workspaces; --mine as for ls
-  attention [--hub]                     the work waiting on a PERSON: gates, resubmitted
-              gates, blockers a person owns, reviews, failing checks, open tickets
+  attention [--hub]                     the work waiting on a PERSON: tickets at a
+              person's stage, gates, resubmitted gates, proposed flow versions,
+              blockers a person owns, reviews, failing checks, open tickets
               with merged PRs, tickets made ready by closed cross-workspace blockers,
               stopped runs, live runs whose driver stopped, silent claims, sync
               conflicts, urgent or stale findings and runs with parked follow-ups
@@ -1482,11 +1496,14 @@ Approval gates
   approve <ref> [--children R1,R2] [-m text]
               with no --children: resolve the gate, release the whole subtree and
               re-derive the parent from its children. With --children: release only
-              those (and everything under them) and leave the parent parked
+              those (and everything under them) and leave the parent parked.
+              A ticket that waits on a person at a stage of its flow takes --person:
+              your decision there, as staple flow record pass
   request-changes <ref> -m text         SEND IT BACK. Posts your note as a comment on
               <ref>, returns it to todo for the next agent, and keeps the queued
               children parked until you approve. Nobody is re-checked-out and the
-              queue holds until an approve or a fresh gate cycle. The note is required
+              queue holds until an approve or a fresh gate cycle. The note is required.
+              With --person, at a person's stage, it is staple flow record send_back
 
 Milestones
   milestone ls [--all]                  dated, human-ordered plans (issues of the reserved
@@ -2682,19 +2699,22 @@ async function main() {
         options: {
           ...common,
           children: { type: "string" },
+          person: { type: "boolean" },
           message: { type: "string", short: "m" },
         },
       });
       const ref = requireRef(positionals[0], "approve");
       const { store } = getStore(values);
+      const by = await deciding(values);
       const children = (values.children ?? "")
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
+      if (children.length === 0 && await printStageDecision(store, ref, "approve", values, by)) break;
       const issue = store.approveGate(
         ref,
-        { children: children.length > 0 ? children : undefined, comment: values.message },
-        agentName(),
+        { children: children.length > 0 ? children : undefined, comment: values.message, person: by.person ?? undefined },
+        by.actor,
       );
       const gate = store.gate(issue.id);
       if (values.json) {
@@ -2718,14 +2738,16 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, message: { type: "string", short: "m" } },
+        options: { ...common, person: { type: "boolean" }, message: { type: "string", short: "m" } },
       });
       const ref = requireRef(positionals[0], "request-changes");
       const { store } = getStore(values);
+      const by = await deciding(values);
+      if (await printStageDecision(store, ref, "request_changes", values, by)) break;
       const issue = store.requestChanges(
         ref,
-        { comment: values.message ?? "" },
-        agentName(),
+        { comment: values.message ?? "", person: by.person ?? undefined },
+        by.actor,
       );
       const gate = store.gate(issue.id);
       if (values.json) {

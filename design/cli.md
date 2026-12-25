@@ -48,7 +48,7 @@ staple <any write> … --ack-renumber                 write through a number syn
                                                     (design/sync.md, "A number that moved under a caller")
 
 staple gate <ref> --owner O [-m text]               park a PARENT on a human; queue its subtree
-staple approve <ref> [--children R1,R2] [-m text]   release the whole queue, or only what you name
+staple approve <ref> [--children R1,R2] [-m text]   release the whole queue, or only what you name (--person: at a person's stage of a flow)
 staple request-changes <ref> -m text                send it back; the children stay queued
 
 staple milestone ls | show <ref>                    dated, ordered plans (needs the `milestone` kind)

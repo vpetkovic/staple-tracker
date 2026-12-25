@@ -35,7 +35,7 @@ import type { IntegrationOperations } from "./integrations/operations.js";
 import type { SessionStamp } from "./session-identity.js";
 import { checkStageGates, evaluateStageGates, type GateResult, type StageEvaluation } from "./stage-gates.js";
 import type { PlanInternal, UpdateIssueInput, WorkspaceStore } from "./store.js";
-import { askedAtEntry, assertPlaceRead, capBlock, capWords, factsOf, flowRow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
+import { askedAtEntry, assertPlaceRead, capBlock, capWords, factsOf, flowRow, onFlow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
 import { StapleError, type Issue, type StatusCategory } from "./types.js";
 
 export interface OutcomeInput {
@@ -225,6 +225,17 @@ export async function recordOutcome(store: WorkspaceStore, ref: string, input: O
     return patch.status === undefined ? null : store.updateIssue(id, patch, by.actor, undefined, internal);
   });
   return { issue: written ?? store.getIssue(id), outcome };
+}
+
+/**
+ * Approve a ticket, or ask for changes to it, where its flow waits on a person: the outcome there that
+ * says so, recorded as any other. Null where it does not, which leaves the parent's gate the say it has.
+ */
+export async function decideAtStage(store: WorkspaceStore, ref: string, decision: "approve" | "request_changes", note: string | undefined, by: OutcomeRecorder): Promise<{ issue: Issue; outcome: RecordedOutcome } | null> {
+  const { id } = store.writeTarget(ref);
+  const gate = store.gate(id)?.state;
+  if (gate === "pending" || gate === "changes_requested" || !onFlow(flowRow(store.db, id)) || !isPersons(outcomePlace(store, id)!.stage)) return null;
+  return recordOutcome(store, id, { outcome: decision === "approve" ? "pass" : "send_back", note }, by);
 }
 
 interface Plan {

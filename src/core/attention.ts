@@ -10,7 +10,7 @@
  *
  * `ATTENTION_KINDS` is the list. Each entry says what its rows are called, whether a person
  * may dismiss one, and how to collect them from one workspace. The array order IS the
- * presentation order: gates and person-owned blockers first, then the rest. Adding a kind is
+ * presentation order: a person's stage, gates and person-owned blockers first, then the rest. Adding a kind is
  * one entry here (and its label wherever a surface words it); no surface switches on kinds to
  * decide membership or order.
  *
@@ -19,6 +19,9 @@
  * A ready ticket is not on it because it is in the pickup queue: the queue is the plan, and
  * repeating it here would turn the list into a second inbox. Every kind below is a fact that
  * stays true until a person acts, and the list is empty when none of them hold.
+ *
+ * A ticket on a flow that waits on a person is one row, At your stage, whatever its status, its
+ * blocker or its pull request would list it as besides (`flow-attention.ts`).
  *
  * ## Who is a person
  *
@@ -60,6 +63,7 @@ import { stapleHome } from "../config/home.js";
 import { listConflicts } from "./cloud/conflicts.js";
 import { currentMembers } from "./cloud/members-cache.js";
 import { insertEvent } from "./event-log.js";
+import { proposalsWaiting, stagesReached, type AttentionProposal, type AttentionStage } from "./flow-attention.js";
 import { Hub } from "./hub.js";
 import { criterionMarkPosition } from "./milestone-goal.js";
 import { isGoalRunGate } from "./milestones.js";
@@ -79,7 +83,7 @@ export const ATTENTION_DISMISSED_EVENT = "attention_dismissed";
 /** Who a stop was recorded by when `staple run drive` itself stopped the run (not a person). */
 const DRIVER_ACTOR = "staple run drive";
 
-export type AttentionVerb = "review" | "open" | "unblock" | "inspect" | "resolve" | "assess" | "view_run";
+export type AttentionVerb = "decide" | "review" | "open" | "unblock" | "inspect" | "resolve" | "assess" | "view_run";
 
 /** The one thing a person does with a row: what it is called, and the command that does it. */
 export interface AttentionAction {
@@ -124,6 +128,10 @@ export interface AttentionRow {
   group?: string;
   /** The tickets a grouped row is about, each with its own revision pill. */
   children?: AttentionChild[];
+  /** On a ticket that waits on a person at its stage: what they decide by, and what they can record. */
+  stage?: AttentionStage;
+  /** On a proposed version of a flow: what it would change. */
+  proposal?: AttentionProposal;
 }
 
 /** One ticket under a grouped row: a ticket behind its source, or one whose contract was revoked. */
@@ -344,12 +352,29 @@ function findingNotices(context: AttentionContext, urgent: boolean): RowDraft[] 
   return rows;
 }
 
+/** The tickets that wait on a person at their stage. Every other kind leaves them to that one row. */
+const atStage = (context: AttentionContext) => once(context, "stages", () => stagesReached(context.store));
+const elsewhere = (context: AttentionContext): Issue[] => context.issues.filter((issue) => !atStage(context).has(issue.id));
+
 const scopeKey = (run: Run): string => ("issueId" in run.scope ? run.scope.issueId : run.scope.kind);
 
 /**
- * THE KINDS, in presentation order. Gates and blockers owned by a person come first.
+ * THE KINDS, in presentation order. A person's stage, gates and blockers owned by a person come first.
  */
 export const ATTENTION_KINDS = [
+  {
+    // The key names the entry into the stage: a ticket sent back and returned is a new row.
+    kind: "stage_reached",
+    label: "At your stage",
+    dismissible: false,
+    collect: (context) => [...atStage(context).values()].map((row) => {
+      const approve = row.stage.decisions.find(({ back }) => !back);
+      return {
+        ...row,
+        action: { verb: "decide" as const, label: "Decide", command: `${approve ? `staple flow record ${row.ref} ${approve.outcome}` : `staple flow allow-round ${row.ref}`} --person ${ws(context)}` },
+      };
+    }),
+  },
   {
     kind: "external_issue",
     label: "New external issues",
@@ -371,6 +396,16 @@ export const ATTENTION_KINDS = [
     label: "Gates resubmitted",
     dismissible: false,
     collect: (context) => gateRows(context, true),
+  },
+  {
+    kind: "flow_proposal",
+    label: "Flow versions proposed",
+    // Its own Dismiss answers the agent and says who and why, which taking the row off would not.
+    dismissible: false,
+    collect: (context) => proposalsWaiting(context.store).map((row) => ({
+      ...row, ref: null,
+      action: { verb: "review" as const, label: "Review", command: `staple flow diff ${row.proposal.flowId} current ${row.proposal.proposalId} ${ws(context)}` },
+    })),
   },
   {
     kind: "behind_source",
@@ -395,7 +430,7 @@ export const ATTENTION_KINDS = [
     label: "Blocked on a person",
     dismissible: false,
     collect: (context) =>
-      context.issues
+      elsewhere(context)
         .filter((issue) => issue.pickupHold || (context.store.categoryOf(issue.status) === "blocked"
           && (issue.unblockOwner ?? "").trim() !== "" && context.isPerson(issue.unblockOwner!)))
         .map((issue) => ({
@@ -418,7 +453,7 @@ export const ATTENTION_KINDS = [
     label: "In review",
     dismissible: false,
     collect: (context) => {
-      const inReview = context.issues.filter((issue) => context.store.categoryOf(issue.status) === "review");
+      const inReview = elsewhere(context).filter((issue) => context.store.categoryOf(issue.status) === "review");
       const since = enteredStatusAt(context, inReview);
       return inReview.map((issue) => ({
         id: issue.identifier,
@@ -441,7 +476,7 @@ export const ATTENTION_KINDS = [
     dismissible: false,
     collect: (context) => {
       const pullRequests = allPullRequests(context);
-      return context.issues.flatMap((issue) =>
+      return elsewhere(context).flatMap((issue) =>
         (pullRequests.get(issue.id) ?? [])
           .filter((pr) => pr.checks?.state === "failing" && (pr.state === "open" || pr.state === "draft"))
           .map((pr) => ({
@@ -468,7 +503,7 @@ export const ATTENTION_KINDS = [
     collect: (context) => {
       const pullRequests = allPullRequests(context);
       const rows: RowDraft[] = [];
-      for (const issue of context.issues) {
+      for (const issue of elsewhere(context)) {
         const linked = pullRequests.get(issue.id) ?? [];
         const merged = linked.filter((pr) => pr.state === "merged");
         if (merged.length === 0) continue;
@@ -952,7 +987,7 @@ function workspaceAttentionInScope(
 /** Kind order first; within a kind the longest waiting first. */
 export function sortAttention(rows: AttentionRow[], position: AttentionOptions["position"] = "first"): AttentionRow[] {
   const rank = (kind: AttentionKind) => kind !== "external_issue" ? KIND_RANK.get(kind)! :
-    position === "last" ? ATTENTION_KINDS.length : position === "checks" ? KIND_RANK.get("pr_checks_failing")! + 0.5 : 0;
+    position === "last" ? ATTENTION_KINDS.length : position === "checks" ? KIND_RANK.get("pr_checks_failing")! + 0.5 : KIND_RANK.get(kind)!;
   return [...rows].sort(
     (a, b) =>
       rank(a.kind) - rank(b.kind) ||

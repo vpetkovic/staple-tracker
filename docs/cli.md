@@ -117,7 +117,7 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple tree [ref]` | Tickets as a tree under their epics. |
 | `staple board` | A kanban board in the terminal. |
 | `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. |
-| `staple attention` | The work waiting on a person, one row each: pending and resubmitted gates, blockers whose owner is a person, tickets in review, pull requests with failing checks on open tickets, open tickets whose pull request merged, tickets made ready because their blockers in other workspaces closed, stopped autopilot runs, live runs whose `staple run drive` process on this machine stopped without detaching, claims silent past `queue.silentClaimMinutes`, revoked agreements, [file overlaps](#file-overlaps), [tickets behind a source](#verify-consumers) grouped by revision, and sync conflicts. Each row names its workspace, how long it has waited and one action. Gates and person-owned blockers come first; within a kind the longest waiting comes first. A ready ticket is never listed only because it is in the pickup queue. A blocker's owner counts as a person unless the workspace has only seen that name act as an agent (holding a claim, an attempt or a run, or writing agent comments); members, your `humanName` and gate owners always count. `--hub` covers every workspace; `--json` prints the rows. The web UI's Inbox and the `attention` MCP tool show the same rows. |
+| `staple attention` | The work waiting on a person, one row each: tickets that reached a person's stage of [their flow](#leave-a-stage), pending and resubmitted gates, versions of a flow an agent proposed, blockers whose owner is a person, tickets in review, pull requests with failing checks on open tickets, open tickets whose pull request merged, tickets made ready because their blockers in other workspaces closed, stopped autopilot runs, live runs whose `staple run drive` process on this machine stopped without detaching, claims silent past `queue.silentClaimMinutes`, revoked agreements, [file overlaps](#file-overlaps), [tickets behind a source](#verify-consumers) grouped by revision, and sync conflicts. Each row names its workspace, how long it has waited and one action. A person's stage, gates and person-owned blockers come first; within a kind the longest waiting comes first. A ready ticket is never listed only because it is in the pickup queue. A blocker's owner counts as a person unless the workspace has only seen that name act as an agent (holding a claim, an attempt or a run, or writing agent comments); members, your `humanName` and gate owners always count. `--hub` covers every workspace; `--json` prints the rows. The web UI's Inbox and the `attention` MCP tool show the same rows. |
 | `staple attention dismiss <ref\|run-id>` | Dismiss a row for a ticket made ready by closed cross-workspace blockers, a stopped run or an overlap. |
 | `staple catchup [<ref>] [--all] [--behind N]` | Read-only, zero-network catch-up briefing for one ticket, an epic/parent with its open descendants, or the whole workspace. Reports linked pull-request state (merged, closed without merging, failing checks), local git drift and overlapping files against the default branch, silent claims, worklog standing, unresolved blockers, open `blocks` dependents, signals, and triage posture (`likely_done`, `review_drop`, `needs_reconcile`, `resume`, `fresh`). `--all` includes tickets with no signals in workspace mode; `--behind N` sets the branch-drift threshold (default 5); `--json` matches MCP `catch_up`. |
 | `staple start <ref>` | Claim a ticket and move it to `in_progress`. `checkout` is the same command. A milestone, a plan's horizon included, is refused: it holds work and is never claimed itself. |
@@ -380,8 +380,8 @@ Guide: [Approval gates](approval-gates.md).
 |---|---|
 | `staple gate <ref> --owner O [-m text]` | Hold an epic for a person's review. Its open tickets wait until they approve. |
 | `staple gate <ref> --recall R1,R2` | Return selected unstarted tickets to this gate. See surviving approvals with `staple show <ref>`. |
-| `staple approve <ref>` | Release the whole epic. `--children R1,R2` releases only those. |
-| `staple request-changes <ref> -m text` | Send it back with a note. Existing selective approvals survive resubmission. |
+| `staple approve <ref>` | Release the whole epic. `--children R1,R2` releases only those. For a ticket that waits on a person at a [stage of its flow](#leave-a-stage), `--person` approves it there. |
+| `staple request-changes <ref> -m text` | Send it back with a note. Existing selective approvals survive resubmission. At a person's stage, `--person` sends the ticket back to the stage its flow says. |
 
 ### The pickup queue
 
@@ -578,7 +578,8 @@ staple flow record APP-12 send_back -m "Name the columns" --person
 ```
 
 - **Who records it.** The holder, where an agent works, checks or reviews. A person, with `--person`,
-  at a stage that waits on one; `send_back` needs a note.
+  at a stage that waits on one; `send_back` needs a note. There, `staple approve` and
+  `staple request-changes` with `--person` record `pass` and `send_back`.
 - **What it needs.** `pass`, `merged` and any outcome that finishes the ticket as done need every gate
   of the stage met. At a review stage they also need `pass` as the latest verdict of every reviewer
   asked for. The rest say the work is not done, and need a current worklog alone.
@@ -586,8 +587,9 @@ staple flow record APP-12 send_back -m "Name the columns" --person
   was. It is a line of the ticket's history on every device.
 - **Where it goes.** Paths of one name are tried in order, and the first whose conditions hold is
   taken. The answer names it, with the stage, the round and the status. An agent keeps its claim
-  between stages it can work. The ticket is `in_review` where it waits on a person, and finished at an
-  end.
+  between stages it can work. Where the ticket waits on a person it is in the workspace's first status
+  of the review category (`in_review`), nobody holds it, and it is one row of `staple attention`, At
+  your stage. At an end it is finished.
 - **Rounds.** `changes`, `fail` and `send_back` begin the next round, unless the flow says otherwise.
   `needs_info` and `escalate` do not. At the cap the ticket takes the stage's `escalate` path, or is
   blocked on the flow's escalation owner, who sees it in the Inbox. No agent lifts that block: a claim

@@ -31,7 +31,7 @@ surfaces that open on top of any of them.
 
 | View | What it shows | How to reach it |
 | --- | --- | --- |
-| [Inbox](#inbox) | What waits on a person: gates, reviews, blockers a person owns, stopped runs, silent claims, sync conflicts | The rail's first row and the first phone tab; "Go to Inbox"; `?view=inbox` (`?view=attention` lands there) |
+| [Inbox](#inbox) | What waits on a person: tickets at a person's stage, gates, proposed flow versions, reviews, blockers a person owns, stopped runs, silent claims, sync conflicts | The rail's first row and the first phone tab; "Go to Inbox"; `?view=inbox` (`?view=attention` lands there) |
 | [Autopilot](#autopilot-runs) | Every autopilot run and one run in full; a notice when one stops | The rail's second row and its live-run lines; the second phone tab; a task's run line; a stop notice; `?view=autopilot`, `?view=autopilot&run=<run id>` |
 | [Tasks](#tasks) | Every issue as one tree, parents over children, with grouping, sorting, filters, search and the pickup cues | *Tasks* in the rail and the fourth phone tab; "Go to Tasks"; a project row under it (in More on a phone); `?view=tasks` |
 | [Queue](#queue) | The pickup order as one dense list: what an agent would take next, the plan with what each queued epic or milestone expands to, the open work after it, and the editor for it; one section per workspace on *All workspaces* | The rail's third row and the third phone tab; "Go to Queue"; `?view=queue` |
@@ -1764,8 +1764,8 @@ What only a person can move (`views/attention/`; the view's id stays
 `attention`). The rows are `GET /api/attention`'s, the same rows `staple
 attention` prints, read once at the root for every workspace (`lib/attention.ts`)
 and narrowed to the page's workspace. Nothing here decides membership or order,
-and nothing switches on a row's kind: a kind added to `core/attention.ts` renders
-with no change to the page.
+and no list switches on a row's kind: a kind added to `core/attention.ts` renders
+with no change to the page. What a row carries decides whether it opens in place.
 
 - **Sections** are the server's kinds in the server's order, under sticky headers
   that fold: a glyph by the first row's verb, the label, the count, and the oldest
@@ -1779,8 +1779,23 @@ with no change to the page.
 - **The row is the action.** A click or Enter opens the ticket or the run. A sync
   conflict opens in place with both devices' values and *Keep this device's* /
   *Take the other's*. Rows the server marks dismissible carry a dismiss.
+- **At your stage** is first: one row for each ticket its flow leaves to a person,
+  at a person's stage or at the round cap, whatever its status or its pull request
+  would list it as besides. It opens in place (`FlowInPlace.tsx`): the flow and its
+  version, what the stage asks, what whoever brought it there said, the stage's
+  gates and the pull request, then *Approve* and *Send back to …*, which takes a
+  note. *Allow one more round* is there at the cap alone, and a send back at the
+  cap takes that round. Each is `POST /api/flow/record` or `/api/flow/allow-round`,
+  under the person's name, and names the state the row was read at. The row's key
+  names the entry into the stage, so a ticket sent back and returned is new to the
+  dot and to the notification, and a poll is not.
+- **Flow versions proposed** holds the versions agents propose. Opened, a row
+  shows the note and the changes in words, with *Review in Flows*
+  (`?view=flows&workspace=&flow=&proposal=`) and *Dismiss*, which takes an
+  optional reason. Nothing is published from the Inbox.
 - **Keyboard.** The rows are one tab stop: Up, Down, `k`, `j`, Home, End move;
-  Enter or Space acts; `e` dismisses; Right and Left open and close a conflict.
+  Enter or Space acts; `e` dismisses; Right and Left open and close a row that
+  opens in place. On an open row at a stage, `a` approves and `s` starts the note.
   The focused row's buttons follow it in the tab order.
 - **The drawer walks the list.** With a ticket open from the Inbox, previous and
   next follow the rows, and when the open ticket's row leaves, the next row
