@@ -130,7 +130,7 @@ function FeatureLine({ feature, depth, selected, onOpen }: { feature: PlainEpicF
         >
           {feature.title}
         </span>
-        {feature.voided ? <VoidedBadge voided={feature.voided} /> : null}
+        {feature.voided ? <VoidedBadge voided={feature.voided} className="@max-[760px]/tree:mt-[2px]" /> : null}
         <span className="shrink-0 rounded border border-dashed border-border-strong px-1.5 text-caption leading-4 whitespace-nowrap text-text-secondary @max-[760px]/tree:mt-[2px]" data-plan-no-plan="">
           No plan
         </span>

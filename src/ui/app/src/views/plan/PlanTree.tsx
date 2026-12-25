@@ -251,7 +251,7 @@ function OutlineRow({
         {track ? <TrackGlyph state={idea.state} className="@max-[760px]/tree:mt-[7px]" /> : <StateGlyph state={idea.state} percent={idea.percent} className="@max-[760px]/tree:mt-[3px]" />}
         <IdeaNumber idea={idea} className="@max-[760px]/tree:mt-[2px]" />
         <RowTitle idea={idea} opener={opener} strong={depth === 0} shipped={shipped} />
-        {idea.voided ? <VoidedBadge voided={idea.voided} /> : null}
+        {idea.voided ? <VoidedBadge voided={idea.voided} className="@max-[760px]/tree:mt-[2px]" /> : null}
         {depth === 0 && row.parentTitle ? <span className="max-w-[30%] shrink truncate text-caption text-text-tertiary @max-[760px]/tree:hidden">in {row.parentTitle}</span> : null}
         <span className="flex shrink-0 items-center gap-1.5 @max-[760px]/tree:hidden">{flags}</span>
       </div>
