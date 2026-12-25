@@ -618,7 +618,7 @@ const definitions: SettingDefinition[] = [
     category: "flows",
     scope: "workspace",
     schema: { type: "json", validate: newFlowProblem, hint: 'a JSON object, such as {"roundCap":3,"escalationOwner":"sam","merge":"person","independence":"session"}' },
-    default: Object.freeze({}),
+    default: Object.freeze({ [REVIEWER_INDEPENDENCE.key]: REVIEWER_INDEPENDENCE.default }),
     version: 1,
     sensitivity: "normal",
     personOnly: true,

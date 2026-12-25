@@ -618,6 +618,8 @@ staple flow record APP-12 send_back -m "Name the columns" --person
 staple settings set flows.defaultsForNew '{"roundCap":4,"escalationOwner":"sam","merge":"person","independence":"provider"}' --person
 ```
 
+Where it does not say who may review, the copy asks for a new session (`"independence":"session"`).
+
 ## Autopilot runs
 
 Guide: [Autopilot runs](runs.md).

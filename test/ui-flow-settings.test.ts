@@ -176,6 +176,12 @@ describe.skipIf(Boolean(reason))("Settings → Flows", () => {
     expect(await applies.getByRole("combobox").count()).toBe(0);
     expect(await page.locator("[data-settings-flows]").getByText(/changed/i).count()).toBe(0);
     expect(await row(page, "flows.rowCue").getByRole("combobox").innerText()).toBe("Flows you made");
+    expect(await row(page, "flows.defaultsForNew:independence").getByRole("combobox").innerText()).toBe("A new session");
+    // Changed and put back, there is nothing to save.
+    await choose(page, "flows.defaultsForNew:independence", "Anyone");
+    await footer(page).waitFor();
+    await choose(page, "flows.defaultsForNew:independence", "A new session");
+    expect(await footer(page).count()).toBe(0);
     // Looking writes nothing.
     expect(harbor.settingValues().every(({ source }) => source === "default")).toBe(true);
     await close();

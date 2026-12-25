@@ -26,6 +26,7 @@ import { moveTicket, movableTickets, type MovableTicket, type MoveRequest, type 
 import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
 import type { Flow, ListItem } from "./flows/model.js";
+import { REVIEWER_INDEPENDENCE } from "./flows/registry.js";
 import { STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { FlowFormatError, parseFlow, serializeFlow } from "./flows/stored-form.js";
 import { validateFlow, type FlowProblem } from "./flows/validate.js";
@@ -509,17 +510,17 @@ function duplicate(store: WorkspaceStore, flow: Held, command: Command, by: Flow
 
 /**
  * What a copy starts with. Staple's own flow describes work nothing runs, so a copy of it takes the
- * workspace's settings for a new flow, and the person who made it is who waits at its round cap when
+ * workspace's settings for a new flow, with a new session to review where they do not say, and the person who made it is who waits at its round cap when
  * nobody else is named. A copy of any other flow keeps what that one says.
  */
 function startedWith(store: WorkspaceStore, flow: Flow, staples: boolean, { actor, person }: FlowActor): Flow {
-  const { independence, ...settings } = store.getSetting(FLOWS_DEFAULTS_FOR_NEW) as NewFlowDefaults;
+  const { independence = REVIEWER_INDEPENDENCE.default as string, ...settings } = store.getSetting(FLOWS_DEFAULTS_FOR_NEW) as NewFlowDefaults;
   const owner = settings.escalationOwner?.trim() || (person && staples ? actor : "");
   if (!staples) return flow.fields.escalationOwner || !owner ? flow : { ...flow, fields: { ...flow.fields, escalationOwner: owner } };
-  const reviewer = (item: ListItem): ListItem => ({ ...item, fields: { ...item.fields, independence: independence! } });
+  const reviewer = (item: ListItem): ListItem => ({ ...item, fields: { ...item.fields, independence } });
   return {
     ...flow, fields: { ...flow.fields, ...settings, ...(owner ? { escalationOwner: owner } : {}) },
-    stages: independence === undefined ? flow.stages : flow.stages.map((stage) => (!stage.unknown && Array.isArray(stage.fields.reviewers)
+    stages: flow.stages.map((stage) => (!stage.unknown && Array.isArray(stage.fields.reviewers)
       ? { ...stage, fields: { ...stage.fields, reviewers: (stage.fields.reviewers as readonly ListItem[]).map(reviewer) } } : stage)),
   };
 }

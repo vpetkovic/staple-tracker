@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
 import { readFlows, writeFlows } from "../src/core/flow-actions.js";
+import { BUILT_IN_FLOW } from "../src/core/flow-resolution.js";
 import { flowSettingChoices } from "../src/core/flow-settings.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { migrateWorkspace } from "../src/core/schema.js";
@@ -75,8 +76,25 @@ describe("what Settings → Flows offers", () => {
     const { id } = (writeFlows(store, { action: "duplicate", flow: "staple-default" }, { actor: "claude" }) as { flow: { id: string } }).flow;
     const { stored } = (readFlows(store, { action: "show", flow: id }) as { draft: { stored: string } }).draft;
     const starts = Object.fromEntries(flowSettingChoices(store).newFlow.map((field) => [field.key, field.default]));
-    expect(starts).toEqual({ roundCap: 3, escalationOwner: "", merge: "person", independence: "none" });
+    expect(starts).toEqual({ roundCap: 3, escalationOwner: "", merge: "person", independence: "session" });
     for (const [key, value] of Object.entries(starts)) expect(stored.replace(/\s/g, "")).toContain(`"${key}":${JSON.stringify(value)}`);
+  });
+
+  it("asks a new session to review in a copy of Staple's own flow, unless the workspace says otherwise", () => {
+    const reviewers = () => {
+      const { id } = (writeFlows(store, { action: "duplicate", flow: "staple-default" }, SAM) as { flow: { id: string } }).flow;
+      const { stored } = (readFlows(store, { action: "show", flow: id }) as { draft: { stored: string } }).draft;
+      return stored.match(/"independence":\s*"\w+"/g)!.map((each) => each.split(/[":\s]+/)[2]);
+    };
+    expect(store.getSetting("flows.defaultsForNew")).toEqual({ independence: "session" });
+    expect(reviewers()).toEqual(["session"]);
+    // A value that says nothing of it leaves it there.
+    store.setSetting("flows.defaultsForNew", { roundCap: 5 }, "Sam", PERSON);
+    expect(reviewers()).toEqual(["session"]);
+    store.setSetting("flows.defaultsForNew", { independence: "none" }, "Sam", PERSON);
+    expect(reviewers()).toEqual(["none"]);
+    // Staple's own is what happens without a flow, where anyone may review.
+    expect(BUILT_IN_FLOW.stored).toMatch(/"independence":\s*"none"/);
   });
 
   it("says who last changed a setting here, and nobody once a sync replaced the value", () => {

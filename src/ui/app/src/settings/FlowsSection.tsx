@@ -104,6 +104,11 @@ export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: Flows
   const newFlow = read<Readonly<Record<string, unknown>>>("flows.defaultsForNew");
   const publishers = read<readonly string[]>("flows.publishers");
 
+  /** With nothing of its own said, a new flow starts as the default says. */
+  const setNewFlow = (field: NewFlowField, value: unknown) => {
+    const next = withNewFlowValue(newFlow, field, value);
+    set("flows.defaultsForNew", Object.keys(next).length > 0 ? next : definitionOf("flows.defaultsForNew").default);
+  };
   const newFlowValue = (field: NewFlowField) => newFlow[field.key] ?? field.default;
   const problems: Record<string, string | null> = Object.fromEntries([
     ...choices.newFlow.map((field) => [`new:${field.key}`, newFlowProblem(field, newFlowValue(field))]),
@@ -194,7 +199,7 @@ export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: Flows
               error={errorOf(`new:${key}`)}
               inline={field.type === "integer"}
               control={(aria) => (field.type === "select" ? (
-                <Menu aria={aria} value={String(newFlowValue(field))} disabled={locked} options={field.options} onChange={(next) => set("flows.defaultsForNew", withNewFlowValue(newFlow, field, next))} />
+                <Menu aria={aria} value={String(newFlowValue(field))} disabled={locked} options={field.options} onChange={(next) => setNewFlow(field, next)} />
               ) : field.type === "integer" ? (
                 <label className={TAP}>
                   <Input
@@ -205,7 +210,7 @@ export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: Flows
                     max={field.max}
                     value={String(newFlowValue(field))}
                     disabled={locked}
-                    onChange={(event) => set("flows.defaultsForNew", withNewFlowValue(newFlow, field, parseFieldInput(field, event.target.value)))}
+                    onChange={(event) => setNewFlow(field, parseFieldInput(field, event.target.value))}
                     className={cn(FIELD, "w-[72px] px-2 tabular-nums")}
                   />
                 </label>

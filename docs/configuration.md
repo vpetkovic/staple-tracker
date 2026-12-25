@@ -156,7 +156,7 @@ syncs it sees the same value.
 | `flows.byKind` | a JSON object of task types and flow ids | `{}` | The flow each task type follows, `{"bug":"<flow id>"}`. Removing a task type removes its entry |
 | `flows.floor` | a JSON object of stage kinds and gates | `{}` | The [gates](cli.md#the-gates-of-a-stage) every stage of a kind must have, `{"review":["independent-review"]}`. `worklog-current` is always one at `agent`, `check` and `review` |
 | `flows.unverifiedSessions` | `refuse`, `allow` | `refuse` | Whether an independent review counts when no agent session is known to have written it |
-| `flows.defaultsForNew` | a JSON object of `roundCap`, `escalationOwner`, `merge` and `independence` | `{}` | What a copy of Staple's own [flow](cli.md#leave-a-stage) starts with. A copy of any other flow only takes an escalation owner it lacks |
+| `flows.defaultsForNew` | a JSON object of `roundCap`, `escalationOwner`, `merge` and `independence` | `{"independence":"session"}` | What a copy of Staple's own [flow](cli.md#leave-a-stage) starts with. A copy of any other flow only takes an escalation owner it lacks |
 | `flows.rowCue` | `made`, `every`, `never` | `made` | Which ticket rows show where the ticket is in its flow: every flow but Staple's own, every one, or none |
 | `flows.publishers` | a JSON list of names | `[]` | Who may publish a flow. Empty: every person. An agent never can |
 | `flows.agentProposals` | `true`, `false` | `true` | Whether agents may write flow drafts and proposals |

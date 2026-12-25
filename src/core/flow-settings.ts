@@ -5,9 +5,7 @@
  */
 import { FLOWLESS_KINDS, flowChoices, type FlowChoice } from "./flow-resolution.js";
 import type { FieldDescriptor } from "./flows/fields.js";
-import type { ListItem, Stage } from "./flows/model.js";
 import { allowedOn, FLOW_FIELDS, flowBlocks, REVIEWER_INDEPENDENCE } from "./flows/registry.js";
-import { STAPLE_DEFAULT_FLOW } from "./flows/staple-default.js";
 import type { WorkspaceStore } from "./store.js";
 
 export interface GateChoice {
@@ -39,12 +37,7 @@ export function flowSettingChoices(store: WorkspaceStore): FlowSettingChoices {
       gates: flowBlocks("gate").filter((gate) => allowedOn("gate", gate.id, id))
         .map((gate) => ({ id: gate.id, label: gate.label, description: gate.description, always: gate.mandatory === true })),
     })).filter(({ gates }) => gates.length > 0),
-    newFlow: [...FLOW_FIELDS, REVIEWER_INDEPENDENCE].map((field) => ({ ...field, default: inStaplesFlow(field) }) as FieldDescriptor),
+    newFlow: [...FLOW_FIELDS, REVIEWER_INDEPENDENCE],
     changes: Object.fromEntries(store.settingChanges("flows.")),
   };
-}
-
-function inStaplesFlow({ key, default: fallback }: FieldDescriptor): unknown {
-  const reviewers = (STAPLE_DEFAULT_FLOW.stages as readonly Stage[]).flatMap(({ fields }) => (fields.reviewers ?? []) as readonly ListItem[]);
-  return STAPLE_DEFAULT_FLOW.fields[key] ?? reviewers[0]?.fields[key] ?? fallback;
 }
