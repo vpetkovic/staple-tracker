@@ -166,7 +166,7 @@ describe("reading", () => {
     const early = comment("review: early");
     store.db.prepare("UPDATE comments SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(early.id);
     const retracted = comment("review: mistaken");
-    store.db.prepare("UPDATE comments SET deleted_at = created_at, body = '' WHERE id = ?").run(retracted.id);
+    store.db.prepare("UPDATE comments SET deleted_at = created_at WHERE id = ?").run(retracted.id);
     expect(flowReviewRecords(store.db, ticket.id).reviews.map(({ id }) => id)).toEqual([early.id]);
     expect(reviewedSince(store.db, ticket.id, "2026-02-01T00:00:00.000Z")).toBe(false);
     const { at } = review();
