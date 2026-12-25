@@ -156,7 +156,7 @@ const KINDS: readonly Kind[] = [
     setup: (a) => ({ flow: createFlow(a.store, {}, "alice").id }),
     edit: (m, x, which) =>
       void updateFlow(m.store, x.flow!, {
-        draft: { draft: { stored: `{"fields":{},"name":"From ${which}","schema":1,"stages":[]}`, baseVersionId: null, author: which, savedAt: "2026-12-01T10:00:00.000Z" } },
+        draft: { draft: { stored: `{"fields":{},"name":"From ${which}","schema":1,"stages":[]}`, baseVersionId: null, author: which, person: true, savedAt: "2026-12-01T10:00:00.000Z" } },
         scope: { scope: { kind: "kind" as const, id: which === "a" ? "bug" : "task" } },
         headVersionId: { headVersionId: `fv_${which}` },
         settings: { settings: { from: which } },
@@ -199,7 +199,7 @@ describe("a conflict resolved on one device", () => {
 
         a.use();
         await new Promise((resolve) => setTimeout(resolve, 3)); // so the decision is not made in an edit's instant
-        for (const conflict of open) resolveConflict(a.db, { id: conflict.id, choice, actor: "alice" });
+        for (const conflict of open) resolveConflict(a.db, { id: conflict.id, choice, actor: "alice", person: { via: "cli" } });
         const chosen = kind.read(a.db, x);
         expect(chosen).toEqual(choice === "local" ? onA : onB);
         await a.sync();

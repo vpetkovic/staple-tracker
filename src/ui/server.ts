@@ -7,6 +7,7 @@ import { ticketConnections } from "../core/coordination/connections.js";
 import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
+import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { primeReviewContext } from "../core/coordination/review-tasks.js";
@@ -397,6 +398,16 @@ const QUEUE_VERBS: Record<string, QueueVerb> = {
   "/api/queue/prune": "prune",
 };
 const QUEUE_WRITE_PATHS = new Set(Object.keys(QUEUE_VERBS));
+
+/** Each flow read by its path, all GET. */
+const FLOW_READS: Readonly<Record<string, (typeof FLOW_READ_ACTIONS)[number]>> = {
+  "/api/flows": "list",
+  "/api/flow": "show",
+  "/api/flow/resolve": "resolve",
+  "/api/flow/versions": "versions",
+  "/api/flow/version": "version",
+  "/api/flow/compare": "compare",
+};
 
 /**
  * A queue write's `overrideReason`: absent or null is no override, a string is one (the
@@ -3006,6 +3017,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/sources/answer" ||
           /** Withdrawing a recorded decision through the retraction registry. `/api/retractable` is its read. */
           url.pathname === "/api/retract" ||
+          /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
+          url.pathname === "/api/flow/write" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -7565,6 +7578,30 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           openByPath: coordinationReaders(),
         });
         json(res, 200, { ref, ...checked });
+        return;
+      }
+
+      /**
+       * The flows of a workspace, through the service the CLI and MCP call (`core/flow-actions.ts`).
+       * `GET /api/flows` lists them; the rest take `flow`, and `resolve` a ticket's `ref`.
+       */
+      const flowRead = FLOW_READS[url.pathname];
+      if (flowRead) {
+        const { ws, token: _, all, ...query } = Object.fromEntries(url.searchParams);
+        json(res, 200, readFlows(handleFor(ws).store, { ...query, action: flowRead, ...(all === "1" ? { all: true } : {}) }));
+        return;
+      }
+
+      /**
+       * `POST /api/flow/write { action, ws?, actor?, person?, … }`. `person: true` is the page saying
+       * a person pressed the button: what agents follow is a person's, so publish, restore, adopt,
+       * dismiss, scope and remove are refused without it, as on the CLI without `--person`.
+       */
+      if (url.pathname === "/api/flow/write") {
+        const { ws, actor, person, ...command } = await readBody(req);
+        const { store } = handleFor(ws as string | undefined);
+        const by = person === true ? { actor: personActor({ actor }), person: { via: "flows" } } : { actor: bodyActor({ actor }) };
+        json(res, 200, writeFlows(store, command, by));
         return;
       }
 

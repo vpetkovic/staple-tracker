@@ -87,9 +87,10 @@ export const SYNC_ENTITIES = [
   "externalStack",
   // Protocol 6: the consumer's create-only source verdict log (`source-verdicts.ts`).
   "verdict",
-  // Protocol 7: agent flows, their versions, proposals, stage history and records (`flow-records.ts`).
+  // Protocol 7: agent flows, their versions, publications, proposals, stage history and records (`flow-records.ts`).
   "flow",
   "flowVersion",
+  "flowPublication",
   "flowProposal",
   "flowStage",
   "flowRecord",

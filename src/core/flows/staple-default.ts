@@ -6,6 +6,9 @@
 import type { Flow, GateBlock, Outcome } from "./model.js";
 import { FLOW_SCHEMA } from "./stored-form.js";
 
+/** How the settings and the surfaces name it. It is not a row: a flow a person makes has a UUID. */
+export const STAPLE_DEFAULT_FLOW_ID = "staple-default";
+
 const worklogCurrent: GateBlock = { kind: "worklog-current", fields: {} };
 
 const path = (kind: string, to: string, fields: { name?: string; label?: string; countsRound?: boolean } = {}): Outcome =>

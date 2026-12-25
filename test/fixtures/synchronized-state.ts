@@ -94,9 +94,10 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
     key: ["id"],
     sql: "SELECT * FROM source_verdicts ORDER BY id",
   },
-  // Agent flows (protocol 7): every column of all five.
+  // Agent flows (protocol 7): every column of each.
   flows: { key: ["id"], sql: "SELECT * FROM flows ORDER BY id" },
   flow_versions: { key: ["flow_id", "version_id"], sql: "SELECT * FROM flow_versions ORDER BY flow_id, version_id" },
+  flow_publications: { key: ["id"], sql: "SELECT * FROM flow_publications ORDER BY id" },
   flow_proposals: { key: ["id"], sql: "SELECT * FROM flow_proposals ORDER BY id" },
   flow_stage_entries: { key: ["id"], sql: "SELECT * FROM flow_stage_entries ORDER BY id" },
   flow_records: { key: ["id"], sql: "SELECT * FROM flow_records ORDER BY id" },

@@ -432,6 +432,27 @@ import and title or brief edits do not.
 | `staple horizon new <name> --person` | Add a horizon; `--date D` makes it a release line. `set`, `mv --before H\|--end` and `rm` likewise need `--person`. |
 | `staple horizon set <ref> --run work\|goal\|epic\|none --goal TEXT --person` | The horizon's run setting: how far agents take it (until its work is done, until its goal is met, stop for review after each epic) and its goal, one `--goal` per criterion (`--no-goal` clears them). Agents read it with every ticket of the horizon; nothing runs from it. |
 
+### Agent flows
+
+A flow is the process an agent follows on a ticket. A ticket follows the nearest published
+one: its own, its parents' (nearest first), its milestone's, its task type's, the
+workspace's, else Staple's own, which describes how Staple works without one. Milestones,
+horizons and ideas follow none.
+
+| Command | What it does |
+|---|---|
+| `staple flow list [--all]` | Every flow: where it applies, its published version, its draft and waiting proposals. `--all` adds removed ones. |
+| `staple flow show <flow\|ticket>` | A flow and its `revision`, or the flow a ticket follows, the ones a nearer flow hides, and any setting that names a flow with nothing to follow. A ticket's reference wins over a flow's name. `--stored` prints the text to edit, `--stored --draft` the draft's. |
+| `staple flow versions <flow>` / `diff <flow> [<from> [<to>]]` | What was published, by whom and why; a line diff of two versions, `current`, `draft` or a proposal. |
+| `staple flow duplicate <flow> [--name N]` | Copy a flow into a new draft. `staple-default` is protected, and this is how to start from it. The copy applies nowhere until it is published. |
+| `staple flow draft <flow> --put <file\|-> --base <revision>` / `discard` | Save the one draft, or drop it. Nobody follows a draft. A stale `--base` is refused with `revision_conflict` (exit 7), and an agent cannot replace a person's draft or another agent's. |
+| `staple flow propose <flow> --put <file\|-> -m <why>` | Suggest a version. Any number wait beside the draft. `--base-version` names the version it changes, when that is not the published one. |
+| `staple flow publish <flow> --base <revision> -m <what changed> --person` | Make the draft, or `--proposal <id>`, the version tickets follow. A version never changes once published. Refused while the flow has problems, or when a newer version came first. `--scope` says where it applies, as `scope` does. |
+| `staple flow restore <flow> <version>` / `adopt <flow> <proposal> --base <revision> --person` | Put an older version or a proposal in the draft. `--replace` drops the draft there. |
+| `staple flow dismiss <flow> <proposal> [-m <why>] --person` | Turn a proposal down. |
+| `staple flow scope <flow> <ref\|kind:TYPE\|workspace\|none> --person` | Where a published flow applies. `--replace` takes the place of the flow already there. |
+| `staple flow remove <flow> --person` | Nothing follows it any more. Its versions stay. |
+
 ## Autopilot runs
 
 Guide: [Autopilot runs](runs.md).

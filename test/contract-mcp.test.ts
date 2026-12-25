@@ -343,7 +343,7 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 119 tools with these annotations and output schemas", async () => {
+  it("exposes exactly these 121 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -1300,6 +1300,8 @@ describe("tool inventory", () => {
         annotations: { title: "Answer a question (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
         hasOutputSchema: false,
       },
+      { name: "flow_read", annotations: { title: "Read flows", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "flow_write", annotations: { title: "Change flows", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
     ]);
   });
 
@@ -1379,6 +1381,8 @@ describe("tool inventory", () => {
       "thread_snapshot",
       // MCP Apps: the In this thread card reads the same page as thread_snapshot.
       "show_thread",
+      // Agent flows: every read of them.
+      "flow_read",
     ]);
   });
 
@@ -2322,6 +2326,9 @@ describe("tool response shapes (31/31)", () => {
       // `Equals<>` proof that the zod schema cannot drift from the type. No tool
       // was added: the count above is 46 before and after.
       "cloud_status",
+      // Agent flows are pinned in test/flow-surfaces.test.ts, against the CLI and HTTP projections.
+      "flow_read",
+      "flow_write",
       // The conflict lane's two are pinned in test/conflict-surfaces.test.ts,
       // against the CLI and HTTP projections of the same record — including that
       // no surface will resolve without an explicit choice.

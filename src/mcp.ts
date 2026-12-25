@@ -74,6 +74,7 @@ import {
   withAttemptResult,
 } from "./mcp-attempts.js";
 import { listConflicts, resolveConflict } from "./core/cloud/conflicts.js";
+import { registerFlowTools } from "./mcp-flows.js";
 import { LAB_KEY_PREFIX, flagStates, labFlag } from "./core/labs-registry.js";
 import { personOnlyRefusal } from "./core/settings-registry.js";
 import { localCloudStatus } from "./core/cloud/status.js";
@@ -6018,6 +6019,7 @@ registerBudgetTools(server, { run });
 registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
 registerThreadSnapshotTools(server, { storeFor, wsSchema, fail, destinationsShape: openDestinationsShape });
 registerPlanViewActions(server, { storeFor, wsSchema, refSchema, run, runTracked });
+registerFlowTools(server, { storeFor, requireActor, run, wsSchema, actorSchema });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

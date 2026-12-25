@@ -231,19 +231,22 @@ const VERDICT_SCHEMA_OBJECTS = [
   "table:source_verdicts",
 ];
 
-/** Everything migration 039 (flows) adds besides its columns: five tables, their primary keys and five indexes. */
+/** Everything migration 039 (flows) adds besides its columns: six tables, their primary keys and six indexes. */
 const FLOW_SCHEMA_OBJECTS = [
   "index:flow_proposals_flow_idx",
+  "index:flow_publications_flow_idx",
   "index:flow_records_issue_idx",
   "index:flow_stage_entries_flow_idx",
   "index:flow_stage_entries_issue_idx",
   "index:flows_scope_idx",
   "index:sqlite_autoindex_flow_proposals_1",
+  "index:sqlite_autoindex_flow_publications_1",
   "index:sqlite_autoindex_flow_records_1",
   "index:sqlite_autoindex_flow_stage_entries_1",
   "index:sqlite_autoindex_flow_versions_1",
   "index:sqlite_autoindex_flows_1",
   "table:flow_proposals",
+  "table:flow_publications",
   "table:flow_records",
   "table:flow_stage_entries",
   "table:flow_versions",

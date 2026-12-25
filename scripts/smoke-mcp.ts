@@ -117,8 +117,8 @@ try {
   // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
-  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
-  assert(tools.tools.length === 119, `tools/list exposes ${tools.tools.length} tools`);
+  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119, and the two flow tools to 121.
+  assert(tools.tools.length === 121, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -127,7 +127,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 46 &&
+    readOnly.length === 47 &&
       [
         "integration_read",
         "inbox",
@@ -201,8 +201,10 @@ try {
         // Source changes and coordination flow gates are pure reads.
         "source_change",
         "check_flow_gate",
+        // Agent flows: every read of them.
+        "flow_read",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 46 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 47 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1016,7 +1018,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 119,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 121,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1064,7 +1066,8 @@ try {
   // Typed relations and source verification add link_tasks and verify_source, 100.
   // File overlaps adds overlaps and overlap_decide, 102.
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
-  assert(wsTargetable.length === 107, `107 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // The two flow tools read and write one workspace's flows, 109.
+  assert(wsTargetable.length === 109, `109 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1300,6 +1303,7 @@ try {
         // Dismissing a row on the attention list records an attention_dismissed event with actor.
         "dismiss_attention",
         "enqueue_task",
+        "flow_write",
         "gate_task",
         // Importing an idea from a file names who imported it, on the idea and its attached file.
         "import_idea",

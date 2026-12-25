@@ -97,7 +97,7 @@ import { migration as m039 } from "./039-flows.js";
  * file, no table touched and nothing replicated. 036 (source verdicts) follows: `source_verdicts`, the consumer's append-only
  * pin and verification log, one row per create-only `verdict` entity (protocol 6), and one nullable
  * `milestone_criterion_marks` column, the revisions a mark was judged against, riding the mark's `criterion<n>` field. 039 (flows) follows: `flows`,
- * `flow_versions`, `flow_proposals`, `flow_stage_entries` and `flow_records`, the five flow entities (protocol 7), and seven nullable
+ * `flow_versions`, `flow_publications`, `flow_proposals`, `flow_stage_entries` and `flow_records`, the six flow entities (protocol 7), and seven nullable
  * `issues` columns, a ticket's place in its flow, that ride the `issue` entity as fields.
  */
 export const WORKSPACE_TARGET: MigrationTarget = {
