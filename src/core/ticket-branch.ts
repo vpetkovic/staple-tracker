@@ -139,38 +139,67 @@ export function ticketBranches(store: Pick<WorkspaceStore, "db">, issueIds: read
   }
   const unset = rows.filter((row) => row.branch === null).map((row) => row.id);
   if (unset.length > 0) {
-    const comments = store.db
-      .prepare(
-        `SELECT issue_id, author, body, created_at FROM comments
-          WHERE deleted_at IS NULL AND issue_id IN (${unset.map(() => "?").join(", ")})
-            AND (ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'branch pointer%' OR ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'working on branch%')
-          ORDER BY created_at, rowid`,
-      )
-      .all(...unset) as Array<{ issue_id: string; author: string; body: string; created_at: string }>;
-    const byIssue = new Map<string, IssueComment[]>();
-    for (const row of comments) {
-      const list = byIssue.get(row.issue_id) ?? [];
-      list.push({ author: row.author, body: row.body, createdAt: row.created_at } as IssueComment);
-      byIssue.set(row.issue_id, list);
-    }
-    for (const [issueId, list] of byIssue) {
-      // The newest pointer naming a branch git would accept; one that does not falls back to the one before.
-      for (let end = list.length; end > 0; end--) {
-        const pointer = branchPointer(list.slice(0, end));
-        if (!pointer) break;
-        let index = end - 1;
-        while (index >= 0 && !(list[index]!.createdAt === pointer.at && list[index]!.author === pointer.author)) index--;
-        try {
-          const name = checkBranchName(pointer.name);
-          result.set(issueId, { name, base: commitIn(pointer.base), source: "comment", setBy: pointer.author, setAt: pointer.at });
-          break;
-        } catch {
-          end = index + 1; // this one names no usable branch: look before it
-        }
-      }
+    for (const [issueId, list] of pointerComments(store, unset)) {
+      const branch = pointedBranch(list);
+      if (branch) result.set(issueId, branch);
     }
   }
   return result;
+}
+
+/** The comments that may point to a branch, oldest first. */
+function pointerComments(store: Pick<WorkspaceStore, "db">, issueIds: readonly string[]): Map<string, IssueComment[]> {
+  const comments = store.db
+    .prepare(
+      `SELECT issue_id, author, body, created_at FROM comments
+        WHERE deleted_at IS NULL AND issue_id IN (${issueIds.map(() => "?").join(", ")})
+          AND (ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'branch pointer%' OR ltrim(lower(body), ' *_' || char(9, 10, 13)) LIKE 'working on branch%')
+        ORDER BY created_at, rowid`,
+    )
+    .all(...issueIds) as Array<{ issue_id: string; author: string; body: string; created_at: string }>;
+  const byIssue = new Map<string, IssueComment[]>();
+  for (const row of comments) {
+    const list = byIssue.get(row.issue_id) ?? [];
+    list.push({ author: row.author, body: row.body, createdAt: row.created_at } as IssueComment);
+    byIssue.set(row.issue_id, list);
+  }
+  return byIssue;
+}
+
+/** The newest pointer naming a branch git would accept; one that does not falls back to the one before. */
+function pointedBranch(list: readonly IssueComment[]): TicketBranch | null {
+  for (let end = list.length; end > 0; end--) {
+    const pointer = branchPointer(list.slice(0, end));
+    if (!pointer) return null;
+    let index = end - 1;
+    while (index >= 0 && !(list[index]!.createdAt === pointer.at && list[index]!.author === pointer.author)) index--;
+    try {
+      const name = checkBranchName(pointer.name);
+      return { name, base: commitIn(pointer.base), source: "comment", setBy: pointer.author, setAt: pointer.at };
+    } catch {
+      end = index + 1; // this one names no usable branch: look before it
+    }
+  }
+  return null;
+}
+
+/**
+ * What each ticket's branch was at a moment, as its `branch_set` events and pointer comments tell it.
+ * Undefined when a branch is recorded and nothing here says since when. Three queries for the lot.
+ */
+export function branchesAt(store: Pick<WorkspaceStore, "db">, issueIds: readonly string[]): (issueId: string, at: string) => string | null | undefined {
+  const marks = issueIds.map(() => "?").join(", ");
+  const now = new Map((store.db.prepare(`SELECT id, branch FROM issues WHERE id IN (${marks})`).all(...issueIds) as Array<{ id: string; branch: string | null }>).map(({ id, branch }) => [id, branch]));
+  const events = store.db.prepare(`SELECT issue_id, payload, created_at FROM events WHERE kind = '${BRANCH_SET_EVENT}' AND issue_id IN (${marks}) ORDER BY seq`)
+    .all(...issueIds) as Array<{ issue_id: string; payload: string; created_at: string }>;
+  const comments = pointerComments(store, issueIds);
+  const branchIn = (event: (typeof events)[number], side: "from" | "to") => (JSON.parse(event.payload) as Record<"from" | "to", { branch: string | null }>)[side].branch;
+  return (issueId, at) => {
+    const own = events.filter((event) => event.issue_id === issueId);
+    const last = own.filter(({ created_at }) => created_at <= at).at(-1);
+    const field = last ? branchIn(last, "to") : own[0] ? branchIn(own[0], "from") : now.get(issueId) == null ? null : undefined;
+    return field === null ? pointedBranch((comments.get(issueId) ?? []).filter(({ createdAt }) => createdAt <= at))?.name ?? null : field;
+  };
 }
 
 /** One ticket's branch, or null when neither the field nor a branch-pointer comment names one. */

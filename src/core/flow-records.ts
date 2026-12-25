@@ -318,6 +318,9 @@ export const flowProposals = (db: DatabaseSync, flowId: string) => listed(db, "f
 /** A ticket's stage history. `state_version` orders it: the clocks of two devices may not. */
 export const stageHistory = (db: DatabaseSync, issueId: string) => listed(db, "flowStage", "issue_id = ? ORDER BY state_version, at, id", issueId);
 
+/** The same for many tickets, in one statement. */
+export const stageHistories = (db: DatabaseSync, issueIds: readonly string[]) => listed(db, "flowStage", "issue_id IN (SELECT value FROM json_each(?)) ORDER BY state_version, at, id", JSON.stringify(issueIds));
+
 /**
  * One page of a ticket's records, oldest first: the newest `limit` before `end`, an exclusive
  * zero-based end that keeps earlier pages stable as records arrive. In one statement.
@@ -333,6 +336,9 @@ export function flowRecordsPage(db: DatabaseSync, issueId: string, limit: number
 }
 
 export const flowRecords = (db: DatabaseSync, issueId: string) => listed(db, "flowRecord", "issue_id = ? ORDER BY at, id", issueId);
+
+/** The same for many tickets, in one statement. */
+export const flowRecordsOf = (db: DatabaseSync, issueIds: readonly string[]) => listed(db, "flowRecord", "issue_id IN (SELECT value FROM json_each(?)) ORDER BY at, id", JSON.stringify(issueIds));
 
 /** A ticket's place in its flow. All null on a ticket that was never on one. */
 export interface TicketFlowState {

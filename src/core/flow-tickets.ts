@@ -333,8 +333,9 @@ const decisionsOf = (store: WorkspaceStore, issueId: string): FlowTrail["decisio
 
 /** What is judged beside the gates, by an outcome itself or for want of a version to read: no block, so the registry has no word for it. */
 const CHECK_LABELS: Readonly<Record<string, string>> = { stage: "The ticket's version of the flow", "reviewers-pass": "A pass from every reviewer", "pull-request-merged": "Pull request merged" };
+export const gateLabel = (gate: string): string => flowBlock("gate", gate)?.label ?? CHECK_LABELS[gate] ?? gate;
 const gateOf = ({ gate, state, message, unverified }: Omit<GateResult, "facts">): TrailGate =>
-  ({ gate, label: flowBlock("gate", gate)?.label ?? CHECK_LABELS[gate] ?? gate, state, message, ...(unverified ? { unverified } : {}) });
+  ({ gate, label: gateLabel(gate), state, message, ...(unverified ? { unverified } : {}) });
 
 type Line = ReturnType<typeof stageHistory>[number];
 

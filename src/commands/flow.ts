@@ -9,6 +9,8 @@ import { createTwoFilesPatch } from "diff";
 import { readFlows, writeFlows, type FlowPlace, type FlowSummary } from "../core/flow-actions.js";
 import { ticketFlowState } from "../core/flow-records.js";
 import type { MoveRequest, MovedTicket } from "../core/flow-moves.js";
+import type { ReplayResult } from "../core/flow-replay.js";
+import { TESTED_MAX, type FlowTest } from "../core/flow-test.js";
 import type { FlowSource } from "../core/flow-resolution.js";
 import type { Flow } from "../core/flows/model.js";
 import { parseFlow } from "../core/flows/stored-form.js";
@@ -50,6 +52,11 @@ staple flow diff <flow> [<from> [<to>]]
 staple flow moves <flow> [--proposal <id>] [--scope W]
   The tickets publishing the draft could move to the new version, and the stage each
   would keep. With no draft, those the published version could take.
+staple flow test <flow> [--tickets <ref,ref...>] [--since <30d|date>]
+  What the draft would have done with tickets already finished, from what was recorded
+  of them: a different route, a refusal, or the same path. What nothing recorded can
+  tell is said so, and never passes. Takes the ones finished on the flow in the last 30
+  days, 200 at most, and writes nothing.
 
 staple flow duplicate <flow> [--name N] [--version V]
   Copy a flow, Staple's own (staple-default) included, into a draft. It applies
@@ -90,7 +97,7 @@ staple flow allow-round <ticket> [-m TEXT]
 
   --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.`;
 
-const SUBCOMMANDS = ["list", "show", "gates", "versions", "diff", "moves", "duplicate", "draft", "discard", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove", "move"] as const;
+const SUBCOMMANDS = ["list", "show", "gates", "versions", "diff", "moves", "test", "duplicate", "draft", "discard", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove", "move"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number];
 /** What the second word names, for the ones that take it. */
 const SECOND: Partial<Record<Subcommand, "version" | "proposal" | "scope">> = { restore: "version", adopt: "proposal", dismiss: "proposal", scope: "scope" };
@@ -105,6 +112,7 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
       put: { type: "string" }, base: { type: "string" }, "base-version": { type: "string" }, note: { type: "string", short: "m" },
       name: { type: "string" }, version: { type: "string" }, proposal: { type: "string" }, scope: { type: "string" },
       move: { type: "string", multiple: true }, "to-version": { type: "string" }, stage: { type: "string" }, flow: { type: "string" },
+      tickets: { type: "string", multiple: true }, since: { type: "string" },
     },
   });
   const [sub = "list", named, second, third, extra] = positionals;
@@ -131,6 +139,7 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
     case "diff": return out(readFlows(store, { action: "compare", flow: named, from: second, to: third }) as Compared, ({ from, to }) =>
       console.log(from.versionId === to.versionId ? `${from.label} and ${to.label} are the same.` : createTwoFilesPatch(from.label, to.label, from.text, to.text).trimEnd()));
     case "moves": return out(readFlows(store, { action: "moves", flow: named, proposal: values.proposal, scope: values.scope }) as Moves, printMoves);
+    case "test": return out(readFlows(store, { action: "test", flow: named, tickets: values.tickets?.flatMap((refs) => refs.split(",")), since: values.since }) as FlowTest, printTest);
     case "move": {
       const { actor, options } = writer(values.person);
       const request = { ...moveIn(store, named!), ...(values.stage === undefined ? {} : { stage: values.stage }) };
@@ -178,7 +187,7 @@ type Read<A extends string> = Extract<ReturnType<typeof readFlows>, Record<A, un
 type Detail = Read<"proposals">;
 type Versions = Read<"versions">;
 type Compared = Read<"from">;
-type Moves = Read<"tickets">;
+type Moves = Read<"stages">;
 type Resolution = Read<"ref">;
 interface Written { flow: FlowSummary; problems?: FlowProblem[]; version?: { number: number }; proposalId?: string; moved?: MovedTicket[]; flowChanged?: FlowChangedTicket[]; flowChangedTotal?: number }
 
@@ -213,6 +222,28 @@ function printMoves({ stages, tickets }: Moves): void {
   for (const { ref, title, heldBy, from, stateVersion, to } of tickets) {
     console.log(`${ref}  ${title} · ${from ? stageWords(from) : "on no flow"}${heldBy ? ` · held by ${heldBy}` : ""}`);
     console.log(to ? `  keeps ${nameOf(to)}: --move ${ref}@${stateVersion}` : `  choose its stage: --move ${ref}@${stateVersion}=<${stages.map(({ id }) => id).join("|")}>`);
+  }
+}
+
+const RESULTS: ReadonlyArray<readonly [ReplayResult, string, string]> = [
+  ["different", "Would take a different route", "different route"], ["refused", "Would be refused", "refused"], ["not_testable", "Not testable", "not testable"], ["same", "Same path", "same path"],
+];
+
+function printTest({ flow, scope, testedAt, capped, counts, tickets }: FlowTest): void {
+  console.log(`The draft of ${flow.name}, tested against ${tickets.length} finished ${tickets.length === 1 ? "ticket" : "tickets"} · ${testedAt.slice(0, 16).replace("T", " ")}. Nothing was written.`);
+  if (scope.since) console.log(`Finished on this flow since ${day(scope.since)}${capped ? `, the newest ${TESTED_MAX}: there are more` : ""}.`);
+  console.log([...RESULTS].reverse().map(([result, , words]) => `${counts[result]} ${words}`).join(" · "));
+  for (const [result, title] of RESULTS) {
+    const own = tickets.filter((each) => each.result === result);
+    if (own.length) console.log(`\n${title} (${own.length})`);
+    for (const { ref, title: name, why, path, untested, currentValues } of own) {
+      console.log(`  ${ref}  ${name}`);
+      if (result === "same") continue;
+      if (result !== "not_testable" && path.length) console.log(`    ${[...path.map(({ stage }) => stage.name), ...(path.at(-1)!.to ? [path.at(-1)!.to!.name] : [])].join(" -> ")}`);
+      if (result !== "not_testable" || untested.length === 0) console.log(`    ${why}`);
+      for (const { message } of untested) console.log(`    ${result === "not_testable" ? "" : "not testable: "}${message}`);
+      for (const { stage, of, anyOf } of currentValues) console.log(`    current value only: the ${of === "kind" ? "task type" : of} asked for at ${stage.name} (${anyOf.join(", ")}) is what the ticket has now`);
+    }
   }
 }
 

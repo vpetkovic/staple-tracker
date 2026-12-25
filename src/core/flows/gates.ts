@@ -145,7 +145,7 @@ function together(verdicts: readonly GateVerdict[], none: string): GateVerdict {
 
 const evaluator = <Facts extends object>(read: (evidence: GateEvidence) => Facts, judge: (facts: Facts, about: GateAbout) => GateVerdict): GateEvaluator<Facts, Facts> => ({ read, judge });
 const short = (id: string): string => id.slice(0, 8);
-const listed = (values: readonly string[]): string => (values.length < 2 ? values.join("") : `${values.slice(0, -1).join(", ")} and ${values.at(-1)}`);
+export const listed = (values: readonly string[]): string => (values.length < 2 ? values.join("") : `${values.slice(0, -1).join(", ")} and ${values.at(-1)}`);
 
 export const worklogCurrent = evaluator((evidence) => ({ worklog: evidence.worklog() }), ({ worklog }, { ref }) => {
   if (worklog === null) return missing(`Nobody holds ${ref}. Claim it, then checkpoint.`);
