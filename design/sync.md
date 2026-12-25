@@ -2927,7 +2927,7 @@ the ticket it was filed as, which no renumber changes, and readers show the numb
 is known. `data` also carries `process`, the hashed ref of the agent program it ran under
 (`src/core/harness-process.ts`: machine, pid and start time), or null, and
 `sharedSession`, whether the harness gives that session to every sub-agent under one root. A
-`flowStage` entry carries both in `detail`. Independence is judged on the three, all self-reported. Writing a record puts `review_recorded`, `evidence_recorded` or `finding_recorded` on the
+`flowStage` entry carries both in `detail`, with `provider`, and the one that brings a ticket to a review stage also carries `reviewers`, those the stage asks for as the ticket entered. `gates` holds each gate with the `facts` it was judged from, so any device reads the same verdict from it (`src/core/stage-gates.ts`), a pull request's checks included, which only the judging computer has a copy of. Independence is judged on the three, all self-reported. Writing a record puts `review_recorded`, `evidence_recorded` or `finding_recorded` on the
 ticket's timeline. A device that applies it writes the same event, keyed and dated by the record.
 
 A create carries every field, with an explicit null for an unused one. A flow is retired, never

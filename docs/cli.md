@@ -495,6 +495,7 @@ horizons and ideas follow none.
 |---|---|
 | `staple flow list [--all]` | Every flow: where it applies, its published version, its draft and waiting proposals. `--all` adds removed ones. |
 | `staple flow show <flow\|ticket>` | A flow and its `revision`, or the flow a ticket follows, the ones a nearer flow hides, and any setting that names a flow with nothing to follow. For a claimed ticket, also its stage, its round of the cap and its history. A ticket's reference wins over a flow's name. `--stored` prints the text to edit, `--stored --draft` the draft's. |
+| `staple flow gates <ticket>` | What a claimed ticket needs to leave the stage it is in. See [The gates of a stage](#the-gates-of-a-stage). |
 | `staple flow versions <flow>` / `diff <flow> [<from> [<to>]]` | What was published, by whom and why; a line diff of two versions, `current`, `draft` or a proposal. |
 | `staple flow moves <flow> [--proposal <id>] [--scope W]` | The active tickets publishing the draft could move to the new version, and the stage each would keep. With no draft, those the published version could take. |
 | `staple flow duplicate <flow> [--name N]` | Copy a flow into a new draft. `staple-default` is protected, and this is how to start from it. The copy applies nowhere until it is published. |
@@ -520,6 +521,43 @@ A move keeps the ticket's stage where the new version has one of that id, and ot
 stage named. `@N` is the number `moves` printed: a ticket that moved since is refused with
 `revision_conflict` (exit 7). The holder reads `flowMoved` on the ticket until it goes on from
 there. A finished ticket keeps the version it was finished under.
+
+#### The gates of a stage
+
+`staple flow gates APP-12` asks each gate of the stage and answers `met`, `missing` or
+`unverifiable`, with what to do about it. Only `met` opens a gate. With `--json`, each also has the
+`facts` it was judged from. MCP `check_flow_gate` carries the same under `stage`.
+
+| Gate | Met when |
+|---|---|
+| `worklog-current` | Whoever holds the ticket wrote its worklog since claiming it, with Done, Next and Files touched. Every stage an agent works has this gate. |
+| `branch-set`, `plan-present` | The ticket names its branch; it has a `plan` document. |
+| `check-evidence` | The newest check recorded in this stage and round exited 0. At a stage that names a command, only a run of that command counts. The agent recorded it: Staple did not run it. |
+| `review-recorded` | A review was recorded since the ticket came to the stage. A `review: ...` comment counts. |
+| `independent-review` | Each reviewer the stage asks for has recorded a review, under `--reviewer <its id or name>`, from a [session](#reviews-checks-and-findings) that did not do the work, or from another provider where the stage says so. Which reviewers is fixed when the ticket enters the stage. |
+| `findings-classified` | Every finding a review counted has an answer, and a `blocker` names a ticket that blocks this one. |
+| `pr-linked` | A linked pull request is on the ticket's branch. One closed without merging is not. |
+| `checks-passing` | Every check on that pull request's head commit passes, by a copy at most 10 minutes old. |
+| `criteria-marked` | Every acceptance criterion is [marked met](working-a-ticket.md#mark-each-criterion). |
+| `person-decision` | A person decided. |
+| `sources-current`, `verified-current`, `checkpoints-met` | The [coordination gate](milestones.md#coordination-flow-gates) of that name passes. |
+
+`unverifiable` means it cannot be told on this computer: a pull request with no copy here, a copy too
+old, a review from a session nobody reported. `staple integrations discover --ref APP-12` reads the
+pull request again.
+
+A person sets two rules for the whole workspace:
+
+```bash
+staple settings set flows.floor '{"review":["independent-review"]}' --person
+staple settings set flows.unverifiedSessions allow --person
+```
+
+`flows.floor` lists gates every stage of a kind (`agent`, `check`, `review`, `person`) must have. A
+version without one cannot be published. A ticket already on such a version is held to it too, and
+its holder reads `floorChanged` on the ticket. `flows.unverifiedSessions` says whether an independent
+review counts when nothing shows which session wrote it. The default, `refuse`, leaves the gate
+`unverifiable`; `allow` opens it and labels the result `unverified`.
 
 ## Autopilot runs
 

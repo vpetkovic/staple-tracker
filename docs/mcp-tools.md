@@ -48,7 +48,7 @@ The loop an agent follows, described in
 | `answer_source` | Verify, file a follow-up or explain why a change has no effect | `staple verify` | yes |
 | `record_flow_evidence` | Record a [review, a check or the answer to a finding](cli.md#reviews-checks-and-findings) (`type`: `review`, `evidence`, `finding`), stamped with the session and program this server runs in, as its environment reports them. `get_task` lists the newest 20 under `flowRecords`; `records_before` reads an earlier page | `staple flow review`, `staple flow evidence`, `staple flow finding` | yes |
 | `reconcile_reviews` | Refresh [source review tasks](queue.md#source-review-tasks) in the consumer workspace | `staple source reconcile` | yes |
-| `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates) | `staple gate check` | no |
+| `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates). For a claimed ticket on a flow, without `blocks`, also `stage`: [each gate of its stage](cli.md#the-gates-of-a-stage), met, missing or unverifiable, with what to do | `staple gate check`, `staple flow gates` | no |
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |
 | `overlaps` | List shared files, `policy`, `uncheckedBranches` and current `decisions` | `staple overlaps` | no |
 | `overlap_decide` | Record a person's [Defer or Proceed anyway decision](#file-overlaps) | `staple overlap defer`, `staple overlap proceed` | yes |

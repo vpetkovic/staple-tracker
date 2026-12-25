@@ -318,14 +318,20 @@ describe("an independent review", () => {
     expect(independent().state).toBe("met");
   });
 
-  it("is judged by the session the attempt was given, when the claim was made for it", () => {
+  it("is judged by the session its attempt was given later, when a run claimed the ticket for it", () => {
     ticket = store.createIssue({ title: "Export the report" });
-    store.checkoutIssue(ticket.id, "bot", undefined, { attempt: { harness: "claude_code", harnessSession: "builder" } });
-    store.releaseIssue(ticket.id, "bot");
-    const facts = () => independent().facts as { builders: unknown[] };
-    const at = ticketFlowState(store.db, ticket.id)!;
-    setTicketFlow(store, ticket.id, { ...at, flowStage: "security" }, at.flowStateVersion, "bot");
-    expect(facts().builders).toEqual([{ session: sessionStamp(claude("builder")).session, sharedSession: false, process: null, provider: null }]);
+    store.checkoutIssue(ticket.id, "bot");
+    const { session } = sessionStamp(claude("builder"));
+    const builders = () => (independent().facts as { builders: unknown[] }).builders;
+    const attached = () => store.attachHookSession(store.hookTarget(ticket.id, "bot"), { harness: "claude_code", sessionRef: session!, onlyIfMissing: true });
+    const [unknown, known] = [{ session: null, sharedSession: false, process: null, provider: null }, { session, sharedSession: false, process: "builder-program", provider: "anthropic" }];
+    go("security");
+    review(claude("critic"));
+    expect(builders()).toEqual([unknown, known]);
+    expect(independent().state).toBe("unverifiable");
+    attached();
+    expect(builders()).toEqual([known]);
+    expect(independent().state).toBe("met");
   });
 
   it("is judged by the last work done, in a round that never went back to it", () => {
