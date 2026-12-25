@@ -8910,6 +8910,9 @@ export class WorkspaceStore {
     opts: { idempotencyKey?: string | null; person?: PersonDecision } = {},
   ): AddCommentResult {
     if (!body?.trim()) throw new StapleError("validation", "Comment body is required");
+    if (key?.startsWith(GATE_DECISION_KEY)) {
+      throw new StapleError("validation", `"${key}" is not a usable retry key: the "${GATE_DECISION_KEY}" prefix is reserved for the comment a gate decision writes.`);
+    }
     const key = opts.idempotencyKey?.trim() || null;
     return this.journaled(() => {
       const row = this.requireTarget(ref);
