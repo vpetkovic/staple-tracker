@@ -1,6 +1,6 @@
 /**
  * The replicated flow records (`design/sync.md`, "Flows"; workspace migration 039): their types,
- * their wire shape, and the one reader and writer of the five flow tables. It imports nothing above
+ * their wire shape, and the one reader and writer of the flow tables. It imports nothing above
  * the database, because the sync appliers need it and sit under the journal that `flow-store.ts`
  * writes through.
  *
@@ -49,7 +49,8 @@ const record = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
 export const FLOW_PAYLOADS = {
   flow: z.object({
     scope: z.object({ kind: z.enum(["issue", "kind", "workspace"]), id }).nullable(),
-    draft: z.object({ stored: z.string().min(1), baseVersionId: id.nullable(), author: id, savedAt: instant }).nullable(),
+    /** `person`: a person's decision saved it, and only another replaces it. The author's name alone proves nothing. */
+    draft: z.object({ stored: z.string().min(1), baseVersionId: id.nullable(), author: id, person: z.boolean(), savedAt: instant }).nullable(),
     headVersionId: id.nullable(),
     protected: z.boolean(),
     settings: object.nullable(),
@@ -67,6 +68,8 @@ export const FLOW_PAYLOADS = {
     note: text.nullable(),
     publishedAt: instant,
   }),
+  /** One time a version was put in effect. A version published again has another, and its row does not change. */
+  flowPublication: z.object({ flowId: id, versionId: id, author: id, note: text, publishedAt: instant }),
   flowProposal: z.object({
     flowId: id,
     baseVersionId: id.nullable(),
@@ -149,6 +152,7 @@ const fieldsOf = (shape: object): string[] => Object.keys(shape);
 const TABLES: Readonly<Record<FlowEntity, Table>> = {
   flow: { table: "flows", fields: fieldsOf(FLOW_PAYLOADS.flow.shape), json: ["scope", "draft", "settings"] },
   flowVersion: { table: "flow_versions", fields: fieldsOf(FLOW_PAYLOADS.flowVersion.shape), json: [] },
+  flowPublication: { table: "flow_publications", fields: fieldsOf(FLOW_PAYLOADS.flowPublication.shape), json: [] },
   flowProposal: { table: "flow_proposals", fields: fieldsOf(FLOW_PAYLOADS.flowProposal.shape), json: ["decision"] },
   flowStage: {
     table: "flow_stage_entries", fields: fieldsOf(FLOW_PAYLOADS.flowStage.shape),
@@ -161,7 +165,7 @@ const column = (field: string): string => field.replace(/[A-Z]/g, (letter) => `_
 
 /** How SQL names one row by its entity id: a version by its flow and its id, everything else by UUID. */
 const ROW_ID: Readonly<Record<FlowEntity, string>> = {
-  flow: "id", flowVersion: "flow_id || '/' || version_id", flowProposal: "id", flowStage: "id", flowRecord: "id",
+  flow: "id", flowVersion: "flow_id || '/' || version_id", flowPublication: "id", flowProposal: "id", flowStage: "id", flowRecord: "id",
 };
 
 export const versionEntityId = (flowId: string, versionId: string): string => `${flowId}/${versionId}`;
@@ -193,7 +197,7 @@ export function readFlowRow<E extends FlowEntity>(db: DatabaseSync, entity: E, e
 /** Every row of one entity with its entity id, oldest first. */
 export function flowRows<E extends FlowEntity>(db: DatabaseSync, entity: E): Array<{ entityId: string; payload: FlowPayload<E> }> {
   const { table } = TABLES[entity];
-  const at = entity === "flowVersion" ? "published_at" : entity === "flow" || entity === "flowProposal" ? "created_at" : "at";
+  const at = entity === "flowVersion" || entity === "flowPublication" ? "published_at" : entity === "flow" || entity === "flowProposal" ? "created_at" : "at";
   return (stmt(db, `SELECT ${ROW_ID[entity]} AS entity_id, * FROM ${table} ORDER BY ${at}, entity_id`).all() as Array<Record<string, unknown>>)
     .map((row) => ({ entityId: row.entity_id as string, payload: decode(entity, row) }));
 }
@@ -253,6 +257,14 @@ export function readFlow(db: DatabaseSync, flowId: string): FlowView | null {
   return { ...flow, id: flowId, name: flowNameIn(head?.stored ?? flow.draft?.stored) };
 }
 
+/**
+ * Removed, or the issue it was set on is gone: nothing follows it, points at it or writes to it.
+ * The second is read off the issue and never written, so every device that lost it says the same.
+ */
+export function isRetired(db: DatabaseSync, { retiredAt, scope }: Pick<FlowPayload<"flow">, "retiredAt" | "scope">): boolean {
+  return retiredAt !== null || (scope?.kind === "issue" && stmt(db, "SELECT 1 FROM issues WHERE id = ?").get(scope.id) === undefined);
+}
+
 /** The name in a stored form; null when there is no text, or it is not a flow, which must not hide the others. */
 export function flowNameIn(stored: string | undefined): string | null {
   if (stored === undefined) return null;
@@ -282,6 +294,9 @@ export type WithId<T> = T & { readonly id: string };
 const listed = <E extends FlowEntity>(db: DatabaseSync, entity: E, where: string, param: string): Array<WithId<FlowPayload<E>>> =>
   (stmt(db, `SELECT * FROM ${TABLES[entity].table} WHERE ${where}`).all(param) as Array<Record<string, unknown>>)
     .map((row) => ({ id: row.id as string, ...decode(entity, row) }));
+
+/** Each time one of a flow's versions was put in effect, newest first: the same order on every device. */
+export const flowPublications = (db: DatabaseSync, flowId: string) => listed(db, "flowPublication", "flow_id = ? ORDER BY published_at DESC, id DESC", flowId);
 
 export const flowProposals = (db: DatabaseSync, flowId: string) => listed(db, "flowProposal", "flow_id = ? ORDER BY created_at, id", flowId);
 

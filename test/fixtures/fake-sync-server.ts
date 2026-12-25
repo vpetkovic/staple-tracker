@@ -362,7 +362,7 @@ const ENTITIES_BY_PROTOCOL: ReadonlyArray<readonly [number, ReadonlySet<string>]
   // Source verdicts, create-only — `worker/src/envelope.ts`.
   [6, new Set(["verdict"])],
   // Flows — `worker/src/envelope.ts`.
-  [7, new Set(["flow", "flowVersion", "flowProposal", "flowStage", "flowRecord"])],
+  [7, new Set(["flow", "flowVersion", "flowPublication", "flowProposal", "flowStage", "flowRecord"])],
 ];
 const REGISTRY_ENTITIES = new Set(["registration", "crossLink"]);
 const VERBS = new Set(["create", "update", "delete", "replace", "renumber"]);
@@ -1330,7 +1330,7 @@ export class FakeSyncServer {
     if (entity === "verdict" && verb !== "create") {
       throw new ServerError(400, "validation", `${at}.verb '${verb}' is never valid for a verdict: it is immutable once written`);
     }
-    if ((entity === "flowVersion" || entity === "flowStage" || entity === "flowRecord") && verb !== "create") {
+    if ((entity === "flowVersion" || entity === "flowPublication" || entity === "flowStage" || entity === "flowRecord") && verb !== "create") {
       throw new ServerError(400, "validation", `${at}.verb '${verb}' is never valid for a ${entity}: it is immutable once written`);
     }
     if ((entity === "flow" || entity === "flowProposal") && verb !== "create" && verb !== "update") {

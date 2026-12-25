@@ -47,9 +47,9 @@ async function twoDevices() {
   const a = fleet.machine("a");
   a.use();
   const ticket = a.store.createIssue({ title: "Export the report" });
-  const { flow } = write(a, "duplicate", { flow: "staple-default", scope: ticket.identifier }) as { flow: FlowSummary };
+  const { flow } = write(a, "duplicate", { flow: "staple-default" }) as { flow: FlowSummary };
   save(a, flow.id, "Build and review");
-  publish(a, flow.id);
+  publish(a, flow.id, { scope: ticket.identifier });
   await a.sync();
   const b = fleet.machine("b");
   await b.sync();
@@ -99,7 +99,7 @@ describe("flow actions on two devices apart", () => {
       expect([...contested(a), ...contested(b)]).toEqual([]);
     }, 60_000);
 
-    it(`refuse to publish a draft the other device's version has passed (${first} first)`, async () => {
+    it(`refuse a draft made on the version the other device has replaced (${first} first)`, async () => {
       const { server, a, b, flow } = await twoDevices();
       save(a, flow, "Same on both");
       await sync(a, b);
@@ -143,10 +143,55 @@ describe("flow actions on two devices apart", () => {
     await sync(a, b, a);
     expect(contested(a)).toEqual(["flowProposal.decision"]);
     a.use();
+    expect(() => resolveConflict(a.db, { id: listConflicts(a.db)[0]!.id, choice: "remote", actor: "sam" })).toThrow(/^Only a person can settle/);
     resolveConflict(a.db, { id: listConflicts(a.db)[0]!.id, choice: "local", actor: "sam", person: { via: "cli" } });
     await sync(a, b, a);
     const { show } = await expectConverged(server, flow, a, b);
     expect(show.proposals.map((proposal: { decision: { state: string } }) => proposal.decision.state)).toEqual(["dismissed", "published"]);
+  }, 60_000);
+
+  for (const first of ["a", "b"] as const) {
+    it(`say on both who took the flow back to a version, and why (${first} first)`, async () => {
+      const { server, a, b, flow } = await twoDevices();
+      save(a, flow, "Second");
+      publish(a, flow);
+      write(a, "restore", { flow, version: "1", baseRevision: revision(a, flow) });
+      publish(a, flow, { note: "The second broke reviews" });
+      write(b, "propose", { flow, stored: named("Proposed"), note: "Adds a check" }, BOT);
+      await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
+      const { show, versions } = await expectConverged(server, flow, a, b);
+      expect(show.published).toMatchObject({ number: 1, author: "sam", note: "The second broke reviews" });
+      expect(versions.versions[0].publications.map((each: { note: string }) => each.note)).toEqual(["The second broke reviews", "From a"]);
+      expect(contested(b)).toEqual([]);
+    }, 60_000);
+  }
+
+  it("leave no ticket on a flow one removed as the other set it, and say the setting names it", async () => {
+    const { a, b, flow } = await twoDevices();
+    write(a, "remove", { flow });
+    write(b, "scope", { flow, scope: "workspace" });
+    await sync(a, b, a);
+    for (const machine of [a, b]) {
+      machine.use();
+      const ticket = machine.store.createIssue({ title: `New on ${machine.label}` });
+      expect(machine.store.getSetting("flows.default")).toBe(flow);
+      expect(read(machine, "resolve", { ref: ticket.identifier })).toMatchObject({
+        flow: { flowId: "staple-default" }, ignored: [{ flowId: flow, name: "Build and review", source: { kind: "workspace" }, reason: "removed" }],
+      });
+    }
+  }, 60_000);
+
+  it("settle a contested default on a flow, never on nothing", async () => {
+    const { a, b, flow } = await twoDevices();
+    const { flow: other } = write(a, "duplicate", { flow });
+    publish(a, other.id);
+    await sync(a, b);
+    write(a, "scope", { flow, scope: "workspace" });
+    write(b, "scope", { flow: other.id, scope: "workspace" });
+    await sync(a, b, a);
+    const { id } = listConflicts(a.db).find(({ entity }) => entity === "setting")!;
+    a.use();
+    expect(() => resolveConflict(a.db, { id, choice: "custom", value: "", actor: "sam", person: { via: "cli" } })).toThrow(/must name a flow/);
   }, 60_000);
 
   it("retire a flow everywhere its ticket is gone, whoever deleted it", async () => {

@@ -29,17 +29,18 @@ staple flow diff <flow> [<from> [<to>]]
   current and draft.
 
 staple flow duplicate <flow> [--name N] [--version V]
-  Copy a flow, Staple's own (staple-default) included, into a draft that applies
-  nowhere until a person says where.
+  Copy a flow, Staple's own (staple-default) included, into a draft. It applies
+  nowhere until a person publishes it and says where.
 staple flow draft <flow> --put <file|-> --base <revision>
 staple flow discard <flow> --base <revision>
   Save the one draft, or drop it. Agents following the flow never see it. --base is the
   revision show printed; a stale one is refused (exit 7) and nothing is overwritten.
-staple flow propose <flow> --put <file|-> -m <why> [--base-version <fv_id>]
+staple flow propose <flow> --put <file|-> -m <why> [--base-version V]
   An agent's way to change a flow: the proposal waits for a person beside any draft.
 
 Only a person (--person, under your humanName):
-staple flow publish <flow> --base <revision> -m <what changed> [--proposal <id>] [--scope W]
+staple flow publish <flow> --base <revision> -m <what changed> [--proposal <id>]
+              [--scope W [--replace]]
 staple flow restore <flow> <version> --base <revision> [--replace]
 staple flow adopt <flow> <proposal> --base <revision> [--replace]
   An older version, or a proposal, becomes the draft. --replace drops the draft there.
@@ -91,20 +92,18 @@ export function runFlowCommand(rest: string[]): void {
       const field = SECOND[command];
       const result = writeFlows(store, {
         action: command, flow: named, stored, name: values.name, note: values.note, version: values.version, proposal: values.proposal, scope: values.scope,
-        baseRevision: values.base, baseVersionId: values["base-version"], replace: values.replace, ...(field && second !== undefined ? { [field]: second } : {}),
+        baseRevision: values.base, baseVersion: values["base-version"], replace: values.replace, ...(field && second !== undefined ? { [field]: second } : {}),
       }, { actor, person: options.person });
       return out(result as Written, printWritten);
     }
   }
 
   function show(): void {
-    let detail: Detail;
-    try {
-      detail = readFlows(store, { action: "show", flow: named }) as Detail;
-    } catch (error) {
-      if (!(error instanceof StapleError) || error.code !== "not_found" || values.stored) throw error;
-      return out(resolvedFor(named!), printResolution);
-    }
+    // A ticket's reference is a ticket's, whatever a flow is called.
+    const resolution = values.stored ? null : found(() => readFlows(store, { action: "resolve", ref: named }) as Resolution);
+    if (resolution) return out(resolution, printResolution);
+    const detail = found(() => readFlows(store, { action: "show", flow: named }) as Detail);
+    if (!detail) throw new StapleError("not_found", `No flow ${values.stored ? "" : "and no ticket "}"${named}".`, { flow: named });
     if (values.stored) {
       const text = values.draft ? detail.draft?.stored : detail.stored;
       if (text === undefined || text === null) throw new StapleError("not_found", `${detail.name ?? detail.id} has no ${values.draft ? "draft" : "published version. --draft prints its draft"}.`);
@@ -113,12 +112,11 @@ export function runFlowCommand(rest: string[]): void {
     out(detail, printDetail);
   }
 
-  /** The word is no flow's: a ticket's then. */
-  function resolvedFor(ref: string) {
+  function found<T>(read: () => T): T | null {
     try {
-      return readFlows(store, { action: "resolve", ref }) as Resolution;
+      return read();
     } catch (error) {
-      if (error instanceof StapleError && error.code === "not_found") throw new StapleError("not_found", `No flow and no ticket "${ref}".`, { ref });
+      if (error instanceof StapleError && error.code === "not_found") return null;
       throw error;
     }
   }
@@ -181,15 +179,19 @@ function printDetail(flow: Detail): void {
 
 function printVersions({ versions }: Versions): void {
   if (versions.length === 0) console.log("no version is published");
-  for (const { number, versionId, author, publishedAt, note, current } of [...versions].reverse()) {
+  for (const { number, versionId, author, publishedAt, note, current, publications } of [...versions].reverse()) {
     console.log(`v${number}  ${versionId.slice(0, 15)} · ${author}${publishedAt ? ` · ${day(publishedAt)}` : ""}${note ? ` · ${note}` : ""}${current ? " · current" : ""}`);
+    for (const earlier of publications.slice(1)) console.log(`    before that: ${earlier.author}${earlier.publishedAt ? ` · ${day(earlier.publishedAt)}` : ""} · ${earlier.note}`);
   }
 }
 
-function printResolution({ ref, flow, shadowed }: Resolution): void {
+function printResolution({ ref, flow, shadowed, ignored }: Resolution): void {
   if (!flow) return console.log(`${ref} holds work and follows no flow itself.`);
   console.log(`${ref} follows ${flow.name} v${flow.number} · ${sourceWords(flow.source)}`);
   for (const other of shadowed) console.log(`  hides ${other.name} v${other.number} · ${sourceWords(other.source)}`);
+  for (const { flowId, name, source, reason } of ignored) {
+    console.log(`  ignores ${name ?? flowId} · ${sourceWords(source)} · ${{ removed: "removed", unpublished: "not published", missing: "not on this device" }[reason]}`);
+  }
   printStages(flow.stored);
 }
 

@@ -106,6 +106,21 @@ describe("a flow from the first copy to what a ticket follows", () => {
 });
 
 describe("an agent and a person", () => {
+  it("keeps a person's draft from an agent that acts under the person's name", async () => {
+    const revision = async () => (await mcpRead("show", { flow })).revision as string;
+    const drafted = await cliJson("flow", "draft", flow, "--put", file("Pats work"), "--base", await revision(), "--person");
+    expect(drafted.flow.draft).toMatchObject({ author: "Pat Example", person: true });
+    const asUser = (...args: string[]) => runCliAsync(["flow", ...args, "--ws", WS, "--json"], { STAPLE_HOME: home, USER: "Pat Example", STAPLE_AGENT: "" });
+    for (const [action, args, more] of [["draft", ["--put", file("Theirs")], { stored: named("Theirs") }], ["discard", [], {}]] as const) {
+      const onCli = await asUser(action, flow, ...args, "--base", await revision());
+      expect([onCli.status, cliEnvelope(onCli).code], action).toEqual([4, "conflict"]);
+      const overMcp = mcpEnvelope(await tool("flow_write", { action, flow, ...more, baseRevision: await revision(), actor: "Pat Example" }));
+      expect(overMcp, action).toMatchObject({ code: "conflict", detail: { author: "Pat Example" } });
+    }
+    expect((await mcpRead("show", { flow })).draft.name).toBe("Pats work");
+    await cliJson("flow", "discard", flow, "--base", await revision(), "--person");
+  }, 60_000);
+
   it("proposes over MCP, and the person sees it, compares it and publishes it", async () => {
     const proposed = toolPayload(await tool("flow_write", { action: "propose", flow, stored: named("Build, check, review"), note: "Adds a check" })) as any;
     expect(proposed.proposal).toMatchObject({ proposedBy: "agent-x", stale: false, problems: [] });
@@ -132,9 +147,12 @@ describe("an agent and a person", () => {
       const command = { action, flow, version: "1", proposal: "p", scope: "none", note: "Now", baseRevision: before.revision };
       const said = mcpEnvelope(await tool("flow_write", command));
       expect(said, action).toMatchObject({ code: "validation", message: expect.stringMatching(/^Only a person can .*An agent can propose/), detail: { action } });
-      const refused = await post({ ...command, actor: "agent-x" });
-      expect(refused.status, action).toBe(409);
-      expect(refused.body, action).toMatchObject({ code: said.code, message: said.message });
+      // The page says a person decided with `true`, and nothing that only looks like it.
+      for (const person of [undefined, "true", 1]) {
+        const refused = await post({ ...command, actor: "agent-x", person });
+        expect(refused.status, action).toBe(409);
+        expect(refused.body, action).toMatchObject({ code: said.code, message: said.message });
+      }
       const second = { publish: [], restore: ["1"], adopt: ["p"], dismiss: ["p"], scope: ["none"], remove: [] }[action]!;
       const onCli = await cli("flow", action, flow, ...second, "--json");
       expect(onCli.status, action).toBe(2);
@@ -175,6 +193,14 @@ describe("an agent and a person", () => {
 });
 
 describe("the edges of each surface", () => {
+  it("takes a ticket's reference for the ticket, and refuses a write under a reserved name", async () => {
+    expect((await cliJson("flow", "show", ticket)).ref).toBe(ticket);
+    for (const person of [true, false]) {
+      const refused = await post({ action: "duplicate", flow: "staple-default", actor: "goal-run:bot", person });
+      expect(refused, String(person)).toMatchObject({ status: 409, body: { code: "validation", message: expect.stringContaining("goal-run:") } });
+    }
+  }, 60_000);
+
   it("says what a wrong word is", async () => {
     for (const [args, status, message] of [
       [["flow", "nothing"], 2, /Unknown flow subcommand/], [["flow", "show"], 2, /needs a flow/], [["flow", "show", "Nobody"], 3, /No flow and no ticket "Nobody"/],

@@ -220,8 +220,9 @@ describe("a fresh repo-local `staple init`", () => {
       "index:external_links_resource_idx",
       "index:external_resources_kind_idx",
       "index:external_resources_url_idx",
-      // 039-flows: the five flow tables, by scope, flow and ticket.
+      // 039-flows: the six flow tables, by scope, flow and ticket.
       "index:flow_proposals_flow_idx",
+      "index:flow_publications_flow_idx",
       "index:flow_records_issue_idx",
       "index:flow_stage_entries_flow_idx",
       "index:flow_stage_entries_issue_idx",
@@ -282,8 +283,9 @@ describe("a fresh repo-local `staple init`", () => {
       "index:sqlite_autoindex_external_private_cache_1",
       "index:sqlite_autoindex_external_resources_1",
       "index:sqlite_autoindex_external_resources_2",
-      // 039-flows: the five flow tables' primary keys.
+      // 039-flows: the six flow tables' primary keys.
       "index:sqlite_autoindex_flow_proposals_1",
+      "index:sqlite_autoindex_flow_publications_1",
       "index:sqlite_autoindex_flow_records_1",
       "index:sqlite_autoindex_flow_stage_entries_1",
       "index:sqlite_autoindex_flow_versions_1",
@@ -360,8 +362,9 @@ describe("a fresh repo-local `staple init`", () => {
       "table:external_links",
       "table:external_private_cache",
       "table:external_resources",
-      // 039-flows: the five flow tables.
+      // 039-flows: the six flow tables.
       "table:flow_proposals",
+      "table:flow_publications",
       "table:flow_records",
       "table:flow_stage_entries",
       "table:flow_versions",

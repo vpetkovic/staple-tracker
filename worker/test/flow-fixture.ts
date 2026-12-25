@@ -22,6 +22,8 @@ const flow = {
 /** One text published on two devices: the later publication reaches the log first. */
 const late = { flowId: FLOW, versionId: SAME_ID, number: 2, stored: SAME, author: "blake", note: "later", publishedAt: at(9) };
 const early = { ...late, number: 1, author: "alex", note: "earlier", publishedAt: at(5) };
+/** The version put in effect again: its own row, and the version's stays as it was. */
+const publication = { flowId: FLOW, versionId: SAME_ID, author: "sam", note: "Back to the first", publishedAt: at(9) };
 const proposal = { flowId: FLOW, baseVersionId: SAME_ID, stored: SAME, note: null, proposedBy: "bot", createdAt: at(10), decision: null, updatedAt: at(10) };
 const decision = { state: "dismissed", by: "sam", at: at(11), note: "Not yet" };
 const entry = {
@@ -51,6 +53,8 @@ export const FLOW_OPS: readonly FlowOp[] = [
   { entity: "flowVersion", entityId: `${FLOW}/${SAME_ID}`, verb: "create", payload: early },
   { entity: "flow", entityId: FLOW, verb: "update", payload: { headVersionId: SAME_ID, updatedAt: at(9), collectionBases: { headVersionId: null } } },
   { entity: "flowVersion", entityId: `${FLOW}/${SAME_ID}`, verb: "create", payload: late },
+  { entity: "flowPublication", entityId: "publication-1", verb: "create", payload: publication },
+  { entity: "flowPublication", entityId: "publication-1", verb: "create", payload: { ...publication, note: "Another reason" } },
   { entity: "flowProposal", entityId: "proposal-1", verb: "create", payload: proposal },
   { entity: "flowProposal", entityId: "proposal-1", verb: "update", payload: { decision, updatedAt: at(11) } },
   { entity: "issue", entityId: TICKET, verb: "update", payload: { ...state, collectionBases: { flowStateVersion: null } } },
@@ -66,6 +70,7 @@ export const FLOW_OPS: readonly FlowOp[] = [
 export const FLOW_FOLDED = {
   flow: { ...flow, headVersionId: SAME_ID, updatedAt: at(9) },
   flowVersion: early,
+  flowPublication: publication,
   flowProposal: { ...proposal, decision, updatedAt: at(11) },
   flowStage: entry,
   flowRecord: review,

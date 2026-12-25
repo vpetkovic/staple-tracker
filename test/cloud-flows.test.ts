@@ -14,7 +14,7 @@ import {
   FLOW_ENTITIES, flowProposals, flowRecords, flowRows, flowVersions, listFlows, readFlow, readFlowRow, stageHistory, ticketFlowState,
 } from "../src/core/flow-records.js";
 import {
-  addFlowProposal, addFlowRecord, addFlowVersion, addStageEntry, createFlow, decideFlowProposal, setTicketFlow, updateFlow,
+  addFlowProposal, addFlowPublication, addFlowRecord, addFlowVersion, addStageEntry, createFlow, decideFlowProposal, setTicketFlow, updateFlow,
 } from "../src/core/flow-store.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
@@ -60,6 +60,7 @@ function publish(machine: Machine, flowId: string, stored: string, actor: string
   machine.use();
   return machine.store.journaled(() => {
     const version = addFlowVersion(machine.store, { flowId, stored, note: `published by ${actor}` }, actor);
+    addFlowPublication(machine.store, { flowId, versionId: version.versionId, note: `published by ${actor}` }, actor);
     updateFlow(machine.store, flowId, { headVersionId: version.versionId, draft: null }, actor);
     return version;
   });
@@ -105,7 +106,7 @@ describe("flow entities across devices", () => {
     it(`hold the same rows whichever device's operations land first (${first})`, async () => {
       const { repo, server, a, b, ticket, flow, version } = await twoDevices();
       a.use();
-      updateFlow(a.store, flow.id, { draft: { stored: named("Build, check, review"), baseVersionId: version.versionId, author: "sam", savedAt: "2026-12-01T10:00:00.000Z" } }, "sam");
+      updateFlow(a.store, flow.id, { draft: { stored: named("Build, check, review"), baseVersionId: version.versionId, author: "sam", person: true, savedAt: "2026-12-01T10:00:00.000Z" } }, "sam");
       const review = addFlowRecord(a.store, {
         issueId: ticket.id, type: "review", flowId: flow.id, versionId: version.versionId, stage: "security", round: 1,
         session: "codex:77", provider: "openai", model: null, data: { reviewer: "security", verdict: "changes", findings: 1, note: null },
@@ -122,7 +123,7 @@ describe("flow entities across devices", () => {
         issueId: ticket.id, type: "finding", flowId: flow.id, versionId: version.versionId, stage: "security", round: 1, session: null, provider: null, model: null,
         data: { reviewId: review.id, number: 1, disposition: "follow-up", ticket: "APP-12", note: null },
       }, "bot-b");
-      const broken = createFlow(b.store, { draft: { stored: "not a flow", baseVersionId: null, author: "blake", savedAt: "2026-12-01T10:00:00.000Z" } }, "blake");
+      const broken = createFlow(b.store, { draft: { stored: "not a flow", baseVersionId: null, author: "blake", person: true, savedAt: "2026-12-01T10:00:00.000Z" } }, "blake");
       const second = createFlow(b.store, { settings: { colour: "blue" }, protected: true }, "blake");
 
       await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
@@ -426,7 +427,7 @@ describe("joining and restoring", () => {
     addFlowProposal(a.store, { flowId: flow.id, baseVersionId: version.versionId, stored: named("Next"), note: null }, "bot");
     addFlowRecord(a.store, { issueId: ticket.id, type: "evidence", flowId: null, versionId: null, stage: null, round: null, session: null, provider: null, model: null, data: { command: "npm test", exitCode: 1, summary: null } }, "bot");
     const report = await a.sync();
-    expect(report.seed!.uploadedByEntity).toMatchObject({ flow: 1, flowVersion: 1, flowProposal: 1, flowStage: 1, flowRecord: 1 });
+    expect(report.seed!.uploadedByEntity).toMatchObject({ flow: 1, flowVersion: 1, flowPublication: 1, flowProposal: 1, flowStage: 1, flowRecord: 1 });
     const fresh = await expectConverged(a);
     expect(ticketFlowState(fresh.db, ticket.id)).toMatchObject({ flowStage: "checks", flowStateVersion: 2 });
   }, 60_000);

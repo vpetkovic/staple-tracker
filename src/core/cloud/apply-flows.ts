@@ -1,6 +1,6 @@
 /**
- * Applying the flow entities (protocol 7): `flow`, `flowVersion`, `flowProposal`, `flowStage` and
- * `flowRecord`. Contract: `design/sync.md`, "Flows".
+ * Applying the flow entities (protocol 7): `flow`, `flowVersion`, `flowPublication`,
+ * `flowProposal`, `flowStage` and `flowRecord`. Contract: `design/sync.md`, "Flows".
  *
  * A stage entry and a record wait for their ticket, which their rows reference. Nothing waits for
  * a flow or a version: a row names them by id, so neither has to arrive first.
@@ -40,7 +40,7 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
     return true;
   }
   if (entity === "flowVersion") return settlePublication(db, held as FlowVersion, payload as FlowVersion);
-  if (!samePayload(held, payload)) flagRefusedHistory(db, input, held as FlowPayload<"flowStage" | "flowRecord">);
+  if ("issueId" in held && !samePayload(held, payload)) flagRefusedHistory(db, input, held);
   return false;
 }
 

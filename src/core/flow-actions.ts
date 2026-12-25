@@ -16,15 +16,17 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { insertEvent } from "./event-log.js";
-import { flowNameIn, flowProposals, flowVersions, listFlows, readFlow, type FlowPayload, type FlowVersion, type WithId } from "./flow-records.js";
-import { BUILT_IN_FLOW, FLOWLESS_KINDS, assertKindFollows, flowPointers, resolveFlow, writeFlowsByKind, type FlowResolution } from "./flow-resolution.js";
-import { addFlowProposal, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
+import { flowNameIn, flowProposals, flowPublications, flowVersions, isRetired, listFlows, readFlow, type FlowPayload, type FlowVersion, type WithId } from "./flow-records.js";
+import { BUILT_IN_FLOW, FLOWLESS_KINDS, assertFlowToFollow, assertKindFollows, flowPointers, resolveFlow, writeFlowsByKind, type FlowResolution } from "./flow-resolution.js";
+import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
 import type { Flow } from "./flows/model.js";
 import { STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { FlowFormatError, parseFlow, serializeFlow } from "./flows/stored-form.js";
 import { validateFlow, type FlowProblem } from "./flows/validate.js";
 import { flowVersionId } from "./flows/version-id.js";
+import { canonicalIdeaRef } from "./idea-numbers.js";
+import { parseIdentifier } from "./ids.js";
 import { IDEA_KIND } from "./plan.js";
 import { FLOWS_AGENT_PROPOSALS, FLOWS_DEFAULT, FLOWS_PUBLISHERS } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
@@ -52,12 +54,12 @@ export const flowCommandSchema = z.object({
   to: z.string().optional().describe("compare: as `from`. Default: the draft"),
   stored: z.string().optional().describe("draft, propose: the whole flow in its stored form, the text `show` answers"),
   baseRevision: z.string().optional().describe("draft, discard, publish, restore, adopt: the flow's `revision` you read"),
-  baseVersionId: z.string().nullable().optional().describe("propose: the version you changed. Default: the published one"),
+  baseVersion: z.string().optional().describe(`propose: the version you changed, ${version}. Default: the published one`),
   proposal: z.string().optional().describe("adopt, dismiss, publish: the proposal's id"),
   note: z.string().optional().describe("publish: what changed (required). propose: why (required). dismiss: why"),
   name: z.string().optional().describe("duplicate: the copy's name"),
-  scope: z.string().optional().describe("scope, publish, duplicate: where the flow applies: a ticket, an epic or a milestone by its ref, `kind:<task type>`, `workspace`, or `none`"),
-  replace: z.boolean().optional().describe("restore, adopt: replace the draft that is there. scope, publish, duplicate: take the place of the flow that is there"),
+  scope: z.string().optional().describe("scope, publish: where the flow applies, once it has a published version: a ticket, an epic or a milestone by its ref, `kind:<task type>`, `workspace`, or `none`"),
+  replace: z.boolean().optional().describe("restore, adopt: replace the draft that is there. scope, publish: take the place of the flow that is there"),
 });
 type Command = z.infer<typeof flowCommandSchema>;
 
@@ -90,7 +92,7 @@ export function writeFlows(store: WorkspaceStore, input: unknown, by: FlowActor)
   return store.journaled(() => {
     const flow = find(store, needed(command, "flow"));
     if (action === "duplicate") return duplicate(store, flow, command, by);
-    assertEditable(flow);
+    assertEditable(store, flow);
     switch (action) {
       case "draft": return saveDraft(store, flow, command, by);
       case "discard": return discardDraft(store, flow, command, by);
@@ -133,16 +135,27 @@ const BUILT_IN: Held = {
   protected: true, settings: null, retiredAt: null, createdBy: "staple", createdAt: null, updatedAt: null,
 };
 
+const isBuiltIn = (name: string): boolean => [BUILT_IN.id, BUILT_IN.name!.toLowerCase()].includes(name.toLowerCase());
+
 export type FlowPlace =
   | { readonly kind: "issue"; readonly id: string; readonly ref: string; readonly title: string; readonly issueKind: string }
   | { readonly kind: "kind"; readonly id: string }
   | { readonly kind: "workspace" };
 
-export interface FlowVersionInfo extends Omit<FlowVersion, "flowId" | "stored" | "publishedAt"> {
+/** One time a version was put in effect. */
+interface Publication {
+  readonly author: string;
+  readonly note: string | null;
   /** Null for Staple's own, which a release changes. */
   readonly publishedAt: string | null;
+}
+
+/** A version, with who last put it in effect, when and why. */
+export interface FlowVersionInfo extends Publication, Pick<FlowVersion, "versionId" | "number"> {
   /** The one tickets are given. */
   readonly current: boolean;
+  /** Every time it was put in effect, newest first: a flow taken back to it has more than one. */
+  readonly publications: readonly Publication[];
 }
 
 export interface FlowSummary {
@@ -158,7 +171,8 @@ export interface FlowSummary {
   /** Names the draft and the published version as they stand: the `baseRevision` of the next write. */
   readonly revision: string;
   readonly published: FlowVersionInfo | null;
-  readonly draft: { readonly name: string | null; readonly author: string; readonly savedAt: string; readonly baseVersionId: string | null; readonly stale: boolean } | null;
+  /** `person`: a person saved it, so no agent writes over it. */
+  readonly draft: { readonly name: string | null; readonly author: string; readonly person: boolean; readonly savedAt: string; readonly baseVersionId: string | null; readonly stale: boolean } | null;
   readonly waitingProposals: number;
   readonly createdBy: string;
   readonly createdAt: string | null;
@@ -173,16 +187,14 @@ function flowSummaries(store: WorkspaceStore, removed = false): FlowSummary[] {
 }
 
 function summary(store: WorkspaceStore, flow: Held): FlowSummary {
-  const appliesTo = placesOf(store, flow);
   const { draft } = flow;
   return {
     id: flow.id, name: flow.name, builtIn: flow === BUILT_IN, protected: flow.protected,
-    // Read off the ticket and not written, so every device that lost the ticket says the same.
-    retired: flow.retiredAt !== null || (flow.scope?.kind === "issue" && appliesTo.length === 0),
-    appliesTo,
+    retired: isRetired(store.db, flow),
+    appliesTo: placesOf(store, flow),
     revision: revisionOf(flow),
-    published: versionsOf(store, flow).find((held) => held.current) ?? null,
-    draft: draft && { name: flowNameIn(draft.stored), author: draft.author, savedAt: draft.savedAt, baseVersionId: draft.baseVersionId, stale: draft.baseVersionId !== flow.headVersionId },
+    published: versionList(store, flow).versions.find((held) => held.current) ?? null,
+    draft: draft && { name: flowNameIn(draft.stored), author: draft.author, person: draft.person, savedAt: draft.savedAt, baseVersionId: draft.baseVersionId, stale: draft.baseVersionId !== flow.headVersionId },
     waitingProposals: waiting(store, flow).length,
     createdBy: flow.createdBy, createdAt: flow.createdAt, updatedAt: flow.updatedAt,
   };
@@ -213,9 +225,16 @@ const waiting = (store: WorkspaceStore, flow: Held): Proposal[] => flowProposals
 function versionsOf(store: WorkspaceStore, flow: Held): Array<FlowVersionInfo & { readonly stored: string }> {
   if (flow === BUILT_IN) {
     const { versionId, number, stored } = BUILT_IN_FLOW;
-    return [{ versionId, number, stored, author: "staple", note: "Changes only with a Staple release.", publishedAt: null, current: true }];
+    const release = { author: "staple", note: "Changes only with a Staple release.", publishedAt: null };
+    return [{ versionId, number, stored, ...release, current: true, publications: [release] }];
   }
-  return flowVersions(store.db, flow.id).map(({ flowId: _, ...held }) => ({ ...held, current: held.versionId === flow.headVersionId }));
+  const all = flowPublications(store.db, flow.id);
+  return flowVersions(store.db, flow.id).map(({ versionId, number, stored, ...first }) => {
+    const own = all.filter((each) => each.versionId === versionId);
+    // The version's row says who published it first, as its first publication does.
+    const publications = (own.length ? own : [first]).map(({ author, note, publishedAt }) => ({ author, note, publishedAt }));
+    return { versionId, number, stored, ...publications[0]!, current: versionId === flow.headVersionId, publications };
+  });
 }
 
 const storedOf = (store: WorkspaceStore, flow: Held, versionId: string | null): string | null =>
@@ -237,12 +256,12 @@ function oneVersion(store: WorkspaceStore, flow: Held, named: string) {
 /** Two texts of a flow, on indented lines for a line diff. */
 function compare(store: WorkspaceStore, flow: Held, from: string, to: string) {
   const side = (named: string) => {
-    const token = named.trim();
+    const token = named.trim().toLowerCase();
     if (token === "draft") {
       if (!flow.draft) throw new StapleError("not_found", `${titleOf(flow)} has no draft.`, { flowId: flow.id });
       return { label: "draft", stored: flow.draft.stored };
     }
-    const proposal = flowProposals(store.db, flow.id).find((each) => token.length >= 8 && each.id.startsWith(token));
+    const proposal = proposalNamed(store, flow, token);
     if (proposal) return { label: `proposal ${proposal.id.slice(0, 8)}`, stored: proposal.stored };
     const { number, stored } = oneVersion(store, flow, token);
     return { label: `v${number}`, stored };
@@ -263,11 +282,11 @@ function resolved(store: WorkspaceStore, ref: string): FlowResolution & { readon
 
 function find(store: WorkspaceStore, named: string): Held {
   const token = named.trim().toLowerCase();
-  if (token === BUILT_IN.id || token === BUILT_IN.name!.toLowerCase()) return BUILT_IN;
+  if (isBuiltIn(token)) return BUILT_IN;
   const flows = listFlows(store.db);
   const exact = flows.find((flow) => flow.id === token);
   if (exact) return exact;
-  const called = flows.filter((flow) => flow.retiredAt === null && flow.name?.trim().toLowerCase() === token);
+  const called = flows.filter((flow) => !isRetired(store.db, flow) && flow.name?.trim().toLowerCase() === token);
   const matches = called.length ? called : flows.filter((flow) => token.length >= 8 && flow.id.startsWith(token));
   if (matches.length === 1) return matches[0]!;
   if (matches.length === 0) throw new StapleError("not_found", `No flow "${named}". \`staple flow list\` prints the flows.`, { flow: named });
@@ -275,12 +294,18 @@ function find(store: WorkspaceStore, named: string): Held {
 }
 
 function findProposal(store: WorkspaceStore, flow: Held, named: string): Proposal {
-  const token = named.trim();
-  const proposal = flowProposals(store.db, flow.id).filter((each) => each.id === token || (token.length >= 8 && each.id.startsWith(token)));
-  if (proposal.length !== 1) throw new StapleError("not_found", `${titleOf(flow)} has no proposal "${named}".`, { flowId: flow.id });
-  const { decision } = proposal[0]!;
-  if (decision) throw new StapleError("conflict", `${decision.by} already ${decision.state} that proposal.`, { proposal: proposal[0]!.id, decision });
-  return proposal[0]!;
+  const proposal = proposalNamed(store, flow, named.trim().toLowerCase());
+  if (!proposal) throw new StapleError("not_found", `${titleOf(flow)} has no proposal "${named}".`, { flowId: flow.id });
+  const { id, decision } = proposal;
+  if (decision) throw new StapleError("conflict", `${decision.by} already ${decision.state} that proposal.`, { proposal: id, decision });
+  return proposal;
+}
+
+/** The proposal with this id, or the only one whose id starts so. */
+function proposalNamed(store: WorkspaceStore, flow: Held, token: string): Proposal | undefined {
+  const [proposal, other] = flowProposals(store.db, flow.id).filter((each) => each.id === token || (token.length >= 8 && each.id.startsWith(token)));
+  if (other) throw new StapleError("validation", `"${token}" starts the id of more than one proposal. Give more of it.`, { flowId: flow.id });
+  return proposal;
 }
 
 const titleOf = (flow: Held): string => flow.name ?? `The flow ${flow.id.slice(0, 8)}`;
@@ -311,11 +336,11 @@ function assertPublisher(store: WorkspaceStore, { actor }: FlowActor): void {
   throw new StapleError("validation", `${actor} may not publish in this workspace. ${FLOWS_PUBLISHERS} names ${names.join(", ")}.`, { setting: FLOWS_PUBLISHERS, publishers: names });
 }
 
-function assertEditable(flow: Held): void {
+function assertEditable(store: WorkspaceStore, flow: Held): void {
   if (flow.protected) {
     throw new StapleError("validation", `${titleOf(flow)} is protected${flow === BUILT_IN ? ": it changes only with a Staple release" : ""}. Duplicate it, and edit the copy: \`staple flow duplicate ${flow.id}\`.`, { flowId: flow.id, protected: true });
   }
-  if (flow.retiredAt !== null) throw new StapleError("validation", `${titleOf(flow)} was removed. Duplicate it to use it again: \`staple flow duplicate ${flow.id}\`.`, { flowId: flow.id });
+  if (isRetired(store.db, flow)) throw new StapleError("validation", `${titleOf(flow)} ${flow.retiredAt === null ? "went with the ticket it was set on" : "was removed"}. Duplicate it to use it again: \`staple flow duplicate ${flow.id}\`.`, { flowId: flow.id });
 }
 
 function assertRevision(flow: Held, command: Command): void {
@@ -327,9 +352,12 @@ function assertRevision(flow: Held, command: Command): void {
   });
 }
 
-/** An agent never writes over a draft somebody else saved, even one it has read. */
+/**
+ * An agent never writes over a draft a person saved, or another agent's, even one it has read. The
+ * name it acts under does not make it that person.
+ */
 function assertOwnDraft({ draft, ...flow }: Held, { actor, person }: FlowActor): void {
-  if (person || !draft || draft.author === actor) return;
+  if (person || !draft || (!draft.person && draft.author === actor)) return;
   throw new StapleError("conflict", `${draft.author} has a draft of ${flow.name ?? "this flow"}. Propose a version beside it: \`staple flow propose\`.`, { flowId: flow.id, author: draft.author, savedAt: draft.savedAt });
 }
 
@@ -355,9 +383,19 @@ const NOT_LEGACY = "Only Staple's default flow describes work without a flow. Le
 const STORED_MAX_BYTES = 256 * 1024;
 
 /** A text somebody wrote, as it is stored. */
-function canonical(stored: string): string {
+function canonical(store: WorkspaceStore, stored: string): string {
   const flow = parsed(stored);
   if (flow.executes) throw new StapleError("validation", NOT_LEGACY, { field: "stored" });
+  return textOf(store, flow);
+}
+
+/** The one way a new text gets in: under a name that finds it again, at a size that can be sent. */
+function textOf(store: WorkspaceStore, flow: Flow): string {
+  const name = flow.name.trim();
+  const problem = /[\p{Cc}\u2028\u2029]/u.test(flow.name) ? "A flow's name is one line of text."
+    : /^\d+$/.test(name) || parseIdentifier(name) || canonicalIdeaRef(name, store.prefix) ? `"${name}" is how a ticket is named. Give the flow another name.`
+      : isBuiltIn(name) ? `"${name}" is Staple's own flow. Give this one another name.` : null;
+  if (problem) throw new StapleError("validation", problem, { field: "name" });
   const text = serializeFlow(flow);
   if (Buffer.byteLength(text) > STORED_MAX_BYTES) throw new StapleError("validation", `A flow is at most ${STORED_MAX_BYTES} bytes.`, { field: "stored" });
   return text;
@@ -387,12 +425,12 @@ function written(store: WorkspaceStore, action: Command["action"], flowId: strin
   return { flow, ...more };
 }
 
-const draftOf = (store: WorkspaceStore, stored: string, baseVersionId: string | null, { actor }: FlowActor) =>
-  ({ stored, baseVersionId, author: actor, savedAt: store.journal.mutationAt() });
+const draftOf = (store: WorkspaceStore, stored: string, baseVersionId: string | null, { actor, person }: FlowActor) =>
+  ({ stored, baseVersionId, author: actor, person: !!person, savedAt: store.journal.mutationAt() });
 
 /** Saved with whatever problems it has: only publishing refuses them. Its base is the head the writer read. */
 function saveDraft(store: WorkspaceStore, flow: Held, command: Command, by: FlowActor) {
-  const stored = canonical(needed(command, "stored"));
+  const stored = canonical(store, needed(command, "stored"));
   assertRevision(flow, command);
   assertOwnDraft(flow, by);
   updateFlow(store, flow.id, { draft: draftOf(store, stored, flow.headVersionId, by) }, by.actor);
@@ -416,9 +454,9 @@ function restore(store: WorkspaceStore, flow: Held, command: Command, by: FlowAc
   return { ...written(store, "restore", flow.id, by, { version: { versionId, number } }), problems: problemsIn(store, stored) };
 }
 
-/** A new flow, as a draft that applies nowhere unless `scope` says so. */
+/** A new flow, as a draft. It applies nowhere until it is published. */
 function duplicate(store: WorkspaceStore, flow: Held, command: Command, by: FlowActor) {
-  if (command.scope !== undefined) assertPerson(store, "scope", by);
+  if (command.scope !== undefined) throw new StapleError("validation", "A copy applies nowhere until it is published. Say where as you publish it.", { field: "scope" });
   const source = command.version !== undefined ? oneVersion(store, flow, command.version).stored : storedOf(store, flow, flow.headVersionId) ?? flow.draft?.stored;
   if (source === undefined) throw new StapleError("validation", `${titleOf(flow)} has nothing to copy.`, { flowId: flow.id });
   const { executes, ...original } = parsed(source);
@@ -429,17 +467,15 @@ function duplicate(store: WorkspaceStore, flow: Held, command: Command, by: Flow
     // Staple's own needs nobody at the round cap, because nothing runs it. A copy does.
     fields: executes && by.person ? { ...original.fields, escalationOwner: by.actor } : original.fields,
   };
-  const stored = serializeFlow(copy);
+  const stored = textOf(store, copy);
   const { id } = createFlow(store, { draft: draftOf(store, stored, null, by) }, by.actor);
-  if (command.scope !== undefined) place(store, readFlow(store.db, id)!, command.scope, command, by);
   return { ...written(store, "duplicate", id, by, { from: flow.id }), problems: problemsIn(store, stored) };
 }
 
 function propose(store: WorkspaceStore, flow: Held, command: Command, by: FlowActor) {
-  const stored = canonical(needed(command, "stored"));
+  const stored = canonical(store, needed(command, "stored"));
   const note = noteIn(command);
-  const baseVersionId = command.baseVersionId === undefined ? flow.headVersionId : command.baseVersionId;
-  if (baseVersionId !== null && storedOf(store, flow, baseVersionId) === null) throw new StapleError("not_found", `${titleOf(flow)} has no version "${baseVersionId}".`, { field: "baseVersionId" });
+  const baseVersionId = command.baseVersion === undefined ? flow.headVersionId : oneVersion(store, flow, command.baseVersion).versionId;
   if (baseVersionId === flowVersionId(stored)) throw new StapleError("validation", "The proposal says what its base version already says.", { field: "stored" });
   const proposal = addFlowProposal(store, { flowId: flow.id, baseVersionId, stored, note }, by.actor);
   return { ...written(store, "propose", flow.id, by, { proposalId: proposal.id, note }), proposal: proposalView(store, flow, proposal) };
@@ -483,6 +519,7 @@ function publish(store: WorkspaceStore, flow: Held, command: Command, by: FlowAc
   if (problems.length) throw new StapleError("validation", `Not published: ${problems.map((problem) => problem.message).join(" ")}`, { flowId: flow.id, problems });
 
   const { versionId } = addFlowVersion(store, { flowId: flow.id, stored: next.stored, note }, by.actor);
+  addFlowPublication(store, { flowId: flow.id, versionId, note }, by.actor);
   updateFlow(store, flow.id, { headVersionId: versionId, ...(proposal ? {} : { draft: null }) }, by.actor);
   if (proposal) decideFlowProposal(store, proposal.id, "published", null, by.actor);
   if (command.scope !== undefined) place(store, flow, command.scope, command, by);
@@ -516,7 +553,7 @@ const NOTE_MAX = 4_000;
  * point to it, so one flow can serve several types.
  */
 function placesOf(store: WorkspaceStore, flow: Held): FlowPlace[] {
-  if (flow.retiredAt !== null) return [];
+  if (isRetired(store.db, flow)) return [];
   const { workspace, byKind } = flowPointers(store);
   const issue = flow.scope?.kind === "issue" ? store.issuesById([flow.scope.id]).get(flow.scope.id) : undefined;
   return [
@@ -545,8 +582,9 @@ function targetIn(store: WorkspaceStore, named: string): Target {
 /** Make the flow apply at one place and nowhere else. `settings` can point more task types to it. */
 function place(store: WorkspaceStore, flow: Held, named: string, { replace }: Pick<Command, "replace">, { actor, person }: FlowActor): void {
   const target = targetIn(store, named);
+  if (target) assertFlowToFollow(store.db, flow.id);
   const { workspace, byKind } = flowPointers(store);
-  const there = target === null ? [] : listFlows(store.db).filter((other) => other.id !== flow.id && other.retiredAt === null && (
+  const there = target === null ? [] : listFlows(store.db).filter((other) => other.id !== flow.id && !isRetired(store.db, other) && (
     target.kind === "issue" ? other.scope?.kind === "issue" && other.scope.id === target.id
       : other.id === (target.kind === "kind" ? byKind[target.id] : workspace)));
   if (there.length && !replace) {

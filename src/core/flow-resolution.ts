@@ -9,22 +9,22 @@
  *  6. `built-in`: Staple's default flow.
  *
  * The walk to an ancestor and a milestone is the one instruction documents take
- * (`instructions.ts`). Only a published version answers: a draft, a removed flow and a setting that
- * names either are passed over. An idea, a milestone and a horizon hold work and are not work, so
+ * (`instructions.ts`). Only a published version answers. A place that names a flow without one,
+ * which two devices working apart can leave, is passed over and reported as `ignored`. An idea, a milestone and a horizon hold work and are not work, so
  * they follow no flow; a flow set on a milestone is for the tickets in it.
  *
- * Resolving writes nothing, and with no flow published costs two reads.
+ * Resolving writes nothing, and in a workspace with no flow costs two reads.
  */
 import type { DatabaseSync } from "node:sqlite";
 import { stmt } from "./db.js";
-import { flowNameIn, flowVersions, readFlowRow } from "./flow-records.js";
+import { flowNameIn, flowVersions, isRetired, readFlowRow } from "./flow-records.js";
 import { STAPLE_DEFAULT_FLOW, STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { serializeFlow } from "./flows/stored-form.js";
 import { flowVersionId } from "./flows/version-id.js";
 import { instructionSources } from "./instructions.js";
 import { MILESTONE_KIND } from "./milestones.js";
 import { IDEA_KIND } from "./plan.js";
-import { FLOWS_BY_KIND, FLOWS_DEFAULT } from "./settings-registry.js";
+import { FLOWS_BY_KIND, FLOWS_DEFAULT, settingMetaKey } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, type PersonDecision } from "./types.js";
 
@@ -50,11 +50,22 @@ export interface ResolvedFlow extends PublishedFlow {
   readonly source: FlowSource;
 }
 
+/** A place that names a flow no ticket can be given. */
+export interface IgnoredFlow {
+  readonly flowId: string;
+  readonly name: string | null;
+  readonly source: FlowSource;
+  /** `removed`: or its issue is gone. `missing`: this device does not hold it, or not its version in effect. */
+  readonly reason: "removed" | "unpublished" | "missing";
+}
+
 export interface FlowResolution {
   /** Null for an issue that follows no flow. */
   readonly flow: ResolvedFlow | null;
   /** The flows a nearer one hides, nearest first. Staple's own, which is always beneath them, is not listed. */
   readonly shadowed: readonly Omit<ResolvedFlow, "stored">[];
+  /** The nearer and farther places that name a flow without a version to give. */
+  readonly ignored: readonly IgnoredFlow[];
 }
 
 const builtInStored = serializeFlow(STAPLE_DEFAULT_FLOW);
@@ -66,17 +77,20 @@ export function resolveFlow(store: WorkspaceStore, issueId: string): FlowResolut
   const { db } = store;
   const issue = stmt(db, "SELECT kind FROM issues WHERE id = ?").get(issueId) as { kind: string } | undefined;
   if (!issue) throw new StapleError("not_found", `No issue "${issueId}".`);
-  if (FLOWLESS_KINDS.includes(issue.kind)) return { flow: null, shadowed: [] };
+  if (FLOWLESS_KINDS.includes(issue.kind)) return { flow: null, shadowed: [], ignored: [] };
 
   const found: ResolvedFlow[] = [];
-  if (stmt(db, "SELECT 1 FROM flows WHERE head_version_id IS NOT NULL AND retired_at IS NULL LIMIT 1").get()) {
+  const ignored: IgnoredFlow[] = [];
+  if (stmt(db, "SELECT 1 FROM flows UNION ALL SELECT 1 FROM meta WHERE key IN (?, ?) LIMIT 1").get(settingMetaKey(FLOWS_DEFAULT), settingMetaKey(FLOWS_BY_KIND))) {
     for (const { flowId, source } of flowPlaces(store, issueId, issue.kind)) {
-      const flow = found.some((nearer) => nearer.flowId === flowId) ? null : publishedFlow(db, flowId);
+      if (found.some((nearer) => nearer.flowId === flowId)) continue;
+      const { flow, name, reason } = flowToFollow(db, flowId);
       if (flow) found.push({ ...flow, source });
+      else ignored.push({ flowId, name, source, reason });
     }
   }
   const [flow = { ...BUILT_IN_FLOW, source: { kind: "built-in" as const, ref: null } }, ...rest] = found;
-  return { flow, shadowed: rest.map(({ stored: _, ...shadowed }) => shadowed) };
+  return { flow, shadowed: rest.map(({ stored: _, ...shadowed }) => shadowed), ignored };
 }
 
 /** Every flow set on something the ticket is in, published or not, nearest first. */
@@ -98,13 +112,18 @@ function flowPlaces(store: WorkspaceStore, issueId: string, kind: string): Array
   ];
 }
 
-/** The version of a flow in effect; null when it has none this device holds, or the flow was removed. */
-function publishedFlow(db: DatabaseSync, flowId: string): PublishedFlow | null {
-  if (flowId === STAPLE_DEFAULT_FLOW_ID) return BUILT_IN_FLOW;
-  const flow = readFlowRow(db, "flow", flowId);
-  if (!flow?.headVersionId || flow.retiredAt !== null) return null;
-  const head = flowVersions(db, flowId).find((version) => version.versionId === flow.headVersionId);
-  return head ? { flowId, name: flowNameIn(head.stored), versionId: head.versionId, number: head.number, stored: head.stored } : null;
+type FlowToFollow = { flow: PublishedFlow; name?: undefined; reason?: undefined } | { flow: null; name: string | null; reason: IgnoredFlow["reason"] };
+
+/** The version of a flow in effect, or why it has none to give. */
+function flowToFollow(db: DatabaseSync, flowId: string): FlowToFollow {
+  if (flowId === STAPLE_DEFAULT_FLOW_ID) return { flow: BUILT_IN_FLOW };
+  const held = readFlowRow(db, "flow", flowId);
+  if (!held) return { flow: null, name: null, reason: "missing" };
+  const head = flowVersions(db, flowId).find((version) => version.versionId === held.headVersionId);
+  const name = flowNameIn(head?.stored ?? held.draft?.stored);
+  if (isRetired(db, held)) return { flow: null, name, reason: "removed" };
+  if (!head) return { flow: null, name, reason: held.headVersionId === null ? "unpublished" : "missing" };
+  return { flow: { flowId, name, versionId: head.versionId, number: head.number, stored: head.stored } };
 }
 
 // ---------------------------------------------------------------- the settings
@@ -120,7 +139,7 @@ export function flowPointers(store: WorkspaceStore): FlowPointers {
   return { workspace: store.getSetting(FLOWS_DEFAULT) as string, byKind: store.getSetting(FLOWS_BY_KIND) as Record<string, string> };
 }
 
-/** Refuse a flow setting that names a flow or a task type that is not there. An entry it already held is let be. */
+/** Refuse a flow setting that names a task type that is not there, or a flow with nothing to follow. An entry it already held is let be. */
 export function assertFlowPointers(store: WorkspaceStore, key: string, next: unknown): void {
   if (key === FLOWS_DEFAULT) assertFlowToFollow(store.db, next as string);
   if (key !== FLOWS_BY_KIND) return;
@@ -137,12 +156,15 @@ export function assertKindFollows(store: WorkspaceStore, kind: string): void {
   if (FLOWLESS_KINDS.includes(kind)) throw new StapleError("validation", `A ticket of the type ${kind} holds work and follows no flow itself. Set the flow on the milestone, for the tickets in it.`, { kind });
 }
 
-function assertFlowToFollow(db: DatabaseSync, flowId: string): void {
-  if (flowId === STAPLE_DEFAULT_FLOW_ID) return;
-  const flow = readFlowRow(db, "flow", flowId);
-  if (!flow || flow.retiredAt !== null) {
-    throw new StapleError("validation", `${flow ? "That flow was removed" : "No flow has that id"}: ${flowId}. \`staple flow list\` prints the ids.`, { flowId });
-  }
+/** A flow is put somewhere once it has a version to give there: a draft would take the place of one that works. */
+export function assertFlowToFollow(db: DatabaseSync, flowId: string): void {
+  const { flow, name, reason } = flowToFollow(db, flowId);
+  if (flow) return;
+  throw new StapleError("validation", {
+    removed: `${name ?? flowId} was removed, or the ticket it was set on is gone.`,
+    unpublished: `${name ?? flowId} has no published version for a ticket to follow. Publish it first, and say where it applies as you do.`,
+    missing: `No flow has the id "${flowId}" here. \`staple flow list\` prints the ids.`,
+  }[reason], { flowId, reason });
 }
 
 export function writeFlowsByKind(store: WorkspaceStore, byKind: Readonly<Record<string, string>>, actor: string | null | undefined, person: PersonDecision | null | undefined): void {

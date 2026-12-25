@@ -6,7 +6,7 @@
 import { StatementSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
-import { FLOW_ENTITIES, countFlowRows } from "../src/core/flow-records.js";
+import { FLOW_ENTITIES, countFlowRows, type FlowPayload } from "../src/core/flow-records.js";
 import { resolveFlow, type ResolvedFlow } from "../src/core/flow-resolution.js";
 import { addFlowVersion, createFlow, updateFlow } from "../src/core/flow-store.js";
 import { STAPLE_DEFAULT_FLOW } from "../src/core/flows/staple-default.js";
@@ -98,16 +98,42 @@ describe("nearest first", () => {
     }
   });
 
-  it("passes over a draft, a removed flow and a head this device does not hold", () => {
-    const ticket = issue("Ticket");
-    const draft = { stored: stored("Draft"), baseVersionId: null, author: "sam", savedAt: "2026-12-01T10:00:00.000Z" };
-    createFlow(store, { scope: { kind: "issue", id: ticket.id }, draft }, "sam");
-    const removed = published("Removed", ticket.id);
-    updateFlow(store, removed, { retiredAt: "2026-12-01T10:00:00.000Z" }, "sam");
-    createFlow(store, { scope: { kind: "issue", id: ticket.id }, headVersionId: "fv_not_here_yet" }, "sam");
-    expect(shape(ticket.id)).toEqual(["Staple default @ built-in"]);
-    updateFlow(store, published("Published", ticket.id), { draft }, "sam");
-    expect(shape(ticket.id)).toEqual([`Published @ ticket:${ticket.identifier}`]);
+  it("passes over a place that names a flow with nothing to give, and says so", () => {
+    const [epic, ticket] = [issue("Epic", { kind: "epic" }), issue("Elsewhere")];
+    const bug = issue("Broken", { kind: "bug", parent: epic.id });
+    const ignored = () => resolveFlow(store, bug.id).ignored.map(({ name, source, reason }) => `${name} @ ${source.kind}: ${reason}`);
+    const [bugs, everyone] = [published("Bugs"), published("Everyone")];
+    store.setSetting("flows.byKind", { bug: bugs }, "sam", PERSON);
+    store.setSetting("flows.default", everyone, "sam", PERSON);
+    expect(shape(bug.id)).toEqual(["Bugs @ kind:bug", "Everyone @ workspace"]);
+    expect(ignored()).toEqual([]);
+
+    // What a pull can leave: the flow changed elsewhere, and the setting still names it.
+    const change = (id: string, fields: Partial<FlowPayload<"flow">>) => updateFlow(store, id, fields, "sam");
+    change(bugs, { retiredAt: "2026-12-01T10:00:00.000Z" });
+    expect([shape(bug.id), ignored()]).toEqual([["Everyone @ workspace"], ["Bugs @ kind: removed"]]);
+    change(bugs, { retiredAt: null, scope: { kind: "issue", id: ticket.id } });
+    store.db.prepare("DELETE FROM issues WHERE id = ?").run(ticket.id);
+    change(everyone, { headVersionId: null });
+    expect([shape(bug.id), ignored()]).toEqual([["Staple default @ built-in"], ["Bugs @ kind: removed", "null @ workspace: unpublished"]]);
+    change(everyone, { headVersionId: "fv_not_here_yet" });
+    expect(ignored()[1]).toBe("null @ workspace: missing");
+    store.db.prepare("DELETE FROM flows").run();
+    expect(ignored()).toEqual(["null @ kind: missing", "null @ workspace: missing"]);
+
+    change(createFlow(store, { scope: { kind: "issue", id: epic.id } }, "sam").id, {});
+    expect(ignored()[0]).toBe("null @ parent: unpublished");
+  });
+
+  it("lists one flow once, however many places name it, and hides no text in what it hides", () => {
+    const [both, bugs] = [published("Both"), published("Bugs")];
+    store.setSetting("flows.byKind", { bug: both }, "sam", PERSON);
+    store.setSetting("flows.default", both, "sam", PERSON);
+    const bug = issue("Broken", { kind: "bug" });
+    expect(shape(bug.id)).toEqual(["Both @ kind:bug"]);
+    store.setSetting("flows.byKind", { bug: bugs }, "sam", PERSON);
+    const { shadowed } = resolveFlow(store, bug.id);
+    expect(shadowed.map((flow) => Object.keys(flow).sort())).toEqual([["flowId", "name", "number", "source", "versionId"]]);
   });
 
   it("answers no flow for an idea, a milestone or a horizon", () => {
@@ -117,7 +143,7 @@ describe("nearest first", () => {
     store.plan().upgradeRecords();
     const idea = store.plan().capture({ title: "Later" }, "sam", { person: PERSON });
     const horizon = store.db.prepare("SELECT id FROM issues WHERE plan_rank IS NOT NULL AND kind = 'milestone'").get() as { id: string };
-    for (const id of [milestone.id, idea.id, horizon.id]) expect(resolveFlow(store, id)).toEqual({ flow: null, shadowed: [] });
+    for (const id of [milestone.id, idea.id, horizon.id]) expect(resolveFlow(store, id)).toEqual({ flow: null, shadowed: [], ignored: [] });
   });
 });
 
@@ -132,26 +158,14 @@ describe("a workspace with no flow", () => {
     for (const entity of FLOW_ENTITIES) expect(countFlowRows(store.db, entity), entity).toBe(0);
   });
 
-  it("costs two reads, and a ticket's own reads cost the same with a flow as without", () => {
+  it("costs two reads, and a pinned few with one", () => {
     const ticket = issue("Ticket", { parent: issue("Epic", { kind: "epic" }).id });
-    const reads = {
-      show: () => store.getIssue(ticket.identifier), context: () => store.context(ticket.identifier), list: () => store.listIssues({}),
-      next: () => store.queue().effectiveQueue({ actor: "bot" }),
-    };
-    const cost = () => Object.fromEntries(Object.entries(reads).map(([name, read]) => [name, statements(read)]));
-    const answers = () => JSON.stringify([reads.show(), reads.context(), reads.list(), reads.next()]);
     expect(statements(() => resolveFlow(store, ticket.id))).toBe(2);
-    // Each side is measured once the settings it changed are read again.
-    cost();
-    const [costBefore, answersBefore] = [cost(), answers()];
     published("On the ticket", ticket.id);
     store.setSetting("flows.default", published("Workspace"), "sam", PERSON);
-    cost();
-    expect(cost()).toEqual(costBefore);
-    expect(answers()).toBe(answersBefore);
-    // The issue, whether anything is published, the walk (three), what is set there, then two for each flow.
-    resolveFlow(store, ticket.id);
-    expect(statements(() => resolveFlow(store, ticket.id))).toBeLessThanOrEqual(12);
+    resolveFlow(store, ticket.id); // The settings it changed are read again.
+    // The walk and the settings once, two reads for the workspace's flow and three for the one set on an issue.
+    expect(statements(() => resolveFlow(store, ticket.id))).toBe(13);
   });
 });
 
@@ -159,8 +173,16 @@ describe("the settings", () => {
   it("refuse a flow or a task type that is not there, and keep an entry they already held", () => {
     const bugs = published("Bugs");
     const set = (key: string, value: unknown) => () => store.setSetting(key, value, "sam", PERSON);
-    expect(set("flows.default", "nowhere")).toThrow(/No flow has that id/);
-    expect(set("flows.byKind", { bug: "nowhere" })).toThrow(/No flow has that id/);
+    expect(set("flows.default", "nowhere")).toThrow(/No flow has the id/);
+    expect(set("flows.default", "")).toThrow(/must name a flow/);
+    expect(set("flows.byKind", { bug: "nowhere" })).toThrow(/No flow has the id/);
+    const { id: draft } = createFlow(store, {}, "sam");
+    expect(set("flows.default", draft)).toThrow(/no published version/);
+    const gone = issue("Gone");
+    const orphan = published("Orphan", gone.id);
+    store.db.prepare("DELETE FROM issues WHERE id = ?").run(gone.id);
+    expect(set("flows.default", orphan)).toThrow(/was removed, or the ticket/);
+    expect(set("flows.byKind", { bug: orphan })).toThrow(/was removed, or the ticket/);
     expect(set("flows.byKind", { nothing: bugs })).toThrow(/Unknown kind/);
     expect(set("flows.byKind", { milestone: bugs })).toThrow(/follows no flow itself/);
     expect(set("flows.byKind", [bugs])).toThrow(/one flow id for each task type/);

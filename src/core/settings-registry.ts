@@ -537,7 +537,7 @@ const definitions: SettingDefinition[] = [
     key: FLOWS_DEFAULT,
     category: "flows",
     scope: "workspace",
-    schema: { type: "string" },
+    schema: { type: "string", validate: (value) => (isName(value) ? null : "must name a flow by its id") },
     default: STAPLE_DEFAULT_FLOW_ID,
     version: 1,
     sensitivity: "normal",

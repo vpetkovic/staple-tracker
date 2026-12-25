@@ -156,7 +156,7 @@ const KINDS: readonly Kind[] = [
     setup: (a) => ({ flow: createFlow(a.store, {}, "alice").id }),
     edit: (m, x, which) =>
       void updateFlow(m.store, x.flow!, {
-        draft: { draft: { stored: `{"fields":{},"name":"From ${which}","schema":1,"stages":[]}`, baseVersionId: null, author: which, savedAt: "2026-12-01T10:00:00.000Z" } },
+        draft: { draft: { stored: `{"fields":{},"name":"From ${which}","schema":1,"stages":[]}`, baseVersionId: null, author: which, person: true, savedAt: "2026-12-01T10:00:00.000Z" } },
         scope: { scope: { kind: "kind" as const, id: which === "a" ? "bug" : "task" } },
         headVersionId: { headVersionId: `fv_${which}` },
         settings: { settings: { from: which } },

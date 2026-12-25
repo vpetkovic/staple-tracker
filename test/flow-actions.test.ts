@@ -93,6 +93,30 @@ describe("the draft", () => {
     expect(show(flow.id).draft.author).toBe("bot");
   });
 
+  it("is a person's whatever name an agent acts under, and one agent's is not another's", () => {
+    const flow = published();
+    const at = () => show(flow.id).revision;
+    expect(save(flow, named("Sam's")).draft).toMatchObject({ author: "sam", person: true });
+    for (const action of ["draft", "discard"]) {
+      expect(refusal(() => write(action, { flow: flow.id, stored: named("Not Sam's"), baseRevision: at() }, { actor: "sam" })), action).toMatchObject({ code: "conflict", detail: { author: "sam" } });
+    }
+    expect(show(flow.id).draft.stored).toBe(named("Sam's"));
+    write("discard", { flow: flow.id, baseRevision: at() });
+    expect(save(flow, named("Bot's"), BOT).draft).toMatchObject({ author: "bot", person: false });
+    expect(refusal(() => save(flow, named("Other's"), { actor: "other" })).code).toBe("conflict");
+    expect(save(flow, named("Sam's after all")).draft).toMatchObject({ author: "sam", person: true });
+  });
+
+  it("has another revision once it is saved on another version, though it says the same", () => {
+    const flow = published();
+    save(flow, named("Mine"));
+    publish(flow, "The bot's", { proposal: propose(flow).id });
+    const { revision, draft } = show(flow.id);
+    expect(draft.stale).toBe(true);
+    expect(save(flow, named("Mine"))).toMatchObject({ draft: { stale: false } });
+    expect(show(flow.id).revision).not.toBe(revision);
+  });
+
   it("is stored canonically, saved with its problems, and refused when it is no flow", () => {
     const flow = published();
     const open = withStage("build", { outcomes: [path("pass", null)] });
@@ -104,6 +128,16 @@ describe("the draft", () => {
     expect(refusal(() => write("draft", { flow: flow.id, stored: "{", baseRevision })).code).toBe("validation");
     expect(refusal(() => write("draft", { flow: flow.id, stored: serializeFlow(STAPLE_DEFAULT_FLOW), baseRevision })).message).toMatch(/Leave `executes` out/);
     expect(refusal(() => write("draft", { flow: flow.id, stored: named("x".repeat(300_000)), baseRevision })).message).toMatch(/at most/);
+    const before = Date.now();
+    expect(Date.parse(save(flow, named("Dated")).draft!.savedAt)).toBeGreaterThanOrEqual(before);
+  });
+
+  it("is checked against the task types a ticket that follows it can have", () => {
+    const flow = published();
+    const forKind = (kind: string) => withStage("build", { outcomes: [path("pass", "checks", { when: [{ kind: "kind", fields: { kinds: [kind] } }] }), path("pass", "security")] });
+    const problems = (kind: string) => write("draft", { flow: flow.id, stored: serializeFlow(forKind(kind)), baseRevision: show(flow.id).revision }).problems.map((problem: { message: string }) => problem.message).join(" ");
+    expect(problems("bug")).toBe("");
+    for (const kind of ["nothing", "milestone"]) expect(problems(kind)).toContain(`no ${kind} in this workspace`);
   });
 });
 
@@ -129,6 +163,7 @@ describe("publishing", () => {
     save(flow, serializeFlow(withStage("build", { outcomes: [path("pass", null)] })));
     expect(code()).toMatchObject({ code: "validation", detail: { problems: expect.arrayContaining([expect.objectContaining({ stage: "build", field: "to" })]) } });
     expect(code({ note: "  " }).message).toMatch(/needs note/);
+    expect(code({ note: "x".repeat(4_001) }).message).toMatch(/at most 4000 characters/);
     expect(versionsOf(flow.id)).toHaveLength(1);
   });
 
@@ -168,6 +203,7 @@ describe("versions", () => {
     publish(flow);
     save(flow, named("Third"));
     const restore = (more = {}) => write("restore", { flow: flow.id, version: "v1", baseRevision: show(flow.id).revision, ...more });
+    expect(refusal(() => restore({ baseRevision: flow.revision, replace: true })).code).toBe("revision_conflict");
     expect(refusal(restore)).toMatchObject({ code: "conflict", detail: { author: "sam", confirm: "replace" } });
     expect(parseFlow(show(flow.id).draft.stored).name).toBe("Third");
     restore({ replace: true });
@@ -176,6 +212,23 @@ describe("versions", () => {
     // The text the flow already published is the version it already has.
     expect(publish(flow, "Back to the first").version).toEqual({ versionId: first!.versionId, number: 1 });
     expect(versionsOf(flow.id).map(({ current }) => current)).toEqual([true, false]);
+  });
+
+  it("say who put them in effect last, when and why, and every time before", () => {
+    const flow = published();
+    const { versionId } = versionsOf(flow.id)[0]!;
+    save(flow, named("Second"));
+    publish(flow, "Two");
+    const alex: FlowActor = { actor: "alex", person: { via: "cli" } };
+    write("restore", { flow: flow.id, version: "1", baseRevision: show(flow.id).revision }, alex);
+    write("publish", { flow: flow.id, baseRevision: show(flow.id).revision, note: "Two broke reviews" }, alex);
+    const [one, two] = versionsOf(flow.id);
+    expect(one).toMatchObject({
+      versionId, author: "alex", note: "Two broke reviews", current: true,
+      publications: [{ author: "alex", note: "Two broke reviews" }, { author: "sam", note: "First version" }],
+    });
+    expect(two).toMatchObject({ author: "sam", note: "Two", current: false, publications: [{ note: "Two" }] });
+    expect(show(flow.id).published).toEqual(one);
   });
 
   it("compare as indented text, a version, the draft or a proposal", () => {
@@ -190,6 +243,12 @@ describe("versions", () => {
     expect(read("compare", { flow: flow.id, from: "1", to: id.slice(0, 8) }).to.text).toContain('"name": "Proposed"');
     expect(read("version", { flow: flow.id, version: versionsOf(flow.id)[0]!.versionId })).toMatchObject({ number: 1, stored: named("Build and review") });
     expect(refusal(() => read("version", { flow: flow.id, version: "9" })).code).toBe("not_found");
+    expect(read("compare", { flow: flow.id, from: "Current", to: "DRAFT" })).toEqual(compared);
+    // Two proposals whose ids start alike are not guessed between.
+    const { id: other } = propose(flow, named("Another"));
+    for (const [from, to] of [[id, "aaaaaaaa-1"], [other, "aaaaaaaa-2"]] as const) store.db.prepare("UPDATE flow_proposals SET id = ? WHERE id = ?").run(to, from);
+    for (const call of [() => read("compare", { flow: flow.id, to: "aaaaaaaa" }), () => write("dismiss", { flow: flow.id, proposal: "aaaaaaaa" })]) expect(refusal(call).message).toMatch(/more than one proposal/);
+    expect(read("compare", { flow: flow.id, to: "aaaaaaaa-2" }).to.label).toBe("proposal aaaaaaaa");
   });
 
   it("keeps a block this build does not know as it is written, in what it shows", () => {
@@ -212,7 +271,11 @@ describe("proposals", () => {
     });
     expect(refusal(() => propose(flow, named("Build and review"))).message).toMatch(/already says/);
     expect(refusal(() => write("propose", { flow: flow.id, stored: named("P") }, BOT)).message).toMatch(/needs note/);
-    expect(refusal(() => propose(flow, named("P"), { baseVersionId: "fv_nowhere" })).code).toBe("not_found");
+    expect(refusal(() => propose(flow, named("P"), { baseVersion: "fv_nowhere" })).code).toBe("not_found");
+    const { versionId } = versionsOf(flow.id)[0]!;
+    for (const baseVersion of ["1", "v1", "current", versionId.slice(0, 12), versionId]) {
+      expect(propose(flow, named("P"), { baseVersion })).toMatchObject({ baseVersionId: versionId, stale: false });
+    }
   });
 
   it("publish as they stand, leaving the draft where it was", () => {
@@ -233,6 +296,7 @@ describe("proposals", () => {
 
     save(flow, named("Sam's"));
     const adopt = (more = {}) => write("adopt", { flow: flow.id, proposal: id, baseRevision: show(flow.id).revision, ...more });
+    expect(refusal(() => adopt({ baseRevision: flow.revision, replace: true })).code).toBe("revision_conflict");
     expect(refusal(adopt)).toMatchObject({ code: "conflict", detail: { confirm: "replace" } });
     expect(show(flow.id).draft.stored).toBe(named("Sam's"));
     adopt({ replace: true });
@@ -243,6 +307,7 @@ describe("proposals", () => {
   it("are dismissed with who and why, once", () => {
     const flow = published();
     const { id } = propose(flow);
+    expect(refusal(() => write("dismiss", { flow: flow.id, proposal: id.slice(0, 7) })).code).toBe("not_found");
     write("dismiss", { flow: flow.id, proposal: id, note: "Not yet" });
     expect(show(flow.id).proposals).toMatchObject([{ decision: { state: "dismissed", by: "sam", note: "Not yet", at: expect.any(String) } }]);
     expect(refusal(() => write("dismiss", { flow: flow.id, proposal: id }))).toMatchObject({ code: "conflict", message: expect.stringContaining("already dismissed") });
@@ -260,7 +325,6 @@ describe("who decides", () => {
       const refused = refusal(() => write(action, { flow: flow.id, proposal: id, version: "1", scope: "workspace", note: "Now", replace: true, baseRevision: show(flow.id).revision }, BOT));
       expect(refused, action).toMatchObject({ code: "validation", message: expect.stringMatching(/^Only a person can/), detail: { action } });
     }
-    expect(refusal(() => write("duplicate", { flow: flow.id, scope: "workspace" }, BOT)).message).toMatch(/^Only a person can/);
     expect(store.db.prepare("SELECT total_changes() AS n").get()).toEqual(before);
   });
 
@@ -313,14 +377,39 @@ describe("duplicating any other flow", () => {
     save(flow, named("Second"));
     expect(write("duplicate", { flow: flow.id }).flow.name).toBe("Build and review copy");
     publish(flow);
-    const { flow: copy } = write("duplicate", { flow: flow.id, version: "1", name: "Ours", scope: "kind:bug" });
-    expect(copy).toMatchObject({ name: "Ours", appliesTo: [{ kind: "kind", id: "bug" }] });
+    const { flow: copy } = write("duplicate", { flow: flow.id, version: "1", name: "Ours" });
     expect(show(copy.id).draft.stored).toBe(named("Ours"));
     expect(show(flow.id).name).toBe("Second");
+    // A draft put where a working flow is would leave its tickets with none.
+    expect(refusal(() => write("duplicate", { flow: flow.id, scope: "workspace" })).message).toMatch(/applies nowhere until it is published/);
+  });
+
+  it("refuses a copy too large to send, one of nothing, and one of a flow a newer Staple wrote", () => {
+    const flow = published();
+    expect(refusal(() => write("duplicate", { flow: flow.id, name: "n".repeat(300_000) }, BOT)).message).toMatch(/at most/);
+    const { flow: empty } = write("duplicate", { flow: flow.id, name: "Empty" });
+    write("discard", { flow: empty.id, baseRevision: empty.revision });
+    expect(refusal(() => write("duplicate", { flow: empty.id })).message).toMatch(/nothing to copy/);
+    save(flow, named("Newer").replace('"schema":1', '"schema":99'));
+    store.db.prepare("UPDATE flows SET head_version_id = NULL WHERE id = ?").run(flow.id);
+    expect(refusal(() => write("duplicate", { flow: flow.id })).message).toMatch(/A newer Staple wrote/);
   });
 });
 
 describe("where a flow applies", () => {
+  it("is nowhere until it is published, and moves without touching where others apply", () => {
+    const [bugs, tasks] = [published("Bugs"), published("Tasks")];
+    const draft = drafted(named("Not yet"));
+    write("scope", { flow: bugs.id, scope: "kind:bug" });
+    write("scope", { flow: tasks.id, scope: "kind:task" });
+    const ticket = store.createIssue({ title: "Ticket" });
+    for (const scope of ["kind:bug", "workspace", ticket.identifier]) {
+      expect(refusal(() => write("scope", { flow: draft.id, scope, replace: true })), scope).toMatchObject({ code: "validation", detail: { reason: "unpublished" } });
+    }
+    write("scope", { flow: bugs.id, scope: "kind:spike" });
+    expect(store.getSetting("flows.byKind")).toEqual({ task: tasks.id, spike: bugs.id });
+  });
+
   it("is one place at a time, and asks before it takes another flow's", () => {
     const [one, two] = [published("One"), published("Two")];
     const epic = store.createIssue({ title: "Epic", kind: "epic" });
@@ -382,10 +471,27 @@ describe("a flow that is gone", () => {
     expect(read("list").flows).toHaveLength(1);
     expect(versionsOf(flow.id)).toHaveLength(1);
     expect(readFlow(store.db, flow.id)!.retiredAt).toBeNull();
+    // Gone is gone: no write reaches it, no name finds it, and nothing can be pointed at it.
+    for (const [action, more] of [["draft", { stored: named("Still") }], ["publish", { note: "Still" }], ["scope", { scope: "workspace" }], ["remove", {}]] as const) {
+      expect(refusal(() => write(action, { flow: flow.id, baseRevision: show(flow.id).revision, ...more })).message, action).toMatch(/went with the ticket/);
+    }
+    expect(refusal(() => show("Build and review")).code).toBe("not_found");
+    expect(refusal(() => store.setSetting("flows.default", flow.id, "sam", { via: "cli" })).code).toBe("validation");
+    expect(write("duplicate", { flow: flow.id }).flow.retired).toBe(false);
   });
 });
 
 describe("naming a flow", () => {
+  it("refuses a name that is not one line, or that already names a ticket or Staple's own", () => {
+    const flow = published();
+    for (const name of ["Two\nlines", "Bell\u0007", "Line\u2028break", "APP-12", "xyz-3", "12", "I-APP-4", "Staple default", "staple-default"]) {
+      expect(refusal(() => write("duplicate", { flow: flow.id, name })), JSON.stringify(name)).toMatchObject({ code: "validation", detail: { field: "name" } });
+      expect(refusal(() => save(flow, named(name))).code, JSON.stringify(name)).toBe("validation");
+      expect(refusal(() => propose(flow, named(name))).code, JSON.stringify(name)).toBe("validation");
+    }
+    expect(write("duplicate", { flow: flow.id, name: "Größe 12" }).flow.name).toBe("Größe 12");
+  });
+
   it("takes its id, the start of it or its name, and refuses to guess", () => {
     const [one, two] = [published("One"), published("Two")];
     for (const name of [one.id, one.id.slice(0, 8), "one"]) expect(show(name).id).toBe(one.id);

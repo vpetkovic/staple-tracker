@@ -48,6 +48,11 @@ export function addFlowVersion(store: WorkspaceStore, input: Pick<FlowVersion, "
   });
 }
 
+/** One time a version is put in effect: by whom, when and why. */
+export function addFlowPublication(store: WorkspaceStore, input: Pick<FlowPayload<"flowPublication">, "flowId" | "versionId" | "note">, actor: string): WithId<FlowPayload<"flowPublication">> {
+  return store.journaled(() => create(store, "flowPublication", newId(), { ...input, author: actor, publishedAt: store.journal.mutationAt() }, actor));
+}
+
 export function addFlowProposal(
   store: WorkspaceStore, input: Pick<FlowPayload<"flowProposal">, "flowId" | "baseVersionId" | "stored" | "note">, actor: string,
 ): WithId<FlowPayload<"flowProposal">> {
