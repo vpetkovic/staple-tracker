@@ -8,7 +8,7 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
-import { lastTest } from "../core/flow-test.js";
+import { lastTests } from "../core/flow-test.js";
 import { flowEditorContext } from "../core/flow-editor.js";
 import { allowRound, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
 import { rowFlows, stapleTrail } from "../core/flow-rows.js";
@@ -7627,10 +7627,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
 
-      /** `GET /api/flow/test/last?flow=<id>`: the last test of the flow's draft on this computer, with the text it was of. `last` is null when there was none. */
-      if (url.pathname === "/api/flow/test/last") {
+      /** `GET /api/flow/tests?flow=<id>`: the last tests of the flow's draft on this computer, each with the text it was of, the newest first. */
+      if (url.pathname === "/api/flow/tests") {
         const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, { last: lastTest(store, url.searchParams.get("flow") ?? "") });
+        json(res, 200, { tests: lastTests(store, url.searchParams.get("flow") ?? "") });
         return;
       }
 

@@ -538,19 +538,23 @@ them, and puts each in one group:
 |---|---|
 | Would take a different route | The draft sends one of its outcomes elsewhere, starts it elsewhere, or allows another number of rounds. |
 | Would be refused | A gate of the draft was not met when an outcome was accepted, or the draft has no path for it. The gates are named. |
-| Not testable | Nothing recorded says whether a gate was met, or the ticket has no history on this flow. The reason is given, and it never counts as a pass. |
+| Not testable | Nothing recorded says whether a gate was met, the ticket was closed past its flow, it has no history on this flow, or this Staple cannot read all of the draft. The reason is given, and it never counts as a pass. |
 | Same path | Nothing changes for it. |
 
 A gate is judged from the facts its outcome kept. One the ticket was never held to at that stage can
 still be told where a record is dated: `branch-set`, `plan-present`, `review-recorded`,
 `check-evidence` and `person-decision`. Any other, such as `checks-passing`, is not testable there.
+In a workspace that syncs, only a branch-pointer comment dates a branch: other devices may not have
+heard when `staple branch` recorded it, and each has to give the same answer.
 Conditions ask what the ticket was then. Where that was not kept they ask what it is now, and the
-answer says *current value only*. A stage the ticket never came to is taken to have sent it on.
+answer says *current value only*. A stage the ticket never came to is taken to have sent it on: the
+path marks it *(assumed)*, and its gates are listed as not testable.
 
 It takes the tickets finished on the flow in the last 30 days, the newest 200 at most. `--since` takes
 a number of days or a date, and `--tickets` names them instead. It writes nothing to the workspace.
 The last results are kept on this computer and never sync, so *Publish…* in the web UI can say what
-the last test found and whether the draft changed since.
+the last test found, which tickets it took and whether the draft changed since. A test of fewer
+tickets does not replace a fuller one of the same draft.
 
 #### The gates of a stage
 

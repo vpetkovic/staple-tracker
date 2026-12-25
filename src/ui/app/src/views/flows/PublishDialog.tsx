@@ -8,7 +8,6 @@ import { ArrowRight, FlaskConical } from "lucide-react";
 import { useEffect, useId, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { FlowDetail } from "../../../../../core/flow-actions";
 import type { MovableTicket } from "../../../../../core/flow-moves";
-import type { LastTest } from "../../../../../core/flow-test";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
@@ -20,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { AppliesTo, isPlace, takesPlace, type Scope } from "./edit/AppliesTo";
 import { FIELD, HELP, Problem } from "./edit/BlockForm";
 import { countWords, StaleTest } from "./edit/TestResults";
-import { changedSince } from "./edit/use-draft-test";
+import { changedSince, type DraftTest } from "./edit/use-draft-test";
 import { ChangeList, changesBetween, StoredDiff } from "./ChangeList";
 
 export interface Published {
@@ -50,12 +49,12 @@ export function movesOf(tickets: readonly MovableTicket[], choice: MoveChoice, l
   };
 }
 
-export function PublishDialog({ workspace, detail, next, lastTest, scope, onScope, kinds, offerMove, onClose, onPublished, onChanged }: {
+export function PublishDialog({ workspace, detail, next, test, scope, onScope, kinds, offerMove, onClose, onPublished, onChanged }: {
   workspace: string;
   detail: FlowDetail;
   next: ToPublish;
-  /** Of the draft, on this computer. */
-  lastTest: LastTest | null;
+  /** What was tested on this computer. */
+  test: Pick<DraftTest, "last" | "of">;
   /** Where it applies from now on, for a flow with no version yet. */
   scope: Scope;
   onScope: (scope: Scope) => void;
@@ -102,8 +101,8 @@ export function PublishDialog({ workspace, detail, next, lastTest, scope, onScop
   }, [workspace, detail.id, next.proposal, at, asked]);
 
   const changes = useMemo(() => changesBetween(detail.stored, next.stored), [detail.stored, next.stored]);
-  // A proposal is not the draft, unless it says the same.
-  const tested = next.proposal === null || lastTest?.stored === next.stored ? lastTest : null;
+  // A proposal is not the draft: only a test of the same text is of it.
+  const tested = test.of(next.stored) ?? (next.proposal === null ? test.last : null);
   const tickets = read?.moves.tickets ?? [];
   const { moves, lost } = movesOf(tickets, choice, left, targets);
   const version = `v${read?.number ?? (detail.published?.number ?? 0) + 1}`;

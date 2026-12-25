@@ -1483,10 +1483,12 @@ still follow the published version. Staple default is duplicated to be edited.
 **Testing** (`views/flows/edit/TestResults.tsx`, `use-draft-test.ts`) saves what is unsaved and runs the
 draft against finished tickets (`GET /api/flow/test`, `src/core/flow-test.ts` and `flow-replay.ts`): four
 figures, then the tickets by what would have come of them. The one selected has its way lit on the canvas
-and says why, and the arrow keys walk them. What nothing recorded can tell is *Not testable*, never the
+and says why, and the arrow keys walk them. The way out of a stage it never came to is drawn as assumed. What nothing recorded can tell is *Not testable*, never the
 same path. The server reads through a connection opened read-only. The last results, one for each text of
-the draft, are a file of this computer's (`<staple home>/flow-tests/`), read by `GET /api/flow/test/last`
-and never synced. A result of an earlier text stays, with *Tested before your last 2 changes.*
+the draft, are a file of this computer's (`<staple home>/flow-tests/`), read by `GET /api/flow/tests`
+and never synced: the one of the text on the canvas is shown, so undoing a change brings its test back,
+and a fuller test is not replaced by a narrower one. A result of an earlier text stays, with *Tested before
+your last 2 changes.* Each says which tickets it took. With no draft there is *Nothing to test yet*.
 
 **Publishing** (`PublishDialog.tsx`) asks for a note, says what changed in words
 (`src/core/flow-changes.ts`) and in the stored form, and lists the active tickets on older versions with

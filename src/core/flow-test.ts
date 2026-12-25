@@ -4,7 +4,7 @@
  *
  * - **It cannot write.** It reads through a connection of its own that SQLite opened read-only, in one
  *   snapshot, whatever the caller's connection may do.
- * - **It costs the same few statements** however many tickets it takes (`test/flow-test.test.ts`), and
+ * - **It costs the same few statements** however many tickets it takes (`test/flow-replay.test.ts`), and
  *   takes at most {@link TESTED_MAX}.
  * - **The last results stay on this computer**, in a file beside its other machine state, and never sync:
  *   the publish dialog says what the last one found, and whether the draft has changed since.
@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { writeFileAtomic } from "../config/atomic.js";
 import { stapleHome } from "../config/home.js";
 import { openReadOnlyDb } from "./db.js";
@@ -20,6 +21,7 @@ import { flowRecordsOf, flowVersions, readFlow, stageHistories, type FlowView } 
 import { replayTicket, untestable, type PastTicket, type Replay, type ReplayResult } from "./flow-replay.js";
 import type { CheckFact, ReviewFact } from "./flows/gates.js";
 import type { Flow } from "./flows/model.js";
+import { stageRole } from "./flows/validate.js";
 import { flowVersionId } from "./flows/version-id.js";
 import { databaseFile } from "./run-attachment.js";
 import { WorkspaceStore } from "./store.js";
@@ -40,11 +42,11 @@ export interface TestedTicket extends Replay {
 }
 export interface FlowTest {
   readonly flow: { readonly id: string; readonly name: string | null };
-  /** The text that was tested. `versionId` is what it would be published as. */
-  readonly draft: { readonly versionId: string; readonly revision: string; readonly savedAt: string };
+  /** The text that was tested. `versionId` is what it would be published as; `behind`, the version published since it was begun, which it has to take in first. */
+  readonly draft: { readonly versionId: string; readonly revision: string; readonly savedAt: string; readonly behind: number | null };
   readonly testedAt: string;
-  /** Finished on this flow `since` then, or the tickets that were named. */
-  readonly scope: { readonly since: string | null; readonly tickets: readonly string[] | null };
+  /** Finished on this flow `since` then, `days` back where it was asked for so, or the tickets that were named. */
+  readonly scope: { readonly since: string | null; readonly days: number | null; readonly tickets: readonly string[] | null };
   /** More were finished in that time than one test takes: the newest are tested. */
   readonly capped: boolean;
   readonly counts: Readonly<Record<ReplayResult, number>>;
@@ -72,23 +74,24 @@ export interface TestScope {
   readonly since?: string;
 }
 
-export function testDraft(store: WorkspaceStore, flow: Pick<FlowView, "id" | "name" | "draft">, revision: string, { tickets, since }: TestScope): FlowTest {
+export function testDraft(store: WorkspaceStore, flow: Pick<FlowView, "id" | "name" | "draft" | "headVersionId">, revision: string, { tickets, since }: TestScope): FlowTest {
   const title = flow.name ?? "This flow";
   if (!flow.draft) throw new StapleError("validation", `${title} has no draft to test.`, { flowId: flow.id });
-  const { stored, savedAt } = flow.draft;
+  const { stored, savedAt, baseVersionId } = flow.draft;
   const draft = readableFlow(stored);
   if (!draft || draft.raw !== undefined) throw new StapleError("validation", `A newer Staple wrote the draft of ${title}. Update Staple to test it.`, { flowId: flow.id });
   if (tickets && since !== undefined) throw new StapleError("validation", "Name the tickets, or say since when. Not both.", { field: "since" });
   if (tickets && (tickets.length === 0 || tickets.length > TESTED_MAX)) throw new StapleError("validation", `Name between 1 and ${TESTED_MAX} tickets.`, { field: "tickets" });
 
+  const behind = baseVersionId === flow.headVersionId ? null : flowVersions(store.db, flow.id).find(({ versionId }) => versionId === flow.headVersionId)?.number ?? null;
   const from = tickets ? null : startOf(since ?? DEFAULT_SINCE);
-  const rows = tickets ? named(store, tickets) : finishedOn(store, flow.id, from!);
+  const rows = tickets ? named(store, tickets) : finishedOn(store, flow.id, from!.at);
   const taken = rows.slice(0, TESTED_MAX);
   const tested = replayAll(store, flow.id, draft, taken);
   const order: readonly ReplayResult[] = ["different", "refused", "not_testable", "same"];
   return {
-    flow: { id: flow.id, name: flow.name }, draft: { versionId: flowVersionId(stored), revision, savedAt }, testedAt: new Date().toISOString(),
-    scope: { since: from, tickets: tickets ? taken.map(({ identifier }) => identifier) : null }, capped: rows.length > taken.length,
+    flow: { id: flow.id, name: flow.name }, draft: { versionId: flowVersionId(stored), revision, savedAt, behind }, testedAt: new Date().toISOString(),
+    scope: { since: from?.at ?? null, days: from?.days ?? null, tickets: tickets ? taken.map(({ identifier }) => identifier) : null }, capped: rows.length > taken.length,
     counts: Object.fromEntries(order.map((result) => [result, tested.filter((each) => each.result === result).length])) as FlowTest["counts"],
     tickets: order.flatMap((result) => tested.filter((each) => each.result === result)),
   };
@@ -101,16 +104,18 @@ interface PastRow extends FlowRow {
   readonly completed_at: string | null;
   readonly cancelled_at: string | null;
   readonly flow_version_id: string | null;
+  readonly flow_stage: string | null;
   readonly flow_state_version: number | null;
 }
 const finishedAt = (row: PastRow): string | null => row.completed_at ?? row.cancelled_at;
 
 /** `30d` counts back from the start of today, so a day's tests take the same tickets. */
-function startOf(since: string): string {
-  const days = /^(\d{1,5})d$/.exec(since.trim())?.[1];
-  const at = days ? Date.parse(new Date().toISOString().slice(0, 10)) - Number(days) * 86_400_000 : Date.parse(since);
+function startOf(since: string): { at: string; days: number | null } {
+  const counted = /^(\d{1,5})d$/.exec(since.trim())?.[1];
+  const days = counted === undefined ? null : Number(counted);
+  const at = days === null ? Date.parse(since) : Date.parse(new Date().toISOString().slice(0, 10)) - days * 86_400_000;
   if (Number.isNaN(at)) throw new StapleError("validation", `"${since}" is not a date or a number of days, such as 2026-12-01 or 30d.`, { field: "since" });
-  return new Date(at).toISOString();
+  return { at: new Date(at).toISOString(), days };
 }
 
 /** One more than a test takes, which says that there are more. */
@@ -162,8 +167,12 @@ function replayAll(store: WorkspaceStore, flowId: string, draft: Flow, rows: rea
   const versions = new Map(flowVersions(db, flowId).map((version) => [version.versionId, { number: version.number, flow: readableFlow(version.stored) }]));
   const floors = new Map(draft.stages.map((stage) => [stage.id, floorGates(store, stage)]));
 
+  const closedAt = (row: PastRow): PastTicket["closedAt"] => {
+    const stage = versions.get(row.flow_version_id!)?.flow?.stages.find(({ id }) => id === row.flow_stage);
+    return stage && stageRole(stage) === "exit" ? null : { id: row.flow_stage!, name: stage?.name ?? row.flow_stage! };
+  };
   const past = (row: PastRow, own: PastTicket["lines"], joined: boolean): PastTicket => ({
-    ref: row.identifier, now: factsOf(row), lines: own, joinedAt: joined ? own[0]!.toStage : null, reviews, checks,
+    ref: row.identifier, now: factsOf(row), lines: own, joinedAt: joined ? own[0]!.toStage : null, closedAt: closedAt(row), reviews, checks,
     planAt: (at) => {
       const last = (plans.get(row.id) ?? []).filter((revision) => revision.at <= at).at(-1);
       return last && !last.blank ? last.at : null;
@@ -197,25 +206,44 @@ const KEPT = 5;
 const lastTestsPath = (store: WorkspaceStore, flowId: string): string =>
   join(stapleHome(), "flow-tests", `${createHash("sha256").update(databaseFile(store.db) ?? "").digest("hex").slice(0, 16)}-${flowId}.json`);
 
-function lastTests(store: WorkspaceStore, flowId: string): LastTest[] {
+/** The last tests of a flow's draft on this computer: one for each text it had, the newest first. */
+export const lastTests = (store: WorkspaceStore, flowId: string): LastTest[] => (readFlow(store.db, flowId) ? keptTests(store, flowId) : []);
+
+function keptTests(store: WorkspaceStore, flowId: string): LastTest[] {
   try {
-    return JSON.parse(readFileSync(lastTestsPath(store, flowId), "utf8")) as LastTest[];
+    const held = JSON.parse(readFileSync(lastTestsPath(store, flowId), "utf8")) as unknown;
+    return Array.isArray(held) ? held.filter((each) => LAST_TEST.safeParse(each).success) as LastTest[] : [];
   } catch {
     // Not there yet, or not whole: there is nothing in it that testing again does not bring back.
     return [];
   }
 }
+/** What a reader of a kept result goes by. One another build wrote otherwise is as good as none. */
+const LAST_TEST = z.object({
+  stored: z.string(),
+  test: z.object({
+    flow: z.object({ id: z.string() }), draft: z.object({ versionId: z.string() }), testedAt: z.string(), capped: z.boolean(),
+    scope: z.object({ since: z.string().nullable(), days: z.number().nullable(), tickets: z.array(z.string()).nullable() }),
+    counts: z.object({ same: z.number(), different: z.number(), refused: z.number(), not_testable: z.number() }),
+    tickets: z.array(z.object({ ref: z.string(), result: z.string(), path: z.array(z.unknown()), missing: z.array(z.unknown()), untested: z.array(z.unknown()), because: z.array(z.string()), currentValues: z.array(z.unknown()) })),
+  }),
+});
 
-/** One result for each text of the draft, the newest first. */
-export function keepTest(store: WorkspaceStore, test: FlowTest, stored: string): void {
-  const others = lastTests(store, test.flow.id).filter((each) => each.test.draft.versionId !== test.draft.versionId);
-  writeFileAtomic(lastTestsPath(store, test.flow.id), JSON.stringify([{ test, stored }, ...others].slice(0, KEPT)));
+/** Whether one test took less than another: fewer of the days or of the tickets, or tickets by name and not all of them. */
+function isNarrower({ scope: one }: FlowTest, { scope: other }: FlowTest): boolean {
+  if (one.tickets && other.tickets) return one.tickets.length < other.tickets.length && one.tickets.every((ref) => other.tickets!.includes(ref));
+  if (one.tickets || other.tickets) return one.tickets !== null;
+  return one.days !== null && other.days !== null ? one.days < other.days : one.since! > other.since!;
 }
 
-/** The last test of the draft as it is, else the last of any it was before. Null when none was tested here. */
-export function lastTest(store: WorkspaceStore, flowId: string): LastTest | null {
-  const flow = readFlow(store.db, flowId);
-  if (!flow) return null;
-  const all = lastTests(store, flow.id);
-  return all.find((each) => each.stored === flow.draft?.stored) ?? all[0] ?? null;
+/** Keep a result, unless a fuller one of the same text is kept. Where it cannot be written, the test is as good without. */
+export function keepTest(store: WorkspaceStore, test: FlowTest, stored: string): void {
+  const all = keptTests(store, test.flow.id);
+  const before = all.find((each) => each.stored === stored);
+  if (before && isNarrower(test, before.test)) return;
+  try {
+    writeFileAtomic(lastTestsPath(store, test.flow.id), JSON.stringify([{ test, stored }, ...all.filter((each) => each !== before)].slice(0, KEPT)));
+  } catch (error) {
+    console.error(`staple: could not keep the result of this test (${error instanceof Error ? error.message : String(error)}); publishing will not show it.`);
+  }
 }

@@ -1,7 +1,7 @@
 /** Testing a draft on the CLI, over MCP and over HTTP: one answer from each, and nothing written by any. */
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,13 +90,14 @@ it("answers the same from each, and changes no row of the workspace from any", a
 it("prints the groups, the figures and why", async () => {
   const { stdout } = await cli("flow", "test", flow);
   expect(stdout.replace(/· \d{4}-\d\d-\d\d \d\d:\d\d\./, "· then.").replace(/since \d{4}-\d\d-\d\d/, "since then")).toBe(`The draft of Build and review, tested against 4 finished tickets · then. Nothing was written.
-Finished on this flow since then.
+Finished on this flow since then, the last 30 days.
 1 same path · 1 not testable · 1 refused · 1 different route
 
 Would take a different route (1)
   ${refs.Labelled}  Labelled
-    Build -> Checks -> Security -> Approval -> Finished
+    Build -> Checks -> Security (assumed) -> Approval -> Finished
     It carried the label ui, so pass from Checks goes to Security.
+    not testable: It never came to Security on its own way, so whether Worklog current and A pass from every reviewer were met there cannot be told.
 
 Would be refused (1)
   ${refs.Unplanned}  Unplanned
@@ -105,19 +106,38 @@ Would be refused (1)
 
 Not testable (1)
   ${refs["Past it"]}  Past it
-    It was closed past its flow at Build, so no outcome was recorded for it.
+    It was closed past its flow at Build, so no outcome was recorded for it there.
 
 Same path (1)
   ${refs.Plain}  Plain
 `);
 }, 60_000);
 
-it("keeps the last result on this computer, whichever surface asked", async () => {
-  const answer = JSON.parse((await cli("flow", "test", flow, "--json")).stdout);
-  const { last } = await http(`/api/flow/test/last?flow=${flow}`);
-  expect(last.test).toEqual(answer);
-  expect(last.stored).toContain("plan-present");
-  expect(await http("/api/flow/test/last?flow=../../config")).toEqual({ last: null });
-  expect(existsSync(join(home, "flow-tests"))).toBe(true);
+it("says what it read as it is now of a ticket that goes the same way too", async () => {
+  const kept = store.db.prepare("SELECT id, detail FROM flow_stage_entries WHERE kind = 'outcome'").all() as Array<{ id: string; detail: string }>;
+  store.db.prepare("UPDATE flow_stage_entries SET detail = json_remove(detail, '$.ticket') WHERE kind = 'outcome'").run();
+  try {
+    const { stdout } = await cli("flow", "test", flow, "--tickets", refs.Plain!);
+    expect(stdout).toMatch(new RegExp(`Same path \\(1\\)\n  ${refs.Plain}  Plain\n(    current value only: .*\n)*    current value only: the label asked for at Checks \\(ui\\) is what the ticket has now\n$`));
+  } finally {
+    for (const { id, detail } of kept) store.db.prepare("UPDATE flow_stage_entries SET detail = ? WHERE id = ?").run(detail, id);
+  }
+}, 60_000);
+
+it("keeps the last results on this computer, whichever surface asked", async () => {
+  const answer = JSON.parse((await cli("flow", "test", flow, "--since", "2025-01-01", "--json")).stdout);
+  const { tests } = await http(`/api/flow/tests?flow=${flow}`);
+  expect(tests).toHaveLength(1);
+  expect(tests[0].test).toEqual(answer);
+  expect(tests[0].stored).toContain("plan-present");
+  expect(await http("/api/flow/tests?flow=../../config")).toEqual({ tests: [] });
   expect(readdirSync(join(home, "flow-tests"))).toHaveLength(1);
+}, 60_000);
+
+it("answers where the result cannot be kept, with a warning and no more", async () => {
+  rmSync(join(home, "flow-tests"), { recursive: true });
+  writeFileSync(join(home, "flow-tests"), "in the way");
+  const { status, stdout, stderr } = await cli("flow", "test", flow);
+  expect([status, stdout.split("\n")[2]]).toEqual([0, "1 same path · 1 not testable · 1 refused · 1 different route"]);
+  expect(stderr.trim().split("\n")).toEqual([expect.stringMatching(/^staple: could not keep the result of this test \(.*\); publishing will not show it\.$/)]);
 }, 60_000);

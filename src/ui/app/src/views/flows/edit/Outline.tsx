@@ -17,7 +17,7 @@ import { FlowTab, Sought, type PanelParts } from "./EditPanel";
 import { addFrom, Problems, stageEntries } from "./EditorBar";
 import { flagWords } from "./flow-edits";
 import { Inspector } from "./Inspector";
-import { countWords, StaleTest } from "./TestResults";
+import { countWords, hasNothingToTest, StaleTest } from "./TestResults";
 import { changedSince } from "./use-draft-test";
 
 export function Outline(parts: PanelParts) {
@@ -34,7 +34,9 @@ export function Outline(parts: PanelParts) {
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         <div className="mb-2 flex items-center justify-between gap-2 px-1 text-label text-text-tertiary"><Problems editor={editor} />{unsaved ? "Unsaved changes" : null}</div>
         <Row onClick={() => editor.openTab("flow")} icon={<Settings2 aria-hidden />} name={flow.name.trim() || "No name"} line={ruleWords(flow)} flag={problems.find((problem) => problem.stage === undefined)?.message} data-outline-flow="" />
-        {last ? <div className="px-1 pt-2 text-label text-text-tertiary" data-last-test="">Last test: {countWords(last.test)}<StaleTest changes={changedSince(last, serializeFlow(flow))} /></div> : null}
+        <div className="px-1 pt-2 text-label text-text-tertiary" data-last-test="">
+          {hasNothingToTest(editor) ? "Nothing to test yet" : last ? <>Last test: {countWords(last.test)}<StaleTest changes={changedSince(last, serializeFlow(flow))} /></> : "Not tested"}
+        </div>
         <ol role="list" aria-label="Stages" className="m-0 mt-2.5 flex list-none flex-col gap-2.5 p-0">
           {flow.stages.map((each) => {
             const Icon = iconOf(each);

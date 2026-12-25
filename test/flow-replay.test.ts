@@ -2,7 +2,7 @@
  * What a draft would have done with finished tickets (`core/flow-replay.ts`, `core/flow-test.ts`): the
  * tickets are walked through the real outcomes first, so what is replayed is what those keep.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { StatementSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { readFlows, writeFlows, type FlowActor } from "../src/core/flow-actions.
 import { recordEvidence, recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
 import { allowRound, recordOutcome, type OutcomeInput, type OutcomeRecorder } from "../src/core/flow-outcomes.js";
 import type { ReplayStep } from "../src/core/flow-replay.js";
-import { lastTest, readingOnly, TESTED_MAX, type FlowTest, type TestedTicket } from "../src/core/flow-test.js";
+import { lastTests, readingOnly, TESTED_MAX, type FlowTest, type TestedTicket } from "../src/core/flow-test.js";
 import type { Flow, GateBlock, Stage } from "../src/core/flows/model.js";
 import { flowBlocks } from "../src/core/flows/registry.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
@@ -80,6 +80,7 @@ const only = (scope?: Record<string, unknown>): TestedTicket => {
   expect(tickets).toHaveLength(1);
   return tickets[0]!;
 };
+/** The stages in order, one it never came to in brackets. */
 const way = (steps: readonly ReplayStep[]) => [...steps.map(({ stage: at, recorded }) => (recorded ? at.name : `(${at.name})`)), steps.at(-1)!.to?.name ?? "stays"].join(" ");
 const gate = (kind: string): GateBlock => ({ kind, fields: {} });
 const withGates = (id: string, gates: readonly string[], text: Flow = buildAndReview): Flow => withStage(id, { gates: gates.map(gate) }, text);
@@ -125,11 +126,14 @@ describe("a different route", () => {
     publish(buildAndReview);
     await finished("Export the report");
     await finished("Rate-limit the links", { labels: ["ui"] });
-    draft(withStage("checks", { outcomes: [path("pass", "security", { when: [label("ui")] }), path("pass", "approval"), path("fail", "build")] }));
+    draft(withGates("security", ["worklog-current", "independent-review"], withStage("checks", { outcomes: [path("pass", "security", { when: [label("ui")] }), path("pass", "approval"), path("fail", "build")] })));
     const { counts, tickets } = test();
     expect(counts).toMatchObject({ different: 1, same: 1 });
     expect(tickets[0]).toMatchObject({ title: "Rate-limit the links", result: "different", because: ["ui"], why: "It carried the label ui, so pass from Checks goes to Security.", currentValues: [] });
     expect(way(tickets[0]!.path)).toBe("Build Checks (Security) Approval Finished");
+    // Nothing says it would have passed there, and each thing that would have held it is named.
+    expect(tickets[0]!.untested.map(({ gate: id, stage: at, message }) => [id, at.name, message])).toEqual(["worklog-current", "independent-review", "reviewers-pass"].map((id) =>
+      [id, "Security", "It never came to Security on its own way, so whether Worklog current, Independent review and A pass from every reviewer were met there cannot be told."]));
   });
 
   it("asks a condition of what the ticket was then, whatever it is now, and says so where only that is known", async () => {
@@ -209,6 +213,58 @@ describe("a refusal", () => {
       expect(refused.missing.map(({ gate: id, stage: at, round }) => [id, at.name, round])).toEqual([["plan-present", "Build", 1], ["branch-set", "Build", 1]]);
       expect(way(refused.path)).toBe("Build stays");
     }
+  });
+
+  it("holds a ticket to the gates the workspace asks for, which the draft does not have", async () => {
+    publish(buildAndReview);
+    await finished("Export the report");
+    draft(withStage("build", { name: "Make" }));
+    expect(only().result).toBe("same");
+    store.setSetting("flows.floor", { agent: ["plan-present"] }, "sam", SAM.person!);
+    expect(only()).toMatchObject({ result: "refused", missing: [{ gate: "plan-present", stage: { name: "Make" } }] });
+  });
+
+  it("takes a plan that was blank by then for none, and a branch a comment named later for no branch", async () => {
+    publish(buildAndReview);
+    await finished("Blanked", {}, (id) => {
+      store.putDocument(id, "plan", "# Plan", { author: "bot" });
+      store.putDocument(id, "plan", " \n", { author: "bot" });
+      store.addComment(id, "Branch pointer: branch feature/export, base 3f2a1bc.", "bot", "agent");
+    });
+    const late = await finished("Named later", {}, (id) => store.putDocument(id, "plan", "# Plan", { author: "bot" }));
+    store.addComment(late, "Branch pointer: branch feature/late, base 3f2a1bc.", "bot", "agent");
+    draft(withGates("build", ["worklog-current", "plan-present", "branch-set"]));
+    expect(test().tickets.map(({ title, missing }) => [title, missing.map(({ gate: id }) => id)])).toEqual([["Named later", ["branch-set"]], ["Blanked", ["plan-present"]]]);
+  });
+
+  it("reads the branch from any gate that was judged by it then, where nothing else can say", async () => {
+    publish(buildAndReview);
+    await finished("Export the report");
+    draft(withGates("build", ["worklog-current", "branch-set"]));
+    // A device that syncs cannot go by its own events.
+    store.db.prepare("INSERT INTO sync_state (id, last_sync_at) VALUES (1, '2026-01-01T00:00:00.000Z') ON CONFLICT (id) DO UPDATE SET last_sync_at = excluded.last_sync_at").run();
+    expect(only().result).toBe("not_testable");
+    const judgedBy = (branch: string | null) => store.db.prepare(`UPDATE flow_stage_entries SET gates = json_insert((SELECT json_group_array(json(value)) FROM json_each(gates) WHERE json_extract(value, '$.gate') <> 'pr-linked'), '$[#]', json(?)) WHERE stage = 'build' AND kind = 'outcome'`)
+      .run(JSON.stringify({ gate: "pr-linked", state: "missing", message: "None", facts: { branch, pr: null, key: null, unread: [] } }));
+    judgedBy("feature/export");
+    expect(only().result).toBe("same");
+    judgedBy(null);
+    expect(only()).toMatchObject({ result: "refused", missing: [{ gate: "branch-set" }] });
+  });
+
+  it("is one of a gate that could not be verified, and of a history that was not whole as it was judged", async () => {
+    publish(withStage("security", { fields: { reviewers: [reviewer("reviewer", { independence: "none" })] } }, withGates("security", ["worklog-current", "independent-review"], reviewed)));
+    const id = claimed("Export the report");
+    await say(id, "done");
+    recordReview(store, id, { verdict: "pass", reviewer: "Reviewer", findings: 0 }, "critic", { env: {}, process: null });
+    await say(id, "pass");
+    await say(id, "pass", SAM);
+    draft(withGates("security", ["worklog-current", "independent-review"], reviewed));
+    expect(only()).toMatchObject({ result: "refused", why: "At Security, round 1: Independent review was not met. Nothing shows that the review by Reviewer comes from another session than the work.", missing: [{ gate: "independent-review" }] });
+    draft(withStage("security", { fields: { reviewers: [reviewer("reviewer", { independence: "none" })] }, name: "Look" }, withGates("security", ["worklog-current", "independent-review"], reviewed)));
+    expect(only().result).toBe("same");
+    store.db.prepare(`UPDATE flow_stage_entries SET gates = (SELECT json_group_array(CASE WHEN json_extract(value, '$.gate') = 'independent-review' THEN json_set(json(value), '$.facts.synced', json('false')) ELSE json(value) END) FROM json_each(gates)) WHERE gates IS NOT NULL`).run();
+    expect(only()).toMatchObject({ result: "refused", missing: [{ gate: "independent-review", message: expect.stringMatching(/^Not all of APP-\d+'s history has synced/) }] });
   });
 
   it("judges a check by the command the draft asks for, from what was run then", async () => {
@@ -313,13 +369,101 @@ describe("not testable", () => {
     const past = claimed("Past it");
     store.updateIssue(past, { status: "done" }, "sam");
     draft(withStage("build", { name: "Make" }));
-    expect(only()).toMatchObject({ title: "Past it", result: "not_testable", why: "It was closed past its flow at Build, so no outcome was recorded for it." });
+    expect(only()).toMatchObject({ title: "Past it", result: "not_testable", why: "It was closed past its flow at Build, so no outcome was recorded for it there." });
     expect(only({ tickets: [before.identifier] })).toMatchObject({ result: "not_testable", why: "It was finished with no flow on it, so no outcome was recorded for it.", version: null });
     const mine = flow;
     publish({ ...buildAndReview, name: "Another" });
     const elsewhere = store.getIssue(await finished("Elsewhere"));
     flow = mine;
     expect(only({ tickets: [elsewhere.identifier] })).toMatchObject({ result: "not_testable", why: "It was worked on another flow, whose stages are not this one's." });
+  });
+
+  it("is a ticket closed past its flow at a later stage, from there on, whichever way it was going", async () => {
+    publish(buildAndReview);
+    for (const [title, status] of [["Closed at Checks", "done"], ["Cancelled at Checks", "cancelled"]] as const) {
+      const id = claimed(title);
+      await say(id, "done");
+      store.updateIssue(id, { status }, "sam");
+    }
+    const reason = "It was closed past its flow at Checks, so no outcome was recorded for it there.";
+    draft(withStage("build", { name: "Make" }));
+    for (const ticket of test().tickets) expect([ticket.result, ticket.why, way(ticket.path)]).toEqual(["not_testable", reason, "Make Checks"]);
+    // Sent another way, it is still not walked on to an end nobody took it to.
+    draft(withStage("build", { outcomes: [path("pass", "security", { name: "done" })] }));
+    for (const ticket of test().tickets) {
+      expect([ticket.result, way(ticket.path)]).toEqual(["different", "Build Security"]);
+      expect(ticket.untested.map(({ message }) => message)).toEqual([reason]);
+    }
+  });
+
+  describe("is a stage or a gate this build cannot read whole", () => {
+    /** The draft as another device's newer Staple would have written it. */
+    const rewrite = (change: (stages: any[]) => void, text: Flow = buildAndReview) => {
+      const json = JSON.parse(serializeFlow(text));
+      change(json.stages);
+      const held = JSON.parse((store.db.prepare("SELECT draft FROM flows WHERE id = ?").get(flow) as { draft: string }).draft);
+      store.db.prepare("UPDATE flows SET draft = ? WHERE id = ?").run(JSON.stringify({ ...held, stored: JSON.stringify(json) }), flow);
+    };
+    const stageIn = (stages: any[], id: string) => stages.find((each) => each.id === id);
+    const UNREAD = (name: string) => `This Staple cannot read all that ${name} asks for. Update Staple.`;
+
+    it.each<[string, (stages: any[]) => void, string]>([
+      ["a setting of a gate", (stages) => { stageIn(stages, "build").gates[0].fields = { ...stageIn(stages, "build").gates[0].fields, strict: true }; }, "This Staple does not know the gate worklog-current as the flow has it. Update Staple."],
+      ["a member of a gate", (stages) => { stageIn(stages, "build").gates[0].strict = true; }, "This Staple does not know the gate worklog-current as the flow has it. Update Staple."],
+      ["a setting of a stage", (stages) => { stageIn(stages, "build").fields.newThing = "yes"; }, UNREAD("Build")],
+      ["a member of a stage", (stages) => { stageIn(stages, "build").newThing = "yes"; }, UNREAD("Build")],
+      ["a setting of another type", (stages) => { stageIn(stages, "build").fields.instructions = 5; }, UNREAD("Build")],
+    ])("%s", async (_, change, reason) => {
+      publish(buildAndReview);
+      await finished("Export the report");
+      draft(withStage("checks", { name: "Check it" }));
+      rewrite(change);
+      const { result, why, untested } = only();
+      expect([result, why, untested.length]).toEqual(["not_testable", reason, 1]);
+    });
+
+    it("a member of a reviewer, but not for an outcome that sends the work back", async () => {
+      publish(reviewed);
+      const id = claimed("Export the report");
+      await say(id, "done");
+      critic(id, "changes");
+      await say(id, "changes");
+      await say(id, "done");
+      critic(id, "pass");
+      await say(id, "pass");
+      await say(id, "pass", SAM);
+      draft(withStage("build", { name: "Make" }, reviewed));
+      rewrite((stages) => { stageIn(stages, "security").fields.reviewers[0].newThing = "yes"; }, reviewed);
+      const { result, untested } = only();
+      // The round that was sent back was held to none of it, as it would have been.
+      expect([result, untested.map(({ message, round }) => [message, round])]).toEqual(["not_testable", [[UNREAD("Security"), 2]]]);
+    });
+
+    it("a kind of stage, which is where its way ends", async () => {
+      publish(buildAndReview);
+      await finished("Export the report");
+      draft(withStage("checks", { name: "Check it" }));
+      rewrite((stages) => { stageIn(stages, "checks").kind = "wait-for-rain"; });
+      const { result, why, path: steps } = only();
+      expect([result, why, way(steps)]).toEqual(["not_testable", "This Staple cannot read all that Checks asks for. Update Staple.", "Build Checks"]);
+    });
+
+    it("a condition, which leaves where an outcome leads untold", async () => {
+      publish(buildAndReview);
+      await finished("Export the report");
+      draft(withStage("checks", { outcomes: [path("pass", "security", { when: [label("ui")] }), path("pass", "approval"), path("fail", "build")] }));
+      rewrite((stages) => { stageIn(stages, "checks").outcomes[0].fields.when[0].kind = "moon-phase"; }, withStage("checks", { outcomes: [path("pass", "security", { when: [label("ui")] }), path("pass", "approval"), path("fail", "build")] }));
+      const { result, why, path: steps } = only();
+      expect([result, why, way(steps)]).toEqual(["not_testable", "Where pass leads from Checks in the draft cannot be told.", "Build Checks"]);
+    });
+  });
+
+  it("is a ticket some of whose history has not come to this computer", async () => {
+    publish(buildAndReview);
+    const id = await finished("Export the report");
+    draft(withStage("build", { name: "Make" }));
+    store.db.prepare("DELETE FROM flow_stage_entries WHERE issue_id = ? AND to_stage = 'finished'").run(id);
+    expect(only()).toMatchObject({ result: "not_testable", why: "Not all of its history has synced to this computer.", path: [] });
   });
 
   it("is the part of a ticket's work that was done before a person put it on the flow", async () => {
@@ -334,6 +478,20 @@ describe("not testable", () => {
     const joined = only();
     expect(joined).toMatchObject({ result: "not_testable", why: "Its work began before it came onto this flow at Checks, so nothing was recorded of the stages before that." });
     expect(way(joined.path)).toBe("Checks Approval Finished");
+  });
+
+  it("is what a ticket did on another flow before a person moved it to this one", async () => {
+    publish({ ...buildAndReview, name: "Another" });
+    const id = claimed("Moved over");
+    await say(id, "done");
+    publish(buildAndReview);
+    write("move", { flow, version: "current", moves: [{ ref: store.getIssue(id).identifier, stateVersion: 2 }] });
+    await say(id, "pass");
+    await say(id, "pass", SAM);
+    draft(withStage("build", { name: "Make" }));
+    const joined = only();
+    expect([joined.result, way(joined.path)]).toEqual(["not_testable", "Checks Approval Finished"]);
+    expect(joined.why).toMatch(/^Its work began before it came onto this flow at Checks/);
   });
 
   it("is said beside a different route, which it does not hide", async () => {
@@ -406,7 +564,7 @@ describe("what it costs and keeps", () => {
     for (const title of ["Two", "Three", "Four", "Five"]) await finished(title);
     expect(cost()).toBe(one);
     expect(test().tickets).toHaveLength(5);
-    expect(one).toBe(20);
+    expect(one).toBe(21);
     vi.restoreAllMocks();
   });
 
@@ -421,22 +579,68 @@ describe("what it costs and keeps", () => {
     expect(() => readingOnly(store, ({ db }) => db.exec("DELETE FROM issues"))).toThrow(/readonly/);
   });
 
-  it("keeps the last result of each text of the draft on this computer, the draft's own first", async () => {
+  it("keeps the last results on this computer, the newest first: one for each of the last five texts", async () => {
     publish(buildAndReview);
     await finished("Export the report");
-    expect(lastTest(store, flow)).toBeNull();
-    const [one, two, three] = ["One", "Two", "Three"].map((name) => withStage("build", { name })) as [Flow, Flow, Flow];
-    draft(one);
-    const first = test();
-    expect(lastTest(store, flow)).toEqual({ test: first, stored: serializeFlow(one) });
-    draft(two);
-    const second = test();
-    expect(first.draft.versionId).not.toBe(second.draft.versionId);
-    draft(three);
-    // Changed since, and not tested: the last there was, with the text it was of.
-    expect(lastTest(store, flow)).toEqual({ test: second, stored: serializeFlow(two) });
-    draft(one);
-    expect(lastTest(store, flow)!.test).toEqual(first);
-    expect(lastTest(store, "../../hub")).toBeNull();
+    expect(lastTests(store, flow)).toEqual([]);
+    const texts = [1, 2, 3, 4, 5, 6].map((n) => withStage("build", { name: `Make ${n}` }));
+    const ran = texts.map((text) => {
+      draft(text);
+      return { test: test(), stored: serializeFlow(text) };
+    });
+    expect(new Set(ran.map(({ test: { draft: { versionId } } }) => versionId)).size).toBe(6);
+    expect(lastTests(store, flow)).toEqual([...ran].reverse().slice(0, 5));
+    draft(texts[3]!);
+    const again = { test: test(), stored: serializeFlow(texts[3]!) };
+    expect(lastTests(store, flow)).toEqual([again, ran[5], ran[4], ran[2], ran[1]]);
+    expect(lastTests(store, "../../hub")).toEqual([]);
+  });
+
+  it("does not let a narrower test take the place of a fuller one of the same text", async () => {
+    publish(buildAndReview);
+    const [one, two] = [store.getIssue(await finished("One")).identifier, store.getIssue(await finished("Two")).identifier];
+    draft(withStage("build", { name: "Make" }));
+    const kept = () => lastTests(store, flow)[0]!.test.scope;
+    test({ tickets: [one] });
+    expect(kept()).toEqual({ since: null, days: null, tickets: [one] });
+    test({ tickets: [one, two] });
+    test({ tickets: [two] });
+    expect(kept().tickets).toEqual([one, two]);
+    test({ since: "30d" });
+    for (const scope of [{ tickets: [one, two] }, { since: "7d" }, { since: new Date().toISOString() }]) {
+      test(scope);
+      expect(kept()).toMatchObject({ days: 30, tickets: null });
+    }
+    test({ since: "90d" });
+    expect(kept()).toMatchObject({ days: 90 });
+    test({ since: "2020-01-01" });
+    expect(kept()).toEqual({ since: "2020-01-01T00:00:00.000Z", days: null, tickets: null });
+    // Another text is another draft, whatever was taken for this one.
+    draft(withStage("build", { name: "Make it" }));
+    test({ tickets: [two] });
+    expect(lastTests(store, flow).map(({ test: { scope } }) => scope.tickets)).toEqual([[two], null]);
+  });
+
+  it.each(["null", "{}", "[{}]", "[null]", "[{", '[{"stored":"x","test":{"counts":{}}}]'])("takes a kept file that says %s for an empty one", async (written) => {
+    publish(buildAndReview);
+    await finished("Export the report");
+    draft(withStage("build", { name: "Make" }));
+    test();
+    const [file] = readdirSync(join(home, "flow-tests"));
+    writeFileSync(join(home, "flow-tests", file!), written);
+    expect(lastTests(store, flow)).toEqual([]);
+    const answer = test();
+    expect(lastTests(store, flow).map((each) => each.test)).toEqual([answer]);
+  });
+
+  it("answers all the same where it cannot keep it, and says so", async () => {
+    publish(buildAndReview);
+    await finished("Export the report");
+    draft(withStage("build", { name: "Make" }));
+    writeFileSync(join(home, "flow-tests"), "in the way");
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(only().result).toBe("same");
+    expect(said.mock.calls).toEqual([[expect.stringMatching(/^staple: could not keep the result of this test \(.*\); publishing will not show it\.$/)]]);
+    said.mockRestore();
   });
 });

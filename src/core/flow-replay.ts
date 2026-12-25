@@ -7,19 +7,21 @@
  *   revisions of a document, the branch. Where none of those says, it is `untested`, and never passes.
  * - **A gate that was not met stops it.** The ticket would have stayed at that stage, so the walk ends.
  * - **A change of way does not.** From there each stage it did come to is still judged from what was
- *   recorded at it, and one it never came to is taken to have sent it forward.
+ *   recorded at it. One it never came to is taken to have sent it forward, and its gates are `untested`.
+ * - **It ends where it was closed.** A ticket closed past its flow left no word of what would have come
+ *   of that stage, and is walked no further.
  * - **What a person did past the flow stands**: a move, or a reopening, puts it where they put it.
  */
 import { leads, holdsIt, type Led } from "./flow-outcomes.js";
 import type { FlowPayload } from "./flow-records.js";
 import { gateLabel } from "./flow-tickets.js";
 import type { TicketFacts } from "./flows/conditions.js";
-import { fieldValue, filledFields, isLegible } from "./flows/fields.js";
+import { fieldValue, filledFields } from "./flows/fields.js";
 import { listed, type BuilderStamp, type CheckFact, type GateEvidence, type GateVerdict, type ReviewFact } from "./flows/gates.js";
-import type { Fields, Flow, GateBlock, OutcomeBlock, StageBlock } from "./flows/model.js";
+import type { Flow, GateBlock, OutcomeBlock, StageBlock } from "./flows/model.js";
 import { evaluatorOf, FLOW_FIELDS, flowBlock, outcomeChecks, type ConditionTest } from "./flows/registry.js";
 import { outcomeLine, outcomeName, stageRole } from "./flows/validate.js";
-import type { GateResult } from "./stage-gates.js";
+import { isWhole, judge, readGate, UNREAD_STAGE, type GateResult } from "./stage-gates.js";
 import { askedAtEntry } from "./ticket-flow.js";
 
 type Line = FlowPayload<"flowStage">;
@@ -36,6 +38,8 @@ export interface PastTicket {
   readonly lines: readonly Line[];
   /** The stage a person put it at as it came onto the flow, with its work begun before. */
   readonly joinedAt: string | null;
+  /** The stage it was at as somebody closed it past its flow; null for one that reached an end of it. */
+  readonly closedAt: ReplayStage | null;
   readonly reviews: ReadonlyMap<string, ReviewFact>;
   readonly checks: ReadonlyMap<string, CheckFact>;
   /** When its plan was last written by then; null when it had none. */
@@ -182,8 +186,19 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
         stopped = true;
         return;
       }
+      const gates = gatesOf(stage, led, false);
+      const message = `It never came to ${stage.name} on its own way, so whether ${listed(gates.map(({ kind }) => gateLabel(kind)))} ${gates.length === 1 ? "was" : "were"} met there cannot be told.`;
+      if (!isWhole(stage)) untold(stage, unreadWords(stage));
+      for (const { kind } of gates) untested.push({ gate: kind, label: gateLabel(kind), stage: nameOf(stage), round, message });
       go(stage, led.target, { outcome: outcomeName(led.taken!), line: outcomeLine(led.taken!, led.target), recorded: false });
     }
+  };
+
+  /** What holds an outcome at a stage: its gates, the workspace's, and what the outcome asks itself. */
+  const gatesOf = (stage: StageBlock, led: Led, person: boolean): GateBlock[] => {
+    const holds = holdsIt(stage, led.kind, led.target);
+    const plain = (kind: string): GateBlock => ({ kind, fields: {} });
+    return [...stage.gates, ...floor(stage).map(plain), ...outcomeChecks(led.kind, stage.kind, person).map(({ id }) => plain(id))].filter(({ kind }) => holds(kind));
   };
 
   interface Assessed { readonly led: Led | null; readonly name: string; readonly refusal: string | null; readonly missing: readonly ReplayGate[]; readonly untested: readonly UntestedGate[] }
@@ -194,20 +209,18 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
     if (paths.length === 0) return { led: null, name: line.outcome, refusal: `${stage.name} has no outcome ${line.outcome} in the draft.`, missing: [], untested: [] };
     const name = outcomeName(paths[0]!);
     const led = leads(draft, stage, paths, facts, { round, cap: cap() });
-    const holds = holdsIt(stage, led.kind, led.target);
-    const asked: GateBlock[] = [
-      ...stage.gates, ...floor(stage).map((kind) => ({ kind, fields: {} })),
-      ...outcomeChecks(led.kind, stage.kind, line.detail?.person !== undefined).map(({ id }) => ({ kind: id, fields: {} })),
-    ].filter(({ kind }) => holds(kind));
-    const found = asked.map((gate) => ({ gate: gate.kind, label: gateLabel(gate.kind), stage: nameOf(stage), round, ...judged(gate, stage, line, entered, facts, past, round) }));
+    const found = gatesOf(stage, led, line.detail?.person !== undefined).map((gate) => ({ gate: gate.kind, label: gateLabel(gate.kind), stage: nameOf(stage), round, ...judged(gate, stage, line, entered, facts, past, round) }));
     const those = (untoldOnes: boolean) => found.filter(({ state }) => (untoldOnes ? state === "untold" : state === "missing" || state === "unverifiable"))
       .map(({ state: _, ...gate }) => gate);
     const dead = led.dead === "none" ? `No ${name} path out of ${stage.name} takes a ticket like it in the draft.`
       : led.dead === "unread" ? `Where ${name} leads from ${stage.name} in the draft cannot be told.` : null;
     const notMet = those(false);
+    // As it would refuse the outcome: one that says the work is not done asks for none of what cannot be read.
+    const unread: UntestedGate[] = isWhole(stage) || !holdsIt(stage, led.kind, led.target)(UNREAD_STAGE) ? []
+      : [{ gate: null, label: null, stage: nameOf(stage), round, message: unreadWords(stage) }];
     const verb = found.some(({ state }) => state === "unverifiable") ? "not met" : "missing";
     return {
-      led, name, missing: notMet, untested: those(true),
+      led, name, missing: notMet, untested: [...unread, ...those(true)],
       refusal: notMet.length ? `At ${stage.name}, round ${round}: ${listed(notMet.map(({ label }) => label))} ${notMet.length === 1 ? "was" : "were"} ${verb}. ${foundWords(notMet[0]!.message)}` : dead,
     };
   };
@@ -258,7 +271,7 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
 
     const stage: StageBlock = at;
     if (stage.unknown) {
-      untold(stage, `This Staple cannot read all that ${stage.name} asks for in the draft. Update Staple.`);
+      untold(stage, unreadWords(stage));
       break;
     }
     const ticket = ticketOf(line);
@@ -289,16 +302,15 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
     if (!went && line.toStage !== null) stopped = true;
     entered = line;
   }
-  if (at && different !== null && refused === null && !stopped && !waiting) assume(lines.length);
-  if (!lines.some(isDecision)) {
-    const last = lines.at(-1)!;
-    const name = past.stageName(last, last.stage);
-    untold({ id: last.stage, name }, `It was closed past its flow at ${name}, so no outcome was recorded for it.`);
-  }
+  if (past.closedAt) {
+    if (refused === null) untold(past.closedAt, `It was closed past its flow at ${past.closedAt.name}, so no outcome was recorded for it there.`);
+  } else if (at && different !== null && refused === null && !stopped && !waiting) assume(lines.length);
 
   const result = refused !== null ? "refused" : different !== null ? "different" : untested.length ? "not_testable" : "same";
   return { result, why: refused ?? different ?? (untested.length ? untoldWords(untested) : null), path, missing, untested, because, currentValues };
 }
+
+const unreadWords = ({ name }: StageBlock): string => judge(UNREAD_STAGE, { unread: "stage" }, { ref: "", stageName: name, round: 1 }).message;
 
 const flowCap = (flow: Flow): number | null => {
   const cap = fieldValue(FLOW_FIELDS.find(({ key }) => key === "roundCap")!, flow.fields);
@@ -323,15 +335,15 @@ type Judged = { readonly state: GateVerdict["state"] | "untold"; readonly messag
 function judged(gate: GateBlock, stage: StageBlock, line: Line, entered: Line, facts: TicketFacts, past: PastTicket, round: number): Judged {
   const label = gateLabel(gate.kind);
   const about = { ref: past.ref, stageName: stage.name, round };
-  const definition = gate.unknown ? undefined : flowBlock("gate", gate.kind);
-  const evaluator = evaluatorOf(gate.kind);
-  if (gate.unknown || !evaluator || (definition && !isLegible(definition.fields, gate.fields))) return { state: "untold", message: `This Staple does not know the gate ${label} as the draft has it.` };
+  // What an outcome asks itself is no block, and has no settings.
+  const evaluator = flowBlock("gate", gate.kind) ? undefined : evaluatorOf(gate.kind);
+  const read = evaluator ? { evaluator, settings: {} } : readGate(gate);
+  if (!read) return { state: "untold", message: judge(gate.kind, null, about).message };
   if (line.gates === null) return { state: "untold", message: `Nothing was kept of what held as it left ${stage.name}, so whether ${label} was met cannot be told.` };
   const kept = (line.gates as unknown as GateResult[]).find((each) => each.gate === gate.kind)?.facts ?? null;
-  if (kept && !BY_SETTING.has(gate.kind)) return evaluator.judge(kept as never, about);
+  if (kept && !BY_SETTING.has(gate.kind)) return judge(gate.kind, kept, about);
   try {
-    const settings: Fields = definition ? filledFields(definition.fields, gate.fields) : {};
-    return evaluator.judge(evaluator.read(recordedEvidence(stage, line, entered, facts, past, kept, label), settings) as never, about);
+    return judge(gate.kind, read.evaluator.read(recordedEvidence(stage, line, entered, facts, past, kept, label), read.settings) as Record<string, unknown>, about);
   } catch (error) {
     if (error instanceof Untold) return { state: "untold", message: error.message };
     throw error;
@@ -351,7 +363,8 @@ function recordedEvidence(stage: StageBlock, line: Line, entered: Line, facts: T
     synced: () => kept?.synced !== false,
     worklog: untold,
     branch: () => {
-      const branch = past.branchAt(line.at);
+      // Whatever gate it was read for then, the branch is the ticket's.
+      const branch = [...(line.gates as unknown as GateResult[]).flatMap(({ facts: held }) => (held && "branch" in held ? [held.branch as string | null] : [])), past.branchAt(line.at)][0];
       return branch === undefined ? untold() : branch;
     },
     documentWrittenAt: (key) => (key === "plan" ? past.planAt(line.at) : untold()),

@@ -184,21 +184,27 @@ function pointedBranch(list: readonly IssueComment[]): TicketBranch | null {
 }
 
 /**
- * What each ticket's branch was at a moment, as its `branch_set` events and pointer comments tell it.
- * Undefined when a branch is recorded and nothing here says since when. Three queries for the lot.
+ * What each ticket's branch was at a moment; undefined where nothing here can say. A pointer comment
+ * travels with its ticket and is dated, so one written by then names a branch, whatever the field held.
+ * What the field held is only in the events: all of them are here in a workspace that never synced, and
+ * a device that has synced may have joined after them. Four queries for the lot.
  */
 export function branchesAt(store: Pick<WorkspaceStore, "db">, issueIds: readonly string[]): (issueId: string, at: string) => string | null | undefined {
+  if (issueIds.length === 0) return () => undefined;
+  const comments = pointerComments(store, issueIds);
+  const pointedTo = (issueId: string, at: string) => pointedBranch((comments.get(issueId) ?? []).filter(({ createdAt }) => createdAt <= at))?.name ?? null;
+  if (store.db.prepare("SELECT 1 FROM sync_state WHERE cursor IS NOT NULL OR last_sync_at IS NOT NULL OR epoch > 0").get()) return (issueId, at) => pointedTo(issueId, at) ?? undefined;
+
   const marks = issueIds.map(() => "?").join(", ");
   const now = new Map((store.db.prepare(`SELECT id, branch FROM issues WHERE id IN (${marks})`).all(...issueIds) as Array<{ id: string; branch: string | null }>).map(({ id, branch }) => [id, branch]));
   const events = store.db.prepare(`SELECT issue_id, payload, created_at FROM events WHERE kind = '${BRANCH_SET_EVENT}' AND issue_id IN (${marks}) ORDER BY seq`)
     .all(...issueIds) as Array<{ issue_id: string; payload: string; created_at: string }>;
-  const comments = pointerComments(store, issueIds);
   const branchIn = (event: (typeof events)[number], side: "from" | "to") => (JSON.parse(event.payload) as Record<"from" | "to", { branch: string | null }>)[side].branch;
   return (issueId, at) => {
     const own = events.filter((event) => event.issue_id === issueId);
     const last = own.filter(({ created_at }) => created_at <= at).at(-1);
     const field = last ? branchIn(last, "to") : own[0] ? branchIn(own[0], "from") : now.get(issueId) == null ? null : undefined;
-    return field === null ? pointedBranch((comments.get(issueId) ?? []).filter(({ createdAt }) => createdAt <= at))?.name ?? null : field;
+    return field === null ? pointedTo(issueId, at) : field;
   };
 }
 

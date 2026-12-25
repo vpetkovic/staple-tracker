@@ -126,22 +126,25 @@ export function stagesPassed(steps: readonly TrailStep[]): ReadonlySet<string> {
 export interface WayStep extends Pick<TrailStep, "kind" | "line"> {
   readonly stage: { readonly id: string };
   readonly to: { readonly id: string } | null;
+  /** The ticket never came to this stage: that it went on from there is taken for granted. */
+  readonly assumed?: boolean;
 }
 
-/** The lines a ticket has gone along, and the stages it has been at. */
-export function wayTaken(layout: FlowLayout, ticket: { readonly stage: { readonly id: string } }, steps: readonly WayStep[]): { edges: ReadonlySet<string>; stages: ReadonlySet<string> } {
+/** The lines a ticket has gone along, the ones it is only taken to have, and the stages it has been at. */
+export function wayTaken(layout: FlowLayout, ticket: { readonly stage: { readonly id: string } }, steps: readonly WayStep[]): { readonly [Of in "edges" | "assumed" | "stages"]: ReadonlySet<string> } {
   const edges = new Set<string>();
+  const assumed = new Set<string>();
   const stages = new Set<string>([ticket.stage.id]);
   const first = steps[0]?.stage.id ?? ticket.stage.id;
   for (const edge of layout.edges) if (edge.to === first && layout.stages.find(({ id }) => id === edge.from)?.role === "entry") edges.add(edge.id);
-  for (const { kind, stage, to, line } of steps) {
+  for (const { kind, stage, to, line, assumed: untold } of steps) {
     stages.add(stage.id);
     if (to === null || kind === "refused" || kind === "move" || kind === "override") continue;
     stages.add(to.id);
     const between = layout.edges.filter((edge) => edge.from === stage.id && edge.to === to.id);
     // An outcome at the round cap goes the way out, and not its own.
     const taken = between.find((edge) => edge.line === line) ?? between.find((edge) => edge.line === "exit") ?? between[0];
-    if (taken) edges.add(taken.id);
+    if (taken) (untold ? assumed : edges).add(taken.id);
   }
-  return { edges, stages };
+  return { edges, assumed: new Set([...assumed].filter((id) => !edges.has(id))), stages };
 }

@@ -206,14 +206,18 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     expect(await page.locator("[data-test-tab]").innerText()).toMatch(/Tested against 4 finished tickets · today \d\d:\d\d\s*Nothing was written\./);
     expect(await page.locator("[data-figure] dd").allInnerTexts()).toEqual(["1", "1", "1", "1"]);
     expect(await page.locator("[data-test-group]").evaluateAll((all) => all.map((each) => [each.getAttribute("data-test-group"), each.querySelectorAll("[data-test-ticket]").length]))).toEqual([["different", 1], ["refused", 1], ["not_testable", 1], ["same", 0]]);
-    expect(await page.locator('[data-test-group="not_testable"]').innerText()).toContain("It was closed past its flow at Build, so no outcome was recorded for it.");
+    expect(await page.locator('[data-test-group="not_testable"]').innerText()).toContain("It was closed past its flow at Build, so no outcome was recorded for it there.");
     expect(events()).toBe(before);
 
     const lit = () => page.locator("[data-flow-way][data-lit]").evaluateAll((all) => all.map((each) => each.getAttribute("data-flow-way")!.split(":")[0]).sort());
     expect(await lit()).toEqual([]);
     await page.locator(`[data-test-ticket="${labelled}"]`).click();
     await soon(lit).toEqual(["approval>finished", "build>checks", "checks>security", "review>approval", "security>review", "start>build"]);
-    expect(await page.locator("[data-test-way]").innerText()).toMatch(/Build\s*Checks\s*Security\s*Review\s*Approval/);
+    // It never came to Security: what leaves it is drawn, and written, as taken for granted.
+    expect(await page.locator("[data-flow-way][data-assumed]").evaluateAll((all) => all.map((each) => each.getAttribute("data-flow-way")!.split(":")[0]))).toEqual(["security>review"]);
+    expect(await page.locator('.staple-flow-legend [data-line="assumed"]').innerText()).toBe("assumed");
+    expect(await page.locator("[data-test-way]").innerText()).toMatch(/Build\s*Checks\s*Security\s*\(assumed\)\s*Review\s*Approval/);
+    expect(await page.locator("[data-test-why]").innerText()).toContain("Not testable: It never came to Security on its own way, so whether");
     expect(await page.locator("[data-test-why]").innerText()).toContain("It carried the label security, so pass from Checks goes to Security.");
     expect(await page.locator(".staple-flow-hint").innerText()).toBe(`Showing the path ${labelled} would take`);
     // Down walks on to the one that would have been refused.
@@ -231,7 +235,7 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await page.locator("[data-publish]").click();
     const said = page.locator("[data-publish-dialog] [data-last-test]");
     await said.waitFor();
-    expect(await said.innerText()).toMatch(/^1 same path · 1 different route · 1 refused · 1 not testable · today \d\d:\d\d$/);
+    expect(await said.innerText()).toMatch(/^1 same path · 1 different route · 1 refused · 1 not testable · last 30 days · today \d\d:\d\d$/);
     expect(await page.locator("[data-publish-dialog] [data-test-stale]").count()).toBe(0);
     await button(page, "Cancel").click();
     // Changed since: the result stays, and says what it was before.
@@ -244,15 +248,67 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await said.waitFor();
     expect(await page.locator("[data-publish-dialog] [data-test-stale]").innerText()).toBe("Tested before your last change.");
     await button(page, "Cancel").click();
-    await button(page, "Run again").click();
+    // Back at the draft that was tested, and at its test. Forward again, and before that one.
+    const verb = page.locator("[data-edit-verbs]").getByRole("button", { name: /test/i });
+    await button(page, "Undo").click();
     await soon(() => page.locator("[data-test-stale]").count()).toBe(0);
+    await button(page, "Redo").click();
+    await page.locator("[data-test-stale]").waitFor();
+    // Asked for from another tab, it says that it saves, before and after.
+    await page.getByRole("tab", { name: "Flow", exact: true }).click();
+    await page.locator("[data-flow-name]").fill("Make and review");
+    expect(await verb.innerText()).toBe("Save and test");
+    await verb.click();
+    await soon(() => page.locator("[data-test-tab]").innerText()).toContain("Your changes were saved to the draft first. The test itself wrote nothing.");
+    expect(await page.locator("[data-test-tab]").innerText()).not.toContain("Nothing was written");
+    expect(await page.locator("[data-test-stale]").count()).toBe(0);
+    expect(await verb.innerText()).toBe("Test draft");
+    // One ticket tested from a terminal does not take the place of it.
+    await button(page, "Undo").click();
+    await page.locator("[data-test-stale]").waitFor();
+    await button(page, "Redo").click();
+    readFlows(store, { action: "test", flow, tickets: [plain] });
+    await page.reload();
+    await page.getByRole("tab", { name: "Test" }).click();
+    await page.locator("[data-test-figures]").waitFor();
+    expect(await page.locator("[data-test-span]").innerText()).toBe("Finished on this flow · last 30 days");
+    expect(await page.locator("[data-figure] dd").allInnerTexts()).toEqual(["1", "1", "1", "1"]);
     // Where the panel lies over the canvas, all of the way is beside it.
-    await page.setViewportSize({ width: 1024, height: 768 });
-    await page.locator(`[data-test-ticket="${labelled}"]`).click();
-    await soon(async () => {
-      const [end, panel] = [await node(page, "finished").boundingBox(), await page.locator("[data-edit-panel]").boundingBox()];
-      return end!.x + end!.width <= panel!.x;
-    }).toBe(true);
+    for (const [width, height] of [[1024, 768], [768, 1024]] as const) {
+      await page.setViewportSize({ width, height });
+      await page.locator(`[data-test-ticket="${labelled}"]`).click();
+      await soon(async () => {
+        const [start, end, panel] = [await node(page, "start").boundingBox(), await node(page, "finished").boundingBox(), await page.locator("[data-edit-panel]").boundingBox()];
+        return start!.x >= (await page.locator("[data-flow-diagram]").boundingBox())!.x && end!.x + end!.width <= panel!.x;
+      }).toBe(true);
+      await page.locator(`[data-test-ticket="${labelled}"]`).click();
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // What went wrong with one flow's test is not said of another's.
+    const { flow: { id: other } } = writeFlows(store, { action: "duplicate", flow, name: "Quick fixes" }, SAM) as { flow: { id: string } };
+    await page.route("**/api/flow/test?**", (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ code: "conflict", message: "It went wrong." }) }));
+    await button(page, "Run again").click();
+    await page.locator("[data-test-tab]", { hasText: "It went wrong." }).waitFor();
+    await page.locator("[data-flow-picker]").click();
+    await page.getByRole("menuitem", { name: /Quick fixes/ }).or(page.getByRole("menuitemradio", { name: /Quick fixes/ })).or(page.getByRole("option", { name: /Quick fixes/ })).click();
+    await page.locator(`[data-flows-page="${other}"]`).waitFor();
+    if (await editing(page).count() === 0) await startEditing(page);
+    await page.getByRole("tab", { name: "Test" }).click();
+    await page.locator('[data-test-tab="before"]').waitFor();
+    expect(await page.locator("[data-test-tab]").innerText()).not.toContain("It went wrong.");
+
+    // With the draft gone there is nothing to test, and no result of it is shown for the published flow.
+    writeFlows(store, { action: "discard", flow, baseRevision: detailOf(store, flow).revision }, SAM);
+    for (const options of [DESK, PHONE]) {
+      const again = await open("test", `&mode=edit&flow=${flow}`, options);
+      await editing(again.page).waitFor();
+      if (options === DESK) await again.page.getByRole("tab", { name: "Test" }).click();
+      await soon(() => again.page.locator(options === DESK ? "[data-test-tab]" : "[data-last-test]").innerText()).toContain("Nothing to test yet");
+      expect(await again.page.locator("[data-test-figures]").count()).toBe(0);
+      expect(again.errors).toEqual([]);
+      await again.close();
+    }
     expect(errors).toEqual([]);
     await close();
   });

@@ -7,16 +7,17 @@ import { ArrowRight, ChevronRight, FlaskConical, History, LoaderCircle, RotateCc
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ReplayResult } from "../../../../../../core/flow-replay";
 import type { FlowTest, TestedTicket } from "../../../../../../core/flow-test";
+import { listed } from "../../../../../../core/flows/gates";
 import { serializeFlow } from "../../../../../../core/flows/stored-form";
 import { stageRole } from "../../../../../../core/flows/validate";
 import { OutcomeTag } from "@/components/flows/FlowTrail";
 import { EmptyState, EmptyStateAction, LoadingState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { dayWords } from "../flows-model";
 import { FIELD, Problem } from "./BlockForm";
-import { changedSince, TEST_SPANS, type DraftTest } from "./use-draft-test";
+import { changedSince, scopeWords, TEST_SPANS, type DraftTest } from "./use-draft-test";
 import type { FlowEditor } from "./use-flow-editor";
 
 const FIGURES: readonly { readonly result: ReplayResult; readonly words: string }[] = [
@@ -32,9 +33,12 @@ export function testedWords(iso: string, now: Date = new Date()): string {
   return then.toDateString() === now.toDateString() ? `today ${[then.getHours(), then.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":")}` : dayWords(iso, now);
 }
 
-/** The four figures in a line, with when: what publishing says of the last test. */
-export const countWords = ({ counts, testedAt }: Pick<FlowTest, "counts" | "testedAt">, now?: Date): string =>
-  [...FIGURES.map(({ result, words }) => `${counts[result]} ${words}`), testedWords(testedAt, now)].join(" · ");
+/** The four figures in a line, with which tickets and when: what publishing says of the last test. */
+export const countWords = ({ counts, testedAt, scope }: Pick<FlowTest, "counts" | "testedAt" | "scope">, now?: Date): string =>
+  [...FIGURES.map(({ result, words }) => `${counts[result]} ${words}`), scopeWords(scope, now), testedWords(testedAt, now)].join(" · ");
+
+/** The flow is as it is published: a result of a draft it had, or was published from, is not of it. */
+export const hasNothingToTest = ({ kept, unsaved }: Pick<FlowEditor, "kept" | "unsaved">): boolean => !kept && unsaved === 0;
 
 export const staleWords = (changes: number): string => `Tested before your last ${changes === 1 ? "change" : `${changes} changes`}.`;
 
@@ -43,41 +47,48 @@ export function StaleTest({ changes }: { changes: number }) {
   return changes === 0 ? null : <p className="m-0 flex items-center gap-1.5 text-label text-[var(--plain-tight-fg)]" data-test-stale=""><History aria-hidden className="size-3.5 shrink-0" />{staleWords(changes)}</p>;
 }
 
-export function TestResults({ editor, test: { last, since, running, refusal, picked, run, pick } }: { editor: FlowEditor; test: DraftTest }) {
-  const nothing = !editor.kept && editor.unsaved === 0;
-  const span = TEST_SPANS.find((each) => each.since === since)!.label;
+const SAVING = "Saving your changes to the draft, and testing it.";
+
+export function TestResults({ editor, test: { last, running, savedFirst, refusal, picked, run, pick } }: { editor: FlowEditor; test: DraftTest }) {
+  const nothing = hasNothingToTest(editor);
+  // The strip over the canvas is how it is brought up to date.
+  const behind = editor.olderThan ? <p className="m-0 text-label wrap-anywhere text-[var(--plain-tight-fg)]" data-test-behind="">This draft starts from an older version, so a test of it leaves out what v{editor.version} changed. Update the draft first.</p> : null;
   const saves = editor.unsaved > 0 ? <p className="m-0 text-label text-text-tertiary">Your {editor.unsaved === 1 ? "unsaved change is" : `${editor.unsaved} unsaved changes are`} saved to the draft first.</p> : null;
-  if (!last) {
-    return running ? <LoadingState rows={5} label="Testing the draft" className="py-4" /> : (
+  if (!last || nothing) {
+    return running ? (
+      <div className="py-4"><p className="m-0 px-4 text-label text-text-tertiary" role="status">{savedFirst ? SAVING : "Testing the draft."}</p><LoadingState rows={5} label="Testing the draft" /></div>
+    ) : (
       <div data-test-tab="before">
         <EmptyState
           size="pane" icon={FlaskConical} title={nothing ? "Nothing to test yet" : "Test the draft"} className="py-16"
-          action={nothing ? undefined : <EmptyStateAction onClick={() => run()}>Test draft</EmptyStateAction>}
+          action={nothing ? undefined : <EmptyStateAction onClick={() => run()}>{editor.unsaved ? "Save and test" : "Test draft"}</EmptyStateAction>}
         >
           {nothing ? `The draft says what v${editor.version} says. Change something, and test what that would have done.` : "Run the draft against finished tickets to see where it would refuse or route differently. Nothing is written."}
         </EmptyState>
-        <div className="flex flex-col gap-2 px-4 text-center">{nothing ? null : saves}<Problem>{refusal}</Problem></div>
+        <div className="flex flex-col gap-2 px-4 text-center">{nothing ? null : <>{behind}{saves}</>}<Problem>{refusal}</Problem></div>
       </div>
     );
   }
   const { test } = last;
-  const { tickets, counts } = test;
+  const { tickets, counts, scope } = test;
+  const span = TEST_SPANS.find(({ days }) => days === scope.days);
   return (
     <div className="flex flex-col gap-3 p-4" data-test-tab="results" aria-busy={running || undefined}>
       <div className="flex flex-col gap-0.5">
         <h3 className="m-0 text-body font-medium" role="status">Tested against {tickets.length} finished {tickets.length === 1 ? "ticket" : "tickets"} · {testedWords(test.testedAt)}</h3>
-        <p className="m-0 text-label text-text-tertiary">Nothing was written.{test.capped ? ` More were finished in that time: these are the newest ${tickets.length}.` : ""}</p>
+        <p className="m-0 text-label text-text-tertiary">{!savedFirst ? "Nothing was written." : running ? SAVING : "Your changes were saved to the draft first. The test itself wrote nothing."}{test.capped ? ` More were finished in that time: these are the newest ${tickets.length}.` : ""}</p>
         <StaleTest changes={changedSince(last, serializeFlow(editor.flow))} />
       </div>
       <div className="flex items-center gap-2">
-        <Select value={since} onValueChange={run} disabled={running || nothing}>
-          <SelectTrigger aria-label="Which tickets" data-test-span="" className={cn(FIELD, "h-8! min-h-0 min-w-0 flex-1 px-2.5 md:text-label")}><SelectValue>Finished on this flow · {span}</SelectValue></SelectTrigger>
-          <SelectContent>{TEST_SPANS.map((each) => <SelectItem key={each.since} value={each.since}>Finished on this flow · {each.label}</SelectItem>)}</SelectContent>
+        <Select value={span ? String(span.days) : ""} onValueChange={(days) => run(Number(days))} disabled={running}>
+          <SelectTrigger aria-label="Which tickets" data-test-span="" className={cn(FIELD, "h-8! min-h-0 min-w-0 flex-1 px-2.5 md:text-label")}><span className="truncate">{scope.tickets ? "Tested" : "Finished on this flow"} · {scopeWords(scope)}</span></SelectTrigger>
+          <SelectContent>{TEST_SPANS.map((each) => <SelectItem key={each.days} value={String(each.days)}>Finished on this flow · {each.label}</SelectItem>)}</SelectContent>
         </Select>
-        <Button type="button" variant="outline" className="h-8 min-h-0 shrink-0 gap-1.5 px-2.5 text-body" disabled={running || nothing} onClick={() => run()}>
-          {running ? <LoaderCircle aria-hidden className="size-3.5 animate-spin motion-reduce:animate-none" /> : <RotateCcw aria-hidden className="size-3.5" />}{running ? "Testing" : "Run again"}
+        <Button type="button" variant="outline" className="h-8 min-h-0 shrink-0 gap-1.5 px-2.5 text-body" disabled={running} onClick={() => run()}>
+          {running ? <LoaderCircle aria-hidden className="size-3.5 animate-spin motion-reduce:animate-none" /> : <RotateCcw aria-hidden className="size-3.5" />}{running ? "Testing" : editor.unsaved ? "Save and test" : "Run again"}
         </Button>
       </div>
+      {behind}
       {saves}
       <Problem>{refusal}</Problem>
       <dl className="m-0 flex divide-x rounded-lg border" data-test-figures="">
@@ -154,22 +165,29 @@ function Row({ ticket, picked, onPick, children }: { ticket: TestedTicket; picke
           {picked ? children : null}
           {missing.map((gate) => <p key={gate.gate} className="m-0 flex items-center gap-1.5 text-body text-foreground"><X aria-hidden className="size-3.5 shrink-0 text-[var(--plain-risk-fg)]" />{gate.label}</p>)}
           {picked && why ? <p className="m-0 wrap-anywhere">{why}</p> : null}
-          {picked && currentValues.length ? <p className="m-0 text-text-tertiary" data-current-value="">Current value only: what the ticket was then was not recorded, so {[...new Set(currentValues.map(({ of }) => (of === "kind" ? "its task type" : `its ${of === "label" ? "labels" : of}`)))].join(" and ")} {currentValues.some(({ of }) => of === "label") ? "are" : "is"} read as it is now.</p> : null}
-          {picked ? untested.map(({ message }, index) => <p key={index} className="m-0 text-text-tertiary">Not testable: {message}</p>) : null}
+          {picked && currentValues.length ? <p className="m-0 text-text-tertiary" data-current-value="">Current value only: {currentWords(currentValues)}</p> : null}
+          {picked ? [...new Set(untested.map(({ message }) => message))].map((message) => <p key={message} className="m-0 wrap-anywhere text-text-tertiary">Not testable: {message}</p>) : null}
         </div>
       ) : null}
     </li>
   );
 }
 
+/** "its labels and its priority were not recorded then, and are read as they are now." */
+function currentWords(values: TestedTicket["currentValues"]): string {
+  const read = [...new Set(values.map(({ of }) => (of === "kind" ? "its task type" : of === "label" ? "its labels" : "its priority")))];
+  const many = read.length > 1 || read[0] === "its labels";
+  return `${listed(read)} ${many ? "were" : "was"} not recorded then, and ${many ? "are read as they are" : "is read as it is"} now.`;
+}
+
 /** The stages in the order it would come to them. One it never came to is taken to have sent it on. */
 function Way({ editor: { flow }, ticket: { path } }: { editor: FlowEditor; ticket: TestedTicket }) {
   const end = path.at(-1)?.to;
   const ends = (id: string) => flow.stages.some((stage) => stage.id === id && stageRole(stage) !== undefined);
-  const stages = [...path.map(({ stage }) => stage), ...(end && !ends(end.id) ? [end] : [])].filter(({ id }) => !ends(id));
+  const stages = [...path.map(({ stage, recorded }) => ({ ...stage, recorded })), ...(end && !ends(end.id) ? [{ ...end, recorded: true }] : [])].filter(({ id }) => !ends(id));
   return (
     <p className="m-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-foreground" data-test-way="">
-      {stages.map(({ id, name }, index) => <span key={`${id}:${index}`} className="inline-flex items-center gap-1.5">{index ? <ArrowRight aria-label="then" className="size-3 shrink-0 text-text-tertiary" /> : null}{name}</span>)}
+      {stages.map(({ id, name, recorded }, index) => <span key={`${id}:${index}`} className="inline-flex items-center gap-1.5">{index ? <ArrowRight aria-label="then" className="size-3 shrink-0 text-text-tertiary" /> : null}{name}{recorded ? null : <span className="text-text-tertiary" data-assumed="">(assumed)</span>}</span>)}
     </p>
   );
 }

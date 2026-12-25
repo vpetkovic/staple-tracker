@@ -73,6 +73,8 @@ const NONE: readonly FlowTicket[] = [];
 /** Clear room round the drawing when it is fitted: beside it, over it, and under it for the controls. */
 const ROOM = { x: 28, top: 22, bottom: 30 };
 const [MIN_ZOOM, MAX_ZOOM] = [0.4, 2];
+/** Where a way has to be seen whole beside a panel, its shape matters more than its words. */
+const CLEAR = { x: 10, zoom: 0.15 };
 
 interface StageData extends Record<string, unknown> {
   laid: LaidStage;
@@ -90,6 +92,8 @@ interface StageData extends Record<string, unknown> {
 interface WayData extends Record<string, unknown> {
   laid: LaidEdge;
   lit: boolean;
+  /** Lit, and only taken to have been gone. */
+  assumed: boolean;
   dim: boolean;
   risk: boolean;
 }
@@ -137,9 +141,10 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
     },
   })), [layout, at, selected?.stage, chosen, way, state, editing, added, flags, outcome]);
   const edges = useMemo(() => layout.edges.map((laid): Edge<WayData> => {
-    const lit = way?.edges.has(laid.id) === true || (outcome !== null && laid.from === selected?.stage && laid.outcomes.includes(outcome));
+    const assumed = way?.assumed.has(laid.id) === true;
+    const lit = assumed || way?.edges.has(laid.id) === true || (outcome !== null && laid.from === selected?.stage && laid.outcomes.includes(outcome));
     const risk = flags?.some((flag) => !flag.look && flag.stage === laid.from && flag.outcome !== undefined && laid.outcomes.includes(flag.outcome)) === true;
-    return { id: laid.id, type: "way", source: laid.from, target: laid.to, zIndex: lit ? 1 : 0, data: { laid, lit, dim: way !== null && !lit, risk } };
+    return { id: laid.id, type: "way", source: laid.from, target: laid.to, zIndex: lit ? 1 : 0, data: { laid, lit, assumed, dim: way !== null && !lit, risk } };
   }), [layout, way, outcome, selected?.stage, flags]);
 
   const { x, y, width, height } = layout.bounds;
@@ -180,7 +185,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
             nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
             nodesDraggable={editing} nodesConnectable={editing} nodesFocusable={false} edgesFocusable={false} elementsSelectable={false}
             zoomOnScroll={false} panOnScroll={false} preventScrolling={false} zoomOnDoubleClick={false}
-            minZoom={MIN_ZOOM} maxZoom={MAX_ZOOM} onMoveStart={moved} disableKeyboardA11y {...(editing ? canvas : {})}
+            minZoom={tested && covered ? CLEAR.zoom : MIN_ZOOM} maxZoom={MAX_ZOOM} onMoveStart={moved} disableKeyboardA11y {...(editing ? canvas : {})}
           >
             <Background gap={20} size={1} />
           </ReactFlow>
@@ -192,9 +197,10 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
         </div>
         {hint ? <p className="staple-flow-hint" style={covered ? { maxWidth: `calc(100% - ${covered + 32}px)` } : undefined}>{hint}</p> : null}
         {asking}
-        {lines.length > 1 ? (
+        {lines.length > 1 || way?.assumed.size ? (
           <ul role="list" aria-label="What the lines mean" className="staple-flow-legend">
             {lines.map((line) => <li key={line} data-line={line}><svg aria-hidden width="24" height="2"><line x1="0" y1="1" x2="24" y2="1" /></svg>{LINE_WORDS[line]}</li>)}
+            {way?.assumed.size ? <li data-line="assumed"><svg aria-hidden width="24" height="2"><line x1="0" y1="1" x2="24" y2="1" /></svg>assumed</li> : null}
           </ul>
         ) : null}
       </div>
@@ -282,19 +288,20 @@ function useFitted({ x, y, width, height }: Box, kept: (Box & { covered: number 
   const fit = useCallback(() => {
     if (across <= 0 || !down) return;
     held.current = false;
-    const whole = Math.min(1, (across - ROOM.x * 2) / width, (down - ROOM.top - ROOM.bottom) / height);
-    const zoom = Math.max(MIN_ZOOM, legible, whole);
-    if (whole < legible && middleX !== null) {
+    const side = clear ? CLEAR.x : ROOM.x;
+    const whole = Math.min(1, (across - side * 2) / width, (down - ROOM.top - ROOM.bottom) / height);
+    const zoom = clear ? Math.max(CLEAR.zoom, whole) : Math.max(MIN_ZOOM, legible, whole);
+    if (!clear && whole < legible && middleX !== null) {
       // No room for all of it: the stage in the middle, and no more empty canvas beside an end than when it fits.
       const along = (box: number, start: number, size: number, middle: number, [before, after]: readonly [number, number]) =>
         size * zoom <= box - before - after ? before + (box - before - after - size * zoom) / 2 - start * zoom : Math.min(before - start * zoom, Math.max(box - after - (start + size) * zoom, box / 2 - middle * zoom));
       void setViewport({ x: along(across, x, width, middleX, [ROOM.x, ROOM.x]), y: along(down, y, height, middleY!, [ROOM.top, ROOM.bottom]), zoom });
       return;
     }
-    const left = Math.min(Math.max(ROOM.x, (across - width * zoom) / 2), keptRight === null ? Infinity : across - covered - ROOM.x - (keptRight - x) * zoom);
+    const left = Math.min(Math.max(side, (across - width * zoom) / 2), keptRight === null ? Infinity : across - covered - ROOM.x - (keptRight - x) * zoom);
     const top = ROOM.top + Math.max(0, (down - ROOM.top - ROOM.bottom - height * zoom) / 2);
     void setViewport({ x: left - x * zoom, y: top - y * zoom, zoom });
-  }, [across, down, x, y, width, height, keptRight, covered, middleX, middleY, legible, setViewport]);
+  }, [across, down, x, y, width, height, keptRight, covered, clear, middleX, middleY, legible, setViewport]);
   const latest = useRef(fit);
   latest.current = fit;
   const editing = stages !== null;
@@ -342,12 +349,12 @@ function Markers({ id, editing }: { id: string; editing: boolean }) {
 
 function WayEdge({ data }: EdgeProps<Edge<WayData>>) {
   const { marker, onWay } = useContext(Instance);
-  const { laid, lit, dim, risk } = data!;
+  const { laid, lit, assumed, dim, risk } = data!;
   const strength = risk ? "risk" : lit ? "lit" : dim ? "dim" : "rest";
   const { x, y, anchor, width, tight } = laid.labelAt;
   const left = anchor === "start" ? x : anchor === "end" ? x - width : x - width / 2;
   return (
-    <g className="staple-flow-way" data-flow-way={laid.id} data-line={laid.line} data-strength={strength} data-lit={lit ? "" : undefined} onClick={onWay ? () => onWay(laid) : undefined}>
+    <g className="staple-flow-way" data-flow-way={laid.id} data-line={laid.line} data-strength={strength} data-lit={lit ? "" : undefined} data-assumed={assumed ? "" : undefined} onClick={onWay ? () => onWay(laid) : undefined}>
       {onWay ? <path d={laid.path} className="staple-flow-way-hit" /> : null}
       {/* A lit way is drawn whole, over the shared lane it runs along. */}
       {lit ? <path d={laid.path} className="staple-flow-way-under" /> : null}

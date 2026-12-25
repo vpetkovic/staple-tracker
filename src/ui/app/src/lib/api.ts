@@ -1266,8 +1266,8 @@ export interface FlowMoves { readonly revision: string; readonly versionId: stri
 
 /** What the saved draft would have done with the tickets finished on the flow since then: `30d`, or a date. */
 export const testFlowDraft = (ws: string, flow: string, since: string) => request<FlowTest>(`/api/flow/test${qs({ ws, flow, since })}`);
-/** The last test of the flow's draft on this computer. */
-export const getLastFlowTest = (ws: string, flow: string, signal?: AbortSignal) => request<{ last: LastTest | null }>(`/api/flow/test/last${qs({ ws, flow })}`, signal ? { signal } : undefined);
+/** The last tests of the flow's draft on this computer, one for each text it had, the newest first. */
+export const getLastFlowTests = (ws: string, flow: string, signal?: AbortSignal) => request<{ tests: readonly LastTest[] }>(`/api/flow/tests${qs({ ws, flow })}`, signal ? { signal } : undefined);
 
 /** What a person does to a flow. The server records it under their name. */
 const writeFlow = <T = { flow: FlowSummary }>(action: string, body: { ws: string; flow: string } & Record<string, unknown>) => postJson<T>("/api/flow/write", { ...body, action, person: true });

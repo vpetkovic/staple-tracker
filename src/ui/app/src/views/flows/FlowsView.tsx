@@ -46,6 +46,7 @@ import { EditPanel } from "./edit/EditPanel";
 import { addOutcome, canRemove, flagWords, removeOutcome, removeStage } from "./edit/flow-edits";
 import { OlderStrip } from "./edit/OlderStrip";
 import { Outline } from "./edit/Outline";
+import { hasNothingToTest } from "./edit/TestResults";
 import { useDraftTest } from "./edit/use-draft-test";
 import { editable, useFlowEditor, type FlowEditor } from "./edit/use-flow-editor";
 import { FlowControls, StoredFormDialog, type FlowDialog } from "./FlowControls";
@@ -206,7 +207,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
 
   // The finished ticket a test is looked at by: the way it would have gone is lit on the draft.
   const tested = editor?.tab === "test" ? test.picked : null;
-  const testedWay = useMemo(() => tested?.path.map(({ stage, to, line, outcome }) => ({ stage, to, line, kind: outcome === null ? "move" as const : "outcome" as const })), [tested]);
+  const testedWay = useMemo(() => tested?.path.map(({ stage, to, line, outcome, recorded }) => ({ stage, to, line, assumed: !recorded, kind: outcome === null ? "move" as const : "outcome" as const })), [tested]);
   const phoneSlot = usePhoneHeaderSlot();
   const deskSlot = useTopBarLensSlot(PAGE_SLOT);
   const verbsSlot = useTopBarLensSlot(VERBS_SLOT);
@@ -268,7 +269,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" data-flows-page={flow.id} data-mode={editor ? "edit" : "view"}>
-      {editor && verbsSlot ? createPortal(<div className="contents" inert={inert}><EditVerbs editor={editor} testing={test.running} onTest={() => { editor.openTab("test"); if (editor.kept || editor.unsaved) test.run(); }} onPublish={() => void publishDraft()} /></div>, verbsSlot) : null}
+      {editor && verbsSlot ? createPortal(<div className="contents" inert={inert}><EditVerbs editor={editor} testing={test.running} onTest={() => { editor.openTab("test"); if (!hasNothingToTest(editor)) test.run(); }} onPublish={() => void publishDraft()} /></div>, verbsSlot) : null}
       {slot ? createPortal(desk ? controls : <div className="flex min-w-0 items-center justify-end gap-1.5">{isAllWorkspaces(session) ? <FlowsWorkspaceMenu compact /> : null}{controls}</div>, slot) : null}
       {failure && read.data ? <StaleLine message={failure.message} /> : null}
       {desk ? (
@@ -346,7 +347,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
       ) : null}
       {dialog?.kind === "publish" && detail.data && context.data ? (
         <PublishDialog
-          workspace={workspace} detail={detail.data} next={dialog.next} lastTest={test.last} scope={scope} onScope={(next) => setMeant({ flow: id, scope: next })} kinds={context.data.kinds} offerMove={context.data.offerBulkMove} onClose={closeDialog} onChanged={changed}
+          workspace={workspace} detail={detail.data} next={dialog.next} test={test} scope={scope} onScope={(next) => setMeant({ flow: id, scope: next })} kinds={context.data.kinds} offerMove={context.data.offerBulkMove} onClose={closeDialog} onChanged={changed}
           onPublished={(done) => {
             closeDialog();
             setPublished(done);

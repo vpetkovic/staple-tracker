@@ -231,19 +231,20 @@ const RESULTS: ReadonlyArray<readonly [ReplayResult, string, string]> = [
   ["different", "Would take a different route", "different route"], ["refused", "Would be refused", "refused"], ["not_testable", "Not testable", "not testable"], ["same", "Same path", "same path"],
 ];
 
-function printTest({ flow, scope, testedAt, capped, counts, tickets }: FlowTest): void {
+function printTest({ flow, draft, scope, testedAt, capped, counts, tickets }: FlowTest): void {
   console.log(`The draft of ${flow.name}, tested against ${tickets.length} finished ${tickets.length === 1 ? "ticket" : "tickets"} · ${testedAt.slice(0, 16).replace("T", " ")}. Nothing was written.`);
-  if (scope.since) console.log(`Finished on this flow since ${day(scope.since)}${capped ? `, the newest ${TESTED_MAX}: there are more` : ""}.`);
+  if (scope.since) console.log(`Finished on this flow since ${day(scope.since)}${scope.days === null ? "" : `, the last ${scope.days} days`}${capped ? `, the newest ${TESTED_MAX}: there are more` : ""}.`);
+  if (draft.behind !== null) console.log(`This draft was begun before v${draft.behind}, which was published since: it does not have what that one changed.`);
   console.log([...RESULTS].reverse().map(([result, , words]) => `${counts[result]} ${words}`).join(" · "));
   for (const [result, title] of RESULTS) {
     const own = tickets.filter((each) => each.result === result);
     if (own.length) console.log(`\n${title} (${own.length})`);
     for (const { ref, title: name, why, path, untested, currentValues } of own) {
       console.log(`  ${ref}  ${name}`);
-      if (result === "same") continue;
-      if (result !== "not_testable" && path.length) console.log(`    ${[...path.map(({ stage }) => stage.name), ...(path.at(-1)!.to ? [path.at(-1)!.to!.name] : [])].join(" -> ")}`);
-      if (result !== "not_testable" || untested.length === 0) console.log(`    ${why}`);
-      for (const { message } of untested) console.log(`    ${result === "not_testable" ? "" : "not testable: "}${message}`);
+      const stages = [...path.map(({ stage, recorded }) => `${stage.name}${recorded ? "" : " (assumed)"}`), ...(path.at(-1)?.to ? [path.at(-1)!.to!.name] : [])];
+      if ((result === "different" || result === "refused") && stages.length) console.log(`    ${stages.join(" -> ")}`);
+      if (why && (result !== "not_testable" || untested.length === 0)) console.log(`    ${why}`);
+      for (const message of new Set(untested.map((each) => each.message))) console.log(`    ${result === "not_testable" ? "" : "not testable: "}${message}`);
       for (const { stage, of, anyOf } of currentValues) console.log(`    current value only: the ${of === "kind" ? "task type" : of} asked for at ${stage.name} (${anyOf.join(", ")}) is what the ticket has now`);
     }
   }
