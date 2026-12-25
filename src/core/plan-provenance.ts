@@ -6,9 +6,11 @@
  * written once, in the record's own create, so the operation that makes the record carries its
  * provenance to every device, and a device that hydrates it later reads the same thing.
  *
- * - A scaffolded task: `origin_kind` {@link SCAFFOLD_ORIGIN_KIND}, `origin_id` `<idea id>/<row id>`.
- *   Its id follows from the same pair (`scaffoldTaskId`), so two devices scaffolding one idea
- *   offline write one identical create, and the origin never contends with another record's.
+ * - A scaffolded task: `origin_kind` {@link SCAFFOLD_ORIGIN_KIND}, `origin_id` `<idea id>/<row id>`,
+ *   and `#g<n>` after it once the idea's scaffold was undone n times (`unscaffold.ts`).
+ *   Its id follows from the same origin (`scaffoldTaskId`), so two devices scaffolding one idea
+ *   offline write one identical create, and the origin never contends with another record's: nor
+ *   does a task made again with the voided one an earlier scaffold made from the same row.
  * - A sparked idea: `origin_kind` {@link SPARKED_ORIGIN_KIND}, `origin_id` `<ticket id>/<idea id>`,
  *   unique by construction, so one ticket may spark any number of ideas.
  *
@@ -23,20 +25,25 @@ import { visibleSql } from "./visibility.js";
 export const SCAFFOLD_ORIGIN_KIND = "plan-row";
 export const SPARKED_ORIGIN_KIND = "sparked";
 
+/** Nothing for the first scaffold, whose ids and origins read as they did before an idea counted them. */
+const generationMark = (generation: number | null): string => (generation !== null && generation > 0 ? `#g${generation}` : "");
+
 /**
- * The task Scaffold makes from a breakdown row has an id that follows from the idea's and the
- * row's, the same on every device: two devices scaffolding one idea offline create the same
- * records, and sync merges them as one (design/plan.md, "Scaffold").
+ * The task Scaffold makes from a breakdown row has an id that follows from the idea's, the row's
+ * and how often the idea's scaffold was undone (`issues.scaffold_generation`), the same on every
+ * device: two devices scaffolding one idea offline create the same records, and sync merges them
+ * as one (design/plan.md, "Scaffold"). The generation is not optional: a caller that left it out
+ * would look for the voided tasks of an earlier scaffold.
  */
-export function scaffoldTaskId(ideaId: string, rowId: string): string {
-  const hex = createHash("sha256").update(`staple:plan-scaffold:${ideaId}:${rowId}`).digest("hex");
+export function scaffoldTaskId(ideaId: string, rowId: string, generation: number | null): string {
+  const hex = createHash("sha256").update(`staple:plan-scaffold:${ideaId}:${rowId}${generationMark(generation)}`).digest("hex");
   const variant = ((parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-${variant}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-/** The scaffolded task's origin id, `<idea id>/<row id>`. */
-export function scaffoldOriginId(ideaId: string, rowId: string): string {
-  return `${ideaId}/${rowId}`;
+/** The scaffolded task's origin id, `<idea id>/<row id>`, with `#g<n>` from the idea's second scaffold on. */
+export function scaffoldOriginId(ideaId: string, rowId: string, generation: number | null): string {
+  return `${ideaId}/${rowId}${generationMark(generation)}`;
 }
 
 /**
@@ -129,11 +136,12 @@ function ticketNumberOf(row: RecordRow): string | null {
   return isIdeaNumber(row.identifier) || row.identifier === row.id ? null : row.identifier;
 }
 
-/** Split `<a>/<b>`; null when it is not one. */
+/** Split `<a>/<b>`, a scaffold's `#g<n>` left out of `<b>`; null when it is not one. */
 function pair(originId: string | null): [string, string] | null {
   if (originId === null) return null;
-  const at = originId.indexOf("/");
-  return at > 0 && at < originId.length - 1 ? [originId.slice(0, at), originId.slice(at + 1)] : null;
+  const named = originId.replace(/#g\d+$/, "");
+  const at = named.indexOf("/");
+  return at > 0 && at < named.length - 1 ? [named.slice(0, at), named.slice(at + 1)] : null;
 }
 
 function rowKeyOf(db: DatabaseSync, ideaId: string, rowId: string): string | null {
@@ -161,7 +169,8 @@ export function scaffoldedFromOf(db: DatabaseSync, issue: OriginRow, options: { 
     if (both) [ideaId, rowId] = both;
   } else if (issue.origin_kind === "manual" && issue.parent_id !== null) {
     const rows = db.prepare("SELECT row_id FROM plan_rows WHERE idea_id = ?").all(issue.parent_id) as Array<{ row_id: string }>;
-    const match = rows.find((row) => scaffoldTaskId(issue.parent_id!, row.row_id) === issue.id);
+    // Such a build knew one scaffold only, the first.
+    const match = rows.find((row) => scaffoldTaskId(issue.parent_id!, row.row_id, 0) === issue.id);
     if (match) [ideaId, rowId] = [issue.parent_id, match.row_id];
   }
   if (ideaId === null || rowId === null) return null;

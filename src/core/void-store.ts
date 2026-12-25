@@ -160,6 +160,19 @@ const FOREIGN_DEPENDENTS = `SELECT f.other_issue_id AS id, i.identifier FROM for
   UNION SELECT l.issue_id, m.identifier FROM milestone_checkpoint_links l JOIN issues m ON m.id = l.milestone_id
     WHERE l.repository_id = :own AND l.issue_id IN (SELECT value FROM json_each(:ids)) ORDER BY 2`;
 
+/** Everything one void takes, read before any of it is written ({@link VoidStore.gather}). */
+export interface VoidSet {
+  rows: Row[];
+  /** Records that stay, and leave only the tracker's dependencies and lists. */
+  leaving: Row[];
+  priors: Map<string, VoidPrior>;
+  /** `rows` as a preview shows them, in the same order. */
+  records: VoidedRecord[];
+  blockers: VoidPreview["blockers"];
+  removes: string[];
+  fingerprint: string;
+}
+
 /** What the guards read of the whole subtree at once ({@link VoidStore.problems}). */
 interface Evidence {
   /** The live run holding each issue. */
@@ -208,46 +221,64 @@ export class VoidStore {
           { fingerprint: preview.fingerprint },
         );
       }
-      this.write(planned, reason, actor, options.person);
+      this.write(planned.set, preview.root, reason, actor, options.person);
       const { blockers: _none, fingerprint: _shown, ...voided } = preview;
-      return { result: { ...voided, reason, warnings: [] as string[] }, held: planned.priors };
+      return { result: { ...voided, reason, warnings: [] as string[] }, held: planned.set };
     });
-    for (const [id, { crossLinks }] of held) {
-      for (const link of crossLinks ?? []) this.crossLink("remove", id, link, result.warnings);
-    }
+    this.cutCrossLinks(held, result.warnings);
     return result;
   }
 
+  /** Take what a set held out of this machine's hub, once the workspace's own write is in. Best effort: what failed is said in `warnings`. */
+  cutCrossLinks(set: VoidSet, warnings: string[]): void {
+    for (const [id, { crossLinks }] of set.priors) {
+      // A record that went back to its idea number is named in the hub by the one it had.
+      const own = [...set.rows, ...set.leaving].find((row) => row.id === id)!.identifier;
+      for (const link of crossLinks ?? []) this.crossLink("remove", own, link, warnings);
+    }
+  }
+
   /** Read everything a void of this record touches: its rows, what names them, and why it may not. */
-  private plan(rootId: string): { rows: Row[]; priors: Map<string, VoidPrior>; preview: VoidPreview } {
-    const rows = this.subtree(rootId, (row) => row.voided_at === null);
-    const root = rows[0]!;
-    const priors = this.holdings(rows);
+  private plan(rootId: string): { set: VoidSet; preview: VoidPreview } {
+    const set = this.gather([rootId]);
+    const root = set.rows[0]!;
+    const { records, blockers, removes, fingerprint } = set;
+    return { set, preview: { root: { id: root.id, identifier: root.identifier, title: root.title, kind: root.kind }, records, blockers, removes, fingerprint } };
+  }
+
+  /**
+   * Everything a void of these records, each with everything under it, touches. `leaving` are
+   * records that stay, and only give up what names them in the tracker: an epic that goes back to
+   * being an idea (`unscaffold.ts`), which waits on nothing and is in no queue or milestone.
+   */
+  gather(ids: readonly string[], leaving: readonly string[] = []): VoidSet {
+    const rows = this.subtree(ids, (row) => row.voided_at === null);
+    const going = leaving.map((id) => this.row(id)!);
+    const priors = this.holdings([...rows, ...going]);
+    // An idea keeps its place in the plan.
+    for (const row of going) delete priors.get(row.id)!.plan;
     const records = rows.map((row) => ({ id: row.id, identifier: row.identifier, title: row.title, kind: row.kind, from: row.status, to: this.voidedStatus(row) }));
     // Everything under it is asked, what was voided on its own before and the work under that included:
     // it keeps its own void, but somebody at work there is at work under this record all the same.
-    const under = this.subtree(rootId, () => true);
-    const evidence = this.evidence(under.map((row) => row.id));
-    const blockers = under
-      .map((row) => ({ identifier: row.identifier, title: row.title, problems: this.problems(row, evidence) }))
-      .filter((entry) => entry.problems.length > 0);
+    const under = this.subtree(ids, () => true);
+    const evidence = this.evidence([...under, ...going].map((row) => row.id));
+    const blockers = [
+      ...going.map((row) => ({ identifier: row.identifier, title: row.title, problems: this.problems(row, evidence, { leaving: true }) })),
+      ...under.map((row) => ({ identifier: row.identifier, title: row.title, problems: this.problems(row, evidence) })),
+    ].filter((entry) => entry.problems.length > 0);
     const fingerprint = createHash("sha256")
       .update(JSON.stringify([rows.map((row) => [row.id, row.parent_id, row.status_version]), [...priors]]))
       .digest("hex")
       .slice(0, 16);
-    return {
-      rows,
-      priors,
-      preview: { root: { id: root.id, identifier: root.identifier, title: root.title, kind: root.kind }, records, blockers, removes: this.removals(rows, priors), fingerprint },
-    };
+    return { rows, leaving: going, priors, records, blockers, removes: this.removals([...rows, ...going], priors), fingerprint };
   }
 
-  /** A record and everything under it that `take` accepts, a parent before its children. A row it refuses keeps its subtree. */
-  private subtree(rootId: string, take: (row: Row) => boolean): Row[] {
+  /** These records and everything under them that `take` accepts, a parent before its children. A row it refuses keeps its subtree. */
+  private subtree(ids: readonly string[], take: (row: Row) => boolean): Row[] {
     const children = this.store.stmt("SELECT * FROM issues WHERE parent_id = ? ORDER BY created_at, rowid");
     const rows: Row[] = [];
     const seen = new Set<string>();
-    let level = [this.store.stmt("SELECT * FROM issues WHERE id = ?").get(rootId) as unknown as Row];
+    let level = ids.map((id) => this.row(id)!);
     for (let depth = 0; level.length > 0 && depth <= MAX_TREE_DEPTH; depth += 1) {
       const taken = level.filter((row) => !seen.has(row.id) && take(row));
       for (const row of taken) seen.add(row.id);
@@ -294,8 +325,12 @@ export class VoidStore {
     return out;
   }
 
-  /** Why one record may not be voided, each as a clause; empty when it may. */
-  private problems(row: Row, { runs, branches, dependents }: Evidence): string[] {
+  /**
+   * Why one record may not be voided, each as a clause; empty when it may. One that is `leaving`
+   * (an epic going back to being an idea) may link an external issue, as an idea may, and what
+   * derivation says of the work under it is asked of that work.
+   */
+  private problems(row: Row, { runs, branches, dependents }: Evidence, { leaving = false }: { leaving?: boolean } = {}): string[] {
     const problems: string[] = [];
     if (this.store.isHorizon(row.id)) problems.push("is a horizon (a person removes it in the plan)");
     else if (row.kind === "milestone") problems.push("is a milestone (cancel it instead)");
@@ -307,9 +342,11 @@ export class VoidStore {
       if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
     } else if (row.checkout_agent !== null) problems.push(`is checked out by ${row.checkout_agent}`);
     else if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
-    if (category === "done") problems.push(`is ${row.status}`);
+    if (leaving && row.derived_status === row.status) {
+      // A report about its children, who answer for themselves.
+    } else if (category === "done") problems.push(`is ${row.status}`);
     else if (category === "active" || category === "review") problems.push(`was started (it is ${row.status})`);
-    else if (row.started_at !== null) problems.push(`was started on ${row.started_at.slice(0, 10)}`);
+    else if (row.started_at !== null && !leaving) problems.push(`was started on ${row.started_at.slice(0, 10)}`);
     if (row.gate_state === "pending") problems.push(`is parked behind a review gate${row.gate_owner ? ` awaiting ${row.gate_owner}` : ""}`);
     else if (row.gate_state === "changes_requested") problems.push("has a review gate that asked for changes");
     const attempt = this.store.stmt("SELECT agent FROM attempts WHERE issue_id = ? AND state <> 'ended' LIMIT 1").get(row.id) as { agent: string } | undefined;
@@ -320,7 +357,7 @@ export class VoidStore {
     if (branch !== undefined) problems.push(`has work on branch ${branch}`);
     const linked = this.store.stmt(`SELECT r.display_key AS key FROM external_links l JOIN external_resources r ON r.id = l.resource_id
         WHERE l.issue_id = ? ORDER BY l.position, l.created_at`).all(row.id) as Array<{ key: string }>;
-    if (linked.length > 0) problems.push(`is linked to ${linked.map((link) => link.key).join(", ")} (unlink it first)`);
+    if (linked.length > 0 && !leaving) problems.push(`is linked to ${linked.map((link) => link.key).join(", ")} (unlink it first)`);
     if (row.source !== null || this.db.prepare(TYPED_DEPENDENCY).get({ id: row.id }) !== undefined) {
       problems.push("is part of an agreement with other work (remove its source or typed dependency first)");
     }
@@ -399,11 +436,11 @@ export class VoidStore {
     return out;
   }
 
-  private write({ rows, priors, preview }: { rows: Row[]; priors: Map<string, VoidPrior>; preview: VoidPreview }, reason: string, actor: string | null, person: PersonDecision): void {
+  /** Void a gathered set under one root, which the restore of any of it names. The workspace's own write; {@link cutCrossLinks} is the hub's. */
+  write({ rows, leaving, priors, records }: VoidSet, root: { id: string; identifier: string }, reason: string, actor: string | null, person: PersonDecision): void {
     const now = this.store.journal.mutationAt();
-    const { root } = preview;
     rows.forEach((row, index) => {
-      const { from, to } = preview.records[index]!;
+      const { from, to } = records[index]!;
       const moved = from !== to;
       this.update(
         row.id,
@@ -421,15 +458,16 @@ export class VoidStore {
       this.emit("issue_voided", row.id, actor, { identifier: row.identifier, from, to, reason, root: root.identifier, rootId: root.id, via: person.via });
     });
     const ids = new Set(rows.map((row) => row.id));
-    this.store.queue().withdraw(ids, actor);
+    this.store.queue().withdraw(new Set([...ids, ...leaving.map((row) => row.id)]), actor);
     const drop = this.store.stmt("DELETE FROM relations WHERE blocker_id = ? AND blocked_id = ? AND type = 'blocks'");
     const edges = [...priors.values()].flatMap((prior) => prior.edges ?? []);
     for (const edge of edges) drop.run(edge.blocker, edge.blocked);
     this.blockersMoved(edges, actor);
     this.store.milestones().withdraw(pick(priors, "milestones"), actor);
     this.store.plan().withdraw(pick(priors, "plan"), actor);
-    const parentId = rows[0]!.parent_id;
-    if (parentId !== null) this.seam.childLeft(parentId, root.identifier, actor);
+    // An idea derives nothing from what is under it.
+    const parents = new Set([...rows, ...leaving].map((row) => row.parent_id).filter((id): id is string => id !== null && !ids.has(id)));
+    for (const parentId of parents) if (this.row(parentId)!.kind !== IDEA_KIND) this.seam.childLeft(parentId, root.identifier, actor);
   }
 
   /** Each issue whose blocker set these edges changed says so once. */
@@ -448,9 +486,16 @@ export class VoidStore {
       const id = this.seam.target(ref);
       this.store.assertLabFlag("retraction");
       const root = this.row(id)!;
-      if (root.voided_at === null) throw new StapleError("validation", `${root.identifier} "${root.title}" is not voided; there is nothing to restore.`, { identifier: root.identifier });
+      if (root.voided_at === null) {
+        const undone = this.store.stmt("SELECT 1 AS hit FROM issues WHERE void_root = ? AND id <> ? LIMIT 1").get(root.id, root.id) !== undefined;
+        throw new StapleError(
+          "validation",
+          `${root.identifier} "${root.title}" is not voided; there is nothing to restore.${undone ? " Its scaffold was undone, and the tasks that voided do not come back: scaffold it again to make them afresh from its breakdown." : ""}`,
+          { identifier: root.identifier },
+        );
+      }
       if (!options.person) throw personOnly("Restoring a voided record", `staple void restore ${ref.trim()} --person`);
-      const rows = this.subtree(id, (row) => row.voided_at !== null && row.void_root === root.void_root);
+      const rows = this.subtree([id], (row) => row.voided_at !== null && row.void_root === root.void_root);
       this.assertRestorable(root, rows);
       const notes: string[] = [];
       const priors = new Map(rows.map((row) => [row.id, priorOf(row)]));
@@ -462,7 +507,7 @@ export class VoidStore {
       return { result: { root: { id: root.id, identifier: root.identifier, title: root.title, kind: root.kind }, records, notes }, held: priors };
     });
     for (const [id, prior] of held) {
-      for (const link of prior?.crossLinks ?? []) this.crossLink("add", id, link, result.notes);
+      for (const link of prior?.crossLinks ?? []) this.crossLink("add", this.store.getIssue(id).identifier, link, result.notes);
     }
     return result;
   }
@@ -494,7 +539,7 @@ export class VoidStore {
       if (scaffoldGenerationOf(row.origin_id) === (now ?? 0)) continue;
       throw new StapleError(
         "validation",
-        `${row.identifier} "${row.title}" was made by a scaffold of "${from.title}" that has been undone since. Scaffold it again instead: that makes the task afresh from its breakdown.`,
+        `${row.identifier} "${row.title}" was made by a scaffold of "${from.title}" that has been undone since. Scaffold ${from.identifier ?? from.ideaNumber ?? "the idea"} again instead: that makes the task afresh from its breakdown.`,
         { identifier: row.identifier, ideaId: from.ideaId },
       );
     }
@@ -636,8 +681,7 @@ export class VoidStore {
   }
 
   /** One hub link removed or added again. The hub is best effort: what fails is said, never thrown. */
-  private crossLink(verb: "remove" | "add", id: string, link: CrossEnd, notes: string[]): void {
-    const own = this.store.getIssue(id).identifier;
+  private crossLink(verb: "remove" | "add", own: string, link: CrossEnd, notes: string[]): void {
     const [blocker, blocked] = link.end === "blocker" ? [own, link.other] : [link.other, own];
     try {
       const hub = Hub.open();
