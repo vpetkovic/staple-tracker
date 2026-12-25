@@ -7,6 +7,7 @@ import { ArrowLeft, ArrowUpRight, CloudDownload, Workflow, XIcon } from "lucide-
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useCallback, useMemo, useState } from "react";
 import type { FlowTicket, FlowTrail as Trail } from "../../../../../core/flow-tickets";
+import { STAPLE_DEFAULT_FLOW_ID } from "../../../../../core/flows/staple-default";
 import { BottomSheet } from "@/components/nav/BottomSheet";
 import { EmptyState, ProblemState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
@@ -44,9 +45,10 @@ export function FlowModal({ workspace, issueRef, open, onClose, onRefocus }: Flo
   const session = useSession();
   const desk = useIsDesk();
   const { version } = session;
-  const trail = useTrail(workspace, issueRef, version, elsewhere);
+  // Closed, it only fades: what it read stays, and nothing is read again.
+  const trail = useTrail(workspace, issueRef, version, elsewhere, !open);
   const flowId = trail.data?.flow.id ?? "";
-  const read = useResource((signal) => getFlowTickets(workspace, flowId, undefined, signal), [workspace, flowId, version], elsewhere, `${workspace}/${flowId}`, !flowId, { stable: true });
+  const read = useResource((signal) => getFlowTickets(workspace, flowId, undefined, signal), [workspace, flowId, version], elsewhere, `${workspace}/${flowId}`, !open || !flowId, { stable: true });
   const ticket = trail.data?.ticket ?? null;
   // The list of a flow and the trail are two reads: the ticket itself is on the diagram from the first.
   const tickets = useMemo(() => (ticket ? [ticket, ...(read.data?.tickets ?? []).filter((each) => each.ref !== ticket.ref)] : []), [ticket, read.data]);
@@ -55,7 +57,7 @@ export function FlowModal({ workspace, issueRef, open, onClose, onRefocus }: Flo
     whenHistoryIsFree(() => session.open(workspace, issueRef));
   }, [onClose, session, workspace, issueRef]);
   const Form = desk ? DeskModal : PhoneSheet;
-  return <Form trail={trail} tickets={tickets} workspace={workspace} issueRef={issueRef} open={open} onClose={onClose} onRefocus={onRefocus} onOpenTicket={openTicket} onOpenFlows={() => openInFlows(session, { workspace, flow: flowId, ticket: issueRef })} onChanged={() => void session.refresh()} />;
+  return <Form trail={trail} tickets={tickets} workspace={workspace} issueRef={issueRef} open={open} onClose={onClose} onRefocus={onRefocus} onOpenTicket={openTicket} onOpenFlows={flowId === STAPLE_DEFAULT_FLOW_ID ? undefined : () => openInFlows(session, { workspace, flow: flowId, ticket: issueRef })} onChanged={() => void session.refresh()} />;
 }
 
 interface FormProps {
@@ -67,7 +69,8 @@ interface FormProps {
   onClose: () => void;
   onRefocus: (event: Event) => void;
   onOpenTicket: () => void;
-  onOpenFlows: () => void;
+  /** Absent for a ticket on Staple's own flow, whose page lists none. */
+  onOpenFlows?: () => void;
   onChanged: () => void;
 }
 
@@ -106,7 +109,7 @@ function DeskModal({ trail, tickets, workspace, issueRef, open, onClose, onRefoc
             <footer className="flex min-h-14 shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t px-5 py-2.5">
               <div className="min-w-0 flex-1">{data.move ? <MoveLine key={data.ticket.stateVersion} inline trail={data} workspace={workspace} onChanged={onChanged} /> : null}</div>
               <div className="flex shrink-0 items-center gap-2">
-                <Button size="sm" variant="ghost" onClick={onOpenFlows}><ArrowUpRight aria-hidden />Open in Flows</Button>
+                {onOpenFlows ? <Button size="sm" variant="ghost" onClick={onOpenFlows}><ArrowUpRight aria-hidden />Open in Flows</Button> : null}
                 <Button size="sm" variant="outline" onClick={onOpenTicket}>Open ticket</Button>
               </div>
             </footer>
@@ -138,19 +141,19 @@ function PhoneSheet({ trail, tickets, workspace, issueRef, open, onClose, onRefo
       >
         <div className="-mx-2"><TicketView phone trail={trail} workspace={workspace} now={now} onOpenDiagram={flow ? () => setDrawn(true) : undefined} onOpenTicket={onOpenTicket} onChanged={onChanged} /></div>
       </BottomSheet>
-      {data && flow ? <DiagramScreen trail={data} flow={flow} tickets={tickets} now={now} open={open && drawn} onBack={() => setDrawn(false)} onClose={() => { setDrawn(false); onClose(); }} /> : null}
+      {data && flow && open && drawn ? <DiagramScreen trail={data} flow={flow} tickets={tickets} now={now} onBack={() => setDrawn(false)} onClose={() => { setDrawn(false); onClose(); }} /> : null}
     </>
   );
 }
 
 /** The diagram, as wide as the phone and at its own size, over the stage in view: the ticket's, until another is tapped. */
-function DiagramScreen({ trail: { ticket, flow: { name }, steps, gates }, flow, tickets, now, open, onBack, onClose }: { trail: Trail; flow: NonNullable<ReturnType<typeof readFlow>>; tickets: readonly FlowTicket[]; now: number; open: boolean; onBack: () => void; onClose: () => void }) {
+function DiagramScreen({ trail: { ticket, flow: { name }, steps, gates }, flow, tickets, now, onBack, onClose }: { trail: Trail; flow: NonNullable<ReturnType<typeof readFlow>>; tickets: readonly FlowTicket[]; now: number; onBack: () => void; onClose: () => void }) {
   const [tapped, setTapped] = useState<string | null>(null);
-  useBackToClose(open, onBack);
+  useBackToClose(true, onBack);
   const stage = flow.stages.find(({ id }) => id === (tapped ?? ticket.stage.id));
   const button = "flex size-11 shrink-0 items-center justify-center rounded-full text-text-secondary hover:bg-surface-hover focus-ring";
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={(next) => !next && onBack()}>
+    <DialogPrimitive.Root open onOpenChange={(next) => !next && onBack()}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Content data-flow-diagram-screen="" className="fixed inset-0 z-50 flex flex-col bg-surface-overlay pt-[env(safe-area-inset-top)] text-popover-foreground outline-none">
           <header className="flex h-12 shrink-0 items-center gap-1 border-b px-1">

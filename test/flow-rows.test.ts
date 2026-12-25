@@ -84,6 +84,9 @@ describe("which rows wear a cue", () => {
     const id = claim("Before any flow");
     expect(stapleTrail(store, id)).toBeNull();
     expect(stapleTrail(store, id, "every")).toMatchObject({ ticket: { title: "Before any flow", state: "working" }, flow: { id: "staple-default" }, steps: [], gates: null, move: null });
+    // One worked through the tickets under it wears none.
+    store.createIssue({ title: "Under it", parent: id });
+    expect([rowFlows(store, "every").has(id), stapleTrail(store, id, "every")]).toEqual([false, null]);
     publish(oneLine);
     expect(stapleTrail(store, claim("On it"), "every")).toBeNull();
   });
@@ -145,11 +148,26 @@ it("is on the list's rows that have one, and nowhere on the others", async () =>
   const ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   try {
-    const response = await fetch(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/api/issues?ws=orchard`, { headers: { "x-staple-token": ui.token } });
+    const url = `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/api/issues?ws=orchard`;
+    const response = await fetch(url, { headers: { "x-staple-token": ui.token } });
     const rows = (await response.json()) as Array<{ issue: { title: string }; flow?: RowFlow }>;
     const row = (title: string) => rows.find(({ issue }) => issue.title === title)!;
     expect(row("On it").flow).toMatchObject({ id: flow, stage: { name: "Build" } });
     expect(row("Before any flow")).not.toHaveProperty("flow");
+
+    // The whole list costs the same statements with one ticket on a flow and with six.
+    const list = async () => {
+      const spies = (["get", "all"] as const).map((method) => vi.spyOn(StatementSync.prototype, method));
+      await (await fetch(url, { headers: { "x-staple-token": ui.token } })).json();
+      const calls = spies.reduce((sum, spy) => sum + spy.mock.calls.length, 0);
+      vi.restoreAllMocks();
+      return calls;
+    };
+    await list();
+    const one = await list();
+    for (const title of ["Two", "Three", "Four", "Five", "Six"]) claim(title, orchard);
+    await list();
+    expect(await list()).toBe(one);
   } finally {
     ui.close();
     orchard.db.close();

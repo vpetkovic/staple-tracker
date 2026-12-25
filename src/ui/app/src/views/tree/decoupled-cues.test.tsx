@@ -127,7 +127,11 @@ describe("the two axes on a row", () => {
   it("carries the fields through the list, and adds no key to a row without them", () => {
     expect(flatRow(both).milestones).toEqual([launch, demo]);
     expect("milestones" in flatRow(classic(row({}), now))).toBe(false);
-    expect("flowStage" in flatRow(classic(row({}), now))).toBe(false);
+    expect("flow" in flatRow(classic(row({}), now))).toBe(false);
+    // The place in a flow is carried on its own, with the experiment off too.
+    const flow = { id: "f1", name: "Build and review", stages: ["Build"], state: "working", stage: { id: "build", name: "Build", kind: "agent" }, place: { index: 1, count: 1 }, round: 1, cap: 3, version: { id: "v1", number: 1 }, newer: null, heldBy: "claude", waitsOn: null } as const;
+    const placed = buildList([{ ...classic(row({}), now), flow }], "none", { isExpanded: () => true, showResolved: true });
+    expect(placed.kind === "flat" ? placed.rows[0]!.flow : null).toEqual(flow);
     const shape = buildList([both], "none", { isExpanded: () => true, showResolved: true });
     expect(shape.kind === "flat" ? shape.rows[0]!.milestones : null).toEqual([launch, demo]);
   });

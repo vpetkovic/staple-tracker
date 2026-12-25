@@ -4,6 +4,7 @@
  */
 import { Info } from "lucide-react";
 import type { RowFlow } from "../../../../../core/flow-rows";
+import { STAPLE_DEFAULT_FLOW_ID } from "../../../../../core/flows/staple-default";
 import { useNow } from "@/detail/parts/RelativeTime";
 import { openInFlows } from "@/lib/open-in-flows";
 import { useSession } from "@/lib/session";
@@ -21,6 +22,8 @@ export function FlowCard({ flow, workspace, issueRef, onClose }: { flow: RowFlow
   const { data, error } = useTrail(workspace, issueRef, session.version, elsewhere);
   const place = placeWords(flow);
   const gates = data?.gates ?? [];
+  // Staple's own flow keeps no place for its tickets, so its page lists none.
+  const staples = flow.id === STAPLE_DEFAULT_FLOW_ID;
   return (
     <div className="flex flex-col gap-3" data-flow-card={issueRef}>
       <div className="flex items-baseline justify-between gap-3">
@@ -40,7 +43,7 @@ export function FlowCard({ flow, workspace, issueRef, onClose }: { flow: RowFlow
       <div className="-mx-3 flex flex-col gap-2 border-t px-3 pt-3 text-label">
         <p className="m-0 wrap-anywhere text-text-secondary">{[standingWords({ ...flow, since: data?.ticket.since ?? null }, now, flow.state === "working" || flow.state === "waiting" ? " in this stage" : ""), roundWords(flow)].filter(Boolean).join(" · ")}</p>
         <p className="m-0 flex items-center justify-between gap-3">
-          <button type="button" className="focus-ring min-h-0 rounded-sm text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground" onClick={() => { onClose(); openInFlows(session, { workspace, flow: flow.id, ticket: issueRef }); }}>Open in Flows</button>
+          <button type="button" className="focus-ring min-h-0 rounded-sm text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground" onClick={() => { onClose(); if (staples) session.open(workspace, issueRef); else openInFlows(session, { workspace, flow: flow.id, ticket: issueRef }); }}>{staples ? "Open ticket" : "Open in Flows"}</button>
           <span className="text-text-tertiary">Click the stage for the diagram</span>
         </p>
       </div>

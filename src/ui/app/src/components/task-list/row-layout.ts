@@ -36,8 +36,8 @@ export type RowDrop =
   /** Label names: pills become colour dots. */
   | "labelNames"
   /**
-   * The stage's name in the flow cue, and the version of a ticket on an older one. The track of stages
-   * and the round never drop: at 480 the cue has the slot the PR badge gives up.
+   * The stage's name in the flow cue. A crowded row above this rung gives it up too (desktop-row.css).
+   * The track of stages and the round never drop: at 480 the cue has the slot the PR badge gives up.
    */
   | "stageName"
   /** The worklog freshness cue. */
