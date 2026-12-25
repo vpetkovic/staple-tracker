@@ -124,7 +124,9 @@ describe("a mistake on every surface", () => {
     const poll = async () => (JSON.parse(await http("/api/poll")) as { fingerprint: string }).fingerprint;
     const about = async () => ((await mcp.call("show_about", { ws: WS })).structuredContent as { workspace: { total: number } }).workspace.total;
     const ids = async () => (JSON.parse(await http(`/api/search?q=${MARK}`)) as { ids: string[] }).ids.length;
-    const was = { poll: await poll(), about: await about(), ids: await ids() };
+    // Past the connection's own counters and the newest event: how many records a page shows.
+    const shown = async () => Number(/db\d+:\d+:\d+:(\d+):/.exec(await poll())![1]);
+    const was = { shown: await shown(), poll: await poll(), about: await about(), ids: await ids() };
     expect(was.ids).toBeGreaterThan(0);
 
     voidMistakes();
@@ -137,6 +139,7 @@ describe("a mistake on every surface", () => {
       expect(await about()).toBe(was.about - 3);
     }
     expect(await poll()).not.toBe(was.poll);
+    expect(await shown()).toBe(was.shown - 4);
 
     // The feeds keep the void, which says to drop it, and nothing else of it.
     const kinds = (events: Array<{ kind: string; issueId: string | null }>) => [...new Set(events.filter((event) => event.issueId === store.getIssue(made.child).id).map((event) => event.kind))];
@@ -155,6 +158,9 @@ describe("a mistake on every surface", () => {
     for (const args of [["ls", "--voided"], ["ls", "--voided", "--kind", "task"], ["tree", "--voided"], ["tree", made.parent, "--voided"], ["board", "--voided"]]) {
       expect(await cli(...args), args.join(" ")).toMatch(said);
     }
+    // Asked of one record, it answers for that record.
+    expect(await cli("tree", made.kept, "--voided")).toMatch(new RegExp(`Kept\\n\\(nothing is voided\\)\\n$`));
+    expect(await cli("tree", made.parent, "--voided")).not.toContain("nothing is voided");
     const listed = JSON.parse(await cli("ls", "--voided", "--json")) as Array<{ title: string; voided: unknown }>;
     expect(listed.map((issue) => issue.title).sort()).toEqual([`${MARK} epic`, `${MARK} finding`, `${MARK} idea`, `${MARK} task`]);
     for (const issue of listed) expect(issue.voided).toMatchObject({ by: VP, reason: "scaffolded twice" });
@@ -174,7 +180,6 @@ describe("a mistake on every surface", () => {
     // By its own ref it still answers, and says so first.
     expect(await cli("show", made.child)).toContain("VOIDED by");
   }, 60_000);
-});
 
   it("is named by no autopilot run it stopped, on any surface that shows one", async () => {
     store.setSetting("labs.retraction", true, VP, PERSON.person);
@@ -211,3 +216,4 @@ describe("a mistake on every surface", () => {
     // The run is still there to look at, over a record it does not name.
     expect(JSON.parse(await http(`/api/run?id=${id}`))).toMatchObject({ title: "A voided record", issues: [], run: { id, scope: { identifier: null }, stop: { reason: "vp_blocked" } } });
   }, 120_000);
+});
