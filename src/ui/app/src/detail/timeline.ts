@@ -39,6 +39,12 @@ export interface TimelineComment {
   authorType: string;
   body: string;
   createdAt: string;
+  /** Its retry key: a comment with one says who wrote it, a gate decision or a caller. */
+  idempotencyKey?: string | null;
+  /** Set on a retracted comment, shown only when the reader asks for them. */
+  deletedAt?: string | null;
+  retractedBy?: string | null;
+  retractionReason?: string | null;
 }
 
 export interface TimelineEvent {
@@ -86,6 +92,12 @@ export interface TimelineEntry {
   body?: string;
   /** Set on comment entries so the UI can distinguish a human from an agent. */
   authorType?: string;
+  /** Set on comment entries: what a retraction names. */
+  commentId?: string;
+  /** True on a comment with a retry key. Without one, a gate decision may have written it. */
+  keyed?: boolean;
+  /** Set on a retracted comment: who took it out, when and why. */
+  retraction?: { by: string | null; at: string; reason: string | null };
   /** Set on status entries so the rail can borrow --status-task-*. */
   status?: string;
   /** The status a status entry moved FROM, when the event recorded it. */
@@ -220,6 +232,10 @@ export function describeEvent(
       return { kind: "lifecycle", summary: "added it to the queue" };
     case "queue_dequeued":
       return { kind: "lifecycle", summary: "took it off the queue" };
+    case "comment_retracted":
+      return { kind: "lifecycle", summary: "retracted a comment" };
+    case "retraction_restored":
+      return { kind: "lifecycle", summary: asString(payload.commentId) ? "restored a retracted comment" : "restored what was retracted" };
     case "file_attached": {
       const name = asString(payload.filename);
       return { kind: "lifecycle", summary: name ? `attached ${name}` : "attached a file" };
@@ -286,6 +302,9 @@ export function buildTimeline(input: {
       authorType: comment.authorType,
       summary: "commented",
       body: comment.body,
+      commentId: comment.id,
+      ...(comment.idempotencyKey ? { keyed: true } : {}),
+      ...(comment.deletedAt ? { retraction: { by: comment.retractedBy ?? null, at: comment.deletedAt, reason: comment.retractionReason ?? null } } : {}),
       ...(commentMembers.has(comment.id) ? { member: commentMembers.get(comment.id)! } : {}),
       order: 2,
       seq: 0,

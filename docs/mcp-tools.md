@@ -57,6 +57,7 @@ The loop an agent follows, described in
 | `checkpoint` | Write a session's handoff in one call: replace the worklog with `done`, `next` and `filesTouched` as `## Done`, `## Next` and `## Files touched`, and set the branch when `branch` is given. An omitted section is written empty; a second call replaces the first | `staple checkpoint` | yes |
 | `add_comment` | Add a comment | `staple comment` | yes |
 | `list_comments` | A ticket's comments, oldest first | `staple show` | no |
+| `retract_comment` | Take back a comment you wrote that is wrong, with a `reason` ([below](#retract-a-comment)) | `staple comment retract` | yes |
 | `put_document` | Store a plan, worklog or other document on a ticket. `instructions: true` makes it an instruction document for everything beneath the ticket | `staple doc --put` | yes |
 | `get_document` | Read a document, latest or by revision | `staple doc` | no |
 | `list_document_revisions` | Revision history of one document on a ticket, newest revision first | `staple doc --revisions` | no |
@@ -348,7 +349,7 @@ HTML file with nothing to download, shipped inside `staple-cli`. A tool names it
 
 ### Buttons in a view
 
-Approve and Request changes on the ticket card, Approve on the queue view, Approve,
+Approve, Request changes and Restore on the ticket card, Approve on the queue view, Approve,
 Request changes, Comment and Edit in the In this thread card, and Open in Staple's Remember on
 this machine call tools that only a view may call. They declare MCP Apps
 `_meta.ui.visibility: ["app"]`, so a
@@ -361,6 +362,7 @@ tool list.
 | `request_changes_from_view` | Send the gate on `ref` back with the person's note, as that person | the card's and the thread card's Request changes (`view`: `ticket_card` or `thread`) | yes |
 | `comment_from_view` | Comment on `ref` as the person; `idempotency_key` is required, so a retry replays the first comment | the thread card's Comment (`view`: `thread`) | yes |
 | `edit_from_view` | Change the title or description of `ref` as the person, against the values the card showed (`base`) | the thread card's Edit (`view`: `thread`) | yes |
+| `restore_comment` | Bring the retracted comment `comment_id` back as the person | the ticket card's Restore (`view`: `ticket_card`) | yes |
 | `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
 A gate decision may name the gate it saw (`expected_gate_state`, and with it
@@ -377,7 +379,7 @@ that is unset, never under `STAPLE_AGENT`. The comment they write is the person'
 type `user`) and names the view, for example "Approved by Mira Lane from the ticket card.",
 and the `gate_approved` or `gate_changes_requested` event carries `via`. `show_ticket` reports
 the decision as `ticket.decision` (`by`, `via`), and its text says "from the ticket card".
-A comment or an edit has no gate owner to fall back on, so it is refused until `humanName` is
+A comment, an edit or a restored comment has no gate owner to fall back on, so it is refused until `humanName` is
 set; the comment is the person's words as written, and its `comment_added` event, like an edit's
 `issue_edited` event, carries `via`.
 
@@ -387,6 +389,26 @@ itself, with no `via`.
 The client enforces the visibility, not staple: the server cannot tell a view's call from
 an agent's. A client that ignores `visibility` would let an agent call these tools under the
 person's name ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you)).
+
+## Retract a comment
+
+`retract_comment` and `restore_comment` belong to the
+[Retract mistaken output](configuration.md#labs-experiments) experiment, and refuse with
+`feature_off` while it is off. The rules are the CLI's
+([Retract a mistaken comment](cli.md#retract-a-mistaken-comment)): an agent retracts its own
+comment on a ticket it holds, a comment that records a gate decision is refused, and only a
+person restores one. On a ticket that has been through a gate, a comment posted without an
+`idempotency_key` may record a decision, so an agent is refused that one too. An agent that wants a comment back asks the person to run
+`staple comment restore <comment-id> --person` or press **Restore** in the web UI or on the
+ticket card; a client that does not draw the card gets the same instruction in the card's text.
+
+A retracted comment leaves `get_task`, `list_comments`, `list_tasks` with `q`, the ticket and
+progress cards and `thread_snapshot`. In `events_since` its `comment_added` event stays, with
+`preview: null` and `retracted: true`. `get_task` with `retracted: true` adds `retracted.comments`, each with `retractedBy`,
+`retractionReason` and, in `deletedAt`, when. The ticket card counts them and names the newest five without their text.
+`add_comment` with the `idempotency_key` of a comment retracted since answers with that
+comment, `deletedAt` set: it neither comes back nor is posted again. A key starting
+`gate-decision:` is refused: the prefix is reserved for the comment a gate decision writes.
 
 ## Following work in a conversation
 

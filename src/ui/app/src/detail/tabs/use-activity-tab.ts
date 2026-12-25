@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { action, ApiError, getEvents, getRevisions } from "@/lib/api";
-import { WORKLOG_KEY, type DocumentRevision } from "@/lib/types";
+import { labEnabled } from "@/lib/labs";
+import { useSession } from "@/lib/session";
+import { WORKLOG_KEY, type DocumentRevision, type RetractedComment } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { useCommentDraft } from "../drafts";
 import { personActor, useNow } from "../parts";
@@ -10,7 +12,7 @@ import { useActivityOrderPref, useTicketViewState, type ActivityOrder, type Tick
 import { composerCovers, isClear, shouldBringBack } from "./keep-in-view";
 import { onOpenDetailTab, type TabIntent } from "./open-tab";
 import type { TabProps } from "./registry";
-import { commentWrite } from "./writes";
+import { commentWrite, restoreCommentWrite, retractCommentWrite } from "./writes";
 
 type Filter = TicketViewState["activity"]["filter"];
 
@@ -20,6 +22,8 @@ export const ACTIVITY_FILTERS = [
   { id: "status", label: "Status" },
   { id: "docs", label: "Documents and files" },
 ] as const;
+
+const NONE: readonly RetractedComment[] = [];
 
 function category(entry: TimelineEntry): Exclude<Filter, "all"> | null {
   if (entry.kind === "comment") return "comments";
@@ -52,6 +56,10 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
 
   const ref = detail.issue.identifier;
   const now = useNow();
+  const retracted = detail.retracted?.comments ?? NONE;
+  const [showRetracted, setShowRetracted] = useState(false);
+  // The control is gone once nothing is retracted, so the next retraction hides its comment again.
+  if (showRetracted && retracted.length === 0) setShowRetracted(false);
 
   // Both refetch when the issue changes under us: the panel reloads `detail` on every
   // fingerprint change, and comment count / updatedAt move whenever anything here does.
@@ -59,7 +67,7 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
 
   const events = useResource(
     signal => getEvents({ ws: workspace, issue: ref }, signal),
-    [workspace, ref, detail.issue.updatedAt, detail.comments.length, revisionFingerprint],
+    [workspace, ref, detail.issue.updatedAt, detail.comments.length, retracted.length, revisionFingerprint],
     onAuthError,
     scope,
     false,
@@ -96,13 +104,13 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
   const timeline = useMemo(
     () =>
       buildTimeline({
-        comments: detail.comments,
+        comments: showRetracted ? [...detail.comments, ...retracted] : detail.comments,
         events: events.data ?? [],
         revisions: revisions.data ?? [],
         worklogKey: WORKLOG_KEY,
         noun: isIdeaDetail(detail) ? "idea" : "task",
       }),
-    [detail, events.data, revisions.data],
+    [detail, retracted, showRetracted, events.data, revisions.data],
   );
   const counts = useMemo(() => {
     const result = { all: timeline.length, comments: 0, status: 0, docs: 0 };
@@ -126,9 +134,70 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
   return {
     now, days, counts, filter, setFilter, order, setOrder, loading, empty,
     eventsError: events.error, revisionsError: revisions.error,
+    retraction: {
+      count: retracted.length,
+      shown: showRetracted,
+      toggle: () => {
+        holdScroll?.();
+        setShowRetracted((shown) => !shown);
+      },
+      ...useCommentRetraction({ workspace, issueId, gated: detail.gate !== null, onDone: onSent }),
+    },
     composerProps: { workspace, issueId, onSent, tabIntent, clearTabIntent },
   };
 }
+
+/**
+ * A person's Retract and Restore on a comment, offered while the `retraction` experiment is on
+ * in this workspace. Retract asks for a reason first (`pending`); Restore is one click.
+ *
+ * On a task that has been through a gate, a comment with no key may record its decision. The
+ * dialog then says the decision stands (`gateMayStand`) before the write says it was said; the
+ * server refuses one that was not warned (`detail.gateHistory`), which shows the warning too.
+ */
+function useCommentRetraction({ workspace, issueId, gated, onDone }: { workspace: string; issueId: string; gated: boolean; onDone: () => void }) {
+  const enabled = labEnabled(useSession().labs, "retraction", workspace);
+  const [pending, setPending] = useState<TimelineEntry | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [gateMayStand, setGateMayStand] = useState(false);
+
+  const send = async (write: ReturnType<typeof restoreCommentWrite>): Promise<void> => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await action(write.target, write.payload);
+      setPending(null);
+      onDone();
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.detail?.gateHistory === true) setGateMayStand(true);
+      else setError(caught instanceof ApiError ? caught.message : String(caught));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return {
+    enabled,
+    busy,
+    error,
+    pending,
+    gateMayStand,
+    ask: (entry: TimelineEntry) => {
+      setError("");
+      setGateMayStand(gated && !entry.keyed);
+      setPending(entry);
+    },
+    cancel: () => {
+      setError("");
+      setPending(null);
+    },
+    retract: (commentId: string, reason: string) => send(retractCommentWrite(workspace, issueId, commentId, reason, gateMayStand, personActor())),
+    restore: (commentId: string) => send(restoreCommentWrite(workspace, issueId, commentId, personActor())),
+  };
+}
+
+export type CommentRetraction = ReturnType<typeof useActivityTab>["retraction"];
 
 export type ComposerProps = ReturnType<typeof useActivityTab>["composerProps"];
 

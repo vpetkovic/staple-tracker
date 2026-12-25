@@ -1264,6 +1264,7 @@ Tasks
               --mine: in a shared workspace, leave out work assigned to another
               member (yours, unassigned and agents' stay) and say how much it hid
   show <ref> [--comments-before N]      context with the newest 20 comments or an earlier page
+              [--retracted]             and what was retracted on it: who, when and why
   tree [ref]                            subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
               of each named issue, side by side, with no tree dump: every planned
@@ -1405,6 +1406,10 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
                                         sync a dependency in the consumer workspace
                                         [--check | --remove | --replace <old-type>]
   comment <ref> <text> [--author A]
+  comment retract <comment-id> --reason R [--person]
+              hide a mistaken comment from what agents read, keeping it in the history:
+              your own, on a ticket you hold; any comment with --person
+  comment restore <comment-id> --person  bring a retracted comment back
 
 Approval gates
   gate check <ref> [--blocks sources-current,verified-current,checkpoints-met]
@@ -2038,7 +2043,7 @@ async function main() {
     case "show": {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" } },
+        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, retracted: { type: "boolean" } },
       });
       const ref = requireRef(positionals[0], "show");
       const raw = values["comments-before"];
@@ -2052,6 +2057,8 @@ async function main() {
         commentsBefore: raw === undefined ? undefined : Number(raw),
       });
       const dependencies = store.agentContextCoordination(ctx.issue);
+      // Only when asked: what was taken out of the context is not part of it.
+      const retracted = values.retracted ? store.retractedOutput(ctx.issue.id) : null;
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -2088,6 +2095,7 @@ async function main() {
           planSummary: store.planSummary(ctx.issue.id),
           // A parent's pull requests and every descendant's, as get_task carries them; absent on a leaf.
           ...subtreePullRequestsField(store, ctx.issue.id),
+          ...(retracted ? { retracted } : {}),
         });
         break;
       }
@@ -2293,9 +2301,15 @@ async function main() {
         const page = ctx.commentPage;
         console.log(page ? `\ncomments ${page.before + 1}–${page.before + ctx.comments.length} of ${page.total}:` : "\ncomments:");
         if (page?.before) console.log(`  Older comments: rerun with --comments-before ${page.before}`);
+        // The id is what `staple comment retract` takes, so it is worth its width only while that works.
+        const ids = store.labFlagState("retraction").effective;
         for (const c of ctx.comments) {
-          console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType}): ${c.body}`);
+          console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType})${ids ? ` ${c.id}` : ""}: ${c.body}`);
         }
+      }
+      if (retracted) {
+        const { printRetracted } = await import("./commands/comment-retraction.js");
+        printRetracted(retracted);
       }
       break;
     }
@@ -3144,9 +3158,17 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, author: { type: "string" } },
+        options: { ...common, author: { type: "string" }, reason: { type: "string" }, person: { type: "boolean" } },
       });
       const [rawRef, ...body] = positionals;
+      if (rawRef === "retract" || rawRef === "restore") {
+        const { runCommentRetraction } = await import("./commands/comment-retraction.js");
+        runCommentRetraction(rawRef, body, values, agentName(values.author), () => getStore(values).store);
+        break;
+      }
+      if (values.reason !== undefined || values.person) {
+        throw new StapleError("validation", "--reason and --person go with staple comment retract or staple comment restore.");
+      }
       const ref = requireRef(rawRef, "comment");
       const { store } = getStore(values);
       const comment = store.addComment(ref, body.join(" "), agentName(values.author), "user");

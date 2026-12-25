@@ -58,7 +58,7 @@ export interface FeatureOffDetail {
  * command or route (`test/contract-labs-gates.test.ts` checks every entry against them). Add a flag to the registry and its surfaces here.
  */
 const gatedBy: Record<GateSurface, Record<string, string>> = {
-  mcp: { link_tasks: "coordination", relate: "coordination" },
+  mcp: { link_tasks: "coordination", relate: "coordination", retract_comment: "retraction", restore_comment: "retraction" },
   cli: {},
   http: {},
 };
