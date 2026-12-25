@@ -31,6 +31,7 @@ import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } fr
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
 import { visibleSql } from "./core/visibility.js";
+import { shownRun } from "./core/run-references.js";
 import { CRITERION_VERDICTS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
@@ -5270,8 +5271,9 @@ server.registerTool(
   ({ run_id, note, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.stop(run_id ?? runs.liveRunOf(who).id, who, note ?? null);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.stop(run_id ?? runs.liveRunOf(who).id, who, note ?? null));
     }),
 );
 
@@ -5287,8 +5289,9 @@ server.registerTool(
   ({ run_id, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.setState(run_id ?? runs.liveRunOf(who).id, "paused", who);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.setState(run_id ?? runs.liveRunOf(who).id, "paused", who));
     }),
 );
 
@@ -5304,8 +5307,9 @@ server.registerTool(
   ({ run_id, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.setState(run_id ?? runs.liveRunOf(who).id, "active", who);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.setState(run_id ?? runs.liveRunOf(who).id, "active", who));
     }),
 );
 

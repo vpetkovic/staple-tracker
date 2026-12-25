@@ -25,7 +25,8 @@ import type { OverlapPolicy } from "../settings-registry.js";
 import type { WorkspaceStore } from "../store.js";
 import { ticketBranches } from "../ticket-branch.js";
 import { MAX_TREE_DEPTH, StapleError } from "../types.js";
-import { visibleSql } from "../visibility.js";
+import { shownRun } from "../run-references.js";
+import { visibleSql, voidedSql } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
 import { activeDeferralFor, listWorkspaceOverlaps, predictOverlap, type OverlapFile, type OverlapPair, type OverlapTicket, type UncheckedBranch } from "./overlap.js";
 import { resolveGates, type SpeculativeContract } from "./resolver.js";
@@ -514,11 +515,12 @@ function groupView(hub: DatabaseSync | null, stores: readonly MilestoneRunStore[
 
   const ticketsTaken: GroupedTicketTaken[] = entries.flatMap((entry) => {
     const named = new Map((entry.ws.store.db.prepare("SELECT id, title FROM issues WHERE id IN (SELECT value FROM json_each(?))")
-      .all(JSON.stringify(entry.run.tickets.map((ticket) => ticket.issueId))) as Array<{ id: string; title: string }>).map((row) => [row.id, row.title]));
-    return entry.run.tickets.map((ticket) => ({
+      .all(JSON.stringify(tickets.map((ticket) => ticket.issueId))) as Array<{ id: string; title: string }>).map((row) => [row.id, row.title]));
+    return tickets.map((ticket) => ({
       runId: entry.run.id, workspace: ticket.workspace ?? entry.ws.slug, actor: entry.run.actor, issueId: ticket.issueId, identifier: ticket.identifier,
       title: named.get(ticket.issueId) ?? null, outcome: ticket.outcome, takenAt: ticket.takenAt, recordedAt: ticket.recordedAt, speculative: ticket.speculative,
     }));
+    const { tickets } = shownRun(entry.ws.store, entry.run);
   }).sort((a, b) => a.takenAt.localeCompare(b.takenAt) || a.runId.localeCompare(b.runId));
 
   const startedAt = entries.map((entry) => entry.run.startedAt).sort()[0]!;

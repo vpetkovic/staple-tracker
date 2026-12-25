@@ -175,3 +175,39 @@ describe("a mistake on every surface", () => {
     expect(await cli("show", made.child)).toContain("VOIDED by");
   }, 60_000);
 });
+
+  it("is named by no autopilot run it stopped, on any surface that shows one", async () => {
+    store.setSetting("labs.retraction", true, VP, PERSON.person);
+    const run = "zzautopilot";
+    const epic = store.createIssue({ title: `${run} epic`, kind: "epic" });
+    const child = store.createIssue({ title: `${run} task`, parent: epic.id });
+    store.updateIssue(child.id, { status: "blocked", unblockOwner: VP, unblockAction: "decide" }, "agent");
+    const { id } = store.runs().start({ actor: "bot", scope: epic.identifier });
+    expect(store.runs().continue({ actor: "bot" })).toMatchObject({ action: "stop", reason: "vp_blocked" });
+    const hub = async (): Promise<string> => {
+      const result = await runCliAsync(["attention", "--hub", "--json"], { STAPLE_HOME: home });
+      expect(result.status, result.stderr).toBe(0);
+      const listed = await mcp.call("attention", { hub: true });
+      return result.stdout + JSON.stringify([listed.structuredContent, listed.content]);
+    };
+    const read = async (): Promise<Array<[string, string]>> => [
+      ["attention", (await cli("attention")) + (await cli("attention", "--json"))],
+      ["attention over the hub", await hub()],
+      ["mcp attention", await tool("attention")],
+      ["/api/attention", await http("/api/attention")],
+      ["/api/runs", await http("/api/runs?all=1")],
+      ["/api/run", await http(`/api/run?id=${id}`)],
+      ["mcp run_status", await tool("run_status", { run_id: id })],
+      ["mcp run_status, all", await tool("run_status", { all: true })],
+      ["run status", (await cli("run", "status", id)) + (await cli("run", "status", "--all", "--json"))],
+    ];
+    const names = (answer: string) => [epic.identifier, child.identifier, run].filter((word) => new RegExp(`${word}(?!\\d)`).test(answer));
+    for (const [name, answer] of await read()) expect(names(answer), name).toContain(epic.identifier);
+    store.voids().void(epic.id, { reason: "scaffolded twice" }, VP, PERSON);
+    for (const on of [true, false]) {
+      store.setSetting("labs.retraction", on, VP, PERSON.person);
+      for (const [name, answer] of await read()) expect(names(answer), `${name}: ${answer.slice(0, 1500)}`).toEqual([]);
+    }
+    // The run is still there to look at, over a record it does not name.
+    expect(JSON.parse(await http(`/api/run?id=${id}`))).toMatchObject({ title: "A voided record", issues: [], run: { id, scope: { identifier: null }, stop: { reason: "vp_blocked" } } });
+  }, 120_000);
