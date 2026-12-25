@@ -237,6 +237,7 @@ describe("the packed artifact", () => {
       "views/queue.html",
       "views/thread.html",
       "views/ticket.html",
+      "views/unscaffold.html",
     ]);
     expect(runtimeChunks.length).toBeGreaterThan(0);
     for (const entry of runtimeChunks) {
