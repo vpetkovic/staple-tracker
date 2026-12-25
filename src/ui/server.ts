@@ -7615,7 +7615,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
           if (url.pathname === "/api/void/preview") return voids.preview(ref);
           if (url.pathname === "/api/void/restore") return voids.restore(ref, personActor(body), person);
-          return voids.void(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: typeof body.expect === "string" ? body.expect : null }, personActor(body), person);
+          if (typeof body.expect !== "string" || body.expect === "") {
+            throw new StapleError("validation", "Preview it first, and confirm with the preview's fingerprint (expect).", { field: "expect" });
+          }
+          return voids.void(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: body.expect }, personActor(body), person);
         });
         json(res, 200, result);
         return;

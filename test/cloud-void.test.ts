@@ -63,7 +63,7 @@ function expectSame(writer: Machine, ...others: Machine[]): void {
 }
 
 const rowOf = (machine: Machine, id: string) =>
-  machine.db.prepare("SELECT status, cancelled_at, started_at, checkout_agent, voided_at, voided_by, void_reason, void_root, void_prior FROM issues WHERE id = ?").get(id) as Record<string, unknown>;
+  machine.db.prepare("SELECT status, assignee, cancelled_at, started_at, checkout_agent, voided_at, voided_by, void_reason, void_root, void_prior FROM issues WHERE id = ?").get(id) as Record<string, unknown>;
 const reads = (machine: Machine, id: string) =>
   machine.db.prepare(`SELECT ${voidedSql(machine.db)} AS voided, ${voidConflictSql(machine.db)} AS conflict FROM issues WHERE id = ?`).get(id);
 
@@ -192,7 +192,7 @@ for (const fold of ["service", "tail"] as const) {
       await sync(a, joined);
       const fresh = machines.machine("fresh");
       await sync(fresh);
-      const cleared = { status: "todo", cancelled_at: null, started_at: null, checkout_agent: null, voided_at: null, voided_by: null, void_reason: null, void_root: null, void_prior: null };
+      const cleared = { status: "todo", assignee: null, cancelled_at: null, started_at: null, checkout_agent: null, voided_at: null, voided_by: null, void_reason: null, void_root: null, void_prior: null };
       for (const machine of [a, joined, fresh]) expect(rowOf(machine, id), machine.label).toEqual(cleared);
       expectSame(a, joined, fresh);
     }, 60_000);
@@ -205,7 +205,7 @@ describe("a void one device makes while another works", () => {
     const a = machines.machine("a");
     const b = machines.machine("b");
     enable(a);
-    const id = on(a, (store) => store.createIssue({ title: "Contested", status: "todo" }).id);
+    const id = on(a, (store) => store.createIssue({ title: "Contested", status: "todo", assignee: "alice" }).id);
     await sync(a, b);
     return { machines, a, b, id };
   }
@@ -325,7 +325,12 @@ describe("a void one device makes while another works", () => {
         expect(reads(b, id)).toEqual({ voided: 1, conflict: 0 });
         restoreOn(b, id);
         await sync(b, a);
-        for (const machine of [a, b]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "todo", checkout_agent: null, voided_at: null });
+        for (const machine of [a, b]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "todo", assignee: "alice", started_at: null, checkout_agent: null, voided_at: null });
+        // Nothing of the claim that lost is left to refuse voiding it again.
+        for (const machine of [a, b]) expect(on(machine, (store) => store.voids().preview(id)).blockers, machine.label).toEqual([]);
+        voidOn(a, id);
+        await sync(a, b);
+        for (const machine of [a, b]) expect(reads(machine, id), machine.label).toEqual({ voided: 1, conflict: 0 });
       } else {
         expect(restoreOn(b, id).records).toMatchObject([{ from: "in_progress", to: "in_progress" }]);
         on(b, () => {
