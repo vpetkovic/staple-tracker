@@ -519,7 +519,7 @@ export function statusSentence(input: SentenceInput, categoryOf: (status: string
   const { issue, claim, gate } = input;
   const category = categoryOf(issue.status);
 
-  if (issue.voided) return { lead: "Voided by", person: { name: issue.voided.by ?? "somebody", kind: "human" }, atPrefix: "", at: issue.voided.at, tone: "attention" };
+  if (issue.voided) return { lead: "Voided", atPrefix: "", at: issue.voided.at, tone: "attention" };
   if (input.parked && gate) {
     if (gate.state === "changes_requested") {
       return { lead: "Changes asked for by", person: { name: gate.resolvedBy ?? gate.owner, kind: "human" }, atPrefix: "", at: gate.resolvedAt ?? gate.requestedAt, tone: "attention" };
