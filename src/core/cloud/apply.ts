@@ -252,6 +252,43 @@ export const COMMENT_FIELDS: Record<string, Column> = {
 /** The comment fields a create leaves out while they are null, as {@link SPARSE_ISSUE_FIELDS} are. */
 export const SPARSE_COMMENT_FIELDS: ReadonlySet<string> = new Set(["retractedBy", "retractionReason"]);
 
+/** One field of a {@link MarkedUnit}, by its payload key. */
+export interface UnitField extends Column {
+  readonly key: string;
+}
+
+/**
+ * A retraction's mark and what describes it (migration 039): one unit, whole wherever it goes.
+ *
+ * A record is voided by `voided_at` and a comment retracted by `deleted_at`. The `companions`
+ * say who, why, with which subtree and what to put back: about THAT mark, and nothing without
+ * it. So an operation that names the mark names every companion (`completeMark`, `journal.ts`),
+ * a receiver reads one it does not name as null (`wholeMark`, below), a conflict on the mark
+ * withholds and releases them all (`conflicts.ts`), and a rewind clears or keeps them together
+ * (`rewind.ts`). Sent field by field, a second void by the same person carried a new reason and
+ * no name, and landed under whoever's void the receiver held.
+ *
+ * A `rider` has a life of its own, and belongs to the unit only in an operation that names the
+ * mark: a void cancels the ticket, so two offline voids disagree about `cancelled_at` too, and
+ * that is not a second question.
+ */
+export interface MarkedUnit {
+  readonly mark: UnitField;
+  readonly companions: readonly UnitField[];
+  readonly riders: readonly UnitField[];
+}
+
+const unitOf = (fields: Record<string, Column>, mark: string, companions: readonly string[], riders: readonly string[]): MarkedUnit => {
+  const field = (key: string): UnitField => ({ key, ...fields[key]! });
+  return { mark: field(mark), companions: companions.map(field), riders: riders.map(field) };
+};
+
+/** The units, by the entity that holds them. */
+export const MARKED_UNITS: Readonly<Partial<Record<string, MarkedUnit>>> = {
+  issue: unitOf(ISSUE_FIELDS, "voidedAt", ["voidedBy", "voidReason", "voidRoot", "voidPrior"], ["cancelledAt"]),
+  comment: unitOf(COMMENT_FIELDS, "deletedAt", ["retractedBy", "retractionReason"], []),
+};
+
 export const PROJECT_FIELDS: Record<string, Column> = {
   slug: col("slug"),
   name: col("name"),
@@ -440,6 +477,17 @@ function project(
     pairs.push([mapped.column, encode(value, mapped.encoding)]);
   }
   return pairs;
+}
+
+/**
+ * A write of a mark writes its whole unit: a companion the payload does not name is null. A
+ * create leaves out what is null, and a snapshot's state is a create's.
+ */
+function wholeMark(entity: string, pairs: Array<[string, unknown]>): Array<[string, unknown]> {
+  const unit = MARKED_UNITS[entity];
+  const named = new Set(pairs.map(([column]) => column));
+  if (unit === undefined || !named.has(unit.mark.column)) return pairs;
+  return [...pairs, ...unit.companions.filter(({ column }) => !named.has(column)).map(({ column }): [string, unknown] => [column, null])];
 }
 
 // ------------------------------------------------------------------ the call
@@ -826,7 +874,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
 
   const { payload } = input;
   // A derived column is computed here from what is written, never taken from the operation.
-  const pairs = project(payload, ISSUE_COLUMNS).filter(([column]) => !DERIVED_ISSUE_COLUMNS.has(column));
+  const pairs = wholeMark("issue", project(payload, ISSUE_COLUMNS)).filter(([column]) => !DERIVED_ISSUE_COLUMNS.has(column));
   redirectRemoved(db, input, pairs);
   settleDerivedStatus(db, input.entityId, payload, pairs);
 
@@ -1761,7 +1809,7 @@ function applyComment(db: DatabaseSync, input: ApplyInput): boolean {
     throw new ReferentMissing(`issue ${issueId} (subject of comment ${input.entityId})`);
   }
 
-  const pairs = project(input.payload, COMMENT_COLUMNS);
+  const pairs = wholeMark("comment", project(input.payload, COMMENT_COLUMNS));
   const exists = db.prepare("SELECT 1 AS hit FROM comments WHERE id = ?").get(input.entityId) as
     | { hit: number }
     | undefined;

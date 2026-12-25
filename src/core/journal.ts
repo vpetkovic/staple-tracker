@@ -44,6 +44,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { MARKED_UNITS, decodeColumn } from "./cloud/apply.js";
 import { trackedFields, isOperationContext } from "./cloud/narration.js";
 import { stapleHome } from "../config/home.js";
 import { connectionPath } from "./cloud/connection.js";
@@ -837,6 +838,7 @@ export class Journal {
     if (!state?.repository_id) return;
     this.mergeRowChanges(scope, changes);
     if (scope.intents.size === 0) return;
+    for (const intent of scope.intents.values()) this.completeMark(intent);
     /**
      * The events this mutation narrated, on the operation that carries the change: an issue's
      * on its `issue` operation, a blocker set's on its `relation` operation when the mutation
@@ -977,6 +979,30 @@ export class Journal {
           )
           .run(intent.entity, intent.entityId, createdAt, this.deviceId, opId);
       }
+    }
+  }
+
+  /**
+   * An update that touches a retraction's mark or anything that describes it carries the whole
+   * unit (`MARKED_UNITS`, `cloud/apply.ts`), nulls included, whatever of it changed. A rider goes
+   * with it when this mutation wrote it, or when the void before this one did: a ticket that was
+   * cancelled before it was voided keeps that time as a fact of its own, and restating it would
+   * contest a reopening nobody meant to answer.
+   */
+  private completeMark(intent: { entity: string; entityId: string; verb: string; payload: Record<string, unknown> }): void {
+    const unit = MARKED_UNITS[intent.entity];
+    if (unit === undefined || intent.verb === "create" || intent.verb === "delete") return;
+    const own = [unit.mark, ...unit.companions];
+    if (!own.some(({ key }) => key in intent.payload)) return;
+    const table = intent.entity === "issue" ? "issues" : "comments";
+    const row = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(intent.entityId) as Record<string, unknown> | undefined;
+    if (row === undefined) return;
+    const writer = this.db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ? AND field = ?");
+    const wrote = (key: string) => (writer.get(intent.entity, intent.entityId, key) as { op_id: string | null } | undefined)?.op_id ?? null;
+    const marked = wrote(unit.mark.key);
+    const riders = unit.riders.filter(({ key }) => marked !== null && wrote(key) === marked);
+    for (const { key, column, encoding } of [...own, ...riders]) {
+      if (!(key in intent.payload)) intent.payload[key] = decodeColumn(row[column], encoding);
     }
   }
 
