@@ -169,6 +169,11 @@ its descendants' are never counted twice in one ancestor total. The depth-1
 `childrenEstimatedSeconds` keeps its meaning beside it; the recursive figure is
 `subtreePlan` (see [Estimates vs actuals](cli.md#estimates-vs-actuals)).
 
+A **voided** child is no child ([Voided records](#voided-records)): it is on no rung. A
+parent whose only children were voided is back at rung 0, but it holds a status
+derivation gave it from work that should never have existed, so it returns to the start
+of the workable band, as when its last child moves away. A status a person set stays.
+
 The automatic close does not replace the summary. `children_complete` still
 fires when the last child lands (before the close, so the wake is never
 swallowed), and it is the cue to write what shipped.
@@ -551,6 +556,54 @@ AND gate_requested, in that order"*, *"emits status_changed and gate_approved"*,
 *"emits gate_child_approved on the CHILD, not on the parent"*, *"gate, approve
 and request-changes all keep timing exact"*, *"parked time is not billed as
 active time"*.)
+
+## Voided records
+
+Cancelled means decided against, and stays readable as context. **Voided** means the
+record should never have existed: a person takes it, and everything under it, out of
+what agents read, in one write with a reason, and can put all of it back
+(`src/core/void-store.ts`, workspace migration 039).
+
+- **One write, one root.** Every row of the subtree gets `voided_at`, `voided_by`,
+  `void_reason` and `void_root`, the id of the record that was named. Work cancelled
+  before goes with it. A record voided on its own before keeps its own void.
+- **Status.** A ticket or an epic moves to the first status of the cancelled category. An
+  idea's status never moves, so a voided idea keeps it. Horizons and milestones are refused.
+- **What it was is on the row.** `void_prior` holds the status, whether derivation owned it,
+  the blocked descriptor, and everything elsewhere that named the record: `blocks` edges,
+  its queue entry, milestone memberships and references, criterion evidence that cites it,
+  plan links and idea blockers in both directions, its horizon, and its cross-workspace
+  links. Each is taken out where it was, and kept once. Restoring reads these columns and
+  never `events`, which do not replicate, so any device can restore, one that joined by
+  snapshot included.
+- **Only what nobody acted on.** Refused with `validation`, naming every reason on every
+  record, when anything in the subtree is claimed, leased here, started (`started_at`, or an
+  active or review status), done, behind a pending or sent-back gate, under a stand-in `+`
+  number, on a recorded branch, linked to an external issue or pull request, in a live run
+  (its scope, or a ticket it took), or has an open attempt. So is anything with a typed
+  dependency or a source agreement: work in another workspace relies on it.
+- **Nothing writes to it but a restore.** `requireTarget`, the one door every write goes
+  through, refuses a voided record, always. So do the writes that never asked it (a
+  branch, an external link). The exceptions take a leftover away rather than write to the
+  record: removing its row from a queue or a milestone another device added it to.
+- **Restoring** takes the record that was named, not one beneath it, and brings back every
+  row with that root. Statuses come back, a removed one as where its tickets went; epics
+  re-derive. Everything taken out returns where both ends still stand, and the answer names
+  what could not. An edge whose other end is voided too passes to that record, and comes back
+  with it. Refused: a scaffolded task whose idea is an idea again, or whose scaffold has been
+  undone (`scaffold_generation`).
+- **The hub is another database**, so its links are removed and restored after the write,
+  at best effort, and what failed is said.
+- **A person's.** Voiding and restoring need a person (`--person`, the web UI, the ticket
+  card's buttons) and the `retraction` experiment. The refusal of writes, the sync of these
+  columns and `doctor` never depend on the experiment.
+- **Two devices.** Who, why and what it was travel with `voided_at` as one decision
+  ([sync.md](sync.md#retractions)). One device voiding what another claims offline leaves
+  `voided_at` on an open row: that is shown, never hidden (`voidConflictSql`), refuses writes,
+  and is named by `staple doctor` until a person settles it.
+
+`issue_voided` and `retraction_restored` name the status they left the record on, so its
+timing replays exactly.
 
 ## Revisioned documents
 

@@ -343,7 +343,8 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 119 tools with these annotations and output schemas", async () => {
+  // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view: 119 -> 122.
+  it("exposes exactly these 122 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -581,6 +582,22 @@ describe("tool inventory", () => {
           idempotentHint: false,
           openWorldHint: false,
         },
+        hasOutputSchema: true,
+      },
+      // Voiding: the agent's proposal reads; the ticket card's Void and Restore are the person's, app-only.
+      {
+        name: "void_issue",
+        annotations: { title: "Propose a void", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "void_from_view",
+        annotations: { title: "Void (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "restore_from_view",
+        annotations: { title: "Restore (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
         hasOutputSchema: true,
       },
       /**
@@ -1321,6 +1338,8 @@ describe("tool inventory", () => {
       "forecast",
       "source_change",
       "check_flow_gate",
+      // What a void would take: a read.
+      "void_issue",
       "list_comments",
       "get_document",
       "list_document_revisions",
@@ -1513,6 +1532,7 @@ describe("tool response shapes (31/31)", () => {
           comments: { total: 0, latest: [] },
           person: null,
           // When the card was read: the snapshot time its Refresh reads again.
+          voided: null,
           asOf: ISO,
         },
       }),
@@ -2254,6 +2274,10 @@ describe("tool response shapes (31/31)", () => {
       // visibility) and through the views in test/mcp-views-ticket.test.ts and -queue.test.ts.
       "approve_gate_from_view",
       "request_changes_from_view",
+      // Voiding a mistake: pinned in test/void-surfaces.test.ts (preview, actor, fingerprint, gate).
+      "void_issue",
+      "void_from_view",
+      "restore_from_view",
       // A person's comment and edit from the In this thread card: pinned in
       // test/mcp-view-thread-actions.test.ts (actor, retry, stale base, visibility).
       "comment_from_view",
