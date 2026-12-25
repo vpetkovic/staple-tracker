@@ -68,7 +68,6 @@ try {
             return body;
           };
           for (const route of ['/api/bootstrap', '/api/poll', '/api/settings', '/api/issues', '/api/graph', '/api/projects', '/api/plan', '/api/plan-files', '/api/attention', '/api/inbox', '/api/queues', '/api/queue', '/api/milestones?all=1', '/api/runs', '/api/overlaps', '/api/calibration', '/api/cloud/status', '/api/cloud/shared-workspaces', '/api/members-cache', '/api/labs', '/api/plan?summary=started', '/api/plan?scope=all', '/api/plan?scope=all&summary=started']) await capture(route);
-          await capture('/api/flow-settings');
           if (snapshot.coordination) {
             await capture('/api/source-repositories');
             await capture('/api/retractable');
@@ -93,6 +92,7 @@ try {
               }
             }
           }
+          await capture('/api/flow-settings');
           // Include every fictional record, including the rows opened from Analytics.
           const records = session.store.listIssues({includeResolved: true});
           const refs = new Set(records.flatMap(issue => [issue.id, ...(issue.identifier ? [issue.identifier] : [])]));
