@@ -6,6 +6,12 @@ import { sanitizeSvg } from "../src/core/svg-sanitize.js";
 import { ISSUE_KINDS, ISSUE_STATUSES, StapleError } from "../src/core/types.js";
 import { DEFAULT_COST_MODEL } from "../src/core/analytics/cost-model.js";
 
+const FLOW_DEFAULTS = [
+  { key: "flows.default", scope: "workspace", value: "staple-default", source: "default", version: 1 },
+  { key: "flows.byKind", scope: "workspace", value: {}, source: "default", version: 1 },
+  { key: "flows.publishers", scope: "workspace", value: [], source: "default", version: 1 },
+  { key: "flows.agentProposals", scope: "workspace", value: true, source: "default", version: 1 },
+];
 /** The Analytics cost model's four parts at their defaults (STA-575), as every settings read lists them. */
 const ANALYTICS_DEFAULTS = (["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => ({
   key: `analytics.${part}`,
@@ -565,6 +571,7 @@ describe("registered workspace settings", () => {
       { key: "queue.followUpRunCap", scope: "workspace", value: 3, source: "default", version: 1 },
       { key: "queue.followUpUrgentAttention", scope: "workspace", value: true, source: "default", version: 1 },
       { key: "queue.followUpStaleDays", scope: "workspace", value: 14, source: "default", version: 1 },
+      ...FLOW_DEFAULTS,
       ...ANALYTICS_DEFAULTS,
       { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
@@ -641,6 +648,7 @@ describe("registered workspace settings", () => {
       "queue.followUpRunCap",
       "queue.followUpUrgentAttention",
       "queue.followUpStaleDays",
+      ...FLOW_DEFAULTS.map((value) => value.key),
       ...ANALYTICS_DEFAULTS.map((value) => value.key),
       "plan.discoveryPaths",
       "filters.saved",
@@ -756,6 +764,7 @@ describe("registered workspace settings", () => {
       { key: "queue.followUpRunCap", scope: "workspace", value: 3, source: "default", version: 1 },
       { key: "queue.followUpUrgentAttention", scope: "workspace", value: true, source: "default", version: 1 },
       { key: "queue.followUpStaleDays", scope: "workspace", value: 14, source: "default", version: 1 },
+      ...FLOW_DEFAULTS,
       ...ANALYTICS_DEFAULTS,
       { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },

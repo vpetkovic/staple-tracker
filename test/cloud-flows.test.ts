@@ -277,7 +277,7 @@ describe("two devices publishing one flow offline", () => {
     }
     b.use();
     const [conflict] = listConflicts(b.db);
-    resolveConflict(b.db, { id: conflict!.id, choice: "remote", actor: "sam" });
+    resolveConflict(b.db, { id: conflict!.id, choice: "remote", actor: "sam", person: { via: "cli" } });
     await sync(b, a, b);
     const fresh = await expectConverged(a, b);
     expect(readFlow(fresh.db, flow.id)).toMatchObject({ headVersionId: fromA.versionId, name: "From A" });

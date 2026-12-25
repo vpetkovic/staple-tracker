@@ -50,6 +50,7 @@ import { mappingProblem } from "./integrations/mapping-format.js";
 import { DEFAULT_DISCOVERY_PATHS, discoveryPathsProblem } from "./plan-discovery-paths.js";
 import { COST_MODEL_KEYS, DEFAULT_COST_MODEL, costModelPartProblem, type CostModelPart } from "./analytics/cost-model.js";
 import { savedFiltersProblem } from "./saved-filters.js";
+import { STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { OPEN_DESTINATIONS, tailnetUrlProblem, type OpenDestinationPreference } from "./ui-destinations.js";
 import { LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labFlagIdFromKey, labFlagKey, labFlagsFor, labsEnvironment, onLabFlagRegistered, type LabFlagDefinition } from "./labs-registry.js";
 
@@ -210,6 +211,14 @@ const categories: SettingCategory[] = [
     order: 30,
   },
   {
+    id: "flows",
+    label: "Flows",
+    description: "The process agents follow on a ticket: which flow applies, and who publishes one.",
+    scope: "workspace",
+    editor: "page",
+    order: 40,
+  },
+  {
     id: "analytics",
     label: "Analytics cost model",
     description: "Roles and rates, the agent-type mapping, the who-pays scenario and AI spend the ROI page prices work with. Edited on that page.",
@@ -254,6 +263,21 @@ const categories: SettingCategory[] = [
 ];
 
 export const SETTING_CATEGORIES: readonly SettingCategory[] = categories;
+
+export const FLOWS_DEFAULT = "flows.default";
+export const FLOWS_BY_KIND = "flows.byKind";
+export const FLOWS_PUBLISHERS = "flows.publishers";
+export const FLOWS_AGENT_PROPOSALS = "flows.agentProposals";
+
+const isName = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
+
+function flowsByKindProblem(value: unknown): string | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every(isName) ? null : "must name one flow id for each task type";
+}
+
+function publishersProblem(value: unknown): string | null {
+  return Array.isArray(value) && value.every(isName) ? null : "must be a list of names";
+}
 
 export const BROWSER_PREFERENCES = ["auto", "always", "never"] as const;
 export type BrowserPreference = (typeof BROWSER_PREFERENCES)[number];
@@ -508,6 +532,50 @@ const definitions: SettingDefinition[] = [
       control: "number",
       order: 44,
     },
+  },
+  {
+    key: FLOWS_DEFAULT,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "string" },
+    default: STAPLE_DEFAULT_FLOW_ID,
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "Workspace default", description: `The id of the flow a ticket follows when nothing nearer sets one. ${STAPLE_DEFAULT_FLOW_ID} is Staple's own.`, control: "text", order: 10 },
+  },
+  {
+    key: FLOWS_BY_KIND,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "json", validate: flowsByKindProblem, hint: 'a JSON object of task types and flow ids, such as {"bug":"<flow id>"}' },
+    default: Object.freeze({}),
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "By task type", description: `The flow each task type follows, by id. A type left out follows the workspace default.`, control: "text", order: 11 },
+  },
+  {
+    key: FLOWS_PUBLISHERS,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "json", validate: publishersProblem, hint: 'a JSON list of names, such as ["sam"]; an empty list is every person' },
+    default: Object.freeze([]) as readonly string[],
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "Who may publish versions", description: "The people who may publish. Empty: every person. An agent can never publish.", control: "text", order: 60 },
+  },
+  {
+    key: FLOWS_AGENT_PROPOSALS,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "boolean" },
+    default: true,
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "Agents may propose versions", description: "A proposal waits for a person to publish or dismiss. Off: agents write no drafts and no proposals.", control: "toggle", order: 61 },
   },
   ...(Object.entries(COST_MODEL_KEYS) as Array<[CostModelPart, string]>).map(
     ([part, key], index): SettingDefinition => ({

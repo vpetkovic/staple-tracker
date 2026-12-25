@@ -1,0 +1,200 @@
+/**
+ * `staple flow`: the flows of a workspace, their drafts, versions and proposals
+ * (`core/flow-actions.ts`, which MCP and the web UI call too). An agent reads flows, writes a draft
+ * nobody else holds, duplicates and proposes; `--person` records a person's decision under the
+ * configured `humanName`, and publishing needs one.
+ */
+import { parseArgs } from "node:util";
+import { createTwoFilesPatch } from "diff";
+import { readFlows, writeFlows, type FlowPlace, type FlowSummary } from "../core/flow-actions.js";
+import type { FlowResolution, FlowSource } from "../core/flow-resolution.js";
+import type { Flow } from "../core/flows/model.js";
+import { parseFlow } from "../core/flows/stored-form.js";
+import { outcomeName, type FlowProblem } from "../core/flows/validate.js";
+import { readInputFile } from "../core/input-file.js";
+import { StapleError } from "../core/types.js";
+import { resolveWorkspace } from "../core/workspace.js";
+import { readStdinToEnd } from "../onboarding/prompts.js";
+import { writer } from "./plan.js";
+
+export const FLOW_HELP = `staple flow list [--all]
+  Every flow: where it applies, its published version, its draft and the proposals
+  waiting on a person. --all adds removed ones.
+staple flow show <flow|ticket> [--stored [--draft]]
+  A flow and its stages, or the flow a ticket follows, where it comes from and the
+  flows a nearer one hides. --stored prints the stored form, to edit and hand back.
+staple flow versions <flow>
+staple flow diff <flow> [<from> [<to>]]
+  A side is a version (2, v2, fv_…), current, draft or a proposal's id. Default:
+  current and draft.
+
+staple flow duplicate <flow> [--name N] [--version V]
+  Copy a flow, Staple's own (staple-default) included, into a draft that applies
+  nowhere until a person says where.
+staple flow draft <flow> --put <file|-> --base <revision>
+staple flow discard <flow> --base <revision>
+  Save the one draft, or drop it. Agents following the flow never see it. --base is the
+  revision show printed; a stale one is refused (exit 7) and nothing is overwritten.
+staple flow propose <flow> --put <file|-> -m <why> [--base-version <fv_id>]
+  An agent's way to change a flow: the proposal waits for a person beside any draft.
+
+Only a person (--person, under your humanName):
+staple flow publish <flow> --base <revision> -m <what changed> [--proposal <id>] [--scope W]
+staple flow restore <flow> <version> --base <revision> [--replace]
+staple flow adopt <flow> <proposal> --base <revision> [--replace]
+  An older version, or a proposal, becomes the draft. --replace drops the draft there.
+staple flow dismiss <flow> <proposal> [-m <why>]
+staple flow scope <flow> <ref|kind:TYPE|workspace|none> [--replace]
+  Where it applies: a ticket, an epic, a milestone, a task type or the workspace. The
+  nearest wins. --replace takes the place of the flow already there.
+staple flow remove <flow>
+  Its versions stay, for the tickets pinned to them.
+
+  --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.`;
+
+const SUBCOMMANDS = ["list", "show", "versions", "diff", "duplicate", "draft", "discard", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove"] as const;
+type Subcommand = (typeof SUBCOMMANDS)[number];
+/** What the second word names, for the ones that take it. */
+const SECOND: Partial<Record<Subcommand, "version" | "proposal" | "scope">> = { restore: "version", adopt: "proposal", dismiss: "proposal", scope: "scope" };
+
+export function runFlowCommand(rest: string[]): void {
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      db: { type: "string" }, ws: { type: "string" }, json: { type: "boolean" }, person: { type: "boolean" }, help: { type: "boolean", short: "h" },
+      all: { type: "boolean" }, stored: { type: "boolean" }, draft: { type: "boolean" }, replace: { type: "boolean" },
+      put: { type: "string" }, base: { type: "string" }, "base-version": { type: "string" }, note: { type: "string", short: "m" },
+      name: { type: "string" }, version: { type: "string" }, proposal: { type: "string" }, scope: { type: "string" },
+    },
+  });
+  const [sub = "list", named, second, third, extra] = positionals;
+  if (values.help || sub === "help") return console.log(FLOW_HELP);
+  const command = SUBCOMMANDS.find((name) => name === sub);
+  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${SUBCOMMANDS.join(", ")} (staple flow --help)`);
+  const words = command === "list" ? 1 : command === "diff" ? 4 : SECOND[command] ? 3 : 2;
+  if (extra !== undefined || positionals.length > words) throw new StapleError("validation", `staple flow ${command} takes fewer words (staple flow --help).`);
+  if (command !== "list" && !named) throw new StapleError("validation", `staple flow ${command} needs a flow. \`staple flow list\` prints them.`);
+
+  const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
+  const out = <T>(result: T, print: (result: T) => void) => (values.json ? console.log(JSON.stringify(result)) : print(result));
+
+  switch (command) {
+    case "list": return out(readFlows(store, { action: "list", all: values.all }) as { flows: FlowSummary[] }, ({ flows }) => flows.forEach(printLine));
+    case "show": return show();
+    case "versions": return out(readFlows(store, { action: "versions", flow: named }) as Versions, printVersions);
+    case "diff": return out(readFlows(store, { action: "compare", flow: named, from: second, to: third }) as Compared, ({ from, to }) =>
+      console.log(from.versionId === to.versionId ? `${from.label} and ${to.label} are the same.` : createTwoFilesPatch(from.label, to.label, from.text, to.text).trimEnd()));
+    default: {
+      const { actor, options } = writer(values.person);
+      const stored = values.put === undefined ? undefined : values.put === "-" ? readStdinToEnd() : readInputFile(values.put, "--put", "utf8");
+      const field = SECOND[command];
+      const result = writeFlows(store, {
+        action: command, flow: named, stored, name: values.name, note: values.note, version: values.version, proposal: values.proposal, scope: values.scope,
+        baseRevision: values.base, baseVersionId: values["base-version"], replace: values.replace, ...(field && second !== undefined ? { [field]: second } : {}),
+      }, { actor, person: options.person });
+      return out(result as Written, printWritten);
+    }
+  }
+
+  function show(): void {
+    let detail: Detail;
+    try {
+      detail = readFlows(store, { action: "show", flow: named }) as Detail;
+    } catch (error) {
+      if (!(error instanceof StapleError) || error.code !== "not_found" || values.stored) throw error;
+      return out(resolvedFor(named!), printResolution);
+    }
+    if (values.stored) {
+      const text = values.draft ? detail.draft?.stored : detail.stored;
+      if (text === undefined || text === null) throw new StapleError("not_found", `${detail.name ?? detail.id} has no ${values.draft ? "draft" : "published version. --draft prints its draft"}.`);
+      return console.log(text);
+    }
+    out(detail, printDetail);
+  }
+
+  /** The word is no flow's: a ticket's then. */
+  function resolvedFor(ref: string) {
+    try {
+      return readFlows(store, { action: "resolve", ref }) as Resolution;
+    } catch (error) {
+      if (error instanceof StapleError && error.code === "not_found") throw new StapleError("not_found", `No flow and no ticket "${ref}".`, { ref });
+      throw error;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------- printing
+
+type Read<A extends string> = Extract<ReturnType<typeof readFlows>, Record<A, unknown>>;
+type Detail = Read<"proposals">;
+type Versions = Read<"versions">;
+type Compared = Read<"from">;
+type Resolution = FlowResolution & { ref: string };
+interface Written { flow: FlowSummary; problems?: FlowProblem[]; version?: { number: number }; proposalId?: string }
+
+const day = (at: string) => at.slice(0, 10);
+const placeWords = (place: FlowPlace) => (place.kind === "issue" ? place.ref : place.kind === "kind" ? `task type ${place.id}` : "workspace");
+const sourceWords = ({ kind, ref }: FlowSource) => (kind === "kind" ? `task type ${ref}` : kind === "workspace" ? "workspace default" : kind === "built-in" ? "built in" : `${kind} ${ref}`);
+
+function lineOf(flow: Pick<FlowSummary, "id" | "name" | "builtIn" | "protected" | "retired" | "appliesTo" | "published" | "waitingProposals"> & { draft: { author: string; savedAt: string; stale: boolean } | null }): string {
+  const { draft } = flow;
+  return [
+    `${flow.builtIn ? flow.id : flow.id.slice(0, 8)}  ${flow.name ?? "(unreadable)"}`,
+    flow.builtIn ? "built in" : flow.published ? `v${flow.published.number}` : "not published",
+    ...(flow.protected ? ["protected"] : []),
+    flow.retired ? "removed" : flow.appliesTo.map(placeWords).join(", ") || "applies nowhere",
+    ...(draft ? [`draft by ${draft.author} ${day(draft.savedAt)}${draft.stale ? " (older than the published version)" : ""}`] : []),
+    ...(flow.waitingProposals ? [`${flow.waitingProposals} proposed`] : []),
+  ].join(" · ");
+}
+const printLine = (flow: FlowSummary) => console.log(lineOf(flow));
+
+function printStages(stored: string): void {
+  const flow: Flow = parseFlow(stored);
+  for (const stage of flow.stages) {
+    const gates = stage.gates.map((gate) => gate.kind).join(", ");
+    console.log(`  ${stage.name} (${stage.kind})${gates ? ` · to leave: ${gates}` : ""}`);
+    for (const outcome of stage.outcomes) {
+      const when = !outcome.unknown && Array.isArray(outcome.fields.when) && outcome.fields.when.length > 0;
+      console.log(`    ${outcomeName(outcome)} -> ${flow.stages.find((other) => other.id === outcome.to)?.name ?? "?"}${when ? " (conditional)" : ""}`);
+    }
+  }
+}
+
+function printProblems(problems: readonly FlowProblem[] | undefined): void {
+  if (!problems?.length) return;
+  console.log("  to fix before it can be published:");
+  for (const { stage, message } of problems) console.log(`    ${stage ? `${stage}: ` : ""}${message}`);
+}
+
+function printDetail(flow: Detail): void {
+  printLine(flow);
+  if (!flow.builtIn) console.log(`  id ${flow.id}\n  revision ${flow.revision}`);
+  const text = flow.stored ?? flow.draft?.stored;
+  if (text && flow.name !== null) printStages(text);
+  printProblems(flow.draft?.problems);
+  for (const { id, proposedBy, note, stale, decision } of flow.proposals) {
+    console.log(`  proposal ${id.slice(0, 8)} by ${proposedBy} · ${decision ? `${decision.state} by ${decision.by}${decision.note ? `: ${decision.note}` : ""}` : `${stale ? "stale, adopt it first" : "waiting"} · ${note}`}`);
+  }
+}
+
+function printVersions({ versions }: Versions): void {
+  if (versions.length === 0) console.log("no version is published");
+  for (const { number, versionId, author, publishedAt, note, current } of [...versions].reverse()) {
+    console.log(`v${number}  ${versionId.slice(0, 15)} · ${author}${publishedAt ? ` · ${day(publishedAt)}` : ""}${note ? ` · ${note}` : ""}${current ? " · current" : ""}`);
+  }
+}
+
+function printResolution({ ref, flow, shadowed }: Resolution): void {
+  if (!flow) return console.log(`${ref} holds work and follows no flow itself.`);
+  console.log(`${ref} follows ${flow.name} v${flow.number} · ${sourceWords(flow.source)}`);
+  for (const other of shadowed) console.log(`  hides ${other.name} v${other.number} · ${sourceWords(other.source)}`);
+  printStages(flow.stored);
+}
+
+function printWritten({ flow, problems, proposalId }: Written): void {
+  printLine(flow);
+  console.log(`  id ${flow.id}\n  revision ${flow.revision}${proposalId ? `\n  proposal ${proposalId}` : ""}`);
+  printProblems(problems);
+}

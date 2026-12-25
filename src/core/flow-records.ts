@@ -250,11 +250,11 @@ export function readFlow(db: DatabaseSync, flowId: string): FlowView | null {
   const flow = readFlowRow(db, "flow", flowId);
   if (flow === null) return null;
   const head = flow.headVersionId === null ? null : readFlowRow(db, "flowVersion", versionEntityId(flowId, flow.headVersionId));
-  return { ...flow, id: flowId, name: nameIn(head?.stored ?? flow.draft?.stored) };
+  return { ...flow, id: flowId, name: flowNameIn(head?.stored ?? flow.draft?.stored) };
 }
 
 /** The name in a stored form; null when there is no text, or it is not a flow, which must not hide the others. */
-function nameIn(stored: string | undefined): string | null {
+export function flowNameIn(stored: string | undefined): string | null {
   if (stored === undefined) return null;
   try {
     return parseFlow(stored).name;

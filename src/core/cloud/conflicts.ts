@@ -499,6 +499,19 @@ function assertPersonOnlyChoice(key: string, chosen: unknown, person: PersonDeci
   if (definition) validateSettingValue(definition, chosen, `conflict on ${key}`);
 }
 
+/**
+ * Which version of a flow is in effect, whose draft stands and what became of a proposal are a
+ * person's to settle, as they were to decide (`flow-actions.ts`). One side or the other: a value
+ * of one's own would be a publication nobody validated.
+ */
+function assertFlowChoice(conflict: ConflictRecord, { person, choice }: ResolveRequest): void {
+  if (!person) {
+    const enable = `staple cloud resolve ${conflict.id} --take local|remote --person`;
+    throw new StapleError("validation", `Only a person can settle what a flow says: in the web UI, or with \`${enable}\`.`, { id: conflict.id, enable });
+  }
+  if (choice === "custom") throw new StapleError("validation", "Take one side of a flow's conflict, then edit the flow.", { id: conflict.id });
+}
+
 /** A stored setting envelope's value; anything that is not one, as it is. */
 function settingValueOf(stored: unknown): unknown {
   if (typeof stored !== "string") return stored;
@@ -1536,6 +1549,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     // A setting record from before the value was unwrapped holds the envelope; write the value.
     const chosen = conflict.entity === "setting" ? settingValueOf(chooseValue(conflict, request)) : chooseValue(conflict, request);
     if (conflict.entity === "setting") assertPersonOnlyChoice(conflict.entityId, chosen, request.person);
+    if (conflict.entity === "flow" || conflict.entity === "flowProposal") assertFlowChoice(conflict, request);
     if (conflict.entity === "issue" && conflict.field === "source" && request.choice === "custom") {
       throw new StapleError("validation", "Choose the local or remote source, then edit its agreement.");
     }

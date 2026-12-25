@@ -103,6 +103,7 @@ import {
   settingRegistryGeneration,
   validateSettingValue,
   workspaceSettingView,
+  FLOWS_BY_KIND,
   WORKSPACE_SETTING_META_PREFIX,
   type QueuePolicy,
   type SettingValueView,
@@ -121,6 +122,7 @@ import {
   type FlagStoreReader,
 } from "./labs-registry.js";
 import { assertFlag } from "./labs-gates.js";
+import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
@@ -2531,6 +2533,9 @@ export class WorkspaceStore {
         if (Object.keys(rest).length > 0) this.setSetting("kinds.appearance", rest, actor);
         else this.resetSetting("kinds.appearance", actor);
       }
+      // And the flow it followed. The setting is a person's to change, but this one no longer names anything.
+      const { [id]: followed, ...flowsByKind } = this.getSetting(FLOWS_BY_KIND) as Record<string, string>;
+      if (followed !== undefined) writeFlowsByKind(this, flowsByKind, actor, { via: "kind_removed" });
       return { migrated };
     });
   }
@@ -2822,6 +2827,7 @@ export class WorkspaceStore {
     if (key === "kinds.default") this.assertConfiguredKind(next as string);
     // Same rule for the glyph map: an entry for a kind that does not exist is a dangling pointer.
     if (key === "kinds.appearance") for (const id of Object.keys(next as KindAppearanceMap)) this.assertConfiguredKind(id);
+    assertFlowPointers(this, key, next);
     return this.atomically(() => {
       if (next === true) this.assertLabRequirementsOn(key);
       const from = this.getSetting(key);
