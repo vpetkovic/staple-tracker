@@ -3,7 +3,7 @@ import { useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useBackToClose } from "@/lib/back-to-close";
-import { editedName, type FlowEditor } from "./use-flow-editor";
+import { changesWords as changes, editedName, type FlowEditor } from "./use-flow-editor";
 
 /** A choice between more than two ways on. The safe one has the focus; Escape and Back are it. */
 export function Choice({ title, children, safe, others, onSafe, name }: { title: string; children: ReactNode; safe: string; others: ReactNode; onSafe: () => void; name: string }) {
@@ -23,10 +23,8 @@ export function Choice({ title, children, safe, others, onSafe, name }: { title:
   );
 }
 
-const changes = (count: number): string => `${count} ${count === 1 ? "change" : "changes"}`;
-
 export function EditorQuestions({ editor }: { editor: FlowEditor }) {
-  const { question, unsaved, version, busy, answer } = editor;
+  const { question, unsaved, version, busy, answer, proposers } = editor;
   if (!question) return null;
   const name = editedName(editor);
   const keep = () => answer("keep");
@@ -43,7 +41,17 @@ export function EditorQuestions({ editor }: { editor: FlowEditor }) {
   if (question.kind === "discard") {
     return (
       <Choice name="discard" title="Discard this draft?" safe="Keep" onSafe={keep} others={<Button size="sm" variant="destructive" disabled={busy} onClick={() => answer("discard")}>Discard draft</Button>}>
-        {version === null ? `${name} was never published, so the flow goes with it.` : `${name} goes back to v${version}. Agents were never given the draft.`}
+        {version === null ? `${name} was never published, so the flow goes with it.${proposers.length ? ` So does what ${proposers.join(" and ")} proposed for it, which is dismissed.` : ""}` : `${name} goes back to v${version}. Agents were never given the draft.`}
+      </Choice>
+    );
+  }
+  if (question.kind === "gone") {
+    return (
+      <Choice
+        name="gone" title={`${name} was removed on another device`} safe="Not now" onSafe={keep}
+        others={<><Button size="sm" variant="outline" disabled={busy} onClick={() => answer("drop")}>Let it go</Button><Button size="sm" disabled={busy} onClick={() => answer("copy")}>Keep it as a new flow</Button></>}
+      >
+        You have {changes(unsaved)} nobody saved. Keep your work as a new flow, which starts as a draft and applies to nothing, or let it go with the old one.
       </Choice>
     );
   }

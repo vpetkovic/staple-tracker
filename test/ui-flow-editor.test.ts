@@ -38,7 +38,7 @@ let browser: Browser;
 const stores = new Map<string, WorkspaceStore>();
 
 /** Each test has a workspace of its own, so what one publishes is not another's. */
-const SLUGS = ["mode", "keys", "drag", "wrong", "leave", "conflict", "publish", "race", "versions", "proposal", "stale", "copy", "phone", "newer"] as const;
+const SLUGS = ["mode", "keys", "drag", "wrong", "leave", "conflict", "publish", "race", "versions", "proposal", "stale", "copy", "phone", "newer", "routes", "older", "reuse", "removed", "typing", "names", "shared"] as const;
 type Slug = (typeof SLUGS)[number];
 
 beforeAll(async () => {
@@ -83,15 +83,16 @@ const at = (flow: Flow, id: string) => flow.stages.find((each) => each.id === id
 const DESK: BrowserContextOptions = { viewport: { width: 1440, height: 900 } };
 const PHONE: BrowserContextOptions = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
 
-async function open(slug: Slug, query = "", options: BrowserContextOptions = DESK) {
+/** `slug` "" is All workspaces. */
+async function open(slug: Slug | "", query = "", options: BrowserContextOptions = DESK) {
   const context = await browser.newContext(options);
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(String(error)));
-  await page.goto(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/?ws=${slug}&view=flows${query}&token=${ui.token}`);
+  await page.goto(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/?${slug ? `ws=${slug}&` : ""}view=flows${query}&token=${ui.token}`);
   await page.locator("[data-flows-page]").waitFor({ timeout: 10_000 });
-  return { page, errors, store: stores.get(slug)!, close: () => context.close() };
+  return { page, errors, store: stores.get(slug || "routes")!, close: () => context.close() };
 }
 /** `expect.poll`, with the time a loaded machine takes. */
 const soon = <T>(read: () => T | Promise<T>) => expect.poll(read, { timeout: 10_000 });
@@ -705,6 +706,351 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await soon(() => detailOf(store).draft!.stored).toContain('"instructions":"Changed"');
     for (const source of kept) expect(detailOf(store).draft!.stored).toContain(source);
     expect(await page.locator("[data-publish]").isDisabled()).toBe(true);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("asks whichever way another page, workspace or flow is gone to, and before the tab is closed", async () => {
+    const store = stores.get("routes")!;
+    const project = store.projects().create({ name: "Docs site" }, "setup").id;
+    publish(store, { ...oneLine, name: "Bug fix" }, { scope: "kind:bug" });
+    const { page, errors, close } = await open("routes", `&flow=${detailOf(store).id}`);
+    const dirty = async (to: Page) => {
+      await startEditing(to);
+      await to.locator('[data-flow-stage="build"]').click();
+      await to.locator('[data-field="instructions"] textarea').fill("Unsaved");
+      await soon(() => to.locator("[data-edit-strip]").innerText()).toContain("1 change");
+    };
+    await dirty(page);
+    const palette = async (words: string) => {
+      await page.keyboard.press("Control+k");
+      await page.locator("[data-palette-list]").waitFor();
+      await page.keyboard.type(words);
+      await page.getByRole("option", { name: words }).first().waitFor();
+      await page.keyboard.press("Enter");
+    };
+    const flowOption = async (name: RegExp) => {
+      await page.locator("[data-flow-picker]").click();
+      await page.getByRole("menuitem", { name }).click();
+    };
+    const routes: Record<string, () => Promise<unknown>> = {
+      "the rail's Tasks": () => page.locator('[data-nav-item="view:tree"]').click(),
+      "the rail's Queue": () => page.locator('[data-nav-item="view:queue"]').click(),
+      "Flows itself": () => page.locator('[data-nav-item="view:flows"]').click(),
+      "a project": () => page.locator(`[data-nav-project="${project}"]`).click(),
+      "the palette's Tasks": () => palette("Go to Tasks"),
+      "the palette's Graph": () => palette("Go to Graph"),
+      "Settings' workspaces": () => page.evaluate(() => window.dispatchEvent(new CustomEvent("staple:open-workspaces-page"))),
+      "another workspace": async () => { await page.locator('[data-workspace-switcher="head"]').click(); await page.locator('[data-workspace-option="copy"]').click(); },
+      "another flow": () => flowOption(/Bug fix/),
+    };
+    const address = () => ["ws", "view", "mode", "flow"].map((name) => param(page, name));
+    const before = address();
+    for (const [name, go] of Object.entries(routes)) {
+      await go();
+      await question(page, "leave").waitFor().catch(() => { throw new Error(`${name} asked nothing`); });
+      expect(address(), name).toEqual(before);
+      await question(page, "leave").getByRole("button", { name: "Keep editing" }).click();
+      await question(page, "leave").waitFor({ state: "detached" });
+      expect(await page.locator('[data-field="instructions"] textarea').inputValue(), name).toBe("Unsaved");
+    }
+    // The tab is the browser's to ask about, with something to lose and without.
+    let asked = 0;
+    page.on("dialog", (dialog) => { asked += dialog.type() === "beforeunload" ? 1 : 0; void dialog.dismiss(); });
+    await page.close({ runBeforeUnload: true });
+    await soon(() => asked).toBe(1);
+    // Answered, it goes where it was asked to, all of it.
+    await routes["a project"]!();
+    await question(page, "leave").getByRole("button", { name: "Discard changes" }).click();
+    await soon(() => param(page, "view")).toBe("tasks");
+    await soon(() => param(page, "project")).toBe(project);
+    expect(detailOf(store).draft).toBeNull();
+    expect(errors).toEqual([]);
+    await close();
+
+    const phone = await open("routes", `&flow=${detailOf(store).id}`, PHONE);
+    await phone.page.locator("[data-flow-menu]").tap();
+    await phone.page.getByRole("menuitem", { name: "Edit" }).tap();
+    await phone.page.locator('[data-outline-stage="build"]').tap();
+    await phone.page.locator('[data-field="instructions"] textarea').fill("Unsaved");
+    await button(phone.page, "Done").tap();
+    await phone.page.locator('[data-sheet="flow-settings"]').waitFor({ state: "detached" });
+    for (const tab of ["tree", "queue"]) {
+      await phone.page.locator(`[data-view-tab="${tab}"]`).tap();
+      await question(phone.page, "leave").waitFor();
+      await phone.page.getByRole("button", { name: "Keep editing" }).tap();
+      await question(phone.page, "leave").waitFor({ state: "detached" });
+    }
+    expect(param(phone.page, "view")).toBe("flows");
+    await phone.close();
+
+    // On All workspaces the page has a workspace of its own.
+    const all = await open("", `&workspace=routes&flow=${detailOf(store).id}`);
+    await dirty(all.page);
+    await all.page.locator("[data-flows-workspace]").click();
+    await all.page.locator('[data-flows-workspace-option="shared"]').click();
+    await question(all.page, "leave").waitFor();
+    expect(param(all.page, "workspace")).toBe("routes");
+    await all.page.getByRole("button", { name: "Discard changes" }).click();
+    await soon(() => param(all.page, "workspace")).toBe("shared");
+    expect(all.errors).toEqual([]);
+    await all.close();
+  });
+
+  it("keeps a draft on the version it was begun from until it takes the newer one in, and names what both changed", async () => {
+    const { page, errors, store, close } = await open("older");
+    const flow = detailOf(store).id;
+    const named = { ...oneLine, name: "Build and review" };
+    const told = (instructions: string, over: Flow = named) => withStage("build", { fields: { instructions, suggestedAgent: "" } }, over);
+    writeFlows(store, { action: "draft", flow, stored: serializeFlow(told("The draft's", { ...named, fields: { ...named.fields, roundCap: 7 } })), baseRevision: detailOf(store).revision }, SAM);
+    const { proposal } = writeFlows(store, { action: "propose", flow, note: "Build is Make it", stored: serializeFlow(withStage("build", { name: "Make it" }, told("Theirs"))) }, { actor: "claude" }) as unknown as { proposal: { id: string } };
+    await startEditing(page);
+    await soon(() => page.locator("[data-publish]").isEnabled()).toBe(true);
+    // Published while the draft is open, by nobody who touched the draft.
+    writeFlows(store, { action: "publish", flow, proposal: proposal.id, note: "Theirs", baseRevision: detailOf(store).revision }, SAM);
+    const strip = page.locator("[data-older-draft]");
+    await soon(() => strip.innerText()).toContain("This draft starts from v1; v2 was published since.");
+    expect(await page.locator("[data-publish]").isDisabled()).toBe(true);
+    await strip.getByRole("button", { name: "What v2 changed" }).click();
+    expect(await strip.innerText()).toContain("Make it: renamed from Build; what the agent is told changed");
+
+    // Saved again it is still the older one: nothing v2 changed is taken back by a save.
+    await page.getByRole("tab", { name: "Flow" }).click();
+    await page.locator('[data-field="escalationOwner"] input').fill("kim");
+    await page.keyboard.press("Control+s");
+    await soon(() => drafted(store).fields.escalationOwner).toBe("kim");
+    expect(detailOf(store).draft!.stale).toBe(true);
+    await strip.waitFor();
+
+    await strip.getByRole("button", { name: "Update the draft" }).click();
+    const clashes = page.locator("[data-draft-clashes]");
+    expect(await clashes.innerText()).toMatch(/The draft is on v2 now\.[\s\S]*Make it: Both changed What the agent is told\. The draft's is kept\./);
+    expect(await page.locator("[data-flow-flag]").allInnerTexts()).toEqual(["v2 changed this too"]);
+    await clashes.getByRole("button", { name: "Make it" }).click();
+    expect(await page.locator("[data-clash]").innerText()).toContain("v2 changed this stage too.");
+    // Undone, it is the older draft again.
+    await page.keyboard.press("Control+z");
+    await strip.waitFor();
+    await page.keyboard.press("Control+Shift+z");
+    await soon(() => strip.count()).toBe(0);
+    await clashes.getByRole("button", { name: "Looks right" }).click();
+    await soon(() => page.locator("[data-flow-flag]").count()).toBe(0);
+    await button(page, "Save draft").click();
+    await soon(() => detailOf(store).draft!.stale).toBe(false);
+    const flowNow = drafted(store);
+    expect(flowNow.fields).toMatchObject({ roundCap: 7, escalationOwner: "kim" });
+    expect(at(flowNow, "build")).toMatchObject({ name: "Make it", fields: { instructions: "The draft's" } });
+    await soon(() => page.locator("[data-publish]").isEnabled()).toBe(true);
+
+    // One published behind the open dialog is named as what it is.
+    await page.locator("[data-publish]").click();
+    await page.getByLabel("What changed").fill("Mine");
+    await soon(() => page.locator("[data-publish-now]").isEnabled()).toBe(true);
+    await page.route("**/api/flow/write", (route) => route.fulfill({ status: 409, json: { code: "revision_conflict", message: "older", detail: { flowId: flow, baseVersionId: "fv_1", headVersionId: "fv_2" } } }));
+    await page.locator("[data-publish-now]").click();
+    await soon(() => page.locator("[data-publish-dialog]").getByRole("alert").innerText()).toContain("Another version was published since this draft was begun. Nothing was published.");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("gives a new stage no id a version had, so a ticket left at the old one is asked about", async () => {
+    const { page, errors, store, close } = await open("reuse");
+    const flow = detailOf(store).id;
+    const named = { ...oneLine, name: "Build and review" };
+    // v2 has Check beside Checks, and a ticket stops there. v3 drops it.
+    const second = { ...stage("check", "check", { command: "npm run lint" }, [path("pass", "checks")]), position: undefined } as Stage;
+    const withCheck = { ...named, stages: named.stages.flatMap((each) => (each.id === "build" ? [withStage("build", { outcomes: [path("pass", "check", { name: "done" })] }, named).stages[1]!, second] : [each])) };
+    publish(store, withCheck, { id: flow, note: "Lint too" });
+    const ticket = claim(store, "At the lint");
+    await recordOutcome(store, ticket.id, { outcome: "done" }, { actor: "claude" });
+    expect(ticketFlowState(store.db, ticket.id)!.flowStage).toBe("check");
+    publish(store, { ...named, fields: { ...named.fields, roundCap: 4 } }, { id: flow, note: "No lint" });
+    // v4 gets another check, for something else.
+    await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("v3");
+    await startEditing(page);
+    await page.locator('[data-flow-stage="build"]').click();
+    await page.locator('[data-palette-block="check"]').click();
+    const form = page.locator('[data-stage-form="check-2"]');
+    await form.waitFor();
+    await form.locator('[data-field="command"] input').fill("npm run e2e");
+    await form.getByRole("button", { name: "Add outcome" }).click();
+    await page.locator('[data-add-entry="pass"]').click();
+    await page.locator('[data-outcome-form] [data-field="to"] [role="combobox"]').click();
+    await page.getByRole("option", { name: "Checks", exact: true }).click();
+    await page.locator('[data-flow-stage="build"]').click();
+    await page.locator('[data-goes-to="0"]').click();
+    await page.getByRole("option", { name: "Check 2", exact: true }).click();
+    await page.locator("[data-publish]").click();
+    const row = page.locator(`[data-move-row="${ticket.ref}"]`);
+    await soon(() => row.innerText()).toContain("Check is not in v4");
+    expect(await row.getAttribute("aria-invalid")).toBe("true");
+    await page.getByLabel("What changed").fill("End to end");
+    expect(await page.locator("[data-publish-now]").isDisabled()).toBe(true);
+    await row.locator('[role="combobox"]').click();
+    await page.getByRole("option", { name: "Build", exact: true }).click();
+    await page.locator("[data-publish-now]").click();
+    await page.locator("[data-published-notice]").waitFor();
+    expect(ticketFlowState(store.db, ticket.id)!.flowStage).toBe("build");
+    // The note is in the way of nothing once something is opened.
+    await page.locator('[data-flow-stage="build"]').click();
+    await soon(() => page.locator("[data-published-notice]").count()).toBe(0);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("says a flow was removed elsewhere, and keeps the work on it as a new one", async () => {
+    const { page, errors, store, close } = await open("removed");
+    await startEditing(page);
+    await page.locator('[data-flow-stage="build"]').click();
+    await page.locator('[data-field="instructions"] textarea').fill("Mine");
+    const old = detailOf(store).id;
+    writeFlows(store, { action: "remove", flow: old }, SAM);
+    await question(page, "gone").waitFor();
+    expect(await question(page, "gone").innerText()).toMatch(/Build and review was removed on another device[\s\S]*1 change nobody saved/);
+    await button(page, "Keep it as a new flow").click();
+    await soon(() => page.locator("[data-edit-strip]").innerText()).toContain("Editing a draft of Build and review. No agent follows it until you publish.");
+    expect(detailOf(store).id).not.toBe(old);
+    expect(at(drafted(store), "build").fields.instructions).toBe("Mine");
+
+    // Never published, it goes with its draft and with what was proposed for it, which is answered.
+    const { proposal } = writeFlows(store, { action: "propose", flow: detailOf(store).id, note: "Four rounds", stored: serializeFlow({ ...oneLine, name: "Build and review", fields: { ...oneLine.fields, roundCap: 4 } }) }, { actor: "claude" }) as unknown as { proposal: { id: string } };
+    const mine = detailOf(store).id;
+    await page.waitForTimeout(100);
+    await button(page, "Discard").click();
+    await soon(() => question(page, "discard").innerText()).toContain("the flow goes with it. So does what claude proposed for it, which is dismissed.");
+    // Published behind the question, it is not removed.
+    const parts = { flow: mine, note: "Behind", proposal: proposal.id };
+    await page.route("**/api/flow/write", async (route) => {
+      writeFlows(store, { action: "publish", ...parts, baseRevision: detailOf(store, mine).revision }, SAM);
+      await route.continue();
+    }, { times: 1 });
+    await button(page, "Discard draft").click();
+    await question(page, "conflict").waitFor();
+    expect(detailOf(store, mine)).toMatchObject({ retired: false, published: { number: 1 } });
+    await button(page, "Reload it").click();
+    await soon(() => page.locator("[data-edit-strip]").innerText()).toContain("Agents follow v1");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("dismisses what was proposed for a flow discarded before it was published, saying why", async () => {
+    const { page, errors, store, close } = await open("shared");
+    const { flow } = writeFlows(store, { action: "duplicate", flow: "staple-default", name: "A try" }, SAM) as { flow: { id: string } };
+    const { proposal } = writeFlows(store, { action: "propose", flow: flow.id, note: "Four rounds", stored: serializeFlow({ ...oneLine, name: "A try" }) }, { actor: "claude" }) as unknown as { proposal: { id: string } };
+    await page.locator("[data-flow-picker]").click();
+    await page.getByRole("menuitem", { name: /A try/ }).click();
+    await startEditing(page);
+    await button(page, "Discard").click();
+    await soon(() => question(page, "discard").innerText()).toContain("claude proposed");
+    await button(page, "Discard draft").click();
+    await soon(() => detailOf(store, flow.id)).toMatchObject({ retired: true, proposals: [{ id: proposal.id, decision: { state: "dismissed", by: "Sam", note: "Its draft was discarded, and the flow was never published." } }] });
+    await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Build and review");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("asks before a version brought back takes the place of what is unsaved, and shows it", async () => {
+    const { page, errors, store, close } = await open("typing");
+    const flow = detailOf(store).id;
+    const named = { ...oneLine, name: "Build and review" };
+    publish(store, withStage("build", { fields: { instructions: "Second", suggestedAgent: "" } }, named), { id: flow, note: "Two" });
+    writeFlows(store, { action: "draft", flow, stored: serializeFlow(withStage("build", { fields: { instructions: "Drafted", suggestedAgent: "" } }, named)), baseRevision: detailOf(store).revision }, SAM);
+    await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("v2");
+    await startEditing(page);
+    await page.locator('[data-flow-stage="build"]').click();
+    const told = page.locator('[data-field="instructions"] textarea');
+    await soon(() => told.inputValue()).toBe("Drafted");
+    await told.fill("Unsaved");
+    await page.locator("[data-flow-menu]").click();
+    await page.getByRole("menuitem", { name: "Versions" }).click();
+    await page.getByRole("button", { name: "Restore v1 as a draft" }).click();
+    const foot = page.locator("[data-restoring]");
+    expect(await foot.innerText()).toMatch(/This replaces the draft saved[\s\S]*Your 1 change nobody saved goes too\./);
+    await foot.getByRole("button", { name: "Cancel" }).click();
+    expect(at(drafted(store), "build").fields.instructions).toBe("Drafted");
+    await page.getByRole("button", { name: "Restore v1 as a draft" }).click();
+    await foot.getByRole("button", { name: "Discard my changes and restore v1" }).click();
+    await soon(() => told.inputValue()).toBe("Work on the branch.");
+    expect(await page.locator("[data-unsaved]").count()).toBe(0);
+    await told.fill("After it");
+    await button(page, "Save draft").click();
+    await soon(() => at(drafted(store), "build").fields.instructions).toBe("After it");
+    expect(await question(page, "conflict").count()).toBe(0);
+
+    // What is typed as it is being published goes nowhere, rather than into nothing.
+    await told.fill("Published");
+    let free = () => {};
+    const held = new Promise<void>((done) => { free = done; });
+    await page.route("**/api/flow/write", async (route) => { await held; await route.continue(); });
+    await page.locator("[data-publish]").click();
+    await page.locator("[inert] [data-edit-panel]").waitFor();
+    await page.keyboard.type(" and more");
+    await page.keyboard.press("Control+z");
+    expect(await told.inputValue()).toBe("Published");
+    free();
+    const dialog = page.locator("[data-publish-dialog]");
+    await dialog.waitFor();
+    // Nothing else is in the way: only the note is missing.
+    await soon(() => dialog.innerText()).toContain("Write what changed to publish.");
+    expect(await dialog.locator("[data-publish-now]").isDisabled()).toBe(true);
+    await page.getByLabel("What changed").fill("   ");
+    expect(await dialog.locator("[data-publish-now]").isDisabled()).toBe(true);
+    await button(page, "Cancel").click();
+    await soon(() => page.locator("[inert] [data-edit-panel]").count()).toBe(0);
+    await told.fill("Free again");
+    expect(await told.inputValue()).toBe("Free again");
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("takes a number as it is typed, a name no ticket has, and Delete on the canvas alone", async () => {
+    const { page, errors, store, close } = await open("names");
+    await startEditing(page);
+    await page.getByRole("tab", { name: "Flow" }).click();
+    const cap = page.locator('[data-field="roundCap"] input');
+    await cap.fill("");
+    expect(await cap.inputValue()).toBe("");
+    expect(await problems(page)).toBe("0");
+    await cap.pressSequentially("1e999");
+    expect(await page.locator("[data-flow-tab]").count()).toBe(1);
+    await cap.fill("40");
+    expect(await page.locator('[data-field="roundCap"] [data-field-problem]').count()).toBe(0);
+    await cap.blur();
+    expect(await page.locator('[data-field="roundCap"]').innerText()).toContain("Round cap is a whole number from 1 to 20.");
+    await cap.fill("");
+    await cap.blur();
+    expect(await cap.inputValue()).toBe("40");
+    await cap.fill("12");
+    await cap.blur();
+    await soon(() => problems(page)).toBe("0");
+
+    const name = page.locator("[data-flow-name]");
+    for (const taken of ["2026", "NAM-3", "I-4", "Staple default"]) {
+      await name.fill(taken);
+      expect(await name.getAttribute("aria-invalid"), taken).toBe("true");
+      expect(await page.locator("[data-publish]").isDisabled(), taken).toBe(true);
+      // In the words the save refuses it with.
+      const said = await page.locator('[data-field="name"] [data-field-problem]').innerText();
+      await button(page, "Save draft").click();
+      await soon(() => page.locator("[data-edit-strip]").getByRole("alert").innerText()).toBe(said);
+    }
+    await name.fill("Ours");
+    await soon(() => problems(page)).toBe("0");
+
+    const stages = () => page.locator("[data-flow-stage]").count();
+    const all = await stages();
+    await page.locator('[data-flow-stage="review"]').click();
+    for (const key of ["Backspace", "Delete"]) {
+      await button(page, "Remove stage").focus();
+      await page.keyboard.press(key);
+      expect(await stages(), key).toBe(all);
+    }
+    await page.locator('[data-flow-stage="review"]').focus();
+    await page.keyboard.press("Delete");
+    await soon(stages).toBe(all - 1);
+    await page.keyboard.press("Control+z");
+    await soon(stages).toBe(all);
+    expect(detailOf(store).draft).toBeNull();
     expect(errors).toEqual([]);
     await close();
   });

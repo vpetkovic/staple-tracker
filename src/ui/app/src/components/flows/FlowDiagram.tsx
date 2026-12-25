@@ -53,7 +53,7 @@ export interface FlowDiagramEdit {
   /** The outcome selected on the selected stage, by its place there. */
   readonly outcome: number | null;
   /** What is wrong, in a few words, on the stage it is wrong at. */
-  readonly flags: readonly { readonly stage: string; readonly outcome?: number; readonly words: string; readonly message: string }[];
+  readonly flags: readonly { readonly stage: string; readonly outcome?: number; readonly words: string; readonly message: string; /** Not wrong, but to be looked at. */ readonly look?: true }[];
   readonly onOutcome: (stage: string, index: number) => void;
   /** The empty canvas was pressed. */
   readonly onClear: () => void;
@@ -83,7 +83,7 @@ interface StageData extends Record<string, unknown> {
   state: FlowTicketState | null;
   added: boolean;
   /** Being edited, and what is wrong there. */
-  edit: { readonly flag: string | null; readonly message: string } | null;
+  edit: { readonly flag: string | null; readonly message: string; readonly tone: "risk" | "look" } | null;
 }
 interface WayData extends Record<string, unknown> {
   laid: LaidEdge;
@@ -132,7 +132,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
   })), [layout, at, selected?.stage, chosen, way, state, editing, added, flags, outcome]);
   const edges = useMemo(() => layout.edges.map((laid): Edge<WayData> => {
     const lit = way?.edges.has(laid.id) === true || (outcome !== null && laid.from === selected?.stage && laid.outcomes.includes(outcome));
-    const risk = flags?.some((flag) => flag.stage === laid.from && flag.outcome !== undefined && laid.outcomes.includes(flag.outcome)) === true;
+    const risk = flags?.some((flag) => !flag.look && flag.stage === laid.from && flag.outcome !== undefined && laid.outcomes.includes(flag.outcome)) === true;
     return { id: laid.id, type: "way", source: laid.from, target: laid.to, zIndex: lit ? 1 : 0, data: { laid, lit, dim: way !== null && !lit, risk } };
   }), [layout, way, outcome, selected?.stage, flags]);
 
@@ -141,14 +141,19 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
   const { controls, moved } = useFitted({ x, y, width, height }, open ? { ...open, covered } : null, legible, editing ? flow.stages.length : null);
   const latest = useRef(edit);
   latest.current = edit;
-  // Pressed again, a line that stands for several outcomes selects the next of them.
-  const pressed = useRef(outcome);
-  pressed.current = outcome;
-  const onWay = useCallback(({ from, outcomes }: LaidEdge) => latest.current?.onOutcome(from, outcomes[(outcomes.indexOf(pressed.current ?? -1) + 1) % outcomes.length]!), []);
+  // Pressed again, a line that stands for several outcomes selects the next of them. A place in one stage is not the same place in another.
+  const pressed = useRef({ stage: selected?.stage, outcome });
+  pressed.current = { stage: selected?.stage, outcome };
+  const onWay = useCallback(({ from, outcomes }: LaidEdge) => {
+    const { stage, outcome: last } = pressed.current;
+    latest.current?.onOutcome(from, outcomes[(stage === from && last !== null ? outcomes.indexOf(last) + 1 : 0) % outcomes.length]!);
+    // A line takes no focus of its own, and the keys of what is selected are the canvas's.
+    host.current?.focus({ preventScroll: true });
+  }, []);
+  const host = useRef<HTMLDivElement>(null);
   const instance = useMemo(() => ({ onStage, onTicket, onPeek, marker, ...(editing ? { onWay } : {}) }), [onStage, onTicket, onPeek, marker, editing, onWay]);
   const { asking, ...canvas } = useEditing(layout.stages, latest, setDrag);
   const lines = (["forward", "back", "exit"] as const).filter((line) => layout.edges.some((edge) => edge.line === line && edge.label !== ""));
-  const host = useRef<HTMLDivElement>(null);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -161,7 +166,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
 
   return (
     <Instance value={instance}>
-      <div ref={host} className={cn("staple-flow", className)} data-flow-diagram="" data-editing={editing ? "" : undefined} onKeyDown={onKeyDown} onPointerLeave={() => onPeek?.(null)}>
+      <div ref={host} tabIndex={editing ? -1 : undefined} className={cn("staple-flow", className)} data-flow-diagram="" data-editing={editing ? "" : undefined} onKeyDown={onKeyDown} onPointerLeave={() => onPeek?.(null)}>
         <Twin flow={flow} at={at} />
         <Markers id={marker} editing={editing} />
         <div role="application" aria-label={`${flow.name}, diagram`} className="size-full">
@@ -191,7 +196,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
   );
 }
 
-const flagOf = (flags: FlowDiagramEdit["flags"]): StageData["edit"] => ({ flag: flags.length ? `${flags[0]!.words}${flags.length > 1 ? ` +${flags.length - 1}` : ""}` : null, message: flags.map(({ message }) => message).join("\n") });
+const flagOf = (flags: FlowDiagramEdit["flags"]): StageData["edit"] => ({ flag: flags.length ? `${flags[0]!.words}${flags.length > 1 ? ` +${flags.length - 1}` : ""}` : null, message: flags.map(({ message }) => message).join("\n"), tone: flags.length && flags.every(({ look }) => look) ? "look" : "risk" });
 
 /** What a person does on the canvas while it is edited: what React Flow calls, and the menu a new way asks its kind in. */
 function useEditing(stages: readonly LaidStage[], edit: { readonly current: FlowDiagramEdit | undefined }, onDrag: (drag: { stage: string; at: Point } | null) => void) {
@@ -360,7 +365,7 @@ function StageNode({ data }: NodeProps<Node<StageData>>) {
   const picked = tickets.find(({ ref }) => ref === chosen);
   if (picked && !shown.includes(picked)) shown[TOKENS_SHOWN - 1] = picked;
   return (
-    <div className="staple-flow-stage nopan" style={{ height }} data-selected={selected ? "" : undefined} data-dim={dim ? "" : undefined} data-tone={tone ?? undefined} data-added={added ? "" : undefined} data-flagged={edit?.flag ? "" : undefined}>
+    <div className="staple-flow-stage nopan" style={{ height }} data-selected={selected ? "" : undefined} data-dim={dim ? "" : undefined} data-tone={tone ?? undefined} data-added={added ? "" : undefined} data-flagged={edit?.flag ? edit.tone : undefined}>
       <Handles connectable={edit !== null} />
       {onStage ? <button type="button" className="staple-flow-stage-button" data-flow-stage={stage.id} aria-pressed={selected} aria-label={stageName(stage.name, facts.kind, facts.gates.length, edit ? null : tickets.length)} aria-description={edit?.message || undefined} onClick={() => onStage(stage.id)} /> : null}
       <div className="staple-flow-stage-head">
@@ -382,7 +387,7 @@ function StageNode({ data }: NodeProps<Node<StageData>>) {
   );
 }
 
-const Flag = ({ edit }: { edit: StageData["edit"] }) => (edit?.flag ? <span className="staple-flow-flag" data-flow-flag="" title={edit.message}><TriangleAlert aria-hidden /><span>{edit.flag}</span></span> : null);
+const Flag = ({ edit }: { edit: StageData["edit"] }) => (edit?.flag ? <span className="staple-flow-flag" data-flow-flag="" data-tone={edit.tone} title={edit.message}><TriangleAlert aria-hidden /><span>{edit.flag}</span></span> : null);
 
 function Token({ ticket, chosen, dim }: { ticket: FlowTicket; chosen: boolean; dim: boolean }) {
   const { onTicket, onPeek } = useContext(Instance);
@@ -419,7 +424,7 @@ function TerminalNode({ data }: NodeProps<Node<StageData>>) {
   const { edit, selected, added, dim } = data;
   const Icon = iconOf(stage);
   return (
-    <div className="staple-flow-terminal nopan" style={{ width: TERMINAL_SIZE }} data-dim={dim ? "" : undefined} data-selected={selected ? "" : undefined} data-added={added ? "" : undefined}>
+    <div className="staple-flow-terminal nopan" style={{ width: TERMINAL_SIZE }} data-dim={dim ? "" : undefined} data-selected={selected ? "" : undefined} data-added={added ? "" : undefined} data-role={role}>
       <Handles connectable={edit !== null} role={role} />
       {/* Nothing is read of where a flow starts and ends. It is only opened to be changed. */}
       {edit && onStage ? <button type="button" className="staple-flow-stage-button" data-flow-stage={stage.id} aria-pressed={selected} aria-label={stage.name} aria-description={edit.message || undefined} onClick={() => onStage(stage.id)} /> : null}

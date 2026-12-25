@@ -175,14 +175,19 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 .staple-flow-way[data-lit][data-strength="risk"] path:not(.staple-flow-way-hit, .staple-flow-way-under) { stroke-width: 2.25; }
 .staple-flow-arrow[data-strength="risk"] { stroke: var(--plain-risk-fg); }
 [data-strength="risk"] .staple-flow-label { color: var(--plain-risk-fg); font-weight: 500; }
-.staple-flow-stage[data-flagged] { border-color: var(--plain-risk-fg); }
+.staple-flow-stage[data-flagged="risk"] { border-color: var(--plain-risk-fg); }
+.staple-flow-stage[data-flagged="look"] { border-color: var(--plain-tight-fg); }
+.staple-flow[data-editing]:focus { outline: none; }
 .staple-flow-terminal[data-selected] .staple-flow-terminal-mark { border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
 .staple-flow-terminal .staple-flow-stage-button { inset: 0; height: 28px; border-radius: 50%; }
 .staple-flow-terminal > :is(.staple-flow-terminal-mark, .staple-flow-terminal-name) { pointer-events: none; }
-.staple-flow-flag { position: absolute; top: calc(100% - 9px); left: 50%; z-index: 4; display: inline-flex; width: max-content; max-width: 212px; height: 18px; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--plain-risk-border); border-radius: 999px; background: var(--card); background-image: linear-gradient(var(--plain-risk-bg), var(--plain-risk-bg)); color: var(--plain-risk-fg); font-size: 11px; line-height: 16px; pointer-events: none; transform: translateX(-50%); }
+.staple-flow-flag { position: absolute; top: calc(100% - 9px); left: 50%; z-index: 4; display: inline-flex; width: max-content; max-width: 180px; height: 18px; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--plain-risk-border); border-radius: 999px; background: var(--card); background-image: linear-gradient(var(--plain-risk-bg), var(--plain-risk-bg)); color: var(--plain-risk-fg); font-size: 11px; line-height: 16px; pointer-events: none; transform: translateX(-50%); }
 .staple-flow-flag svg { width: 11px; height: 11px; flex-shrink: 0; }
 .staple-flow-flag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.staple-flow-terminal .staple-flow-flag { top: calc(100% + 4px); }
+.staple-flow-flag[data-tone="look"] { border-color: var(--plain-tight-border); background-image: linear-gradient(var(--plain-tight-bg), var(--plain-tight-bg)); color: var(--plain-tight-fg); }
+/* An end is at the edge of the drawing: its words stand over it, and grow inwards. */
+.staple-flow-terminal .staple-flow-flag { top: auto; bottom: calc(100% + 8px); right: -4px; left: auto; transform: none; }
+.staple-flow-terminal[data-role="entry"] .staple-flow-flag { right: auto; left: -4px; }
 
 /* ── The cue and the stepper ───────────────────────────────────────────────────────── */
 

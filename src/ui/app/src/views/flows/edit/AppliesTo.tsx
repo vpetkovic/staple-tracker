@@ -1,7 +1,7 @@
 /**
  * Where a flow applies: nowhere, everywhere nothing nearer says otherwise, one task type, or one ticket,
- * epic or milestone and what is in it. A flow is put somewhere once it has a version to give there, so what
- * is chosen for one without any is kept by this browser and said as it is published.
+ * epic or milestone and what is in it. A flow is put somewhere once it has a version to give there, so for
+ * one without any it is said in the publish dialog.
  */
 import { useId, useState } from "react";
 import type { FlowSummary } from "../../../../../../core/flow-actions";
@@ -26,23 +26,6 @@ export const isPlace = (scope: Scope): boolean => scope.trim() !== "";
 export function scopeOf(flow: Pick<FlowSummary, "appliesTo">): Scope {
   const place = flow.appliesTo[0];
   return !place ? NOWHERE : place.kind === "workspace" ? "workspace" : place.kind === "kind" ? `kind:${place.id}` : place.ref;
-}
-
-const key = (workspace: string, flow: string) => `staple:flows:applies-to:v1:${workspace}:${flow}`;
-export function rememberScope(workspace: string, flow: string, scope: Scope): void {
-  try {
-    if (scope === NOWHERE) window.localStorage.removeItem(key(workspace, flow));
-    else window.localStorage.setItem(key(workspace, flow), scope);
-  } catch {
-    /* only what the publish dialog starts from */
-  }
-}
-export function rememberedScope(workspace: string, flow: string): Scope {
-  try {
-    return window.localStorage.getItem(key(workspace, flow)) || NOWHERE;
-  } catch {
-    return NOWHERE;
-  }
 }
 
 export function AppliesTo({ value, onChange, kinds, problem, help }: { value: Scope; onChange: (scope: Scope) => void; kinds: readonly string[]; problem?: string | null; help?: string }) {

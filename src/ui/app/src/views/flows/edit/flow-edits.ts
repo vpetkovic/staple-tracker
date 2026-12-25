@@ -49,9 +49,9 @@ function called(flow: Flow, label: string, taken: ReadonlySet<string>): { id: st
 }
 
 /**
- * A stage from the palette: where it was let go, or after `after`, whose followers make room. `taken`
- * are the ids of the published version's stages. A new stage never gets one that was removed: the
- * tickets waiting there would be moved to it as if it were the same.
+ * A stage from the palette: where it was let go, or after `after`, whose followers make room. `taken` are
+ * the ids any version of the flow ever used. A new stage never gets one of them: a ticket still at the old
+ * stage, on however old a version, would be moved to the new one as if it were the same.
  */
 export function addStage(flow: Flow, entry: PaletteEntry, { at, after, floor = {}, taken = new Set() }: { at?: Position; after?: string | null; floor?: GateFloor; taken?: ReadonlySet<string> }): { flow: Flow; id: string } {
   const { id, name } = called(flow, entry.label, taken);

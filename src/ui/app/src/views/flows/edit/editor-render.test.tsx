@@ -12,10 +12,10 @@ import { Inspector } from "./Inspector";
 import { StoredForm } from "./StoredForm";
 import type { FlowEditor } from "./use-flow-editor";
 
-const CONTEXT = { hasReviewCategoryStatus: true, kinds: ["task", "bug"], labels: ["security"], floor: {}, offerBulkMove: true };
+const CONTEXT = { hasReviewCategoryStatus: true, kinds: ["task", "bug"], labels: ["security"], floor: {}, offerBulkMove: true, prefix: "APP", stageIds: [] };
 const editor = (flow: Flow, selection: FlowEditor["selection"] = null, more: Partial<FlowEditor> = {}): FlowEditor => ({
-  id: "f", flow, published: null, version: 3, kept: true, context: CONTEXT, problems: validateFlow(flow, more.context ?? CONTEXT), added: new Set(), differs: true, unsaved: 0, busy: false, refusal: null, question: null,
-  selection, tab: "inspect", sought: 0, canUndo: false, canRedo: false, edit() {}, undo() {}, redo() {}, select() {}, openTab() {}, seekProblem() {}, save: async () => null, leave() {}, askDiscard() {}, answer() {}, ...more,
+  id: "f", flow, published: null, version: 3, olderThan: null, clashes: [], proposers: [], kept: true, context: CONTEXT, problems: validateFlow(flow, more.context ?? CONTEXT), added: new Set(), ready: true, waits: null, unsaved: 0, busy: false, locked: false, refusal: null, question: null,
+  selection, tab: "inspect", sought: 0, canUndo: false, canRedo: false, edit() {}, undo() {}, redo() {}, select() {}, openTab() {}, seekProblem() {}, update() {}, settle() {}, lock() {}, forget() {}, save: async () => null, leave() {}, askDiscard() {}, answer() {}, ...more,
 });
 const inspected = (flow: Flow, stage: string, outcome: number | null = null, more?: Partial<FlowEditor>) => renderToStaticMarkup(<Inspector editor={editor(flow, { stage, outcome }, more)} />);
 const words = (markup: string) => markup.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");

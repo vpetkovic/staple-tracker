@@ -5,7 +5,7 @@ import type { Flow, Stage } from "../../../../../../core/flows/model";
 import { STAPLE_DEFAULT_FLOW } from "../../../../../../core/flows/staple-default";
 import { parseFlow, serializeFlow } from "../../../../../../core/flows/stored-form";
 import { validateFlow } from "../../../../../../core/flows/validate";
-import { buildAndReview, label, oneLine, path, withStage } from "../../../../../../../test/flow-fixtures";
+import { label, oneLine, path, withStage } from "../../../../../../../test/flow-fixtures";
 import { layoutFlow, placeStage } from "@/components/flows/flow-layout";
 import {
   addOutcome, addStage, flagWords, moveStage, movePath, pathsOf, problemsAt, removeStage, renameFlow, setGate, setOutcomeField, setOutcomeKind, setTarget,
@@ -129,5 +129,4 @@ it("writes a block it does not know back byte for byte, whatever is edited round
   const written = serializeFlow(flow);
   for (const source of [vote, gate, later]) expect(written).toContain(source);
   expect(written).not.toContain("$raw");
-  expect(buildAndReview.name).toBe("Build and review");
 });

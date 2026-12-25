@@ -15,6 +15,7 @@ import { compareFlow, getFlowVersions, restoreFlowVersion, type AuthError } from
 import { useBackToClose } from "@/lib/back-to-close";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
+import { changesWords } from "./edit/use-flow-editor";
 import { ChangeList, changesBetween, StoredDiff } from "./ChangeList";
 import { dayWords, flowName } from "./flows-model";
 
@@ -36,11 +37,13 @@ export const versionRows = (versions: readonly FlowVersionInfo[], draft: boolean
 /** Two are compared, so a third takes the place of the one ticked first. */
 export const ticked = (chosen: readonly string[], key: string): string[] => (chosen.includes(key) ? chosen.filter((each) => each !== key) : [...chosen, key].slice(-2));
 
-export function VersionsSheet({ workspace, detail, version, onClose, onOpenDraft, onRestored, onAuthError }: {
+export function VersionsSheet({ workspace, detail, version, unsaved, onClose, onOpenDraft, onRestored, onAuthError }: {
   workspace: string;
   detail: FlowDetail;
   /** The page's, so a version published elsewhere is listed. */
   version: number;
+  /** Changes to the draft nobody saved: a version brought back takes their place, so it is said first. */
+  unsaved: number;
   onClose: () => void;
   onOpenDraft: () => void;
   onRestored: () => void;
@@ -121,10 +124,10 @@ export function VersionsSheet({ workspace, detail, version, onClose, onOpenDraft
           {restoring ? (
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]" data-restoring={restoring.key}>
               <p role={refusal ? "alert" : undefined} className={cn("m-0 min-w-0 flex-1 basis-56 text-label", refusal ? "text-[var(--plain-risk-fg)]" : "text-muted-foreground")}>
-                {refusal ?? `Restoring makes a draft. ${detail.published ? `Agents keep following v${detail.published.number} until you publish.` : ""}${detail.draft ? ` This replaces the draft saved ${dayWords(detail.draft.savedAt)}.` : ""}`}
+                {refusal ?? `Restoring makes a draft. ${detail.published ? `Agents keep following v${detail.published.number} until you publish.` : ""}${detail.draft ? ` This replaces the draft saved ${dayWords(detail.draft.savedAt)}.` : ""}${unsaved ? ` Your ${changesWords(unsaved)} nobody saved ${unsaved === 1 ? "goes" : "go"} too.` : ""}`}
               </p>
               <Button variant="ghost" size="sm" disabled={busy} onClick={() => setRestoring(null)}>Cancel</Button>
-              <Button variant="outline" size="sm" autoFocus disabled={busy} onClick={() => void restore()}><History aria-hidden />Restore v{restoring.number} as a draft</Button>
+              <Button variant={unsaved ? "destructive" : "outline"} size="sm" autoFocus={!unsaved} disabled={busy} onClick={() => void restore()}><History aria-hidden />{unsaved ? "Discard my changes and restore" : "Restore"} v{restoring.number}{unsaved ? "" : " as a draft"}</Button>
             </div>
           ) : null}
         </DialogPrimitive.Content>

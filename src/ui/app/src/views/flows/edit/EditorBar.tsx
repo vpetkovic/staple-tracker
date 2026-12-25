@@ -18,8 +18,8 @@ export const stageEntries = (): PaletteEntry[] => paletteEntries("stage");
 
 /** Put a stage in the flow: where it was let go, or after the one selected. */
 export function addFrom(editor: FlowEditor, entry: PaletteEntry, at?: { x: number; y: number }): void {
-  const { flow, published, context, selection } = editor;
-  const added = addStage(flow, entry, { at, after: selection?.stage, floor: context.floor, taken: new Set(published?.stages.map(({ id }) => id)) });
+  const { flow, context, selection } = editor;
+  const added = addStage(flow, entry, { at, after: selection?.stage, floor: context.floor, taken: new Set(context.stageIds) });
   editor.edit(added.flow);
   editor.select({ stage: added.id, outcome: null });
 }
@@ -29,19 +29,19 @@ const VERB = "relative h-control-md min-h-0 gap-1.5 rounded-lg px-3 text-body po
 const WORDS = "@max-[1000px]/top-bar:sr-only";
 
 export function EditVerbs({ editor, onPublish }: { editor: FlowEditor; onPublish: () => void }) {
-  const { problems, busy, unsaved, differs } = editor;
+  const { busy, unsaved } = editor;
   return (
     <div className="flex items-center gap-2" data-edit-verbs="">
       <Button variant="ghost" className={cn(VERB, "@max-[1000px]/top-bar:px-2")} disabled={busy} onClick={editor.askDiscard} title="Discard the draft"><Trash2 aria-hidden className="hidden size-4 @max-[1000px]/top-bar:block" /><span className={WORDS}>Discard</span></Button>
       <Button variant="outline" className={cn(VERB, "@max-[1000px]/top-bar:px-2")} onClick={() => editor.openTab("test")} title="Test the draft"><FlaskConical aria-hidden className="size-4" /><span className={WORDS}>Test draft</span></Button>
       <Button variant="outline" className={VERB} disabled={busy || unsaved === 0} aria-keyshortcuts="Meta+S Control+S" onClick={() => void editor.save()}><span>Save<span className="@max-[800px]/top-bar:sr-only"> draft</span></span></Button>
-      <PublishButton editor={editor} onPublish={onPublish} className={VERB} disabled={busy || problems.length > 0 || !differs} />
+      <PublishButton editor={editor} onPublish={onPublish} className={VERB} />
     </div>
   );
 }
 
-export function PublishButton({ editor: { problems, differs, version }, onPublish, className, disabled }: { editor: FlowEditor; onPublish: () => void; className?: string; disabled: boolean }) {
-  return <Button className={className} disabled={disabled} data-publish="" title={problems.length ? "Fix what is wrong with the draft first" : differs ? undefined : `It says what v${version} says`} onClick={onPublish}><Upload aria-hidden className="size-4 @max-[800px]/top-bar:hidden" />Publish…</Button>;
+export function PublishButton({ editor: { ready, waits, busy }, onPublish, className }: { editor: FlowEditor; onPublish: () => void; className?: string }) {
+  return <Button className={className} disabled={busy || !ready} data-publish="" title={waits ?? undefined} onClick={onPublish}><Upload aria-hidden className="size-4 @max-[800px]/top-bar:hidden" />Publish…</Button>;
 }
 
 const PILL = "inline-flex h-6 min-h-0 shrink-0 items-center gap-1 rounded-md border px-1.5 text-label font-medium";
