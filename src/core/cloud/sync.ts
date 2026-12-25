@@ -456,8 +456,10 @@ async function negotiate(session: Session, options: SyncOptions): Promise<Capabi
       "protocol_unsupported",
       `${session.endpointOrigin} speaks protocol ${capabilities.protocol.min}–` +
         `${capabilities.protocol.max} and this build speaks ${CLIENT_PROTOCOL}. Nothing was sent ` +
-        `and nothing was changed. Upgrade staple, or connect to a service that supports this ` +
-        `protocol version.`,
+        `and nothing was changed. ` +
+        (CLIENT_PROTOCOL > capabilities.protocol.max
+          ? `The sync service is behind this build: whoever runs it needs to deploy its update, and then this syncs again.`
+          : `Upgrade staple on this machine.`),
       { min: capabilities.protocol.min, max: capabilities.protocol.max },
     );
   }
