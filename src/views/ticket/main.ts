@@ -413,7 +413,7 @@ function voidSection(card: Card, host: ViewHost): HTMLElement | null {
     return h(
       "section",
       { class: "view-band ticket-void", "data-void": "voided", "aria-label": "Voided" },
-      h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "Voided"), ` by ${voided.by ?? "somebody"} · ${when(voided.at, host)}${voided.root === card.identifier ? "" : ` with ${voided.root}`}`)),
+      h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "Voided"), ` by ${voided.by ?? "somebody"} · ${when(voided.at, host)}`, ...(voided.root === card.identifier ? [] : [" with ", h("span", { class: "view-ref" }, voided.root)]))),
       h("p", { class: "view-band-detail" }, voided.reason ?? "No reason recorded."),
       voided.restorable && !state.stale ? h("div", { class: "view-buttons" }, restore) : null,
     );
