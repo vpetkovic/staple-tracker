@@ -76,7 +76,7 @@ const READS: Record<StoreName, readonly string[]> = {
     "readScope", "inScope", "stmt",
     "listEvents", "members", "otherMemberAssignees", "blockersOf", "dependentsOf", "unresolvedBlockersOf", "unresolvedBlockersFor", "openDependentsFor",
     "blockingChildrenOf", "gate", "gateFor", "gateDecision", "queuedByFor", "gateQueueOf", "gateReleasesOf", "queuedBy", "claimActivity",
-    "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage",
+    "claimActivityFor", "worklogSummaryFor", "timingFor", "timing", "detailTiming", "listComments", "latestComments", "commentCount", "listCommentsPage", "retractedOutput",
     "getDocument", "listDocuments", "listDocumentRevisions", "instructions", "listIssues", "listIssuesPage", "openSibling", "inbox", "context", "tree",
     "edges", "milestones", "queue", "projects", "plan", "planningOn", "planningInitialized", "isPlanIssue", "isHorizon", "writeTarget",
     // The attempt ledger the mutators write through; its own writes are the store's methods below.
@@ -404,6 +404,23 @@ const SCENARIOS: readonly Scenario[] = [
     run: (w) => {
       w.a.store.addCommentResult(w.ids["Everything"]!, "Once", "alice", "user", { idempotencyKey: "comment-1" } as never);
       w.a.store.addCommentResult(w.ids["Everything"]!, "Once", "alice", "user", { idempotencyKey: "comment-1" } as never);
+    },
+  },
+  {
+    method: "WorkspaceStore.retractComment",
+    name: "retract a comment",
+    run: (w) => {
+      w.a.store.setSetting("labs.retraction", true, "alice", { via: "test" });
+      const comment = w.a.store.addComment(w.ids["Everything"]!, "A mistaken comment", "alice");
+      w.a.store.retractComment(comment.id, { reason: "mistaken", person: { via: "test" } }, "alice");
+    },
+  },
+  {
+    method: "WorkspaceStore.restoreComment",
+    name: "restore a retracted comment",
+    run: (w) => {
+      const [retracted] = w.a.store.retractedOutput(w.ids["Everything"]!).comments;
+      w.a.store.restoreComment(retracted!.id, { person: { via: "test" } }, "alice");
     },
   },
   { method: "WorkspaceStore.putDocument", name: "write a document", run: (w) => void w.a.store.putDocument(w.ids["Everything"]!, "spec", "v1", { author: "alice", title: "Spec" }) },
