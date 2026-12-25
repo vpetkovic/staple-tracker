@@ -52,6 +52,8 @@ beforeAll(async () => {
   process.env.NODE_NO_WARNINGS = "1";
   expect((await runCliAsync(["init", "--global", WS], { STAPLE_HOME: home })).status).toBe(0);
   updateConfig(home, { humanName: VP });
+  // The graph of one record is this view's read.
+  expect((await runCliAsync(["labs", "on", "unifiedWorkflow", "--person"], { STAPLE_HOME: home })).status).toBe(0);
   store = resolveWorkspace({ ws: WS }).store;
   store.setSetting("labs.retraction", true, VP, PERSON.person);
 
@@ -98,7 +100,7 @@ async function readAll(): Promise<Array<[string, string]>> {
   ] as const) {
     out.push([`${name} ${JSON.stringify(args)}`, await tool(name, args)]);
   }
-  for (const path of ["/api/issues", "/api/inbox", "/api/graph", `/api/graph?scope=${made.parent}`, `/api/issue?ref=${made.kept}`, `/api/agent-context?ref=${made.parent}`, "/api/queue?all=1", `/api/connections?ref=${made.kept}`]) {
+  for (const path of ["/api/issues", "/api/inbox", "/api/graph", `/api/graph?root=${made.parent}`, `/api/issue?ref=${made.kept}`, `/api/agent-context?ref=${made.parent}`, "/api/queue?all=1", `/api/connections?ref=${made.kept}`]) {
     out.push([path, await http(path)]);
   }
   return out;

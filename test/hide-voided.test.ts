@@ -20,6 +20,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { scopeFactsOf } from "../src/core/scoped-graph.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { subtreePullRequestsFor } from "../src/core/subtree-pull-requests.js";
+import { readUsage } from "../src/core/telemetry/read-usage.js";
 import { ticketBranches } from "../src/core/ticket-branch.js";
 import type { Issue } from "../src/core/types.js";
 import { visibleSql } from "../src/core/visibility.js";
@@ -248,6 +249,21 @@ describe("a ticket's context", () => {
   });
 });
 
+it("the usage view names no attempt on one", () => {
+  const home = mkdtempSync(join(tmpdir(), "staple-hide-usage-"));
+  try {
+    const wrong = task("Wrong");
+    store.checkoutIssue(wrong.id, "bot", undefined, { attempt: { harness: "codex" } });
+    store.releaseIssue(wrong.id, "bot");
+    const recent = () => readUsage(home, { workspaces: [{ slug: "test", store }], autoProbe: false }).agents.flatMap((agent) => agent.recentTickets.map((ticket) => ticket.title));
+    expect(recent()).toEqual(["Wrong"]);
+    voidedElsewhere(wrong.id);
+    expect(recent()).toEqual([]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 describe("graphs", () => {
   it("draw no voided node and no edge to one", () => {
     const [wrong, first, second] = [task("Wrong"), task("First"), task("Second")];
@@ -465,7 +481,7 @@ describe("the hub", () => {
     home = mkdtempSync(join(tmpdir(), "staple-hide-hub-"));
     process.env.STAPLE_HOME = home;
     const [here, there] = ["here", "there"].map((slug) => initWorkspace({ slug, global: true }));
-    const hub = Hub.open(home);
+    const hub = Hub.open();
     try {
       const waits = here!.store.createIssue({ title: "Waits" });
       const other = here!.store.createIssue({ title: "Other" });
