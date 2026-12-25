@@ -358,7 +358,8 @@ A voided ticket leaves every list and count, and opens from its link with who vo
 **Show voided** (⊘, beside Done on Tasks and beside the filter on Plan) lists what was voided above
 the rest, each with a badge and who, when and why. On a phone it is the last row of Tasks' Filter
 menu and beside Plan's open filter (with the unified workflow, in Features' **⋯** menu). It is off each time the page loads,
-and is there whether or not the experiment is on.
+and is there whether or not the experiment is on. With the unified workflow, Features lists the
+voided epics with no idea behind them there too.
 To drop real work, cancel it instead ([Void a mistake](cli.md#void-a-mistake)).
 
 With the [unified workflow](unified-workflow.md#a-features-or-a-milestones-page)

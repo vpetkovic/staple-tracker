@@ -656,19 +656,26 @@ costs no statement of its own, and none writes its own `voided_at IS NULL`.
   list the voided records instead of the rest, whatever their status and ideas included, each
   with who, when, why and with which record. `idea ls --voided` and `voided` on `list_ideas` list
   the voided plan records; `/api/issues?voided=1` the voided tickets and `/api/plan?voided=1` the
-  voided plan records, which is what the web UI's **Show voided** draws. `--all` keeps its
+  voided plan records (and with the unified workflow the voided plain epics, `voidedEpics`), which
+  is what the web UI's **Show voided** draws. `--all` keeps its
   meaning, done and cancelled work, and never lists one.
 - **Feeds keep the void.** `events`, `events_since` and `/api/events` leave out what happened to
   a voided record, all but `issue_voided`, which tells a reader that already took it in to drop
-  it. The rows stay, and a record's own timeline shows them. The hub's feed and its list of
+  it. The rows stay, and a record's own timeline shows them. **An event of a record that stands is
+  never filtered or rewritten, and may name a voided one**: `idea_blocked`, `blockers_changed`,
+  `idea_linked` and `milestone_member_added` say what was done to the record they are about, and
+  are its audit trail. The hub's feed holds no such trail of its own, so it and the hub's list of
   links leave out what names one.
 - **Positions count what is shown.** An entry or a member left over from another device has no
   position, a reorder does not ask for it, and removing it (or pruning the queue) still works.
 - **Older databases.** A sibling workspace opened read-only may predate `voided_at`. The
   predicate is then true of every row: nothing there is voided.
 
-`test/voided-read-channels.test.ts` holds every reader to this at once. It takes the commands, the
-read-only tools and the GET routes from the code, so a new one fails it until it is classified there.
+`test/voided-read-channels.test.ts` holds every reader to this at once: what it names, and the
+figures it shows, which are the same after a void as before the mistake was made. It takes the
+commands with their verbs, every tool and every GET route from the code, so a new one fails it until
+it is classified there, and it runs each command that writes with nothing to write, so a read inside
+one is found.
 
 What counts rows to protect them still counts these: how many tickets hold a status or a kind,
 before one is removed.
