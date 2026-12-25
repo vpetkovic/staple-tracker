@@ -6,7 +6,7 @@ import { readStoredRepositoryId } from "../repo-identity.js";
 import { producerFact } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
 import type { StatusCategory } from "../types.js";
-import { visibleSql } from "../visibility.js";
+import { voidedSql } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
 import { holdingCrossBlockers, resolveGates } from "./resolver.js";
 
@@ -53,14 +53,21 @@ function readEdges(db: DatabaseSync, repository: string, graph: boolean) {
     FROM foreign_relations WHERE type IN ${types} ORDER BY producer, consumer`).all(repository) as Edge[];
 }
 
-function readTickets({ db, slug }: Owner, selected?: Set<string>) {
+/** The tickets of one workspace by id, but the voided ones, which are named in `voided` instead. */
+function readTickets({ db, slug }: Owner, voided: Set<string>, selected?: Set<string>) {
   const tickets = stmt(db, `SELECT i.id, i.identifier, ? AS workspace, i.title, i.status, i.kind, parent.identifier AS parent,
-    s.category, i.checkout_agent IS NOT NULL AS claimed, i.checkout_agent AS holder, i.source IS NOT NULL AS declared
+    s.category, i.checkout_agent IS NOT NULL AS claimed, i.checkout_agent AS holder, i.source IS NOT NULL AS declared,
+    ${voidedSql(db, "i")} AS hidden
     FROM issues i LEFT JOIN issues parent ON parent.id=i.parent_id
-    LEFT JOIN workspace_statuses s ON s.id=i.status WHERE i.kind <> 'idea' AND ${visibleSql(db, "i")}
+    LEFT JOIN workspace_statuses s ON s.id=i.status WHERE i.kind <> 'idea'
     ${selected ? "AND i.id IN (SELECT value FROM json_each(?))" : ""}`)
-    .all(slug, ...(selected ? [JSON.stringify([...selected])] : [])) as Ticket[];
-  return new Map(tickets.map(ticket => [ticket.id, ticket]));
+    .all(slug, ...(selected ? [JSON.stringify([...selected])] : [])) as Array<Ticket & { hidden: number }>;
+  const shown = new Map<string, Ticket>();
+  for (const { hidden, ...ticket } of tickets) {
+    if (hidden) voided.add(ticket.id);
+    else shown.set(ticket.id, ticket);
+  }
+  return shown;
 }
 
 /** Request-local reverse index. Edges belong to consumers. Join both UUIDs
@@ -76,6 +83,7 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
   const waitsOn = new Map<Ticket, string[]>();
   const held = new Set<Ticket>();
   const tracked: Work = new Map();
+  const voided = new Set<string>();
   // A source can gate many workspaces. Share its decoded fact only within this synchronous
   // index build, and only for the exact connection that passed registration checks.
   const facts = new Map<DatabaseSync, Map<string, Producer | null>>();
@@ -95,7 +103,7 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
           const rows = readEdges(db, id, !work);
           // Graphs need every node. Read them on the same connection. The
           // milestone list can narrow the selection after seeing the edges.
-          if (!work) repos.set(id, readTickets({ db, slug: row.slug }));
+          if (!work) repos.set(id, readTickets({ db, slug: row.slug }, voided));
           return rows;
         }, { openByPath });
         if (data) edges.set(id, data);
@@ -117,7 +125,7 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
       }
     }
     function read(owner: Owner, id: string) {
-      const tickets = readTickets(owner, work && selected.get(id));
+      const tickets = readTickets(owner, voided, work && selected.get(id));
       if (work) {
         const ids = [...work.get(id) ?? []];
         const gates = ids.length ? resolveGates(owner, { hub, ids, openByPath, holdsOnly: true, readProducer }) : null;
@@ -160,6 +168,8 @@ export function pageRelations(store: WorkspaceStore, openByPath: ReadonlyMap<str
     if (producer && !work) links.push({ producer, consumer, type: edge.type });
     if (edge.type !== "contract") continue;
     if (!producer) {
+      // Found, and voided: nothing is built on it, and it is not "unavailable" either.
+      if (voided.has(edge.producer)) continue;
       if (!tracked.get(edge.repository)?.has(edge.producer)) continue;
       const key = edge.repository + "/" + edge.producer;
       producer = missing.get(key) ?? { id: key, identifier: edge.identifier, workspace: "", title: "Unavailable",
