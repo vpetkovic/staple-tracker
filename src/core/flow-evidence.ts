@@ -99,8 +99,9 @@ const inOrder = <R extends Written>(records: R[]): R[] =>
 
 /** The answer in `finding: <what> -> <disposition> (<where>)`, as the agent guide has it written; null for any other wording. */
 function statedDisposition(text: string): FlowFindingDisposition | null {
-  const answer = text.slice(text.lastIndexOf("->") + 2).trim().toLowerCase();
-  if (!text.includes("->")) return null;
+  const arrow = text.lastIndexOf("->");
+  if (arrow === -1) return null;
+  const answer = text.slice(arrow + 2).trim().toLowerCase();
   if (/^fix(ed)? (it )?here\b/.test(answer)) return "fix-here";
   if (/^follow[- ]?up\b/.test(answer)) return "follow-up";
   if (/^note(d| only)?\b/.test(answer)) return "note-only";
@@ -120,7 +121,7 @@ export function sessionIndependence(session: string | null, worked: readonly (st
 
 function sorted(stored: readonly StoredRecord[], views: readonly TicketRecord[]): TicketRecords {
   const of = <R>(type: StoredRecord["type"]) => views.filter((_, index) => stored[index]!.type === type) as R[];
-  return { reviews: of<ReviewRecord>("review"), evidence: of<EvidenceRecord>("evidence"), findings: of<FindingRecord>("finding") };
+  return { reviews: of("review"), evidence: of("evidence"), findings: of("finding") };
 }
 
 /** Stored records as they read: their content beside who wrote it, and each filed ticket by its number now. */
@@ -131,7 +132,7 @@ export function viewsOf(db: DatabaseSync, stored: ReadonlyArray<WithId<StoredRec
       .all(JSON.stringify(filed)) as Array<{ id: string; identifier: string }>).map(({ id, identifier }) => [id, identifier]),
   );
   return stored.map(({ issueId: _, type, data, ...written }) => {
-    const base = { ...written, source: "record" as const, ...data };
+    const base = { source: "record" as const, ...written, ...data };
     // A ticket this device does not hold yet still says it was filed.
     return type === "finding" && "ticket" in base && base.ticket !== null ? { ...base, ticket: numbers.get(base.ticket) ?? base.ticket } : base;
   }) as TicketRecord[];
