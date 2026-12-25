@@ -12,20 +12,19 @@
  * `checkStageGates` is the one that first loads what a gate would rather not guess: the revisions
  * of the ticket's sources and, given `operations`, its pull request.
  */
-import { COORDINATION_FLOW_GATE_BLOCKS, evaluateCoordinationFlowGate, loadCoordinationFlowGates, type CoordinationFlowGateBlock } from "./coordination/flow-gates.js";
-import { ticketCriteriaMarks } from "./criterion-marks.js";
+import { COORDINATION_FLOW_GATE_BLOCKS, loadCoordinationFlowGates, type CoordinationFlowGateBlock } from "./coordination/flow-gates.js";
 import { floorGates } from "./flow-floor.js";
-import { flowReviewRecords, stageStamp, type StoredRecord, type TicketRecord } from "./flow-evidence.js";
-import { flowRecords, readFlowRow, stageHistory, ticketFlowState, versionEntityId, type FlowPayload, type TicketFlowState, type WithId } from "./flow-records.js";
+import { stageStamp, type StoredRecord, type TicketRecord, type TicketRecords } from "./flow-evidence.js";
+import { flowStateIn, type TicketFlowState } from "./flow-records.js";
 import { filledFields, isLegible } from "./flows/fields.js";
 import type { BuilderStamp, DeclaredFindings, GateAbout, GateEvidence, GateVerdict, PullRequestFact, ReviewerFact } from "./flows/gates.js";
 import type { GateBlock, StageBlock } from "./flows/model.js";
 import { evaluatorOf, flowBlock, outcomeChecks } from "./flows/registry.js";
 import type { IntegrationOperations } from "./integrations/operations.js";
 import { FLOWS_UNVERIFIED_SESSIONS } from "./settings-registry.js";
+import { stageReads, type StageReads, type StageRow } from "./stage-reads.js";
 import type { WorkspaceStore } from "./store.js";
-import { ticketBranches } from "./ticket-branch.js";
-import { askedAtEntry, factsOf, flowRow, onFlow, readableFlow, sessionOf, type FlowRow } from "./ticket-flow.js";
+import { arrives, askedAtEntry, factsOf, flowRow, onFlow, sessionOf, stays, type FlowRow, type StageLine as Line } from "./ticket-flow.js";
 import type { PersonDecision } from "./types.js";
 import { sharedWorklog } from "./worklog-standing.js";
 
@@ -77,15 +76,19 @@ export interface EvaluateOptions {
 export const UNREAD_STAGE = "stage";
 
 export function evaluateStageGates(store: WorkspaceStore, issueId: string, options: EvaluateOptions = {}): StageEvaluation | null {
+  const row = flowRow(store.db, issueId) as StageRow;
+  return onFlow(row) ? judgeStage(store, row, stageReads(store, [row]), options) : null;
+}
+
+/** {@link evaluateStageGates} of one of the tickets on a flow that `reads` is of. */
+export function judgeStage(store: WorkspaceStore, row: StageRow, reads: StageReads, options: EvaluateOptions = {}): StageEvaluation {
   return store.readScope(() => {
-    const row = flowRow(store.db, issueId);
-    if (!onFlow(row)) return null;
-    const at = ticketFlowState(store.db, row.id)!;
-    const stage = stageIn(store, at.flowId!, at.flowVersionId!, at.flowStage!);
+    const at = flowStateIn(row);
+    const stage = stageIn(reads, at.flowId!, at.flowVersionId!, at.flowStage!);
     const round = at.flowRound!;
-    const history = stageHistory(store.db, row.id);
+    const history = reads.history(row.id);
     const visit = visitOf(history, at);
-    const records = flowReviewRecords(store.db, row.id);
+    const records = reads.records(row.id);
     const here = <R extends Written>(all: readonly R[]): R[] => all.filter((each) => visit?.covers(each));
     const [reviews, checks] = [here(records.reviews), here(records.evidence)];
 
@@ -93,7 +96,7 @@ export function evaluateStageGates(store: WorkspaceStore, issueId: string, optio
     const unread = !stage ? "version" : isWhole(stage) ? null : "stage";
     const gates: GateResult[] = unread ? [judged(UNREAD_STAGE, { unread }, about)] : [];
     if (stage) {
-      const evidence = evidenceOf(store, row, { stage, at: { flowId: at.flowId!, versionId: at.flowVersionId!, stage: stage.id, round }, history, visit, reviews, checks }, options);
+      const evidence = evidenceOf(store, row, reads, { stage, at: { flowId: at.flowId!, versionId: at.flowVersionId!, stage: stage.id, round }, history, visit, records, reviews, checks }, options);
       gates.push(
         ...stage.gates.map((gate) => ask(gate, evidence, about)),
         ...floorGates(store, stage).map((kind): GateResult => ({ ...ask({ kind, fields: {} }, evidence, about), floor: true })),
@@ -114,8 +117,8 @@ export function evaluateStageGates(store: WorkspaceStore, issueId: string, optio
 }
 
 /** Undefined when this device does not hold the version, or cannot read it, or it has no such stage. */
-function stageIn(store: WorkspaceStore, flowId: string, versionId: string, stage: string): StageBlock | undefined {
-  return readableFlow(readFlowRow(store.db, "flowVersion", versionEntityId(flowId, versionId))?.stored ?? "")?.stages.find(({ id }) => id === stage);
+function stageIn(reads: StageReads, flowId: string, versionId: string, stage: string): StageBlock | undefined {
+  return reads.flow(flowId, versionId)?.stages.find(({ id }) => id === stage);
 }
 
 /** Whether this build knows the kind of stage and what all of its settings mean. */
@@ -124,7 +127,6 @@ function isWhole(stage: StageBlock): boolean {
   return !stage.unknown && !!definition && Object.keys(stage.extra ?? {}).length === 0 && isLegible(definition.fields, stage.fields);
 }
 
-type Line = WithId<FlowPayload<"flowStage">>;
 type Written = Pick<TicketRecord, "source" | "at" | "stage" | "round">;
 
 interface Visit {
@@ -133,10 +135,6 @@ interface Visit {
   readonly covers: (record: Written) => boolean;
 }
 
-/** A line that brought the ticket to a stage. A refusal names where it would have gone. */
-const arrives = (line: Line): boolean => line.kind === "enter" || (line.toStage !== null && line.kind !== "refused");
-/** Moved to another version that has the stage too, a ticket never left it. */
-const stays = (line: Line): boolean => line.kind === "move" && line.stage === line.toStage;
 
 /**
  * The ticket's time at the stage it is in: since when, what was fixed as it came, and which records
@@ -190,10 +188,9 @@ export const judgeAgain = ({ gates, ...about }: GateAbout & Pick<StageEvaluation
  */
 export async function checkStageGates(store: WorkspaceStore, issueId: string, options: EvaluateOptions & { readonly operations?: Pick<IntegrationOperations, "discover"> } = {}): Promise<StageEvaluation | null> {
   const { operations, ...rest } = options;
-  const row = flowRow(store.db, issueId);
+  const row = flowRow(store.db, issueId) as StageRow;
   if (!onFlow(row)) return null;
-  const at = ticketFlowState(store.db, row.id)!;
-  const stage = stageIn(store, at.flowId!, at.flowVersionId!, at.flowStage!);
+  const stage = stageIn(stageReads(store, [row]), row.flow_id, row.flow_version_id, row.flow_stage);
   const asked = stage ? [...stage.gates.map(({ kind }) => kind), ...floorGates(store, stage)] : [];
   if (asked.some((kind) => (COORDINATION_FLOW_GATE_BLOCKS as readonly string[]).includes(kind))) await loadCoordinationFlowGates(store, issueId);
   const evaluation = evaluateStageGates(store, issueId, rest);
@@ -210,20 +207,22 @@ interface Context {
   readonly at: At;
   readonly history: readonly Line[];
   readonly visit: Visit | null;
-  readonly reviews: ReturnType<typeof flowReviewRecords>["reviews"];
-  readonly checks: ReturnType<typeof flowReviewRecords>["evidence"];
+  /** All of the ticket's; `reviews` and `checks` are those of the visit. */
+  readonly records: ReturnType<StageReads["records"]>;
+  readonly reviews: TicketRecords["reviews"];
+  readonly checks: TicketRecords["evidence"];
 }
 
-function evidenceOf(store: WorkspaceStore, row: FlowRow, { stage, at, history, visit, reviews, checks }: Context, { decision, now = Date.now() }: EvaluateOptions): GateEvidence {
+function evidenceOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, { stage, at, history, visit, records, reviews, checks }: Context, { decision, now = Date.now() }: EvaluateOptions): GateEvidence {
   // Fixed as the ticket entered. Undefined on an entry written before they were.
   const asked = visit?.detail?.reviewers as ReviewerFact[] | null | undefined;
-  const complete = completer(history, flowRecords(store.db, row.id));
+  const complete = completer(history, records.stored);
   const definition = stage.unknown ? undefined : flowBlock("stage", stage.kind);
   return {
     settings: stage.unknown || !definition ? {} : filledFields(definition.fields, stage.fields),
     synced: () => visit !== null,
     worklog: () => sharedWorklog(store, row.id),
-    branch: () => ticketBranches(store, [row.id]).get(row.id)?.name ?? null,
+    branch: () => reads.branch(row.id),
     documentWrittenAt: (key) => {
       if (!store.listDocuments(row.id).some((document) => document.key === key)) return null;
       const { body, createdAt } = store.getDocument(row.id, key);
@@ -234,15 +233,15 @@ function evidenceOf(store: WorkspaceStore, row: FlowRow, { stage, at, history, v
       return another ? review : { ...review, sharedSession, process, provider };
     }),
     checks: () => checks,
-    declaredFindings: () => declaredFindings(store, row.id),
+    declaredFindings: () => declaredFindings(records, (ref) => reads.isBlockedBy(row.id, ref)),
     reviewers: () => (asked === undefined ? askedAtEntry(stage, factsOf(row)).reviewers ?? null : asked),
-    builders: () => buildersOf(store, row, history, at, complete),
+    builders: () => buildersOf(store, row, reads, history, at, complete),
     unverifiedSessions: () => store.getSetting(FLOWS_UNVERIFIED_SESSIONS) as "refuse" | "allow",
-    pullRequests: () => pullRequests(store, row.id, now),
-    criteria: () => ticketCriteriaMarks(store, row.id),
+    pullRequests: () => pullRequests(reads, row.id, now),
+    criteria: () => reads.criteria(row.id),
     decidedBy: () => decision?.by ?? null,
     coordination: (gate) => {
-      const { passed, reason, blocking, notes } = evaluateCoordinationFlowGate(store, row.id, gate as CoordinationFlowGateBlock);
+      const { passed, reason, blocking, notes } = reads.coordination(row.id, gate as CoordinationFlowGateBlock);
       return { passed, reason, blocking: blocking.map(({ ref, state }) => ({ ref, state })), notes };
     },
   };
@@ -275,11 +274,11 @@ const recordStamp = ({ session, provider, data }: Pick<StoredRecord, "session" |
  * those. Null when a line is of a version or a stage this build cannot read: whether it was work
  * cannot be told.
  */
-function buildersOf(store: WorkspaceStore, row: FlowRow, history: readonly Line[], now: At, complete: Completer): BuilderStamp[] | null {
+function buildersOf(store: WorkspaceStore, row: FlowRow, reads: StageReads, history: readonly Line[], now: At, complete: Completer): BuilderStamp[] | null {
   const read = new Map<string, StageBlock | undefined>();
   const isWork = ({ flowId, versionId }: At, stage: string): boolean | null => {
     const key = JSON.stringify([flowId, versionId, stage]);
-    if (!read.has(key)) read.set(key, stageIn(store, flowId, versionId, stage));
+    if (!read.has(key)) read.set(key, stageIn(reads, flowId, versionId, stage));
     const found = read.get(key);
     return !found || found.unknown || !flowBlock("stage", found.kind) ? null : found.kind === "agent" || found.kind === "check";
   };
@@ -328,7 +327,7 @@ function buildersOf(store: WorkspaceStore, row: FlowRow, history: readonly Line[
   }
   stay?.places.add(placeKey(now));
 
-  const records = flowRecords(store.db, row.id);
+  const records = reads.records(row.id).stored;
   for (const { places, holders, worked, had } of visits.filter(({ work }) => work)) {
     for (const record of records) {
       if (record.stage === null || !holders.has(record.actor) || !places.has(placeKey(record as At))) continue;
@@ -356,25 +355,22 @@ function completer(history: readonly Line[], records: readonly StoredRecord[]): 
   };
 }
 
-function declaredFindings(store: WorkspaceStore, issueId: string): DeclaredFindings[] {
-  const { reviews, findings } = flowReviewRecords(store.db, issueId);
-  const blockers = new Set(store.blockersOf(issueId).map(({ identifier }) => identifier));
+function declaredFindings({ reviews, findings }: TicketRecords, blocks: (ticket: string) => boolean): DeclaredFindings[] {
   return reviews.filter((review) => (review.findings ?? 0) > 0).map((review) => {
     const newest = new Map(findings.filter((finding) => finding.reviewId === review.id).map((finding) => [finding.number!, finding]));
     return {
       review: review.id, findings: review.findings!,
       answers: [...newest.values()].sort((a, b) => a.number! - b.number!)
-        .map(({ id, number, disposition, ticket }) => ({ id, number: number!, disposition: disposition!, ticket, blocks: ticket !== null && blockers.has(ticket) })),
+        .map(({ id, number, disposition, ticket }) => ({ id, number: number!, disposition: disposition!, ticket, blocks: ticket !== null && blocks(ticket) })),
     };
   });
 }
 
-function pullRequests(store: WorkspaceStore, issueId: string, now: number): PullRequestFact[] {
-  const links = store.externalLinks();
-  return (links.pullRequests([issueId]).get(issueId) ?? [])
+function pullRequests(reads: StageReads, issueId: string, now: number): PullRequestFact[] {
+  return [...reads.pullRequests(issueId)]
     .sort((a, b) => (a.linkedAt === b.linkedAt ? (a.key < b.key ? -1 : 1) : a.linkedAt < b.linkedAt ? -1 : 1))
     .map(({ resourceId, key, url, state, checks, fetchedAt }) => {
-      const head = links.resource(resourceId).pullRequest;
+      const head = reads.pullRequestHead(resourceId);
       const minutes = fetchedAt === null ? 0 : Math.floor((now - Date.parse(fetchedAt)) / 60_000);
       // The head of a merged one moves no more: checks that ended stay as they were read.
       const settled = state === "merged" && (checks?.state === "passing" || checks?.state === "failing");

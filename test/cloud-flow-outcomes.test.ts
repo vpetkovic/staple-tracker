@@ -5,12 +5,13 @@
  */
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { workspaceAttention } from "../src/core/attention.js";
 import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { foldOperations } from "../src/core/cloud/tail-fold.js";
 import type { RemoteOperation, SnapshotEntity } from "../src/core/cloud/wire.js";
 import { readFlows, writeFlows, type FlowActor } from "../src/core/flow-actions.js";
-import { stageHistory, ticketFlowState } from "../src/core/flow-records.js";
+import { flowProposals, stageHistory, ticketFlowState } from "../src/core/flow-records.js";
 import { allowRound, recordOutcome } from "../src/core/flow-outcomes.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
@@ -233,5 +234,62 @@ describe.each(["a", "b"] as const)("two devices that record different outcomes a
     await record(a, ticket, "pass", SAM);
     await sync(a, b);
     expect(held(b, ticket).status).toBe("done");
+  }, 60_000);
+});
+
+describe.each(["a", "b"] as const)("what a flow leaves to a person, answered on one device while the agent works on another, %s landing first", (first) => {
+  const listed = (machine: Machine) => {
+    machine.use();
+    return workspaceAttention(machine.store, "repo").map(({ key, detail, stage }) => ({ key, detail, stage }));
+  };
+  const order = (a: Machine, b: Machine) => (first === "a" ? [a, b, a] : [b, a, b]);
+
+  it("is one row on every device, gone once it is answered, and the same new one when the ticket is back", async () => {
+    const { server, repo, a, b, ticket } = await twoDevices();
+    await record(a, ticket, "done");
+    await record(a, ticket, "pass");
+    await sync(a, b);
+    const [reached] = listed(a);
+    expect(reached!.key).toContain(`/stage_reached/${ticket}@`);
+    expect(listed(b)).toEqual([reached]);
+
+    // The agent writes on the ticket while the person sends it back.
+    b.use();
+    await recordOutcome(b.store, ticket, { outcome: "send_back", note: "Name the columns", allowRound: true }, SAM);
+    a.use();
+    a.store.addComment(ticket, "The numbers are in the sheet", "bot", "agent");
+    a.store.updateIssue(ticket, { priority: "high" }, "bot");
+    await sync(...order(a, b));
+    await expectConverged(server, repo, ticket, a, b);
+    expect(held(a, ticket)).toMatchObject({ status: "todo", checkoutAgent: null });
+    expect([listed(a), listed(b)]).toEqual([[], []]);
+
+    a.use();
+    a.store.checkoutIssue(ticket, "bot");
+    writeCheckpoint(a.store, ticket, { done: "named", next: "ship it", filesTouched: "a.ts" }, "bot");
+    await record(a, ticket, "done");
+    await record(a, ticket, "pass");
+    await sync(a, b);
+    const fresh = await expectConverged(server, repo, ticket, a, b);
+    const [again] = listed(a);
+    expect(again!.key).not.toBe(reached!.key);
+    expect([listed(b), listed(fresh)]).toEqual([[again], [again]]);
+    expect([...listConflicts(a.db), ...listConflicts(b.db)]).toEqual([]);
+  }, 60_000);
+
+  it("a dismissed proposal is off the list of every device, with who dismissed it and why", async () => {
+    const { a, b, ticket } = await twoDevices();
+    a.use();
+    const flowId = place(a, ticket).flowId!;
+    const { proposal } = writeFlows(a.store, { action: "propose", flow: flowId, stored: serializeFlow({ ...flow, name: "Second" }), note: "A better name" }, { actor: "claude" }) as any;
+    await sync(a, b);
+    expect(listed(b)).toEqual(listed(a));
+    expect(listed(b)[0]!.key).toBe(`repo/flow_proposal/${proposal.id}`);
+    b.use();
+    writeFlows(b.store, { action: "dismiss", flow: flowId, proposal: proposal.id, note: "Not now" }, SAM);
+    await record(a, ticket, "done");
+    await sync(...order(a, b));
+    expect([listed(a), listed(b)]).toEqual([[], []]);
+    expect(flowProposals(a.db, flowId)[0]!.decision).toMatchObject({ state: "dismissed", by: "sam", note: "Not now" });
   }, 60_000);
 });

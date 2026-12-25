@@ -1,6 +1,7 @@
 /**
  * The Inbox's pieces: a section with its sticky folding header, a row in its wide and compact
- * shapes, a conflict opened in place, the skeleton, the unreadable-workspace banner and the
+ * shapes, a conflict opened in place (a ticket at a person's stage and a proposed version are
+ * FlowInPlace.tsx), the skeleton, the unreadable-workspace banner and the
  * line that points at other workspaces. They take props and read no context, so
  * `attention-render.test.tsx` renders them to static markup.
  *
@@ -9,7 +10,7 @@
  * waits, workspace, age, action, dismiss. Compact, it is three lines (title, why, a meta line
  * of subject, workspace and age) with the action and dismiss as square buttons on the right.
  * The markup is the same; the grid placement changes. Nothing here switches on a row's kind:
- * the verb, the label and the flags carry everything a kind the registry adds tomorrow needs.
+ * the verb, the label and what the row carries say everything a kind the registry adds tomorrow needs.
  */
 import {
   Link2, ExternalLink,
@@ -25,6 +26,8 @@ import {
   ChevronUp,
   ShieldCheck,
   TriangleAlert,
+  UserCheck,
+  Workflow,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -41,10 +44,12 @@ import { formatAgo } from "@/lib/claim";
 import type { AttentionRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { type AttentionSection, ageText, attentionGo, rowSubject } from "./attention-model";
-import { type AttentionVerb, actionWord, conflictValue, oldestAge, stageWords, subRows, subjectCell, unblockTodo, unfolds } from "./inbox-model";
+import { ProposalInPlace, StageInPlace } from "./FlowInPlace";
+import { type AttentionVerb, actionWord, conflictValue, decidedInPlace, oldestAge, subRows, subjectCell, unblockTodo, unfolds } from "./inbox-model";
 import type { AttentionHandlers } from "./use-attention";
 
 const SECTION_GLYPH: Record<AttentionVerb, LucideIcon> = {
+  decide: UserCheck,
   review: ShieldCheck,
   unblock: TriangleAlert,
   open: ArrowUpRight,
@@ -60,6 +65,7 @@ const KIND_GLYPH: Record<string, LucideIcon> = {
   agreement_revoked: FileX,
   // Two live tickets changing the same files: never the sync-conflict glyph.
   overlap: Files,
+  flow_proposal: Workflow,
 };
 
 /** A section: its sticky header folds it, and a folded section draws no rows. */
@@ -98,8 +104,8 @@ export function InboxSection({
 }
 
 /**
- * What acting on a row does, from a click anywhere on it or from Enter: a conflict opens or
- * closes in place; everything else goes where it names.
+ * What acting on a row does, from a click anywhere on it or from Enter: one that opens in place
+ * opens or closes; everything else goes where it names.
  */
 export function actOnRow(
   row: AttentionRow,
@@ -107,9 +113,9 @@ export function actOnRow(
   handlers: AttentionHandlers,
   onExpand: (open: boolean) => void,
 ): void {
-  if (state.busy || (!row.incoming && attentionGo(row) === null)) return;
-  if (row.action.verb === "resolve" || unfolds(row)) onExpand(!state.expanded);
-  else handlers.act(row);
+  if (state.busy) return;
+  if (decidedInPlace(row) || (unfolds(row) && attentionGo(row) !== null)) onExpand(!state.expanded);
+  else if (row.incoming || attentionGo(row) !== null) handlers.act(row);
 }
 
 const WIDE_GRID = "@min-[860px]/inbox:grid-cols-[6px_68px_minmax(0,1.05fr)_minmax(0,1fr)_132px_36px_84px_28px]";
@@ -135,7 +141,7 @@ export function InboxRow({
   selected: boolean;
   /** A write is running for it. */
   busy: boolean;
-  /** A conflict open in place. */
+  /** It is open in place. */
   expanded: boolean;
   /** It holds the list's one tab stop: it and its buttons are in the tab order. */
   active: boolean;
@@ -143,7 +149,7 @@ export function InboxRow({
   onExpand: (open: boolean) => void;
   rowRef?: (element: HTMLElement | null) => void;
 }) {
-  const conflictId = useId();
+  const placeId = useId();
   const incoming = row.incoming;
   const subject = incoming ? incoming.key.split("#").at(-1) : rowSubject(row);
   const named = subject ? `${subject} ${row.title}` : row.title;
@@ -154,7 +160,7 @@ export function InboxRow({
   const tabIndex = active ? 0 : -1;
   // A row that names nothing to open is not actionable at all. A busy row keeps its buttons
   // focusable (`aria-disabled`, not `disabled`): disabling the focused button would drop focus to the page.
-  const inert = attentionGo(row) === null;
+  const inert = attentionGo(row) === null && !decidedInPlace(row);
   const age = formatAgo(row.ageSeconds);
 
   return (
@@ -165,14 +171,14 @@ export function InboxRow({
       aria-current={selected ? "true" : undefined}
       aria-busy={busy || undefined}
       aria-expanded={grouped ? expanded : undefined}
-      aria-controls={grouped && expanded ? conflictId : undefined}
+      aria-controls={grouped && expanded ? placeId : undefined}
       data-attention-row={row.key}
       data-attention-kind={row.kind}
       // Where the drawer returns focus when it closes (detail/focus-return.ts).
       data-identifier={row.ref ?? undefined}
       onClick={(event) => {
-        // The buttons and the conflict's own buttons do their own thing.
-        if ((event.target as HTMLElement).closest("button, a, input, form, [data-attention-conflict], [data-attention-children]")) return;
+        // The buttons and whatever is open in place do their own thing.
+        if ((event.target as HTMLElement).closest("button, a, input, form, [data-attention-conflict], [data-attention-children], [data-attention-flow]")) return;
         actOnRow(row, { busy, expanded }, handlers, onExpand);
       }}
       className={cn(
@@ -194,7 +200,7 @@ export function InboxRow({
           </span>
         ) : null}
       </span>
-      <span className="hidden truncate font-mono text-label text-text-tertiary @min-[860px]/inbox:block" title={subject ?? undefined}>
+      <span className={cn("hidden truncate text-label text-text-tertiary @min-[860px]/inbox:block", !row.proposal && "font-mono")} title={subject ?? row.proposal?.flow}>
         {incoming ? <span className="flex items-center gap-1.5 text-foreground">
           <ProviderMark providerId={incoming.ref.providerId} className="size-4 shrink-0" />
           <span className="truncate">{incoming.ref.providerId === "github" ? "#" : ""}{subject}</span>
@@ -217,13 +223,6 @@ export function InboxRow({
           <>
             <span className="font-medium text-foreground">{row.conflict.field}</span> differs between two devices
           </>
-        ) : row.stage ? (
-          // A ticket that reached a person's stage (reserved for Flows): it reads like a gate row.
-          <span data-attention-stage={row.stage.name}>
-            {stageWords(row.stage).lead}
-            <span className="font-medium text-foreground">{row.stage.name}</span>
-            {stageWords(row.stage).rest}
-          </span>
         ) : todo ? (
           <>
             {row.detail} · <span className="font-medium text-foreground">{todo}</span>
@@ -237,6 +236,12 @@ export function InboxRow({
         {subject && !incoming ? (
           <>
             <span className="shrink-0 font-mono">{subject}</span>
+            <span aria-hidden>·</span>
+          </>
+        ) : null}
+        {row.proposal ? (
+          <>
+            <span className="min-w-0 truncate">{row.proposal.flow}</span>
             <span aria-hidden>·</span>
           </>
         ) : null}
@@ -283,7 +288,7 @@ export function InboxRow({
         inert={inert}
         busy={busy}
         expanded={expanded}
-        conflictId={conflictId}
+        placeId={placeId}
         tabIndex={tabIndex}
         handlers={handlers}
         onExpand={onExpand}
@@ -306,11 +311,11 @@ export function InboxRow({
         </button>
       ) : null}
       {grouped && expanded ? (
-        <ChildrenInPlace id={conflictId} row={row} tabIndex={tabIndex} handlers={handlers} />
+        <ChildrenInPlace id={placeId} row={row} tabIndex={tabIndex} handlers={handlers} />
       ) : null}
       {resolves && expanded ? (
         <ConflictInPlace
-          id={conflictId}
+          id={placeId}
           row={row}
           conflict={row.conflict}
           busy={busy}
@@ -318,6 +323,8 @@ export function InboxRow({
           handlers={handlers}
         />
       ) : null}
+      {row.stage && expanded ? <StageInPlace id={placeId} row={row} stage={row.stage} busy={busy} tabIndex={tabIndex} handlers={handlers} /> : null}
+      {row.proposal && expanded ? <ProposalInPlace id={placeId} row={row} proposal={row.proposal} allWorkspaces={allWorkspaces} busy={busy} tabIndex={tabIndex} handlers={handlers} /> : null}
     </div>
   );
 }
@@ -327,7 +334,7 @@ const ACTION_CLASS =
 
 /**
  * The row's one action, a real button named after the row. Compact, it is a square chevron
- * with the verb only in its name, except Resolve, which keeps its word.
+ * with the verb only in its name, except one that opens the row in place, which keeps its word.
  */
 function RowAction({
   row,
@@ -335,7 +342,7 @@ function RowAction({
   inert,
   busy,
   expanded,
-  conflictId,
+  placeId,
   tabIndex,
   handlers,
   onExpand,
@@ -346,18 +353,18 @@ function RowAction({
   inert: boolean;
   busy: boolean;
   expanded: boolean;
-  conflictId: string;
+  placeId: string;
   tabIndex: number;
   handlers: AttentionHandlers;
   onExpand: (open: boolean) => void;
 }) {
   const verb = row.action.verb;
-  const resolves = verb === "resolve";
-  const Chevron = resolves ? (expanded ? ChevronUp : ChevronDown) : ChevronRight;
-  const className = cn(ACTION_CLASS, resolves ? "px-2" : "w-9 pointer-coarse:w-11");
+  const opens = decidedInPlace(row);
+  const Chevron = opens ? (expanded ? ChevronUp : ChevronDown) : ChevronRight;
+  const className = cn(ACTION_CLASS, opens ? "px-2" : "w-9 pointer-coarse:w-11");
   const content = (
     <>
-      <span className={resolves ? undefined : "hidden @min-[860px]/inbox:inline"}>{actionWord(verb)}</span>
+      <span className={opens ? undefined : "hidden @min-[860px]/inbox:inline"}>{actionWord(verb)}</span>
       <Chevron aria-hidden className="size-3.5 shrink-0" />
     </>
   );
@@ -369,12 +376,12 @@ function RowAction({
       disabled={inert}
       aria-disabled={busy || undefined}
       aria-label={label}
-      aria-expanded={resolves ? expanded : undefined}
-      aria-controls={resolves && expanded ? conflictId : undefined}
+      aria-expanded={opens ? expanded : undefined}
+      aria-controls={opens && expanded ? placeId : undefined}
       data-attention-action={verb}
       onClick={() => {
         if (busy) return;
-        if (resolves) onExpand(!expanded);
+        if (opens) onExpand(!expanded);
         else handlers.act(row);
       }}
       className={className}

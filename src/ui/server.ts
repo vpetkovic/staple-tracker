@@ -8,6 +8,8 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
+import { flowRow, onFlow } from "../core/ticket-flow.js";
+import { allowRound, decideAtStage, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { primeReviewContext } from "../core/coordination/review-tasks.js";
@@ -48,7 +50,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileS
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
-import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
+import { Hub, describeAbsentRow, isAbsentRow, notifyHubResolvedSafe, type WorkspaceEntry } from "../core/hub.js";
 import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
@@ -1373,6 +1375,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     new IntegrationOperations(null, { factories: options.discoveryFactories }), integrationWorkspaces,
   ));
   const integrationStores = new Map<string, WorkspaceStore>();
+  /** Who records what came of a stage: the page's person under their own name, or the agent the body names. */
+  function stageRecorder(store: WorkspaceStore, body: Record<string, unknown>): OutcomeRecorder {
+    const { person } = pageDecision(body);
+    const actor = person ? personActor(body.actor === "ui" ? {} : body) : bodyActor(body);
+    return { actor, person, operations: () => new IntegrationOperations(store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }) };
+  }
   function integrationWorkspaces(): Array<{ slug: string; store: WorkspaceStore }> {
     if (options.hub) return allHandles().map((h) => ({ slug: h.slug, store: h.store }));
     const current = handleFor();
@@ -3031,6 +3039,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/retract" ||
           /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
           url.pathname === "/api/flow/write" ||
+          url.pathname === "/api/flow/record" ||
+          url.pathname === "/api/flow/allow-round" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -6381,6 +6391,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const handle = handleFor((body.ws as string) ?? undefined);
         const ref = body.ref as string;
         const actor = bodyActor(body);
+        // A ticket that waits on a person at its stage is on no gate of its own: its flow takes the answer.
+        const decision = url.pathname === "/api/gate/approve" && !stringList(body.children)?.length ? "approve" as const : url.pathname === "/api/gate/request-changes" ? "request_changes" as const : null;
+        const decided = decision && await decideAtStage(handle.store, ref, decision, (body.comment as string) || undefined, stageRecorder(handle.store, body));
+        if (decided) {
+          if (handle.store.isResolvedStatus(decided.issue.status)) notifyHubResolvedSafe(handle.slug, decided.issue.identifier);
+          json(res, 200, issueDetail(handle, ref));
+          return;
+        }
 
         switch (url.pathname) {
           case "/api/gate/request":
@@ -6409,6 +6427,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
                 // zero children.
                 children: stringList(body.children) ?? undefined,
                 comment: (body.comment as string) || undefined,
+                // A gate a flow has left over lets tickets through for a person alone.
+                ...(onFlow(flowRow(handle.store.db, handle.store.getIssue(ref).id)) ? pageDecision(body) : {}),
               },
               actor,
             );
@@ -7620,6 +7640,28 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const { store } = handleFor(ws as string | undefined);
         const by = person === true ? { actor: personActor({ actor }), person: { via: "flows" } } : { actor: bodyActor({ actor }) };
         json(res, 200, writeFlows(store, command, by));
+        return;
+      }
+
+      /**
+       * What came of a stage, by whoever the body says decided it, a person as on every write of the
+       * page: `POST /api/flow/record { ws?, ref, outcome, note?, allowRound?, stateVersion }`, and
+       * `POST /api/flow/allow-round { ws?, ref, note? }`.
+       */
+      if (url.pathname === "/api/flow/record" || url.pathname === "/api/flow/allow-round") {
+        const body = await readBody(req);
+        const { store } = handleFor(body.ws as string | undefined);
+        const by = stageRecorder(store, body);
+        const ref = bodyText(body, "ref");
+        const note = typeof body.note === "string" ? body.note : null;
+        if (url.pathname === "/api/flow/allow-round") {
+          json(res, 200, allowRound(store, ref, by, note));
+          return;
+        }
+        if (typeof body.stateVersion !== "number") throw new StapleError("validation", "Say where you read the ticket: its stateVersion.", { field: "stateVersion" });
+        const { issue, outcome } = await recordOutcome(store, ref, { outcome: bodyText(body, "outcome"), note, stateVersion: body.stateVersion, allowRound: body.allowRound === true }, by);
+        if (store.isResolvedStatus(issue.status)) notifyHubResolvedSafe(store.slug, issue.identifier);
+        json(res, 200, outcome);
         return;
       }
 

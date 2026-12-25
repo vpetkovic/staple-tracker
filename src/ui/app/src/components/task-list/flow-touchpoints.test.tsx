@@ -1,16 +1,14 @@
 /**
- * Flows' three touchpoints (DESIGN-SPEC §6.7): the stage chip on a row and its card, a feature
- * Overview's Process card, and an Inbox row for a ticket that reached a person's stage. Each is
- * drawn from a field Flows will send and nothing sends yet, so each is pinned twice: drawn cleanly
- * when the field is there, and absent (the surface exactly as before) when it is not.
+ * Two touchpoints of Flows (DESIGN-SPEC §6.7): the stage chip on a row and its card, and a feature
+ * Overview's Process card. Each is drawn from a field Flows will send and nothing sends yet, so each
+ * is pinned twice: drawn cleanly when the field is there, and absent (the surface exactly as before)
+ * when it is not. An Inbox row for a ticket at a person's stage is views/attention/flow-in-place.test.tsx.
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ProcessSlot } from "@/detail/record/FeatureOverview";
 import { processWords } from "@/detail/record/feature-overview-model";
-import type { AttentionRow, FeatureProcess, RowFlowStage } from "@/lib/types";
-import { InboxRow } from "@/views/attention/InboxParts";
-import { stageWords } from "@/views/attention/inbox-model";
+import type { FeatureProcess, RowFlowStage } from "@/lib/types";
 import { FlowStageCard, FlowStageCue } from "./RowCues";
 import { flowStageCard, flowStageShort, rowAxisCues, stageDuration } from "./row-cues";
 
@@ -107,42 +105,5 @@ describe("the Process card on a feature's Overview", () => {
   it("is not drawn when no flow applies", () => {
     expect(renderToStaticMarkup(<ProcessSlot process={null} />)).toBe("");
     expect(renderToStaticMarkup(<ProcessSlot process={{ ...process, stages: [] }} />)).toBe("");
-  });
-});
-
-describe("an Inbox row for a ticket that reached a person's stage", () => {
-  const base: AttentionRow = {
-    key: "gate:APP-44",
-    workspace: "acme",
-    kind: "gate_pending",
-    label: "Gates waiting on approval",
-    ref: "APP-44",
-    runId: null,
-    conflictId: null,
-    conflict: null,
-    title: "Ship the export button",
-    detail: "Waiting on your approval",
-    since: "2026-12-10T10:00:00.000Z",
-    ageSeconds: 7200,
-    action: { verb: "review", label: "Review", command: "staple approve APP-44" },
-    dismissible: false,
-  };
-  const draw = (row: AttentionRow) =>
-    renderToStaticMarkup(<InboxRow row={row} allWorkspaces={false} isNew={false} selected={false} busy={false} expanded={false} active handlers={{ act: () => {}, resolve: () => {}, dismiss: () => {} }} onExpand={() => {}} />);
-
-  it("reads like a gate row: reached the stage, your stage in the flow, and what passed before it", () => {
-    const stage = { name: "Approval", flow: "Build and review", passed: "Review passed in round 1, by agent-a" };
-    expect(stageWords(stage)).toEqual({ lead: "reached ", rest: ", your stage in Build and review · Review passed in round 1, by agent-a" });
-    const html = draw({ ...base, stage });
-    expect(html).toContain('data-attention-stage="Approval"');
-    expect(html).toContain('reached <span class="font-medium text-foreground">Approval</span>, your stage in Build and review · Review passed in round 1, by agent-a');
-    expect(html).toContain('data-attention-action="review"');
-  });
-
-  it("is the row it always was without a stage", () => {
-    const html = draw(base);
-    expect(html).not.toContain("data-attention-stage");
-    expect(html).toContain("Waiting on your approval");
-    expect(draw({ ...base, stage: null })).toBe(html);
   });
 });

@@ -35,7 +35,7 @@ import type { IntegrationOperations } from "./integrations/operations.js";
 import type { SessionStamp } from "./session-identity.js";
 import { checkStageGates, evaluateStageGates, type GateResult, type StageEvaluation } from "./stage-gates.js";
 import type { PlanInternal, UpdateIssueInput, WorkspaceStore } from "./store.js";
-import { askedAtEntry, assertPlaceRead, capBlock, capWords, decisionWords, factsOf, flowRow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
+import { askedAtEntry, assertPlaceRead, capBlock, capWords, decisionWords, factsOf, flowRow, onFlow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
 import { StapleError, type Issue, type StatusCategory } from "./types.js";
 
 export interface OutcomeInput {
@@ -157,7 +157,7 @@ const isPersons = (stage: StageBlock): boolean => stage.kind === "person";
 const agentMerges = (flow: Flow): boolean => fieldValue(FLOW_FIELDS.find(({ key }) => key === "merge")!, flow.fields) === "agent-when-gates-pass";
 
 /** Why `by` may not record `name`, whose path is of `kind`, here; null when they may. */
-function refusalOf({ row, flow, stage, capped }: OutcomePlace, { name, kind }: Pick<OutcomeChoice, "name" | "kind">, { actor, person }: FlowActor): string | null {
+function refusalOf({ row, flow, stage, capped }: Pick<OutcomePlace, "row" | "flow" | "stage" | "capped">, { name, kind }: Pick<OutcomeChoice, "name" | "kind">, { actor, person }: FlowActor): string | null {
   const ref = row.identifier;
   const asPerson = `A person records it: staple flow record ${ref} ${name} --person`;
   if (capped && !person) return capWords(ref, capped);
@@ -186,7 +186,7 @@ export interface OutcomeChoice {
   readonly person: boolean;
 }
 
-export const outcomeChoices = (place: OutcomePlace, by: FlowActor): OutcomeChoice[] =>
+export const outcomeChoices = (place: Pick<OutcomePlace, "row" | "flow" | "stage" | "facts" | "capped">, by: FlowActor): OutcomeChoice[] =>
   [...new Set(place.stage.outcomes.map(outcomeName))].map((name) => {
     const { path, tried } = route(place.stage.outcomes.filter((each) => outcomeName(each) === name), place.facts);
     const meant = { name, kind: tried.at(-1)!.kind };
@@ -224,6 +224,38 @@ export async function recordOutcome(store: WorkspaceStore, ref: string, input: O
     return patch.status === undefined ? null : store.updateIssue(id, patch, by.actor, undefined, internal);
   });
   return { issue: written ?? store.getIssue(id), outcome };
+}
+
+const namesOf = (stage: StageBlock, kind: string): string[] => [...new Set(stage.outcomes.filter((path) => path.kind === kind).map(outcomeName))];
+
+/** The outcome that approves a ticket at a person's stage, where the stage has one and no other. */
+export function approvalAt(stage: StageBlock): string | null {
+  const [name, other] = namesOf(stage, "pass");
+  return name !== undefined && other === undefined ? name : null;
+}
+
+/**
+ * Approve a ticket, or ask for changes to it, where its flow waits on a person: the outcome there that
+ * says so, recorded as any other, and the person's to name where it is not the only one. A gate the
+ * ticket was behind before it was put on the flow has no say there. Null at any other stage and on no
+ * flow, for the store to answer (`approveGate`).
+ */
+export async function decideAtStage(store: WorkspaceStore, ref: string, decision: "approve" | "request_changes", note: string | undefined, by: OutcomeRecorder): Promise<{ issue: Issue; outcome: RecordedOutcome } | null> {
+  const { id } = store.writeTarget(ref);
+  const row = flowRow(store.db, id);
+  if (!onFlow(row)) return null;
+  const place = outcomePlace(store, id)!;
+  const { stage } = place;
+  if (!isPersons(stage)) return null;
+  const kind = decision === "approve" ? "pass" : "send_back";
+  const names = namesOf(stage, kind);
+  const refusal = refusalOf(place, { name: names[0] ?? "<outcome>", kind }, by);
+  if (refusal !== null) throw new StapleError("validation", refusal, { ref: row.identifier, stage: stage.id });
+  if (names.length !== 1) {
+    const does = decision === "approve" ? "approves" : "sends back";
+    throw new StapleError("validation", `${stage.name} has ${names.length ? `more than one outcome that ${does} a ticket` : `no outcome that ${does} a ticket`}. Record the one you mean:\n${choiceLines(row.identifier, outcomeChoices(place, { actor: by.actor }))}`, { ref: row.identifier, stage: stage.id });
+  }
+  return recordOutcome(store, id, { outcome: names[0]!, note }, by);
 }
 
 interface Plan {

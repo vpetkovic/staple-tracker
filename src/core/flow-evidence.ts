@@ -6,7 +6,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { stmt } from "./db.js";
-import { flowRecords, flowRecordsPage, type FINDING_DISPOSITIONS, type FlowPayload, type REVIEW_VERDICTS, type WithId } from "./flow-records.js";
+import { flowRecords, flowRecordsOf, flowRecordsPage, grouped, type FINDING_DISPOSITIONS, type FlowPayload, type REVIEW_VERDICTS, type WithId } from "./flow-records.js";
 import type { WriterStamp } from "./flows/independence.js";
 
 export { sessionIndependence, type WriterStamp } from "./flows/independence.js";
@@ -82,11 +82,29 @@ export function ticketRecords(db: DatabaseSync, issueId: string, before?: number
  * the comments written for the same purpose. What a gate judges.
  */
 export function flowReviewRecords(db: DatabaseSync, issueId: string, since = ""): TicketRecords {
-  const stored = flowRecords(db, issueId).filter(({ at }) => at >= since);
-  const { reviews, evidence, findings } = sorted(stored, viewsOf(db, stored));
   // A retracted comment is a deleted one.
   const comments = stmt(db, "SELECT id, author, body, created_at AS at FROM comments WHERE issue_id = ? AND deleted_at IS NULL AND created_at >= ?")
     .all(issueId, since) as unknown as Comment[];
+  const stored = flowRecords(db, issueId).filter(({ at }) => at >= since);
+  return withComments(stored, viewsOf(db, stored), comments);
+}
+
+/** {@link flowReviewRecords} of several tickets, in the same few statements however many, and the records as they are stored. */
+export function reviewRecordsOf(db: DatabaseSync, issueIds: readonly string[]): (issueId: string) => TicketRecords & { readonly stored: ReadonlyArray<WithId<StoredRecord>> } {
+  const all = flowRecordsOf(db, issueIds);
+  const views = viewsOf(db, all);
+  const stored = grouped(all.map((record, index) => ({ record, view: views[index]! })), ({ record }) => record.issueId);
+  const comments = grouped(stmt(db, "SELECT issue_id AS issueId, id, author, body, created_at AS at FROM comments WHERE issue_id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL")
+    .all(JSON.stringify(issueIds)) as unknown as Array<Comment & { issueId: string }>, ({ issueId }) => issueId);
+  return (issueId) => {
+    const own = stored.get(issueId) ?? [];
+    const records = own.map(({ record }) => record);
+    return { ...withComments(records, own.map(({ view }) => view), comments.get(issueId) ?? []), stored: records };
+  };
+}
+
+function withComments(stored: readonly StoredRecord[], views: readonly TicketRecord[], comments: readonly Comment[]): TicketRecords {
+  const { reviews, evidence, findings } = sorted(stored, views);
   for (const comment of comments) {
     const [, kind, rest] = /^\s*(review|finding):\s*([\s\S]*)$/i.exec(comment.body ?? "") ?? [];
     if (kind === undefined) continue;

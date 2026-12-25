@@ -304,6 +304,23 @@ export function flowVersions(db: DatabaseSync, flowId: string): FlowVersion[] {
     .map((row, index) => ({ ...decode("flowVersion", row), number: index + 1 }));
 }
 
+/** {@link flowVersions} of several flows, in one statement. */
+export function versionsOfFlows(db: DatabaseSync, flowIds: readonly string[]): Map<string, FlowVersion[]> {
+  const rows = stmt(db, "SELECT * FROM flow_versions WHERE flow_id IN (SELECT value FROM json_each(?)) ORDER BY flow_id, number, published_at, version_id").all(JSON.stringify(flowIds)) as Array<Record<string, unknown>>;
+  return new Map([...grouped(rows.map((row) => decode("flowVersion", row)), ({ flowId }) => flowId)].map(([id, versions]) => [id, versions.map((version, index) => ({ ...version, number: index + 1 }))]));
+}
+
+/** In the order they came, by what `key` says of each. */
+export function grouped<T>(all: readonly T[], key: (each: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const each of all) {
+    const group = groups.get(key(each));
+    if (group) group.push(each);
+    else groups.set(key(each), [each]);
+  }
+  return groups;
+}
+
 export type WithId<T> = T & { readonly id: string };
 
 const listed = <E extends FlowEntity>(db: DatabaseSync, entity: E, where: string, param: string): Array<WithId<FlowPayload<E>>> =>
@@ -317,6 +334,9 @@ export const flowProposals = (db: DatabaseSync, flowId: string) => listed(db, "f
 
 /** A ticket's stage history. `state_version` orders it: the clocks of two devices may not. */
 export const stageHistory = (db: DatabaseSync, issueId: string) => listed(db, "flowStage", "issue_id = ? ORDER BY state_version, at, id", issueId);
+/** {@link stageHistory} of several tickets, in one statement. */
+export const stageHistories = (db: DatabaseSync, issueIds: readonly string[]) =>
+  grouped(listed(db, "flowStage", "issue_id IN (SELECT value FROM json_each(?)) ORDER BY state_version, at, id", JSON.stringify(issueIds)), ({ issueId }) => issueId);
 
 /**
  * One page of a ticket's records, oldest first: the newest `limit` before `end`, an exclusive
@@ -333,6 +353,8 @@ export function flowRecordsPage(db: DatabaseSync, issueId: string, limit: number
 }
 
 export const flowRecords = (db: DatabaseSync, issueId: string) => listed(db, "flowRecord", "issue_id = ? ORDER BY at, id", issueId);
+/** Of several tickets, in one statement. */
+export const flowRecordsOf = (db: DatabaseSync, issueIds: readonly string[]) => listed(db, "flowRecord", "issue_id IN (SELECT value FROM json_each(?)) ORDER BY at, id", JSON.stringify(issueIds));
 
 /** A ticket's place in its flow. All null on a ticket that was never on one. */
 export interface TicketFlowState {
@@ -359,14 +381,24 @@ export interface TicketFlowUnit extends TicketFlowState {
   readonly flowStatus: string | null;
 }
 
+/** The columns of an issue's row that hold it. */
+export interface TicketFlowColumns {
+  readonly flow_id: string | null;
+  readonly flow_version_id: string | null;
+  readonly flow_stage: string | null;
+  readonly flow_round: number | null;
+  readonly flow_cap_extra: number | null;
+  readonly flow_state_version: number | null;
+}
+
+export const flowStateIn = (row: TicketFlowColumns): TicketFlowState => ({
+  flowId: row.flow_id, flowVersionId: row.flow_version_id, flowStage: row.flow_stage, flowRound: row.flow_round, flowCapExtra: row.flow_cap_extra, flowStateVersion: row.flow_state_version,
+});
+
 export function ticketFlowUnit(db: DatabaseSync, issueId: string): TicketFlowUnit | null {
   const row = stmt(db, "SELECT flow_id, flow_version_id, flow_stage, flow_round, flow_cap_extra, flow_state_version, flow_status FROM issues WHERE id = ?").get(issueId) as
-    | { flow_id: string | null; flow_version_id: string | null; flow_stage: string | null; flow_round: number | null; flow_cap_extra: number | null; flow_state_version: number | null; flow_status: string | null }
-    | undefined;
-  return row === undefined ? null : {
-    flowId: row.flow_id, flowVersionId: row.flow_version_id, flowStage: row.flow_stage, flowRound: row.flow_round,
-    flowCapExtra: row.flow_cap_extra, flowStateVersion: row.flow_state_version, flowStatus: row.flow_status,
-  };
+    (TicketFlowColumns & { flow_status: string | null }) | undefined;
+  return row === undefined ? null : { ...flowStateIn(row), flowStatus: row.flow_status };
 }
 
 const ticketFlow = z.object({

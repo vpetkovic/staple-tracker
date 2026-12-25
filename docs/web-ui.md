@@ -173,6 +173,13 @@ agreement or was cancelled. **Overlap** names tickets changing the same files.
 Open the ticket drawer to see the notice and **For agents** to read the
 guidance the agent gets. Milestone stream cards also mark speculative work.
 
+**At your stage** comes first: a ticket whose [flow](cli.md#leave-a-stage) waits on
+you, or that used up its rounds. Open the row to see the stage's gates and the pull
+request, then *Approve* it, or *Send back* with a note saying what to change. At the
+round cap you can also *Allow one more round*. **Flow versions proposed** lists the
+changes agents suggest to a flow, in words: *Review in Flows* to publish one, or
+*Dismiss* it and say why.
+
 A row says what it is, why it waits and for how long. A blocker you own prints what
 you have to do. Click a row to act on it: a gate, a review or a blocker opens the
 ticket, a stopped or stalled run opens the run, and a sync conflict opens in place
@@ -201,7 +208,8 @@ turning the notification on or off never changes what is on it.
 | `↑` `↓` or `k` `j` | move between rows |
 | Enter | act on the row |
 | `e` | dismiss a row that can be dismissed |
-| `→` `←` | open or close a sync conflict |
+| `→` `←` | open or close a row that opens in place |
+| `a` `s` | on an open row at your stage: approve, or send it back |
 
 `staple attention` prints the same rows.
 

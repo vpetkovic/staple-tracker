@@ -116,6 +116,7 @@ import { GOAL_CHILD_CAP_DEFAULT, type GoalCounts, RUN_ORIGIN_KIND } from "./mile
 import { MILESTONE_KIND, goalRunGateRequester, isGoalRunGate } from "./milestones.js";
 import { RUN_MODES, isRunMode } from "./plan-lifecycle-table.js";
 import { databaseFile, type DriverAttachment, readDriver } from "./run-attachment.js";
+import { flowRow, personFirst } from "./ticket-flow.js";
 import type { WorkspaceStore } from "./store.js";
 import { normalizeInstant, parseRelativeSeconds } from "./telemetry/formats.js";
 import { readBudget, type BudgetView } from "./telemetry/read-budget.js";
@@ -1031,8 +1032,8 @@ export class RunStore {
       if (!workable.some(r => r.issueId === held.issueId) && !drains.drainable?.some(r => r.issueId === held.issueId)) workable.push(held);
     }
 
-    const unresolved = (this.store.stmt("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, pickup_hold, unblock_owner, unblock_action FROM issues ORDER BY identifier")
-      .all() as Array<{ id: string; identifier: string; status: string; gate_state: string | null; gate_owner: string | null; gate_requested_by: string | null; pickup_hold: string | null; unblock_owner: string | null; unblock_action: string | null }>)
+    const unresolved = (this.store.stmt("SELECT id, identifier, status, gate_state, gate_owner, gate_requested_by, pickup_hold, unblock_owner, unblock_action, flow_id FROM issues ORDER BY identifier")
+      .all() as Array<{ flow_id: string | null; id: string; identifier: string; status: string; gate_state: string | null; gate_owner: string | null; gate_requested_by: string | null; pickup_hold: string | null; unblock_owner: string | null; unblock_action: string | null }>)
       .filter((row) => inScope(row.id) && !this.store.isResolvedStatus(row.status));
     // A goal run's gate on this goal run's milestone holds the close for review; it is not a stop.
     const ownGoalGate = (row: (typeof unresolved)[number]): boolean => row.id === rootId && run.goal !== null && isGoalRunGate(row.gate_requested_by);
@@ -1050,7 +1051,11 @@ export class RunStore {
       if (hold || (this.store.categoryOf(row.status) === "blocked" && row.unblock_owner?.trim())) {
         personBlocks.push({ issueId: row.id, identifier: row.identifier,
           owner: hold?.owner ?? row.unblock_owner!, action: hold?.action ?? row.unblock_action });
+        continue;
       }
+      // Nobody has worked it: its flow begins with a person, who decides in the Inbox before it is anyone's to take.
+      const first = row.flow_id ? personFirst(this.store, flowRow(this.store.db, row.id)) : null;
+      if (first) personBlocks.push({ issueId: row.id, identifier: row.identifier, owner: first.owner, action: `decide at ${first.stage}` });
     }
 
     // The owner's milestone run: nothing left here may still leave members open in other workspaces.
@@ -1652,7 +1657,9 @@ export class RunStore {
    *     a licence to jump the queue. A run started with an override (`run start --override
    *     -m <why>`) retakes a refused row as an override checkout with that reason, recorded
    *     as `queue_overridden` exactly as `checkout --override` records it; a run without
-   *     one answers `wait` (`out_of_order`, with the refusal's detail).
+   *     one answers `wait` (`out_of_order`, with the refusal's detail). A ticket whose flow
+   *     begins with a person is started for them, never handed out and never counted; when
+   *     nothing else is left the run stops on it (`vp_blocked`).
    *
    * On a resume the ticket budget is not read: `--max-tickets` caps what a run TAKES, and
    * handing back the ticket it is still working takes nothing. Every other rule applies.
@@ -1813,6 +1820,12 @@ export class RunStore {
           issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override });
           why = `${why} It steps over the plan by this run's override: ${run.override}`;
         }
+        /**
+         * A flow that begins with a person took the claim (`waitsOnPerson`): the ticket is in their
+         * Inbox and is nobody's to work, so it is not this run's. It is neither handed out nor
+         * counted, and the run goes on to what is next with it among the blocks on a person.
+         */
+        if (issue.checkoutAgent === null) return dispatch(selectNextAction(run, this.facts(run, now), null));
         if (this.writeTaken(row, issue.id, issue.identifier) && drain) {
           const meta = this.readFollowUps(run.id);
           if (!meta.drained.includes(issue.id)) this.writeFollowUps(run.id, { ...meta, drained: [...meta.drained, issue.id] });

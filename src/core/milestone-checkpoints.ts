@@ -58,42 +58,46 @@ export function checkpointTicket(store: WorkspaceStore, ref: string, change: "li
   return { repositoryId, issueId: issue.id, identifier: issue.identifier, kind: issue.kind };
 }
 
-/** Read the ticket and status category in its own verified workspace. Never
- * fall back to a saved number when another ticket may have taken it. */
-function readFact(db: DatabaseSync, workspace: string, ticket: TicketCitation, since?: string) {
-  const row = stmt(db, `SELECT i.identifier, i.title, i.status, s.category FROM issues i
-    LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ?`).get(ticket.issueId) as
-    { identifier: string; title: string; status: string; category: string } | undefined;
-  const done = row?.category === "done";
-  const lapsed = !!since && !done && (!row || !!stmt(db, `SELECT 1 FROM events e
-    JOIN workspace_statuses s ON s.id = json_extract(e.payload, '$.from')
-    WHERE e.issue_id = ? AND e.kind = 'status_changed' AND e.created_at > ? AND s.category = 'done' LIMIT 1`).get(ticket.issueId, since));
-  return { workspace, identifier: row?.identifier ?? ticket.identifier, title: row?.title ?? null,
-    status: row?.status ?? null, done, lapsed, unavailable: row ? null : "Ticket not found" };
-}
-
 type FactRequest = { ticket: TicketCitation; since?: string };
+type Fact = { workspace: string | null; identifier: string; title: string | null; status: string | null; done: boolean; lapsed: boolean; unavailable: string | null };
+
+/** Read the tickets and their status categories in their own verified workspace, and when one that is
+ * not done last left done, in a statement each. Never fall back to a saved number when another ticket
+ * may have taken it. */
+function readFacts(db: DatabaseSync, workspace: string, requests: readonly FactRequest[]): Fact[] {
+  const ids = (from: readonly FactRequest[]) => JSON.stringify([...new Set(from.map(({ ticket }) => ticket.issueId))]);
+  const rows = new Map((stmt(db, `SELECT i.id, i.identifier, i.title, i.status, s.category FROM issues i
+    LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id IN (SELECT value FROM json_each(?))`).all(ids(requests)) as
+    Array<{ id: string; identifier: string; title: string; status: string; category: string }>).map(row => [row.id, row]));
+  const open = requests.filter(({ ticket, since }) => since && rows.has(ticket.issueId) && rows.get(ticket.issueId)!.category !== "done");
+  const left = new Map(open.length === 0 ? [] : (stmt(db, `SELECT e.issue_id AS id, MAX(e.created_at) AS at FROM events e
+    JOIN workspace_statuses s ON s.id = json_extract(e.payload, '$.from')
+    WHERE e.issue_id IN (SELECT value FROM json_each(?)) AND e.kind = 'status_changed' AND s.category = 'done' GROUP BY e.issue_id`)
+    .all(ids(open)) as Array<{ id: string; at: string }>).map(({ id, at }) => [id, at]));
+  return requests.map(({ ticket, since }) => {
+    const row = rows.get(ticket.issueId);
+    const done = row?.category === "done";
+    return { workspace, identifier: row?.identifier ?? ticket.identifier, title: row?.title ?? null, status: row?.status ?? null,
+      done, lapsed: !!since && !done && (!row || (left.get(ticket.issueId) ?? "") > since), unavailable: row ? null : "Ticket not found" };
+  });
+}
 
 /** Resolve a list on one connection per workspace. The same ticket can be
  * cited by different marks, each with its own time to check for a lapse. */
 export function checkpointFacts(store: WorkspaceStore, requests: FactRequest[], readers?: PeerReaders) {
-  const facts = new Map<TicketCitation, ReturnType<typeof readFact>>();
+  const facts = new Map<TicketCitation, Fact>();
   const groups = new Map<string, FactRequest[]>();
   const local = requests.length ? readStoredRepositoryId(store.db) : null;
+  const own = requests.filter(({ ticket }) => ticket.repositoryId === local);
+  if (own.length) readFacts(store.db, store.slug, own).forEach((fact, index) => facts.set(own[index]!.ticket, fact));
   for (const request of requests) {
-    const { ticket, since } = request;
-    if (ticket.repositoryId === local) {
-      facts.set(ticket, readFact(store.db, store.slug, ticket, since));
-      continue;
-    }
-    const group = groups.get(ticket.repositoryId) ?? [];
-    group.push(request);
-    groups.set(ticket.repositoryId, group);
+    const { repositoryId } = request.ticket;
+    if (repositoryId !== local) groups.set(repositoryId, [...groups.get(repositoryId) ?? [], request]);
   }
   if (groups.size) withHub(stapleHome(), undefined, hub => {
     for (const [id, group] of groups) {
       const rows = readRegistered(hub, "repository_id", id, (db, row) =>
-        group.map(({ ticket, since }) => readFact(db, row.slug, ticket, since)), readers);
+        readFacts(db, row.slug, group), readers);
       rows?.forEach((fact, index) => facts.set(group[index]!.ticket, fact));
     }
   }, readers?.borrowedHub);

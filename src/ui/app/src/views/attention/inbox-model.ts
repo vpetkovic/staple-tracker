@@ -3,14 +3,15 @@
  * worded and walked. Pure and tested (inbox-model.test.ts).
  *
  * Nothing here switches on a row's kind. A kind the registry adds tomorrow renders by its
- * verb, its label and its flags, so the page needs no change for it.
+ * verb, its label and what it carries, so the page needs no change for it.
  */
-import type { AttentionRow, AttentionStage } from "@/lib/types";
+import type { AttentionProposal, AttentionRow } from "@/lib/types";
 import type { AttentionSection } from "./attention-model";
 
 export type AttentionVerb = AttentionRow["action"]["verb"];
 
 const ACTION_WORDS: Record<AttentionVerb, string> = {
+  decide: "Decide",
   review: "Review",
   unblock: "Open",
   open: "Open",
@@ -30,22 +31,14 @@ export function unblockTodo(row: Pick<AttentionRow, "action">): string | null {
   return row.action.verb === "unblock" && row.action.label !== "Unblock" ? row.action.label : null;
 }
 
-/**
- * A ticket that reached a person's stage (DESIGN-SPEC §10 C6), around the stage's name: "reached ",
- * "Approval", ", your stage in Build and review · Review passed in round 1, by agent-a".
- */
-export function stageWords(stage: AttentionStage): { lead: string; rest: string } {
-  return { lead: "reached ", rest: `, your stage in ${stage.flow}${stage.passed ? ` · ${stage.passed}` : ""}` };
-}
-
 /** A conflicting field's value: a string as it is, anything else as JSON. */
 export function conflictValue(value: unknown): string {
   return typeof value === "string" ? value : (JSON.stringify(value) ?? String(value));
 }
 
-/** The narrow subject column: the ticket, or "run" for a run with no ticket (the full run id is in the meta line). */
-export function subjectCell(row: Pick<AttentionRow, "ref" | "runId">): string {
-  return row.ref ?? (row.runId ? "run" : "");
+/** The narrow subject column: the ticket, the flow a version is proposed of, or "run" for a run with no ticket (the full run id is in the meta line). */
+export function subjectCell(row: Pick<AttentionRow, "ref" | "runId" | "proposal">): string {
+  return row.ref ?? row.proposal?.flow ?? (row.runId ? "run" : "");
 }
 
 /**
@@ -55,6 +48,17 @@ export function subjectCell(row: Pick<AttentionRow, "ref" | "runId">): string {
 export function unfolds(row: Pick<AttentionRow, "children">): boolean {
   return (row.children?.length ?? 0) > 0;
 }
+
+/**
+ * A row whose action opens it in place, on the buttons that decide it: a sync conflict, a ticket at a
+ * person's stage, a proposed version. The action of one that `unfolds` still goes where it names.
+ */
+export const decidedInPlace = (row: Pick<AttentionRow, "action" | "stage" | "proposal">): boolean =>
+  row.action.verb === "resolve" || row.stage !== undefined || row.proposal !== undefined;
+
+/** The Flows page, on the proposal, in the scope the Inbox is in: `workspace` says whose flow it is on All workspaces. */
+export const proposalHref = (workspace: string, { flowId, proposalId }: AttentionProposal, allWorkspaces: boolean): string =>
+  `?${new URLSearchParams({ ...(allWorkspaces ? {} : { ws: workspace }), view: "flows", workspace, flow: flowId, proposal: proposalId }).toString()}`;
 
 /** At most this many sub-rows are drawn under a grouped row; the rest are counted. */
 export const SUB_ROW_LIMIT = 8;
@@ -82,13 +86,15 @@ export type InboxMove =
   | { dismiss: string; focus: string | null }
   | { expand: string }
   | { collapse: string }
+  /** The button of an open row that the key stands for. */
+  | { press: "approve" | "back" }
   | null;
 
 export function inboxKey(
   keys: readonly string[],
   current: string,
   key: string,
-  row: { dismissible: boolean; resolve: boolean; expanded: boolean },
+  row: { dismissible: boolean; resolve: boolean; expanded: boolean; stage?: boolean },
 ): InboxMove {
   const index = keys.indexOf(current);
   if (index === -1) return null;
@@ -109,6 +115,10 @@ export function inboxKey(
     case "e":
       // The row that takes its place is the next one; at the end of the list, the one before.
       return row.dismissible ? { dismiss: current, focus: keys[index + 1] ?? keys[index - 1] ?? null } : null;
+    case "a":
+      return row.stage && row.expanded ? { press: "approve" } : null;
+    case "s":
+      return row.stage && row.expanded ? { press: "back" } : null;
     case "ArrowRight":
       return row.resolve && !row.expanded ? { expand: current } : null;
     case "ArrowLeft":

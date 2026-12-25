@@ -212,6 +212,17 @@ export function evaluateCoordinationFlowGate(store: WorkspaceStore, ref: string,
   return evaluateCoordinationFlowGates(store, ref, [block], options).results[0]!;
 }
 
+/** {@link evaluateCoordinationFlowGate} for several tickets, over one standing read. No milestone: a flow is a ticket's. */
+export function coordinationFlowGatesOf(store: WorkspaceStore, tickets: ReadonlyArray<{ readonly id: string; readonly ref: string }>): (issueId: string, block: CoordinationFlowGateBlock) => FlowGateResult {
+  if (!store.labFlagState("coordination").effective) return (_, block) => off(block);
+  const own = readStoredRepositoryId(store.db);
+  if (!own) return (_, block) => ({ block, passed: false, reason: "Run staple init to give this workspace a repository identity", blocking: [], notes: [] });
+  const all = tickets.map(({ id }) => ({ repositoryId: own, issueId: id }));
+  const standing = standingFromMemory(store, { consumers: all, checkpoints: all });
+  const refs = new Map(tickets.map(({ id, ref }) => [id, ref]));
+  return (issueId, block) => evaluate(store, standing, { kind: "ticket", ref: refs.get(issueId)!, ticket: { repositoryId: own, issueId } }, block);
+}
+
 /** Load the revisions the gates read: git is read off the database, before `evaluateCoordinationFlowGates`. */
 export async function loadCoordinationFlowGates(store: WorkspaceStore, ref: string, options: StandingOptions = {}): Promise<void> {
   if (!store.labFlagState("coordination").effective) return;
