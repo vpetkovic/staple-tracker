@@ -30,6 +30,7 @@ import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { useRuns } from "@/lib/runs";
 import { useConnection } from "@/lib/useStaple";
+import { useFlowsAttention } from "@/lib/flows-waiting";
 import { TAB_VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, isAllWorkspaces, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { SHEET_FEATURE_LIMIT, useStartedFeatures, type RailFeature } from "@/lib/started-features";
 import { navOwnerOf, viewLabelFor } from "@/lib/unified-views";
@@ -40,7 +41,7 @@ import { openProjectDialog, openSettings, openUpdate } from "@/lib/shell-events"
 import { cn } from "@/lib/utils";
 import { BottomSheet } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
-import { AccentDot, AttentionMark, countBadgeClass, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
+import { AccentDot, AttentionMark, countBadgeClass, FlowsWaitingMark, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
 import { openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 import { UpdateAnnouncer, UpdateRowContent } from "@/components/update/UpdateRailRow";
 import { useUpdateState } from "@/lib/update";
@@ -232,6 +233,7 @@ function ViewRow({ entry, view, onChoose, unified = false }: { entry: ViewName; 
         <Icon aria-hidden />
         <span className="truncate">{unified ? viewLabelFor(entry, true) : VIEW_LABELS[entry]}</span>
         {entry === "workspaces" ? <WorkspacesSheetMark /> : null}
+        {entry === "flows" ? <FlowsWaitingMark /> : null}
       </button>
     </li>
   );
@@ -539,7 +541,8 @@ export function ViewTabBar() {
   const pending = usePendingJoinRequests();
   const integrations = useIntegrationsAttention();
   const workspaces = useWorkspaceAttention();
-  const moreMarked = railRow(update)?.kind === "raised" || pending > 0 || integrations || workspaces.count > 0;
+  const flows = useFlowsAttention();
+  const moreMarked = railRow(update)?.kind === "raised" || pending > 0 || integrations || workspaces.count > 0 || flows.count > 0;
   return (
     <>
       <UpdateAnnouncer />

@@ -49,6 +49,7 @@ import {
   getMilestones,
   getProjects,
   getAttention,
+  getFlowsWaiting,
   getStartedFeatures,
   getRuns,
   hasToken,
@@ -56,6 +57,7 @@ import {
 } from "@/lib/api";
 import { buildRunsState, RunsContext } from "@/lib/runs";
 import { AttentionContext } from "@/lib/attention";
+import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
 import { buildFilterContext, type MilestoneFacts, type ProjectFacts } from "@/lib/filter-dimensions";
@@ -159,6 +161,7 @@ const QueueViewChunk = lazyNamed(() => import("@/views/queue/QueueView"), "Queue
 const AttentionViewChunk = lazyNamed(() => import("@/views/attention/AttentionView"), "AttentionView", opening);
 const AutopilotViewChunk = lazyNamed(() => import("@/views/autopilot/AutopilotView"), "AutopilotView", opening);
 const AnalyticsViewChunk = lazyNamed(() => import("@/views/analytics/AnalyticsView"), "AnalyticsView", opening);
+const FlowsViewChunk = lazyNamed(() => import("@/views/flows/FlowsView"), "FlowsView", opening);
 const BudgetViewChunk = lazyNamed(() => import("@/views/budget/BudgetView"), "BudgetView", opening);
 const WorkspacesViewChunk = lazyNamed(() => import("@/components/workspaces/WorkspacesView"), "WorkspacesView", opening);
 
@@ -169,6 +172,7 @@ const QueueView = QueueViewChunk.Component;
 const AttentionView = AttentionViewChunk.Component;
 const AutopilotView = AutopilotViewChunk.Component;
 const AnalyticsView = AnalyticsViewChunk.Component;
+const FlowsView = FlowsViewChunk.Component;
 const BudgetView = BudgetViewChunk.Component;
 const WorkspacesView = WorkspacesViewChunk.Component;
 
@@ -182,6 +186,7 @@ const VIEW_CHUNKS: Partial<Record<ViewName, () => Promise<unknown>>> = {
   autopilot: AutopilotViewChunk.preload,
   analytics: AnalyticsViewChunk.preload,
   calibration: AnalyticsViewChunk.preload,
+  flows: FlowsViewChunk.preload,
   budget: BudgetViewChunk.preload,
   workspaces: WorkspacesViewChunk.preload,
 };
@@ -197,12 +202,14 @@ const VIEW_COMPONENTS: Record<ViewName, ViewComponent> = {
   analytics: AnalyticsView,
   // Never on screen: Estimates is a lens of Analytics, and `viewLanding` sends this id there.
   calibration: AnalyticsView,
+  flows: FlowsView,
   budget: BudgetView,
   workspaces: WorkspacesView,
 };
 
 /** The answers to a read with nothing to ask: constants, so a poll re-answering them is no change. */
 const NO_SEARCH = { q: "", ids: [] as string[] };
+const NOTHING_WAITING: FlowsWaiting = { workspaces: [] };
 const NO_MILESTONE_MEMBERS: MilestoneView[] = [];
 
 /**
@@ -604,6 +611,12 @@ export function App() {
    */
   const loadAttention = useCallback((signal?: AbortSignal) => getAttention({}, signal), []);
   const attention = useResource(loadAttention, [version], onAuthError);
+  /** How many tickets wait on a person at a stage, in every workspace: the Flows mark (lib/flows-waiting.ts). */
+  const flowsRead = useResource(getFlowsWaiting, [version], onAuthError, undefined, false, { stable: true });
+  const flowsWaiting = useMemo(() => {
+    const read = flowsRead.data ?? (flowsRead.error ? NOTHING_WAITING : undefined);
+    return read && { ...read, inScope: waitingInScope(read, bootstrap.data?.mode === "hub" ? ws : "") };
+  }, [flowsRead.data, flowsRead.error, bootstrap.data?.mode, ws]);
 
   /**
    * THE FEATURES IN PROGRESS the rail and the More sheet list under Features (lib/started-features.ts):
@@ -1305,12 +1318,14 @@ export function App() {
       <SessionNavContext value={sessionNav}>
       <RunsContext value={runsState}>
       <AttentionContext value={attention}>
+      <FlowsWaitingContext value={flowsWaiting}>
       <StartedFeaturesContext value={startedFeatures}>
         <RefreshContext value={track}>
           {overlays}
           {shell}
         </RefreshContext>
       </StartedFeaturesContext>
+      </FlowsWaitingContext>
       </AttentionContext>
       </RunsContext>
       </SessionNavContext>

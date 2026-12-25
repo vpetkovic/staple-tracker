@@ -216,6 +216,8 @@ function summary(store: WorkspaceStore, flow: Held): FlowSummary {
   };
 }
 
+/** One flow, whole: its published text, its draft and every proposal. */
+export type FlowDetail = ReturnType<typeof detail>;
 function detail(store: WorkspaceStore, flow: Held) {
   const { draft, ...head } = summary(store, flow);
   return {

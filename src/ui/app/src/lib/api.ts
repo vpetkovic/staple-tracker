@@ -14,6 +14,9 @@
  * WAVE 2: import from here. Adding an endpoint means adding a function here.
  */
 import { replaceUrl } from "./back-to-close";
+import type { FlowDetail, FlowSummary } from "../../../../core/flow-actions";
+import type { FlowTicket, FlowTrail } from "../../../../core/flow-tickets";
+import type { FlowsWaiting } from "./flows-waiting";
 import type {
   BulkSourceAnswerResult,
   FlowGateBlock,
@@ -1229,6 +1232,28 @@ export const checkFlowGates = (params: { ws?: string; ref: string; blocks?: Flow
     `/api/flow-gates/check${qs({ ws: params.ws, ref: params.ref, blocks: params.blocks?.join(",") })}`,
     signal ? { signal } : undefined,
   );
+
+// ------------------------------------------------------------------------- flows
+
+/** Every flow of a workspace, Staple's own first. */
+export const getFlows = (ws: string, signal?: AbortSignal) => request<{ flows: FlowSummary[] }>(`/api/flows${qs({ ws })}`, signal ? { signal } : undefined);
+/** One flow with its text, its draft and its proposals. */
+export const getFlow = (ws: string, flow: string, signal?: AbortSignal) => request<FlowDetail>(`/api/flow${qs({ ws, flow })}`, signal ? { signal } : undefined);
+/** The tickets on a flow, with the ones finished from `since` on. */
+export const getFlowTickets = (ws: string, flow: string, since: string, signal?: AbortSignal) =>
+  request<{ tickets: FlowTicket[] }>(`/api/flow/tickets${qs({ ws, flow, since })}`, signal ? { signal } : undefined);
+/** What happened to a ticket in its flow. Null on no flow. */
+export const getFlowTrail = (ws: string, ref: string, signal?: AbortSignal) => request<{ trail: FlowTrail | null }>(`/api/flow/trail${qs({ ws, ref })}`, signal ? { signal } : undefined);
+/** How many tickets wait on a person, by workspace and flow. */
+export const getFlowsWaiting = (signal?: AbortSignal) => request<FlowsWaiting>("/api/flows/waiting", signal ? { signal } : undefined);
+/** A copy of a flow, as a draft that applies nowhere yet. */
+export const duplicateFlow = (body: { ws: string; flow: string; name: string }) => postJson<{ flow: FlowSummary }>("/api/flow/write", { ...body, action: "duplicate", person: true });
+/** A person moves a ticket to the published version of its flow. `stage` where that version has none of its own. */
+export const moveToVersion = ({ ws, ref, version, stateVersion, stage }: { ws: string; ref: string; version: string; stateVersion: number; stage?: string }) =>
+  postJson<unknown>("/api/flow/write", { ws, action: "move", version, moves: [{ ref, stateVersion, ...(stage ? { stage } : {}) }], person: true });
+/** A person's decision at a stage that waits on one. */
+export const recordDecision = (body: { ws: string; ref: string; outcome: string; note?: string; stateVersion: number }) => postJson<unknown>("/api/flow/record", body);
+export const allowFlowRound = (body: { ws: string; ref: string }) => postJson<unknown>("/api/flow/allow-round", body);
 
 /** What a person may withdraw through the retraction registry. */
 export const getRetractableActions = () => request<{ actions: RetractableActionInfo[] }>("/api/retractable");

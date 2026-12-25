@@ -36,6 +36,7 @@ describe("Go to, with the unified workflow on", () => {
       "Go to Features › Timeline",
       "Go to Estimates",
       "Go to Usage",
+      "Go to Flows",
       "Go to Analytics",
     ]);
   });

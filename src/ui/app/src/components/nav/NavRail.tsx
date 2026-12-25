@@ -62,6 +62,7 @@ import { useInboxBadge, type InboxBadge } from "@/lib/attention";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { bannerLine, liveStateText } from "@/lib/run-text";
 import { liveRunItems, useRuns } from "@/lib/runs";
+import { useFlowsAttention } from "@/lib/flows-waiting";
 import { groupRunTarget } from "@/lib/run-link";
 import { useConnection, type Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
@@ -83,6 +84,7 @@ import {
   AttentionMark,
   ConnectionDot,
   CornerDot,
+  FlowsWaitingMark,
   FORCED_CURRENT_CLASS,
   STALE_MARKS_CLASS,
   railFocusSelector,
@@ -499,6 +501,7 @@ function NavItemRow({ entry, projects, features }: { entry: NavItem; projects: S
           <Icon aria-hidden />
           <span className="truncate">{entry.label}</span>
           {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
+          {entry.view === "flows" ? <FlowsWaitingMark /> : null}
         </button>
         {hostsFeatures ? (
           // The fold: on hover and focus, like every row action, and remembered by this browser.
@@ -908,15 +911,20 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const pendingText = tabBadgeText(reads.pending);
   const attention = needsAttention(reads.connections);
   const workspaces = useWorkspaceAttention();
+  const flows = useFlowsAttention();
+  // What waits behind an icon, in words and as a dot on its corner: "Workspaces · 2 need attention",
+  // "Flows · 1 needs you", and in words alone "Features · 3 in progress" (unified workflow).
+  const markOf = (entry: NavItem): { hint?: string | null; corner?: ReactNode } => {
+    if (entry.view === "workspaces") return { hint: workspaces.words, corner: workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined };
+    if (entry.view === "flows") return { hint: flows.words, corner: flows.count > 0 ? <CornerDot color="var(--status-task-in_review)" data-flows-waiting={String(flows.count)} /> : undefined };
+    return { hint: entry.subItems === "features" ? featuresInProgressWords(features.features.length + features.more) : undefined };
+  };
   const viewRow = (entry: NavItem) => (
     <IconRow
       key={entry.id}
       icon={entry.icon}
       label={entry.label}
-      // Workspaces: "Workspaces · 2 need attention", and the amber dot on the icon's corner.
-      // Features (unified workflow): "Features · 3 in progress".
-      hint={entry.view === "workspaces" ? workspaces.words : entry.subItems === "features" ? featuresInProgressWords(features.features.length + features.more) : undefined}
-      corner={entry.view === "workspaces" && workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined}
+      {...markOf(entry)}
       current={navOwnerOf(railView, scope.unified) === entry.view}
       onClick={() => navigateTo(session, entry.view)}
       data-nav-item={entry.id}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TAB_VIEWS, TOP_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, viewControls, viewUsesIssueFilters } from "@/lib/session";
+import { TAB_VIEWS, TOP_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, VIEW_SHORT_LABELS, isMachineView, viewControls, viewUsesIssueFilters } from "@/lib/session";
 import { NAV_GROUPS, isRailToggleKey, navItemForView, projectCaption, railKeyAction } from "./nav-model";
 
 describe("the rail's groups", () => {
@@ -29,8 +29,11 @@ describe("the rail's groups", () => {
     expect(NAV_GROUPS.map((group) => group.label)).toEqual(["", "Views", "This computer", ""]);
     const machine = NAV_GROUPS[2]!;
     // Workspaces is first in the foot: the list of what is on this computer, four tiles.
-    expect(machine.items.map((entry) => entry.label)).toEqual(["Workspaces", "Usage"]);
-    expect(machine.items.map((entry) => entry.view)).toEqual(["workspaces", "budget"]);
+    expect(machine.items.map((entry) => entry.label)).toEqual(["Workspaces", "Usage", "Flows"]);
+    // Flows is listed under Usage and belongs to the workspace, not to the computer.
+    expect(isMachineView("flows")).toBe(false);
+    expect(navItemForView("flows")).toMatchObject({ id: "view:flows", label: "Flows", icon: { displayName: "Workflow" } });
+    expect(machine.items.map((entry) => entry.view)).toEqual(["workspaces", "budget", "flows"]);
     expect(navItemForView("workspaces")?.icon.displayName).toBe("LayoutGrid");
     // Analytics reads every workspace on this computer: its row is the rail's last, under Integrations, unlabelled.
     const foot = NAV_GROUPS[3]!;

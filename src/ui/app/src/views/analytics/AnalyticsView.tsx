@@ -84,7 +84,9 @@ export function openingLens(search: string, landing: AnalyticsLanding | null): L
 
 /** The workspace to open on: the landing's, else the address's, when this hub has it; otherwise every workspace. */
 export function openingWorkspace(search: string, landing: AnalyticsLanding | null, workspaces: readonly { slug: string }[], hub: boolean): string {
-  const value = landing ? landing.workspace : (new URLSearchParams(search).get("workspace") ?? "");
+  const params = new URLSearchParams(search);
+  // Flows names its own workspace by the same word, and its address stands until this page's is written.
+  const value = landing ? landing.workspace : params.get("view") === "flows" ? "" : (params.get("workspace") ?? "");
   return hub && workspaces.some((workspace) => workspace.slug === value) ? value : "";
 }
 

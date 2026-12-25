@@ -17,7 +17,7 @@ import { stmt } from "./db.js";
 import { flowReviewRecords, stageStamp, type EvidenceRecord, type FindingRecord, type ReviewRecord } from "./flow-evidence.js";
 import { stagesOf } from "./flow-moves.js";
 import { outcomeChoices, outcomePlace } from "./flow-outcomes.js";
-import { flowVersions, readFlowRow, stageHistory, ticketFlowState, type FlowVersion } from "./flow-records.js";
+import { flowVersions, readFlowRow, stageHistory, type FlowVersion } from "./flow-records.js";
 import { stageBlockText } from "./flow-stage-block.js";
 import { fieldValue } from "./flows/fields.js";
 import type { GateState } from "./flows/gates.js";
@@ -286,7 +286,7 @@ const decisionsOf = (store: WorkspaceStore, issueId: string): FlowTrail["decisio
     .filter(({ refusal }) => refusal === null).map(({ name, kind, to }) => ({ outcome: name, kind, to: to?.name ?? null }));
 
 /** What an outcome asked itself, beside the gates: it is no block, so the registry has no word for it. */
-const CHECK_LABELS: Readonly<Record<string, string>> = { "reviewers-pass": "Every reviewer passed it", "pull-request-merged": "Pull request merged" };
+const CHECK_LABELS: Readonly<Record<string, string>> = { "reviewers-pass": "A pass from every reviewer", "pull-request-merged": "Pull request merged" };
 const gateOf = ({ gate, state, message, unverified }: Omit<GateResult, "facts">): TrailGate =>
   ({ gate, label: flowBlock("gate", gate)?.label ?? CHECK_LABELS[gate] ?? gate, state, message, ...(unverified ? { unverified } : {}) });
 
@@ -308,7 +308,7 @@ function stepsOf(store: WorkspaceStore, issueId: string): TrailStep[] {
 
   let entered: string | null = null;
   return history.flatMap((line): TrailStep[] => {
-    const { id, round, outcome, actor, session, at, note, detail } = line;
+    const { id, round, outcome, actor, at, note, detail } = line;
     const startedAt = entered;
     if (line.kind === "enter" || (line.toStage !== null && line.kind !== "refused" && !(line.kind === "move" && line.toStage === line.stage))) entered = at;
     if (line.kind === "enter") return [];
