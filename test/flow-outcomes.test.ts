@@ -675,12 +675,15 @@ describe("a merge", () => {
   });
 
   it("passes a person's stage for no other status, and none while somebody else holds the ticket", async () => {
-    await toApproval("agent-when-gates-pass");
+    publish(merging("agent-when-gates-pass"));
+    claimed();
+    setTicketBranch(store, ticket.id, { branch: "feat/export" }, "bot");
     link("merged");
+    // Moved there by a person, under its holder.
+    setTicketFlow(store, ticket.id, { ...place(), flowStage: "approval" }, place().flowStateVersion, "sam");
     const done = () => throughFlow(store, { ref: ticket.id, status: "done" }, { actor: "other" }, (flow) => store.updateIssue(ticket.id, { status: "done", ...flow.patch }, "other", undefined, flow.internal));
-    store.checkoutIssue(ticket.id, "holder", ["in_review"]);
-    expect((await refused("merged")).message).toBe(`holder holds ${ticket.identifier}.`);
-    store.releaseIssue(ticket.id, "holder");
+    expect((await refused("merged", { actor: "other" })).message).toBe(`bot holds ${ticket.identifier}.`);
+    store.releaseIssue(ticket.id, "bot");
     expect((await done()).outcome).toMatchObject({ outcome: "merged", stage: { id: "finished" } });
   });
 

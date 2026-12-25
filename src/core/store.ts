@@ -128,7 +128,7 @@ import { assertFloor } from "./flow-floor.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
 import type { GateFloor } from "./flows/validate.js";
 import type { SessionStamp } from "./session-identity.js";
-import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, onFlow, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
+import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, onFlow, personStageWords, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
@@ -8369,6 +8369,8 @@ export class WorkspaceStore {
       }
       const capped = capBlock(this, row);
       if (capped) throw new StapleError("gated", `${capWords(row.identifier, capped)}. Pick a different task.`, { currentStatus: row.status, waitsOn: capped.waitsOn });
+      const waits = personStageWords(this, row);
+      if (waits) throw new StapleError("gated", `${waits} Pick a different task.`, { currentStatus: row.status });
       /**
        * A milestone is a container, a plan's horizon included: the queue expands it to its open
        * work and never hands it out, so a claim on one is a claim on nothing. After the re-claim

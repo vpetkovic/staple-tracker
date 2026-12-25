@@ -603,7 +603,7 @@ staple flow record APP-12 send_back -m "Name the columns" --person
   all, and the answer carries `flowOutcome`. With none or several it is refused, and the refusal lists
   what can be recorded. `needs_info` and `escalate` are only recorded by name.
 - A status that puts the ticket back or blocks it ends the claim and moves nothing. A ticket that waits
-  on a person takes none from an agent.
+  on a person takes none from an agent, who cannot claim it either (exit 9), and no pickup offers it.
 - A ticket that a flow will take at its first claim is not reviewed or done before that. It can be
   cancelled.
 - A person's own status stands, as a line that says it was written past the flow: one set on the web
