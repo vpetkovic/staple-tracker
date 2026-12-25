@@ -7,7 +7,7 @@ import { openDb } from "../src/core/db.js";
 import { FLOW_WRITE_ACTIONS, readFlows, writeFlows, type FlowActor, type FlowSummary, type FlowVersionInfo } from "../src/core/flow-actions.js";
 import { flowVersions, listFlows, readFlow } from "../src/core/flow-records.js";
 import { resolveFlow, type FlowResolution } from "../src/core/flow-resolution.js";
-import type { Flow } from "../src/core/flows/model.js";
+import type { Flow, Stage } from "../src/core/flows/model.js";
 import { STAPLE_DEFAULT_FLOW } from "../src/core/flows/staple-default.js";
 import { parseFlow, serializeFlow } from "../src/core/flows/stored-form.js";
 import { flowVersionId } from "../src/core/flows/version-id.js";
@@ -51,7 +51,7 @@ function published(name = "Build and review"): FlowSummary {
   const flow = drafted(named(name));
   return write("publish", { flow: flow.id, baseRevision: flow.revision, note: "First version" }).flow;
 }
-const save = (flow: { id: string }, stored: string, by = SAM) => write("draft", { flow: flow.id, stored, baseRevision: show(flow.id).revision }, by).flow as FlowSummary;
+const save = (flow: { id: string }, stored: string, by = SAM, more = {}) => write("draft", { flow: flow.id, stored, baseRevision: show(flow.id).revision, ...more }, by).flow as FlowSummary;
 const publish = (flow: { id: string }, note = "Next", more = {}) => write("publish", { flow: flow.id, baseRevision: show(flow.id).revision, note, ...more });
 const propose = (flow: { id: string }, stored = named("Proposed"), more = {}) => write("propose", { flow: flow.id, stored, note: "Adds a check", ...more }, BOT).proposal as { id: string; stale: boolean };
 
@@ -115,6 +115,18 @@ describe("the draft", () => {
     expect(draft.stale).toBe(true);
     expect(save(flow, named("Mine"))).toMatchObject({ draft: { stale: false } });
     expect(show(flow.id).revision).not.toBe(revision);
+  });
+
+  it("stays on the version its writer says it was made from, until it is saved on the one in effect", () => {
+    const flow = published();
+    save(flow, named("Mine"));
+    const { versionId } = versionsOf(flow.id)[0]!;
+    publish(flow, "The bot's", { proposal: propose(flow).id });
+    expect(save(flow, named("Mine still"), SAM, { baseVersion: versionId })).toMatchObject({ draft: { stale: true, baseVersionId: versionId } });
+    expect(refusal(() => publish(flow))).toMatchObject({ code: "revision_conflict", detail: { baseVersionId: versionId } });
+    expect(save(flow, named("Mine still"), SAM, { baseVersion: "none" }).draft).toMatchObject({ stale: true, baseVersionId: null });
+    expect(save(flow, named("Mine, on theirs"), SAM, { baseVersion: "current" }).draft!.stale).toBe(false);
+    expect(refusal(() => save(flow, named("Mine"), SAM, { baseVersion: "9" })).code).toBe("not_found");
   });
 
   it("is stored canonically, saved with its problems, and refused when it is no flow", () => {
@@ -185,6 +197,29 @@ describe("publishing", () => {
     expect(refusal(() => publish(flow))).toMatchObject({ code: "revision_conflict", detail: { headVersionId: "fv_other" } });
     save(flow, named("Mine, on theirs"));
     expect(publish(flow).version.number).toBe(3);
+  });
+
+  it("refuses a draft or a proposal that brings a removed stage's id back, as another device can leave one", () => {
+    const flow = published();
+    const [start, build, ...rest] = buildAndReview.stages as [Stage, Stage, ...Stage[]];
+    const lint = named("Build and review", { ...buildAndReview, stages: [start, { ...build, outcomes: [path("pass", "lint")] }, { ...build, id: "lint", name: "Lint" }, ...rest] });
+    save(flow, lint);
+    publish(flow, "Adds lint");
+    const { id } = propose(flow, lint.replace('"name":"Lint"', '"name":"Lint more"'));
+    save(flow, named("Build and review", { ...buildAndReview, fields: { ...buildAndReview.fields, roundCap: 6 } }));
+    const { versionId } = publish(flow, "Drops lint").version;
+    // Begun on the version that had it, it is carried on; not on to the one that dropped it.
+    expect(save(flow, lint, SAM, { baseVersion: "2" }).draft!.stale).toBe(true);
+    const reused = { code: "validation", message: expect.stringContaining('has the id "lint", which a stage of v2 had'), detail: { stage: "lint" } };
+    expect(refusal(() => save(flow, lint))).toMatchObject(reused);
+    expect(refusal(() => write("adopt", { flow: flow.id, proposal: id, baseRevision: show(flow.id).revision, replace: true }))).toMatchObject(reused);
+    store.journaled(() => {
+      store.db.prepare("UPDATE flows SET draft = json_set(draft, '$.baseVersionId', ?) WHERE id = ?").run(versionId, flow.id);
+      store.db.prepare("UPDATE flow_proposals SET base_version_id = ? WHERE id = ?").run(versionId, id);
+    });
+    expect(refusal(() => publish(flow))).toMatchObject(reused);
+    expect(refusal(() => publish(flow, "Next", { proposal: id }))).toMatchObject(reused);
+    expect(show(flow.id).published.number).toBe(3);
   });
 
   it("is for the people flows.publishers names, when it names any", () => {
@@ -481,6 +516,17 @@ describe("a flow that is gone", () => {
     expect(flowVersions(store.db, flow.id).map((held) => held.versionId)).toEqual([versionId]);
     expect(refusal(() => save(flow, named("Again"))).message).toMatch(/was removed/);
     expect(write("duplicate", { flow: flow.id }).flow.name).toBe("Build and review copy");
+  });
+
+  it("is not removed by who has not seen what it is now, and answers the proposals that waited on it", () => {
+    const flow = drafted();
+    const { revision } = show(flow.id);
+    const { id } = propose(flow);
+    publish(flow, "Meanwhile");
+    expect(refusal(() => write("remove", { flow: flow.id, baseRevision: revision })).code).toBe("revision_conflict");
+    expect(show(flow.id)).toMatchObject({ retired: false, proposals: [{ id, decision: null }] });
+    write("remove", { flow: flow.id, baseRevision: show(flow.id).revision, note: "Never needed" });
+    expect(show(flow.id)).toMatchObject({ retired: true, waitingProposals: 0, proposals: [{ id, decision: { state: "dismissed", by: "sam", note: "Never needed" } }] });
   });
 
   it("is retired with the ticket it was set on, versions and all", () => {

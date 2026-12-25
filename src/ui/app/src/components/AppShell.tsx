@@ -83,6 +83,7 @@ import { FilterChips } from "@/components/filters/FilterChips";
 import { DoneToggle, Toolbar, doneLivesInTopBar } from "@/components/filters/Toolbar";
 import { NavRail } from "@/components/nav/NavRail";
 import { ViewTabBar } from "@/components/nav/ViewTabBar";
+import { useFlowsEditing } from "@/lib/flows-place";
 import { FlowsWorkspaceMenu } from "./nav/FlowsWorkspaceMenu";
 import { WorkspaceSwitcher, WorkspaceTile } from "@/components/nav/WorkspaceSwitcher";
 import { railKeyAction } from "@/components/nav/nav-model";
@@ -172,6 +173,8 @@ export function TopBar({
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
   // Flows belongs to a workspace and its row sits with the computer's: the bar always says which.
   const flows = session.view === "flows";
+  // Editing one, the page's primary action is Publish, and its verbs stand where New task does.
+  const editing = useFlowsEditing() && flows;
   const crumb = machine || flows || railMode === "narrow";
   const sync = <CloudStrip report={cloud} hub={hubCloud} onSyncNow={onSyncNow} />;
   // The list the rail's mark already reads (one read per list version): is it empty?
@@ -241,7 +244,7 @@ export function TopBar({
         <ViewStageTag className="ml-1" />
       </div>
       {machine ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} />}
-      {machine ? null : flows ? <div className="contents @max-[720px]/top-bar:hidden">{sync}</div> : sync}
+      {machine || editing ? null : flows ? <div className="contents @max-[720px]/top-bar:hidden">{sync}</div> : sync}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {doneLivesInTopBar(controls) ? <DoneToggle /> : null}
         <button
@@ -260,6 +263,7 @@ export function TopBar({
             "w-control-md justify-center px-0 lg:w-[clamp(14rem,20vw,20rem)] lg:justify-start lg:pr-1.5 lg:pl-2.5",
             "text-body text-text-tertiary transition-colors hover:border-border-strong hover:text-text-secondary focus-ring",
             // Flows has a flow, its tag and its menu beside its name: the field folds sooner.
+            editing && "w-control-md! justify-center! px-0! [&>:not(svg)]:hidden",
             flows && "@max-[1000px]/top-bar:w-control-md! @max-[1000px]/top-bar:justify-center! @max-[1000px]/top-bar:px-0! @max-[1000px]/top-bar:[&>:not(svg)]:hidden",
           )}
         >
@@ -269,7 +273,7 @@ export function TopBar({
             {paletteKeys()}
           </kbd>
         </button>
-        {session.view === "workspaces" ? (
+        {editing ? <div data-top-bar-verbs-slot className="contents" /> : session.view === "workspaces" ? (
           // Workspaces' own verbs take New task's place; the first run (an empty list) draws none.
           listed !== null && listed.length > 0 ? <WorkspacesBarActions /> : null
         ) : !canCreateTask(session) ? null : unified ? (

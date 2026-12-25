@@ -14,7 +14,9 @@
  * WAVE 2: import from here. Adding an endpoint means adding a function here.
  */
 import { replaceUrl } from "./back-to-close";
-import type { FlowDetail, FlowSummary } from "../../../../core/flow-actions";
+import type { FlowDetail, FlowSummary, FlowVersionInfo } from "../../../../core/flow-actions";
+import type { FlowEditorContext } from "../../../../core/flow-editor";
+import type { MovableTicket, MovedTicket, MoveRequest } from "../../../../core/flow-moves";
 import type { FlowTicket, FlowTrail } from "../../../../core/flow-tickets";
 import type { FlowsWaiting } from "./flows-waiting";
 import type {
@@ -1247,8 +1249,36 @@ export const getFlowTickets = (ws: string, flow: string, since?: string, signal?
 export const getFlowTrail = (ws: string, ref: string, signal?: AbortSignal) => request<{ trail: FlowTrail | null }>(`/api/flow/trail${qs({ ws, ref })}`, signal ? { signal } : undefined);
 /** How many tickets wait on a person, by workspace and flow. */
 export const getFlowsWaiting = (signal?: AbortSignal) => request<FlowsWaiting>("/api/flows/waiting", signal ? { signal } : undefined);
+/** What the workspace judges a flow being edited by, and offers for one. */
+export const getFlowEditor = (ws: string, flow: string, signal?: AbortSignal) => request<FlowEditorContext>(`/api/flow/editor${qs({ ws, flow })}`, signal ? { signal } : undefined);
+export const getFlowVersions = (ws: string, flow: string, signal?: AbortSignal) => request<{ versions: FlowVersionInfo[] }>(`/api/flow/versions${qs({ ws, flow })}`, signal ? { signal } : undefined);
+/** One version with its text: by its number, its id, or `current`. */
+export const getFlowVersion = (ws: string, flow: string, version: string, signal?: AbortSignal) => request<FlowVersionInfo & { stored: string }>(`/api/flow/version${qs({ ws, flow, version })}`, signal ? { signal } : undefined);
+/** Two texts of a flow, each on indented lines. A side is a version's number, `draft` or a proposal's id. */
+export const compareFlow = (ws: string, flow: string, from: string, to: string, signal?: AbortSignal) =>
+  request<{ from: FlowSide; to: FlowSide }>(`/api/flow/compare${qs({ ws, flow, from, to })}`, signal ? { signal } : undefined);
+export interface FlowSide { readonly label: string; readonly versionId: string; readonly text: string }
+/** The tickets publishing the draft, or a proposal, could move, with the stage each would keep. */
+export const getFlowMoves = (ws: string, flow: string, at: { proposal?: string; scope?: string }, signal?: AbortSignal) =>
+  request<FlowMoves>(`/api/flow/moves${qs({ ws, flow, ...at })}`, signal ? { signal } : undefined);
+export interface FlowMoves { readonly revision: string; readonly versionId: string; readonly stages: readonly { readonly id: string; readonly name: string }[]; readonly tickets: readonly MovableTicket[] }
+
+/** What a person does to a flow. The server records it under their name. */
+const writeFlow = <T = { flow: FlowSummary }>(action: string, body: { ws: string; flow: string } & Record<string, unknown>) => postJson<T>("/api/flow/write", { ...body, action, person: true });
 /** A copy of a flow, as a draft that applies nowhere yet. */
-export const duplicateFlow = (body: { ws: string; flow: string; name: string }) => postJson<{ flow: FlowSummary }>("/api/flow/write", { ...body, action: "duplicate", person: true });
+export const duplicateFlow = (body: { ws: string; flow: string; name: string }) => writeFlow("duplicate", body);
+/** `baseVersion` is the version the text was made from, or `none`: a draft older than the published version stays so until it takes that one in. */
+export const saveFlowDraft = (body: { ws: string; flow: string; stored: string; baseRevision: string; baseVersion?: string }) => writeFlow("draft", body);
+export const discardFlowDraft = (body: { ws: string; flow: string; baseRevision: string }) => writeFlow("discard", body);
+export const removeFlow = (body: { ws: string; flow: string; baseRevision: string; note?: string }) => writeFlow("remove", body);
+export const restoreFlowVersion = (body: { ws: string; flow: string; version: string; baseRevision: string; replace?: boolean }) => writeFlow("restore", body);
+export const adoptFlowProposal = (body: { ws: string; flow: string; proposal: string; baseRevision: string; replace?: boolean }) => writeFlow("adopt", body);
+export const dismissFlowProposal = (body: { ws: string; flow: string; proposal: string; note?: string }) => writeFlow("dismiss", body);
+/** Where a published flow applies: `none`, `workspace`, `kind:<task type>`, or a ticket, epic or milestone by its ref. */
+export const scopeFlow = (body: { ws: string; flow: string; scope: string; replace?: boolean }) => writeFlow("scope", body);
+/** The draft, or a proposal, becomes the version agents follow, and the tickets named move to it: all of it, or none. */
+export const publishFlow = (body: { ws: string; flow: string; note: string; baseRevision: string; proposal?: string; scope?: string; replace?: boolean; moves: readonly MoveRequest[] }) =>
+  writeFlow<{ flow: FlowSummary; version: { number: number; versionId: string }; moved?: MovedTicket[] }>("publish", body);
 /** A person moves a ticket to the published version of its flow. `stage` where that version has none of its own. */
 export const moveToVersion = ({ ws, ref, version, stateVersion, stage }: { ws: string; ref: string; version: string; stateVersion: number; stage?: string }) =>
   postJson<unknown>("/api/flow/write", { ws, action: "move", version, moves: [{ ref, stateVersion, ...(stage ? { stage } : {}) }], person: true });

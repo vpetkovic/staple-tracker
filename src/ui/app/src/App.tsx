@@ -58,7 +58,8 @@ import {
 } from "@/lib/api";
 import { buildRunsState, RunsContext } from "@/lib/runs";
 import { AttentionContext } from "@/lib/attention";
-import { readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
+import { NOTHING_OPEN, readFlowsPlace, setFlowsPlace } from "@/lib/flows-place";
+import { leaving } from "@/lib/leave-guard";
 import { FlowsWaitingContext, waitingInScope, type FlowsWaiting } from "@/lib/flows-waiting";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
@@ -258,7 +259,7 @@ export function App() {
   const [graphLensAsked, setGraphLensAsked] = useState(
     () => typeof window !== "undefined" && initialUrl?.view === "tree" && asksForGraphLens(window.location.search),
   );
-  const [view, setView] = useState<ViewName>(() => {
+  const [view, showView] = useState<ViewName>(() => {
     const first = initialUrl?.view ?? DEFAULT_VIEW;
     void VIEW_CHUNKS[first]?.().catch(() => {});
     return first;
@@ -279,6 +280,12 @@ export function App() {
     return linkWorkspace(window.location.search) || new URLSearchParams(window.location.search).get("ws")?.trim() || "";
   });
   const [ws, setWsState] = useState(() => initialUrl?.ws ?? initialExplicitWs);
+  /**
+   * THE WAY TO ANOTHER PAGE, whoever asks. Work nobody saved holds it (lib/leave-guard.ts), so every trip
+   * below is asked about once, whatever else it changes. `showView` and `setWsState` are only for what is no
+   * trip of a person's: Back, an address that is corrected, and a workspace that is gone.
+   */
+  const setView = useCallback((next: ViewName) => leaving(() => showView(next)), []);
   /** `?add=<folder>` (bare `staple` outside a Git checkout): Workspaces, with Add workspace open on it. */
   const [initialAddFolder] = useState(() => (typeof window === "undefined" ? null : addFolderFromSearch(window.location.search)));
   /**
@@ -677,15 +684,15 @@ export function App() {
    * next time somebody clicked the tab.
    */
   const goToView = useCallback(
-    (next: ViewName) => {
+    (next: ViewName) => leaving(() => {
       setMilestoneFocus(null);
       setRun(null);
       // Flows opens on the flow it was on, with nothing beside it.
-      setFlowsPlace({ stage: null, ticket: null });
+      setFlowsPlace(NOTHING_OPEN);
       const landing = viewLanding(next, ws, (landingSeq.current += 1));
       setAnalyticsLanding(landing.analytics);
       setView(landing.view);
-    },
+    }),
     [ws],
   );
 
@@ -711,11 +718,11 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [unified]);
 
-  const focusMilestone = useCallback((ref: string | null) => {
+  const focusMilestone = useCallback((ref: string | null) => leaving(() => {
     setMilestoneFocus(ref);
     setRun(null);
     setView("milestones");
-  }, []);
+  }), []);
 
   /**
    * lib/session.ts `showOnMap`: Tasks › Graph, the ticket open there and framed (lib/map-reveal.ts).
@@ -726,7 +733,7 @@ export function App() {
    */
   const revealOnMap = useRef<Selection | null>(null);
   const showOnMap = useCallback(
-    (workspace: string, ref: string) => {
+    (workspace: string, ref: string) => leaving(() => {
       const target = { workspace, ref };
       requestMapReveal(ref);
       // On a phone the ticket would be a sheet over the canvas: it is closed, and the canvas frames it.
@@ -743,16 +750,16 @@ export function App() {
       setMilestoneFocus(null);
       setRun(null);
       setView("graph");
-    },
+    }),
     [view],
   );
 
   /** The Autopilot page, on one run or (null) on the page itself: lib/session.ts `openRun`. */
-  const openRun = useCallback((runId: string | null) => {
+  const openRun = useCallback((runId: string | null) => leaving(() => {
     setMilestoneFocus(null);
     setRun(runId);
     setView("autopilot");
-  }, []);
+  }), []);
 
   /**
    * The rail's project click: Tasks, narrowed to one project. The filter is written into
@@ -762,12 +769,12 @@ export function App() {
    * the reason the palette's dimension command gives: a click is an absolute request.
    */
   const showTasksOf = useCallback(
-    (projects: readonly string[]) => {
+    (projects: readonly string[]) => leaving(() => {
       setFilterPrefs((current) => withScopeProjects(current, sortScopeKey(ws, "tree"), legacyFilters, projects));
       setMilestoneFocus(null);
       setRun(null);
       setView("tree");
-    },
+    }),
     [ws, legacyFilters],
   );
   const focusProject = useCallback((projectId: string) => showTasksOf([projectId]), [showTasksOf]);
@@ -780,10 +787,10 @@ export function App() {
    * is the same navigation any view switch is (a history step when the view changes).
    */
   const openAddress = useCallback(
-    (target: { view: ViewName; filters: FilterState }) => {
+    (target: { view: ViewName; filters: FilterState }) => leaving(() => {
       setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, filterScopeView(target.view, unified)), target.filters));
       goToView(target.view);
-    },
+    }),
     [ws, goToView, unified],
   );
 
@@ -801,17 +808,17 @@ export function App() {
   // Read when the switch happens, so the callback keeps one identity while the filters move.
   const switchFrom = useRef({ ws, view, filters, hubMode });
   switchFrom.current = { ws, view, filters, hubMode };
-  const setWs = useCallback((next: string) => {
+  const setWs = useCallback((next: string) => leaving(() => {
     const landing = afterWorkspaceSwitch({ view: switchFrom.current.view }, next, () => switchFrom.current.filters);
     // What is open on the Flows page is the workspace's that is left.
-    if (next !== switchFrom.current.ws) setFlowsPlace({ flow: null, stage: null, ticket: null });
+    if (next !== switchFrom.current.ws) setFlowsPlace({ flow: null, ...NOTHING_OPEN });
     setWsState(landing.ws);
     setView(landing.view);
     setMilestoneFocus(landing.focus);
     setRun(landing.run);
     if (switchFrom.current.hubMode) rememberLastWorkspace(landing.ws);
     if (next) rememberWorkspace(next);
-  }, []);
+  }), []);
 
   /**
    * lib/session.ts `openHorizon`: Plan's Horizons lens, landing on the horizon. Planning is the
@@ -819,7 +826,7 @@ export function App() {
    * for no workspace): with it off the horizon is a milestone, opened on Milestones.
    */
   const openHorizon = useCallback(
-    (workspace: string, ref: string) => {
+    (workspace: string, ref: string) => leaving(() => {
       const switching = bootstrap.data?.mode === "hub" && workspace !== "" && workspace !== ws;
       if (switching) setWs(workspace);
       const home = workspace || featureWorkspace || "";
@@ -832,7 +839,7 @@ export function App() {
       // The lens PlanView opens on, and the one the navigation writes into the address.
       savePlanMemory(home, { ...loadPlanMemory(home), lens: "horizons" });
       setView("plan");
-    },
+    }),
     [bootstrap.data, ws, featureWorkspace, setWs],
   );
 
@@ -879,7 +886,7 @@ export function App() {
     if (!unified || view !== "tree" || !initialUrl) return;
     correcting.current = true;
     setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(ws, filterScopeView("graph", unified)), initialUrl.filters));
-    setView("graph");
+    showView("graph");
   }, [graphLensAsked, bootstrap.data, unified, view, ws, initialUrl]);
   /**
    * An address that opened the graph (`?view=graph`, its filters seeded under the graph before the
@@ -922,7 +929,7 @@ export function App() {
         savePlanMemory(home, { ...loadPlanMemory(home), lens: "horizons" });
         correcting.current = true;
         landingHorizon.current = true;
-        setView("plan");
+        showView("plan");
       })
       .catch(() => {});
   }, [bootstrap.data, startupResolved, unified, initialUrl, featureWorkspace]);
@@ -943,7 +950,7 @@ export function App() {
     const openingView = startupView({ mode: bootstrap.data.mode, workspaces: bootstrap.data.workspaces, adding: initialAddFolder !== null });
     if (openingView !== null && openingView !== view) {
       correcting.current = true;
-      setView(openingView);
+      showView(openingView);
     }
     setStartupResolved(true);
   }, [startupResolved, bootstrap.data, ws, view, initialAddFolder]);
@@ -1043,7 +1050,7 @@ export function App() {
         rememberLastWorkspace(next.ws);
       }
       setWsState(next.ws);
-      setView(next.view);
+      showView(next.view);
       if (next.view === "flows") setFlowsPlace(readFlowsPlace(window.location.search));
       setMilestoneFocus(next.focus);
       setRun(next.run);
@@ -1092,7 +1099,7 @@ export function App() {
   useEffect(() => {
     if (!pageMode || viewOffered(view, pageMode)) return;
     correcting.current = true;
-    setView(DEFAULT_VIEW);
+    showView(DEFAULT_VIEW);
   }, [pageMode, view]);
 
   /*

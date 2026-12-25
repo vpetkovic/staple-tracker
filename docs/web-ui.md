@@ -307,6 +307,22 @@ on, Plan is called **Features**, its Horizons lens is **Roadmap**, it lists epic
 created directly (tagged *No plan*) beside ideas, and it works on *All workspaces*, a
 section per workspace.
 
+### Flows: the steps a ticket goes through
+
+**Flows**, at the foot of the rail, draws the process agents follow on a ticket and where
+each ticket is in it. To change one, open a stage and press **Edit** (or `E`). Staple's own
+flow is protected: **Duplicate to edit** makes a copy that is yours.
+
+- Add a stage from the row over the diagram, by dragging it or pressing it, and draw a line
+  from a stage's handle to where its outcome goes. Everything has a field in the panel too.
+- **Save draft** keeps your changes. Agents follow the published version until you publish.
+- **Publish…** asks what changed and which active tickets move to the new version. Finished
+  tickets keep the one they were done under.
+- **Versions** compares any two, and brings an older one back as a draft.
+
+An agent can propose a version. It waits in a purple strip over the diagram, where you
+**Review and publish…** it or **Dismiss** it. On a phone you edit the stages as a list.
+
 ## 7. Open a task
 
 ![An open task with its tabs and Properties](../site/static/img/screens/detail-light.webp)

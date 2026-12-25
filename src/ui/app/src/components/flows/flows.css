@@ -148,6 +148,47 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 .staple-flow-legend [data-line="back"] line { stroke-dasharray: 5 4; }
 .staple-flow-legend [data-line="exit"] line { stroke-dasharray: 1.5 4; stroke-linecap: round; }
 
+/* A version with a stage the published one does not have. */
+.staple-flow-stage[data-added] { border-style: dashed; border-color: var(--plain-ok-fg); }
+.staple-flow-stage[data-added][data-selected] { box-shadow: 0 0 0 1px var(--card), 0 0 0 2px var(--foreground); }
+.staple-flow-terminal[data-added] .staple-flow-terminal-mark { border-style: dashed; border-color: var(--plain-ok-fg); }
+.staple-flow-hint { position: absolute; top: 12px; left: 16px; z-index: 4; max-width: calc(100% - 32px); margin: 0; color: var(--text-tertiary); font-size: 12px; line-height: 16px; pointer-events: none; }
+.staple-flow-chip { overflow: hidden; max-width: 150px; margin-left: 4px; padding: 0 3px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-secondary); font-size: 10.5px; line-height: 14px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── The diagram being edited ──────────────────────────────────────────────────────── */
+
+.staple-flow[data-editing] .react-flow__node { cursor: grab; }
+.staple-flow[data-editing] .react-flow__node.dragging { cursor: grabbing; }
+.staple-flow[data-editing] .staple-flow-stage-button { cursor: inherit; }
+.staple-flow[data-editing] .react-flow__handle { width: 9px; height: 9px; min-width: 0; min-height: 0; border: 1.5px solid var(--ds-gray-700); background: var(--card); visibility: visible; }
+.staple-flow[data-editing] .react-flow__handle::after { position: absolute; inset: -8px; border-radius: 50%; content: ""; }
+.staple-flow[data-editing] :is(.react-flow__handle-left, .react-flow__handle-right) { top: 22px; }
+.staple-flow[data-editing] .staple-flow-terminal :is(.react-flow__handle-left, .react-flow__handle-right) { top: 14px; }
+.staple-flow[data-editing] .react-flow__handle.connectablestart { z-index: 3; cursor: crosshair; pointer-events: all; }
+.staple-flow[data-editing] .react-flow__handle.connectablestart:hover { border-color: var(--foreground); background: var(--foreground); }
+.staple-flow .react-flow__connection-path { stroke: var(--foreground); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.staple-flow[data-editing] .staple-flow-way { cursor: pointer; }
+.staple-flow[data-editing] .staple-flow-label > span { pointer-events: all; }
+.staple-flow-way path.staple-flow-way-hit { stroke: transparent; stroke-width: 14; stroke-dasharray: none; pointer-events: stroke; }
+.staple-flow[data-editing] .staple-flow-way:hover:not([data-strength="risk"]) path:not(.staple-flow-way-hit, .staple-flow-way-under) { stroke: var(--foreground); }
+.staple-flow-way[data-strength="risk"] path:not(.staple-flow-way-hit, .staple-flow-way-under) { stroke: var(--plain-risk-fg); }
+.staple-flow-way[data-lit][data-strength="risk"] path:not(.staple-flow-way-hit, .staple-flow-way-under) { stroke-width: 2.25; }
+.staple-flow-arrow[data-strength="risk"] { stroke: var(--plain-risk-fg); }
+[data-strength="risk"] .staple-flow-label { color: var(--plain-risk-fg); font-weight: 500; }
+.staple-flow-stage[data-flagged="risk"] { border-color: var(--plain-risk-fg); }
+.staple-flow-stage[data-flagged="look"] { border-color: var(--plain-tight-fg); }
+.staple-flow[data-editing]:focus { outline: none; }
+.staple-flow-terminal[data-selected] .staple-flow-terminal-mark { border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
+.staple-flow-terminal .staple-flow-stage-button { inset: 0; height: 28px; border-radius: 50%; }
+.staple-flow-terminal > :is(.staple-flow-terminal-mark, .staple-flow-terminal-name) { pointer-events: none; }
+.staple-flow-flag { position: absolute; top: calc(100% - 9px); left: 50%; z-index: 4; display: inline-flex; width: max-content; max-width: 180px; height: 18px; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--plain-risk-border); border-radius: 999px; background: var(--card); background-image: linear-gradient(var(--plain-risk-bg), var(--plain-risk-bg)); color: var(--plain-risk-fg); font-size: 11px; line-height: 16px; pointer-events: none; transform: translateX(-50%); }
+.staple-flow-flag svg { width: 11px; height: 11px; flex-shrink: 0; }
+.staple-flow-flag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staple-flow-flag[data-tone="look"] { border-color: var(--plain-tight-border); background-image: linear-gradient(var(--plain-tight-bg), var(--plain-tight-bg)); color: var(--plain-tight-fg); }
+/* An end is at the edge of the drawing: its words stand over it, and grow inwards. */
+.staple-flow-terminal .staple-flow-flag { top: auto; bottom: calc(100% + 8px); right: -4px; left: auto; transform: none; }
+.staple-flow-terminal[data-role="entry"] .staple-flow-flag { right: auto; left: -4px; }
+
 /* ── The cue and the stepper ───────────────────────────────────────────────────────── */
 
 .staple-flow-cue { display: inline-flex; height: 20px; min-width: 0; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
@@ -299,3 +340,8 @@ tr.staple-flow-row:focus-visible { outline: 2px solid var(--ring); outline-offse
   .staple-flow-panel { animation: staple-flow-panel-in var(--motion-duration-fast, 160ms) var(--motion-ease-out, ease-out); }
 }
 @keyframes staple-flow-panel-in { from { opacity: 0; transform: translateX(16px); } }
+.staple-flow-proposal { background: color-mix(in srgb, var(--status-task-in_review) 8%, var(--card)); border-bottom-color: color-mix(in srgb, var(--status-task-in_review) 40%, var(--border)); }
+@media (prefers-reduced-motion: no-preference) {
+  .staple-flow-mode { animation: staple-fade-in var(--motion-duration-fast, 160ms) ease-out; }
+  .staple-side-sheet[data-state="open"] { animation: staple-flow-panel-in 200ms var(--motion-ease-out, ease-out); }
+}

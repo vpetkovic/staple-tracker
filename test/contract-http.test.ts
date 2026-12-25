@@ -672,6 +672,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/flow-gates/check",
       "/api/flow/allow-round",
       "/api/flow/compare",
+      // What the Flows page's editor judges a flow by. GET-only, a read (`test/flow-editor.test.ts`).
+      "/api/flow/editor",
       "/api/flow/moves",
       "/api/flow/record",
       "/api/flow/resolve",

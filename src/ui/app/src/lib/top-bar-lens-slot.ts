@@ -4,6 +4,8 @@ import { useIsDesk } from "./use-media";
 const SLOT = "[data-top-bar-lens-slot]";
 /** After the page name of a page that chooses what it shows there, whatever the unified workflow says (Flows). */
 export const PAGE_SLOT = "[data-top-bar-page-slot]";
+/** At the right end, in the place of New task, while the page's primary action is its own (a flow being edited). */
+export const VERBS_SLOT = "[data-top-bar-verbs-slot]";
 
 /**
  * The top bar's lens slot (AppShell's `[data-top-bar-lens-slot]`), or null: the shell draws it only
