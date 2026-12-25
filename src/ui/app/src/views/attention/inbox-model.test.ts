@@ -1,12 +1,24 @@
 /**
  * The Inbox's presentation model: the word on each row's action, the to-do a blocked row
- * carries, how a conflict's values print, which rows are drawn (and so walked by the keyboard
+ * carries, how a conflict's values print, which rows are unread and which cleared, which rows are drawn (and so walked by the keyboard
  * and the drawer), and what each key does on a focused row.
  */
 import { describe, expect, it } from "vitest";
 import type { AttentionRow } from "@/lib/types";
 import { attentionSections } from "./attention-model";
-import { actionWord, conflictValue, drawnRows, inboxKey, oldestAge, subjectCell, takesPlaceOf, unblockTodo } from "./inbox-model";
+import {
+  actionWord,
+  conflictValue,
+  drawnRows,
+  inboxKey,
+  oldestAge,
+  readChangeText,
+  splitCleared,
+  subjectCell,
+  takesPlaceOf,
+  unblockTodo,
+  unreadElsewhere,
+} from "./inbox-model";
 
 function row(over: Partial<AttentionRow> & Pick<AttentionRow, "key" | "kind">): AttentionRow {
   return {
@@ -84,6 +96,34 @@ describe("the drawn rows", () => {
   });
 });
 
+describe("read and unread", () => {
+  const rows = [
+    row({ key: "app/gate_pending/APP-1", kind: "gate_pending" }),
+    row({ key: "web/in_review/WEB-1", kind: "in_review", workspace: "web" }),
+    row({ key: "web/in_review/WEB-2", kind: "in_review", workspace: "web" }),
+  ];
+  const cleared = new Set(["web/in_review/WEB-1", "gone/in_review/X-1"]);
+
+  it("cuts the rows into the two lists, each in the server's order", () => {
+    const split = splitCleared(rows, cleared);
+    expect(split.unread.map((r) => r.key)).toEqual(["app/gate_pending/APP-1", "web/in_review/WEB-2"]);
+    expect(split.cleared.map((r) => r.key)).toEqual(["web/in_review/WEB-1"]);
+  });
+
+  it("counts only what is unread in the other workspaces, and nothing on All workspaces", () => {
+    expect(unreadElsewhere(rows, "app", new Set())).toBe(2);
+    expect(unreadElsewhere(rows, "app", cleared)).toBe(1);
+    expect(unreadElsewhere(rows, "web", cleared)).toBe(1);
+    expect(unreadElsewhere(rows, "", new Set())).toBe(0);
+  });
+
+  it("says what the last change did, for Undo", () => {
+    expect(readChangeText({ to: "cleared", keys: ["a", "b", "c", "d"] })).toBe("Cleared 4 items");
+    expect(readChangeText({ to: "cleared", keys: ["a"] })).toBe("Cleared 1 item");
+    expect(readChangeText({ to: "unread", keys: ["a", "b"] })).toBe("Marked 2 items unread");
+  });
+});
+
 describe("the keyboard on a focused row", () => {
   const keys = ["a", "b", "c"];
   const plain = { dismissible: false, resolve: false, expanded: false };
@@ -113,6 +153,14 @@ describe("the keyboard on a focused row", () => {
     expect(inboxKey(keys, "c", "e", dismissible)).toEqual({ dismiss: "c", focus: "b" });
     expect(inboxKey(["a"], "a", "e", dismissible)).toEqual({ dismiss: "a", focus: null });
     expect(inboxKey(keys, "b", "e", plain)).toBeNull();
+  });
+
+  it("marks as read or unread on r, only where the page offers it, and leaves c to New task", () => {
+    expect(inboxKey(keys, "b", "r", { ...plain, readable: true })).toEqual({ toggleRead: "b" });
+    expect(inboxKey(keys, "b", "r", plain)).toBeNull();
+    expect(inboxKey(keys, "b", "c", { ...plain, readable: true })).toBeNull();
+    // A row the server does not dismiss can still be marked as read; e stays the server's.
+    expect(inboxKey(keys, "b", "e", { ...plain, readable: true })).toBeNull();
   });
 
   it("opens a resolve row with Right and closes it with Left", () => {
