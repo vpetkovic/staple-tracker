@@ -153,7 +153,7 @@ function outcomeProblems(stage: Stage, outcome: OutcomeBlock, index: number, con
 }
 
 /** The outcome's conditions as tests; one that cannot be judged when they cannot be read. */
-function pathTests(outcome: OutcomeBlock): PathTests {
+export function pathTests(outcome: OutcomeBlock): PathTests {
   const when = outcome.unknown ? null : fieldValue(TAKEN_WHEN, outcome.fields);
   return hasFieldType(TAKEN_WHEN, when) ? (when as readonly ConditionBlock[]).map(conditionTest) : [null];
 }
@@ -239,7 +239,7 @@ function valueProblems(descriptor: FieldDescriptor, value: FieldValue, context: 
 
 // ------------------------------------------------------------------------- paths
 
-function stageRole(stage: StageBlock): StageDefinition["role"] {
+export function stageRole(stage: StageBlock): StageDefinition["role"] {
   return stage.unknown ? undefined : flowBlock("stage", stage.kind)?.role;
 }
 

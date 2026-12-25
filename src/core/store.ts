@@ -123,6 +123,7 @@ import {
 } from "./labs-registry.js";
 import { assertFlag } from "./labs-gates.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
+import { enterOnClaim, noteRelease, noteStatusWrite, readTicketFlow, watchFlow, type FlowChanged, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
@@ -332,6 +333,8 @@ export interface PlanInternal {
   plan?: boolean;
   /** The id the plan layer chose: a task Scaffold makes (`scaffoldTaskId`), or an idea whose origin names it; a create otherwise mints one. */
   id?: string;
+  /** The status an outcome of the ticket's flow leads to: the outcome writes its own line of history. */
+  flowOutcome?: boolean;
 }
 
 /** What an update did to the criteria, when it named them. Marks are a milestone's (`followCriterionMarks`). */
@@ -351,7 +354,8 @@ export interface ParentChange {
 
 /** `updateIssueResult`: the issue, and what the update said about its criteria and parent. */
 export interface UpdateIssueResult {
-  issue: Issue;
+  /** `flowChanged`: the write brought the ticket under another flow, and it keeps the one it is on. */
+  issue: Issue & { flowChanged?: FlowChanged };
   criteriaChange: CriteriaChange | null;
   parentChange: ParentChange | null;
 }
@@ -508,6 +512,8 @@ interface IssueRow {
   plan_idea_number?: string | null;
   /** The ticket number a ticket converted into an idea keeps (migration 028); absent on a database from before it. */
   plan_ticket_number?: string | null;
+  /** The flow a ticket is on (migration 039, `ticket-flow.ts`); null on every ticket that is on none. */
+  flow_id?: string | null;
 }
 
 /** An issue's stored criteria as a list: none stored reads as an empty one. */
@@ -5428,6 +5434,7 @@ export class WorkspaceStore {
       });
       // Parked by a gate: the claim is cleared, which ends a checked-out parent's attempt.
       this.attempts().statusMoved(row, this.factsOf(row), this.categoryOf(row.status), "gated", actor ?? null);
+      noteStatusWrite(this, row, parkedStatus, actor ?? null);
       if (opts.comment) {
         this.insertComment(row.id, actor ?? "unknown", actor ? "agent" : "system", opts.comment);
       }
@@ -5621,6 +5628,7 @@ export class WorkspaceStore {
         payload: this.movedColumns(updated),
         actor: actor ?? null,
       });
+      noteStatusWrite(this, row, next, actor ?? null);
       if (opts.comment) {
         this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment);
       }
@@ -5710,6 +5718,7 @@ export class WorkspaceStore {
         payload: this.movedColumns(updated),
         actor: actor ?? null,
       });
+      noteStatusWrite(this, row, next, actor ?? null);
       this.insertComment(row.id, actor ?? "unknown", opts.person ? "user" : actor ? "agent" : "system", comment);
       this.recomputeAncestorStatuses(updated, actor ?? null);
       return this.toIssue(updated);
@@ -5800,7 +5809,7 @@ export class WorkspaceStore {
     });
   }
 
-  updateIssue(ref: string, patch: UpdateIssueInput, actor?: string | null, attempt?: AttemptOptions, internal: PlanInternal = {}): Issue {
+  updateIssue(ref: string, patch: UpdateIssueInput, actor?: string | null, attempt?: AttemptOptions, internal: PlanInternal = {}): UpdateIssueResult["issue"] {
     return this.updateIssueResult(ref, patch, actor, attempt, internal).issue;
   }
 
@@ -6036,6 +6045,7 @@ export class WorkspaceStore {
         next.unblock_action = descriptor.action;
       }
 
+      const flowChange = move?.changed || (patch.kind !== undefined && patch.kind !== row.kind) ? watchFlow(this, row) : null;
       const reportInstructions = move?.changed ? trackInstructionMoves(this, [row.id], actor ?? null) : null;
       const columns = Object.keys(next);
       let updated = this.db
@@ -6133,6 +6143,7 @@ export class WorkspaceStore {
           payload: { identifier: row.identifier, from: row.status, to: patch.status },
         });
         this.attempts().statusMoved(updated, this.factsOf(row), categoryBefore, categoryAfter, actor ?? null, attempt);
+        if (!internal.flowOutcome) noteStatusWrite(this, row, patch.status!, actor ?? null);
         // Work started by a status move pins its sources as a checkout does (`source-verdicts.ts`).
         if (categoryAfter === "active" && categoryBefore !== "active") {
           pinAtCheckout(this, row.id, actor ?? updated.assignee ?? "staple", now);
@@ -6161,8 +6172,9 @@ export class WorkspaceStore {
       if (patch.comment) {
         this.insertComment(row.id, actor ?? "unknown", actor ? "agent" : "system", patch.comment);
       }
+      const flowChanged = flowChange?.();
       return {
-        issue: this.toIssue(this.requireRow(row.id)),
+        issue: { ...this.toIssue(this.requireRow(row.id)), ...(flowChanged ? { flowChanged } : {}) },
         criteriaChange: criteria === null ? null : { from: criteria.from, to: criteria.to, changed: criteria.changed, marks: marks ?? NO_MARK_MOVES },
         parentChange:
           move === null ? null : { from: move.from?.identifier ?? null, to: move.to?.identifier ?? null, changed: move.changed },
@@ -8617,6 +8629,7 @@ export class WorkspaceStore {
                 emitOverride();
                 pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
                 this.attempts().stolen(stolen, agent, this.factsOf(row), opts.attempt);
+                noteRelease(this, row, activeStatus, agent);
                 // Transition site 4 of 5. A takeover is a fresh start by a new
                 // agent; if the epic went quiet in the meantime it must light up
                 // again, attributed to whoever took over.
@@ -8680,6 +8693,7 @@ export class WorkspaceStore {
        */
       pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
+      enterOnClaim(this, row, agent);
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have
@@ -8775,6 +8789,7 @@ export class WorkspaceStore {
         actor: agent ?? null,
       });
       this.attempts().released(row.id, this.factsOf(row), agent ?? null, claim !== null, opts.attempt);
+      noteRelease(this, row, updated.status, agent ?? null);
       // Transition site 5 of 5, and one STA-79 structurally could not have: a
       // release writes `todo`, which its one-way flip into in_progress had
       // nothing to say about. A recompute must see it, or an epic keeps
@@ -9662,7 +9677,7 @@ export class WorkspaceStore {
     attachments: AttachmentMeta[];
     /** The instructions that reach this issue, nearest first (`instructions`). */
     instructions: ResolvedInstruction[];
-  } {
+  } & Partial<Omit<TicketFlowRead, "stored">> {
     const row = this.requireRow(ref);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
     const planningVisible = this.planningOn();
@@ -9695,6 +9710,8 @@ export class WorkspaceStore {
     const end = Math.min(opts.commentsBefore ?? total, total);
     const before = Math.max(0, end - pageSize);
     const comments = this.listCommentsPage(row.id, { limit: end - before, offset: before }).items;
+    // A ticket on no flow says nothing of one, and costs no read (`ticket-flow.ts`).
+    const { stored: _stored, ...onItsFlow } = readTicketFlow(this, row) ?? { stored: null };
     return {
       issue: this.toIssue(row),
       ancestors,
@@ -9710,6 +9727,7 @@ export class WorkspaceStore {
       comments,
       ...(gateReleases.length ? { gateReleases } : {}),
       ...(before > 0 || opts.commentsBefore !== undefined ? { commentPage: { total, before } } : {}),
+      ...onItsFlow,
       documents: opts.includeDocuments
         ? documents.map((doc) => ({ ...doc, body: this.getDocument(row.id, doc.key).body }))
         : documents,

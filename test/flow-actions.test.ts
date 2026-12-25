@@ -351,7 +351,7 @@ describe("Staple's default flow", () => {
     expect(read("list").flows[0]).toMatchObject({ id: "staple-default", name: "Staple default", builtIn: true, protected: true, appliesTo: [{ kind: "workspace" }], published: { number: 1 }, draft: null });
     expect(show("Staple default").stored).toBe(serializeFlow(STAPLE_DEFAULT_FLOW));
     expect(versionsOf("staple-default")).toMatchObject([{ author: "staple", current: true }]);
-    for (const action of FLOW_WRITE_ACTIONS.filter((each) => each !== "duplicate")) {
+    for (const action of FLOW_WRITE_ACTIONS.filter((each) => each !== "duplicate" && each !== "move")) {
       const refused = refusal(() => write(action, { flow: "staple-default", stored: named("Mine"), baseRevision: "fr_0", note: "Mine", version: "1", proposal: "p", scope: "none" }));
       expect(refused, action).toMatchObject({ code: "validation", message: expect.stringContaining("protected") });
     }

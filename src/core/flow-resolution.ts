@@ -37,7 +37,7 @@ export interface FlowSource {
   readonly ref: string | null;
 }
 
-interface PublishedFlow {
+export interface PublishedFlow {
   readonly flowId: string;
   readonly name: string | null;
   readonly versionId: string;
@@ -68,12 +68,22 @@ export interface FlowResolution {
   readonly ignored: readonly IgnoredFlow[];
 }
 
+/** Where a person says a flow applies; null is nowhere. */
+export type FlowTarget = { readonly kind: "issue" | "kind"; readonly id: string } | { readonly kind: "workspace" } | null;
+
+/** A publish that has not happened: the version, and the one place the flow would then apply, where that is said too. */
+export interface FlowTrial {
+  readonly flow: PublishedFlow;
+  readonly target?: FlowTarget;
+}
+
 const builtInStored = serializeFlow(STAPLE_DEFAULT_FLOW);
 export const BUILT_IN_FLOW: PublishedFlow = {
   flowId: STAPLE_DEFAULT_FLOW_ID, name: STAPLE_DEFAULT_FLOW.name, versionId: flowVersionId(builtInStored), number: 1, stored: builtInStored,
 };
 
-export function resolveFlow(store: WorkspaceStore, issueId: string): FlowResolution {
+/** `trial`: the answer after a publish, before it. */
+export function resolveFlow(store: WorkspaceStore, issueId: string, trial?: FlowTrial): FlowResolution {
   const { db } = store;
   const issue = stmt(db, "SELECT kind FROM issues WHERE id = ?").get(issueId) as { kind: string } | undefined;
   if (!issue) throw new StapleError("not_found", `No issue "${issueId}".`);
@@ -82,9 +92,9 @@ export function resolveFlow(store: WorkspaceStore, issueId: string): FlowResolut
   const found: ResolvedFlow[] = [];
   const ignored: IgnoredFlow[] = [];
   if (stmt(db, "SELECT 1 FROM flows UNION ALL SELECT 1 FROM meta WHERE key IN (?, ?) LIMIT 1").get(settingMetaKey(FLOWS_DEFAULT), settingMetaKey(FLOWS_BY_KIND))) {
-    for (const { flowId, source } of flowPlaces(store, issueId, issue.kind)) {
+    for (const { flowId, source } of flowPlaces(store, issueId, issue.kind, trial)) {
       if (found.some((nearer) => nearer.flowId === flowId)) continue;
-      const { flow, name, reason } = flowToFollow(db, flowId);
+      const { flow, name, reason }: FlowToFollow = flowId === trial?.flow.flowId ? { flow: trial.flow } : flowToFollow(db, flowId);
       if (flow) found.push({ ...flow, source });
       else ignored.push({ flowId, name, source, reason });
     }
@@ -94,13 +104,16 @@ export function resolveFlow(store: WorkspaceStore, issueId: string): FlowResolut
 }
 
 /** Every flow set on something the ticket is in, published or not, nearest first. */
-function flowPlaces(store: WorkspaceStore, issueId: string, kind: string): Array<{ flowId: string; source: FlowSource }> {
+function flowPlaces(store: WorkspaceStore, issueId: string, kind: string, trial?: FlowTrial): Array<{ flowId: string; source: FlowSource }> {
   const sources = instructionSources(store.db, issueId);
-  const scoped = stmt(store.db, `SELECT id, json_extract(scope, '$.id') AS issue_id FROM flows
+  const held = stmt(store.db, `SELECT id, json_extract(scope, '$.id') AS issue_id FROM flows
       WHERE json_extract(scope, '$.kind') = 'issue' AND json_extract(scope, '$.id') IN (SELECT value FROM json_each(?))
       ORDER BY created_at, id`)
     .all(JSON.stringify(sources.map(({ row }) => row.id))) as Array<{ id: string; issue_id: string }>;
-  const pointers = flowPointers(store);
+  const at = trial?.target;
+  const scoped = at === undefined ? held
+    : [...(at?.kind === "issue" ? [{ id: trial!.flow.flowId, issue_id: at.id }] : []), ...held.filter(({ id }) => id !== trial!.flow.flowId)];
+  const pointers = at === undefined ? flowPointers(store) : pointersAt(flowPointers(store), trial!.flow.flowId, at);
   const byKind = pointers.byKind[kind];
   return [
     // Two devices can each set a flow on one issue. The older one stands, the same on every device.
@@ -137,6 +150,15 @@ export interface FlowPointers {
 
 export function flowPointers(store: WorkspaceStore): FlowPointers {
   return { workspace: store.getSetting(FLOWS_DEFAULT) as string, byKind: store.getSetting(FLOWS_BY_KIND) as Record<string, string> };
+}
+
+/** The settings once the flow applies at `target` and nowhere else. */
+export function pointersAt({ workspace, byKind }: FlowPointers, flowId: string, target: FlowTarget): FlowPointers {
+  const kinds = Object.fromEntries(Object.entries(byKind).filter(([, pointed]) => pointed !== flowId));
+  return {
+    workspace: target?.kind === "workspace" ? flowId : workspace === flowId ? STAPLE_DEFAULT_FLOW_ID : workspace,
+    byKind: target?.kind === "kind" ? { ...kinds, [target.id]: flowId } : kinds,
+  };
 }
 
 /** Refuse a flow setting that names a task type that is not there, or a flow with nothing to follow. An entry it already held is let be. */
