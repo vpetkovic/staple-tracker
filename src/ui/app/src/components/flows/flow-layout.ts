@@ -8,14 +8,14 @@
  *   forward    along the row, or over it past the stages it skips.
  *   back       out of the bottom of a stage into one lane under the row, and up into the stage it goes
  *              back to. Every way back to the same stage shares that lane, drawn once.
- *   exit       over the row, or under it to an end that sits below.
+ *   exit       over the row, or under it to an end that sits below. Over a raised stage too, where the
+ *              way forward already comes down from it to the same place.
  *
  * A stage's `position` is the corner of its column. An end is a circle: the start sits at the right of
  * its column and every other at the left of its own, so both are one gap from the row.
  */
 import type { Flow, OutcomeBlock, StageBlock } from "../../../../../core/flows/model";
-import { flowBlock } from "../../../../../core/flows/registry";
-import { outcomeName, stageRole } from "../../../../../core/flows/validate";
+import { outcomeLine, outcomeName, stageRole } from "../../../../../core/flows/validate";
 
 export const STAGE_WIDTH = 148;
 const STAGE_GAP = 44;
@@ -81,12 +81,6 @@ const tokenRows = (tickets: number): number => Math.min(tickets, TOKENS_SHOWN) +
 export function stageHeight(tickets: number): number {
   const rows = tokenRows(tickets);
   return 66 + (rows === 0 ? 0 : 17 + rows * TOKEN + (rows - 1) * TOKEN_GAP);
-}
-
-/** An outcome's kind of line. One to a cancelled end leaves the flow, whatever it is called. */
-export function lineOf(outcome: OutcomeBlock, target: StageBlock | undefined): EdgeLine {
-  if (target && stageRole(target) === "exit" && !target.unknown && target.fields.resolution === "cancelled") return "exit";
-  return (outcome.unknown ? undefined : flowBlock("outcome", outcome.kind)?.line) ?? "forward";
 }
 
 /** What a person reads on the way: its own label, or what the agent records. */
@@ -175,7 +169,7 @@ function wayOf(stages: readonly LaidStage[], from: LaidStage, to: LaidStage, lin
     return line === "exit" || between || joined ? "over" : "straight";
   }
   if (there < here) return to.x > centre(from) ? "rise" : "over";
-  if (!crosses(stages, from, to)) return "drop";
+  if (!crosses(stages, from, to)) return joined ? "over" : "drop";
   return to.role === "exit" ? "dip" : "over";
 }
 
@@ -226,7 +220,7 @@ function route(stages: readonly LaidStage[]): Routed {
     from.stage.outcomes.forEach((outcome, index) => {
       const to = outcome.to === null ? undefined : byId.get(outcome.to);
       if (!to) return;
-      const line = lineOf(outcome, to.stage);
+      const line = outcomeLine(outcome, to.stage);
       const label = from.role === "entry" ? "" : outcomeLabel(outcome);
       const same = edges.find((edge) => edge.from === from && edge.to === to && edge.line === line);
       if (same) {
@@ -234,7 +228,8 @@ function route(stages: readonly LaidStage[]): Routed {
         if (!same.labels.includes(label)) same.labels.push(label);
         return;
       }
-      const joined = edges.some((edge) => edge.from === from && edge.to === to && edge.way === "straight");
+      // Two kinds of line to one stage part ways: the one forward keeps the short one.
+      const joined = line === "exit" ? from.stage.outcomes.some((other) => other.to === outcome.to && outcomeLine(other, to.stage) !== "exit") : edges.some((edge) => edge.from === from && edge.to === to && (edge.way === "straight" || edge.way === "drop"));
       edges.push({ from, to, line, outcomes: [index], labels: [label], conditional: isConditional(outcome), way: wayOf(stages, from, to, line, joined) });
     });
   }
@@ -244,6 +239,7 @@ function route(stages: readonly LaidStage[]): Routed {
 
 function drawn(stages: readonly LaidStage[], { edges, ports, lanes }: Routed): FlowLayout {
   const lines = edges.map((edge) => pointsOf(edge, ports, lanes));
+  const starts = dropLabels(edges, lines);
   const laid = edges.map((edge, index): LaidEdge => {
     const points = lines[index]!;
     const label = edge.labels.filter(Boolean).join(", ");
@@ -252,7 +248,7 @@ function drawn(stages: readonly LaidStage[], { edges, ports, lanes }: Routed): F
     const path = roundedPath(points);
     return {
       id: outKey(edge), from: edge.from.id, to: edge.to.id, line: edge.line, label, outcomes: edge.outcomes, conditional: edge.conditional,
-      path, drawn: joins ? roundedPath(points.slice(0, 2)) : path, arrow: !joins, labelAt: labelAt(edge, points, label, ports),
+      path, drawn: joins ? roundedPath(points.slice(0, 2)) : path, arrow: !joins, labelAt: labelAt(edge, points, label, ports, starts.get(edge)),
     };
   });
   // A way along the row is drawn last, so its words are over a line that comes down between its stages.
@@ -366,13 +362,26 @@ function pointsOf(edge: Edge, ports: Ports, lanes: ReadonlyMap<string, Lane>): P
   }
 }
 
+/** Where the words of each way down from a raised stage begin. All leave by one side, so those of one that goes farther follow those of the one before it. */
+function dropLabels(edges: readonly Edge[], lines: readonly (readonly Point[])[]): ReadonlyMap<Edge, number> {
+  const starts = new Map<Edge, number>();
+  const clear = new Map<LaidStage, number>();
+  const drops = edges.flatMap((edge, index) => (edge.way === "drop" ? [{ edge, from: lines[index]![0]!.x, down: lines[index]![1]!.x }] : [])).sort((a, b) => a.down - b.down);
+  for (const { edge, from } of drops) {
+    const start = clear.get(edge.from) ?? from + 8;
+    starts.set(edge, start);
+    clear.set(edge.from, start + wordsWidth(edge.labels.filter(Boolean).join(", ")) + 8);
+  }
+  return starts;
+}
+
 /** Forward above the line, back where it leaves the stage, an exit and a skip on their own lane. */
-function labelAt(edge: Edge, points: readonly Point[], words: string, ports: Ports): LaidEdge["labelAt"] {
+function labelAt(edge: Edge, points: readonly Point[], words: string, ports: Ports, start?: number): LaidEdge["labelAt"] {
   const { way, from, to } = edge;
   const width = wordsWidth(words);
   const [first, second, third] = points as [Point, Point, Point | undefined];
   if (way === "straight") return { x: (first.x + second.x) / 2, y: first.y - 11, anchor: "middle", width: to.x - from.x - from.width, tight: true };
-  if (way === "drop") return { x: first.x + 8, y: first.y - 11, anchor: "start", width };
+  if (way === "drop") return { x: start!, y: first.y - 11, anchor: "start", width };
   if (way === "rise") return { x: first.x - 6, y: (first.y + second.y) / 2, anchor: "end", width: Math.min(width, 132) };
   if (way === "over") return { x: (second.x + third!.x) / 2, y: second.y, anchor: "middle", width };
   // Another line down the same side, close on the right, would run through the words.

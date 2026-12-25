@@ -117,6 +117,27 @@ describe("the lines between them", () => {
     expect(points(down.path).at(-1)![1]).toBe(0);
   });
 
+  it("keeps the words of every way apart, a raised stage's too, and off the stages", () => {
+    const back = { ...buildAndReview, stages: buildAndReview.stages.map((each) => (each.id === "security" ? stage("review", "security", {}, [path("pass", "approval"), path("needs_info", "checks"), path("changes", "build")]) : each)) };
+    for (const [name, flow] of Object.entries({ raised: placed(buildAndReview), two: placed(back), line: oneLine, staples: STAPLE_DEFAULT_FLOW })) {
+      const drawn = layoutFlow(flow);
+      const words = drawn.edges.filter(({ label: said }) => said).map(({ id, labelAt: { x, y, anchor, width } }) => ({ id, left: anchor === "start" ? x : anchor === "end" ? x - width : x - width / 2, width, y }));
+      const met = words.flatMap((a, index) => words.slice(index + 1).filter((b) => Math.abs(a.y - b.y) < 16 && a.left < b.left + b.width && b.left < a.left + a.width).map((b) => `${a.id} on ${b.id}`));
+      expect(met, name).toEqual([]);
+      if (name !== "two") continue;
+      expect(edge(drawn, "security", "checks", "exit").labelAt.x).toBeLessThan(edge(drawn, "security", "approval").labelAt.x);
+    }
+  });
+
+  it("takes the round cap's way out of a raised stage over it, and the way forward down", () => {
+    const raised = layoutFlow(placed(buildAndReview));
+    const [pass, cap] = [edge(raised, "security", "approval"), edge(raised, "security", "approval", "exit")];
+    expect([pass.label, cap.label]).toEqual(["pass", "round cap"]);
+    expect(Math.min(...points(pass.path).map(([, y]) => y))).toBe(box(raised, "security").y + 22);
+    expect(Math.min(...points(cap.path).map(([, y]) => y))).toBeLessThan(box(raised, "security").y);
+    expect(points(cap.path).at(-1)![0]).not.toBe(points(pass.path).at(-1)![0]);
+  });
+
   it("draws one line for the outcomes that lead the same way, and none for one that leads nowhere", () => {
     const flow = placed({ ...oneLine, stages: oneLine.stages.map((each) => (each.id === "checks" ? stage("check", "checks", {}, [path("pass", "review"), path("merged", "review"), path("fail", null)]) : each)) });
     const from = layoutFlow(flow).edges.filter((each) => each.from === "checks");
