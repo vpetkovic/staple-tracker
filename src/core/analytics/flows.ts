@@ -17,7 +17,7 @@
  * next, and the visits on both sides of it are counted as skewed.
  */
 import { categoryAt, gatesHolding } from "../flow-outcomes.js";
-import type { Flow, StageBlock } from "../flows/model.js";
+import type { StageBlock } from "../flows/model.js";
 import { flowBlock } from "../flows/registry.js";
 import { StapleError } from "../types.js";
 import type { AnalyticsWorkspaceRef, FlowCapRow, FlowGateRow, FlowMoveRow, FlowsReport, FlowStageTime, FlowWaitingRow } from "./contract.js";
@@ -184,7 +184,7 @@ export function flowsReport(
       !selected || (selected.flowId === flowId && (selected.versionId === null || selected.versionId === versionId));
     const byVersion = new Map(versions.map((version) => [`${version.flowId}/${version.versionId}`, version]));
     const versionOf = (flowId: string, versionId: string): FlowVersionRow | undefined => byVersion.get(`${flowId}/${versionId}`);
-    const stageAt: StageAt = (flowId, versionId, stage) => stagesOf(versionOf(flowId, versionId)?.flow)?.find(({ id }) => id === stage) ?? null;
+    const stageAt: StageAt = (flowId, versionId, stage) => versionOf(flowId, versionId)?.flow?.stages.find(({ id }) => id === stage) ?? null;
 
     for (const ticket of tickets) {
       const ref = ticket.identifier;
@@ -201,7 +201,7 @@ export function flowsReport(
         const stage = stageAt(visit.flowId, visit.versionId, visit.stage);
         const row = upsert(stages, `${slug}/${visit.flowId}/${visit.stage}`, () => ({
           workspace: slug, flowId: visit.flowId, stage: visit.stage, elapsed: [], worked: [], tickets: new Tickets(), person: false, name: visit.stage,
-          order: Math.max(0, stagesOf(headOf(versions, visit.flowId)?.flow)?.findIndex(({ id }) => id === visit.stage) ?? 0),
+          order: Math.max(0, headOf(versions, visit.flowId)?.flow?.stages.findIndex(({ id }) => id === visit.stage) ?? 0),
         }));
         if (stage) Object.assign(row, { person: stage.kind === "person", name: stage.name });
         row.elapsed.push(visit.to - visit.from);
@@ -303,8 +303,6 @@ export function flowsReport(
 }
 
 const newGate = () => ({ refused: 0, of: 0, missing: 0, unverifiable: 0, tickets: new Tickets() });
-
-const stagesOf = (flow: Flow | null | undefined): readonly StageBlock[] | undefined => flow?.stages;
 
 /** The version in effect; the last one when none is. */
 const headOf = (versions: readonly FlowVersionRow[], flowId: string): FlowVersionRow | undefined => {

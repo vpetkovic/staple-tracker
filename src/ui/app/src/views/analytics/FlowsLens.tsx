@@ -12,15 +12,13 @@
 import { CircleDashed, UserRound, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 import { BarList } from "@/components/analytics/BarList";
-import type { ChartSeries } from "@/components/analytics/chart-parts";
-import { ChartLegend } from "@/components/analytics/chart-parts";
+import { ChartLegend, type ChartSeries } from "@/components/analytics/chart-parts";
 import { ColumnChart, columnChartTable } from "@/components/analytics/ColumnChart";
 import { formatCount, formatDay, formatNumber, formatSpan } from "@/components/analytics/format";
 import { StatTile } from "@/components/analytics/StatTile";
 import { Widget, type WidgetState } from "@/components/analytics/Widget";
 import { EmptyState, EmptyStateAction, ProblemState } from "@/components/plain/States";
 import type { FlowsReport } from "@/lib/analytics-api";
-import { cn } from "@/lib/utils";
 import {
   capSentence, finishedPoints, gateReason, isEmptyFlows, moveWords, periodWords, refusesMost, roundsSentence, roundWords, stageGroups, stagesSentence, stagesTable, WAITING_SHOWN, waitingSentence,
 } from "./flows-data";
@@ -304,7 +302,7 @@ function Notes({ report }: { report: FlowsReport | undefined }) {
   if (!report) return null;
   const missing = report.scope.workspaces.filter(({ available }) => !available).length;
   return (
-    <div className={cn("flex flex-col gap-1")}>
+    <div className="flex flex-col gap-1">
       {missing > 0 ? <Note>{plural(missing, "workspace")} could not be opened, so {missing === 1 ? "its" : "their"} tickets are missing here.</Note> : null}
       <Note>{DEFAULT_FLOW_NOTE}</Note>
     </div>
