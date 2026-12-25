@@ -3032,8 +3032,8 @@ export class PlanStore {
       throw new StapleError("validation", `${displayRef(root)} is already part of the plan; only a ticket can be converted into an idea.`, { identifier: root.identifier });
     }
     const all = this.subtreeRows(root.id);
-    // A voided child stays where it is, voided: it is no part of what the ticket stands for.
-    const voided = new Set(all.filter((row) => row.voided_at !== null && this.store.categoryOf(row.status) === "cancelled").map((row) => row.id));
+    // A voided child stays where it is, voided: it is no part of what the ticket stands for. One somebody holds is.
+    const voided = new Set(all.filter((row) => row.hidden === 1).map((row) => row.id));
     const subtree = all.filter((row) => !voided.has(row.id));
     const reasons = subtree.flatMap((row) => this.conversionProblems(row, row.id === root.id).map((problem) => (row.id === root.id ? problem : `${row.identifier} "${row.title}" under it ${problem}`)));
     for (const row of subtree) {
@@ -3058,15 +3058,16 @@ export class PlanStore {
     return { idea: this.ideaView(root.id), converted, detachedFrom };
   }
 
-  /** A record and everything under it, parents before their children. */
-  private subtreeRows(id: string): PlanRow[] {
-    const rows: PlanRow[] = [];
-    const children = this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE parent_id = ? ORDER BY created_at, id`);
-    const queue = [this.db.prepare(`SELECT ${PLAN_COLUMNS} FROM issues WHERE id = ?`).get(id) as unknown as PlanRow];
+  /** A record and everything under it, parents before their children; `hidden` is 1 on one that reads as voided. */
+  private subtreeRows(id: string): Array<PlanRow & { hidden: number }> {
+    const rows: Array<PlanRow & { hidden: number }> = [];
+    const columns = `${PLAN_COLUMNS}, ${voidedSql(this.db)} AS hidden`;
+    const children = this.db.prepare(`SELECT ${columns} FROM issues WHERE parent_id = ? ORDER BY created_at, id`);
+    const queue = [this.db.prepare(`SELECT ${columns} FROM issues WHERE id = ?`).get(id) as unknown as PlanRow & { hidden: number }];
     while (queue.length > 0) {
       const row = queue.shift()!;
       rows.push(row);
-      queue.push(...(children.all(row.id) as unknown as PlanRow[]));
+      queue.push(...(children.all(row.id) as unknown as Array<PlanRow & { hidden: number }>));
     }
     return rows;
   }

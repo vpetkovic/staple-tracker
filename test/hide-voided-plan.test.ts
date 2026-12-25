@@ -107,6 +107,26 @@ describe("the plan's records", () => {
     expect(plan.view({ voided: true }).ideas).toEqual([]);
   });
 
+  it("counts one that is claimed by its claim, whatever its status: shown in the plan, and in the way of a conversion", () => {
+    const wrong = idea("Claimed epic");
+    plan.promote(wrong.id, VP, PERSON);
+    const ticket = task("Ticket");
+    const child = task("Claimed task", { parent: ticket.id });
+    const gone = task("Gone", { parent: ticket.id });
+    voidedElsewhere(wrong.id);
+    voidedElsewhere(child.id);
+    voidedElsewhere(gone.id);
+    expect(titles(plan.view().ideas)).toEqual([]);
+    // The void won the status, and the claim stands until its holder gives it up.
+    store.db.prepare("UPDATE issues SET checkout_agent = 'bot', checkout_at = '2026-12-01T00:00:00.000Z' WHERE id IN (?, ?)").run(wrong.id, child.id);
+    expect(plan.view().ideas).toMatchObject([{ title: "Claimed epic", voided: { reason: "elsewhere" }, actions: [] }]);
+    expect(plan.view({ voided: true }).ideas).toEqual([]);
+    // Nor is it left behind as a voided child is: somebody holds it, so the ticket is not converted from over them.
+    expect(() => plan.convertTicket(ticket.id, "agent")).toThrow(new RegExp(`${child.identifier} "Claimed task" under it .*claimed`));
+    store.db.prepare("UPDATE issues SET checkout_agent = NULL, checkout_at = NULL WHERE id = ?").run(child.id);
+    expect(plan.convertTicket(ticket.id, "agent").converted.map((entry) => entry.title)).toEqual(["Ticket"]);
+  });
+
   it("names no voided link, blocker or dependency another device left", () => {
     const wrong = idea("Wrong");
     const [work, poc] = [task("Wrong work"), task("Wrong research")];
