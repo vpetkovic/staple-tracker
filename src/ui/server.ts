@@ -2148,6 +2148,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
     };
     const externalLinks = handle.store.externalLinks().list(context.issue.id);
+    // For the person only: what an agent reads (`/api/agent-context`) never carries it.
+    const retracted = handle.store.retractedOutput(context.issue.id);
     const branch = ticketBranch(handle.store, context.issue.id);
     // Why the branch has no pull request, from the poll's last discovery run; absent when there is
     // nothing to explain. Discovery reads open tickets only, so a finished one is never explained.
@@ -2177,6 +2179,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       ...(standing ?? {}),
       ...(overlaps.length ? { overlapFiles: [...new Set(overlaps.flatMap((notice) => notice.files as string[]))].sort() } : {}),
       claim: handle.store.claimActivity(context.issue.id),
+      ...(retracted.comments.length ? { retracted } : {}),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
       branch,
@@ -6704,6 +6707,15 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           result = { ...released, attempt: handle.store.attempts().result() };
         } else if (type === "comment") {
           result = handle.store.addComment(ref, body.body as string, actor, "user");
+        } else if (type === "comment_retract" || type === "comment_restore") {
+          // The page's person, recorded under their configured name unless the page names one.
+          const named = typeof body.actor === "string" && body.actor !== "" && body.actor !== "ui";
+          const person = named ? actor : (configuredHumanName() ?? actor);
+          const id = String(body.commentId ?? "");
+          result =
+            type === "comment_retract"
+              ? handle.store.retractComment(id, { reason: String(body.reason ?? ""), person: { via: "ui" } }, person)
+              : handle.store.restoreComment(id, { person: { via: "ui" } }, person);
         } else if (type === "estimate") {
           /**
            * The explicit estimate write — `WorkspaceStore.setEstimate`, the same method as

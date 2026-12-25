@@ -1040,8 +1040,21 @@ export interface IssueComment {
   body: string;
   /** Retry token, unique per issue: a repeat replays this comment (see store.addCommentResult). */
   idempotencyKey: string | null;
+  /** When it was retracted (`staple comment retract`): set only on a comment a read asked for by naming retracted ones. */
   deletedAt: string | null;
   createdAt: string;
+}
+
+/** A comment taken out of what agents read: who retracted it and why; `deletedAt` says when. */
+export interface RetractedComment extends IssueComment {
+  retractedBy: string | null;
+  retractionReason: string | null;
+}
+
+/** What was retracted on one issue, by type: what `show --retracted` lists. */
+export interface RetractedOutput {
+  /** The newest retraction first. */
+  comments: RetractedComment[];
 }
 
 export interface IssueDocumentMeta {

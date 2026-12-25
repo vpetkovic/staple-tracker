@@ -125,6 +125,7 @@ import type {
   ClaimActivity,
   Issue,
   IssueComment,
+  RetractedComment,
   IssueGate,
   IssueStatus,
   IssueTiming,
@@ -1221,6 +1222,18 @@ type _CommentShapeMatchesInterface = Expect<
   Equals<z.infer<z.ZodObject<typeof commentShape>>, IssueComment>
 >;
 
+const retractedCommentShape = {
+  ...commentShape,
+  deletedAt: z.string().nullable().describe("When it was retracted"),
+  retractedBy: z.string().nullable(),
+  retractionReason: z.string().nullable(),
+};
+type _RetractedCommentShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof retractedCommentShape>>>, Flat<RetractedComment>>>;
+/** What `get_task retracted: true` adds, one list per type of retracted output. */
+const retractedOutputShape = {
+  comments: z.array(z.object(retractedCommentShape)).describe("The newest retraction first"),
+};
+
 /** The trimmed row list_tasks returns — enough to choose a task, not the whole issue. */
 const taskSummaryShape = {
   identifier: z.string(),
@@ -1487,7 +1500,11 @@ const ticketCardShape = {
       "The web UI deep link on the preferred destination, <base>?ws=<slug>&issue=<REF>. The base is STAPLE_UI_URL, else the configured UI port on 127.0.0.1 or the tailnet address (config tailnetUrl) as config openDestination picks; null when STAPLE_UI_URL=off or unusable, or when both are configured and the reader chooses",
     ),
   destinations: openDestinationsShape,
-  actions: z.object({ approve: z.boolean(), requestChanges: z.boolean() }),
+  actions: z.object({
+    approve: z.boolean(),
+    requestChanges: z.boolean(),
+    restoreComments: z.boolean().describe("The card offers Restore on each retracted comment: some are, and the retraction experiment is on"),
+  }),
   pullRequests: z.array(linkedPullRequestShape).describe("The ticket's own linked pull requests, newest link last; [] when none"),
   subtreePullRequests: z.array(subtreePullRequestShape).nullable().describe(`${subtreePullRequestsDescription}; null on a ticket with no children`),
   description: z.string().nullable().describe("The ticket's description as stored; null when it has none"),
@@ -1506,6 +1523,9 @@ const ticketCardShape = {
           }),
         )
         .describe("The newest 5 comments, oldest first"),
+      retracted: z
+        .array(z.object({ id: z.string(), author: z.string(), at: z.string(), retractedBy: z.string().nullable(), retractedAt: z.string(), reason: z.string().nullable() }))
+        .describe("The comments retracted on the ticket, the newest retraction first, without their text (get_task retracted: true has it)"),
     })
     .describe("The ticket's comments: the count and the newest few"),
   person: z
@@ -1766,6 +1786,10 @@ server.registerTool(
         .boolean()
         .optional()
         .describe("Inline the current body of every document (default false: metadata only)"),
+      retracted: z
+        .boolean()
+        .optional()
+        .describe("Add `retracted`: what was retracted on this issue, with who, when and why. Somebody took it back as mistaken: never act on it"),
       run_id: z
         .string()
         .optional()
@@ -1847,10 +1871,11 @@ server.registerTool(
         .array(subtreePullRequestShape)
         .optional()
         .describe(`${subtreePullRequestsDescription}. Absent on an issue with no children`),
+      retracted: z.object(retractedOutputShape).optional().describe("With retracted: true only"),
     },
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, include_documents, run_id, ws }) =>
+  ({ ref, include_documents, retracted, run_id, ws }) =>
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);
@@ -1883,6 +1908,7 @@ server.registerTool(
         orchestration: store.orchestrationSummary(context.issue.id),
         planSummary: store.planSummary(context.issue.id),
         ...subtreePullRequestsField(store, context.issue.id),
+        ...(retracted ? { retracted: store.retractedOutput(context.issue.id) } : {}),
       };
     }),
 );
@@ -2971,7 +2997,7 @@ server.registerTool(
       idempotency_key: z
         .string()
         .optional()
-        .describe("Retry token, unique per issue: a repeat returns the original comment"),
+        .describe("Retry token, unique per issue: a repeat returns the original comment, with deletedAt set when it was retracted since (it stays retracted)"),
       ws: wsSchema,
     },
     outputSchema: { ...commentShape, ...replayedShape, ...worklogField },
@@ -3013,6 +3039,51 @@ server.registerTool(
       const window = pageWindow({ t: "list_comments", ws, ref }, { limit, cursor }, COMMENT_PAGE_LIMITS);
       const { items, hasMore } = storeFor(ws).listCommentsPage(ref, window);
       return { items, nextCursor: nextCursorFor(window, items.length, hasMore), hasMore };
+    }),
+);
+
+server.registerTool(
+  "retract_comment",
+  {
+    description:
+      "Retract a comment you wrote that is wrong: it leaves get_task, search and every other place agents read, and the history keeps it with who, when and why. Yours only, on a ticket you hold; any other is a person's to retract. A comment that records a gate approval or a send-back is refused, since retracting it would not undo the decision. Only a person brings it back (staple comment restore, or the web UI). Comment ids are in get_task and list_comments.",
+    inputSchema: {
+      comment_id: z.string().describe("The comment's id"),
+      reason: z.string().describe("Why it should not be read. Required; kept with the comment"),
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: retractedCommentShape,
+    annotations: { title: "Retract comment", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  ({ comment_id, reason, actor, ws }) => run(() => storeFor(ws).retractComment(comment_id, { reason }, requireActor(actor))),
+);
+
+server.registerTool(
+  "restore_comment",
+  {
+    description:
+      "App-only: Restore on the ticket card. Brings a retracted comment back and records it under the person on this machine (config humanName; refused while unset), never the agent. Hosts hide it from the model: restoring is a person's decision, made with staple comment restore <comment-id> --person, or in the web UI.",
+    inputSchema: {
+      comment_id: z.string().describe("The retracted comment's id"),
+      view: viewSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      comment: z.object(commentShape),
+      by: z.string().describe("The person the restore is recorded under"),
+      via: z.enum(DECISION_VIEW_IDS),
+      ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it"),
+    },
+    annotations: { title: "Restore comment (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ comment_id, view, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const person = personForWrite();
+      const comment = store.restoreComment(comment_id, { person: { via: view } }, person);
+      return { comment, by: person, via: view, ticket: ticketCard(store, comment.issueId) };
     }),
 );
 

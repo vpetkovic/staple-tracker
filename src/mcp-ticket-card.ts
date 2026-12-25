@@ -85,8 +85,11 @@ export interface TicketCard {
   url: string | null;
   /** This ticket's deep link on every destination Open in Staple may use, and which one `url` is. */
   destinations: OpenDestinationLinks;
-  /** What the card offers: the gate buttons show only while a gate is pending. */
-  actions: { approve: boolean; requestChanges: boolean };
+  /**
+   * What the card offers: the gate buttons show only while a gate is pending, and Restore on
+   * each retracted comment only while the `retraction` experiment is on.
+   */
+  actions: { approve: boolean; requestChanges: boolean; restoreComments: boolean };
   /** The ticket's own linked pull requests, newest link last; [] when none. */
   pullRequests: LinkedPullRequest[];
   /** A parent's pull requests and every descendant's (core/subtree-pull-requests.ts); null on a ticket with no children. */
@@ -94,7 +97,7 @@ export interface TicketCard {
   /** The ticket's description as stored (the edit form starts from it); null when it has none. */
   description: string | null;
   /** How many comments the ticket has, and the newest few, oldest first, each body capped. */
-  comments: { total: number; latest: TicketCardComment[] };
+  comments: { total: number; latest: TicketCardComment[]; retracted: TicketCardRetraction[] };
   /**
    * The person on this machine (config humanName) a click in a view is recorded under; null when
    * unset: a gate decision then falls to the gate's owner, and a comment or edit is refused.
@@ -114,11 +117,21 @@ export interface TicketCardComment {
   at: string;
 }
 
+/** A comment retracted on the ticket. Never its text: the card's answer reaches the agent, which must not read it. */
+export interface TicketCardRetraction {
+  id: string;
+  author: string;
+  at: string;
+  retractedBy: string | null;
+  retractedAt: string;
+  reason: string | null;
+}
+
 /** How many of the newest comments the card carries, and how much of each body. */
 export const CARD_COMMENTS = 5;
 export const CARD_COMMENT_CHARS = 2000;
 
-/** The newest comments, bounded: one count and one read of {@link CARD_COMMENTS} rows. */
+/** The newest comments, bounded: one count and one read of {@link CARD_COMMENTS} rows, and what was retracted. */
 function cardComments(store: WorkspaceStore, issueId: string): TicketCard["comments"] {
   const latest = store.latestComments(issueId, CARD_COMMENTS).map((comment) => ({
     id: comment.id,
@@ -128,7 +141,15 @@ function cardComments(store: WorkspaceStore, issueId: string): TicketCard["comme
     truncated: comment.body.length > CARD_COMMENT_CHARS,
     at: comment.createdAt,
   }));
-  return { total: store.commentCount(issueId), latest };
+  const retracted = store.retractedOutput(issueId).comments.map((comment) => ({
+    id: comment.id,
+    author: comment.author,
+    at: comment.createdAt,
+    retractedBy: comment.retractedBy,
+    retractedAt: comment.deletedAt!,
+    reason: comment.retractionReason,
+  }));
+  return { total: store.commentCount(issueId), latest, retracted };
 }
 
 /** The machine's humanName, or null when it is unset or config.json cannot be read (a read never fails on it). */
@@ -240,6 +261,7 @@ export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestination
   const shown = summary.current ?? summary.last;
   const { timing } = store.detailTiming(issue.id);
   const destinations = ticketDestinations(ui, store.slug, issue.identifier, opensInPlan(issue));
+  const comments = cardComments(store, issue.id);
   return {
     workspace: store.slug,
     identifier: issue.identifier,
@@ -270,11 +292,15 @@ export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestination
     },
     url: preferredLink(destinations),
     destinations,
-    actions: { approve: gate?.state === "pending", requestChanges: gate?.state === "pending" },
+    actions: {
+      approve: gate?.state === "pending",
+      requestChanges: gate?.state === "pending",
+      restoreComments: comments.retracted.length > 0 && store.labFlagState("retraction").effective,
+    },
     pullRequests: store.externalLinks().pullRequests([issue.id]).get(issue.id) ?? [],
     subtreePullRequests: subtreePullRequests(store, issue.id),
     description: issue.description && issue.description.trim() !== "" ? issue.description : null,
-    comments: cardComments(store, issue.id),
+    comments,
     person: cardPerson(),
     asOf: now,
   };
@@ -357,6 +383,14 @@ export function ticketCardText(card: TicketCard): string {
       `${card.comments.total} comment${card.comments.total === 1 ? "" : "s"}${shown < card.comments.total ? `, the newest ${shown}` : ""}:`,
       ...card.comments.latest.map(
         (comment) => `  ${comment.author} at ${comment.at.slice(0, 16).replace("T", " ")}: “${oneLine(comment.body, 300)}”${comment.truncated ? " (cut; list_comments has it all)" : ""}`,
+      ),
+    );
+  }
+  if (card.comments.retracted.length > 0) {
+    lines.push(
+      `${card.comments.retracted.length} retracted comment${card.comments.retracted.length === 1 ? "" : "s"}. Only a person brings one back${card.actions.restoreComments ? "" : ", once the retraction experiment is on"}: staple comment restore <comment-id> --person, or Restore in the web UI.`,
+      ...card.comments.retracted.map(
+        (comment) => `  ${comment.id} by ${comment.author}, retracted by ${comment.retractedBy ?? "?"} at ${comment.retractedAt.slice(0, 16).replace("T", " ")}: ${oneLine(comment.reason ?? "no reason recorded", 300)}`,
       ),
     );
   }

@@ -57,6 +57,8 @@ import {
   INBOX_PICKUP_CATEGORY_ORDER,
   type Issue,
   type IssueComment,
+  type RetractedComment,
+  type RetractedOutput,
   type IssueDocumentMeta,
   type IssueGate,
   type GateDecision,
@@ -578,6 +580,21 @@ interface CommentRow {
   idempotency_key: string | null;
   deleted_at: string | null;
   created_at: string;
+  retracted_by: string | null;
+  retraction_reason: string | null;
+}
+
+/**
+ * The retry key a gate decision's own comment is written under, `gate-decision:<uuid>`. It says
+ * on every device, a hydrated one included, that the comment records an approval or a send-back,
+ * which retracting it would not undo. The gate's columns name only the newest decision, and the
+ * events that name the earlier ones and the child approvals stay on the device that made them.
+ */
+const GATE_DECISION_KEY = "gate-decision:";
+const gateDecisionKey = (): string => `${GATE_DECISION_KEY}${newId()}`;
+
+function rowToRetractedComment(row: CommentRow): RetractedComment {
+  return { ...rowToComment(row), retractedBy: row.retracted_by, retractionReason: row.retraction_reason };
 }
 
 function rowToComment(row: CommentRow): IssueComment {
@@ -5511,7 +5528,7 @@ export class WorkspaceStore {
         }
         this.clearGateRecalls(row.id, now, selectedIds);
         if (opts.comment) {
-          this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment);
+          this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment, gateDecisionKey());
         }
         // The parent does not move: partial approval is not resolution. Re-read
         // so the caller sees the row as it now stands rather than as it was.
@@ -5616,7 +5633,7 @@ export class WorkspaceStore {
         actor: actor ?? null,
       });
       if (opts.comment) {
-        this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment);
+        this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment, gateDecisionKey());
       }
       /**
        * An approval that CLOSES the parent is a resolution like any other, so it
@@ -5704,7 +5721,7 @@ export class WorkspaceStore {
         payload: this.movedColumns(updated),
         actor: actor ?? null,
       });
-      this.insertComment(row.id, actor ?? "unknown", opts.person ? "user" : actor ? "agent" : "system", comment);
+      this.insertComment(row.id, actor ?? "unknown", opts.person ? "user" : actor ? "agent" : "system", comment, gateDecisionKey());
       this.recomputeAncestorStatuses(updated, actor ?? null);
       return this.toIssue(updated);
     });
@@ -8850,6 +8867,9 @@ export class WorkspaceStore {
    * The key is scoped to the issue (partial unique index), so the same retry
    * token used on two different issues posts to both — which is what a caller
    * retrying two distinct calls means.
+   *
+   * A key whose comment was retracted since replays it as it stands, `deletedAt` set: a late
+   * retry neither brings it back nor posts it again.
    */
   addCommentResult(
     ref: string,
@@ -8869,6 +8889,126 @@ export class WorkspaceStore {
       }
       return { comment: this.insertComment(row.id, author, authorType, body, key, opts.person?.via ?? null), replayed: false };
     });
+  }
+
+  private commentRow(id: string): CommentRow {
+    const row = this.stmt("SELECT * FROM comments WHERE id = ?").get(id.trim()) as CommentRow | undefined;
+    if (!row) throw new StapleError("not_found", `No comment ${id.trim() || "(blank id)"} in workspace "${this.slug}". staple show <ref> --json lists a ticket's comments with their ids.`);
+    return row;
+  }
+
+  /**
+   * Whether a comment is the one a gate decision wrote. One written by this build says so in its
+   * key; an older one is told by the gate's own columns (the decision it stands on), or by the
+   * decision's event where this device has it.
+   */
+  private recordsGateDecision(comment: CommentRow, issue: IssueRow): boolean {
+    if (comment.idempotency_key?.startsWith(GATE_DECISION_KEY)) return true;
+    if (issue.gate_resolved_at === comment.created_at && (issue.gate_resolved_by ?? "unknown") === comment.author) return true;
+    return this.stmt(`SELECT 1 FROM events WHERE created_at = ? AND COALESCE(actor, 'unknown') = ?
+        AND ((issue_id = ? AND kind IN ('gate_approved', 'gate_changes_requested'))
+          OR (kind = 'gate_child_approved' AND json_extract(payload, '$.gate') = ?)) LIMIT 1`)
+      .get(comment.created_at, comment.author, issue.id, issue.identifier) !== undefined;
+  }
+
+  /**
+   * Take one comment out of what agents read, keeping the row: `deleted_at` hides it from every
+   * content reader, `retracted_by` and `retraction_reason` say who and why, and
+   * `restoreComment` clears the three. Timing and liveness keep reading it (`HOLDER_LAST_ACTIVITY`):
+   * the work happened, whatever was said about it.
+   *
+   * A person may retract any comment. An agent may retract its own, on the ticket it holds; an
+   * idea cannot be held, so a comment on one is a person's to retract.
+   */
+  retractComment(commentId: string, input: { reason: string; person?: PersonDecision }, actor: string): RetractedComment {
+    this.assertLabFlag("retraction");
+    const reason = input.reason?.trim();
+    if (!reason) throw new StapleError("validation", "Retracting a comment needs a reason (--reason): say why it should not be read.");
+    assertNotReservedActor(actor);
+    return this.journaled(() => {
+      const comment = this.commentRow(commentId);
+      const issue = this.requireTarget(comment.issue_id);
+      const detail = { commentId: comment.id, identifier: issue.identifier };
+      if (!input.person) {
+        const refused =
+          comment.author !== actor
+            ? `it was written by ${comment.author}, not ${actor}`
+            : issue.kind === IDEA_KIND
+              ? `${issue.identifier} is an idea, which nobody holds`
+              : issue.checkout_agent !== actor
+                ? `${issue.identifier} is ${issue.checkout_agent ? `held by ${issue.checkout_agent}` : "not checked out"}`
+                : null;
+        if (refused) {
+          throw new StapleError(
+            "validation",
+            `Retraction refused: ${refused}. An agent retracts its own comment on the ticket it holds; anything else is a person's to retract: staple comment retract ${comment.id} --reason "..." --person.`,
+            { ...detail, author: comment.author, heldBy: issue.checkout_agent },
+          );
+        }
+      }
+      if (comment.deleted_at !== null) {
+        throw new StapleError("conflict", `Already retracted${comment.retracted_by ? ` by ${comment.retracted_by}` : ""} at ${comment.deleted_at}. Nothing was written.`, {
+          ...detail,
+          retractedBy: comment.retracted_by,
+          retractedAt: comment.deleted_at,
+        });
+      }
+      if (this.recordsGateDecision(comment, issue)) {
+        throw new StapleError(
+          "validation",
+          `That comment records ${comment.author}'s decision on ${issue.identifier}'s gate. Retracting it would hide the words and leave the decision standing, so it stays; decide the gate again instead (staple gate, approve or request-changes).`,
+          { ...detail, gateDecision: true },
+        );
+      }
+      const at = this.journal.mutationAt();
+      this.stmt("UPDATE comments SET deleted_at = ?, retracted_by = ?, retraction_reason = ? WHERE id = ?").run(at, actor, reason, comment.id);
+      this.emitEvent({
+        kind: "comment_retracted",
+        issueId: issue.id,
+        actor,
+        payload: { identifier: issue.identifier, commentId: comment.id, author: comment.author, reason, ...(input.person ? { via: input.person.via } : {}) },
+      });
+      return rowToRetractedComment({ ...comment, deleted_at: at, retracted_by: actor, retraction_reason: reason });
+    });
+  }
+
+  /**
+   * Give a retracted comment back, as it was. A person's, always. Reads nothing but the row, so
+   * a device that joined from a snapshot, which has no events, restores like any other.
+   */
+  restoreComment(commentId: string, input: { person?: PersonDecision }, actor: string): IssueComment {
+    this.assertLabFlag("retraction");
+    const person = input.person;
+    if (!person) {
+      throw new StapleError("validation", `Restoring a retracted comment is a person's decision: staple comment restore ${commentId.trim() || "<comment-id>"} --person, or Restore in the web UI.`);
+    }
+    assertNotReservedActor(actor);
+    return this.journaled(() => {
+      const comment = this.commentRow(commentId);
+      const issue = this.requireTarget(comment.issue_id);
+      if (comment.deleted_at === null) {
+        throw new StapleError("conflict", `That comment on ${issue.identifier} is not retracted. Nothing was written.`, { commentId: comment.id, identifier: issue.identifier });
+      }
+      this.stmt("UPDATE comments SET deleted_at = NULL, retracted_by = NULL, retraction_reason = NULL WHERE id = ?").run(comment.id);
+      this.emitEvent({
+        kind: "retraction_restored",
+        issueId: issue.id,
+        actor,
+        payload: { identifier: issue.identifier, commentId: comment.id, author: comment.author, via: person.via },
+      });
+      return rowToComment({ ...comment, deleted_at: null });
+    });
+  }
+
+  /**
+   * What was retracted on `ref`, for a reader who asks for it: never part of `context`, and
+   * readable whatever the experiment says, so what is hidden can always be inspected.
+   */
+  retractedOutput(ref: string): RetractedOutput {
+    const row = this.requireRow(ref);
+    const comments = this.stmt("SELECT * FROM comments WHERE issue_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, rowid DESC")
+      .all(row.id) as unknown as CommentRow[];
+    return { comments: comments.map(rowToRetractedComment) };
   }
 
   listComments(ref: string, limit = 100): IssueComment[] {
@@ -8895,7 +9035,7 @@ export class WorkspaceStore {
     return Number(counted.n);
   }
 
-  /** One page of listComments. Comments are append-only, so offsets stay stable. */
+  /** One page of listComments. Comments are appended, so offsets stay stable unless one is retracted or restored between pages. */
   listCommentsPage(
     ref: string,
     page: { limit: number; offset: number },
