@@ -86,6 +86,7 @@ import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
 import { readConnection } from "./core/cloud/connection.js";
 import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
+import { voidedLine } from "./core/void-words.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
 import { attachHolderSession } from "./core/session-identity.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
@@ -1375,6 +1376,16 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               top level; a loop, the depth cap, an idea and the tree of a pending
               gate are refused. Both parents re-derive their status; a child made
               to block its parent until done now blocks the new one
+  void <ref> [--reason R --person [--expect FINGERPRINT]]
+              take a ticket, epic or idea that should never have existed, and
+              everything under it, out of what agents read (a mistake; cancel is
+              for work decided against). Without --person: what it would take and
+              what refuses it, nothing written, exit 2. Refused while anything in
+              it is claimed, started, done, gated, on a branch or linked to an
+              external issue or pull request. Labs experiment "retraction"
+  void restore <ref> --person
+              bring it back as it was, with everything voided with it, saying what
+              could not come back
   wait <ref> [--timeout S] [--interval MS]
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
@@ -2103,6 +2114,8 @@ async function main() {
         // And a converted idea's kept ticket number beside its idea number.
         (i.ticketNumber !== undefined ? ` · was ${i.ticketNumber}` : "");
       console.log(`${kindGlyph(i.kind)} ${i.identifier}${kept} · ${i.title}`);
+      const voided = voidedLine(store, i);
+      if (voided !== null) console.log(voided);
       if (i.paths?.length) console.log("paths " + i.paths.join(", "));
       // `kind` is unconditional here — unlike `line()`, which suppresses the
       // default. This is the detail surface: "it is a task" is a fact somebody
@@ -2790,6 +2803,12 @@ async function main() {
       const change = parentChange!;
       const said = (identifier: string | null) => identifier ?? "top level";
       console.log(line(issue, change.changed ? `  parent ${said(change.from)} -> ${said(change.to)}` : `  parent ${said(change.to)} (unchanged)`));
+      break;
+    }
+
+    case "void": {
+      const { runVoidCommand } = await import("./commands/void.js");
+      runVoidCommand(rest);
       break;
     }
 

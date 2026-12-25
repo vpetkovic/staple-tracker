@@ -28,7 +28,7 @@ export function hasColumn(db: DatabaseSync, table: string, column: string): bool
 /**
  * A record that is voided and reads as it: hidden from what agents read, and no child of its
  * parent (`WorkspaceStore.derivationInputRows`). A void moves a ticket to a cancelled status and
- * leaves an idea's alone, and nothing voided is held.
+ * leaves an idea's alone.
  *
  * `voided_at` on a row that is open or claimed is two devices disagreeing: one voided it offline
  * while the other took it or moved it. Somebody may be working on it, so it is shown, and
@@ -49,6 +49,5 @@ export function voidConflictSql(db: DatabaseSync, alias = "issues"): string {
 }
 
 function asVoided(alias: string): string {
-  return `(${alias}.checkout_agent IS NULL
-    AND (${alias}.kind = 'idea' OR ${alias}.status IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled')))`;
+  return `(${alias}.kind = 'idea' OR ${alias}.status IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled'))`;
 }

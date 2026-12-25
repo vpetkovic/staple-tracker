@@ -450,6 +450,8 @@ export class VoidStore {
         columns.status_version = row.status_version + 1;
       }
       columns.derived_status = prior?.derived === true ? to : null;
+      // A claim another device's void outlived: the record it held was never started.
+      if (row.checkout_agent !== null) Object.assign(columns, { checkout_agent: null, checkout_at: null });
     }
     const reopens = !holdsLiveOrigin(row.status) && holdsLiveOrigin(to);
     if (reopens) this.releaseTakenOrigin(row, columns, notes);

@@ -3006,6 +3006,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/sources/answer" ||
           /** Withdrawing a recorded decision through the retraction registry. `/api/retractable` is its read. */
           url.pathname === "/api/retract" ||
+          /** Voiding a record that should never have existed, what that would take, and restoring it. */
+          url.pathname === "/api/void" ||
+          url.pathname === "/api/void/preview" ||
+          url.pathname === "/api/void/restore" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -3266,6 +3270,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
+          // Nor does reading what a void would take.
+          url.pathname !== "/api/void/preview" &&
           // Runtime settings and jobs are local to this machine.
           !url.pathname.startsWith("/api/update/") &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
@@ -7583,6 +7589,25 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const { store } = handleFor(body.ws as string | undefined);
         if (typeof body.kind !== "string" || !body.kind.trim()) throw new StapleError("validation", "Name what to withdraw.", { field: "kind" });
         const result = await retractAction(store, body.kind.trim(), body.input, bodyActor(body), { via: "ui" });
+        json(res, 200, result);
+        return;
+      }
+
+      /**
+       * Voiding (`core/void-store.ts`): the ticket detail's Void and Restore, each the page's person.
+       * A preview answers what a void would take and every reason it is refused, and writes nothing.
+       */
+      if (url.pathname === "/api/void" || url.pathname === "/api/void/preview" || url.pathname === "/api/void/restore") {
+        const body = await readBody(req);
+        if (typeof body.ref !== "string" || !body.ref.trim()) throw new StapleError("validation", "Name the ticket.", { field: "ref" });
+        const ref = body.ref;
+        const voids = handleFor(body.ws as string | undefined).store.voids();
+        const person = { person: { via: "ui" } };
+        const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
+          if (url.pathname === "/api/void/preview") return voids.preview(ref);
+          if (url.pathname === "/api/void/restore") return voids.restore(ref, personActor(body), person);
+          return voids.void(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: typeof body.expect === "string" ? body.expect : null }, personActor(body), person);
+        });
         json(res, 200, result);
         return;
       }

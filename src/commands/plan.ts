@@ -40,7 +40,7 @@ function clearable(raw: string | undefined): string | null | undefined {
  * Who writes, and whether as the person. `--person` without a configured name is refused:
  * a decision recorded under a guessed name is worse than none.
  */
-function writer(person: boolean | undefined): { actor: string; options: PlanWriteOptions } {
+export function writer(person: boolean | undefined): { actor: string; options: PlanWriteOptions } {
   const agent = process.env.STAPLE_AGENT ?? process.env.USER ?? "user";
   if (!person) return { actor: agent, options: {} };
   const name = configuredHumanName();

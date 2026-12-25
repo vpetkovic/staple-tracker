@@ -100,6 +100,16 @@ export interface TicketCard {
    * unset: a gate decision then falls to the gate's owner, and a comment or edit is refused.
    */
   person: string | null;
+  /** Who voided it, when and why, and with which record; null on a record that is not voided. */
+  voided: {
+    by: string | null;
+    at: string;
+    reason: string | null;
+    /** The record to restore: this one, or the one it was voided with. */
+    root: string;
+    /** Whether the card offers Restore: the retraction experiment is on. */
+    restorable: boolean;
+  } | null;
   /** When this was read: the card's snapshot time, which its Refresh reads again. */
   asOf: string;
 }
@@ -276,6 +286,15 @@ export function ticketCard(store: WorkspaceStore, ref: string, ui: UiDestination
     description: issue.description && issue.description.trim() !== "" ? issue.description : null,
     comments: cardComments(store, issue.id),
     person: cardPerson(),
+    voided: issue.voided
+      ? {
+          by: issue.voided.by,
+          at: issue.voided.at,
+          reason: issue.voided.reason,
+          root: store.issuesById([issue.voided.root]).get(issue.voided.root)?.identifier ?? issue.identifier,
+          restorable: store.labFlagState("retraction").effective,
+        }
+      : null,
     asOf: now,
   };
 }
@@ -314,6 +333,13 @@ function oneLine(text: string, max: number): string {
 /** The card as prose: the whole answer for a host without MCP Apps. */
 export function ticketCardText(card: TicketCard): string {
   const lines = [`${card.identifier} ${card.title}`];
+  if (card.voided) {
+    const { by, at, reason, root } = card.voided;
+    lines.push(
+      `VOIDED by ${by ?? "somebody"} on ${at.slice(0, 10)}${root === card.identifier ? "" : ` with ${root}`}: ${reason ?? "no reason recorded"}. ` +
+        `It should never have existed: do not work on it. A person restores it on the card, in the web UI or with staple void restore ${root} --person.`,
+    );
+  }
   lines.push(
     [card.status.label, card.kind.label, `${card.priority} priority`, card.assignee ? `assigned to ${card.assignee}` : "unassigned"].join(" · "),
   );
