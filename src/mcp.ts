@@ -3049,7 +3049,7 @@ server.registerTool(
   "retract_comment",
   {
     description:
-      "Retract a comment you wrote that is wrong: it leaves get_task, search and every other place agents read, and the history keeps it with who, when and why. Yours only, on a ticket you hold; any other is a person's to retract. A comment that records a gate approval or a send-back is refused, since retracting it would not undo the decision. Only a person brings it back (staple comment restore, or the web UI). Comment ids are in get_task and list_comments.",
+      "Retract a comment you wrote that is wrong: it leaves get_task, search, events_since and the other reads, and the history keeps it with who, when and why. Yours only, on a ticket you hold; any other is a person's to retract. A comment that records a gate approval or a send-back is refused, since retracting it would not undo the decision; so is one on a ticket that has been through a gate, unless it was posted with an idempotency_key, since it may record one. Only a person brings it back (staple comment restore, or the web UI). Comment ids are in get_task and list_comments.",
     inputSchema: {
       comment_id: z.string().describe("The comment's id"),
       reason: z.string().describe("Why it should not be read. Required; kept with the comment"),

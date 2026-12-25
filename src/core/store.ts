@@ -57,8 +57,8 @@ import {
   INBOX_PICKUP_CATEGORY_ORDER,
   type Issue,
   type IssueComment,
-  type RetractedCommentNotes,
   type RetractedComment,
+  type RetractedCommentNotes,
   type RetractedOutput,
   type IssueDocumentMeta,
   type IssueGate,
@@ -571,6 +571,7 @@ function ideaNumberOf(row: IssueRow): { ideaNumber?: string } {
   if (kept !== null) return { ideaNumber: kept };
   return isIdeaNumber(row.identifier) ? { ideaNumber: row.identifier } : {};
 }
+
 interface EventRow {
   seq: number;
   kind: string;
@@ -581,7 +582,6 @@ interface EventRow {
   created_at: string;
   origin_device?: string | null;
 }
-
 
 interface CommentRow {
   id: string;
@@ -3351,6 +3351,7 @@ export class WorkspaceStore {
       named.length === 0
         ? []
         : (this.stmt("SELECT id FROM comments WHERE deleted_at IS NOT NULL AND id IN (SELECT value FROM json_each(?))").all(JSON.stringify(named)) as Array<{ id: string }>).map((row) => row.id),
+    );
     for (const event of events) {
       if (event.kind === "comment_added" && retracted.has(event.payload.commentId as string)) {
         event.payload = { ...event.payload, preview: null, retracted: true };
@@ -3362,7 +3363,6 @@ export class WorkspaceStore {
       }
     }
     return withEventMembers(this.members(), events, rows.map((row) => row.origin_device ?? null));
-    );
   }
 
   // ---------- creation ----------
@@ -8911,10 +8911,10 @@ export class WorkspaceStore {
     opts: { idempotencyKey?: string | null; person?: PersonDecision } = {},
   ): AddCommentResult {
     if (!body?.trim()) throw new StapleError("validation", "Comment body is required");
+    const key = opts.idempotencyKey?.trim() || null;
     if (key?.startsWith(GATE_DECISION_KEY)) {
       throw new StapleError("validation", `"${key}" is not a usable retry key: the "${GATE_DECISION_KEY}" prefix is reserved for the comment a gate decision writes.`);
     }
-    const key = opts.idempotencyKey?.trim() || null;
     return this.journaled(() => {
       const row = this.requireTarget(ref);
       if (key) {
@@ -8947,19 +8947,43 @@ export class WorkspaceStore {
   }
 
   /**
+   * Whether the ticket ever stood behind a gate: its gate columns, which sync and are never
+   * cleared, or a gate event here. On one that did, a comment with no key may be a decision's
+   * from before the key, and only the device that decided it could tell.
+   */
+  private hasGateHistory(issue: IssueRow): boolean {
+    return (
+      issue.gate_state !== null ||
+      this.stmt("SELECT 1 FROM events WHERE issue_id = ? AND kind IN ('gate_requested', 'gate_approved', 'gate_changes_requested') LIMIT 1").get(issue.id) !== undefined
+    );
+  }
+
+  /** A retraction or a restore is always somebody's. */
+  private assertRetractionActor(actor: string): void {
+    if (!actor?.trim()) throw new StapleError("validation", "Retracting or restoring a comment needs an actor: who did it is part of the record.");
+    assertNotReservedActor(actor);
+  }
+
+  /**
    * Take one comment out of what agents read, keeping the row: `deleted_at` hides it from every
-   * content reader, `retracted_by` and `retraction_reason` say who and why, and
-   * `restoreComment` clears the three. Timing and liveness keep reading it (`HOLDER_LAST_ACTIVITY`):
-   * the work happened, whatever was said about it.
+   * content reader, the event feed included (`toEvents`), `retracted_by` and
+   * `retraction_reason` say who and why, and `restoreComment` clears the three. Timing and
+   * liveness keep reading it (`HOLDER_LAST_ACTIVITY`, `replicatedEvidence`): the work happened,
+   * whatever was said about it.
    *
    * A person may retract any comment. An agent may retract its own, on the ticket it holds; an
    * idea cannot be held, so a comment on one is a person's to retract.
+   *
+   * A comment known to record a gate decision is refused for everybody. One that may record one
+   * ({@link hasGateHistory}) is refused for an agent, and for a person until `acknowledgeGate`
+   * says they were warned that the decision stands: the refusal is `conflict` with
+   * `detail.gateHistory`, and its message is the warning.
    */
-  retractComment(commentId: string, input: { reason: string; person?: PersonDecision }, actor: string): RetractedComment {
+  retractComment(commentId: string, input: { reason: string; person?: PersonDecision; acknowledgeGate?: boolean }, actor: string): RetractedComment {
     this.assertLabFlag("retraction");
     const reason = input.reason?.trim();
     if (!reason) throw new StapleError("validation", "Retracting a comment needs a reason (--reason): say why it should not be read.");
-    assertNotReservedActor(actor);
+    this.assertRetractionActor(actor);
     return this.journaled(() => {
       const comment = this.commentRow(commentId);
       const issue = this.requireTarget(comment.issue_id);
@@ -8995,6 +9019,11 @@ export class WorkspaceStore {
           { ...detail, gateDecision: true },
         );
       }
+      if (comment.idempotency_key === null && !(input.person && input.acknowledgeGate) && this.hasGateHistory(issue)) {
+        const warning = `${issue.identifier} has been through a gate, and nothing on this comment says whether a gate decision wrote it. Retracting it hides the words; any gate decision it records stands.`;
+        if (input.person) throw new StapleError("conflict", warning, { ...detail, gateHistory: true });
+        throw new StapleError("validation", `Retraction refused: ${warning} That makes it a person's to retract: staple comment retract ${comment.id} --reason "..." --person.`, { ...detail, gateHistory: true });
+      }
       const at = this.journal.mutationAt();
       this.stmt("UPDATE comments SET deleted_at = ?, retracted_by = ?, retraction_reason = ? WHERE id = ?").run(at, actor, reason, comment.id);
       this.emitEvent({
@@ -9017,7 +9046,7 @@ export class WorkspaceStore {
     if (!person) {
       throw new StapleError("validation", `Restoring a retracted comment is a person's decision: staple comment restore ${commentId.trim() || "<comment-id>"} --person, or Restore in the web UI.`);
     }
-    assertNotReservedActor(actor);
+    this.assertRetractionActor(actor);
     return this.journaled(() => {
       const comment = this.commentRow(commentId);
       const issue = this.requireTarget(comment.issue_id);
@@ -9045,6 +9074,7 @@ export class WorkspaceStore {
       .all(row.id) as unknown as CommentRow[];
     return { comments: comments.map(rowToRetractedComment) };
   }
+
   /**
    * How many comments were retracted on `ref`, and the newest `limit` of them without their
    * words, which are not read: for an answer that reaches an agent (the ticket card).
@@ -9057,7 +9087,6 @@ export class WorkspaceStore {
       .all(row.id, limit) as unknown as RetractedCommentNotes["latest"];
     return { total: Number(n), latest: latest.map((comment) => ({ ...comment })) };
   }
-
 
   listComments(ref: string, limit = 100): IssueComment[] {
     const row = this.requireRow(ref);

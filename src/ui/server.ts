@@ -6660,12 +6660,13 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           result = handle.store.addComment(ref, body.body as string, actor, "user");
         } else if (type === "comment_retract" || type === "comment_restore") {
           // The page's person, recorded under their configured name unless the page names one.
-          const named = typeof body.actor === "string" && body.actor !== "" && body.actor !== "ui";
-          const person = named ? actor : (configuredHumanName() ?? actor);
-          const id = String(body.commentId ?? "");
+          const named = typeof body.actor === "string" ? body.actor.trim() : "";
+          const person = named !== "" && named !== "ui" ? named : (configuredHumanName() ?? "ui");
+          const id = typeof body.commentId === "string" ? body.commentId : "";
+          const reason = typeof body.reason === "string" ? body.reason : "";
           result =
             type === "comment_retract"
-              ? handle.store.retractComment(id, { reason: String(body.reason ?? ""), person: { via: "ui" } }, person)
+              ? handle.store.retractComment(id, { reason, person: { via: "ui" }, acknowledgeGate: body.acknowledgeGate === true }, person)
               : handle.store.restoreComment(id, { person: { via: "ui" } }, person);
         } else if (type === "estimate") {
           /**
