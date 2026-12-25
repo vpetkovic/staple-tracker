@@ -801,7 +801,7 @@ interface PlanRow {
   plan_rank: number | null;
   plan_run_mode: string | null;
   plan_delivered_on: string | null;
-  /** The idea number a promoted record kept (migration 026); null on an unpromoted idea, which holds it as its identifier. */
+  /** The idea number a promoted record kept (migration 026), for good; null on an idea never promoted, which holds it as its identifier. */
   plan_idea_number: string | null;
   /** 1 once a write made it more complete while raw (migration 029); `plan_maturity` already reads it (`MATURITY_READ`). */
   plan_explored: number | null;
@@ -1319,7 +1319,8 @@ export class PlanStore {
    * Journaled by `staple`, as a settlement is: a renumber `staple` writes is a claim on the
    * number, settled by the log like a create's (`claims.ts`), so two devices that number before
    * hearing of each other converge on one number per idea with no conflict left open; the kept
-   * number is exempt from field contests for the same reason (`conflicts.ts`). A connected
+   * number is exempt from field contests for the same reason (`conflicts.ts`). A record that keeps
+   * a number has one for good and is never given another, whatever it is now. A connected
    * workspace whose device is not bound yet waits, as `migrateLegacyLater` does. Idempotent: a
    * workspace with nothing to number costs one indexed-free read.
    */
@@ -1327,9 +1328,9 @@ export class PlanStore {
     if (!this.enabled()) return;
     const owed = this.store.stmt(`SELECT id, identifier, kind, plan_idea_number FROM issues
           WHERE plan_maturity IS NOT NULL
-            AND ((kind = ? AND identifier NOT GLOB 'I-[A-Z]*-[0-9]*') OR (kind <> ? AND plan_idea_number IS NULL))
+            AND plan_idea_number IS NULL AND (kind <> ? OR identifier NOT GLOB 'I-[A-Z]*-[0-9]*')
           ORDER BY created_at, id`)
-      .all(IDEA_KIND, IDEA_KIND) as Array<{ id: string; identifier: string; kind: string; plan_idea_number: string | null }>;
+      .all(IDEA_KIND) as Array<{ id: string; identifier: string; kind: string; plan_idea_number: string | null }>;
     if (owed.length === 0) return;
     const sync = this.store.stmt("SELECT epoch FROM sync_state WHERE id = 1").get() as { epoch: number } | undefined;
     if ((sync?.epoch ?? 0) > 0 && !this.store.journal.deviceIdentity()) return;

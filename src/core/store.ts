@@ -10154,8 +10154,9 @@ export class WorkspaceStore {
    * Undo what a scaffold made of one record (`unscaffold.ts`, which asked everything first): the
    * next scaffold is another generation, and the acceptance criteria it wrote go. `toIdea`, on a
    * record Scaffold promoted, is that promotion run backwards: the same row takes back the idea
-   * number it kept, the kind `idea` and the status a captured idea has. No number is minted. The
-   * ticket number it gives up is kept in `plan_ticket_number`, for the next scaffold
+   * number it kept, the kind `idea` and the status a captured idea has. No number is minted, and
+   * the kept one stays kept: it is the record's for good, so a promotion another device makes
+   * meanwhile finds it still there whichever write of the kind wins. The ticket number it gives up is kept in `plan_ticket_number`, for the next scaffold
    * (`promoteInPlace`) and so that every device resolves it, unless a conversion's number is
    * there already: that one stays, and this one is an alias on the devices that saw it move.
    * What a person decided about the plan (its horizon, dates, baseline and maturity) stays.
@@ -10173,7 +10174,6 @@ export class WorkspaceStore {
         Object.assign(columns, {
           identifier: number,
           kind: IDEA_KIND,
-          plan_idea_number: null,
           plan_ticket_number: row.plan_ticket_number ?? row.identifier,
           scaffold_promoted: 0,
           derived_status: null,

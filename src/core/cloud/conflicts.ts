@@ -130,6 +130,8 @@ import { criterionMarkPosition } from "../milestone-goal.js";
 import { MILESTONE_KIND } from "../milestones.js";
 import { criterionMarkFields } from "../milestone-marks.js";
 import { planLinkFields, planLinkIssue } from "../plan-links.js";
+import { isIdeaNumber } from "../idea-numbers.js";
+import { IDEA_KIND } from "../plan.js";
 import { planRowFields, planRowId } from "../plan-rows.js";
 import { planBlockerFields, planBlockerId } from "../plan-blockers.js";
 import {
@@ -1001,10 +1003,10 @@ function contest(
      * land on the later rank in the log, with nothing to answer.
      */
     if (op.entity === "issue" && named.name === "plan_ticket_number") continue;
-    if (op.entity === "issue" && named.name === "plan_rank" && ("planTicketNumber" in op.payload || conversionOp(db, localWrites.get(named.name)?.opId ?? null))) continue;
-    // One record per field: an attempt's end is seven keys and one field.
     // Nor how often its scaffold was undone: the higher count is the value (`keepHighestGeneration`, `apply.ts`).
     if (op.entity === "issue" && named.name === "scaffold_generation") continue;
+    if (op.entity === "issue" && named.name === "plan_rank" && ("planTicketNumber" in op.payload || conversionOp(db, localWrites.get(named.name)?.opId ?? null))) continue;
+    // One record per field: an attempt's end is seven keys and one field.
     if (contested.has(named.name)) continue;
     const side = localWrites.get(named.name);
     if (!side) continue;
@@ -1687,6 +1689,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
       // And who wrote the status chosen, withheld with it while the record was open.
       companions.derivedStatus = ownerFor(db, conflict, chosen);
     }
+    if (conflict.entity === "issue" && conflict.field === "kind") Object.assign(companions, numberForKind(db, conflict.entityId, chosen));
     // A void's or a retraction's author, reason and the rest go with the mark that was chosen.
     const unit = unitMarkedBy(conflict.entity, conflict.field);
     if (unit) Object.assign(companions, companionsFor(db, conflict, unit, chosen));
@@ -1772,6 +1775,23 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
 
     return { conflict: getConflict(db, conflict.id)!, changed: true, renumbered };
   });
+}
+
+/**
+ * The number a plan record goes by once its kind is decided. One device undid its scaffold and
+ * another scaffolded it again: while the kind is open each keeps its own, and a promotion's ticket
+ * number wins over an idea number either way (`displaceIdentifierHolder`, `apply.ts`). Decided, an
+ * idea goes by the idea number it keeps and an epic by the ticket number it does, unless another
+ * issue holds it.
+ */
+function numberForKind(db: DatabaseSync, issueId: string, kind: unknown): { identifier?: string } {
+  const row = db.prepare("SELECT identifier, plan_idea_number AS idea, plan_ticket_number AS ticket FROM issues WHERE id = ? AND plan_maturity IS NOT NULL").get(issueId) as
+    | { identifier: string; idea: string | null; ticket: string | null }
+    | undefined;
+  if (row === undefined || isIdeaNumber(row.identifier) === (kind === IDEA_KIND)) return {};
+  const number = kind === IDEA_KIND ? row.idea : row.ticket;
+  if (number === null || db.prepare("SELECT 1 AS hit FROM issues WHERE identifier = ?").get(number) !== undefined) return {};
+  return { identifier: number };
 }
 
 function chooseValue(conflict: ConflictRecord, request: ResolveRequest): unknown {

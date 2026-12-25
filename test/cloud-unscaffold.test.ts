@@ -5,8 +5,11 @@
  * what another scaffolded. Two devices that act offline still make one task per row and settle on
  * one number, with nothing left to decide.
  */
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { listConflicts } from "../src/core/cloud/conflicts.js";
+import { runDiagnostics } from "../src/commands/doctor.js";
+import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
+import { openWorkspace } from "../src/core/open.js";
 import type { PlanPatch } from "../src/core/plan-sections.js";
 import { voidConflictSql } from "../src/core/visibility.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
@@ -111,7 +114,7 @@ for (const fold of ["service", "tail"] as const) {
         expect(rowOf(machine, root), machine.label).toEqual(rowOf(joined, root));
         expect(rowOf(machine, root), machine.label).toMatchObject({
           identifier: number, kind: "idea", status: "backlog", derived_status: null, acceptance_criteria: null,
-          plan_idea_number: null, plan_ticket_number: epic, scaffold_generation: 1, scaffold_promoted: 0,
+          plan_idea_number: number, plan_ticket_number: epic, scaffold_generation: 1, scaffold_promoted: 0,
         });
         expect(rowOf(machine, child), machine.label).toMatchObject({ kind: "idea", scaffold_generation: 1 });
         expect(tasksOf(machine, root), machine.label).toEqual([]);
@@ -189,6 +192,76 @@ for (const fold of ["service", "tail"] as const) {
       }
     }, 90_000);
 
+    for (const first of ["a", "b"] as const) {
+      it(`keeps the idea number when two devices undo it, one scaffolds it again, and ${first} syncs first`, async () => {
+        const machines = start(options);
+        const [a, b] = [machines.machine("a"), machines.machine("b")];
+        const { root, child } = build(a);
+        scaffold(a, root);
+        await sync(a, b);
+        const numbers = [root, child].map((id) => rowOf(a, id).plan_idea_number);
+        undo(a, root);
+        undo(b, root);
+        scaffold(b, root);
+        const order = first === "a" ? [a, b, a, b] : [b, a, b, a];
+        await sync(...order);
+        const joined = machines.machine("joined");
+        await sync(joined);
+        const all = [a, b, joined];
+        const holds = () => {
+          for (const machine of all) {
+            on(machine, (store) => store.plan().upgradeRecords());
+            expect([root, child].map((id) => rowOf(machine, id).plan_idea_number), machine.label).toEqual(numbers);
+            expect(numbers.map((number) => machine.store.getIssue(String(number)).id), machine.label).toEqual([root, child]);
+            expect(machine.store.plan().ideaView(root).number, machine.label).toBe(numbers[0]);
+          }
+        };
+        holds();
+        await sync(...all, ...all);
+        holds();
+        // What it is, is one question; answered either way, its number follows on every device.
+        for (const id of [root, child]) {
+          const kind = listConflicts(a.db).find((conflict) => conflict.entityId === id && conflict.field === "kind")!;
+          on(a, () => resolveConflict(a.db, { id: kind.id, choice: "custom", value: id === root ? "idea" : "epic", actor: VP }));
+        }
+        await sync(a, ...all, ...all);
+        holds();
+        for (const machine of all) {
+          expect(rowOf(machine, root), machine.label).toMatchObject({ kind: "idea", identifier: numbers[0] });
+          expect(rowOf(machine, child), machine.label).toMatchObject({ kind: "epic", identifier: rowOf(machine, child).plan_ticket_number });
+        }
+        const next = on(joined, (store) => store.plan().capture({ title: "Next" }, "agent"));
+        expect(next.number).toBe("I-TRA-3");
+      }, 120_000);
+    }
+
+    it("counts undos up only, whoever syncs last, so the next scaffold makes its tasks", async () => {
+      const machines = start(options);
+      const [a, b] = [machines.machine("a"), machines.machine("b")];
+      const { root } = build(a);
+      scaffold(a, root);
+      await sync(a, b);
+      undo(a, root);
+      await sync(a);
+      scaffold(a, root);
+      await sync(a);
+      undo(a, root);
+      expect(rowOf(a, root).scaffold_generation).toBe(2);
+      undo(b, root);
+      await sync(a, b);
+      // What joins now reads what everybody comes to, though the service folds the last write.
+      await sync(b);
+      const joined = machines.machine("joined");
+      await sync(joined, a, b);
+      for (const machine of [a, b, joined]) expect(rowOf(machine, root).scaffold_generation, machine.label).toBe(2);
+      for (const machine of [a, b]) expect(unresolved(machine), machine.label).not.toContain("issue scaffold_generation");
+      scaffold(joined, root);
+      await sync(joined, a, b);
+      for (const machine of [a, b, joined]) {
+        expect(tasksOf(machine, root).map((task) => task.originId!.endsWith("#g2")), machine.label).toEqual([true, true]);
+      }
+    }, 120_000);
+
     it("keeps an undone epic an epic everywhere when no scaffold is known to have made it one", async () => {
       const machines = start(options);
       const [a, b] = [machines.machine("a"), machines.machine("b")];
@@ -217,10 +290,39 @@ describe("a scaffold one device undoes while another works on it", () => {
     on(b, (store) => store.checkoutIssue(first!.id, "bot"));
     await sync(a, b, a);
     const conflict = (machine: Machine, id: string) => (machine.db.prepare(`SELECT ${voidConflictSql(machine.db)} AS hit FROM issues WHERE id = ?`).get(id) as { hit: number }).hit;
+    // Doctor's way to keep that work is a new scaffold: no restore brings the task back.
+    b.use();
+    const { detail } = runDiagnostics({ dir: b.dir }).checks.find((check) => check.id === "void-conflicts")!;
+    expect(detail).toContain(`Keep the work: scaffold ${b.store.getIssue(root).identifier} again and carry it over to the fresh task.`);
+    expect(detail).not.toContain("staple void restore");
     for (const machine of [a, b]) {
       expect([conflict(machine, first!.id), conflict(machine, second!.id)], machine.label).toEqual([1, 0]);
       expect(rowOf(machine, root), machine.label).toMatchObject({ kind: "idea", scaffold_generation: 1 });
     }
+  }, 60_000);
+
+  it("numbers an undone idea once when its workspace joins a repository that uses its number", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    build(a);
+    await sync(a);
+    const prepared = machines.prepare("late");
+    const alone = openWorkspace(join(prepared.dir, ".staple", "staple.db"));
+    process.env.STAPLE_HOME = prepared.home;
+    alone.store.setSetting("labs.retraction", true, VP, PERSON.person);
+    const plan = alone.store.plan();
+    const id = plan.capture({ title: "Made apart", maturity: "shaped", plan: PLAN }, VP, PERSON).id;
+    plan.scaffold(id, plan.scaffoldPreview(id).fingerprint, VP, PERSON);
+    alone.store.unscaffolds().unscaffold(id, { reason: "wrong" }, VP, PERSON);
+    alone.store.db.close();
+    const late = machines.connect("late", prepared);
+    await sync(late, a);
+    for (const machine of [late, a]) {
+      const row = rowOf(machine, id);
+      expect(row.identifier, machine.label).toMatch(/^I-TRA-[3-9]$/);
+      expect(row.plan_idea_number, machine.label).toBe(row.identifier);
+    }
+    expect(late.store.listComments(id).filter((comment) => /Renumbered from|idea number moved/.test(comment.body))).toHaveLength(1);
   }, 60_000);
 
   it("undoes the tasks another device added to it meanwhile, when it is undone again", async () => {
