@@ -9,8 +9,9 @@
  * its first argument. There is no entry point here that can be called without
  * one.
  */
+import { withCachedProtocol } from "./worker-status.js";
 import { clearAutoSyncState } from "./auto-state.js";
-import { cloudCodeOf, cloudError, connectDevice, fetchCapabilities, purgeRemoteRepository, revokeRemoteDevice, listRemoteDevices, type Capabilities, type RemoteDevice, type RequestOptions } from "./client.js";
+import { cloudCodeOf, cloudError, connectDevice, fetchCapabilities, sessionProtocol, purgeRemoteRepository, revokeRemoteDevice, listRemoteDevices, type Capabilities, type RemoteDevice, type RequestOptions } from "./client.js";
 import { CONNECTION_SCHEMA_VERSION, deleteConnection, readConnection, writeConnection, type CloudConnection } from "./connection.js";
 import { credentialStoreFor, selectCredentialStore, type SelectOptions } from "./credential-store.js";
 import { ensureDeviceId } from "./device.js";
@@ -88,7 +89,7 @@ export async function performConnect(
       deviceId,
       label: preview.label,
     },
-    args,
+    { ...args, protocol: sessionProtocol(capabilities) },
   );
 
   /**
@@ -250,10 +251,11 @@ export async function fetchDevices(
   options: RequestOptions & SelectOptions = {},
 ): Promise<RemoteDevice[]> {
   const { connection, token } = requireSession(home, repositoryId, options);
+  const endpoint = parseEndpoint(connection.endpoint);
   return listRemoteDevices(
-    parseEndpoint(connection.endpoint),
+    endpoint,
     { repositoryId, token, deviceId: connection.deviceId },
-    options,
+    withCachedProtocol(home, endpoint, options),
   );
 }
 
@@ -285,10 +287,11 @@ export async function performRevoke(
   options: RequestOptions & SelectOptions = {},
 ): Promise<RevokeOutcome> {
   const { connection, token } = requireSession(home, repositoryId, options);
+  const endpoint = parseEndpoint(connection.endpoint);
   const result = await revokeRemoteDevice(
-    parseEndpoint(connection.endpoint),
+    endpoint,
     { repositoryId, token, deviceId: connection.deviceId, targetDeviceId },
-    options,
+    withCachedProtocol(home, endpoint, options),
   );
   return { deviceId: result.deviceId, revoked: result.revoked, self: targetDeviceId === connection.deviceId };
 }
@@ -367,10 +370,11 @@ export async function performPurge(
 ): Promise<PurgeOutcome> {
   const { connection, token } = requireSession(home, repositoryId, options);
   try {
+    const endpoint = parseEndpoint(connection.endpoint);
     const result = await purgeRemoteRepository(
-      parseEndpoint(connection.endpoint),
+      endpoint,
       { repositoryId, token, deviceId: connection.deviceId, confirm },
-      options,
+      withCachedProtocol(home, endpoint, options),
     );
     return { purged: result.purged !== false, unsupported: false };
   } catch (error) {

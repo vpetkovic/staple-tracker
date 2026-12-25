@@ -34,7 +34,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import {
-  CLIENT_PROTOCOL,
+  sessionProtocol,
   cloudCodeOf,
   cloudError,
   createJoinRequest,
@@ -89,6 +89,7 @@ export interface StartJoinArgs extends RequestOptions {
 export async function startJoin(preview: JoinPreview, args: StartJoinArgs): Promise<JoinTicket> {
   const deviceId = ensureDeviceId(args.home);
   const capabilities = await fetchCapabilities(preview.endpoint, args);
+  const protocol = sessionProtocol(capabilities);
   if (capabilities.members !== true) {
     throw cloudError(
       "forbidden",
@@ -112,7 +113,7 @@ export async function startJoin(preview: JoinPreview, args: StartJoinArgs): Prom
         // offered as the new member's name. A hint; the approver decides.
         invitedAs: preview.link?.invitedAs ?? null,
       },
-      args,
+      { ...args, protocol },
     );
   } catch (error) {
     throw explainCreateRefusal(error, preview.endpoint.origin);
@@ -135,7 +136,7 @@ export async function pollJoin(ticket: JoinTicket, options: RequestOptions = {})
   const state = await readJoinRequest(
     ticket.endpoint,
     { repositoryId: ticket.repositoryId, requestId: ticket.requestId, requestSecret: ticket.requestSecret },
-    options,
+    { ...options, protocol: sessionProtocol(ticket.capabilities) },
   );
   if (state.expiresAt !== null) ticket.expiresAt = state.expiresAt;
   return state;
@@ -203,14 +204,14 @@ export async function completeJoin(
     autoReason: "shared-workspace",
     backup: false,
     registry: false,
-    protocol: state.protocol ?? Math.min(CLIENT_PROTOCOL, ticket.capabilities.protocol.max),
+    protocol: state.protocol ?? sessionProtocol(ticket.capabilities),
   };
   const recordPath = writeConnection(args.home, connection);
 
   const members = await refreshMembersCacheBestEffort(
     args.home,
     { endpoint: ticket.endpoint, repositoryId: ticket.repositoryId, token: state.token, deviceId },
-    args,
+    { ...args, protocol: sessionProtocol(ticket.capabilities) },
   );
 
   return {

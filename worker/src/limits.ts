@@ -6,6 +6,7 @@
  * paid number fails permanently on the free one.
  */
 
+import { WORKER_FOLD_VERSION } from "../../src/core/cloud/protocol.js";
 import { ORPHAN_END_REASONS } from "../../src/core/cloud/attempt-ends.js";
 import type { Env, Plan } from "./env.js";
 
@@ -25,7 +26,7 @@ import type { Env, Plan } from "./env.js";
  * entity it does not know and the pull loop defers only `ReferentMissing`, so an
  * older device handed a `registration` operation fails the page and stops
  * converging — with a message about an unknown entity, which reads as corruption
- * rather than as "upgrade". See `envelope.ts` for the full reasoning and
+ * rather than as "upgrade". See `src/core/cloud/protocol.ts` for the reasoning and
  * `design/sync.md`, "Protocol evolution", which has been corrected to match.
  *
  * What the bump buys is one specific thing: a protocol-1 client cannot PUSH a
@@ -34,10 +35,8 @@ import type { Env, Plan } from "./env.js";
  * the client will throw on. The failure moves from the applying device's fold, deep
  * inside a transaction, to the request boundary, with the remedy in the response.
  *
- * The client does NOT raise its floor to match. `CLIENT_PROTOCOL` stays 1 for
- * workspace traffic and only the hub registry leg declares 2, because a client that
- * sent 2 for everything would be refused outright by any Worker not yet redeployed
- * — turning a hub feature into a total sync outage on every repository.
+ * The hub registry declares 2. Workspace sync negotiates down to the service's
+ * ceiling when the fold is compatible and every pending entity fits.
  */
 /**
  * Protocol 3 adds the execution attempts (`attempt`, `attemptTransition` —
@@ -124,6 +123,8 @@ export function planOf(env: Env): Plan {
 
 export interface Capabilities {
   protocol: { min: number; max: number };
+  foldVersion: number;
+  commit?: string;
   maxBatchSize: number;
   maxOpBytes: number;
   maxPullLimit: number;
@@ -160,6 +161,8 @@ export interface Capabilities {
 export function capabilities(env: Env): Capabilities {
   return {
     protocol: { min: PROTOCOL_MIN, max: PROTOCOL_MAX },
+    foldVersion: WORKER_FOLD_VERSION,
+    ...(env.WORKER_COMMIT && /^[0-9a-f]{40}$/i.test(env.WORKER_COMMIT) ? { commit: env.WORKER_COMMIT.toLowerCase() } : {}),
     maxBatchSize: maxBatchSize(planOf(env)),
     maxOpBytes: MAX_OP_BYTES,
     maxPullLimit: MAX_PULL_LIMIT,

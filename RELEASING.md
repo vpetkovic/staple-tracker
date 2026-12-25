@@ -31,6 +31,27 @@ updates npm's `latest` tag or deploys the public docs site.
 Use `npx -y staple-cli@latest --version` (or `@nightly`) to avoid reusing a
 cached `npx` resolution.
 
+## Sync Worker release gate
+
+On both stable and nightly releases, `deploy-worker` runs after the test and
+build jobs. The npm OIDC job requires its success and receives no Cloudflare
+credentials. Set the repository variable `DEPLOY_SYNC_WORKER=true` to require
+all three repository secrets, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
+and `STAPLE_SYNC_D1_DATABASE_ID`. Otherwise the job still deploys when all three
+are set. An incomplete configuration produces a notice and a successful skip.
+
+Optional variables are `STAPLE_SYNC_WORKER_NAME` (default `staple-tracker-sync`),
+`STAPLE_SYNC_D1_DATABASE_NAME` (`staple-sync-dev`), `STAPLE_SYNC_R2_BUCKET`
+(`staple-sync-blobs`), `STAPLE_SYNC_PLAN` (`free` or `paid`, default `free`)
+and `STAPLE_SYNC_URL` (HTTPS origin, otherwise discovered via the account's
+workers.dev subdomain). Provision the database and bucket first.
+
+The job applies remote D1 migrations, deploys the planned commit and polls
+`GET /v1/capabilities` without a protocol header. Publication waits for HTTP 200
+JSON advertising protocol 1 through at least this release's maximum, members,
+fleet and every orphan end reason the client uses. Deployment or verification
+failure blocks `npm publish`. See the [compatibility rules](worker/README.md#deploying).
+
 ## Schema contract — read before tagging or running nightlies
 
 - **This repository is canonical.** It carries the full workspace
@@ -240,6 +261,7 @@ link to their commit.
    - gates: `scripts/prepare-release.mjs`, sharded unit tests, sharded browser
      & package tests (including the schema matrix), Worker tests, build,
      typecheck, MCP smoke, and clean-machine `npx` drill;
+   - `deploy-worker` applies the Sync Worker release gate above.
    - guard: `package.json`, `dist-package/package.json`, `staple.channel`, and
      `staple.commit` must all match, and `dist_tag` must be `latest`;
    - `npm publish ./dist-package --provenance --access public --tag latest`;

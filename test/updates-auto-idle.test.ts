@@ -1,3 +1,6 @@
+import { writeConnection } from "../src/core/cloud/connection.js";
+import { fetchCapabilities } from "../src/core/cloud/client.js";
+import { parseEndpoint } from "../src/core/cloud/endpoint.js";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -223,4 +226,26 @@ it("suppresses a rolled-back build until the registry selects a different commit
   expect(ctx.requests).toEqual(["/staple-cli"]);
   writeUpdateState(ctx.home, saved);
   expect(await runAutomaticLocalUpdate(ctx)).toMatchObject({ outcome: "installed" });
+});
+
+it("defers auto_idle until a consented probe confirms the Worker protocol and capabilities", async () => {
+  const ctx = await fixture();
+  const { home } = ctx;
+  await checkForUpdates(ctx);
+  const endpoint = parseEndpoint("https://WORKER.invalid:443/");
+  writeConnection(home, { schemaVersion: 1, repositoryId: "demo", deviceId: "here", label: null,
+    endpoint: endpoint.origin, connectedAt: ctx.now.toISOString(), protocol: 4, credentialMechanism: "file", backup: false, auto: false });
+  const observe = (max: number, fleet: boolean) => fetchCapabilities(endpoint, {
+    home, fetchImpl: async () => Response.json({ protocol: { min: 1, max }, fleet }),
+  });
+  expect(await runAutomaticLocalUpdate(ctx)).toBeNull();
+  await observe(5, true);
+  expect(await runAutomaticLocalUpdate(ctx)).toBeNull();
+  await observe(6, false);
+  expect(await runAutomaticLocalUpdate(ctx)).toBeNull();
+  expect(ctx.requests).toEqual(["/staple-cli"]);
+  await observe(6, true);
+  expect(await runAutomaticLocalUpdate(ctx)).toMatchObject({ outcome: "installed", warnings: expect.not.arrayContaining([
+    expect.stringMatching(/Worker/),
+  ]) });
 });

@@ -47,10 +47,10 @@ pins them.
 What this page promises holds for a fleet inside these three lines, and is not promised
 outside them:
 
-- **The Worker is deployed before any client that needs it** (`worker/README.md`). The
-  workspace client speaks protocol 6 (`CLIENT_PROTOCOL`). The Worker accepts protocols
-  1 to 6 (`PROTOCOL_MIN`, `PROTOCOL_MAX`). If the Worker does not advertise 6, the client
-  stops at the handshake before sending operations. See [Protocol evolution](#protocol-evolution).
+- **Releases deploy and verify the Sync Worker before `npm publish`** (`worker/README.md`).
+  The Worker keeps `PROTOCOL_MIN = 1` and D1 migrations additive. Workspace sync
+  can negotiate below `CLIENT_PROTOCOL` (currently 6) when the Worker folds changes
+  compatibly and every pending operation fits. See [Protocol evolution](#protocol-evolution).
 - **Every device runs a build that understands workspace schema 36.** The rules on this page
   that name an older build describe what the current build does when it meets data one
   wrote, and are kept and tested as they stand; nothing further is promised for a fleet that
@@ -1098,12 +1098,12 @@ schema upgrade without the older device silently deleting the newer one's data.
 
 One versioned prefix, `/v1`. Every repository-scoped route carries the
 `repoId` in the path so authorization can be decided before the body is parsed,
-and every request carries `Authorization: Bearer <token>`,
+and every repository-scoped request carries `Authorization: Bearer <token>`,
 `Staple-Protocol: <n>` and `Staple-Device: <deviceId>`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/v1/capabilities` | Supported protocol `{ min, max }` and the current limits. The only unscoped route. |
+| `GET` | `/v1/capabilities` | Unauthenticated discovery before negotiation. Omit `Staple-Protocol`. Returns the protocol range, fold version and limits. |
 | `POST` | `/v1/repos/{repoId}/connect` | Bind this device, mint a repository-scoped credential |
 | `POST` | `/v1/repos/{repoId}/ops` | Push a batch |
 | `GET` | `/v1/repos/{repoId}/ops` | Pull a page — `?cursor=&limit=` |
@@ -1174,7 +1174,7 @@ attempt half-succeeded.
 **The server advertises its limits and the client sizes batches from them.** Not
 from a constant compiled into the client — the ceilings differ by plan, and a
 client that hardcodes the paid number fails permanently on the free one.
-`/v1/capabilities` returns `{ protocol: {min,max}, maxBatchSize, maxOpBytes,
+`/v1/capabilities` returns `{ protocol: {min,max}, foldVersion, commit?, maxBatchSize, maxOpBytes,
 maxPullLimit, defaultPullLimit, maxSnapshotPageSize, orphanEndReasons }`
 (`capabilities` in `worker/src/limits.ts`).
 
@@ -2897,15 +2897,34 @@ Two related records travel on existing entities.
 
 ## Protocol evolution
 
-Two version numbers, deliberately separate.
+**Discovery** starts with `GET /v1/capabilities`, without credentials or a
+`Staple-Protocol` header. The Worker answers before negotiating a version.
+It advertises `protocol: { min: 1, max: 6 }`, `foldVersion`, limits and optional
+features. Release deployments also advertise their full Git commit.
 
-**`protocol`** is the wire contract — the envelope, the verbs, the routes. It is
-an integer, currently `6`, sent in every envelope and as a request header. The
-server advertises `{ min, max }`, presently `{ min: 1, max: 6 }`. A client outside
-that range is refused with `protocol_unsupported`, carrying the supported range,
-**before any write** — no partial batch, no half-applied page. The server supports
-the current version and the one before it for at least one release cycle, so a
-fleet can upgrade in stages only while every reader understands the data it receives.
+**`protocol`** governs the routes, verbs and envelopes. The client refuses a
+server minimum above `CLIENT_PROTOCOL`. Otherwise it uses
+`min(CLIENT_PROTOCOL, server max)` in the request header and every outgoing
+envelope if the fold is compatible and the entire pending outbox fits. It
+checks the queue again before pushing because seeding or reconciliation can
+add operations. An incompatible session stops with `protocol_unsupported`
+before sending a batch, even if only a later batch needs the newer protocol.
+
+**`foldVersion`** tracks how the Worker reconstructs state from the log. Protocol 6
+Workers already understood milestone `streamContext` and `foldFields` before this
+field existed. A Worker below the client's protocol ceiling must explicitly
+advertise `foldVersion >= 2` to negotiate down. When folding changes without a
+new entity kind, bump `WORKER_FOLD_VERSION` and raise `MIN_WORKER_FOLD_VERSION`
+for clients that depend on the change.
+
+**Release order** keeps `PROTOCOL_MIN = 1` and D1 migrations additive so earlier
+isolates can finish their requests. Before applying migrations, the release job
+checks live capabilities and commit ancestry. It keeps a compatible deployment
+at or ahead of the release and refuses to overwrite an unrelated or newer Worker.
+After deployment it verifies the exact release commit, protocol range, fold version,
+members, fleet and all supported orphan end reasons before `npm publish`. The
+[release gate](../RELEASING.md#sync-worker-release-gate) describes the optional
+skip when deployment credentials are incomplete.
 
 Protocol 2 adds the two hub registry entities and nothing else. `min` stays at 1,
 so at that release the workspace client kept `CLIENT_PROTOCOL` at 1 and only

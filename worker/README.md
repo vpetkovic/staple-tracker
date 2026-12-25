@@ -608,6 +608,22 @@ id: Miniflare keys its SQLite file by that id, so local dev, the vitest integrat
 
 ## Deploying
 
+Both stable and nightly releases run `deploy-worker` before `npm publish`.
+The [release setup](../RELEASING.md#sync-worker-release-gate) lists the
+Cloudflare secrets, optional variables and `DEPLOY_SYNC_WORKER=true` switch.
+The job migrates D1 first, deploys, then verifies the live capability response.
+Keep D1 schema changes additive while earlier isolates drain. Dropping or
+renaming tables or columns can break a request already in flight.
+
+Keep `PROTOCOL_MIN = 1`. After the TLS check, `GET /v1/capabilities` answers
+before protocol negotiation, even for a future client. New clients omit the
+header on discovery so older Workers can answer too. Workspace sync uses the
+highest common protocol if it covers the pending queue. A new entity needs a
+protocol tier in the shared vocabulary and a case in
+`test/backwards-compat.test.ts`. Older readers receive HTTP 426 for incompatible
+entities before advancing a cursor or restoring a backup. Advertise optional
+routes such as members and fleet independently.
+
 **Deploy the Worker before the client.** A release that changes both ships the Worker
 first, and the client after it is live. The order is load-bearing, not tidiness: the
 Worker's fold and the client's appliers agree on rules each side assumes the other already
