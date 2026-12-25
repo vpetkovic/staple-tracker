@@ -424,8 +424,9 @@ function PlainPlanBar({ lens, plan, focus, onFocus, text, onText, onCapture, onI
       <span aria-hidden className="ms-auto @max-[620px]/plan:hidden" />
       {/* Under 900px a lens's tools move into the lens (Horizons draws + Horizon at its end). */}
       {tools ? <span className="contents @max-[900px]/plan:hidden">{tools}</span> : null}
-      <PlanSearch text={text} onText={onText} />
-      <VoidedPlanButton className="@max-[620px]/plan:before:absolute @max-[620px]/plan:before:-inset-[5px] @max-[620px]/plan:before:content-['']" />
+      {/* A phone's bar is full: there Show voided is beside the open filter, as it is in Tasks' Filter menu. */}
+      <PlanSearch text={text} onText={onText} beside={<VoidedPlanButton className="size-[38px]" />} />
+      <VoidedPlanButton className="@max-[620px]/plan:hidden" />
       {onImport ? <ImportIdea onImport={onImport} onViewIdeas={onViewIdeas} onPlanFiles={onPlanFiles} compact={lens !== "ideas"} /> : null}
       {lens === "ideas" ? null : <CapturePopover onCapture={onCapture} onImport={onImport} onPlanFiles={onPlanFiles} onViewIdeas={onViewIdeas} />}
     </div>

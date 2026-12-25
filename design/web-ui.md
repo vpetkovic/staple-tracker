@@ -236,8 +236,8 @@ was voided (`/api/issues?voided=1`, `/api/plan?voided=1`), each with its badge a
 which record and why. A section and not rows among the rest: a voided record has no place in a
 status, a count or an order, and nothing under the section reads its rows. It is one answer for the
 whole page, never saved (`lib/show-voided.ts`), and only a read, so no experiment gates it. A phone's
-header row is full, so there it is the last row of the Filter menu, of Features' ⋯, or of the list
-of Features on All workspaces. A row voided on one device while another worked on it stays in the
+header row is full, so there it is the last row of the Filter menu, beside Plan's open filter, the last row of
+Features' ⋯, or of the list of Features on All workspaces. A row voided on one device while another worked on it stays in the
 list and wears the badge.
 
 **Mine | All** (`components/members/MineToggle.tsx`) is drawn only when Mine

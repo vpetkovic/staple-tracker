@@ -6,7 +6,9 @@
  * delivery (an exploration link is not the horizon's work), and so is a plain epic a person
  * scheduled on it.
  * Moving a record moves its work; unscheduling removes it; a member a person put in a
- * milestone by hand (`milestone_members`) stays where it was put and wins over the plan.
+ * milestone by hand (`milestone_members`) stays where it was put and wins over the plan. A voided
+ * record places nothing: a void takes it off its horizon, and one another device scheduled
+ * meanwhile puts neither itself nor what it links there.
  *
  * `plan_members` holds the result on this device. It is rebuilt by one deterministic function of
  * synchronized facts (the records' horizon, rank, kind and links, and which issues exist), so
@@ -19,6 +21,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { MILESTONE_KIND } from "./milestones.js";
 import { IDEA_KIND, PROMOTED_KIND } from "./plan.js";
 import { stmt } from "./db.js";
+import { visibleSql } from "./visibility.js";
 
 interface RecordRow {
   id: string;
@@ -52,7 +55,7 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
   const horizons = new Set((db.prepare(`SELECT id FROM issues WHERE ${LISTED_HORIZON}`).all() as Array<{ id: string }>).map((row) => row.id));
   if (horizons.size === 0) return [];
   const records = (
-    stmt(db, `SELECT id, kind, plan_maturity, plan_horizon_id, plan_rank FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id IS NOT NULL`)
+    stmt(db, `SELECT id, kind, plan_maturity, plan_horizon_id, plan_rank FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id IS NOT NULL AND ${visibleSql(db)}`)
       .all() as unknown as RecordRow[]
   )
     .filter((row) => horizons.has(row.plan_horizon_id))

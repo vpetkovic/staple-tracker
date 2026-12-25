@@ -15,6 +15,7 @@ import { readWorkspaceRows } from "../src/core/analytics/rows.js";
 import { openDb } from "../src/core/db.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { rebuildPlanMembers } from "../src/core/plan-members.js";
 import type { IdeaView, PlanStore, PlanView } from "../src/core/plan-store.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
 
@@ -127,6 +128,17 @@ describe("the plan's records", () => {
     expect(plan.block(other.id, keep.id, "alice").blockedBy).toEqual([keep.id]);
   });
 
+  it("waits for the record a dependency names by a key a voided one leads with too", () => {
+    const wrong = idea("R1 Payments, again");
+    const right = idea("R1 Payments");
+    const waits = plan.capture({ title: "Waits", maturity: "shaped", horizon: horizonNamed("Now").id, plan: { ...READY_PLAN, dependencies: ["R1"] } }, VP, PERSON);
+    // A key two records share names neither.
+    expect(viewOf(waits.id).dependsOn).toEqual([]);
+    voidedElsewhere(wrong.id);
+    expect(viewOf(waits.id).dependsOn).toEqual([right.id]);
+    expect(horizonNamed("Now").planSteps).toMatchObject([{ need: "wait", waitingOn: { records: [{ id: right.id }] } }]);
+  });
+
   it("reads an idea filed under a voided one as under the nearest that stands, held by that and not by it", () => {
     const now = horizonNamed("Now").id;
     const top = idea("Top", { horizon: now });
@@ -204,7 +216,11 @@ describe("horizons and epics", () => {
     store.milestones().addMember(now, hand.id, {}, "alice");
     expect(read()).toMatchObject({ memberCount: 2, ideaCount: 3 });
     expect(horizonNamed("Now").actions.some((action) => action.id === "remove")).toBe(false);
+    // Open work linked to it, which that record alone put there.
+    plan.adopt(built.id, task("Open work").id, "alice");
     for (const id of [wrong.id, store.getIssue(epic).id, hand.id]) voidedElsewhere(id);
+    // As a pull does.
+    rebuildPlanMembers(store.db);
     expect(read()).toEqual(clean);
     // The horizon a voided record keeps does not hold it here.
     expect(plan.removeHorizon(now, VP, PERSON).horizons.map((horizon) => horizon.name)).not.toContain("Now");
@@ -235,11 +251,13 @@ describe("horizons and epics", () => {
     expect(plan.plainEpicState(top.id)).toBe("started");
     expect(titles(plan.startedFeatures().features)).toEqual(["Top"]);
     voidedElsewhere(wrong.id, doing.id);
+    // Work under what was filed there has begun: the list and the epic's own page leave it to that epic alike.
+    store.checkoutIssue(task("Begun", { parent: inner.id }).id, "bot");
     // The device that voided it derived what is above it again; that arrives with the void.
     store.db.prepare("UPDATE issues SET status = 'backlog', started_at = NULL WHERE id = ?").run(top.id);
-    expect(features()).toEqual([["Top", null, "not_started", 1], ["Filed meanwhile", top.id, "not_started", 1]]);
+    expect(features()).toEqual([["Top", null, "not_started", 1], ["Filed meanwhile", top.id, "started", 1]]);
     expect(plan.plainEpicState(top.id)).toBe("not_started");
-    expect(plan.startedFeatures().features).toEqual([]);
+    expect(titles(plan.startedFeatures().features)).toEqual(["Filed meanwhile"]);
   });
 
   it("lets a person schedule an epic a voided idea still claims", () => {
