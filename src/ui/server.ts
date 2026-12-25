@@ -9,6 +9,7 @@ import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type 
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
 import { allowRound, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
+import { rowFlows, stapleTrail } from "../core/flow-rows.js";
 import { flowsWaiting, flowTickets, flowTrail } from "../core/flow-tickets.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
@@ -5756,6 +5757,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             const milestoneOf = h.store.milestones().queueSeam().milestoneOf;
             const horizons = planningOn ? h.store.plan().horizonsOf(ids, { decoupled: unified }) : new Map<string, null>();
             const milestones = unified ? h.store.milestones().milestonesOf(ids, horizonIds) : null;
+            const flows = rowFlows(h.store);
             return issues.map((issue) => ({
               workspace: h.slug,
               issue,
@@ -5772,6 +5774,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               milestoneId: milestoneOf.get(issue.id) ?? null,
               ...(planningOn ? { horizon: horizons.get(issue.id) ?? null } : {}),
               ...(milestones ? { milestones: milestones.get(issue.id) ?? [] } : {}),
+              // A row with no cue says nothing of a flow.
+              ...(flows.has(issue.id) ? { flow: flows.get(issue.id) } : {}),
             }));
           }),
         );
@@ -7648,7 +7652,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       /** `GET /api/flow/trail?ref=`: what happened to a ticket in its flow, and what comes next. `trail` is null on no flow. */
       if (url.pathname === "/api/flow/trail") {
         const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, { trail: flowTrail(store, url.searchParams.get("ref")?.trim() ?? "") });
+        const ref = url.searchParams.get("ref")?.trim() ?? "";
+        json(res, 200, { trail: flowTrail(store, ref) ?? stapleTrail(store, ref) });
         return;
       }
 
