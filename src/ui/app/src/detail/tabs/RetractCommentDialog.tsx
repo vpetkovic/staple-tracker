@@ -35,7 +35,7 @@ export function RetractCommentDialog({ entry, retraction }: { entry: TimelineEnt
             <span className="line-clamp-3 whitespace-pre-line [overflow-wrap:anywhere]">{entry.body}</span>
           </blockquote>
           {gateMayStand ? (
-            <DetailNotice data-gate-may-stand="" tone="review" title="A review decision may stand on it." detail="This task has been through a review, and the comment does not say whether a decision wrote it. Retracting hides the words; the decision stays." />
+            <DetailNotice data-gate-may-stand="" tone="review" title="It may record a review decision." detail="This task has been through a review, and the comment does not say whether a decision wrote it. Retracting hides the words; the decision stays." />
           ) : null}
           <div className="grid gap-1.5">
             <Label htmlFor={`${id}-reason`}>Reason</Label>
