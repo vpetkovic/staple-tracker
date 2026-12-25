@@ -38,6 +38,7 @@ beforeAll(async () => {
   process.env.STAPLE_HOME = home;
   const { store } = initWorkspace({ global: true, slug: "acme" });
   publishFlow(store);
+  store.setSetting("filters.saved", [{ name: "Mine to approve", address: "?view=tasks&assignee=maya" }]);
   // One finished by each member and one still open, all on the flow.
   for (const [title, who] of [["Card form", "maya"], ["Receipt email", "marko"], ["Refund flow", "maya"]] as const) {
     const { id, identifier } = store.createIssue({ title });
@@ -146,8 +147,16 @@ describe.skipIf(Boolean(reason))("a figure on Analytics › Flows", () => {
       await page.locator('[data-filter-preset="unassigned"]').click();
       await expect.poll(() => address(page).assignee).toBeTruthy();
 
-      await page.getByRole("button", { name: "Queue" }).first().click();
-      await page.getByRole("button", { name: "Tasks" }).first().click();
+      const rail = (name: string) => page.getByRole("button", { name }).first().click();
+      await rail("Queue");
+      await rail("Tasks");
+      await own();
+      // Back to the figure, with what was chosen over it, and from there straight to their own list.
+      await page.goBack();
+      await page.goBack();
+      await strip(page).waitFor();
+      expect(address(page).assignee).toBeTruthy();
+      await rail("Tasks");
       await own();
 
       await openFinished();
@@ -158,6 +167,19 @@ describe.skipIf(Boolean(reason))("a figure on Analytics › Flows", () => {
       const remembered = () => page.evaluate(() => localStorage.getItem("staple:view:v1"));
       await expect.poll(remembered).toContain('"priority":["high"]');
       expect(await remembered()).not.toContain("assignee");
+    });
+  }, 60_000);
+
+  it("gives way to a saved filter opened over it", async () => {
+    await onPage("ws=acme&view=analytics&lens=flows&workspace=acme", async (page) => {
+      await finishedTile(page).click();
+      await strip(page).waitFor();
+      await page.keyboard.press("Control+k");
+      await page.locator("[role=dialog] [role=combobox]").fill("Mine to approve");
+      await page.getByRole("option", { name: /Mine to approve/ }).first().click();
+      await expect.poll(() => address(page)).toMatchObject({ view: "tasks", assignee: "maya" });
+      expect(address(page)).not.toHaveProperty("figure");
+      expect(await strip(page).count()).toBe(0);
     });
   }, 60_000);
 

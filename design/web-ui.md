@@ -1229,10 +1229,15 @@ carry instants out of order, the later is taken to have happened with the one
 before it, and the widget says how many visits that touched. *Waiting now* is as
 of now, whatever the period.
 
-Every figure, bar and column opens its tickets in Tasks through the `ticket`
-filter (`lib/ticket-set.ts`): one value that names the figure and holds the
-identifiers (`ticket=Finished:APP-1.4.9`), so it is one chip and travels in the
-address. The filter menu does not offer it, and *Mine* does not narrow it.
+Every figure, bar and column opens its tickets in Tasks by a link that carries the
+question and not the answer (`lib/figure-link.ts`): `figure=flows?figure=finished&…`
+with the scope, the days, the zone, the flow and the version. Tasks asks
+`GET /api/analytics/flows/tickets`, once per link, so the address is as short for
+thousands of tickets as for one. A strip over the list (`tree/FigureStrip.tsx`) says
+what they are, what was asked and as of when. A flow or version that is gone is
+refused rather than answered with all of them. The list is a visit: it starts with no
+filter, *Mine* does not narrow it, filters chosen over it are held apart from the ones
+a person keeps, and going anywhere, or *My list*, ends it.
 
 **Cost setup** (`CostSetupDialog.tsx`) opens only from the Return lens and is
 full screen on a phone. It holds the two profiles (*Just me*, *A company*), the

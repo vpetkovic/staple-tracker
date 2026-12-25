@@ -191,8 +191,10 @@ Staple's default flow keep no stage history, so they are not counted.
   moved to another version of the flow.
 - **Finished per day:** the finished tickets over time.
 
-Every figure, bar and column opens the tickets behind it in *Tasks*, under a filter
-that holds exactly those. Take the filter's chip off to see the rest again.
+Every figure, bar and column opens the tickets behind it in *Tasks*. A line above the
+list says which tickets they are, for which flow and days, and as of when. Your own
+filters stay as they were: *My list*, or going to another page and back, returns to
+them.
 
 With *All workspaces* chosen, each flow is named with its workspace. When two
 computers whose clocks disagree worked the same ticket, a stay is never counted as
