@@ -589,7 +589,7 @@ export class MilestoneStore {
 
   /** The milestone an issue is in, put there or derived by the plan. */
   private effectiveMembershipOf(issueId: string): { milestone_id: string } | undefined {
-    return this.db.prepare(`SELECT milestone_id FROM ${MILESTONE_MEMBERSHIP} WHERE issue_id = ?`).get(issueId) as { milestone_id: string } | undefined;
+    return this.db.prepare(`SELECT m.milestone_id FROM ${MILESTONE_MEMBERSHIP} m JOIN issues i ON i.id = m.issue_id WHERE m.issue_id = ? AND ${visibleSql(this.db, "i")}`).get(issueId) as { milestone_id: string } | undefined;
   }
 
   private membershipOf(issueId: string): MemberRow | undefined {
@@ -843,13 +843,14 @@ export class MilestoneStore {
    * The milestone axis of each issue, apart from its horizon: every plain milestone the issue or
    * one of its ancestors is a member of (put there or derived), nearest first, each once. A
    * milestone in `horizonIds` is a horizon and is the other axis, so it is never listed, and it
-   * never hides a plain milestone further up. Two reads for any number of ids.
+   * never hides a plain milestone further up. A voided ancestor's membership does not count, and
+   * the walk goes on past it. Two reads for any number of ids.
    */
   milestonesOf(ids: readonly string[], horizonIds: ReadonlySet<string>): Map<string, RowMilestone[]> {
     const out = new Map<string, RowMilestone[]>();
     if (ids.length === 0) return out;
     const memberOf = new Map(
-      (this.store.stmt(`SELECT issue_id, milestone_id FROM ${MILESTONE_MEMBERSHIP}`).all() as Array<{ issue_id: string; milestone_id: string }>)
+      (this.store.stmt(`SELECT m.issue_id, m.milestone_id FROM ${MILESTONE_MEMBERSHIP} m JOIN issues i ON i.id = m.issue_id WHERE ${visibleSql(this.db, "i")}`).all() as Array<{ issue_id: string; milestone_id: string }>)
         .filter((row) => !horizonIds.has(row.milestone_id))
         .map((row) => [row.issue_id, row.milestone_id]),
     );
