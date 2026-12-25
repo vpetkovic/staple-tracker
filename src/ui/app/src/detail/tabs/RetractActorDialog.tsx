@@ -252,6 +252,8 @@ export function RetractActorDialog({ asked, workspace, onClose, onDone }: { aske
   const name = actorLabel(asked.actor);
   const refused = preview !== null && preview.blockers.length > 0;
   const nothing = preview !== null && countOf(preview) === 0;
+  /** What leaving standing would clear; the rest says what it needs. */
+  const free = (preview?.blockers ?? []).filter((entry) => entry.leave).map((entry) => entry.identifier);
 
   return (
     <Dialog open onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
@@ -316,20 +318,23 @@ export function RetractActorDialog({ asked, workspace, onClose, onDone }: { aske
                           <li key={entry.identifier} className="wrap-anywhere">
                             <span className="font-mono text-text-tertiary">{entry.identifier} </span>
                             {entry.title} {entry.problems.join(", ")}
+                            {entry.needs ? <span className="block text-foreground">First: {entry.needs}</span> : null}
                           </li>
                         ))}
                       </ul>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className={cn("justify-self-start", REACH)}
-                        disabled={reading}
-                        onClick={() => setExcept((held) => [...new Set([...held, ...preview.blockers.map((entry) => entry.identifier)])])}
-                        data-retract-leave=""
-                      >
-                        {preview.blockers.length === 1 ? "Leave it standing" : "Leave these standing"}
-                      </Button>
+                      {free.length > 0 ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={cn("h-auto min-h-8 justify-self-start whitespace-normal text-left wrap-anywhere", REACH)}
+                          disabled={reading}
+                          onClick={() => setExcept((held) => [...new Set([...held, ...free])])}
+                          data-retract-leave=""
+                        >
+                          Leave {free.length < preview.blockers.length ? free.join(", ") : free.length === 1 ? "it" : "these"} standing
+                        </Button>
+                      ) : null}
                     </section>
                   ) : null}
                   {nothing ? <p className="m-0 text-body text-text-secondary" data-retract-nothing="">{name} wrote nothing in this window that can be taken back.</p> : null}

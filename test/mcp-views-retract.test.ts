@@ -79,6 +79,17 @@ function mess(bot: string) {
   return { ours, epic, child };
 }
 
+/** A ticket somebody started, which may be left standing, and a rewritten section of an idea dropped since, which may not. */
+function stuckBehind(bot: string) {
+  const plan = store.plan();
+  const { id, number } = plan.capture({ title: "Search", maturity: "exploring", plan: { goal: "Find things" } }, VP, { person: { via: "cli" } });
+  plan.update(id, { plan: { goal: "Lose things" } }, bot, {});
+  const junk = store.createIssue({ title: "Started already", createdBy: bot, allowDuplicate: true });
+  store.checkoutIssue(junk.id, "carol");
+  plan.update(id, { maturity: "dropped" }, VP, { person: { via: "cli" } });
+  return { junk, idea: number! };
+}
+
 const card = async (bot: string, theme: "light" | "dark" = "light") =>
   await renderView(browser!, client, await loadView(client, "retract_actor", { target_actor: bot, since: SINCE, reason: "it misread the brief" }), { theme, width: WIDTH });
 
@@ -136,6 +147,25 @@ describe.skipIf(Boolean(browserSkipReason("mcp-views-retract", { requireUiBundle
       await view.frame.locator('[data-retract="taken"]').waitFor();
       expect([epic, child].some((issue) => store.getIssue(issue.id).voided)).toBe(false);
       expect(store.listComments(ours.id)).toEqual([]);
+    } finally {
+      await view.context.close();
+    }
+  }, 60_000);
+
+  it("offers to leave standing only what that clears, and says what the rest needs", async () => {
+    const { junk, idea } = stuckBehind("mixed");
+    const view = await card("mixed");
+    try {
+      const band = view.frame.locator('[data-retract="refused"]');
+      expect(await band.innerText()).toMatch(new RegExp(`${idea} Search: its document goal cannot be taken back[\\s\\S]*First: change its document goal by hand`));
+      const leave = view.frame.locator('[data-action="leave"]');
+      expect(await leave.innerText()).toBe(`Leave ${junk.identifier} standing`);
+      await leave.click();
+      await leave.waitFor({ state: "detached" });
+      // Only what leaving would not clear is left, and there is no button that goes nowhere.
+      expect(await band.innerText()).toContain("Search");
+      expect(await band.innerText()).not.toContain(junk.identifier);
+      expect((await view.record()).toolCalls).toEqual(["retract_actor"]);
     } finally {
       await view.context.close();
     }

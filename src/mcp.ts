@@ -3127,7 +3127,7 @@ const retractWindowShape = {
   target_actor: z.string().describe("Whose work to take back: the name on it, exactly (an agent's STAPLE_AGENT, or a person's). Not who is asking"),
   since: z.string().describe("The start of the window: an ISO-8601 instant with a zone, or a duration back from now (90m, 2h, 3d)"),
   until: z.string().optional().describe("Its end, the same way. Left out, everything since"),
-  except: z.array(refSchema).optional().describe("Records to leave standing, as when one in preview.blockers cannot be settled. What is above one stands with it"),
+  except: z.array(refSchema).optional().describe("Records to leave standing, as when one in preview.blockers with `leave: true` cannot be settled. What is above one stands with it, and so does the whole scaffold that made one"),
 };
 const retractReasonSchema = z.string().describe("What was wrong with the work. Required; the person reads it, and may change it, before they confirm");
 
@@ -3151,13 +3151,23 @@ server.registerTool(
   "retract_actor",
   {
     description:
-      "Propose taking back everything one actor wrote in a time window, as when an agent misread its brief and left a trail: the records it created are voided, the scaffolds it confirmed undone, its comments retracted, and its documents put back to what they said before. This call writes NOTHING: it answers each item with its inverse, what stays and why (`preview.left`), what it changed that nothing reverses (`preview.changes`, with how far this device can see) and, in `preview.blockers`, every record in the way (claimed, started, done, gated, on a branch or linked to an external issue or pull request). It is all or none; name in `except` the records to leave standing. Only the person takes it back: a host with MCP Apps draws a card with your reason and the button; in any other host tell them to do it from the actor's name on a ticket's Activity tab in the web UI or with the command in the text. For one mistake, take back that one instead: retract_comment, revert_document, void_issue, unscaffold_idea.",
+      "Propose taking back everything one actor wrote in a time window, as when an agent misread its brief and left a trail: the records it created are voided, the scaffolds it confirmed undone, its comments retracted, and its documents put back to what they said before. This call writes NOTHING: it answers each item with its inverse, what stays and why (`preview.left`), what it changed that nothing reverses (`preview.changes`, with how far this device can see) and, in `preview.blockers`, every record in the way (claimed, started, done, gated, on a branch or linked to an external issue or pull request). It is all or none; name in `except` the records to leave standing, which clears those with `leave: true`, and tell the person what the others need (`needs`). Only the person takes it back: a host with MCP Apps draws a card with your reason and the button; in any other host tell them to do it from the actor's name on a ticket's Activity tab in the web UI or with the command in the text. For one mistake, take back that one instead: retract_comment, revert_document, void_issue, unscaffold_idea.",
     inputSchema: { ...retractWindowShape, reason: retractReasonSchema, ws: wsSchema },
     outputSchema: {
       reason: z.string(),
       preview: z.object({
         ...actorRetractionShape,
-        blockers: z.array(z.object({ identifier: z.string(), title: z.string(), problems: z.array(z.string()) })).describe("What is in the way, by record; [] when the person may take it back"),
+        blockers: z
+          .array(
+            z.object({
+              identifier: z.string(),
+              title: z.string(),
+              problems: z.array(z.string()),
+              leave: z.boolean().describe("Naming it in `except` clears it"),
+              needs: z.string().nullable().describe("What has to happen first when naming it in `except` would not do; tell the person"),
+            }),
+          )
+          .describe("What is in the way, by record; [] when the person may take it back"),
         fingerprint: z.string().describe("Names this preview: the confirmation is refused if anything in it changed since"),
       }),
       person: z.string().nullable().describe("The person on this machine (config humanName) it is recorded under; null when unset, and then it is refused"),

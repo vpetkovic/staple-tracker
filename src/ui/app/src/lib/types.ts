@@ -356,7 +356,8 @@ export interface ActorRetraction {
 
 /** What `POST /api/retract-actor/preview` answers. */
 export interface ActorRetractionPreview extends ActorRetraction {
-  blockers: VoidPreview["blockers"];
+  /** `leave`: leaving it standing clears it. Else `needs` is what has to happen first. */
+  blockers: Array<VoidPreview["blockers"][number] & { leave: boolean; needs: string | null }>;
   fingerprint: string;
 }
 

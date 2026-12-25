@@ -127,6 +127,36 @@ describe.skipIf(Boolean(reason))("an actor's name on Activity", () => {
     }, 60_000);
   }
 
+  it("offers to leave standing only what that clears, and says what the rest needs", async () => {
+    flag(true);
+    const { ours, junk, started } = mess("mixed");
+    const plan = store.plan();
+    const { id } = plan.capture({ title: "Search", maturity: "exploring", plan: { goal: "Find things" } }, PERSON, { person: { via: "cli" } });
+    plan.update(id, { plan: { goal: "Lose things" } }, "mixed", {});
+    plan.update(id, { maturity: "dropped" }, PERSON, { person: { via: "cli" } });
+    store.checkoutIssue(started.id, "carol");
+    const { page, close } = await activity(ours.identifier, { width: 390, height: 844 });
+    try {
+      await page.locator('[data-timeline-kind="comment"] [data-actor-menu="mixed"]').click();
+      await page.getByRole("menuitem", { name: "Retract their work…" }).click();
+      const blockers = page.locator("[data-retract-blockers]");
+      await blockers.waitFor();
+      expect(await blockers.innerText()).toContain("First: change its document goal by hand");
+      const leave = page.locator("[data-retract-leave]");
+      expect(await leave.innerText()).toBe(`Leave ${started.identifier} standing`);
+      await leave.click();
+      await leave.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.querySelector("[data-retract-blockers]")?.closest("[aria-busy]")?.getAttribute("aria-busy") === "false");
+      expect(await blockers.innerText()).toContain("Search");
+      expect(await blockers.innerText()).not.toContain(started.identifier);
+      expect(await page.locator("[data-retract-except]").innerText()).toContain(started.identifier);
+      expect(await page.locator("[data-retract-confirm]").count()).toBe(0);
+      expect(store.getIssue(junk.id).voided).toBeFalsy();
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
   it("reads the window again as its fields change, and says when it holds nothing", async () => {
     flag(true);
     const { ours } = mess("windowed");

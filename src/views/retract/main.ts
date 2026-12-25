@@ -39,7 +39,7 @@ interface Shared {
 
 interface Proposed extends Shared {
   kind: "proposed";
-  blockers: Array<Named & { problems: string[] }>;
+  blockers: Array<Named & { problems: string[]; leave?: boolean; needs?: string | null }>;
   fingerprint: string;
   person: string | null;
 }
@@ -201,16 +201,19 @@ function proposedBody(data: Proposed, host: ViewHost): Array<HTMLElement | null>
     return [h("section", { class: "view-band", "data-retract": "nothing", "aria-label": "Nothing to take back" }, h("p", { class: "view-band-line" }, icon("check"), h("span", {}, "They wrote nothing in this window that can be taken back."))), ...items(data, false)];
   }
   if (data.blockers.length > 0) {
-    const leave = h("button", { class: "view-button", type: "button", "data-action": "leave" }, state.busy ? "Reading it again…" : data.blockers.length === 1 ? "Leave it standing" : "Leave these standing");
+    // Only what standing would clear: the rest says what it needs.
+    const free = data.blockers.filter((entry) => entry.leave === true).map((entry) => entry.identifier);
+    const which = free.length < data.blockers.length ? free.join(", ") : free.length === 1 ? "it" : "these";
+    const leave = h("button", { class: "view-button", type: "button", "data-action": "leave" }, state.busy ? "Reading it again…" : `Leave ${which} standing`);
     leave.disabled = state.busy;
-    leave.addEventListener("click", () => void previewAgain(host, data, [...new Set([...data.except, ...data.blockers.map((entry) => entry.identifier)])]));
+    leave.addEventListener("click", () => void previewAgain(host, data, [...new Set([...data.except, ...free])]));
     return [
       h(
         "section",
         { class: "view-band", "data-retract": "refused", "aria-label": "Why it cannot be taken back" },
         h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "This cannot be taken back yet."), " It is all or none, and these are in the way:")),
-        h("ul", { class: "retract-list" }, ...data.blockers.map((entry) => line(entry, `${entry.title}: ${entry.problems.join(", ")}`))),
-        h("div", { class: "view-buttons" }, leave),
+        h("ul", { class: "retract-list" }, ...data.blockers.map((entry) => line(entry, `${entry.title}: ${entry.problems.join(", ")}`, entry.needs ? h("div", { class: "view-muted", "data-needs": "" }, `First: ${entry.needs}`) : null))),
+        free.length > 0 ? h("div", { class: "view-buttons" }, leave) : null,
       ),
       ...items(data, false),
     ];
