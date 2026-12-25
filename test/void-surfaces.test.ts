@@ -51,6 +51,8 @@ function mistake() {
   return { epic, child, waits };
 }
 
+const previousHome = process.env.STAPLE_HOME;
+
 beforeAll(async () => {
   home = mkdtempSync(join(tmpdir(), "staple-void-surfaces-home-"));
   emptyDir = mkdtempSync(join(tmpdir(), "staple-void-surfaces-cwd-"));
@@ -68,6 +70,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await mcp?.close();
   ui?.close();
+  if (previousHome === undefined) delete process.env.STAPLE_HOME;
+  else process.env.STAPLE_HOME = previousHome;
   rmSync(home, { recursive: true, force: true });
   rmSync(emptyDir, { recursive: true, force: true });
 });
