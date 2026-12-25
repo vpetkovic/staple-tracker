@@ -172,7 +172,7 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 /* The cue as a control: its box is the row's, its hit area a finger's. */
 .staple-flow-cue-button { position: relative; display: inline-flex; min-height: 0; height: 20px; align-items: center; margin: 0 -4px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; }
 .staple-flow-cue-button:is(:hover, [data-state="open"]) { background: var(--surface-hover); }
-.staple-flow-cue-button:is(:hover, [data-state="open"]) .staple-flow-cue-name { color: var(--foreground); }
+.staple-flow-cue-button:is(:hover, [data-state="open"]) .staple-flow-cue:not([data-state="needs_you"]) .staple-flow-cue-name { color: var(--foreground); }
 .staple-flow-cue-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 @media (pointer: coarse) {
   .staple-flow-cue-button::before { position: absolute; inset: -12px 0; min-width: 44px; content: ""; }
