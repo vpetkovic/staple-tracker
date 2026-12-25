@@ -111,6 +111,7 @@
  * reach for no gain.
  */
 import { trackedFields } from "./narration.js";
+import { releaseWithheldEvents } from "./withheld-events.js";
 import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
 import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
@@ -1735,6 +1736,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     settleOpenFor(db, conflict.entity, conflict.entityId, conflict.field, at, actor, chosen);
     settleRiders(db, conflict.entity, conflict.entityId, conflict.field, at, actor, companions);
     forgetClosedEntries(db);
+    releaseWithheldEvents(db);
     if (resolution !== null) settleAttemptEnds(db, conflict, request.choice === "local" ? "local" : sameValue(chosen, conflict.localValue) ? "local" : sameValue(chosen, conflict.remoteValue) ? "remote" : null, actor);
 
     /**
@@ -2052,6 +2054,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
   settleOpenFor(db, entity, targetId, field, at, resolvedBy, value);
   settleRiders(db, entity, targetId, field, at, resolvedBy, companions);
   forgetClosedEntries(db);
+  releaseWithheldEvents(db);
   return true;
 }
 

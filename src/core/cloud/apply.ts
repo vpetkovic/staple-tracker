@@ -72,7 +72,7 @@ import { applyExternal } from "./apply-external.js";
 import { applyVerdict } from "./apply-verdicts.js";
 import { applyAttachment } from "./apply-attachments.js";
 import { writeEventRow } from "../event-row.js";
-import { placeRevision, sameRevision, summaryAt } from "./revision-placement.js";
+import { placeRevision, sameRevision, summaryAt, writtenAs } from "./revision-placement.js";
 import {
   isDefined,
   recordRemovalTarget,
@@ -2096,10 +2096,40 @@ function placeOwnAgain(
     const moved = { ...row, revision: at.revision, changeSummary: summaryAt(row.changeSummary, own.claimed, at.revision) };
     insertRevision(db, issueId, key, moved);
     placed.push(moved);
+    renumberOwnEvents(db, issueId, key, row, at.revision);
     if (at.revision !== row.revision) {
       oweSettlement(db, { entity: "documentRevision", entityId: `${issueId}/${key}/${at.revision}`, field: "revision", from: String(row.revision) });
     }
   }
+}
+
+/**
+ * The retraction events this device wrote for a revision of its own, naming the number the log
+ * placed it at. The number was provisional when the event was written, as the revision's was,
+ * and left alone the event named somebody else's live text as the retracted one. Every other
+ * device writes the event under the number it placed the revision at (`heldRevision`), so the
+ * operation that sends the revision again (`claims.ts`) carries none: it would be a second.
+ */
+function renumberOwnEvents(db: DatabaseSync, issueId: string, key: string, row: HeldRevision, revision: number): void {
+  db.prepare(
+    `UPDATE events SET payload = json_set(payload, '$.revision', ?)
+      WHERE issue_id = ? AND kind IN ('document_reverted', 'document_retracted', 'retraction_restored')
+        AND created_at = ? AND origin_seq IS NULL
+        AND json_extract(payload, '$.key') = ? AND json_extract(payload, '$.revision') IS NOT ?`,
+  ).run(revision, issueId, row.createdAt, key, revision);
+}
+
+/**
+ * The revision an applied `documentRevision` operation ended up as: where the log placed it, or
+ * the one it was the same as (`placeRevision`). Null when this device holds neither.
+ */
+export function heldRevision(db: DatabaseSync, payload: Record<string, unknown>): { revision: number; retracted: boolean } | null {
+  const { issueId, key, revision } = payload;
+  if (typeof issueId !== "string" || typeof key !== "string" || typeof revision !== "number") return null;
+  const floor = Math.min(revision, writtenAs(payload.changeSummary) ?? revision);
+  const same = heldRevisions(db, issueId, key).filter((row) => row.revision >= floor && sameRevision(row, payload));
+  const held = same.find((row) => row.createdAt === payload.createdAt) ?? same[0];
+  return held === undefined ? null : { revision: held.revision, retracted: held.retracted === 1 };
 }
 
 /** A snapshot's revision: at the number the log settled on (`read`, `hydrate.ts`). */
@@ -2117,6 +2147,8 @@ function placeFromSnapshot(
   const settledHere = (revision: number): boolean => settledInRead(db, read, issueId, key, revision);
   const atNumber = rows.find((row) => row.revision === incoming.revision);
   if (atNumber !== undefined && isRevision(atNumber, incoming, later(atNumber))) {
+    // Set aside to this number a moment ago, its event still names the one it was written as.
+    renumberOwnEvents(db, issueId, key, atNumber, incoming.revision);
     if (!later(atNumber)) takeLogFields(db, issueId, key, incoming.revision, input);
     /**
      * This device's own, which the log has not reached, keeps its own fields — but its summary
@@ -2139,6 +2171,7 @@ function placeFromSnapshot(
     return;
   }
   db.prepare("UPDATE document_revisions SET revision = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.revision, issueId, key, held.revision);
+  renumberOwnEvents(db, issueId, key, held, incoming.revision);
   if (!later(held)) takeLogFields(db, issueId, key, incoming.revision, input);
   // Moved to where the log placed this device's own, it says so, as above.
   else db.prepare("UPDATE document_revisions SET change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.changeSummary, issueId, key, incoming.revision);
