@@ -185,9 +185,12 @@ Each record is stamped with who wrote it, as far as its environment says:
   no review counts as independent for want of it.
 
 Both are hashed, and both are null where nothing is found. A sub-agent shares its parent's session
-and program, so its review carries the same stamp as the work and is no independent review. Two
-reviewers count as apart only when both parts are known and both differ, so two Codex threads
-served by one Codex program do not.
+and program, so its review carries the same stamp as the work and is no independent review.
+
+Two writers are the same when either part matches, and apart only when both parts are known and
+differ. Codex is the exception, because one Codex program can serve several threads and gives each
+root thread a session its sub-agents share (`sharedSession`). Between two such sessions the session
+alone decides, so two root threads in one program are apart.
 
 The stamp is what the agent's own environment reports. It catches an agent taking its own review for
 someone else's by accident. It is not proof of who wrote a record: anyone who can set a variable can

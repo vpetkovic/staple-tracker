@@ -52,6 +52,7 @@ const written = {
   actor: z.string(),
   at: z.string(),
   session: z.string().nullable().describe("The harness session it was written in, as its environment reports it, hashed; null when none is known"),
+  sharedSession: z.boolean().describe("The harness gives this session to every sub-agent under one root, so another session is another agent"),
   process: z.string().nullable().describe("The agent program it was written under, hashed; null when none was found"),
   provider: z.string().nullable(),
   model: z.string().nullable(),

@@ -43,7 +43,12 @@ export interface HookProvider {
   sessionEnv: string | null;
   /** Other names the CLI has exported the same id under. Two that disagree name no session. */
   sessionEnvAliases?: readonly string[];
-  /** The variable with the id a sub-agent shares with the agent that started it, where {@link sessionEnv} is each one's own. */
+  /**
+   * The variable documented to hold one id for a root agent and every sub-agent under it, where
+   * {@link sessionEnv} is each one's own. It settles who wrote a record on its own
+   * (`sessionIndependence`). A CLI without one can give an agent and its tools different ids, so
+   * there the program they run under counts too.
+   */
   rootSessionEnv?: string;
   /** Other names its program runs under besides `name`: an executable, or the npm package it starts from. */
   processNames?: readonly string[];
@@ -93,6 +98,11 @@ export function sessionIdsFromEnv(provider: Pick<HookProvider, "sessionEnv" | "s
 export function rootSessionIdsFromEnv(provider: Pick<HookProvider, "sessionEnv" | "sessionEnvAliases" | "rootSessionEnv">, env: NodeJS.ProcessEnv): string[] {
   const root = envValue(env, provider.rootSessionEnv ?? null);
   return root === null ? sessionIdsFromEnv(provider, env) : [root];
+}
+
+/** Whether the session {@link rootSessionIdsFromEnv} reads for a harness is one its sub-agents share. */
+export function sharesSession(harness: string, env: NodeJS.ProcessEnv): boolean {
+  return envValue(env, providerByHarness(harness)?.rootSessionEnv ?? null) !== null;
 }
 
 /** The one session id `env` carries for a provider, or null. */

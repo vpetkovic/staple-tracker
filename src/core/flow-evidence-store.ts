@@ -92,10 +92,10 @@ function record(store: WorkspaceStore, ref: string, actor: string, source: Stamp
     const issue = store.writeTarget(ref);
     if (issue.kind === "idea") throw new StapleError("validation", "Reviews, checks and findings are recorded on a ticket, and an idea is not one yet.");
     const at = ticketFlowState(store.db, issue.id);
-    const { process, ...session } = sessionStamp(source);
+    const { process, sharedSession, ...session } = sessionStamp(source);
     const { type, data } = content(issue.id);
     const written = addFlowRecord(store, {
-      ...({ type, data: { process, ...data } } as ContentOf<StoredRecord>), issueId: issue.id, ...session,
+      ...({ type, data: { process, sharedSession, ...data } } as ContentOf<StoredRecord>), issueId: issue.id, ...session,
       flowId: at?.flowId ?? null, versionId: at?.flowVersionId ?? null, stage: at?.flowStage ?? null, round: at?.flowRound ?? null,
     }, who);
     return { ref: issue.identifier, ...viewsOf(store.db, [written])[0]! };

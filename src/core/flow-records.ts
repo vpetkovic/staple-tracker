@@ -32,7 +32,8 @@ export const FINDING_DISPOSITIONS = ["fix-here", "blocker", "follow-up", "indepe
 
 /**
  * A review, a piece of evidence or a finding: who recorded it, where in the flow, and what `type`
- * says is in `data`. `data.process` is the agent program it was written under, beside `session`.
+ * says is in `data`. `data.process` and `data.sharedSession` are the rest of its stamp, beside
+ * `session` (`SessionStamp`).
  */
 const record = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
   z.object({
@@ -46,7 +47,7 @@ const record = <T extends string, D extends z.ZodRawShape>(type: T, data: D) =>
     session: id.nullable(),
     provider: id.nullable(),
     model: id.nullable(),
-    data: z.object({ process: id.nullable().optional(), ...data }),
+    data: z.object({ process: id.nullable().optional(), sharedSession: z.boolean().optional(), ...data }),
     at: instant,
   });
 
@@ -233,7 +234,7 @@ export function insertFlowRow<E extends FlowEntity>(db: DatabaseSync, entity: E,
  */
 export function writeRecordEvent(db: DatabaseSync, recordId: string, record: FlowPayload<"flowRecord">, originDevice: string | null): void {
   const { identifier } = stmt(db, "SELECT identifier FROM issues WHERE id = ?").get(record.issueId) as { identifier: string };
-  const { process: _process, command: _command, summary: _summary, note: _note, ...facts } = record.data as Record<string, unknown>;
+  const { process: _process, sharedSession: _shared, command: _command, summary: _summary, note: _note, ...facts } = record.data as Record<string, unknown>;
   writeEventRow(db, {
     kind: `${record.type}_recorded`, issueId: record.issueId, actor: record.actor, payload: { identifier, recordId, ...facts },
     dedupKey: `flow_record:${recordId}`, createdAt: record.at, originDevice,

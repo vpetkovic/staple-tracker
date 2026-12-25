@@ -11,7 +11,7 @@ import { flowRecords, flowRecordsPage, type FINDING_DISPOSITIONS, type FlowPaylo
 export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
 export type FlowFindingDisposition = (typeof FINDING_DISPOSITIONS)[number];
 
-/** What every record says besides its own content. `session` and `process` are its stamp (`SessionStamp`). */
+/** What every record says besides its own content. `session`, `sharedSession` and `process` are its stamp (`SessionStamp`). */
 interface Written {
   id: string;
   /** `comment`: read from a `review:` or `finding:` comment, which states none of the fields it leaves null. */
@@ -19,6 +19,7 @@ interface Written {
   actor: string;
   at: string;
   session: string | null;
+  sharedSession: boolean;
   process: string | null;
   provider: string | null;
   model: string | null;
@@ -89,7 +90,7 @@ export function flowReviewRecords(db: DatabaseSync, issueId: string, since = "")
     const note = rest!.trim() || null;
     const written: Written = {
       id: comment.id, source: "comment", actor: comment.author, at: comment.at,
-      session: null, process: null, provider: null, model: null, flowId: null, versionId: null, stage: null, round: null,
+      session: null, sharedSession: false, process: null, provider: null, model: null, flowId: null, versionId: null, stage: null, round: null,
     };
     if (kind.toLowerCase() === "review") reviews.push({ ...written, reviewer: comment.author, verdict: null, findings: null, note });
     else findings.push({ ...written, reviewId: null, number: null, disposition: statedDisposition(rest!), ticket: null, note });
@@ -134,24 +135,37 @@ export function statedDisposition(text: string): FlowFindingDisposition | null {
 }
 
 /** The stamp independence is judged by (`SessionStamp`): a record is one, and `stageStamp` reads a stage entry's. */
-export type WriterStamp = Readonly<Pick<Written, "session" | "process">>;
+export type WriterStamp = Readonly<Pick<Written, "session" | "sharedSession" | "process">>;
 
-/** A stage entry's stamp. An entry has no column for the program, so its writer puts it in `detail.process`. */
+/** A stage entry's stamp. An entry has a column for the session alone, so its writer puts the rest in `detail.process` and `detail.sharedSession`. */
 export const stageStamp = ({ session, detail }: Pick<FlowPayload<"flowStage">, "session" | "detail">): WriterStamp =>
-  ({ session, process: typeof detail?.process === "string" ? detail.process : null });
+  ({ session, sharedSession: detail?.sharedSession === true, process: typeof detail?.process === "string" ? detail.process : null });
+
+type Independence = "independent" | "same" | "unverified";
+
+/**
+ * Two writers. One session is one agent. Two sessions are two agents where the harness shares a
+ * session among all of an agent's own (Codex), even when one program runs both. Anywhere else an
+ * agent's session id can change under it (Claude Code's `/clear`), so one program is one agent too,
+ * and telling two apart needs the program on both sides.
+ */
+function compared(one: WriterStamp, other: WriterStamp): Independence {
+  if (one.session !== null && one.session === other.session) return "same";
+  if (one.sharedSession && other.sharedSession) return "independent";
+  if (one.process !== null && one.process === other.process) return "same";
+  return [one, other].every(({ session, process }) => session !== null && process !== null) ? "independent" : "unverified";
+}
 
 /**
  * Whether a review was written apart from the work. `worked` holds the stamp of everyone who did
- * it. `same` when either the session or the agent program matches one of them: a sub-agent writes
- * under its parent's, and a session whose id was replaced still runs in the program it ran in.
- * `independent` only when both are known on every side and none match, and `unverified` otherwise.
- * It rests on what each harness reported about itself, so it catches an accident, not a lie.
+ * it: `same` when the review matches any of them, `independent` only when it is told apart from
+ * all of them, and `unverified` otherwise. It rests on what each harness reported about itself, so
+ * it catches an accident, not a lie.
  */
-export function sessionIndependence(review: WriterStamp, worked: readonly WriterStamp[]): "independent" | "same" | "unverified" {
-  const matches = (one: string | null, other: string | null) => one !== null && one === other;
-  if (worked.some((each) => matches(each.session, review.session) || matches(each.process, review.process))) return "same";
-  const known = [review, ...worked].every(({ session, process }) => session !== null && process !== null);
-  return known && worked.length > 0 ? "independent" : "unverified";
+export function sessionIndependence(review: WriterStamp, worked: readonly WriterStamp[]): Independence {
+  const found = worked.map((each) => compared(review, each));
+  if (found.includes("same")) return "same";
+  return found.length === 0 || found.includes("unverified") ? "unverified" : "independent";
 }
 
 function sorted(stored: readonly StoredRecord[], views: readonly TicketRecord[]): TicketRecords {
@@ -167,7 +181,7 @@ export function viewsOf(db: DatabaseSync, stored: ReadonlyArray<WithId<StoredRec
       .all(JSON.stringify(filed)) as Array<{ id: string; identifier: string }>).map(({ id, identifier }) => [id, identifier]),
   );
   return stored.map(({ issueId: _, type, data, ...written }) => {
-    const base = { source: "record" as const, process: null, ...written, ...data };
+    const base = { source: "record" as const, sharedSession: false, process: null, ...written, ...data };
     // A ticket this device does not hold yet still says it was filed.
     return type === "finding" && "ticket" in base && base.ticket !== null ? { ...base, ticket: numbers.get(base.ticket) ?? base.ticket } : base;
   }) as TicketRecord[];

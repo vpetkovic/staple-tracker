@@ -13,7 +13,7 @@
 import { agentName, bridgeIdentity } from "./acp.js";
 import { harnessProcessRef } from "./harness-process.js";
 import { withSessionLock } from "./hook-pairing.js";
-import { HOOK_PROVIDERS, rootSessionIdsFromEnv, sessionIdsFromEnv } from "./run-hook-providers.js";
+import { HOOK_PROVIDERS, rootSessionIdsFromEnv, sessionIdsFromEnv, sharesSession } from "./run-hook-providers.js";
 import type { WorkspaceStore } from "./store.js";
 import { HARNESS_PROVIDER, observedBinding, type AttemptOptions } from "./telemetry/attempts.js";
 import { latestSessionOf } from "./telemetry/attempt-records.js";
@@ -74,6 +74,8 @@ const MODEL_PROVIDER = new Map([...HARNESS_PROVIDER, ["gemini", "google"]]);
 export interface SessionStamp {
   /** The harness session, hashed; null when none is known, and then so are `provider` and `model`. */
   session: string | null;
+  /** Whether the harness gives that session to every sub-agent under one root (`rootSessionEnv`), so another session is another agent. */
+  sharedSession: boolean;
   /** The agent program it ran under on its machine, hashed (`harness-process.ts`); null when none was found. */
   process: string | null;
   provider: string | null;
@@ -85,10 +87,11 @@ export function sessionStamp({ clientName, env = process.env, process: program =
   const client = agentName(clientName);
   const exported = envSessionIdentity(env, rootSessionIdsFromEnv);
   // An MCP client that names itself another agent did not export these variables.
-  const session = bridgeIdentity(env) ?? (client === undefined || client === exported?.harness ? exported : undefined);
-  if (session === undefined) return { session: null, process: program, provider: null, model: null };
+  const bridge = bridgeIdentity(env);
+  const session = bridge ?? (client === undefined || client === exported?.harness ? exported : undefined);
+  if (session === undefined) return { session: null, sharedSession: false, process: program, provider: null, model: null };
   const { harness, sessionRef, provider, model } = session;
-  return { session: sessionRef, process: program, provider: provider ?? MODEL_PROVIDER.get(harness) ?? null, model: model ?? null };
+  return { session: sessionRef, sharedSession: !bridge && sharesSession(harness, env), process: program, provider: provider ?? MODEL_PROVIDER.get(harness) ?? null, model: model ?? null };
 }
 
 /** `process`: the agent program to stamp, in place of the one this process runs under. */

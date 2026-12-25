@@ -131,7 +131,7 @@ describe("the session a record is stamped with", () => {
   });
 
   it("is null when none is known, and then so are its provider and model", () => {
-    const unknown = { session: null, process: "program", provider: null, model: null };
+    const unknown = { session: null, sharedSession: false, process: "program", provider: null, model: null };
     expect(review({}, "reviewer", { env: {}, process: "program" })).toMatchObject(unknown);
     // The client names itself Codex, inside a shell that belongs to Claude Code: neither is the writer for certain.
     expect(sessionStamp({ ...claude(), clientName: "codex-mcp-client" })).toEqual(unknown);
@@ -156,6 +156,9 @@ describe("the session a record is stamped with", () => {
         writeFileSync(join(home, "acp", key), JSON.stringify({ ...acp, account }));
         expect(review({}, "reviewer", { env, process: null })).toMatchObject({ session: acp.sessionRef, provider: "google", model: "gemini-3" });
       }
+      // The bridge's id is its own, not the one the Codex it starts shares with its sub-agents.
+      writeFileSync(join(home, "acp", key), JSON.stringify({ ...acp, harness: "codex" }));
+      expect(sessionStamp({ env: { STAPLE_HOME: home, STAPLE_ACP_LINK: key, CODEX_SESSION_ID: RAW }, process: null })).toMatchObject({ session: acp.sessionRef, sharedSession: false });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -163,7 +166,7 @@ describe("the session a record is stamped with", () => {
 });
 
 describe("whether a review is independent", () => {
-  const stamp = (session: string | null, process: string | null) => ({ session, process });
+  const stamp = (session: string | null, process: string | null, sharedSession = false) => ({ session, sharedSession, process });
   const built = [stamp("a", "one")];
 
   it("is not for a sub-agent, which shares its parent's environment", () => {
@@ -193,12 +196,47 @@ describe("whether a review is independent", () => {
     ["unverified", stamp("b", "two"), [...built, stamp("c", null)]],
     ["unverified", stamp("b", "two"), [...built, stamp(null, "three")]],
     ["unverified", stamp("b", "two"), []],
+    // A session every sub-agent shares settles it, whatever the program, but only against another of its kind.
+    ["independent", stamp("b", "one", true), [stamp("a", "one", true)]],
+    ["independent", stamp("b", null, true), [stamp("a", null, true)]],
+    ["same", stamp("a", "two", true), [stamp("a", "one", true)]],
+    ["same", stamp("b", "one", true), built],
+    ["same", stamp(null, "one"), [stamp("a", "one", true)]],
+    ["same", stamp("b", "one", true), [stamp("a", "one", true), stamp("c", "one")]],
+    ["unverified", stamp("b", null, true), built],
   ])("reads %s for %j against %j", (expected, one, worked) => {
     expect(sessionIndependence(one, worked)).toBe(expected);
   });
 
+  describe("under one Codex program", () => {
+    const codex = (env: NodeJS.ProcessEnv) => ({ env, process: "app-server" as string | null });
+    const root = (id: string) => codex({ CODEX_THREAD_ID: id, CODEX_SESSION_ID: id });
+    const check = (source: ReturnType<typeof codex>) => recordEvidence(store, ticket.identifier, { command: "npm test", exitCode: 0, summary: "ok" }, "bot", source);
+
+    it("is for another root thread", () => {
+      expect(sessionIndependence(review({}, "reviewer", root("two")), [check(root("one"))])).toBe("independent");
+    });
+
+    it("is not for a descendant, which has a thread of its own and its root's session", () => {
+      const descendant = review({}, "sub-agent", codex({ CODEX_THREAD_ID: "child", CODEX_SESSION_ID: "one" }));
+      expect(sessionIndependence(descendant, [check(root("one"))])).toBe("same");
+    });
+
+    it("is not for another thread when Codex reports the thread alone", () => {
+      const thread = (id: string) => codex({ CODEX_THREAD_ID: id });
+      expect(sessionIndependence(review({}, "reviewer", thread("two")), [check(thread("one"))])).toBe("same");
+      expect(sessionIndependence(review({}, "reviewer", root("two")), [check(thread("one"))])).toBe("same");
+    });
+
+    it("is unverified inside a Claude Code shell, whose variables it inherits", () => {
+      const nested = { env: { CLAUDE_CODE_SESSION_ID: RAW, CODEX_THREAD_ID: "two", CODEX_SESSION_ID: "two" }, process: "codex-exec" };
+      expect(sessionIndependence(review({}, "reviewer", nested), [check(claude())])).toBe("unverified");
+    });
+  });
+
   it("reads a stage entry's stamp from its session and detail", () => {
     expect(stageStamp({ session: "a", detail: { process: "one" } })).toEqual(stamp("a", "one"));
+    expect(stageStamp({ session: "a", detail: { process: "one", sharedSession: true } })).toEqual(stamp("a", "one", true));
     expect(stageStamp({ session: "a", detail: null })).toEqual(stamp("a", null));
   });
 });
@@ -218,7 +256,7 @@ describe("reading", () => {
     const { reviews, evidence, findings } = flowReviewRecords(store.db, ticket.id);
     expect(reviews).toHaveLength(2);
     expect(reviews.find((each) => each.source === "comment")).toEqual({
-      id: said.id, source: "comment", actor: "reviewer", at: said.createdAt, session: null, process: null, provider: null, model: null,
+      id: said.id, source: "comment", actor: "reviewer", at: said.createdAt, session: null, sharedSession: false, process: null, provider: null, model: null,
       flowId: null, versionId: null, stage: null, round: null,
       reviewer: "reviewer", verdict: null, findings: null, note: "two problems, see below",
     });
