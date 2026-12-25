@@ -114,8 +114,10 @@ function Group({ title, of, lines }: { title: string; of: string; lines: Line[] 
 
 /** Everything one reading found, under what becomes of it. The same groups say what was done. */
 function Groups({ found, done = false }: { found: ActorRetraction; done?: boolean }) {
-  const { records, scaffolds, comments, documents, covered, left, changes } = found;
-  const alongside = [covered.comments > 0 ? plural(covered.comments, "comment") : null, covered.documents > 0 ? plural(covered.documents, "document") : null].filter((part) => part !== null).join(" and ");
+  const { records, scaffolds, comments, documents, covered, onTasks, hidden, left, changes } = found;
+  const both = (of: { comments: number; documents: number }) =>
+    [of.comments > 0 ? plural(of.comments, "comment") : null, of.documents > 0 ? plural(of.documents, "document") : null].filter((part) => part !== null).join(" and ");
+  const [alongside, afresh] = [both(covered), both(onTasks)];
   return (
     <>
       <Group
@@ -157,10 +159,20 @@ function Groups({ found, done = false }: { found: ActorRetraction; done?: boolea
         title="Also"
         of="removes"
         lines={[
-          ...(alongside === "" ? [] : [`${alongside} of theirs on what is voided ${done ? "went" : "go"} with it`]),
+          ...(alongside === "" ? [] : [`${alongside} of theirs on what is voided ${done ? "went" : "go"} with it, and come back with it`]),
+          ...(afresh === "" ? [] : [`${afresh} of theirs on the scaffold's tasks ${done ? "went" : "go"} with them and do not come back`]),
           ...found.removes,
           ...scaffolds.flatMap((item) => [...item.removes, ...item.keeps]),
         ].map((text) => ({ key: text, text }))}
+      />
+      <Group
+        title="Also hidden with it"
+        of="hidden"
+        lines={hidden.map((item, at) => ({
+          key: `${item.issueId}/${at}`,
+          identifier: item.identifier,
+          text: `${actorLabel(item.by)}'s ${item.kind} ${item.kind === "comment" ? `“${item.what}”` : item.what}`,
+        }))}
       />
       <Group title="Stays" of="left" lines={left.map((item, at) => ({ key: `${item.issueId}/${at}`, identifier: item.identifier, text: item.what, note: `: ${item.why}` }))} />
       <Group
@@ -276,7 +288,7 @@ export function RetractActorDialog({ asked, workspace, onClose, onDone }: { aske
           <>
             <DialogHeader>
               <DialogTitle>Retract what {name} wrote?</DialogTitle>
-              <DialogDescription>All of it or none: records are voided, scaffolds undone, comments retracted and documents put back. Each can be restored on its own.</DialogDescription>
+              <DialogDescription>All of it or none: records are voided, scaffolds undone, comments retracted and documents put back. Each can be restored on its own; a scaffold is made again instead.</DialogDescription>
             </DialogHeader>
             <form
               className="grid min-w-0 gap-4"

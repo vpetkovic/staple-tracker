@@ -3080,7 +3080,7 @@ const actorRetractionShape = {
   until: z.string().nullable().describe("Its end; null: open"),
   except: z.array(z.string()).describe("The records left standing"),
   counts: z
-    .object({ records: retractCount, voided: retractCount.describe("Every record the voids take, those under them included"), scaffolds: retractCount, comments: retractCount, documents: retractCount, removes: retractCount, left: retractCount })
+    .object({ records: retractCount, voided: retractCount.describe("Every record the voids take, those under them included"), scaffolds: retractCount, comments: retractCount, documents: retractCount, removes: retractCount, hidden: retractCount, left: retractCount })
     .describe(`How many there are of each. A list below holds the first ${RETRACT_LISTED}`),
   records: z
     .array(
@@ -3112,6 +3112,10 @@ const actorRetractionShape = {
     )
     .describe("Documents whose current revision is theirs: put back to the newest revision that is not from the window, or retracted when there is none"),
   covered: z.object({ comments: retractCount, documents: retractCount }).describe("Theirs on what is voided: out of sight with it, and back with it"),
+  onTasks: z.object({ comments: retractCount, documents: retractCount }).describe("Theirs on the tasks of an undone scaffold: gone with them. They do not come back; scaffolding again makes the tasks afresh"),
+  hidden: z
+    .array(z.object({ ...retractItem, kind: z.enum(["comment", "document", "file"]), what: z.string(), by: z.string().nullable(), at: z.string() }))
+    .describe("What somebody else, or they at another time, wrote on the records that go: hidden with them. Tell the person"),
   removes: z.array(z.string()).describe("What the voids take out of the rest of the workspace"),
   left: z.array(z.object({ ...retractItem, what: z.string(), why: z.string() })).describe("What they wrote that stays, each with why"),
   changes: z
@@ -3132,16 +3136,17 @@ const retractWindowShape = {
 const retractReasonSchema = z.string().describe("What was wrong with the work. Required; the person reads it, and may change it, before they confirm");
 
 /** The lists as an answer carries them: the first of each, and how many there are. */
-function listedRetraction<T extends Omit<ActorRetractionPreview, "blockers" | "fingerprint">>({ records, scaffolds, comments, documents, removes, left, changes, ...rest }: T) {
+function listedRetraction<T extends Omit<ActorRetractionPreview, "blockers" | "fingerprint">>({ records, scaffolds, comments, documents, removes, hidden, left, changes, ...rest }: T) {
   const first = <R>(rows: readonly R[]): R[] => rows.slice(0, RETRACT_LISTED);
   return {
     ...rest,
-    counts: { records: records.length, voided: records.reduce((sum, item) => sum + item.records.length, 0), scaffolds: scaffolds.length, comments: comments.length, documents: documents.length, removes: removes.length, left: left.length },
+    counts: { records: records.length, voided: records.reduce((sum, item) => sum + item.records.length, 0), scaffolds: scaffolds.length, comments: comments.length, documents: documents.length, removes: removes.length, hidden: hidden.length, left: left.length },
     records: first(records).map((item) => ({ ...item, size: item.records.length, records: first(item.records), others: first(item.others) })),
     scaffolds: first(scaffolds).map((item) => ({ ...item, size: item.records.length, records: first(item.records) })),
     comments: first(comments),
     documents: first(documents),
     removes: first(removes),
+    hidden: first(hidden),
     left: first(left),
     changes: { ...changes, items: first(changes.items) },
   };

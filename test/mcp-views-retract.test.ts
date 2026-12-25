@@ -24,6 +24,7 @@ import type { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 import { MCP_APPS_EXTENSION, expectPainted, keyboardSweep, loadView, measurePaint, renderView } from "./fixtures/mcp-apps-harness.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
 
 const VP = "Mira Lane";
@@ -147,6 +148,26 @@ describe.skipIf(Boolean(browserSkipReason("mcp-views-retract", { requireUiBundle
       await view.frame.locator('[data-retract="taken"]').waitFor();
       expect([epic, child].some((issue) => store.getIssue(issue.id).voided)).toBe(false);
       expect(store.listComments(ours.id)).toEqual([]);
+    } finally {
+      await view.context.close();
+    }
+  }, 60_000);
+
+  it("says what others wrote is hidden with it, and that what is on a scaffold's tasks is not given back", async () => {
+    const { child } = mess("scaffolder");
+    store.addComment(child.id, "I need this one", "mira", "agent");
+    const plan = store.plan();
+    const { id } = plan.capture({ title: "Checkout", maturity: "shaped", plan: READY_PLAN }, VP, { person: { via: "cli" } });
+    plan.scaffold(id, plan.scaffoldPreview(id).fingerprint, "scaffolder", { person: { via: "cli" } });
+    const view = await card("scaffolder");
+    try {
+      expect(await view.frame.locator('[data-list="hidden"]').innerText()).toContain(`${child.identifier} mira's comment “I need this one”`);
+      expect(await view.frame.locator('[data-list="removes"]').innerText()).toMatch(/of theirs on the scaffold's tasks go with them and do not come back/);
+      expect(await view.frame.locator('[data-retract="proposed"]').innerText()).toContain("a scaffold is made again instead");
+      await view.frame.locator('[data-action="retract"]').click();
+      await view.frame.locator('[data-retract="taken"]').waitFor();
+      expect(await view.frame.locator('[data-retract="taken"]').innerText()).toContain("a scaffold is made again instead");
+      expect(await view.frame.locator('[data-list="removes"]').innerText()).toMatch(/went with them and do not come back/);
     } finally {
       await view.context.close();
     }
