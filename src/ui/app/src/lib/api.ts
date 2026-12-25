@@ -17,6 +17,7 @@ import { replaceUrl } from "./back-to-close";
 import type { FlowDetail, FlowSummary, FlowVersionInfo } from "../../../../core/flow-actions";
 import type { FlowEditorContext } from "../../../../core/flow-editor";
 import type { MovableTicket, MovedTicket, MoveRequest } from "../../../../core/flow-moves";
+import type { FlowTest, LastTest } from "../../../../core/flow-test";
 import type { FlowTicket, FlowTrail } from "../../../../core/flow-tickets";
 import type { FlowsWaiting } from "./flows-waiting";
 import type {
@@ -1260,6 +1261,11 @@ export interface FlowSide { readonly label: string; readonly versionId: string; 
 export const getFlowMoves = (ws: string, flow: string, at: { proposal?: string; scope?: string }, signal?: AbortSignal) =>
   request<FlowMoves>(`/api/flow/moves${qs({ ws, flow, ...at })}`, signal ? { signal } : undefined);
 export interface FlowMoves { readonly revision: string; readonly versionId: string; readonly stages: readonly { readonly id: string; readonly name: string }[]; readonly tickets: readonly MovableTicket[] }
+
+/** What the saved draft would have done with the tickets finished on the flow since then: `30d`, or a date. */
+export const testFlowDraft = (ws: string, flow: string, since: string) => request<FlowTest>(`/api/flow/test${qs({ ws, flow, since })}`);
+/** The last test of the flow's draft on this computer. */
+export const getLastFlowTest = (ws: string, flow: string, signal?: AbortSignal) => request<{ last: LastTest | null }>(`/api/flow/test/last${qs({ ws, flow })}`, signal ? { signal } : undefined);
 
 /** What a person does to a flow. The server records it under their name. */
 const writeFlow = <T = { flow: FlowSummary }>(action: string, body: { ws: string; flow: string } & Record<string, unknown>) => postJson<T>("/api/flow/write", { ...body, action, person: true });

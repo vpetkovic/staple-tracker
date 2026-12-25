@@ -4,7 +4,7 @@
  * gate registered later reads here without a change.
  */
 import { Bot, Box, CircleCheck, CircleDot, CircleX, ScanEye, SquareTerminal, User, type LucideIcon } from "lucide-react";
-import type { FlowTicket, FlowTicketState, TrailStep } from "../../../../../core/flow-tickets";
+import type { FlowTicketState, TrailStep } from "../../../../../core/flow-tickets";
 import { conditionTest } from "../../../../../core/flows/conditions";
 import type { ConditionBlock, Flow, ListItem, OutcomeBlock, StageBlock } from "../../../../../core/flows/model";
 import { flowBlock, REVIEWER_INDEPENDENCE } from "../../../../../core/flows/registry";
@@ -122,8 +122,14 @@ export function stagesPassed(steps: readonly TrailStep[]): ReadonlySet<string> {
   return new Set([...last].flatMap(([stage, line]) => (line === "forward" ? [stage] : [])));
 }
 
+/** What of a step the drawing goes by. */
+export interface WayStep extends Pick<TrailStep, "kind" | "line"> {
+  readonly stage: { readonly id: string };
+  readonly to: { readonly id: string } | null;
+}
+
 /** The lines a ticket has gone along, and the stages it has been at. */
-export function wayTaken(layout: FlowLayout, ticket: FlowTicket, steps: readonly TrailStep[]): { edges: ReadonlySet<string>; stages: ReadonlySet<string> } {
+export function wayTaken(layout: FlowLayout, ticket: { readonly stage: { readonly id: string } }, steps: readonly WayStep[]): { edges: ReadonlySet<string>; stages: ReadonlySet<string> } {
   const edges = new Set<string>();
   const stages = new Set<string>([ticket.stage.id]);
   const first = steps[0]?.stage.id ?? ticket.stage.id;

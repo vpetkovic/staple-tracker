@@ -279,7 +279,7 @@ tokens and cost, which is the CLI's
 
 | Tool | What it does | CLI | Writes |
 |---|---|---|---|
-| `flow_read` | The flows of a workspace. `action`: `list`, `show`, `resolve` (the flow a ticket follows and, once claimed, its stage, round and history), `versions`, `version`, `compare`, `moves` (the active tickets a publish could move) | `staple flow list`, `show`, `versions`, `diff`, `moves` | no |
+| `flow_read` | The flows of a workspace. `action`: `list`, `show`, `resolve` (the flow a ticket follows and, once claimed, its stage, round and history), `versions`, `version`, `compare`, `moves` (the active tickets a publish could move), `test` (what the draft would have done with finished tickets, with `tickets` or `since`) | `staple flow list`, `show`, `versions`, `diff`, `moves`, `test` | no |
 | `flow_write` | `propose` a version with a note, `duplicate` a flow, `draft` or `discard` a draft nobody else holds. `publish`, `restore`, `adopt`, `dismiss`, `scope`, `remove` and `move` are a person's and always refused here. Each ticket in `moves` names the `stateVersion` it was read at | `staple flow propose` (and the rest) | yes |
 
 What a flow is and which one a ticket follows: [Agent flows](cli.md#agent-flows).

@@ -500,6 +500,7 @@ horizons and ideas follow none.
 | `staple flow allow-round <ticket> [-m <note>] --person` | One more round for a ticket at its flow's round cap. |
 | `staple flow versions <flow>` / `diff <flow> [<from> [<to>]]` | What was published, by whom and why; a line diff of two versions, `current`, `draft` or a proposal. |
 | `staple flow moves <flow> [--proposal <id>] [--scope W]` | The active tickets publishing the draft could move to the new version, and the stage each would keep. With no draft, those the published version could take. |
+| `staple flow test <flow> [--tickets <ref,ref>] [--since <30d\|date>]` | What the draft would have done with tickets already finished. See [Test a draft](#test-a-draft). |
 | `staple flow duplicate <flow> [--name N]` | Copy a flow into a new draft. `staple-default` is protected, and this is how to start from it. The copy applies nowhere until it is published. |
 | `staple flow draft <flow> --put <file\|-> --base <revision>` / `discard` | Save the one draft, or drop it. Nobody follows a draft. A stale `--base` is refused with `revision_conflict` (exit 7), and an agent cannot replace a person's draft or another agent's. |
 | `staple flow propose <flow> --put <file\|-> -m <why>` | Suggest a version. Any number wait beside the draft. `--base-version` names the version it changes, when that is not the published one. |
@@ -527,6 +528,29 @@ A move keeps the ticket's stage where the new version has one of that id, and ot
 stage named. `@N` is the number `moves` printed: a ticket that moved since is refused with
 `revision_conflict` (exit 7). Whoever held the ticket as it was moved reads `flowMoved` on it until
 they go on from there or their claim ends. A finished ticket keeps the version it was finished under.
+
+#### Test a draft
+
+`staple flow test <flow>` walks finished tickets through the draft again, from what was recorded of
+them, and puts each in one group:
+
+| Group | What it means |
+|---|---|
+| Would take a different route | The draft sends one of its outcomes elsewhere, starts it elsewhere, or allows another number of rounds. |
+| Would be refused | A gate of the draft was not met when an outcome was accepted, or the draft has no path for it. The gates are named. |
+| Not testable | Nothing recorded says whether a gate was met, or the ticket has no history on this flow. The reason is given, and it never counts as a pass. |
+| Same path | Nothing changes for it. |
+
+A gate is judged from the facts its outcome kept. One the ticket was never held to at that stage can
+still be told where a record is dated: `branch-set`, `plan-present`, `review-recorded`,
+`check-evidence` and `person-decision`. Any other, such as `checks-passing`, is not testable there.
+Conditions ask what the ticket was then. Where that was not kept they ask what it is now, and the
+answer says *current value only*. A stage the ticket never came to is taken to have sent it on.
+
+It takes the tickets finished on the flow in the last 30 days, the newest 200 at most. `--since` takes
+a number of days or a date, and `--tickets` names them instead. It writes nothing to the workspace.
+The last results are kept on this computer and never sync, so *Publish…* in the web UI can say what
+the last test found and whether the draft changed since.
 
 #### The gates of a stage
 

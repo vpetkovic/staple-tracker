@@ -17,7 +17,7 @@ import type { Flow } from "../../../../../core/flows/model";
 import { cn } from "@/lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { columnOf, layoutFlow, placeStage, TERMINAL_SIZE, TOKENS_SHOWN, type EdgeLine, type Box, type LaidEdge, type LaidStage, type Point } from "./flow-layout";
-import { outcomeFacts, iconOf, pathWords, stageFacts, stageLine, wayTaken } from "./flow-words";
+import { outcomeFacts, iconOf, pathWords, stageFacts, stageLine, wayTaken, type WayStep } from "./flow-words";
 import { stateSentence } from "./ticket-words";
 import "@/styles/graph.css";
 import "./flows.css";
@@ -32,6 +32,8 @@ export interface FlowDiagramProps {
   /** A ticket's token is under the pointer or has the focus; null once it is not. `peeked` is the answer: its way is lit instead. */
   onPeek?: (ref: string | null) => void;
   peeked?: { readonly ticket: string; readonly steps: readonly TrailStep[] } | null;
+  /** A way to light that no ticket on the drawing has gone: the one a test says a finished ticket would. */
+  way?: readonly WayStep[] | null;
   /** Only tickets in this state are drawn at full strength. */
   state?: FlowTicketState | null;
   onStage?: (stage: string) => void;
@@ -102,7 +104,7 @@ export function FlowDiagram(props: FlowDiagramProps) {
   return <ReactFlowProvider><Diagram {...props} /></ReactFlowProvider>;
 }
 
-function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null, state = null, onStage, onTicket, covered = 0, added, hint, edit, legible = MIN_ZOOM, className }: FlowDiagramProps) {
+function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null, way: tested = null, state = null, onStage, onTicket, covered = 0, added, hint, edit, legible = MIN_ZOOM, className }: FlowDiagramProps) {
   const marker = `flow${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const at = useMemo(() => {
     const held = new Map<string, FlowTicket[]>();
@@ -117,7 +119,11 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
   const chosen = tickets.find((ticket) => ticket.ref === selected?.ticket) ?? null;
   const under = tickets.find((ticket) => ticket.ref === peeked?.ticket) ?? null;
   const [lit, along] = under ? [under, peeked!.steps] : [chosen, steps];
-  const way = useMemo(() => (lit && along ? wayTaken(layout, lit, along) : null), [layout, lit, along]);
+  const way = useMemo(() => {
+    const last = tested?.at(-1);
+    if (last) return wayTaken(layout, { stage: last.to ?? last.stage }, tested!);
+    return lit && along ? wayTaken(layout, lit, along) : null;
+  }, [layout, lit, along, tested]);
 
   const flags = edit?.flags;
   const outcome = edit?.outcome ?? null;
@@ -138,7 +144,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
 
   const { x, y, width, height } = layout.bounds;
   const open = layout.stages.find(({ id }) => id === (chosen?.stage.id ?? selected?.stage));
-  const { controls, moved } = useFitted({ x, y, width, height }, open ? { ...open, covered } : null, legible, editing ? flow.stages.length : null);
+  const { controls, moved } = useFitted({ x, y, width, height }, open && !tested ? { ...open, covered } : null, legible, editing ? flow.stages.length : null, tested ? covered : 0);
   const latest = useRef(edit);
   latest.current = edit;
   // Pressed again, a line that stands for several outcomes selects the next of them.
@@ -257,18 +263,19 @@ const HANDLES = ({ width, height, role }: LaidStage) => [
 /**
  * The view fitted to the drawing at its own size or smaller, again whenever either changes, until a person
  * moves it. While it is edited it is fitted as that begins and as a stage comes or goes (`stages`), and holds
- * still under everything else.
+ * still under everything else, but for a way to look at with something over the canvas (`clear`, in pixels):
+ * all of it is fitted beside that, and put back once it is gone.
  */
-function useFitted({ x, y, width, height }: Box, kept: (Box & { covered: number }) | null, legible: number, stages: number | null) {
+function useFitted({ x, y, width, height }: Box, kept: (Box & { covered: number }) | null, legible: number, stages: number | null, clear: number) {
   const { setViewport, zoomIn, zoomOut } = useReactFlow();
-  const across = useStore((store) => store.width);
+  const across = useStore((store) => store.width) - clear;
   const down = useStore((store) => store.height);
   const held = useRef(false);
   const covered = kept?.covered ?? 0;
   const keptRight = kept && covered ? kept.x + kept.width : null;
   const [middleX, middleY] = kept ? [kept.x + kept.width / 2, kept.y + kept.height / 2] : [null, null];
   const fit = useCallback(() => {
-    if (!across || !down) return;
+    if (across <= 0 || !down) return;
     held.current = false;
     const whole = Math.min(1, (across - ROOM.x * 2) / width, (down - ROOM.top - ROOM.bottom) / height);
     const zoom = Math.max(MIN_ZOOM, legible, whole);

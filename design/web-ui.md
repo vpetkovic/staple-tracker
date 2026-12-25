@@ -1473,10 +1473,18 @@ still follow the published version. Staple default is duplicated to be edited.
   and closing the tab. A save names the revision it was made from. A draft saved on another device since
   is never written over: reload it, or go on in a copy.
 
+**Testing** (`views/flows/edit/TestResults.tsx`, `use-draft-test.ts`) saves what is unsaved and runs the
+draft against finished tickets (`GET /api/flow/test`, `src/core/flow-test.ts` and `flow-replay.ts`): four
+figures, then the tickets by what would have come of them. The one selected has its way lit on the canvas
+and says why, and the arrow keys walk them. What nothing recorded can tell is *Not testable*, never the
+same path. The server reads through a connection opened read-only. The last results, one for each text of
+the draft, are a file of this computer's (`<staple home>/flow-tests/`), read by `GET /api/flow/test/last`
+and never synced. A result of an earlier text stays, with *Tested before your last 2 changes.*
+
 **Publishing** (`PublishDialog.tsx`) asks for a note, says what changed in words
 (`src/core/flow-changes.ts`) and in the stored form, and lists the active tickets on older versions with
 the stage each would keep. *Move all*, *Choose* or *Move none*; one whose stage is gone needs another
-before the button is live. `flows.offerBulkMove` decides which of them it starts at. The version and its
+before the button is live. `flows.offerBulkMove` decides which of them it starts at. The last test is one line. The version and its
 tickets are one write: a ticket that went on since it was listed stops all of it.
 
 **Versions** is a sheet of the draft and every version. Two of them compare. *Restore* makes an older one
@@ -1487,7 +1495,7 @@ opened. It is reviewed and published, or dismissed with a reason. One made from 
 is opened as a draft instead.
 
 **On a phone** the draft is a list of its stages, and each opens its settings over the whole screen, in
-16px fields.
+16px fields, with the last test in a line.
 
 The page reads `GET /api/flows`, `/api/flow`, `/api/flow/tickets` and `/api/flow/trail`; the mark reads
 `/api/flows/waiting`. A person's decision is `POST /api/flow/record` or `/api/flow/allow-round`, and what
