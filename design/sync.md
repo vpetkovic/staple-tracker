@@ -2918,7 +2918,15 @@ A workspace that defines no flow writes none of this: no entity, and no new key 
 A record's `data` depends on its type: `{ reviewer, verdict: "pass" | "changes", findings, note }`
 for a review, `{ command, exitCode, summary }` for evidence, and `{ reviewId, number, disposition,
 ticket, note }` for a finding, with a disposition of `fix-here`, `blocker`, `follow-up`,
-`independent` or `note-only`. A finding classified again is another record.
+`independent` or `note-only`. A finding classified again is another record. `ticket` is the id of
+the ticket it was filed as, which no renumber changes, and readers show the number it has now.
+`session` is the hashed ref of the harness session that wrote the record
+(`src/core/session-identity.ts`), never the raw id, and null with `provider` and `model` when none
+is known. `data` also carries `process`, the hashed ref of the agent program it ran under
+(`src/core/harness-process.ts`: machine, pid and start time), or null, and
+`sharedSession`, whether the harness gives that session to every sub-agent under one root. A
+`flowStage` entry carries both in `detail`. Independence is judged on the three, all self-reported. Writing a record puts `review_recorded`, `evidence_recorded` or `finding_recorded` on the
+ticket's timeline. A device that applies it writes the same event, keyed and dated by the record.
 
 A create carries every field, with an explicit null for an unused one. A flow is retired, never
 deleted, so there is no tombstone for a late operation to meet.

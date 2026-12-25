@@ -16,9 +16,12 @@ import {
 import {
   addFlowProposal, addFlowRecord, addFlowVersion, addStageEntry, createFlow, decideFlowProposal, setTicketFlow, updateFlow,
 } from "../src/core/flow-store.js";
+import { recordEvidence, recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
+import { flowReviewRecords } from "../src/core/flow-evidence.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { flowVersionId } from "../src/core/flows/version-id.js";
+import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { FLOW_FOLDED, FLOW_OPS, FLOW_TICKET } from "../worker/test/flow-fixture.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { differences, stateOf } from "./fixtures/synchronized-state.js";
@@ -692,6 +695,48 @@ describe("a contested place and the status that goes with it", () => {
     await land(["a", "b"]);
     for (const machine of [a, b]) expect(listConflicts(machine.db).map(({ entity, field }) => `${entity}.${field}`)).toContain("attempt.end");
   }, 60_000);
+});
+
+describe("reviews, checks and findings recorded on two devices", () => {
+  for (const first of ["a", "b"] as const) {
+    it(`read alike everywhere, a device that joins later included, whichever is sent first (${first})`, async () => {
+      const { repo, server, a, b, ticket, flow, version } = await twoDevices();
+      const filed = a.store.createIssue({ title: "Rows are dropped" });
+      await sync(a, b);
+      a.use();
+      const review = recordReview(a.store, ticket.id, { verdict: "changes", reviewer: "security", findings: 1 }, "reviewer", { env: { CODEX_THREAD_ID: "one" }, process: "program" });
+      await sync(...(first === "a" ? [a, b] : []));
+      b.use();
+      recordEvidence(b.store, ticket.id, { command: "npm test", exitCode: 1, summary: "1 failed" }, "bot-b", { env: { CLAUDE_CODE_SESSION_ID: "two" } });
+      if (first === "a") recordFinding(b.store, ticket.id, { review: review.id, number: 1, disposition: "follow-up", ticket: filed.identifier }, "bot-b", { env: {} });
+      a.use();
+      recordFinding(a.store, ticket.id, { review: review.id, number: 1, disposition: "fix-here", note: "Decided on the other device" }, "bot-a", { env: {} });
+      await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
+      const fresh = await expectConverged(a, b);
+
+      const here = flowReviewRecords(a.db, ticket.id);
+      expect(here.reviews).toMatchObject([{ id: review.id, session: sessionRefOf("codex", "one"), process: "program", provider: "openai", flowId: flow.id, versionId: version.versionId, stage: "build", round: 1 }]);
+      expect(here.evidence).toMatchObject([{ actor: "bot-b", session: sessionRefOf("claude_code", "two"), exitCode: 1 }]);
+      expect(here.findings.map(({ disposition, ticket: ref }) => [disposition, ref]).sort()).toEqual(
+        first === "a" ? [["fix-here", null], ["follow-up", filed.identifier]] : [["fix-here", null]],
+      );
+      // Each is on every timeline once, dated by the record.
+      const told = (machine: Machine) => machine.db.prepare("SELECT kind, actor, created_at, origin_device, payload FROM events WHERE kind LIKE '%_recorded' ORDER BY created_at, dedup_key").all();
+      expect(told(a)).toHaveLength(first === "a" ? 4 : 3);
+      const wrote = { reviewer: a, "bot-a": a, "bot-b": b };
+      for (const { actor, origin_device } of told(a) as Array<{ actor: keyof typeof wrote; origin_device: string }>) expect(origin_device, actor).toBe(wrote[actor].deviceId);
+      for (const machine of [b, fresh]) {
+        expect(flowReviewRecords(machine.db, ticket.id)).toEqual(here);
+        // A snapshot does not say which device wrote what it folds.
+        expect(told(machine)).toEqual(told(a).map((event) => (machine === fresh ? { ...event, origin_device: null } : event)));
+      }
+      const records = (entities: readonly SnapshotEntity[]) =>
+        entities.filter(({ entity }) => entity === "flowRecord").map(({ entityId, state }) => ({ id: entityId, ...state })).sort(byId);
+      const tail = records(foldOperations(server.ops.map((op) => ({ ...op, serverTs: 0 }) as unknown as RemoteOperation)));
+      expect(tail).toEqual(records(await snapshotOf(server, repo, `token-${a.deviceId}`)));
+      expect(tail).toEqual(flowRecords(a.db, ticket.id).sort(byId));
+    }, 60_000);
+  }
 });
 
 describe("a workspace with no flow", () => {

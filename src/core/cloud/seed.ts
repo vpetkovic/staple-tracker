@@ -1130,7 +1130,7 @@ function yieldHorizonsToRepository(db: DatabaseSync, index: SurveyIndex, untouch
 /**
  * This device's default horizons the person has done nothing with: still a default name with no
  * date or run mode, and nothing points at one (no idea scheduled on it, no child, member, queue
- * entry, comment or document). Matched by name, whatever the id: one made where the workspace had
+ * entry, comment, document or flow record). Matched by name, whatever the id: one made where the workspace had
  * no repository identity yet took a random id. Its values are setup's, not anybody's choice, so a
  * join gives it up where the repository plans (`yieldHorizonsToRepository`).
  */
@@ -1148,7 +1148,9 @@ function untouchedDefaultHorizons(db: DatabaseSync): Set<string> {
           AND NOT EXISTS (SELECT 1 FROM relations WHERE type IN ('contract', 'may-affect') AND (blocker_id = i.id OR blocked_id = i.id))
           AND NOT EXISTS (SELECT 1 FROM queue_entries WHERE issue_id = i.id)
           AND NOT EXISTS (SELECT 1 FROM comments WHERE issue_id = i.id)
-          AND NOT EXISTS (SELECT 1 FROM documents WHERE issue_id = i.id)`,
+          AND NOT EXISTS (SELECT 1 FROM documents WHERE issue_id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM flow_records WHERE issue_id = i.id)
+          AND NOT EXISTS (SELECT 1 FROM flow_stage_entries WHERE issue_id = i.id)`,
     )
     .all() as Array<{ id: string; title: string }>;
   return new Set(rows.filter((row) => DEFAULT_HORIZONS.includes(row.title)).map((row) => row.id));

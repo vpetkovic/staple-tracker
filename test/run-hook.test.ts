@@ -168,7 +168,10 @@ describe("claude-stop: a bound session works the run", () => {
     expect(limited.answer?.systemMessage).toContain("1 reminders in a row");
   });
 
-  it("asks for the review when the ticket was handed on without one, then takes the next once it is there", () => {
+  it.each([
+    ["a review comment", (ref: string) => ["comment", ref, "review: reproduced each criterion; nothing found"]],
+    ["a recorded review", (ref: string) => ["flow", "review", ref, "--verdict", "pass", "--reviewer", "skeptic", "--findings", "0"]],
+  ])("asks for the review when the ticket was handed on without one, then takes the next once there is %s", (_how, review) => {
     const { dir, epic, refs } = workspace(["one", "two"]);
     startAndBind(dir, epic);
     claudeStop(dir, {});
@@ -179,7 +182,7 @@ describe("claude-stop: a bound session works the run", () => {
     expect(unreviewed.answer?.decision).toBe("block");
     expect(unreviewed.answer?.reason).toContain(`${refs[0]} is in_review but has no review since the run took it`);
     expect(issue(dir, refs[1]!).checkoutAgent).toBeNull();
-    ok(dir, ["comment", refs[0]!, "review: reproduced each criterion; nothing found"]);
+    ok(dir, review(refs[0]!));
     const missing = claudeStop(dir, { stop_hook_active: true });
     expect(missing.answer?.decision).toBe("block");
     expect(missing.answer?.reason).toContain("current worklog");
