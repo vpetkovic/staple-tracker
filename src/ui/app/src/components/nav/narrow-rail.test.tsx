@@ -75,15 +75,17 @@ function liveRun(id: string, state: "active" | "paused" = "active"): RunEntry {
   } as unknown as RunEntry;
 }
 
-function inbox(keys: readonly string[]) {
-  const rows = keys.map((key) => ({ key, workspace: "staple" }) as unknown as AttentionRow);
-  return { data: { rows, workspaces: ["staple"], failed: [], now: "2026-11-26T12:00:00.000Z" }, error: undefined, loading: false, reload: noop };
+/** The Inbox read: `keys` waiting in "staple", `others` in "pinecone". */
+function inbox(keys: readonly string[], others: readonly string[] = []) {
+  const inWorkspace = (workspace: string) => (key: string) => ({ key, workspace }) as unknown as AttentionRow;
+  const rows = [...keys.map(inWorkspace("staple")), ...others.map(inWorkspace("pinecone"))];
+  return { data: { rows, workspaces: ["staple", "pinecone"], failed: [], now: "2026-11-26T12:00:00.000Z" }, error: undefined, loading: false, reload: noop };
 }
 
-function narrow(over: Partial<StapleSession> = {}, keys: readonly string[] = [], runs: RunEntry[] = []) {
+function narrow(over: Partial<StapleSession> = {}, keys: readonly string[] = [], runs: RunEntry[] = [], others: readonly string[] = []) {
   return renderToStaticMarkup(
     <SessionContext.Provider value={session(over)}>
-      <AttentionContext value={inbox(keys)}>
+      <AttentionContext value={inbox(keys, others)}>
         <RunsContext value={buildRunsState(runs)}>
           <NavRail mode="narrow" />
         </RunsContext>
@@ -144,6 +146,28 @@ describe("the narrow rail", () => {
     const fresh = narrow({}, ["seen/1", "new/1"]);
     expect(tag(fresh, "data-nav-inbox-count")).toContain("bg-[var(--badge-fresh)]");
     expect(button(fresh, "attention")).toContain('aria-label="Inbox, 2 waiting, 1 new"');
+  });
+
+  it("counts the chosen workspace's Inbox alone, and every workspace's on All workspaces", () => {
+    const others = Array.from({ length: 120 }, (_, i) => `other/${i}`);
+    const chosen = narrow({ ws: "staple" }, ["seen/1", "new/1"], [], others);
+    expect(chosen).toMatch(/data-nav-inbox-count="true"[^>]*>2</);
+    expect(button(chosen, "attention")).toContain('aria-label="Inbox, 2 waiting, 1 new"');
+    const every = narrow({ ws: "" }, ["seen/1", "new/1"], [], others);
+    expect(every).toMatch(/data-nav-inbox-count="true"[^>]*>99\+</);
+    expect(button(every, "attention")).toContain('aria-label="Inbox, 122 waiting, 121 new"');
+  });
+
+  it("wears no badge when nothing waits in the chosen workspace, whatever waits in another", () => {
+    const markup = narrow({ ws: "staple" }, [], [], ["other/1", "other/2"]);
+    expect(markup).not.toContain("data-nav-inbox-count");
+    expect(button(markup, "attention")).toContain('aria-label="Inbox"');
+  });
+
+  it("stays quiet when only another workspace has something new", () => {
+    const markup = narrow({ ws: "staple" }, ["seen/1"], [], ["other/1"]);
+    expect(tag(markup, "data-nav-inbox-count")).not.toContain("--badge-fresh");
+    expect(button(markup, "attention")).toContain('aria-label="Inbox, 1 waiting"');
   });
 
   it("dots Autopilot only while a run is live, in the runs' tone, and lists no runs under it", () => {

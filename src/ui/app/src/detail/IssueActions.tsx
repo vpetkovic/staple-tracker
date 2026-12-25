@@ -25,6 +25,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { mergedWords } from "@/integrations/MergedPullRequestNotice";
 import { useOptionalSession, type StapleSession } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { isActiveGate } from "@/lib/derived-queued";
@@ -757,18 +758,20 @@ function SlotItem({ notice, detail, controller }: { notice: SlotNotice; detail: 
   }
 }
 
-/** A merged pull request offers Mark done; the status never moves on its own. */
+/** A merged pull request offers Mark done; the status never moves on its own. Quiet while the work goes on. */
 function MergedNotice({ offer, detail, controller }: { offer: Extract<SlotNotice, { kind: "merged-pr" }>["offer"]; detail: IssueDetail; controller: IssueActionsController }) {
   const keys = offer.merged.map((link) => link.resource.key.slice(link.resource.key.lastIndexOf("#")));
   // When the primary already is Mark done, the line points at it instead of drawing a second one.
-  const primaryIsDone = primaryItem(contextOf(detail, controller))?.id === "done";
+  const ctx = contextOf(detail, controller);
+  const primaryIsDone = primaryItem(ctx)?.id === "done";
+  const words = mergedWords(detail, ctx);
   return (
     <DetailNotice
-      tone="ok"
+      tone={words.working ? "neutral" : "ok"}
       icon={<GitMerge />}
       data-merged-offer=""
       title={keys.length === 1 ? `Pull request ${keys[0]} merged.` : `Pull requests ${keys.join(", ")} merged.`}
-      detail={primaryIsDone ? "If the work is finished, Mark done finishes the ticket." : "If the work is finished, mark it done."}
+      detail={words.text}
       actions={
         primaryIsDone ? null : (
           <Button variant="outline" size="sm" data-merged-done="" disabled={controller.busy || controller.pending} onClick={() => void controller.run(offer.done.call!)}>

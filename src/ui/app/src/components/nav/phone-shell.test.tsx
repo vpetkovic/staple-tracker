@@ -18,7 +18,8 @@ import { emptyFilters, withDimension } from "@/lib/filters";
 import { AttentionContext } from "@/lib/attention";
 import { SessionContext, TAB_VIEWS, VIEW_LABELS, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
-import type { Project, ProjectRow } from "@/lib/types";
+import type { AttentionList, AttentionRow, Project, ProjectRow } from "@/lib/types";
+import type { Resource } from "@/lib/useStaple";
 
 const noop = () => {};
 const WORKSPACES = [
@@ -67,7 +68,7 @@ function session(over: Partial<StapleSession> = {}): StapleSession {
 }
 
 /** The root's Inbox read (App.tsx provides it): nothing waiting. */
-const NO_ATTENTION = { data: { rows: [], workspaces: [], failed: [], now: "2026-11-26T12:00:00.000Z" }, error: undefined, loading: false, reload: () => {} };
+const NO_ATTENTION: Resource<AttentionList> = { data: { rows: [], workspaces: [], failed: [], now: "2026-11-26T12:00:00.000Z" }, error: undefined, loading: false, reload: () => {} };
 
 const globals = globalThis as { window?: unknown };
 const previousWindow = globals.window;
@@ -75,7 +76,7 @@ afterEach(() => {
   globals.window = previousWindow;
 });
 
-function at(width: number, node: ReactElement, over: Partial<StapleSession> = {}): string {
+function at(width: number, node: ReactElement, over: Partial<StapleSession> = {}, attention = NO_ATTENTION): string {
   globals.window = {
     matchMedia: (query: string) => {
       const min = /min-width:\s*(\d+)px/.exec(query);
@@ -85,17 +86,18 @@ function at(width: number, node: ReactElement, over: Partial<StapleSession> = {}
   };
   return renderToStaticMarkup(
     <SessionContext.Provider value={session(over)}>
-      <AttentionContext value={NO_ATTENTION}>{node}</AttentionContext>
+      <AttentionContext value={attention}>{node}</AttentionContext>
     </SessionContext.Provider>,
   );
 }
-const shell = (width: number, over: Partial<StapleSession> = {}) =>
+const shell = (width: number, over: Partial<StapleSession> = {}, attention = NO_ATTENTION) =>
   at(
     width,
     <AppShell>
       <div data-the-view />
     </AppShell>,
     over,
+    attention,
   );
 
 describe("on a phone", () => {
@@ -124,6 +126,22 @@ describe("on a phone", () => {
     // A view outside the bar: More is the page, and it is the way there.
     const graph = shell(360, { view: "graph" });
     expect(graph.match(/data-view-tab="[a-z]+" aria-current="page"/g)).toEqual(['data-view-tab="more" aria-current="page"']);
+  });
+
+  it("badges the Inbox tab with the chosen workspace's count, every workspace's on All workspaces", () => {
+    const rows = ["staple", "staple", ...Array.from({ length: 120 }, () => "aardvark")].map(
+      (workspace, i) => ({ key: `${workspace}/gate/${i}`, workspace }) as unknown as AttentionRow,
+    );
+    const attention: Resource<AttentionList> = { ...NO_ATTENTION, data: { rows, workspaces: ["aardvark", "staple"], failed: [], now: "2026-11-26T12:00:00.000Z" } };
+    const tab = (ws: string, read = attention) => /<button[^>]*data-view-tab="attention"[\s\S]*?<\/button>/.exec(shell(390, { ws }, read))?.[0] ?? "";
+    expect(tab("staple")).toContain('aria-label="Inbox, 2 waiting"');
+    expect(tab("staple")).toMatch(/data-view-tab-badge="true"[^>]*>2</);
+    expect(tab("")).toContain('aria-label="Inbox, 122 waiting"');
+    expect(tab("")).toMatch(/data-view-tab-badge="true"[^>]*>99\+</);
+    // Nothing waits in staple: no badge, though aardvark has plenty.
+    const elsewhereOnly = { ...attention, data: { ...attention.data!, rows: rows.slice(2) } };
+    expect(tab("staple", elsewhereOnly)).toContain('aria-label="Inbox"');
+    expect(tab("staple", elsewhereOnly)).not.toContain("data-view-tab-badge");
   });
 
   it("leads the top bar with the workspace pill, the full selection on it, drawn at its own size", () => {

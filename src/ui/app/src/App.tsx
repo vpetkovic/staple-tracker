@@ -57,6 +57,7 @@ import {
 import { buildRunsState, RunsContext } from "@/lib/runs";
 import { AttentionContext } from "@/lib/attention";
 import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
+import { reconcileInboxCleared } from "@/lib/inbox-cleared-store";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
 import { buildFilterContext, type MilestoneFacts, type ProjectFacts } from "@/lib/filter-dimensions";
 import {
@@ -622,7 +623,9 @@ export function App() {
     [unified, featuresOk, started.data, startedReadWorkspace],
   );
   useEffect(() => {
-    if (attention.data) reconcileInboxSeen(attention.data);
+    if (!attention.data) return;
+    reconcileInboxSeen(attention.data);
+    reconcileInboxCleared(attention.data);
   }, [attention.data]);
 
   /**
