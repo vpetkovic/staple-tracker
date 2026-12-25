@@ -232,7 +232,6 @@ export class UnscaffoldStore {
     // A task moved out from under its epic since is still the scaffold's; one somebody added is theirs.
     for (const row of strays) if (!made.has(row.id)) refuse(row, `is under ${nameIn(scope, row.parent_id)} and the scaffold did not make it (move it out or void it first)`);
     for (const row of this.addedUnder(made, beside)) refuse(row, "was added under a task the scaffold made (move it out or void it first)");
-    for (const row of made.values()) if (row.voided_at !== null) refuse(row, "was voided on one device and worked on on another (staple doctor says how to settle it)");
     for (const entry of scope) for (const problem of this.problems(entry)) refuse(entry.row, problem);
 
     const going = scope.filter((entry) => entry.becomesIdea).map((entry) => entry.row.id);
