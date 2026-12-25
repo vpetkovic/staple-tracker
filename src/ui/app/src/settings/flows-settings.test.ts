@@ -1,10 +1,14 @@
 /** What the rows of Settings → Flows write, and which row a refusal is shown on. */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { FlowSettingChoices } from "../../../../core/flow-settings";
 import {
   flowLabel, flowsHref, hasOwnFlows, kindRow, newFlowProblem, publishersProblem, refusedRow, sameSetting, tidied, typedNames, withFloorGate,
   withKindFlow, withNewFlowValue, type NewFlowField,
 } from "./flows-settings";
+
+/** The views this build has a page for. */
+const pages = vi.hoisted(() => new Set<string>());
+vi.mock("../lib/session-url", () => ({ viewFromSlug: (slug: string) => (pages.has(slug) ? slug : null) }));
 
 const CAP: NewFlowField = { key: "roundCap", type: "integer", default: 3, min: 1, max: 20, label: "Round cap" };
 const CHOICES: FlowSettingChoices = {
@@ -61,9 +65,10 @@ describe("a flow", () => {
     expect(hasOwnFlows(CHOICES.flows)).toBe(true);
   });
   it("has a page to open only in a build that has one", () => {
-    // The Flows page adds its view to the address; until then nothing links to it.
-    const href = flowsHref("orchard");
-    expect(href === null || href === "?ws=orchard&view=flows").toBe(true);
+    expect(flowsHref("orchard")).toBeNull();
+    pages.add("flows");
+    expect(flowsHref("orchard")).toBe("?ws=orchard&view=flows");
+    expect(flowsHref(undefined)).toBe("?view=flows");
   });
 });
 

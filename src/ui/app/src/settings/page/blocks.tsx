@@ -173,7 +173,7 @@ export function FieldRow({
             {control}
             {actions}
           </div>
-          {note ? <p className={cn("text-label text-text-tertiary", side && "@min-[34rem]:text-right")}>{note}</p> : null}
+          {note ? <p className={cn("w-full text-label text-text-tertiary", side && "@min-[34rem]:text-right")}>{note}</p> : null}
         </div>
       </div>
       {error ? (

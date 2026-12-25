@@ -152,11 +152,11 @@ export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: Flows
               {row("flows.default", (aria) => (
                 <Menu aria={aria} value={workspaceFlow} disabled={locked} options={flowOptions(workspaceFlow)} onChange={(next) => set("flows.default", next)} />
               ), { note: passedOver(workspaceFlow, "Staple default") })}
-              {settings.kinds.filter(({ id }) => !choices.flowlessKinds.includes(id)).map(({ id, label }) => (
+              {settings.kinds.filter(({ id }) => !choices.flowlessKinds.includes(id)).map(({ id, label, appearance }) => (
                 <SettingRow
                   key={id}
                   id={`setting-${kindRow(id)}`}
-                  label={<span className="flex items-center gap-2"><KindGlyph kind={id} labelled={false} className="text-text-tertiary" />{label}</span>}
+                  label={<span className="flex items-center gap-2"><KindGlyph kind={id} appearance={appearance} labelled={false} className="text-text-tertiary" />{label}</span>}
                   error={errorOf(kindRow(id))}
                   note={passedOver(byKind[id], "the workspace default")}
                   inline
@@ -174,7 +174,7 @@ export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: Flows
                 />
               ))}
             </Rows>
-            <Foot>{recorded("flows.byKind", "Task types")}</Foot>
+            <Foot error={errorOf("flows.byKind")}>{recorded("flows.byKind", "Task types")}</Foot>
           </>
         ) : (
           <EmptyState icon={Workflow} title="No flows yet" action={openFlows}>
@@ -213,7 +213,7 @@ export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: Flows
             />
           )))}
         </Rows>
-        <Foot>
+        <Foot error={errorOf("flows.defaultsForNew")}>
           {newFlow.escalationOwner ? <span>At the round cap a ticket waits on {String(newFlow.escalationOwner)}.</span> : null}
           {recorded("flows.defaultsForNew")}
         </Foot>
