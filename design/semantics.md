@@ -570,7 +570,7 @@ what agents read, in one write with a reason, and can put all of it back
 - **Status.** A ticket or an epic moves to the first status of the cancelled category. An
   idea's status never moves, so a voided idea keeps it. Horizons and milestones are refused.
 - **What it was is on the row.** `void_prior` holds the status, whether derivation owned it,
-  the blocked descriptor, and everything elsewhere that named the record: `blocks` edges,
+  the blocked descriptor, its assignee, and everything elsewhere that named the record: `blocks` edges,
   its queue entry, milestone memberships and references, criterion evidence that cites it,
   plan links and idea blockers in both directions, its horizon, and its cross-workspace
   links. Each is taken out where it was, and kept once. Restoring reads these columns and
@@ -579,19 +579,33 @@ what agents read, in one write with a reason, and can put all of it back
 - **Only what nobody acted on.** Refused with `validation`, naming every reason on every
   record, when anything in the subtree is claimed, leased here, started (`started_at`, or an
   active or review status), done, behind a pending or sent-back gate, under a stand-in `+`
-  number, on a recorded branch, linked to an external issue or pull request, in a live run
-  (its scope, or a ticket it took), or has an open attempt. So is anything with a typed
-  dependency or a source agreement: work in another workspace relies on it.
+  number, on a branch (recorded, or named by a branch-pointer comment), linked to an external
+  issue or pull request, in a live run (its scope, or a ticket it took), or has an open
+  attempt. So is anything with a typed dependency or a source agreement, and anything a
+  ticket or a milestone checkpoint of another workspace on this machine depends on, which is
+  named. The whole subtree is asked, a record voided on its own before and the work under it
+  included, though that record keeps its own void.
 - **Nothing writes to it but a restore.** `requireTarget`, the one door every write goes
   through, refuses a voided record, always. So do the writes that never asked it (a
-  branch, an external link). The exceptions take a leftover away rather than write to the
-  record: removing its row from a queue or a milestone another device added it to.
+  branch, an external link, a run over it, an overlap decision, evidence that cites it), and
+  so does a new link to it from another workspace. The exceptions take a leftover away rather
+  than write to the record: removing its row from a queue or a milestone another device added
+  it to, and giving up a claim or a lease on it, which is also how a run that holds it stops.
 - **Restoring** takes the record that was named, not one beneath it, and brings back every
   row with that root. Statuses come back, a removed one as where its tickets went; epics
   re-derive. Everything taken out returns where both ends still stand, and the answer names
   what could not. An edge whose other end is voided too passes to that record, and comes back
   with it. Refused: a scaffolded task whose idea is an idea again, or whose scaffold has been
-  undone (`scaffold_generation`).
+  undone (`scaffold_generation`). A claim that lost to the void leaves nothing: the claim, its
+  start and its assignee go, and the assignee it had comes back.
+- **What it counts for.** Nothing. A parent whose only children were voided is an individual
+  ticket again: it may be held, and there is nothing under it to gate; converting it into an
+  idea leaves them behind, voided. In the plan a voided idea counts as a dropped one does, for
+  its umbrella, the shaped gate and its horizon's status and progress
+  ([plan.md](plan.md#accounting)).
+- **Its status stays a cancelled one.** Removing or recategorizing the status a void moved it
+  to sends it to the workspace's first cancelled status that remains, whatever
+  `--migrate-to` says of the rest, on every device.
 - **The hub is another database**, so its links are removed and restored after the write,
   at best effort, and what failed is said.
 - **A person's.** Voiding and restoring need a person (`--person`, the web UI, the ticket
@@ -600,7 +614,9 @@ what agents read, in one write with a reason, and can put all of it back
 - **Two devices.** Who, why and what it was travel with `voided_at` as one decision
   ([sync.md](sync.md#retractions)). One device voiding what another claims offline leaves
   `voided_at` on an open row: that is shown, never hidden (`voidConflictSql`), refuses writes,
-  and is named by `staple doctor` until a person settles it.
+  and is named by `staple doctor` until a person settles it. Nobody is handed it: pickup,
+  strict order and runs step over it as `voided_conflict` ([queue.md](queue.md)), and a run
+  that was working it records it as failed and gives the claim back.
 
 `issue_voided` and `retraction_restored` name the status they left the record on, so its
 timing replays exactly.

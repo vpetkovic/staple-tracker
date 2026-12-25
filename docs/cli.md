@@ -175,10 +175,11 @@ staple void restore APP-12 --person                      # bring all of it back
   plan links, idea blockers, horizons and cross-workspace links are taken out, and kept for
   a restore.
 - **What refuses it.** Anything in it that is claimed, leased, started, done, behind a
-  review gate, on a recorded branch, linked to an external issue or pull request, part of a
-  typed dependency, held by a live run or with an open attempt. Every reason is named. Cancel
-  work somebody started. Horizons and milestones are never voided.
+  review gate, on a branch, linked to an external issue or pull request, part of a typed
+  dependency, depended on by another workspace, held by a live run or with an open attempt.
+  Every reason is named. Cancel work somebody started. Horizons and milestones are never voided.
 - **After it.** Nothing can be written to a voided record, by anyone, until it is restored.
+  Whoever still holds it can only release it.
   `staple show` still reads it and leads with the void. Its parent no longer counts it.
 - **Restoring.** Restore the record that was voided, not one under it. Each ticket returns to
   the status it had, and everything taken out goes back where both ends still exist. What
@@ -190,8 +191,8 @@ staple void restore APP-12 --person                      # bring all of it back
 `--expect <fingerprint>` (from the preview's `--json`) refuses with `revision_conflict` if
 anything it would take changed since. Turning the experiment off hides the command and the
 buttons; what is voided stays voided and protected. If another device claimed a ticket while
-yours voided it, both stand until you decide: the ticket stays in sight, and
-`staple doctor` names it.
+yours voided it, both stand until you decide: the ticket stays in sight,
+`staple doctor` names it, and no agent is handed it.
 
 ## Planning
 
