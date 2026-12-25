@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyToDatabase, operationToInput } from "../src/core/cloud/apply.js";
 import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
+import { countQuarantined } from "../src/core/cloud/quarantine.js";
 import { foldOperations } from "../src/core/cloud/tail-fold.js";
 import type { RemoteOperation, SnapshotEntity } from "../src/core/cloud/wire.js";
 import {
@@ -31,6 +32,7 @@ afterEach(() => {
   fleet = undefined;
 });
 
+const byId = (one: { id: string }, other: { id: string }) => (one.id < other.id ? -1 : 1);
 const named = (name: string, flow: Flow = buildAndReview): string => serializeFlow({ ...flow, name });
 
 async function sync(...machines: Machine[]): Promise<void> {
@@ -120,15 +122,18 @@ describe("flow entities across devices", () => {
         issueId: ticket.id, type: "finding", flowId: flow.id, versionId: version.versionId, stage: "security", round: 1, session: null, provider: null, model: null,
         data: { reviewId: review.id, number: 1, disposition: "follow-up", ticket: "APP-12", note: null },
       }, "bot-b");
+      const broken = createFlow(b.store, { draft: { stored: "not a flow", baseVersionId: null, author: "blake", savedAt: "2026-12-01T10:00:00.000Z" } }, "blake");
       const second = createFlow(b.store, { settings: { colour: "blue" }, protected: true }, "blake");
 
       await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
       const fresh = await expectConverged(a, b);
       expect(listConflicts(a.db)).toEqual([]);
-      expect(listFlows(fresh.db).map(({ id, name, settings, protected: kept }) => ({ id, name, settings, kept }))).toEqual([
+      expect(listFlows(fresh.db).map(({ id, name, settings, protected: kept }) => ({ id, name, settings, kept })).sort(byId)).toEqual([
         { id: flow.id, name: "Build and review", settings: null, kept: false },
         { id: second.id, name: null, settings: { colour: "blue" }, kept: true },
-      ]);
+        // A draft nobody can read has no name, and hides no other flow.
+        { id: broken.id, name: null, settings: null, kept: false },
+      ].sort(byId));
       expect(flowProposals(a.db, flow.id)).toMatchObject([{ id: proposal.id, proposedBy: "bot-b", decision: { state: "dismissed", by: "sam", note: "Not yet" } }]);
       expect(flowRecords(a.db, ticket.id).map((record) => record.type).sort()).toEqual(["evidence", "finding", "review"]);
       // A refusal is history every device can count.
@@ -171,6 +176,56 @@ describe("flow entities across devices", () => {
     await sync(a, b);
     expect(flowRows(b.db, "flowVersion").map(({ payload }) => payload.stored)).toContain(stored);
     expect(version.versionId).toBe(flowVersionId(stored));
+  }, 60_000);
+
+  it("refuses a version whose id is not its text's", async () => {
+    const { a, flow, version } = await twoDevices();
+    const stored = named("Another text");
+    expect(() => applyToDatabase(a.db, {
+      entity: "flowVersion", entityId: `${flow.id}/${version.versionId}`, verb: "create", payload: { ...version, stored }, actor: "x", deviceId: "other", at: version.publishedAt, opId: "op",
+    })).toThrow(/hashes to another id/);
+    expect(flowVersions(a.db, flow.id)).toEqual([version]);
+  }, 60_000);
+
+  it("sets history aside until its ticket arrives, and an edit until the flow does", async () => {
+    const { a, b, flow, version } = await twoDevices();
+    const ticket = randomUUID();
+    const [, created, , , edited] = FLOW_OPS;
+    const stage = { ...FLOW_FOLDED.flowStage, issueId: ticket, flowId: flow.id, versionId: version.versionId };
+    const send = async (...ops: Array<{ entity: string; entityId: string; verb: string; payload: object }>) => {
+      const { epoch } = b.db.prepare("SELECT epoch FROM sync_state").get() as { epoch: number };
+      const schema = Number((b.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value);
+      const response = await fleet!.server.fetch(`${ENDPOINT}/v1/repos/${fleet!.repositoryId}/ops`, {
+        method: "POST",
+        headers: { authorization: "Bearer token-raw", "staple-protocol": "7", "staple-device": "device-raw", "content-type": "application/json" },
+        body: JSON.stringify({
+          protocol: 7, deviceId: "device-raw",
+          ops: ops.map((op) => ({
+            ...op, opId: `raw-${sent += 1}`, repoId: fleet!.repositoryId, protocol: 7, schema, epoch, baseVersion: op.verb === "create" ? null : 1,
+            deviceId: "device-raw", actor: "raw", clientSeq: sent, createdAt: "2026-12-01T12:00:00.000Z",
+          })),
+        }),
+      });
+      expect(response.status, await response.clone().text()).toBe(200);
+    };
+    let sent = 0;
+    fleet!.server.enroll("device-raw", "token-raw");
+    await send({ entity: "flowStage", entityId: "early-entry", verb: "create", payload: stage }, edited!);
+    await sync(a);
+    const joined = fleet!.machine("joined");
+    await joined.sync();
+    expect(countQuarantined(a.db)).toBe(2);
+    expect(stageHistory(a.db, ticket)).toEqual([]);
+
+    await send(
+      { entity: "issue", entityId: ticket, verb: "create", payload: { identifier: "TRA-90", title: "Late", status: "todo", kind: "task", priority: "medium" } },
+      created!,
+    );
+    await sync(a, b, joined);
+    for (const machine of [a, b, joined]) {
+      expect(countQuarantined(machine.db), machine.label).toBe(0);
+      expect(stageHistory(machine.db, ticket), machine.label).toEqual([{ id: "early-entry", ...stage }]);
+    }
   }, 60_000);
 
   it("keeps the first of two rows written under one history id, and says another was refused", async () => {
@@ -278,6 +333,14 @@ describe("a ticket's place in its flow", () => {
       expect(machine.store.getIssue(ticket.id).status).toBe("blocked");
       expect(listConflicts(machine.db)).toEqual([]);
     }
+
+    // And whoever moves it next, from there, contests nothing.
+    outcome(b, ticket.id, "checks", 2, "blocked");
+    await sync(b, a);
+    outcome(a, ticket.id, "approval", 2, "blocked");
+    await sync(a, b);
+    await expectConverged(a, b);
+    expect([...listConflicts(a.db), ...listConflicts(b.db)]).toEqual([]);
   }, 60_000);
 
   it("catches a second offline move as it caught the first", async () => {

@@ -13,7 +13,7 @@ import { z } from "zod";
 import { TICKET_FLOW_FIELDS, publishedEarlier } from "./cloud/flow-fold.js";
 import { stmt } from "./db.js";
 import { canonicalJson, type JsonOut } from "./flows/json-source.js";
-import { parseFlow } from "./flows/stored-form.js";
+import { FlowFormatError, parseFlow } from "./flows/stored-form.js";
 import { flowVersionId } from "./flows/version-id.js";
 import { StapleError } from "./types.js";
 
@@ -132,6 +132,7 @@ function assertVersion(entityId: string, version: FlowVersion): void {
 
 /** Every flow entity, each after what it names: the order a seed sends them in. */
 export const FLOW_ENTITIES = Object.keys(FLOW_PAYLOADS) as FlowEntity[];
+export const isFlowEntity = (entity: string): entity is FlowEntity => (FLOW_ENTITIES as string[]).includes(entity);
 
 export type FlowVersion = FlowPayload<"flowVersion">;
 export type FlowDraft = NonNullable<FlowPayload<"flow">["draft"]>;
@@ -251,8 +252,18 @@ export function readFlow(db: DatabaseSync, flowId: string): FlowView | null {
   const flow = readFlowRow(db, "flow", flowId);
   if (flow === null) return null;
   const head = flow.headVersionId === null ? null : readFlowRow(db, "flowVersion", versionEntityId(flowId, flow.headVersionId));
-  const stored = head?.stored ?? flow.draft?.stored;
-  return { ...flow, id: flowId, name: stored === undefined ? null : parseFlow(stored).name };
+  return { ...flow, id: flowId, name: nameIn(head?.stored ?? flow.draft?.stored) };
+}
+
+/** The name in a stored form; null when there is no text, or it is not a flow, which must not hide the others. */
+function nameIn(stored: string | undefined): string | null {
+  if (stored === undefined) return null;
+  try {
+    return parseFlow(stored).name;
+  } catch (error) {
+    if (error instanceof FlowFormatError || error instanceof SyntaxError) return null;
+    throw error;
+  }
 }
 
 export function listFlows(db: DatabaseSync): FlowView[] {

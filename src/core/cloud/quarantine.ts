@@ -24,7 +24,7 @@
  */
 import { holdsCollection } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
-import { FLOW_ENTITIES, readFlowRow } from "../flow-records.js";
+import { FLOW_ENTITIES, isFlowEntity, readFlowRow } from "../flow-records.js";
 import { nowIso } from "../types.js";
 import { ReferentMissing } from "./apply.js";
 import type { RemoteOperation, SnapshotEntity } from "./wire.js";
@@ -333,12 +333,6 @@ function entityHeld(db: DatabaseSync, entity: string, entityId: string): boolean
       return hit("SELECT 1 FROM attempt_transitions WHERE id = ?", entityId);
     case "verdict":
       return hit("SELECT 1 FROM source_verdicts WHERE id = ?", entityId);
-    case "flow":
-    case "flowVersion":
-    case "flowProposal":
-    case "flowStage":
-    case "flowRecord":
-      return readFlowRow(db, entity, entityId) !== null;
     case "externalStack":
       return hit("SELECT 1 FROM issues WHERE id = ?", entityId);
     case "externalResource":
@@ -354,6 +348,6 @@ function entityHeld(db: DatabaseSync, entity: string, entityId: string): boolean
       return hit("SELECT 1 FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?", document.slice(0, split), document.slice(split + 1), entityId.slice(slash + 1));
     }
     default:
-      return false;
+      return isFlowEntity(entity) && readFlowRow(db, entity, entityId) !== null;
   }
 }

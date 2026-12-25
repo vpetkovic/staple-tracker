@@ -38,7 +38,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
 import type { Journal, SyncEntity } from "../journal.js";
 import { moveIdentifier, recordRemovedHolder } from "../identifier-moves.js";
-import { FLOW_ENTITIES, deleteFlowRow, flowRows, readFlowRow, versionEntityId } from "../flow-records.js";
+import { FLOW_ENTITIES, deleteFlowRow, flowRows, isFlowEntity, readFlowRow, versionEntityId } from "../flow-records.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
 import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, nowIso } from "../types.js";
 import { applyToDatabase, settingsMoved, snapshotToInput } from "./apply.js";
@@ -584,14 +584,8 @@ function operationReferents(entity: string, entityId: string, payload: Record<st
     case "verdict":
       issue(payload.consumerIssueId);
       break;
-    case "flow":
-    case "flowVersion":
-    case "flowProposal":
-    case "flowStage":
-    case "flowRecord":
-      out.push(...flowReferents(entity, entityId, payload));
-      break;
     default:
+      if (isFlowEntity(entity)) out.push(...flowReferents(entity, entityId, payload));
       break;
   }
   return out;
@@ -667,14 +661,8 @@ function foldNeeds(entities: readonly SnapshotEntity[]): Set<Key> {
       case "verdict":
         need("issue", state.consumerIssueId);
         break;
-      case "flow":
-      case "flowVersion":
-      case "flowProposal":
-      case "flowStage":
-      case "flowRecord":
-        for (const [named, id] of flowReferents(entity.entity, entity.entityId, state)) need(named, id);
-        break;
       default:
+        if (isFlowEntity(entity.entity)) for (const [named, id] of flowReferents(entity.entity, entity.entityId, state)) need(named, id);
         break;
     }
   }
@@ -743,14 +731,8 @@ function holds(db: DatabaseSync, entity: string, id: string): boolean {
       return hit("SELECT 1 FROM attachments WHERE id = ?", id);
     case "verdict":
       return hit("SELECT 1 FROM source_verdicts WHERE id = ?", id);
-    case "flow":
-    case "flowVersion":
-    case "flowProposal":
-    case "flowStage":
-    case "flowRecord":
-      return readFlowRow(db, entity, id) !== null;
     default:
-      return false;
+      return isFlowEntity(entity) && readFlowRow(db, entity, id) !== null;
   }
 }
 
@@ -793,14 +775,8 @@ function referents(db: DatabaseSync, entity: string, id: string): Array<readonly
       return column("SELECT issue_id AS id FROM attachments WHERE id = ?", id).map((issue) => ["issue", issue] as const);
     case "verdict":
       return column("SELECT consumer_issue_id AS id FROM source_verdicts WHERE id = ?", id).map((issue) => ["issue", issue] as const);
-    case "flow":
-    case "flowVersion":
-    case "flowProposal":
-    case "flowStage":
-    case "flowRecord":
-      return flowReferents(entity, id, readFlowRow(db, entity, id) ?? {});
     default:
-      return [];
+      return isFlowEntity(entity) ? flowReferents(entity, id, readFlowRow(db, entity, id) ?? {}) : [];
   }
 }
 
@@ -879,14 +855,8 @@ function remove(db: DatabaseSync, entity: SyncEntity, id: string): number {
       return gone(db.prepare("DELETE FROM attachments WHERE id = ?").run(id).changes);
     case "verdict":
       return gone(db.prepare("DELETE FROM source_verdicts WHERE id = ?").run(id).changes);
-    case "flow":
-    case "flowVersion":
-    case "flowProposal":
-    case "flowStage":
-    case "flowRecord":
-      return deleteFlowRow(db, entity, id) ? 1 : 0;
     default:
-      return 0;
+      return isFlowEntity(entity) && deleteFlowRow(db, entity, id) ? 1 : 0;
   }
 }
 

@@ -72,6 +72,7 @@ import { applyExternal } from "./apply-external.js";
 import { applyVerdict } from "./apply-verdicts.js";
 import { applyFlowEntity } from "./apply-flows.js";
 import { TICKET_FLOW_FIELDS } from "./flow-fold.js";
+import { isFlowEntity } from "../flow-records.js";
 import { applyAttachment } from "./apply-attachments.js";
 import { writeEventRow } from "../event-row.js";
 import { placeRevision, sameRevision, summaryAt } from "./revision-placement.js";
@@ -686,12 +687,6 @@ export function applyToDatabase(db: DatabaseSync, input: ApplyInput): boolean {
       return applyAttachment(db, input);
     case "verdict":
       return applyVerdict(db, input);
-    case "flow":
-    case "flowVersion":
-    case "flowProposal":
-    case "flowStage":
-    case "flowRecord":
-      return applyFlowEntity(db, { ...input, entity: input.entity });
     case "conflict":
       /**
        * Not applied by this build, and not an error either.
@@ -706,6 +701,7 @@ export function applyToDatabase(db: DatabaseSync, input: ApplyInput): boolean {
        */
       return false;
     default:
+      if (isFlowEntity(input.entity)) return applyFlowEntity(db, { ...input, entity: input.entity });
       throw new StapleError(
         "validation",
         `Operation names entity "${input.entity}", which this build does not know. ` +

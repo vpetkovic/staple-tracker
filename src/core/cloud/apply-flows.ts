@@ -18,10 +18,15 @@ type FlowInput = ApplyInput & { readonly entity: FlowEntity };
 export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
   const { entity, entityId } = input;
   const held = readFlowRow(db, entity, entityId);
-  if (input.verb === "update" && (entity === "flow" || entity === "flowProposal")) {
-    if (held === null) throw new ReferentMissing(`the create of ${entity} ${entityId}, which no operation so far has carried`);
-    updateFlowRow(db, entity, entityId, parseFlowPayload(entity, entityId, input.payload, true));
-    return true;
+  if ((entity === "flow" || entity === "flowProposal") && (input.verb === "create" || input.verb === "update")) {
+    if (held !== null) {
+      updateFlowRow(db, entity, entityId, parseFlowPayload(entity, entityId, input.payload, true));
+      return true;
+    }
+    // An edit whose create has not arrived, from the tail or as a snapshot folds it.
+    if (input.verb === "update" || !("createdAt" in input.payload)) {
+      throw new ReferentMissing(`the create of ${entity} ${entityId}, which no operation so far has carried`);
+    }
   }
   if (input.verb !== "create") return false;
 
@@ -35,10 +40,6 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
     return true;
   }
   if (entity === "flowVersion") return settlePublication(db, held as FlowVersion, payload as FlowVersion);
-  if (entity === "flow" || entity === "flowProposal") {
-    updateFlowRow(db, entity, entityId, payload);
-    return true;
-  }
   if (!samePayload(held, payload)) flagRefusedHistory(db, input, held as FlowPayload<"flowStage" | "flowRecord">);
   return false;
 }
