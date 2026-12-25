@@ -301,7 +301,7 @@ export function flowsReport(
         ...row, visits: elapsed.length, medianHours: hours(elapsed)!, medianAgentHours: row.person ? null : hours(worked), tickets: tickets.refs,
       })),
     skewedVisits,
-    waiting: waiting.sort((a, b) => b.hours - a.hours || a.identifier.localeCompare(b.identifier)),
+    waiting: waiting.sort((a, b) => b.hours - a.hours),
     series: seriesOf(window.days, (day) => bucketKey(day, period.bucket), finished.map(({ ref, at }) => ({ ref, day: zone.dateOf(at) }))),
   };
 }

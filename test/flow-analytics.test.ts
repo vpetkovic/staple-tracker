@@ -242,7 +242,7 @@ describe("the figures", () => {
     await world.record(blocked, "fail");
     expect(read(world)).toMatchObject({
       caps: { tickets: [blocked.identifier], rows: [{ workspace: "orchard", identifier: blocked.identifier, at: expect.stringMatching(/^2026-12-01T10:00:00/), stage: "Checks", escalatedTo: "sam" }] },
-      waiting: [{ identifier: blocked.identifier, stage: "Checks", atCap: true, person: false }],
+      waiting: [{ identifier: blocked.identifier, stage: "Checks", atCap: true, person: false }], refusals: { count: 0, outcomes: 2 },
     });
     at(2);
     allowRound(world.store, blocked.id, SAM);
@@ -307,6 +307,28 @@ it("counts a visit between clocks that disagree for no less than nothing, never 
   expect(report.finished).toMatchObject({ count: 1, medianHours: 8 });
 });
 
+it("lets clocks differ by a second before it says that they disagree, and flags half an hour", async () => {
+  const world = new World("orchard", "APP");
+  world.publish(buildAndReview);
+  const ticket = await straight(world, 10);
+  const claimed = stageHistory(world.store.db, ticket.id)[0]!.at;
+  const flagged = (behindMs: number): number => {
+    world.store.db.prepare("UPDATE flow_stage_entries SET at = ? WHERE issue_id = ? AND outcome = 'done'").run(new Date(Date.parse(claimed) - behindMs).toISOString(), ticket.id);
+    return read(world).skewedVisits;
+  };
+  expect([flagged(900), flagged(30 * 60_000)]).toEqual([0, 2]);
+});
+
+it("goes by the ticket's own status and clock where its history is behind them", async () => {
+  const world = new World("orchard", "APP");
+  world.publish(buildAndReview);
+  const ticket = world.claim("Export the report");
+  // The device that claimed it is ahead of the one that reads.
+  expect(read(world, { now: "2026-12-01T08:00:00.000Z" }).waiting).toMatchObject([{ identifier: ticket.identifier, hours: 0 }]);
+  world.store.db.prepare("UPDATE issues SET status = 'done' WHERE id = ?").run(ticket.id);
+  expect(read(world).waiting).toEqual([]);
+});
+
 it("reads an attempt's end as every other reading of effort does", async () => {
   const world = new World("orchard", "APP");
   world.publish(buildAndReview);
@@ -342,6 +364,21 @@ describe("the time agents worked", () => {
     await world.record(ticket, "pass");
     // Twelve of sixteen hours: three quarters of each stage, the one after the twelfth hour too.
     expect(read(world).stages.map(({ name, medianHours, medianAgentHours }) => [name, medianHours, medianAgentHours])).toEqual([["Build", 13, 9.75], ["Checks", 3, 2.25]]);
+  });
+
+  it("goes on to the last sign of work, which a comment taken back is not", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = world.claim("Export the report");
+    at(13);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    at(20);
+    const { id } = world.store.addComment(ticket.id, "Wrong ticket", "bot");
+    // Twelve of the twenty hours it seems to have run, then of the thirteen it did.
+    expect(read(world).stages).toMatchObject([{ medianAgentHours: 7.8 }]);
+    world.store.db.prepare("UPDATE comments SET deleted_at = created_at WHERE id = ?").run(id);
+    expect(read(world).stages).toMatchObject([{ medianAgentHours: 12 }]);
   });
 
   it("counts an hour two attempts share once", async () => {
