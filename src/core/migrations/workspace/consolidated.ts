@@ -47,7 +47,7 @@ CREATE TABLE issues (
   cancelled_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
-, estimated_seconds INTEGER, kind TEXT NOT NULL DEFAULT 'task', gate_state TEXT, gate_owner TEXT, gate_requested_by TEXT, gate_requested_at TEXT, gate_resolved_by TEXT, gate_resolved_at TEXT, gate_released INTEGER NOT NULL DEFAULT 0, project_id TEXT, derived_status TEXT, plan_maturity TEXT, plan_horizon_id TEXT, plan_start TEXT, plan_target TEXT, plan_baseline_start TEXT, plan_baseline_target TEXT, plan_rank INTEGER, plan_run_mode TEXT, plan_delivered_on TEXT, branch TEXT, base_commit TEXT, plan_idea_number TEXT, plan_ticket_number TEXT, plan_explored INTEGER, pickup_hold TEXT, gate_recalled_by TEXT, source TEXT, paths TEXT, flow_id TEXT, flow_version_id TEXT, flow_stage TEXT, flow_round INTEGER, flow_cap_extra INTEGER, flow_state_version INTEGER);
+, estimated_seconds INTEGER, kind TEXT NOT NULL DEFAULT 'task', gate_state TEXT, gate_owner TEXT, gate_requested_by TEXT, gate_requested_at TEXT, gate_resolved_by TEXT, gate_resolved_at TEXT, gate_released INTEGER NOT NULL DEFAULT 0, project_id TEXT, derived_status TEXT, plan_maturity TEXT, plan_horizon_id TEXT, plan_start TEXT, plan_target TEXT, plan_baseline_start TEXT, plan_baseline_target TEXT, plan_rank INTEGER, plan_run_mode TEXT, plan_delivered_on TEXT, branch TEXT, base_commit TEXT, plan_idea_number TEXT, plan_ticket_number TEXT, plan_explored INTEGER, pickup_hold TEXT, gate_recalled_by TEXT, source TEXT, paths TEXT, flow_id TEXT, flow_version_id TEXT, flow_stage TEXT, flow_round INTEGER, flow_cap_extra INTEGER, flow_state_version INTEGER, flow_status TEXT);
 
 CREATE UNIQUE INDEX issues_idempotency_uq
   ON issues(idempotency_key) WHERE idempotency_key IS NOT NULL;

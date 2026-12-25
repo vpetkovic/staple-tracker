@@ -513,7 +513,7 @@ describe("POST /v1/repos/{repoId}/ops — envelope validation", () => {
     expect(EMITTED_PAYLOADS.length).toBeGreaterThanOrEqual(20);
     const device = "device-emitters";
     const own = await seedRepo(REPO, device);
-    // At the protocol the workspace client speaks: 6, since it journals source verdicts.
+    // At the protocol the workspace client speaks. A flow version's id is checked against its text.
     const ops = EMITTED_PAYLOADS.map((recorded, index) =>
       envelope({
         protocol: 7,
@@ -521,7 +521,7 @@ describe("POST /v1/repos/{repoId}/ops — envelope validation", () => {
         clientSeq: index + 1,
         deviceId: device,
         entity: recorded.entity,
-        entityId: `${recorded.entity}-${index + 1}`,
+        entityId: recorded.entity === "flowVersion" ? `${recorded.payload.flowId}/${recorded.payload.versionId}` : `${recorded.entity}-${index + 1}`,
         verb: recorded.verb,
         baseVersion: recorded.verb === "create" ? null : 1,
         payload: recorded.payload,

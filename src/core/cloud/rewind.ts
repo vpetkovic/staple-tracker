@@ -203,8 +203,9 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
     Object.keys(parsedPayload(op.payload)).map((field) => JSON.stringify([op.entity, op.id, field])),
   ));
   const clearSource = db.prepare("UPDATE issues SET source = NULL WHERE id = ? AND source IS NOT NULL");
+  // Whole, whatever the epoch says of it: the epoch's own state is read next, and its version may be lower.
   const clearFlow = db.prepare(`UPDATE issues SET flow_id = NULL, flow_version_id = NULL, flow_stage = NULL, flow_round = NULL,
-    flow_cap_extra = NULL, flow_state_version = NULL WHERE id = ? AND flow_state_version IS NOT NULL`);
+    flow_cap_extra = NULL, flow_state_version = NULL, flow_status = NULL WHERE id = ? AND flow_state_version IS NOT NULL`);
   const clearTyped = db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect')");
   const clearForeign = db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?");
   const clearMilestone = Object.entries(milestoneTables).map(([field, table]) =>
@@ -218,7 +219,7 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
   for (const { entity, entityId, state } of [...entities, ...absent]) {
     const missing = (field: string) => !(field in state) && !pendingFields.has(JSON.stringify([entity, entityId, field]));
     if (entity === "issue" && missing("source")) clearSource.run(entityId);
-    if (entity === "issue" && missing("flowStateVersion")) clearFlow.run(entityId);
+    if (entity === "issue" && !pendingFields.has(JSON.stringify([entity, entityId, "flowStateVersion"]))) clearFlow.run(entityId);
     if (entity === "relation" && missing("blockedBy")) initialBlockers.add(entityId);
     if (entity === "relation" && missing("typed")) {
       clearTyped.run(entityId);
@@ -413,6 +414,7 @@ export function reconcileAfterRead(db: DatabaseSync, journal: Journal, plan: Rec
   restoreInitialBlockers(db, plan);
   const givenBack = giveBackFreedNumbers(db);
   settleListRecords(db);
+  settleFlowRecords(db);
   for (const entity of ["status", "kind"] as const) freshOrder(db, entity, plan.entities, plan.kept);
   settingsMoved(db, true);
 
@@ -516,8 +518,13 @@ function pinnedVersion(flowId: unknown, versionId: unknown): Array<readonly [str
  * the rest beside it too: sent alone, it would name a version no device in the epoch holds.
  */
 function flowReferents(entity: string, entityId: string, fields: Record<string, unknown>): Array<readonly [string, string]> {
-  const out = entity === "flow" ? pinnedVersion(entityId, fields.headVersionId).slice(1)
-    : pinnedVersion(fields.flowId, entity === "flowProposal" ? fields.baseVersionId : entity === "flowVersion" ? null : fields.versionId);
+  if (entity === "flow") {
+    const { baseVersionId } = (fields.draft ?? {}) as { baseVersionId?: unknown };
+    const { kind, id } = (fields.scope ?? {}) as { kind?: unknown; id?: unknown };
+    const versions = [fields.headVersionId, baseVersionId].flatMap((version) => pinnedVersion(entityId, version).slice(1));
+    return kind === "issue" && typeof id === "string" ? [["issue", id], ...versions] : versions;
+  }
+  const out = pinnedVersion(fields.flowId, entity === "flowProposal" ? fields.baseVersionId : entity === "flowVersion" ? null : fields.versionId);
   if (typeof fields.issueId === "string") out.unshift(["issue", fields.issueId]);
   return out;
 }
@@ -936,6 +943,22 @@ function settleListRecords(db: DatabaseSync): void {
     } else if (local !== record.local_value || remote !== record.remote_value) {
       db.prepare("UPDATE sync_conflicts SET local_value = ?, remote_value = ? WHERE id = ?").run(local, remote, record.id);
     }
+  }
+}
+
+/**
+ * An open record of where a ticket is in its flow, when the rewind removed the version either side
+ * is pinned to: the move was made on the timeline the restore left, and choosing it would pin the
+ * ticket to a version no device holds.
+ */
+function settleFlowRecords(db: DatabaseSync): void {
+  const open = db
+    .prepare("SELECT id, local_value, remote_value FROM sync_conflicts WHERE entity = 'issue' AND field = 'flow' AND resolved_at IS NULL")
+    .all() as Array<{ id: string; local_value: string | null; remote_value: string | null }>;
+  for (const record of open) {
+    const sides = [record.local_value, record.remote_value].map((raw) => parsedPayload(raw ?? "null"));
+    if (sides.every((side) => pinnedVersion(side.flowId, side.flowVersionId).every(([entity, id]) => holds(db, entity, id)))) continue;
+    db.prepare("UPDATE sync_conflicts SET resolved_at = ?, resolved_by = 'staple', resolution = ? WHERE id = ?").run(nowIso(), JSON.stringify("rewound by a restore"), record.id);
   }
 }
 

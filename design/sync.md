@@ -393,7 +393,7 @@ entity's own primary key.
 
 | Table | Key | Fields that travel |
 |---|---|---|
-| `issues` | `id` | `identifier`, `title`, `normalized_title`, `description`, `status`, `status_version`, `priority`, `parent_id`, `depth`, `assignee`, `created_by`, `labels`, `acceptance_criteria`, `block_parent_until_done`, `unblock_owner`, `unblock_action`, `origin_kind`, `origin_id`, `idempotency_key`, `estimated_seconds`, `kind`, `project_id`, `source`, `gate_state`, `gate_owner`, `gate_requested_by`, `gate_requested_at`, `gate_resolved_by`, `gate_resolved_at`, `gate_released`, `started_at`, `blocked_transition_at`, `completed_at`, `cancelled_at`, `created_at`, `updated_at`, `derived_status`, and the plan fields `plan_maturity`, `plan_horizon_id`, `plan_start`, `plan_target`, `plan_baseline_start`, `plan_baseline_target`, `plan_rank` (workspace migration 020; left out of a create while null, so a task's create is unchanged; new fields on an existing entity, so no protocol change, see [plan](plan.md#storage-twelve-columns-on-issues-three-tables-no-new-entity)), and a ticket's flow state `flow_id`, `flow_version_id`, `flow_stage`, `flow_round`, `flow_cap_extra`, `flow_state_version` (workspace migration 039; left out of a create while null, always written together, and conflicting as one field, see [flows](#flows)) |
+| `issues` | `id` | `identifier`, `title`, `normalized_title`, `description`, `status`, `status_version`, `priority`, `parent_id`, `depth`, `assignee`, `created_by`, `labels`, `acceptance_criteria`, `block_parent_until_done`, `unblock_owner`, `unblock_action`, `origin_kind`, `origin_id`, `idempotency_key`, `estimated_seconds`, `kind`, `project_id`, `source`, `gate_state`, `gate_owner`, `gate_requested_by`, `gate_requested_at`, `gate_resolved_by`, `gate_resolved_at`, `gate_released`, `started_at`, `blocked_transition_at`, `completed_at`, `cancelled_at`, `created_at`, `updated_at`, `derived_status`, and the plan fields `plan_maturity`, `plan_horizon_id`, `plan_start`, `plan_target`, `plan_baseline_start`, `plan_baseline_target`, `plan_rank` (workspace migration 020; left out of a create while null, so a task's create is unchanged; new fields on an existing entity, so no protocol change, see [plan](plan.md#storage-twelve-columns-on-issues-three-tables-no-new-entity)), and a ticket's flow state `flow_id`, `flow_version_id`, `flow_stage`, `flow_round`, `flow_cap_extra`, `flow_state_version`, `flow_status` (workspace migration 039; left out of a create while all are null, otherwise always written together, and conflicting as one field, see [flows](#flows)) |
 | `comments` | `id` | `issue_id`, `author`, `author_type`, `body`, `idempotency_key`, `deleted_at`, `created_at` |
 | `documents` | `(issue_id, key)` | `current_revision`, `title`, `updated_at` |
 | `document_revisions` | `(issue_id, key, revision)` | `body`, `author`, `change_summary`, `created_at` — immutable once written, except that its number is where the log places it ([below](#conflicts-are-preserved-never-resolved-silently)) |
@@ -2952,27 +2952,50 @@ and the latest of a version's (`publishedAt`, then id) says who put it in effect
   author, note, time and number, and the earlier publication stands (`publishedAt`, then the
   payload's own text), whichever reaches the log first.
 - A `flowPublication`, `flowStage` or `flowRecord` id is a UUID, so a second create of it with
-  other content is not a race but an error. The first in the log stands. A device receiving one
-  keeps its row, and puts `flow_history_refused` on the ticket's timeline when the row has a
-  ticket. A device writing a stage entry or a record that way is refused.
+  other content is not a race but an error. The first in the log stands on every device: a device
+  whose own row the log holds later replaces it, and puts `flow_history_refused` on the ticket's
+  timeline, when the row has a ticket, as its own comes back. A device writing over a row it holds is refused. The same content at another instant
+  is the same row, and takes the first one's time.
 
-The applier, the service's fold, the tail fold and the test service share that rule
+An update changes only what is meant to change: `scope`, `draft`, `headVersionId`, `protected`,
+`settings`, `retiredAt` and `updatedAt` on a flow, `decision` and `updatedAt` on a proposal. Any
+other field it carries is dropped.
+
+The applier, the service's fold, the tail fold and the test service share these rules
 (`src/core/cloud/flow-fold.ts`, which the Worker imports as it stands). A row names its flow and
 version by id without requiring them, so neither has to arrive first. A `flowStage` or
-`flowRecord` waits for its ticket.
+`flowRecord` waits for its ticket, and an edit of a flow or a proposal for its create; a create
+later in the log than the edit carries the whole entity, and the edit is dropped.
+
+**The service refuses a version that is not its text's.** It hashes the `stored` of every
+`flowVersion` pushed to it and answers `validation` when the id differs. A device that meets one in
+a log anyway sets it aside ([no entity can stop a sync](#no-entity-can-stop-a-sync)).
 
 **A ticket's flow state is one value.** `flowId`, `flowVersionId`, `flowStage`, `flowRound`,
-`flowCapExtra` and `flowStateVersion` are fields of `issue`. A mutation that changes any of them
-sends all six, so no reader can hold one device's stage with the other's round. They are screened
-as one field, `flow`: two devices that move one ticket differently get one conflict holding both
-states, and both stage-history rows. `collectionBases` names the write each move was made from,
-so a second offline move is caught as the first was. `flow_state_version` rises by one with each
-write and orders a ticket's history. It is bookkeeping: two states that differ in it alone do not
-conflict, and a resolution writes one higher than either side's.
+`flowCapExtra`, `flowStateVersion` and `flowStatus` are fields of `issue`. A write that touches any
+of them sends all seven, a first upload included, so no reader can hold one device's stage with
+the other's round. They are screened as one field, `flow`: two devices that move one ticket
+differently get one conflict holding both states, and both stage-history rows. `collectionBases`
+names the write each move was made from, so a second offline move is caught as the first was.
 
-An outcome usually moves the status as well, in the same mutation, so one race can leave a `flow`
-and a `status` conflict. Deciding either decides the other for the same side, when both records
-come from the same two writes.
+`flow_state_version` rises by one with each write and orders a ticket's history. It never goes
+back: every reader keeps the higher of the one held and the one that arrives, also when it
+withholds the move that carried it, so it is the highest in the log on every device. Two states that
+differ in it alone do not conflict, and a resolution writes one higher than either side's. A
+restore is the exception: it puts back the state the backup held, version included.
+
+**A place and its status are decided together.** `flowStatus` is the status the ticket had when it
+reached its place, written by the journal once the mutation has left the status it leaves. When a
+place is contested, the status that came with it is withheld too, without a record of its own, so
+each device goes on holding the pair it wrote. A status the other side sets after its move goes
+into the open record. Deciding the `flow` conflict then writes the chosen place and the status that
+goes with it as one decision, closes any open `status` record of the ticket, and settles the
+attempt end those two moves made. Two devices that decide it opposite ways end, everywhere, with
+the pair of the decision later in the log. The one status that outlives the choice is one set since
+by somebody who knew of both moves: on the deciding device with the record open, or on a third
+device after both.
+
+A `status` conflict with no contested place is an ordinary one.
 
 A `flow` conflicts field by field (`scope`, `draft`, `headVersionId`, `protected`, `settings`,
 `retiredAt`), a draft whole, on its text and base. A proposal conflicts on what was decided: two
@@ -3053,10 +3076,13 @@ without verdicts can stop an older client with `schema_ahead`.
 Protocol 7 adds the six [flow entities](#flows): `flow`, `flowVersion`, `flowPublication`,
 `flowProposal`, `flowStage` and `flowRecord`. **Deploy the protocol 7 Worker before any client is upgraded.**
 A client at 7 talking to a Worker still at `{ min: 1, max: 6 }` is refused at the handshake,
-before anything is sent. An older client keeps syncing until the log holds something it cannot
-read. From then on a page or a fold that holds a flow entity is refused to it with
-`protocol_unsupported` and `requiredProtocol: 7`, whole and unfiltered: its cursor stays before
-that page, so it reads those operations once it is upgraded. The Worker admits `create` and
+before anything is sent, and says the service is the one to update. An older client stops at the
+first page holding any operation of an upgraded device, whether or not it is about a flow: the
+same release adds workspace migration 039, so it is stamped `schema: 39` and refused with
+`schema_ahead`. A page or a fold that holds a flow entity is refused to it earlier, by the
+service, with `protocol_unsupported` and `requiredProtocol: 7`. Either way it is refused whole and
+unfiltered: its cursor stays before that page, so it reads those operations once it is upgraded.
+Upgrade every device that shares the workspace together. The Worker admits `create` and
 `update` on a `flow` and a `flowProposal`, and `create` alone on the other four. A backup that
 holds a flow entity records `backups.protocol` 7.
 

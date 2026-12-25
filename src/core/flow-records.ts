@@ -9,10 +9,10 @@
  * build does not know.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { TICKET_FLOW_FIELDS, publishedEarlier } from "./cloud/flow-fold.js";
+import { publishedEarlier } from "./cloud/flow-fold.js";
 import { stmt } from "./db.js";
-import { canonicalJson, type JsonOut } from "./flows/json-source.js";
 import { FlowFormatError, parseFlow } from "./flows/stored-form.js";
 import { flowVersionId } from "./flows/version-id.js";
 import { StapleError } from "./types.js";
@@ -119,18 +119,12 @@ export function parseFlowPayload(entity: FlowEntity, entityId: string, payload: 
     const field = result.error.issues[0]?.path.join(".") || "payload";
     throw new StapleError("validation", `The ${entity} ${entityId} is missing "${field}" or holds a value for it that this build cannot read.`);
   }
-  if (entity === "flowVersion") assertVersion(entityId, result.data as FlowVersion);
   return result.data;
 }
 
-/** A version's id is its text's hash, and its entity id names both it and its flow. */
-function assertVersion(entityId: string, version: FlowVersion): void {
-  if (flowVersionId(version.stored) !== version.versionId) {
-    throw new StapleError("validation", `Flow version ${entityId} does not match its stored form: the text hashes to another id.`);
-  }
-  if (entityId !== versionEntityId(version.flowId, version.versionId)) {
-    throw new StapleError("validation", `Flow version ${entityId} holds another version.`);
-  }
+/** Whether a version is the one it says: its id is its text's hash, and its entity id names both it and its flow. */
+export function versionMatches(entityId: string, version: FlowVersion): boolean {
+  return flowVersionId(version.stored) === version.versionId && entityId === versionEntityId(version.flowId, version.versionId);
 }
 
 /** Every flow entity, each after what it names: the order a seed sends them in. */
@@ -233,9 +227,10 @@ export function updateFlowRow(db: DatabaseSync, entity: FlowEntity, entityId: st
     .run(...fields.map((field) => encode(entity, field, change[field])), entityId);
 }
 
-/** Whether two payloads of one entity say the same, whatever order their keys are in. */
-export function samePayload(a: unknown, b: unknown): boolean {
-  return canonicalJson(a as JsonOut) === canonicalJson(b as JsonOut);
+/** Whether two parsed payloads of one entity hold the same JSON, whatever order their keys are in. */
+export function samePayload(a: object, b: object): boolean {
+  const asStored = (payload: object): unknown => JSON.parse(JSON.stringify(payload));
+  return isDeepStrictEqual(asStored(a), asStored(b));
 }
 
 /** Keep the earlier of two publications of one text (`flow-fold.ts`). Returns whether the row changed. */
@@ -316,16 +311,36 @@ export interface TicketFlowState {
 }
 
 export function ticketFlowState(db: DatabaseSync, issueId: string): TicketFlowState | null {
-  const row = stmt(db, `SELECT ${TICKET_FLOW_FIELDS.map(column).join(", ")} FROM issues WHERE id = ?`).get(issueId) as Record<string, unknown> | undefined;
-  return row ? (Object.fromEntries(TICKET_FLOW_FIELDS.map((field) => [field, row[column(field)] ?? null])) as unknown as TicketFlowState) : null;
+  const held = ticketFlowUnit(db, issueId);
+  if (held === null) return null;
+  const { flowStatus: _, ...state } = held;
+  return state;
+}
+
+/**
+ * The state as it is sent and contested: with the status the ticket had when it reached the place.
+ * Written by the journal (`mergeRowChanges`), once the mutation has left the status it leaves.
+ */
+export interface TicketFlowUnit extends TicketFlowState {
+  readonly flowStatus: string | null;
+}
+
+export function ticketFlowUnit(db: DatabaseSync, issueId: string): TicketFlowUnit | null {
+  const row = stmt(db, "SELECT flow_id, flow_version_id, flow_stage, flow_round, flow_cap_extra, flow_state_version, flow_status FROM issues WHERE id = ?").get(issueId) as
+    | { flow_id: string | null; flow_version_id: string | null; flow_stage: string | null; flow_round: number | null; flow_cap_extra: number | null; flow_state_version: number | null; flow_status: string | null }
+    | undefined;
+  return row === undefined ? null : {
+    flowId: row.flow_id, flowVersionId: row.flow_version_id, flowStage: row.flow_stage, flowRound: row.flow_round,
+    flowCapExtra: row.flow_cap_extra, flowStateVersion: row.flow_state_version, flowStatus: row.flow_status,
+  };
 }
 
 const ticketFlow = z.object({
-  flowId: id.nullable(), flowVersionId: id.nullable(), flowStage: id.nullable(),
-  flowRound: count.nullable(), flowCapExtra: count.nullable(), flowStateVersion: count.nullable(),
+  flowId: id.nullable(), flowVersionId: id.nullable(), flowStage: id.nullable(), flowRound: count.nullable(),
+  flowCapExtra: count.nullable().default(null), flowStateVersion: count.nullable().default(null), flowStatus: id.nullable().default(null),
 });
-/** `value` as a ticket's flow state, or null when it is not one. A create leaves out the two that can be null on a flow. */
-export function ticketFlowFrom(value: unknown): TicketFlowState | null {
-  const parsed = ticketFlow.partial({ flowCapExtra: true, flowStateVersion: true }).safeParse(value);
-  return parsed.success ? { ...parsed.data, flowCapExtra: parsed.data.flowCapExtra ?? null, flowStateVersion: parsed.data.flowStateVersion ?? null } : null;
+/** `value` as a ticket's flow state, or null when it names no whole place. */
+export function ticketFlowFrom(value: unknown): TicketFlowUnit | null {
+  const parsed = ticketFlow.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }

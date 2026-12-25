@@ -54,6 +54,21 @@ describe("agent flows are protocol 7", () => {
     expect(await counted()).toBe(1); // One `opId`, so the second update is the first again.
   });
 
+  it("refuses a version whose id is not the hash of its text, or whose entity id names another", async () => {
+    const version = FLOW_FOLDED.flowVersion;
+    const entityId = `${version.flowId}/${version.versionId}`;
+    for (const bad of [
+      { entityId, payload: { ...version, stored: `${version.stored} ` } },
+      { entityId: `other/${version.versionId}`, payload: version },
+      { entityId, payload: { ...version, stored: undefined } },
+    ]) {
+      const refused = await expectError(await pushOps([op(1, { entity: "flowVersion", verb: "create", ...bad })], { token, protocol: 7 }), "validation", 400);
+      expect(refused.index).toBe(0);
+    }
+    expect(await counted()).toBe(0);
+    expect((await pushOps([op(1, { entity: "flowVersion", verb: "create", entityId, payload: version })], { token, protocol: 7 })).status).toBe(200);
+  });
+
   /** Folded in one step and in as many as the log allows, and by the single-pass fold beside it. */
   for (const step of [FLOW_OPS.length, 1]) {
     it(`folds the shared log to the rows every device holds, ${step} operations at a time`, async () => {
@@ -70,9 +85,9 @@ describe("agent flows are protocol 7", () => {
       const ticket = entities.find(({ entityId }) => entityId === FLOW_TICKET)!;
       expect(ticket.state).toMatchObject(FLOW_FOLDED.ticket);
       // The write that moved the ticket last, for a device that joins to defend.
-      expect(ticket.fieldWrites.flowStateVersion).toMatchObject({ opId: `op-${FLOW_OPS.length}` });
+      expect(ticket.fieldWrites.flowStateVersion).toMatchObject({ opId: `op-${FLOW_OPS.map(({ entityId }) => entityId).lastIndexOf(FLOW_TICKET) + 1}` });
       const flow = entities.find(({ entity }) => entity === "flow")!;
-      expect(Object.keys(flow.fieldWrites).sort()).toEqual(["headVersionId", "updatedAt"]);
+      expect(Object.keys(flow.fieldWrites).sort()).toEqual(["headVersionId", "protected", "updatedAt"]);
       expect(flow.state).not.toHaveProperty("collectionBases");
 
       const single = await foldLog(env as never, REPO, 1, FLOW_OPS.length);

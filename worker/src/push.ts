@@ -23,7 +23,7 @@ import { memberContext } from "./members.js";
 import type { Session } from "./auth.js";
 import type { Env } from "./env.js";
 import { SyncError, json } from "./errors.js";
-import { REGISTRY_ENTITIES, type Envelope, validateEnvelope } from "./envelope.js";
+import { REGISTRY_ENTITIES, type Envelope, assertFlowVersions, validateEnvelope } from "./envelope.js";
 import { offloadAttachmentBytes } from "./blobs.js";
 import { advanceFold } from "./fold-store.js";
 import { serveWork } from "./fold-work.js";
@@ -52,6 +52,7 @@ export async function push(
 ): Promise<Response> {
   const body = await readJson(request);
   const { ops, vocabulary } = parseBatch(body, env, session, protocol);
+  await assertFlowVersions(ops);
 
   const incoming = ops.filter(op => op.entity === "setting" && op.entityId.startsWith("incoming."));
   if (incoming.some(op => op.entityId.startsWith("incoming.config.")) && !(await memberContext(env, session)).self?.isOwner) {

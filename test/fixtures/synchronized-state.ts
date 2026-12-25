@@ -16,7 +16,7 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
                  blocked_transition_at, completed_at, cancelled_at, checkout_agent, checkout_at, created_at, updated_at,
                  derived_status, plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start,
                  plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, source, paths,
-                 flow_id, flow_version_id, flow_stage, flow_round, flow_cap_extra, flow_state_version
+                 flow_id, flow_version_id, flow_stage, flow_round, flow_cap_extra, flow_state_version, flow_status
             FROM issues ORDER BY id`,
   },
   comments: {

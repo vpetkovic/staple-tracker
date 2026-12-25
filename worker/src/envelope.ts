@@ -408,6 +408,25 @@ export function validateEnvelope(
   };
 }
 
+/**
+ * Refuse a flow version that is not the one it says: its id is `fv_` and the SHA-256 of its stored
+ * text, and its entity id names its flow and that id. The one payload this service looks into,
+ * because a pin is that id: a version holding another text would change what every ticket pinned to
+ * it follows, and no device may apply it. Apart from {@link validateEnvelope} because hashing here
+ * is asynchronous.
+ */
+export async function assertFlowVersions(ops: readonly Envelope[]): Promise<void> {
+  for (const [index, op] of ops.entries()) {
+    if (op.entity !== "flowVersion") continue;
+    const { flowId, versionId, stored } = op.payload as Record<string, unknown>;
+    const digest = typeof stored === "string" ? await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stored)) : new ArrayBuffer(0);
+    const hash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (versionId !== `fv_${hash}` || op.entityId !== `${String(flowId)}/${versionId}`) {
+      throw new SyncError("validation", `ops[${index}] is not the flow version it names: its id is not the hash of its stored form`, { index });
+    }
+  }
+}
+
 function str(value: unknown, field: string, index: number): string {
   if (typeof value !== "string") {
     throw new SyncError("validation", `${field} must be a string`, { index });

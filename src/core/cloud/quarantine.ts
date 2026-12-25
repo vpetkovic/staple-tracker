@@ -218,6 +218,9 @@ const CREATED: ReadonlySet<string> = new Set(["issue", "comment", "project", "st
  */
 export function withoutLaterWrites(db: DatabaseSync, op: RemoteOperation): RemoteOperation | null {
   if (op.verb === "create" || op.verb === "delete") return op;
+  // An edit of a flow waits for one thing, its create; and the create that came after it in the
+  // log carries the whole flow, as it does for one set aside (`retryQuarantine`).
+  if (isFlowEntity(op.entity) && entityHeld(db, op.entity, op.entityId)) return null;
   const superseded = supersededFields(db, { entity: op.entity, entityId: op.entityId, what: "", since: "", operation: op });
   const payload = withoutFields(op.payload, superseded, heldUpdatedAt(db, op.entity, op.entityId));
   return payload === null ? null : { ...op, payload };
@@ -240,7 +243,7 @@ function fieldWritesOf(db: DatabaseSync, entity: string, entityId: string): Reco
  * the log or acknowledged, after everything when this device has not sent it yet, and null when
  * this device cannot say (a snapshot's inherited write, or a ledger row compacted away).
  */
-function positionOf(db: DatabaseSync, opId: string | null): number | null {
+export function positionOf(db: DatabaseSync, opId: string | null): number | null {
   if (opId === null) return null;
   const applied = db.prepare("SELECT seq FROM sync_applied WHERE op_id = ?").get(opId) as { seq: number } | undefined;
   if (applied) return applied.seq;

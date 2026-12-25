@@ -9,7 +9,9 @@ import type { Migration } from "../types.js";
  * version pin whatever happens to the flow. A stage entry or a record belongs to its ticket and
  * goes with it.
  *
- * The six `issues` columns are null on every ticket that is not on a custom flow.
+ * The seven `issues` columns are null on every ticket that is not on a custom flow. `flow_status` is
+ * the status the ticket had when it reached its place: two devices that disagree about the place
+ * are deciding between two pairs, never between one's stage and the other's status.
  */
 export const migration: Migration = {
   version: 39,
@@ -111,6 +113,7 @@ export const migration: Migration = {
       ALTER TABLE issues ADD COLUMN flow_round INTEGER;
       ALTER TABLE issues ADD COLUMN flow_cap_extra INTEGER;
       ALTER TABLE issues ADD COLUMN flow_state_version INTEGER;
+      ALTER TABLE issues ADD COLUMN flow_status TEXT;
     `);
   },
 };
