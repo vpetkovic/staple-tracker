@@ -570,6 +570,17 @@ function ideaNumberOf(row: IssueRow): { ideaNumber?: string } {
   if (kept !== null) return { ideaNumber: kept };
   return isIdeaNumber(row.identifier) ? { ideaNumber: row.identifier } : {};
 }
+interface EventRow {
+  seq: number;
+  kind: string;
+  issue_id: string | null;
+  actor: string | null;
+  payload: string;
+  dedup_key: string | null;
+  created_at: string;
+  origin_device?: string | null;
+}
+
 
 interface CommentRow {
   id: string;
@@ -3307,29 +3318,49 @@ export class WorkspaceStore {
   }
 
   listEvents(since = 0, limit = 200): StapleEvent[] {
-    const rows = this.stmt("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?")
-      .all(since, limit) as Array<{
-      seq: number;
-      kind: string;
-      issue_id: string | null;
-      actor: string | null;
-      payload: string;
-      dedup_key: string | null;
-      created_at: string;
-      origin_device?: string | null;
-    }>;
-    return withEventMembers(
-      this.members(),
-      rows.map((row) => ({
-        seq: row.seq,
-        kind: row.kind,
-        issueId: row.issue_id,
-        actor: row.actor,
-        payload: JSON.parse(row.payload) as Record<string, unknown>,
-        dedupKey: row.dedup_key,
-        createdAt: row.created_at,
-      })),
-      rows.map((row) => row.origin_device ?? null),
+    return this.toEvents(this.stmt("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?").all(since, limit) as unknown as EventRow[]);
+  }
+
+  /** The newest `limit` events of one issue after `since`, in the order every device reads its history. */
+  listIssueEvents(ref: string, opts: { since?: number; limit: number }): StapleEvent[] {
+    const rows = this.stmt(`SELECT * FROM (
+         SELECT * FROM events WHERE issue_id = ? AND seq > ? ORDER BY ${EVENT_ORDER_DESC} LIMIT ?
+       ) ORDER BY ${EVENT_ORDER}`)
+      .all(this.requireRow(ref).id, opts.since ?? 0, opts.limit) as unknown as EventRow[];
+    return this.toEvents(rows);
+  }
+
+  /**
+   * Event rows as every feed hands them out: the one place a payload is read for a reader. A
+   * retracted comment's words are blanked here (`preview: null, retracted: true`) and nowhere
+   * stored that way: the row stays the audit trail, and a restore brings them back.
+   */
+  private toEvents(rows: readonly EventRow[]): StapleEvent[] {
+    const events = rows.map((row) => ({
+      seq: row.seq,
+      kind: row.kind,
+      issueId: row.issue_id,
+      actor: row.actor,
+      payload: JSON.parse(row.payload) as Record<string, unknown>,
+      dedupKey: row.dedup_key,
+      createdAt: row.created_at,
+    }));
+    const named = events.flatMap((event) => (event.kind === "comment_added" && typeof event.payload.commentId === "string" ? [event.payload.commentId] : []));
+    const retracted = new Set(
+      named.length === 0
+        ? []
+        : (this.stmt("SELECT id FROM comments WHERE deleted_at IS NOT NULL AND id IN (SELECT value FROM json_each(?))").all(JSON.stringify(named)) as Array<{ id: string }>).map((row) => row.id),
+    for (const event of events) {
+      if (event.kind === "comment_added" && retracted.has(event.payload.commentId as string)) {
+        event.payload = { ...event.payload, preview: null, retracted: true };
+      }
+      // A send-back's event repeats its note, and does not name the comment that holds it.
+      if (event.kind === "gate_changes_requested" && typeof event.payload.comment === "string" && this.stmt(
+        "SELECT 1 FROM comments WHERE issue_id = ? AND created_at = ? AND body = ? AND deleted_at IS NOT NULL LIMIT 1").get(event.issueId, event.createdAt, event.payload.comment)) {
+        event.payload = { ...event.payload, comment: null, retracted: true };
+      }
+    }
+    return withEventMembers(this.members(), events, rows.map((row) => row.origin_device ?? null));
     );
   }
 
