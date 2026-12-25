@@ -30,6 +30,7 @@ import { initWorkspace } from "../src/core/workspace.js";
 import { listThread } from "../src/mcp-threads.js";
 import { inspectWorkspaceTarget } from "../src/onboarding/workspace-inspect.js";
 import { inventoryRow } from "../src/ui/workspace-routes.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
 
 const PERSON = { person: { via: "cli" } } as const;
 const VP = "Ada Person";
@@ -478,6 +479,19 @@ describe("milestones and runs", () => {
     expect(parentOf()).not.toBeNull();
     voidedElsewhere(beneath.parentId!);
     expect(parentOf()).toBeNull();
+  });
+
+  it("a horizon lists no voided ticket the plan put on it", () => {
+    const plan = store.plan();
+    const horizon = plan.view().horizons[0]!.id;
+    const idea = plan.capture({ title: "Idea", plan: READY_PLAN }, "agent").id;
+    const [wrong, right] = [task("Wrong"), task("Right")];
+    plan.update(idea, { maturity: "shaped", horizon }, VP, PERSON);
+    for (const ticket of [wrong, right]) plan.adopt(idea, ticket.id, "alice");
+    const members = () => titles(store.milestones().get(horizon).members);
+    expect(members()).toEqual(["Wrong", "Right"]);
+    voidedElsewhere(wrong.id);
+    expect(members()).toEqual(["Right"]);
   });
 
   it("a milestone's autopilot counts none among its members, nor one under a member", () => {
