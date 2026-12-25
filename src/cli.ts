@@ -3195,7 +3195,8 @@ async function main() {
         outJson(tree);
         break;
       }
-      const cues = values.voided ? voidedCues(store, store.listIssues({ voided: true })) : new Map<string, string>();
+      const flat = (nodes: ReturnType<WorkspaceStore["tree"]>): Issue[] => nodes.flatMap((node) => [node.issue, ...flat(node.children as never)]);
+      const cues = voidedCues(store, flat(tree));
       const print = (nodes: ReturnType<WorkspaceStore["tree"]>, indent: string) => {
         for (const node of nodes) {
           console.log(`${indent}${kindLine(node.issue, cues.get(node.issue.id) ?? "")}`);
