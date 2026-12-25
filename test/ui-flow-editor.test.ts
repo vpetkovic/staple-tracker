@@ -263,10 +263,14 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     expect(await page.locator("[data-test-tab]").innerText()).not.toContain("Nothing was written");
     expect(await page.locator("[data-test-stale]").count()).toBe(0);
     expect(await verb.innerText()).toBe("Test draft");
-    // One ticket tested from a terminal does not take the place of it.
+    // Between two drafts that were tested is one that was not. The first has its own result, although there is a newer.
     await button(page, "Undo").click();
     await page.locator("[data-test-stale]").waitFor();
+    await button(page, "Undo").click();
+    await soon(() => page.locator("[data-test-stale]").count()).toBe(0);
     await button(page, "Redo").click();
+    await button(page, "Redo").click();
+    // One ticket tested from a terminal does not take the place of it.
     readFlows(store, { action: "test", flow, tickets: [plain] });
     await page.reload();
     await page.getByRole("tab", { name: "Test" }).click();

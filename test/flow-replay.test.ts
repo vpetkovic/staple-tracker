@@ -549,6 +549,18 @@ describe("which tickets it takes", () => {
   });
 });
 
+it("says that the draft was begun before the version in effect", async () => {
+  publish(buildAndReview);
+  await finished("Export the report");
+  draft(withStage("build", { name: "Make" }));
+  expect(test().draft.behind).toBeNull();
+  const { draft: held } = store.db.prepare("SELECT draft FROM flows WHERE id = ?").get(flow) as { draft: string };
+  write("publish", { flow, note: "Second", baseRevision: revision() });
+  // Kept by another device through the publish, on the version it was made from.
+  store.db.prepare("UPDATE flows SET draft = ? WHERE id = ?").run(held, flow);
+  expect(test().draft.behind).toBe(2);
+});
+
 describe("what it costs and keeps", () => {
   it("is the same few reads for one ticket and for many", async () => {
     publish(buildAndReview);
