@@ -97,7 +97,7 @@ function outcome(machine: Machine, ticketId: string, stage: string, round: numbe
     const held = ticketFlowState(machine.db, ticketId)!;
     if (kind === "outcome") {
       setTicketFlow(machine.store, ticketId, { ...held, flowStage: stage, flowRound: round }, held.flowStateVersion, machine.label);
-      machine.store.updateIssue(ticketId, { status }, machine.label);
+      machine.store.updateIssue(ticketId, { status }, machine.label, undefined, { flowOutcome: true });
     }
     return addStageEntry(machine.store, {
       issueId: ticketId, flowId: held.flowId!, versionId: held.flowVersionId!, stage: held.flowStage!, round: held.flowRound!, kind,

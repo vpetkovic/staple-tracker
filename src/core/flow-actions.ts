@@ -16,8 +16,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { insertEvent } from "./event-log.js";
-import { flowNameIn, flowProposals, flowPublications, flowVersions, isRetired, listFlows, readFlow, type FlowPayload, type FlowVersion, type WithId } from "./flow-records.js";
-import { BUILT_IN_FLOW, FLOWLESS_KINDS, assertFlowToFollow, assertKindFollows, flowPointers, resolveFlow, writeFlowsByKind, type FlowResolution } from "./flow-resolution.js";
+import { flowNameIn, flowProposals, flowPublications, flowVersions, isRetired, listFlows, readFlow, stageHistory, ticketFlowState, type FlowPayload, type FlowVersion, type WithId } from "./flow-records.js";
+import {
+  BUILT_IN_FLOW, FLOWLESS_KINDS, assertFlowToFollow, assertKindFollows, flowPointers, pointersAt, resolveFlow, writeFlowsByKind,
+  type FlowResolution, type FlowTarget, type IgnoredFlow, type PublishedFlow,
+} from "./flow-resolution.js";
+import { moveTicket, movableTickets, type MovableTicket, type MoveRequest, type MovedTicket } from "./flow-moves.js";
 import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
 import type { Flow } from "./flows/model.js";
@@ -30,35 +34,41 @@ import { parseIdentifier } from "./ids.js";
 import { IDEA_KIND } from "./plan.js";
 import { FLOWS_AGENT_PROPOSALS, FLOWS_DEFAULT, FLOWS_PUBLISHERS } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
+import { flowRow, readTicketFlow, watchFlows, type FlowChangedTicket, type FlowRow, type TicketFlowRead } from "./ticket-flow.js";
 import { StapleError, type PersonDecision } from "./types.js";
 
 // ------------------------------------------------------------------- the command
 
-export const FLOW_READ_ACTIONS = ["list", "show", "resolve", "versions", "version", "compare"] as const;
+export const FLOW_READ_ACTIONS = ["list", "show", "resolve", "versions", "version", "compare", "moves"] as const;
 /** The ones only a person may do. */
 const PERSON_ACTIONS = {
   publish: "publish a flow", restore: "restore a version of a flow", adopt: "adopt a proposal", dismiss: "dismiss a proposal",
-  scope: "choose where a flow applies", remove: "remove a flow",
+  scope: "choose where a flow applies", remove: "remove a flow", move: "move a ticket to another version",
 } as const;
 type PersonAction = keyof typeof PERSON_ACTIONS;
-export const FLOW_WRITE_ACTIONS = ["draft", "discard", "duplicate", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove"] as const;
+export const FLOW_WRITE_ACTIONS = ["draft", "discard", "duplicate", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove", "move"] as const;
 
 const version = "a version: its number, its fv_ id, or `current`";
 export const flowCommandSchema = z.object({
   action: z.enum([...FLOW_READ_ACTIONS, ...FLOW_WRITE_ACTIONS]),
-  flow: z.string().optional().describe(`The flow: its id, the start of its id, or its name. ${STAPLE_DEFAULT_FLOW_ID} is Staple's own`),
+  flow: z.string().optional().describe(`The flow: its id, the start of its id, or its name. ${STAPLE_DEFAULT_FLOW_ID} is Staple's own. move: whose version it is, when a ticket is on one flow and another applies to it`),
   ref: z.string().optional().describe("resolve: the ticket whose flow to find"),
   all: z.boolean().optional().describe("list: removed flows too"),
-  version: z.string().optional().describe(`version, restore, duplicate: ${version}`),
+  version: z.string().optional().describe(`version, restore, duplicate, move: ${version}`),
   from: z.string().optional().describe(`compare: ${version}, \`draft\`, or a proposal's id. Default: the published version`),
   to: z.string().optional().describe("compare: as `from`. Default: the draft"),
   stored: z.string().optional().describe("draft, propose: the whole flow in its stored form, the text `show` answers"),
   baseRevision: z.string().optional().describe("draft, discard, publish, restore, adopt: the flow's `revision` you read"),
   baseVersion: z.string().optional().describe(`propose: the version you changed, ${version}. Default: the published one`),
-  proposal: z.string().optional().describe("adopt, dismiss, publish: the proposal's id"),
+  proposal: z.string().optional().describe("adopt, dismiss, publish, moves: the proposal's id"),
   note: z.string().optional().describe("publish: what changed (required). propose: why (required). dismiss: why"),
   name: z.string().optional().describe("duplicate: the copy's name"),
-  scope: z.string().optional().describe("scope, publish: where the flow applies, once it has a published version: a ticket, an epic or a milestone by its ref, `kind:<task type>`, `workspace`, or `none`"),
+  scope: z.string().optional().describe("scope, publish, moves: where the flow applies, once it has a published version: a ticket, an epic or a milestone by its ref, `kind:<task type>`, `workspace`, or `none`"),
+  moves: z.array(z.object({
+    ref: z.string().describe("The ticket"),
+    stage: z.string().optional().describe("The id of the stage it goes to, when the version has none of its own"),
+    stateVersion: z.number({ required_error: "say where you read the ticket: its stateVersion in `moves` or on the ticket, 0 on no flow" }).int().nonnegative().describe("The ticket's stateVersion as you read it, in `moves` or on the ticket; 0 on no flow. A ticket that moved since is refused"),
+  }).strict()).optional().describe("publish, move: the tickets to move to the version, all of them or none"),
   replace: z.boolean().optional().describe("restore, adopt: replace the draft that is there. scope, publish: take the place of the flow that is there"),
 });
 type Command = z.infer<typeof flowCommandSchema>;
@@ -78,33 +88,38 @@ export function readFlows(store: WorkspaceStore, input: unknown) {
       case "show": return detail(store, find(store, needed(command, "flow")));
       case "versions": return versionList(store, find(store, needed(command, "flow")));
       case "version": return oneVersion(store, find(store, needed(command, "flow")), needed(command, "version"));
+      case "moves": return moves(store, find(store, needed(command, "flow")), command);
       default: return compare(store, find(store, needed(command, "flow")), command.from ?? "current", command.to ?? "draft");
     }
   });
 }
 
+export function writeFlows(store: WorkspaceStore, input: { readonly action: "move" } & Record<string, unknown>, by: FlowActor): { moved: MovedTicket[] };
+export function writeFlows(store: WorkspaceStore, input: unknown, by: FlowActor): ReturnType<typeof writeFlow>;
 export function writeFlows(store: WorkspaceStore, input: unknown, by: FlowActor) {
   const command = commandIn(input, FLOW_WRITE_ACTIONS);
   const { action } = command;
   // Before anything is judged, so an agent learns who decides and not what to send.
   if (action in PERSON_ACTIONS) assertPerson(store, action as PersonAction, by);
   else assertAgentsWrite(store, by);
-  return store.journaled(() => {
-    const flow = find(store, needed(command, "flow"));
-    if (action === "duplicate") return duplicate(store, flow, command, by);
-    assertEditable(store, flow);
-    switch (action) {
-      case "draft": return saveDraft(store, flow, command, by);
-      case "discard": return discardDraft(store, flow, command, by);
-      case "restore": return restore(store, flow, command, by);
-      case "propose": return propose(store, flow, command, by);
-      case "adopt": return adopt(store, flow, command, by);
-      case "dismiss": return dismiss(store, flow, command, by);
-      case "publish": return publish(store, flow, command, by);
-      case "scope": return scope(store, flow, command, by);
-      default: return remove(store, flow, by);
-    }
-  });
+  return store.journaled(() => (action === "move" ? { moved: move(store, command, by) } : writeFlow(store, command, by)));
+}
+
+function writeFlow(store: WorkspaceStore, command: Command, by: FlowActor) {
+  const flow = find(store, needed(command, "flow"));
+  if (command.action === "duplicate") return duplicate(store, flow, command, by);
+  assertEditable(store, flow);
+  switch (command.action) {
+    case "draft": return saveDraft(store, flow, command, by);
+    case "discard": return discardDraft(store, flow, command, by);
+    case "restore": return restore(store, flow, command, by);
+    case "propose": return propose(store, flow, command, by);
+    case "adopt": return adopt(store, flow, command, by);
+    case "dismiss": return dismiss(store, flow, command, by);
+    case "publish": return sayingWhatChanged(store, () => publish(store, flow, command, by));
+    case "scope": return sayingWhatChanged(store, () => scope(store, flow, command, by));
+    default: return sayingWhatChanged(store, () => remove(store, flow, by));
+  }
 }
 
 function commandIn(input: unknown, actions: readonly string[]): Command {
@@ -273,9 +288,32 @@ function compare(store: WorkspaceStore, flow: Held, from: string, to: string) {
   return { flow: flow.id, name: flow.name, from: read(from), to: read(to) };
 }
 
-function resolved(store: WorkspaceStore, ref: string): FlowResolution & { readonly ref: string } {
+/** What a ticket on a flow answers: where it is, how it got there, and the flow as it is pinned. */
+export interface TicketFlowResolution extends Pick<TicketFlowRead, "flowChanged" | "flowMoved"> {
+  readonly ref: string;
+  readonly flow: Omit<TicketFlowRead["flow"], "shadowed"> & Pick<TicketFlowRead, "stored">;
+  readonly shadowed: TicketFlowRead["flow"]["shadowed"];
+  readonly ignored: readonly IgnoredFlow[];
+  readonly history: ReturnType<typeof stageHistory>;
+}
+
+function resolved(store: WorkspaceStore, ref: string): (FlowResolution & { readonly ref: string }) | TicketFlowResolution {
   const issue = store.getIssue(ref);
-  return { ref: issue.identifier, ...resolveFlow(store, issue.id) };
+  const follows = resolveFlow(store, issue.id);
+  const read = readTicketFlow(store, flowRow(store.db, issue.id));
+  if (!read) return { ref: issue.identifier, ...follows };
+  const { flow: { shadowed, ...flow }, stored, ...notices } = read;
+  return { ref: issue.identifier, flow: { ...flow, stored }, shadowed, ignored: follows.ignored, ...notices, history: stageHistory(store.db, issue.id) };
+}
+
+/** What publishing the draft or a proposal could move, or the published version when there is neither: each ticket, and the stage it would keep. */
+function moves(store: WorkspaceStore, flow: Held, command: Command): { flow: string; revision: string; versionId: string; stages: Array<{ id: string; name: string }>; tickets: MovableTicket[] } {
+  assertEditable(store, flow);
+  const stored = (command.proposal === undefined ? flow.draft : findProposal(store, flow, command.proposal))?.stored ?? storedOf(store, flow, flow.headVersionId);
+  if (stored === null) throw new StapleError("validation", `${titleOf(flow)} has nothing a ticket could move to.`, { flowId: flow.id });
+  const versionId = flowVersionId(stored);
+  const version = { flowId: flow.id, name: flowNameIn(stored), versionId, number: 0, stored };
+  return { flow: flow.id, revision: revisionOf(flow), versionId, ...movableTickets(store, { flow: version, ...(command.scope === undefined ? {} : { target: targetIn(store, command.scope) }) }) };
 }
 
 // ----------------------------------------------------------------------- finding
@@ -320,7 +358,7 @@ function revisionOf({ headVersionId, draft }: Held): string {
 
 function assertPerson(store: WorkspaceStore, action: PersonAction, { person }: FlowActor): void {
   if (person) return;
-  const enable = `staple flow ${action} <flow> … --ws ${store.slug} --person`;
+  const enable = `staple flow ${action} ${action === "move" ? "<ref> --to-version <version>" : "<flow>"} … --ws ${store.slug} --person`;
   throw new StapleError("validation", `Only a person can ${PERSON_ACTIONS[action]}, with \`${enable}\`. An agent can propose a version with \`staple flow propose\`.`, { action, enable });
 }
 
@@ -524,7 +562,48 @@ function publish(store: WorkspaceStore, flow: Held, command: Command, by: FlowAc
   if (proposal) decideFlowProposal(store, proposal.id, "published", null, by.actor);
   if (command.scope !== undefined) place(store, flow, command.scope, command, by);
   const { number } = flowVersions(store.db, flow.id).find((held) => held.versionId === versionId)!;
-  return written(store, "publish", flow.id, by, { version: { versionId, number }, note, ...(proposal ? { proposalId: proposal.id } : {}) });
+  const target = { flowId: flow.id, name: flowNameIn(next.stored), versionId, number, stored: next.stored };
+  const moved = (command.moves ?? []).map((request) => moveTicket(store, request, target, by.actor));
+  return { ...written(store, "publish", flow.id, by, { version: { versionId, number }, note, ...(proposal ? { proposalId: proposal.id } : {}) }), ...(moved.length ? { moved } : {}) };
+}
+
+/** Each ticket goes to a version of the flow it is on, or of the one it would follow now. */
+function move(store: WorkspaceStore, command: Command, by: FlowActor): MovedTicket[] {
+  const named = needed(command, "version");
+  if (!command.moves?.length) throw new StapleError("validation", "move needs moves: the tickets to move.", { field: "moves" });
+  const flow = command.flow === undefined ? null : find(store, command.flow);
+  if (flow) assertEditable(store, flow);
+  return command.moves.map((request) => moveTicket(store, request, versionToMoveTo(store, request, named, flow), by.actor));
+}
+
+/** A version of `only`, or else of the flow that applies to the ticket now before the one it is on. */
+function versionToMoveTo(store: WorkspaceStore, { ref }: MoveRequest, named: string, only: Held | null): PublishedFlow {
+  const issue = store.writeTarget(ref);
+  const at = ticketFlowState(store.db, issue.id)!;
+  const flows: Held[] = only ? [only] : [...new Set([resolveFlow(store, issue.id).flow?.flowId, at.flowId])].flatMap((id) => (id ? readFlow(store.db, id) ?? [] : [])).filter((flow) => !isRetired(store.db, flow));
+  for (const flow of flows) {
+    let version: ReturnType<typeof oneVersion>;
+    try {
+      version = oneVersion(store, flow, named);
+    } catch (error) {
+      if (error instanceof StapleError && flow !== flows.at(-1)) continue;
+      throw error;
+    }
+    const pinned = flow.id === at.flowId ? versionsOf(store, flow).find((held) => held.versionId === at.flowVersionId) : undefined;
+    if (!version.current && !(pinned && version.number > pinned.number)) {
+      throw new StapleError("validation", `${titleOf(flow)} v${version.number} is ${version.versionId === pinned?.versionId ? `the version ${issue.identifier} is on` : "an older version"}. A ticket moves to a newer one.${flows.length > 1 ? ` ${issue.identifier} is on one flow and another applies to it: name the one you mean with --flow.` : ""}`, { ref: issue.identifier, versionId: version.versionId });
+    }
+    return { flowId: flow.id, name: flowNameIn(version.stored), versionId: version.versionId, number: version.number, stored: version.stored };
+  }
+  throw new StapleError("validation", `${issue.identifier} follows no flow of this workspace, so there is no version to move it to.`, { ref: issue.identifier });
+}
+
+/** The tickets on a flow that `write` brought under another one. They stay on theirs, and the answer names them. */
+function sayingWhatChanged<T extends object>(store: WorkspaceStore, write: () => T): T & { flowChanged?: FlowChangedTicket[]; flowChangedTotal?: number } {
+  const changed = watchFlows(store, store.db.prepare("SELECT * FROM issues WHERE flow_id IS NOT NULL ORDER BY created_at, rowid").all() as unknown as FlowRow[]);
+  const answer = write();
+  const { tickets, total } = changed();
+  return { ...answer, ...(total ? { flowChanged: tickets, flowChangedTotal: total } : {}) };
 }
 
 function scope(store: WorkspaceStore, flow: Held, command: Command, by: FlowActor) {
@@ -563,9 +642,7 @@ function placesOf(store: WorkspaceStore, flow: Held): FlowPlace[] {
   ];
 }
 
-type Target = { kind: "issue" | "kind"; id: string } | { kind: "workspace" } | null;
-
-function targetIn(store: WorkspaceStore, named: string): Target {
+function targetIn(store: WorkspaceStore, named: string): FlowTarget {
   const token = named.trim();
   if (token.toLowerCase() === "none") return null;
   if (token.toLowerCase() === "workspace") return { kind: "workspace" };
@@ -595,8 +672,7 @@ function place(store: WorkspaceStore, flow: Held, named: string, { replace }: Pi
   const issue = target?.kind === "issue" ? target : null;
   if (flow.scope?.id !== issue?.id) updateFlow(store, flow.id, { scope: issue }, actor);
 
-  const kinds = Object.fromEntries(Object.entries(byKind).filter(([, flowId]) => flowId !== flow.id));
-  if (target?.kind === "kind") kinds[target.id] = flow.id;
+  const { byKind: kinds } = pointersAt({ workspace, byKind }, flow.id, target);
   if (JSON.stringify(kinds) !== JSON.stringify(byKind)) writeFlowsByKind(store, kinds, actor, person);
   if (target?.kind === "workspace") store.setSetting(FLOWS_DEFAULT, flow.id, actor, person);
   else if (workspace === flow.id) store.resetSetting(FLOWS_DEFAULT, actor, person);

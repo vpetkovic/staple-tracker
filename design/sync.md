@@ -3010,6 +3010,24 @@ place that names a flow without a version to give, as one device's removal and a
 can leave, is passed over, and the answer says so. Two flows set on one issue apart both stay: the one
 created first is followed, and the other is reported as hidden.
 
+**What puts a line in a ticket's history.** `stage` and `round` are where the ticket is as the line
+is written, `stateVersion` the version of that place, `session` that of whoever held it, or null.
+
+| `kind` | Written when | `detail` |
+|---|---|---|
+| `enter` | The first start pins a version and enters its first stage: a claim, or a status in the active or review category | null for a claim, else `from` (null for a ticket born so) and `to`, the statuses |
+| `release` | A claim ends with no outcome: released, stolen, or put back to a ready, unstarted, blocked or gated status by its holder | `from` and `to`, the statuses, and `holder` |
+| `override` | Any other status written past the flow: finished, cancelled, reopened (by a claim too), sent back, a gate answered, or given back with nobody holding it | the same and `toCategory`; `done` and `cancelled` end the stage |
+| `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, and `holder` |
+
+Only `enter` and `move` write the ticket's flow state; an outcome does as well, once there is one. A
+status that derivation gives a parent writes no line, because every device derives it for itself. A
+new parent, another task type and a blocker leave no line either. Two devices that start a ticket
+apart each keep their line, and agree on the place. A ticket was started before when it has a
+`started_at`, is in the active or review category, or its timeline names a status in the review
+category, which stamps nothing. Whether a holder is told of a move is read off the order of these
+lines and the `holder` they name, never off a clock.
+
 `refused` rows replicate like any other stage row. A local event does not travel, so without them
 no other device could count refusals.
 

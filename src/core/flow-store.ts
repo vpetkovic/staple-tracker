@@ -7,7 +7,7 @@
  * several of them is one mutation.
  */
 import {
-  flowVersions, insertFlowRow, parseFlowPayload, readFlow, readFlowRow, samePayload, ticketFlowState, updateFlowRow, versionEntityId,
+  flowVersions, insertFlowRow, parseFlowPayload, readFlow, readFlowRow, samePayload, stageHistory, ticketFlowState, updateFlowRow, versionEntityId,
   type FlowEntity, type FlowPayload, type FlowVersion, type FlowView, type TicketFlowState, type WithId,
 } from "./flow-records.js";
 import { flowVersionId } from "./flows/version-id.js";
@@ -74,8 +74,13 @@ export function decideFlowProposal(
 /** A row's own id and time are the store's, unless a retry names the id it was first written under. */
 type NewRow<P> = P extends unknown ? Omit<P, "actor" | "at"> & { readonly id?: string } : never;
 
+/** Dated after the ticket's last line: two of one instant would be read in the order of their ids, which is none. */
 export function addStageEntry(store: WorkspaceStore, entry: NewRow<FlowPayload<"flowStage">>, actor: string): WithId<FlowPayload<"flowStage">> {
-  return append(store, "flowStage", entry, actor);
+  return store.journaled(() => {
+    const now = store.journal.mutationAt();
+    const last = stageHistory(store.db, entry.issueId).at(-1)?.at;
+    return append(store, "flowStage", entry, actor, last !== undefined && last >= now ? new Date(Date.parse(last) + 1).toISOString() : now);
+  });
 }
 
 export function addFlowRecord(store: WorkspaceStore, entry: NewRow<FlowPayload<"flowRecord">>, actor: string): WithId<FlowPayload<"flowRecord">> {
@@ -122,10 +127,10 @@ function update<E extends "flow" | "flowProposal">(store: WorkspaceStore, entity
 }
 
 /** Append one row of history. Written again under its id it is the same row, or it is refused. */
-function append<E extends "flowStage" | "flowRecord">(store: WorkspaceStore, entity: E, { id = newId(), ...fields }: { id?: string }, actor: string): WithId<FlowPayload<E>> {
+function append<E extends "flowStage" | "flowRecord">(store: WorkspaceStore, entity: E, { id = newId(), ...fields }: { id?: string }, actor: string, at = store.journal.mutationAt()): WithId<FlowPayload<E>> {
   return store.journaled(() => {
     const held = readFlowRow(store.db, entity, id);
-    if (held === null) return create(store, entity, id, { ...fields, actor, at: store.journal.mutationAt() }, actor);
+    if (held === null) return create(store, entity, id, { ...fields, actor, at }, actor);
     if (!samePayload(held, parseFlowPayload(entity, id, { ...fields, actor, at: held.at }))) {
       throw new StapleError("conflict", `History is never rewritten: "${id}" already holds something else.`);
     }
