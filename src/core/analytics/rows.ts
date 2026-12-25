@@ -18,11 +18,18 @@
  * evidence. An attempt with no end yet (still running, or orphaned and not yet closed) counts
  * through its last evidence, never to "now", and an attempt whose end was inferred from a steal
  * or a stale release is not shrunk to the stealing device's view.
+ *
+ * ## Voided records
+ *
+ * Left out with everything of theirs: the ticket (no cancelled one either), its attempts, and what
+ * was written on it (`visibility.ts`). A hub opens other workspaces' databases without migrating
+ * them, and one an older build last opened has no voided record to leave out.
  */
 import type { DatabaseSync } from "node:sqlite";
 import type { StatusCategory } from "../types.js";
 import { attemptsOfIssue } from "../telemetry/attempt-records.js";
 import { issueEffort } from "../telemetry/effort.js";
+import { visibleSql, voidedSql } from "../visibility.js";
 
 export interface AnalyticsIssue {
   readonly id: string;
@@ -126,6 +133,7 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
               i.created_at, i.started_at, i.completed_at, i.cancelled_at, i.estimated_seconds,
               (i.kind = 'milestone' AND i.plan_rank IS NOT NULL) AS horizon
          FROM issues i LEFT JOIN workspace_statuses s ON s.id = i.status
+        WHERE ${visibleSql(db, "i")}
         ORDER BY i.created_at, i.id`,
     )
     .all() as unknown as IssueRow[];
@@ -147,7 +155,9 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
     ...(row.horizon ? { horizon: true } : {}),
   }));
 
-  const withAttempts = (db.prepare("SELECT DISTINCT issue_id AS id FROM attempts").all() as Array<{ id: string }>).map((row) => row.id);
+  /** Written on a record that is not voided. */
+  const standing = (column: string): string => `${column} NOT IN (SELECT id FROM issues WHERE ${voidedSql(db)})`;
+  const withAttempts = (db.prepare(`SELECT DISTINCT issue_id AS id FROM attempts WHERE ${standing("issue_id")}`).all() as Array<{ id: string }>).map((row) => row.id);
   const attempts: AnalyticsAttempt[] = [];
   for (const issueId of withAttempts) {
     const records = new Map(attemptsOfIssue(db, issueId).map((record) => [record.id, record]));
@@ -175,15 +185,16 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
   }
   attempts.sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : a.id < b.id ? -1 : 1));
   const record: RecordRows = {
-    comments: (db.prepare("SELECT created_at AS at FROM comments WHERE deleted_at IS NULL").all() as Array<{ at: string }>).map((row) => row.at),
+    comments: (db.prepare(`SELECT created_at AS at FROM comments WHERE deleted_at IS NULL AND ${standing("issue_id")}`).all() as Array<{ at: string }>).map((row) => row.at),
     documents: db
       .prepare(
         `SELECT d.key AS key, MIN(r.created_at) AS createdAt
            FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key
+          WHERE ${standing("d.issue_id")}
           GROUP BY d.issue_id, d.key`,
       )
       .all() as Array<{ key: string; createdAt: string }>,
-    files: db.prepare("SELECT created_at AS createdAt, size FROM attachments").all() as Array<{ createdAt: string; size: number }>,
+    files: db.prepare(`SELECT created_at AS createdAt, size FROM attachments WHERE ${standing("issue_id")}`).all() as Array<{ createdAt: string; size: number }>,
   };
   return { slug: workspace.slug, prefix: workspace.prefix, issues, attempts, record };
 }

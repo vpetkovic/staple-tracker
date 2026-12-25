@@ -8105,7 +8105,7 @@ export class WorkspaceStore {
    * the ELIGIBLE leaves (resolved `done`), and the parents that are ratio data points (done,
    * their own estimate above 0, no live estimated descendant). The ratio population is those
    * parents plus the eligible leaves with their own estimate. `notEligible` says why the rest
-   * of the filter is not eligible. A pure read.
+   * of the filter is not eligible. A voided record is in none of them, cancelled included. A pure read.
    */
   private analyticsPopulation(filter: {
     readonly kinds: readonly string[] | null;
@@ -8120,7 +8120,7 @@ export class WorkspaceStore {
   } {
     const { kinds, priorities, parentRow, since } = filter;
     const rows = this.stmt(`SELECT id, identifier, title, kind, priority, labels, status, parent_id, estimated_seconds, completed_at, cancelled_at
-           FROM issues ORDER BY id`)
+           FROM issues WHERE ${visibleSql(this.db)} ORDER BY id`)
       .all() as unknown as AnalyticsRow[];
     const byId = new Map(rows.map((row) => [row.id, row]));
     const withChildren = new Set(rows.map((row) => row.parent_id).filter((id): id is string => id !== null));
@@ -8217,7 +8217,7 @@ export class WorkspaceStore {
   private planRelations(subtree: PlanNode[]) {
     const rows = this.stmt(`SELECT r.blocker_id, r.blocked_id, b.identifier AS blocker_identifier, b.status AS blocker_status
       FROM relations r JOIN issues b ON b.id = r.blocker_id
-      WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?))`)
+      WHERE r.type = 'blocks' AND ${visibleSql(this.db, "b")} AND r.blocked_id IN (SELECT value FROM json_each(?))`)
       .all(JSON.stringify(subtree.map(node => node.id))) as Array<{
         blocker_id: string; blocked_id: string; blocker_identifier: string; blocker_status: string;
       }>;
