@@ -135,8 +135,16 @@ describe("record_flow_evidence", () => {
     const ref = await newRef("Recorded in the holder's name");
     await cli(["checkout", ref, "--agent", "sub-agent"]);
     await cli(["flow", "review", ref, "--verdict", "pass", "--reviewer", "x", "--findings", "0", "--agent", "sub-agent"], { CLAUDE_CODE_SESSION_ID: "a-reviewer" });
-    await tool({ ref, type: "review", verdict: "pass", reviewer: "x", findings: 0 });
-    expect((await cli(["show", ref])).attempts.current).toMatchObject({ agent: "sub-agent", harness: null });
+    // A session of its own: one that already works another ticket would not be attached anyway.
+    const own = await startMcpClient({ home, cwd: home, agent: "sub-agent", env: { CLAUDE_CODE_SESSION_ID: "another-reviewer" } });
+    try {
+      expect((await own.call("record_flow_evidence", { ref, ws: WS, type: "review", verdict: "pass", reviewer: "x", findings: 0 })).isError).not.toBe(true);
+    } finally {
+      await own.close();
+    }
+    const { attempts, flowRecords } = await cli(["show", ref]);
+    expect(flowRecords.reviews).toHaveLength(2);
+    expect(attempts.current).toMatchObject({ agent: "sub-agent", harness: null });
   }, 60_000);
 
   it("stamps no session when the client is another agent than the variables name", async () => {

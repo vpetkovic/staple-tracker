@@ -181,7 +181,8 @@ Each record is stamped with who wrote it, as far as its environment says:
   for the commands it runs, with its `provider` and `model` where they are known. For Codex it is the
   session a thread shares with its sub-agents.
 - `process`: the agent program the command or MCP server runs under. It stays the same when the
-  session id changes, as it does after `/clear` in Claude Code. It is not read on Windows.
+  session id changes, as it does after `/clear` in Claude Code. It is not read on Windows, where
+  no review counts as independent for want of it.
 
 Both are hashed, and both are null where nothing is found. A sub-agent shares its parent's session
 and program, so its review carries the same stamp as the work and is no independent review. Two
