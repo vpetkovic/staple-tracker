@@ -619,6 +619,8 @@ staple settings set flows.defaultsForNew '{"roundCap":4,"escalationOwner":"sam",
 ```
 
 Where it does not say who may review, the copy asks for a new session (`"independence":"session"`).
+Unless anyone may (`none`), its review stage also gets the `independent-review` gate, which holds a
+ticket to it.
 
 ## Autopilot runs
 

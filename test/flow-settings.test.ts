@@ -10,12 +10,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
+import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { readFlows, writeFlows } from "../src/core/flow-actions.js";
+import { recordReview } from "../src/core/flow-evidence-store.js";
+import { recordOutcome } from "../src/core/flow-outcomes.js";
 import { BUILT_IN_FLOW } from "../src/core/flow-resolution.js";
 import { flowSettingChoices } from "../src/core/flow-settings.js";
-import { serializeFlow } from "../src/core/flows/stored-form.js";
+import { parseFlow, serializeFlow } from "../src/core/flows/stored-form.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import type { StapleError } from "../src/core/types.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { buildAndReview } from "./flow-fixtures.js";
@@ -95,6 +99,34 @@ describe("what Settings → Flows offers", () => {
     expect(reviewers()).toEqual(["none"]);
     // Staple's own is what happens without a flow, where anyone may review.
     expect(BUILT_IN_FLOW.stored).toMatch(/"independence":\s*"none"/);
+  });
+
+  it("holds a copy to the independence its reviews ask for, with the gate that judges it", async () => {
+    const copied = () => {
+      const { id } = (writeFlows(store, { action: "duplicate", flow: "staple-default" }, SAM) as { flow: { id: string } }).flow;
+      const flow = parseFlow((readFlows(store, { action: "show", flow: id }) as { draft: { stored: string } }).draft.stored);
+      return { id, gates: Object.fromEntries(flow.stages.map((stage) => [stage.id, stage.gates.map(({ kind }) => kind)])) };
+    };
+    const { id, gates } = copied();
+    expect(gates).toEqual({ start: [], work: ["worklog-current"], "in-review": ["worklog-current", "independent-review"], done: [], cancelled: [] });
+    store.setSetting("flows.defaultsForNew", { independence: "provider" }, "Sam", PERSON);
+    expect(copied().gates["in-review"]).toEqual(["worklog-current", "independent-review"]);
+    // Anyone may review: there is nothing for the gate to judge.
+    store.setSetting("flows.defaultsForNew", { independence: "none" }, "Sam", PERSON);
+    expect(copied().gates["in-review"]).toEqual(["worklog-current"]);
+    expect(BUILT_IN_FLOW.stored).not.toContain("independent-review");
+
+    // Published as it was made, it takes no review that cannot be shown to come from another session.
+    const { revision } = readFlows(store, { action: "show", flow: id }) as { revision: string };
+    writeFlows(store, { action: "publish", flow: id, note: "First", baseRevision: revision, scope: "workspace" }, SAM);
+    const ticket = store.createIssue({ title: "Export the report" }).id;
+    store.checkoutIssue(ticket, "claude");
+    writeCheckpoint(store, ticket, { done: "d", next: "n", filesTouched: "f" }, "claude");
+    await recordOutcome(store, ticket, { outcome: "pass" }, { actor: "claude" });
+    recordReview(store, ticket, { verdict: "pass", reviewer: "Reviewer", findings: 0 }, "claude");
+    const refused = await recordOutcome(store, ticket, { outcome: "pass" }, { actor: "claude" }).then(() => null, (error: StapleError) => error);
+    expect(refused?.message).toContain("1 gate is not met");
+    expect(JSON.stringify(refused?.detail)).toContain('"independent-review"');
   });
 
   it("says who last changed a setting here, and nobody once a sync replaced the value", () => {

@@ -194,12 +194,12 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
 
       <PageGroup title="New flows start with" hint="A copy of Staple's own flow. A copy of yours keeps what it copied." data-flow-settings="new">
         <Rows>
-          {NEW_FLOW_ROWS.flatMap(({ key, label }) => choices.newFlow.filter((field) => field.key === key).map((field) => (
+          {NEW_FLOW_ROWS.flatMap(({ key, label, description }) => choices.newFlow.filter((field) => field.key === key).map((field) => (
             <SettingRow
               key={key}
               id={`setting-flows.defaultsForNew:${key}`}
               label={label}
-              description={field.help}
+              description={description ?? field.help}
               error={errorOf(`new:${key}`)}
               inline={field.type === "integer"}
               control={(aria) => (field.type === "select" ? (
@@ -341,7 +341,7 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
 const MENU_BUTTON = cn(SELECT, "inline-flex items-center justify-between gap-2 rounded-md border border-input bg-field shadow-xs hover:border-border-strong focus-ring disabled:opacity-50");
 
 /** The round cap's person is set on the command line; the page only says who it is. */
-const NEW_FLOW_ROWS = [{ key: "roundCap", label: "Round cap" }, { key: "independence", label: "Reviewer independence" }, { key: "merge", label: "Merging" }];
+const NEW_FLOW_ROWS: readonly { key: string; label: string; description?: string }[] = [{ key: "roundCap", label: "Round cap" }, { key: "independence", label: "Reviewer independence", description: "Who may review the work. Unless it is Anyone, a new flow gets the Independent review gate too." }, { key: "merge", label: "Merging" }];
 
 interface Aria {
   id: string;

@@ -822,9 +822,11 @@ describe("the gate floor", () => {
   it("refuses a version below it, naming the stage and the gate, and says so on the draft", () => {
     floor({ review: ["independent-review"], person: ["person-decision"] });
     expect(() => publish(bare)).toThrow(/Security needs the gate Independent review, .* Approval needs the gate A person approved/);
-    const draft = (write("duplicate", { flow: "staple-default" }).flow as { id: string }).id;
-    expect((readFlows(store, { action: "show", flow: draft }) as any).draft.problems.map((each: { message: string }) => each.message).join()).toMatch(/needs the gate Independent review/);
     expect(() => publish(gated())).not.toThrow();
+    // One a copy of Staple's own flow does not come with.
+    floor({ review: ["review-recorded"] });
+    const draft = (write("duplicate", { flow: "staple-default" }).flow as { id: string }).id;
+    expect((readFlows(store, { action: "show", flow: draft }) as any).draft.problems.map((each: { message: string }) => each.message).join()).toMatch(/needs the gate Review recorded/);
   });
 
   it("cannot be set below the worklog, on a stage or in a version", () => {
