@@ -664,17 +664,24 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       /**
        * Agent flows: `/api/flows` and the reads under `/api/flow` are GET-only; `/api/flow/write` is
        * POST-only and Origin-checked. `test/flow-surfaces.test.ts` pins them against the CLI and MCP.
+       * `allow-round` and `record` are POST-only too: a person's decision from the page. They, and the
+       * reads the Flows page has of tickets (`tickets`, `trail`, `waiting`), are in `test/flow-tickets.test.ts`.
        */
       "/api/flow",
       // The coordination gate blocks on a ticket or milestone (sources-current, verified-current, checkpoints-met). GET-only.
       "/api/flow-gates/check",
+      "/api/flow/allow-round",
       "/api/flow/compare",
       "/api/flow/moves",
+      "/api/flow/record",
       "/api/flow/resolve",
+      "/api/flow/tickets",
+      "/api/flow/trail",
       "/api/flow/version",
       "/api/flow/versions",
       "/api/flow/write",
       "/api/flows",
+      "/api/flows/waiting",
       // `staple forecast` / MCP `forecast`: GET-only, a read.
       "/api/forecast",
       /**
