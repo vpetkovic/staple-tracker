@@ -6,7 +6,6 @@ import { z } from "zod";
 import { recordEvidence, recordFinding, recordReview, type Recorded } from "./core/flow-evidence-store.js";
 import type { TicketRecord } from "./core/flow-evidence.js";
 import { FINDING_DISPOSITIONS, REVIEW_VERDICTS } from "./core/flow-records.js";
-import { attachHolderSession } from "./core/session-identity.js";
 import type { WorkspaceStore } from "./core/store.js";
 import { StapleError } from "./core/types.js";
 
@@ -42,12 +41,9 @@ export function recordFlowEvidence(store: WorkspaceStore, ref: string, { type, .
   const stray = (Object.keys(known) as Field[]).filter((name) => fields[name] !== undefined && !required.includes(name) && !optional.includes(name));
   if (stray.length) throw new StapleError("validation", `type ${type} does not take ${stray.join(", ")}.`);
   const source = { clientName };
-  const written =
-    type === "review" ? recordReview(store, ref, { verdict: fields.verdict!, reviewer: fields.reviewer!, findings: fields.findings!, note: fields.note }, actor, source)
+  return type === "review" ? recordReview(store, ref, { verdict: fields.verdict!, reviewer: fields.reviewer!, findings: fields.findings!, note: fields.note }, actor, source)
     : type === "evidence" ? recordEvidence(store, ref, { command: fields.command!, exitCode: fields.exit_code!, summary: fields.summary! }, actor, source)
     : recordFinding(store, ref, { review: fields.review!, number: fields.number!, disposition: fields.disposition!, ticket: fields.ticket, note: fields.note }, actor, source);
-  attachHolderSession(store, ref, actor, source);
-  return written;
 }
 
 const written = {
@@ -55,7 +51,8 @@ const written = {
   source: z.enum(["record", "comment"]),
   actor: z.string(),
   at: z.string(),
-  session: z.string().nullable().describe("The harness session it was written in, hashed; null when none is known, so nothing vouches for it"),
+  session: z.string().nullable().describe("The harness session it was written in, as its environment reports it, hashed; null when none is known"),
+  process: z.string().nullable().describe("The agent program it was written under, hashed; null when none was found"),
   provider: z.string().nullable(),
   model: z.string().nullable(),
   flowId: z.string().nullable(),
@@ -73,7 +70,8 @@ export const flowRecordsField = {
       findings: z.array(z.object({
         ...written, reviewId: z.string().nullable(), number: z.number().nullable(), disposition: z.enum(FINDING_DISPOSITIONS).nullable(), ticket: z.string().nullable(), note: z.string().nullable(),
       })),
+      page: z.object({ total: z.number(), before: z.number() }).optional().describe("There when older records exist: how many in all, and the records_before that reads the page before this one"),
     })
     .optional()
-    .describe("Reviews, checks and answers to findings recorded with record_flow_evidence, oldest first. Absent while there are none"),
+    .describe("The newest 20 reviews, checks and answers to findings recorded with record_flow_evidence, oldest first. Absent while there are none"),
 };

@@ -1,20 +1,22 @@
 /**
  * Recording a review, a check or the answer to a finding on a ticket. Anyone may, on any ticket, on
  * a flow or not. A record is never changed, so a finding answered again is another record. Each is
- * stamped with the session of the process writing it (`session-identity.ts`), which the caller
- * cannot state. The reads are in `flow-evidence.ts`.
+ * stamped with what the environment of the process writing it says about its session
+ * (`SessionStamp`), a guard against accidental self-review and not proof. The reads are in
+ * `flow-evidence.ts`.
  */
 import type { DatabaseSync } from "node:sqlite";
 import { viewsOf, type EvidenceRecord, type FindingRecord, type FlowFindingDisposition, type ReviewRecord, type StoredRecord, type TicketRecord } from "./flow-evidence.js";
 import { FINDING_DISPOSITIONS, REVIEW_VERDICTS, flowRecords, ticketFlowState, type WithId } from "./flow-records.js";
 import { addFlowRecord } from "./flow-store.js";
-import { sessionStamp, type IdentitySource } from "./session-identity.js";
+import { sessionStamp, type StampSource } from "./session-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError } from "./types.js";
 
 /** What may name the ticket it was filed as: the other two are answered where the finding was made. */
 const FILED: readonly FlowFindingDisposition[] = ["blocker", "follow-up", "independent"];
-const TEXT_LIMIT = 16_384;
+/** Well under what the wire carries: a ticket's records are read together. */
+const TEXT_LIMIT = 4_000;
 
 export interface ReviewInput {
   verdict: string;
@@ -39,7 +41,7 @@ export interface FindingInput {
 /** What a write answers: the ticket and the record, as every read of it shows them. */
 export type Recorded<R> = { ref: string } & R;
 
-export function recordReview(store: WorkspaceStore, ref: string, input: ReviewInput, actor: string, source?: IdentitySource): Recorded<ReviewRecord> {
+export function recordReview(store: WorkspaceStore, ref: string, input: ReviewInput, actor: string, source?: StampSource): Recorded<ReviewRecord> {
   const data = {
     reviewer: required(input.reviewer, "The reviewer", 512),
     verdict: oneOf(REVIEW_VERDICTS, input.verdict, "A verdict"),
@@ -49,7 +51,7 @@ export function recordReview(store: WorkspaceStore, ref: string, input: ReviewIn
   return record(store, ref, actor, source, () => ({ type: "review", data })) as Recorded<ReviewRecord>;
 }
 
-export function recordEvidence(store: WorkspaceStore, ref: string, input: EvidenceInput, actor: string, source?: IdentitySource): Recorded<EvidenceRecord> {
+export function recordEvidence(store: WorkspaceStore, ref: string, input: EvidenceInput, actor: string, source?: StampSource): Recorded<EvidenceRecord> {
   const data = {
     command: required(input.command, "The command"),
     exitCode: whole(input.exitCode, -Infinity, "The exit code"),
@@ -58,7 +60,7 @@ export function recordEvidence(store: WorkspaceStore, ref: string, input: Eviden
   return record(store, ref, actor, source, () => ({ type: "evidence", data })) as Recorded<EvidenceRecord>;
 }
 
-export function recordFinding(store: WorkspaceStore, ref: string, input: FindingInput, actor: string, source?: IdentitySource): Recorded<FindingRecord> {
+export function recordFinding(store: WorkspaceStore, ref: string, input: FindingInput, actor: string, source?: StampSource): Recorded<FindingRecord> {
   const number = whole(input.number, 1, "A finding's number");
   const disposition = oneOf(FINDING_DISPOSITIONS, input.disposition, "A disposition");
   const note = optional(input.note, "The note");
@@ -70,22 +72,30 @@ export function recordFinding(store: WorkspaceStore, ref: string, input: Finding
     if (number > review.data.findings) {
       throw new StapleError("validation", `Review ${short(review.id)} counted ${review.data.findings} finding${review.data.findings === 1 ? "" : "s"}, so it has no finding ${number}.`);
     }
-    // By id, which no renumber changes.
-    const ticket = input.ticket == null ? null : store.writeTarget(input.ticket).id;
-    return { type: "finding", data: { reviewId: review.id, number, disposition, ticket, note } };
+    return { type: "finding", data: { reviewId: review.id, number, disposition, ticket: input.ticket == null ? null : filedTicket(store, issueId, input.ticket), note } };
   }) as Recorded<FindingRecord>;
+}
+
+/** The ticket a finding was filed as, by id, which no renumber changes. */
+function filedTicket(store: WorkspaceStore, issueId: string, ref: string): string {
+  const { id, identifier, kind } = store.writeTarget(ref);
+  if (id === issueId) throw new StapleError("validation", `A finding in ${identifier} is not filed as ${identifier} itself. Name the ticket made for it, or answer fix-here.`);
+  if (kind === "idea") throw new StapleError("validation", `${identifier} is an idea. A finding is filed as a ticket.`);
+  return id;
 }
 
 type ContentOf<R> = R extends StoredRecord ? Pick<R, "type" | "data"> : never;
 
-function record(store: WorkspaceStore, ref: string, actor: string, source: IdentitySource | undefined, content: (issueId: string) => ContentOf<StoredRecord>): Recorded<TicketRecord> {
+function record(store: WorkspaceStore, ref: string, actor: string, source: StampSource | undefined, content: (issueId: string) => ContentOf<StoredRecord>): Recorded<TicketRecord> {
   const who = required(actor, "Who records it", 512);
   return store.journaled(() => {
     const issue = store.writeTarget(ref);
     if (issue.kind === "idea") throw new StapleError("validation", "Reviews, checks and findings are recorded on a ticket, and an idea is not one yet.");
     const at = ticketFlowState(store.db, issue.id);
+    const { process, ...session } = sessionStamp(source);
+    const { type, data } = content(issue.id);
     const written = addFlowRecord(store, {
-      ...content(issue.id), issueId: issue.id, ...sessionStamp(source),
+      ...({ type, data: { process, ...data } } as ContentOf<StoredRecord>), issueId: issue.id, ...session,
       flowId: at?.flowId ?? null, versionId: at?.flowVersionId ?? null, stage: at?.flowStage ?? null, round: at?.flowRound ?? null,
     }, who);
     return { ref: issue.identifier, ...viewsOf(store.db, [written])[0]! };

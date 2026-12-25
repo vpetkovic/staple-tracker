@@ -3,12 +3,15 @@
  * who may record them, the session each is stamped with, what a reader gets, and what a ticket
  * without any still costs and says.
  */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
 import { recordEvidence, recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
-import { flowReviewRecords, reviewedSince, sessionIndependence, ticketRecords } from "../src/core/flow-evidence.js";
-import { createFlow, setTicketFlow } from "../src/core/flow-store.js";
+import { flowReviewRecords, reviewedSince, sessionIndependence, stageStamp, statedDisposition, ticketRecords } from "../src/core/flow-evidence.js";
+import { addFlowRecord, createFlow, setTicketFlow } from "../src/core/flow-store.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { identityOptions, sessionStamp } from "../src/core/session-identity.js";
 import { WorkspaceStore } from "../src/core/store.js";
@@ -16,8 +19,9 @@ import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import type { Issue } from "../src/core/types.js";
 
 const RAW = "raw-private-session";
-const NOBODY = { env: {} };
-const claude = (id = RAW) => ({ env: { CLAUDE_CODE_SESSION_ID: id } });
+/** No agent: `process` is given, since the tests themselves may run under one. */
+const NOBODY = { env: {}, process: null };
+const claude = (id = RAW, program: string | null = "program") => ({ env: { CLAUDE_CODE_SESSION_ID: id }, process: program });
 
 let store: WorkspaceStore;
 let ticket: Issue;
@@ -39,7 +43,7 @@ describe("recording", () => {
     const written = review({ note: "  The export drops rows.  " });
     expect(written).toMatchObject({
       ref: ticket.identifier, source: "record", actor: "reviewer", reviewer: "security", verdict: "changes", findings: 2, note: "The export drops rows.",
-      flowId: null, versionId: null, stage: null, round: null,
+      session: null, process: null, flowId: null, versionId: null, stage: null, round: null,
     });
     expect(store.getIssue(ticket.id)).toMatchObject({ checkoutAgent: "bot", status: "in_progress" });
   });
@@ -66,13 +70,17 @@ describe("recording", () => {
   it("refuses what no reader could use", () => {
     const { id } = review();
     const other = store.createIssue({ title: "Another ticket" });
+    const check = recordEvidence(store, ticket.identifier, { command: "npm test", exitCode: 0, summary: "ok" }, "bot", NOBODY);
+    const plan = store.plan();
+    plan.upgradeRecords();
+    const idea = plan.capture({ title: "Export to other formats" }, "sam", { person: { via: "plan_view" } }).id;
     const elsewhere = recordReview(store, other.identifier, { verdict: "pass", reviewer: "x", findings: 1 }, "reviewer", NOBODY);
     const refusals: Array<[() => unknown, RegExp]> = [
       [() => review({ verdict: "maybe" }), /one of pass, changes/],
       [() => review({ reviewer: " " }), /reviewer cannot be blank/],
       [() => review({ findings: 1.5 }), /whole number from 0/],
       [() => recordEvidence(store, ticket.identifier, { command: "npm test", exitCode: 0, summary: "" }, "bot", NOBODY), /summary cannot be blank/],
-      [() => recordEvidence(store, ticket.identifier, { command: "npm test", exitCode: 0, summary: "x".repeat(16_385) }, "bot", NOBODY), /can hold 16384 characters/],
+      [() => recordEvidence(store, ticket.identifier, { command: "npm test", exitCode: 0, summary: "x".repeat(4_001) }, "bot", NOBODY), /can hold 4000 characters/],
       [() => finding({ review: id, disposition: "wontfix" }), /fix-here, blocker, follow-up, independent, note-only/],
       [() => finding({ review: id, number: 3 }), /counted 2 findings, so it has no finding 3/],
       [() => finding({ review: id, number: 0 }), /whole number from 1/],
@@ -80,9 +88,21 @@ describe("recording", () => {
       [() => finding({ review: id, disposition: "follow-up", ticket: "APP-999" }), /APP-999/],
       [() => finding({ review: elsewhere.id }), /No review/],
       [() => finding({ review: id.slice(0, 4) }), /No review/],
+      [() => finding({ review: check.id }), /No review/],
+      [() => finding({ review: id, disposition: "blocker", ticket: ticket.identifier }), /is not filed as .* itself/],
+      [() => finding({ review: id, disposition: "independent", ticket: idea }), /is an idea/],
+      [() => recordReview(store, idea, { verdict: "pass", reviewer: "x", findings: 0 }, "reviewer", NOBODY), /recorded on a ticket, and an idea is not one/],
     ];
     for (const [write, message] of refusals) expect(write).toThrow(message);
-    expect(ticketRecords(store.db, ticket.id)).toMatchObject({ reviews: [{ id }], evidence: [], findings: [] });
+    expect(ticketRecords(store.db, ticket.id)).toMatchObject({ reviews: [{ id }], evidence: [{ id: check.id }], findings: [] });
+  });
+
+  it("still says a finding was filed when its ticket is not on this device yet", () => {
+    addFlowRecord(store, {
+      issueId: ticket.id, type: "finding", flowId: null, versionId: null, stage: null, round: null, session: null, provider: null, model: null,
+      data: { reviewId: "r", number: 1, disposition: "blocker", ticket: "not-here-yet", note: null },
+    }, "bot");
+    expect(ticketRecords(store.db, ticket.id)!.findings).toMatchObject([{ ticket: "not-here-yet", process: null }]);
   });
 
   it("puts each record on the timeline without its long texts", () => {
@@ -104,36 +124,82 @@ describe("the session a record is stamped with", () => {
     // It runs several providers' models, so the harness does not say which.
     ["Antigravity", { ANTIGRAVITY_CONVERSATION_ID: RAW }, "antigravity", null],
   ])("is %s's, hashed", (_name, env, harness, provider) => {
-    expect(review({}, "reviewer", { env })).toMatchObject({ session: sessionRefOf(harness, RAW), provider, model: null });
+    expect(review({}, "reviewer", { env, process: "program" })).toMatchObject({ session: sessionRefOf(harness, RAW), process: "program", provider, model: null });
     const everything = ["flow_records", "events", "sync_outbox"].map((table) => JSON.stringify(store.db.prepare(`SELECT * FROM ${table}`).all())).join();
     expect(everything).toContain(sessionRefOf(harness, RAW));
     expect(everything).not.toContain(RAW);
   });
 
-  it("is null when none is known, and then neither is anything else", () => {
-    const unknown = { session: null, provider: null, model: null };
-    expect(review()).toMatchObject(unknown);
+  it("is null when none is known, and then so are its provider and model", () => {
+    const unknown = { session: null, process: "program", provider: null, model: null };
+    expect(review({}, "reviewer", { env: {}, process: "program" })).toMatchObject(unknown);
     // The client names itself Codex, inside a shell that belongs to Claude Code: neither is the writer for certain.
     expect(sessionStamp({ ...claude(), clientName: "codex-mcp-client" })).toEqual(unknown);
-    expect(sessionStamp({ env: { CLAUDE_CODE_SESSION_ID: RAW, CODEX_THREAD_ID: "inner" } })).toEqual(unknown);
+    expect(sessionStamp({ env: { CLAUDE_CODE_SESSION_ID: RAW, CODEX_THREAD_ID: "inner" }, process: "program" })).toEqual(unknown);
   });
 
-  it("is the same for a sub-agent that shares its parent's environment, which is then no independent reviewer", () => {
+  it("is the Codex session a root thread and its descendants share, not each thread's own id", () => {
+    const thread = (id: string, session?: string) => sessionStamp({ env: { CODEX_THREAD_ID: id, ...(session ? { CODEX_SESSION_ID: session } : {}) }, process: null }).session;
+    expect(thread("root", "root")).toBe(sessionRefOf("codex", "root"));
+    expect(thread("child", "root")).toBe(sessionRefOf("codex", "root"));
+    expect(thread("older-build")).toBe(sessionRefOf("codex", "older-build"));
+  });
+
+  it("is what the ACP bridge says, with its provider and model, whether or not an account is set", () => {
+    const home = mkdtempSync(join(tmpdir(), "staple-stamp-"));
+    try {
+      const key = "0".repeat(36);
+      mkdirSync(join(home, "acp"));
+      const env = { STAPLE_HOME: home, STAPLE_ACP_LINK: key, CLAUDE_CODE_SESSION_ID: RAW };
+      const acp = { harness: "opencode", sessionRef: "0123456789abcdef", model: "gemini-3", provider: "google" };
+      for (const account of [undefined, "studio"]) {
+        writeFileSync(join(home, "acp", key), JSON.stringify({ ...acp, account }));
+        expect(review({}, "reviewer", { env, process: null })).toMatchObject({ session: acp.sessionRef, provider: "google", model: "gemini-3" });
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("whether a review is independent", () => {
+  const stamp = (session: string | null, process: string | null) => ({ session, process });
+  const built = [stamp("a", "one")];
+
+  it("is not for a sub-agent, which shares its parent's environment", () => {
     const parent = claude();
     store.checkoutIssue(ticket.id, "bot", undefined, { attempt: identityOptions({}, parent) });
-    const worked = [store.attemptSummary(ticket.id).current!.harness!.sessionRef];
+    const check = recordEvidence(store, ticket.identifier, { command: "npm test", exitCode: 0, summary: "ok" }, "bot", parent);
+    expect(store.attemptSummary(ticket.id).current!.harness!.sessionRef).toBe(check.session);
     // Another name, another agent, one environment.
-    const subAgent = review({ reviewer: "adversarial-reviewer" }, "sub-agent", { env: { ...parent.env } });
-    expect(subAgent.session).toBe(worked[0]);
-    expect(sessionIndependence(subAgent.session, worked)).toBe("same");
-    expect(sessionIndependence(review({}, "reviewer", claude("another")).session, worked)).toBe("independent");
+    const subAgent = review({ reviewer: "adversarial-reviewer" }, "sub-agent", { ...parent, env: { ...parent.env } });
+    expect(subAgent).toMatchObject({ session: check.session, process: check.process });
+    expect(sessionIndependence(subAgent, [check])).toBe("same");
+    expect(sessionIndependence(review({}, "reviewer", claude("another", "elsewhere")), [check])).toBe("independent");
   });
 
-  it("vouches for nothing when either side is unknown", () => {
-    expect(sessionIndependence(null, ["a"])).toBe("unverified");
-    expect(sessionIndependence("b", [])).toBe("unverified");
-    expect(sessionIndependence("b", ["a", null])).toBe("unverified");
-    expect(sessionIndependence("a", ["a", null])).toBe("same");
+  it.each([
+    ["same", stamp("a", "two"), built],
+    // The id was replaced (Claude Code's /clear), or none was given (Codex's MCP servers): the program is still the builder's.
+    ["same", stamp("b", "one"), built],
+    ["same", stamp(null, "one"), built],
+    ["same", stamp("a", null), built],
+    ["same", stamp("b", "two"), [stamp(null, null), stamp("c", "two")]],
+    ["independent", stamp("b", "two"), built],
+    ["independent", stamp("b", "two"), [...built, stamp("c", "three")]],
+    ["unverified", stamp("b", null), built],
+    ["unverified", stamp(null, "two"), built],
+    ["unverified", stamp(null, null), [stamp(null, null)]],
+    ["unverified", stamp("b", "two"), [...built, stamp("c", null)]],
+    ["unverified", stamp("b", "two"), [...built, stamp(null, "three")]],
+    ["unverified", stamp("b", "two"), []],
+  ])("reads %s for %j against %j", (expected, one, worked) => {
+    expect(sessionIndependence(one, worked)).toBe(expected);
+  });
+
+  it("reads a stage entry's stamp from its session and detail", () => {
+    expect(stageStamp({ session: "a", detail: { process: "one" } })).toEqual(stamp("a", "one"));
+    expect(stageStamp({ session: "a", detail: null })).toEqual(stamp("a", null));
   });
 });
 
@@ -152,7 +218,7 @@ describe("reading", () => {
     const { reviews, evidence, findings } = flowReviewRecords(store.db, ticket.id);
     expect(reviews).toHaveLength(2);
     expect(reviews.find((each) => each.source === "comment")).toEqual({
-      id: said.id, source: "comment", actor: "reviewer", at: said.createdAt, session: null, provider: null, model: null,
+      id: said.id, source: "comment", actor: "reviewer", at: said.createdAt, session: null, process: null, provider: null, model: null,
       flowId: null, versionId: null, stage: null, round: null,
       reviewer: "reviewer", verdict: null, findings: null, note: "two problems, see below",
     });
@@ -160,6 +226,31 @@ describe("reading", () => {
     expect(evidence).toEqual([]);
     const byNote = Object.fromEntries(findings.map(({ note, disposition }) => [note!.split(" ->")[0], disposition]));
     expect(byNote).toEqual({ "rows dropped": "fix-here", "slow query": "follow-up", naming: "note-only", retries: "blocker", "nobody answered this one": null });
+  });
+
+  it.each([
+    ["dropped rows -> fixed here in 3f2a1bc", "fix-here"],
+    ["dropped rows → fix here", "fix-here"],
+    ["dropped rows -> **fix-here** (3f2a1bc)", "fix-here"],
+    ["fix here — dropped rows. Fixed in 3f2a1bc", "fix-here"],
+    ["[fix here] dropped rows", "fix-here"],
+    ["[nit, note only] naming", "note-only"],
+    ["naming. Disposition: note only; worth a look later.", "note-only"],
+    ["naming -> note-only", "note-only"],
+    ["naming -> noted (pre-existing)", "note-only"],
+    ["slow query -> follow up APP-14", "follow-up"],
+    ["slow query -> follow-up APP-14", "follow-up"],
+    ["old copy -> independent APP-15", "independent"],
+    ["retries -> blocker APP-16", "blocker"],
+    // The arrow that is followed by an answer, wherever the others are.
+    ["the map goes a -> b -> fixed here: it now goes b -> c", "fix-here"],
+    ["first -> blocker APP-16, then -> noted", "blocker"],
+    ["the editor loses text -> note-taking breaks", null],
+    ["blocker rows are not sorted", null],
+    ["independent review is still owed", null],
+    ["a -> b is slow", null],
+  ])("reads the answer stated in \"%s\"", (text, disposition) => {
+    expect(statedDisposition(text)).toBe(disposition);
   });
 
   it("starts at an instant, and leaves out a comment that was taken back", () => {
@@ -200,6 +291,22 @@ describe("a ticket's context", () => {
     expect(store.context(ticket.id)).not.toHaveProperty("flowRecords");
     review();
     expect(store.context(ticket.id).flowRecords).toMatchObject({ reviews: [{ reviewer: "security" }], evidence: [], findings: [] });
+  });
+
+  it("holds the newest 20 records, and says how to read the ones before", () => {
+    const at = (index: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
+    for (let index = 1; index <= 45; index++) {
+      const { id } = recordEvidence(store, ticket.identifier, { command: `check ${index}`, exitCode: 0, summary: "ok" }, "bot", NOBODY);
+      store.db.prepare("UPDATE flow_records SET at = ? WHERE id = ?").run(at(index), id);
+    }
+    const page = (recordsBefore?: number) => {
+      const { evidence, page: where } = store.context(ticket.id, { recordsBefore }).flowRecords!;
+      return [evidence.length, evidence[0]!.command, evidence.at(-1)!.command, where];
+    };
+    expect(page()).toEqual([20, "check 26", "check 45", { total: 45, before: 25 }]);
+    expect(page(25)).toEqual([20, "check 6", "check 25", { total: 45, before: 5 }]);
+    expect(page(5)).toEqual([5, "check 1", "check 5", { total: 45, before: 0 }]);
+    expect(flowReviewRecords(store.db, ticket.id).evidence).toHaveLength(45);
   });
 
   it("costs one read more than it did, two with filed findings, however many there are; a list costs none", () => {

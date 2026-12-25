@@ -11,8 +11,9 @@
  * variables, and which of the two is writing is not ours to guess. Nothing here throws.
  */
 import { agentName, bridgeIdentity } from "./acp.js";
+import { harnessProcessRef } from "./harness-process.js";
 import { withSessionLock } from "./hook-pairing.js";
-import { HOOK_PROVIDERS, sessionIdsFromEnv } from "./run-hook-providers.js";
+import { HOOK_PROVIDERS, rootSessionIdsFromEnv, sessionIdsFromEnv } from "./run-hook-providers.js";
 import type { WorkspaceStore } from "./store.js";
 import { HARNESS_PROVIDER, observedBinding, type AttemptOptions } from "./telemetry/attempts.js";
 import { latestSessionOf } from "./telemetry/attempt-records.js";
@@ -29,9 +30,9 @@ export interface IdentitySource {
 }
 
 /** The session an agent CLI's variables name, or undefined when they name none or disagree. */
-export function envSessionIdentity(env: NodeJS.ProcessEnv = process.env): SessionIdentity | undefined {
+export function envSessionIdentity(env: NodeJS.ProcessEnv = process.env, idsOf: typeof sessionIdsFromEnv = sessionIdsFromEnv): SessionIdentity | undefined {
   const named = Object.values(HOOK_PROVIDERS).flatMap(({ harness, ...provider }) =>
-    sessionIdsFromEnv(provider, env).map((id) => ({ harness, sessionRef: sessionRefOf(harness, id) })),
+    idsOf(provider, env).map((id) => ({ harness, sessionRef: sessionRefOf(harness, id) })),
   );
   return named.length === 1 ? named[0] : undefined;
 }
@@ -65,22 +66,34 @@ export function identityOptions(reported: IdentityOptions = {}, { clientName, en
 /** Whose models a harness runs, where it runs one provider's. Gemini CLI says nothing about who is billed, so attempts leave it out. */
 const MODEL_PROVIDER = new Map([...HARNESS_PROVIDER, ["gemini", "google"]]);
 
-/** The session a record was written in, with its provider and model where they are known. */
+/**
+ * Who wrote a record, as far as its environment says. The harness reports it about itself and
+ * anyone who can set a variable can change it, so it is a guard against taking an agent's review
+ * of its own work for another's by accident, not proof of who wrote anything.
+ */
 export interface SessionStamp {
+  /** The harness session, hashed; null when none is known, and then so are `provider` and `model`. */
   session: string | null;
+  /** The agent program it ran under on its machine, hashed (`harness-process.ts`); null when none was found. */
+  process: string | null;
   provider: string | null;
   model: string | null;
 }
 
-/**
- * The stamp for a record this process writes. All null when no session is known: a harness
- * named without one vouches for nothing. A sub-agent inherits its parent's variables, so both
- * stamp alike.
- */
-export function sessionStamp(source: IdentitySource = {}): SessionStamp {
-  const { harness, sessionRef, provider, model } = identityOptions({}, source);
-  if (harness === undefined || sessionRef === undefined) return { session: null, provider: null, model: null };
-  return { session: sessionRef, provider: provider ?? MODEL_PROVIDER.get(harness) ?? null, model: model ?? null };
+/** The stamp for a record this process writes. A sub-agent shares its parent's session and program, so both stamp alike. */
+export function sessionStamp({ clientName, env = process.env, process: program = harnessProcessRef() }: StampSource = {}): SessionStamp {
+  const client = agentName(clientName);
+  const exported = envSessionIdentity(env, rootSessionIdsFromEnv);
+  // An MCP client that names itself another agent did not export these variables.
+  const session = bridgeIdentity(env) ?? (client === undefined || client === exported?.harness ? exported : undefined);
+  if (session === undefined) return { session: null, process: program, provider: null, model: null };
+  const { harness, sessionRef, provider, model } = session;
+  return { session: sessionRef, process: program, provider: provider ?? MODEL_PROVIDER.get(harness) ?? null, model: model ?? null };
+}
+
+/** `process`: the agent program to stamp, in place of the one this process runs under. */
+export interface StampSource extends IdentitySource {
+  process?: string | null;
 }
 
 /**

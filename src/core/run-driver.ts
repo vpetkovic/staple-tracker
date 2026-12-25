@@ -504,7 +504,7 @@ function outcomeOf(
    */
   // Anyone's: the brief lets the session hand the review to a separate reviewer.
   if (!reviewedSince(store.db, issue.id, sessionStartedAt)) {
-    return { outcome: "failed", reason: `no_review: the session handed ${ref} on without a "review: ..." comment` };
+    return { outcome: "failed", reason: `no_review: the session handed ${ref} on without a recorded review (staple flow review) or a "review: ..." comment` };
   }
   if (!checkpointedSince(store, issue.id, sessionStartedAt)) {
     return { outcome: "failed", reason: `no_worklog: ${worklogReminder(ref)}` };

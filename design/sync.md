@@ -2922,7 +2922,9 @@ ticket, note }` for a finding, with a disposition of `fix-here`, `blocker`, `fol
 the ticket it was filed as, which no renumber changes, and readers show the number it has now.
 `session` is the hashed ref of the harness session that wrote the record
 (`src/core/session-identity.ts`), never the raw id, and null with `provider` and `model` when none
-is known. Writing a record puts `review_recorded`, `evidence_recorded` or `finding_recorded` on the
+is known. `data` also carries `process`, the hashed ref of the agent program it ran under
+(`src/core/harness-process.ts`: machine, pid and start time), or null. A `flowStage` entry carries
+its own as `detail.process`. Independence is judged on both, and both are self-reported. Writing a record puts `review_recorded`, `evidence_recorded` or `finding_recorded` on the
 ticket's timeline. A device that applies it writes the same event, keyed and dated by the record.
 
 A create carries every field, with an explicit null for an unused one. A flow is retired, never

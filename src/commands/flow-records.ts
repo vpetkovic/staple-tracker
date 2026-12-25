@@ -4,9 +4,8 @@
  */
 import { parseArgs } from "node:util";
 import { recordEvidence, recordFinding, recordReview, type Recorded } from "../core/flow-evidence-store.js";
-import type { TicketRecord, TicketRecords } from "../core/flow-evidence.js";
+import { inOrder, type TicketRecord, type TicketRecords } from "../core/flow-evidence.js";
 import { acknowledgeRenumbers } from "../core/identifier-moves.js";
-import { attachHolderSession } from "../core/session-identity.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
@@ -53,7 +52,7 @@ export const isFlowRecordVerb = (verb: string): boolean => Object.hasOwn(VERBS, 
 
 export function runFlowRecordCommand(verb: string, rest: string[]): void {
   const { usage, required, options, write } = VERBS[verb]!;
-  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...COMMON, ...options } });
+  const { values, positionals } = parseArgs({ args: joinedExit(rest), allowPositionals: true, options: { ...COMMON, ...options } });
   const flags = values as Flags;
   const [ref, ...extra] = positionals;
   if (!ref?.trim()) throw new StapleError("validation", `staple flow ${verb} needs an issue reference: ${usage}`);
@@ -64,9 +63,14 @@ export function runFlowRecordCommand(verb: string, rest: string[]): void {
   const { store } = resolveWorkspace({ ws: flags.ws, db: flags.db });
   const actor = flags.agent ?? process.env.STAPLE_AGENT ?? process.env.USER ?? "user";
   const written = write(store, ref, flags, actor);
-  attachHolderSession(store, ref, actor);
   if (values.json) return console.log(JSON.stringify(written));
   console.log(`${written.ref}  recorded\n${recordLine(written)}`);
+}
+
+/** `--exit -1` as one word: parseArgs reads the "-1" as an option of its own and refuses it. */
+function joinedExit(args: string[]): string[] {
+  const at = args.indexOf("--exit");
+  return at >= 0 && /^-\d+$/.test(args[at + 1] ?? "") ? [...args.slice(0, at), `--exit=${args[at + 1]}`, ...args.slice(at + 2)] : args;
 }
 
 function numberOf(flag: string, flags: Flags): number {
@@ -90,4 +94,4 @@ export function recordLine(record: TicketRecord): string {
 
 /** Every record on a ticket, as `staple show` prints them. */
 export const recordLines = ({ reviews, evidence, findings }: TicketRecords): string[] =>
-  [...reviews, ...evidence, ...findings].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map(recordLine);
+  inOrder([...reviews, ...evidence, ...findings]).map(recordLine);

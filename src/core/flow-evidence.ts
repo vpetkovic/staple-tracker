@@ -6,12 +6,12 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { stmt } from "./db.js";
-import { flowRecords, type FINDING_DISPOSITIONS, type FlowPayload, type REVIEW_VERDICTS, type WithId } from "./flow-records.js";
+import { flowRecords, flowRecordsPage, type FINDING_DISPOSITIONS, type FlowPayload, type REVIEW_VERDICTS, type WithId } from "./flow-records.js";
 
 export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
 export type FlowFindingDisposition = (typeof FINDING_DISPOSITIONS)[number];
 
-/** What every record says besides its own content. `session` null: nobody knows which session wrote it. */
+/** What every record says besides its own content. `session` and `process` are its stamp (`SessionStamp`). */
 interface Written {
   id: string;
   /** `comment`: read from a `review:` or `finding:` comment, which states none of the fields it leaves null. */
@@ -19,6 +19,7 @@ interface Written {
   actor: string;
   at: string;
   session: string | null;
+  process: string | null;
   provider: string | null;
   model: string | null;
   /** Where the ticket was in its flow; all null on a ticket that was on none. */
@@ -53,13 +54,23 @@ export interface TicketRecords {
   evidence: EvidenceRecord[];
   findings: FindingRecord[];
 }
+/** One page of them. `page` is there when older ones exist, or a page was asked for: how many there are, and how many come before this one. */
+export interface TicketRecordsPage extends TicketRecords {
+  page?: { total: number; before: number };
+}
 
 export type StoredRecord = FlowPayload<"flowRecord">;
 
-/** The records on a ticket, oldest first, or null when it has none. Comments are not read. */
-export function ticketRecords(db: DatabaseSync, issueId: string): TicketRecords | null {
-  const stored = flowRecords(db, issueId);
-  return stored.length === 0 ? null : sorted(stored, viewsOf(db, stored));
+const PAGE = 20;
+
+/**
+ * The newest records on a ticket, oldest first, or null when it has none. `before` asks for the
+ * page that ends there, as the previous one's `page.before` says. Comments are not read.
+ */
+export function ticketRecords(db: DatabaseSync, issueId: string, before?: number): TicketRecordsPage | null {
+  const { records, total, before: older } = flowRecordsPage(db, issueId, PAGE, before);
+  if (records.length === 0) return null;
+  return { ...sorted(records, viewsOf(db, records)), ...(older > 0 || before !== undefined ? { page: { total, before: older } } : {}) };
 }
 
 /**
@@ -78,7 +89,7 @@ export function flowReviewRecords(db: DatabaseSync, issueId: string, since = "")
     const note = rest!.trim() || null;
     const written: Written = {
       id: comment.id, source: "comment", actor: comment.author, at: comment.at,
-      session: null, provider: null, model: null, flowId: null, versionId: null, stage: null, round: null,
+      session: null, process: null, provider: null, model: null, flowId: null, versionId: null, stage: null, round: null,
     };
     if (kind.toLowerCase() === "review") reviews.push({ ...written, reviewer: comment.author, verdict: null, findings: null, note });
     else findings.push({ ...written, reviewId: null, number: null, disposition: statedDisposition(rest!), ticket: null, note });
@@ -94,29 +105,53 @@ export const reviewedSince = (db: DatabaseSync, issueId: string, since: string):
 
 interface Comment { id: string; author: string; body: string | null; at: string }
 
-const inOrder = <R extends Written>(records: R[]): R[] =>
+/** Oldest first, the ids settling a tie, as the records' own reads order them. */
+export const inOrder = <R extends Written>(records: R[]): R[] =>
   records.sort((a, b) => (a.at === b.at ? (a.id < b.id ? -1 : 1) : a.at < b.at ? -1 : 1));
 
-/** The answer in `finding: <what> -> <disposition> (<where>)`, as the agent guide has it written; null for any other wording. */
-function statedDisposition(text: string): FlowFindingDisposition | null {
-  const arrow = text.lastIndexOf("->");
-  if (arrow === -1) return null;
-  const answer = text.slice(arrow + 2).trim().toLowerCase();
-  if (/^fix(ed)? (it )?here\b/.test(answer)) return "fix-here";
-  if (/^follow[- ]?up\b/.test(answer)) return "follow-up";
-  if (/^note(d| only)?\b/.test(answer)) return "note-only";
-  return (["blocker", "independent"] as const).find((each) => answer.startsWith(each)) ?? null;
+const ANSWERS: ReadonlyArray<readonly [FlowFindingDisposition, string]> = [
+  ["fix-here", "fix(?:ed|ing)?(?: it| them)?[ -]here"],
+  ["follow-up", "follow[ -]?ups?"],
+  ["note-only", "note(?:d|[ -]only)?"],
+  ["blocker", "blocker"],
+  ["independent", "independent"],
+];
+const answerAfter = (lead: string, tail: string) => ANSWERS.map(([answer, words]) => [answer, new RegExp(`${lead}[\\s*_\`"'(\\[]*${words}(?![\\w-])${tail}`, "i")] as const);
+/**
+ * Where a comment states its answer, the likeliest place first: `<what> -> <answer>` as the agent
+ * guide has it, `Disposition: <answer>`, `[<answer>]`, and `<answer> - <what>` at the start, where only
+ * punctuation after it tells an answer from a sentence that opens with the word.
+ */
+const STATED = [answerAfter("(?:->|=>|→)", ""), answerAfter("\\bdisposition:", ""), answerAfter("\\[(?:[^\\]]*,\\s*)?", "\\s*\\]"), answerAfter("^", "[*_`\"')\\]]*\\s*(?:[-—–:;,.(]|$)")];
+
+/** The answer a `finding:` comment states, or null when it states none. The first one, where several are. */
+export function statedDisposition(text: string): FlowFindingDisposition | null {
+  for (const place of STATED) {
+    const found = place.map(([answer, words]) => [answer, text.search(words)] as const).filter(([, at]) => at >= 0).sort((a, b) => a[1] - b[1]);
+    if (found.length > 0) return found[0]![0];
+  }
+  return null;
 }
 
+/** The stamp independence is judged by (`SessionStamp`): a record is one, and `stageStamp` reads a stage entry's. */
+export type WriterStamp = Readonly<Pick<Written, "session" | "process">>;
+
+/** A stage entry's stamp. An entry has no column for the program, so its writer puts it in `detail.process`. */
+export const stageStamp = ({ session, detail }: Pick<FlowPayload<"flowStage">, "session" | "detail">): WriterStamp =>
+  ({ session, process: typeof detail?.process === "string" ? detail.process : null });
+
 /**
- * Whether a review came from a session that did not do the work. `worked` holds the sessions
- * that did, null for one nobody knows. A sub-agent writes under its parent's session, so it
- * reads `same`: it is not a second opinion. `unverified` when either side is unknown.
+ * Whether a review was written apart from the work. `worked` holds the stamp of everyone who did
+ * it. `same` when either the session or the agent program matches one of them: a sub-agent writes
+ * under its parent's, and a session whose id was replaced still runs in the program it ran in.
+ * `independent` only when both are known on every side and none match, and `unverified` otherwise.
+ * It rests on what each harness reported about itself, so it catches an accident, not a lie.
  */
-export function sessionIndependence(session: string | null, worked: readonly (string | null)[]): "independent" | "same" | "unverified" {
-  if (session === null) return "unverified";
-  if (worked.includes(session)) return "same";
-  return worked.length === 0 || worked.includes(null) ? "unverified" : "independent";
+export function sessionIndependence(review: WriterStamp, worked: readonly WriterStamp[]): "independent" | "same" | "unverified" {
+  const matches = (one: string | null, other: string | null) => one !== null && one === other;
+  if (worked.some((each) => matches(each.session, review.session) || matches(each.process, review.process))) return "same";
+  const known = [review, ...worked].every(({ session, process }) => session !== null && process !== null);
+  return known && worked.length > 0 ? "independent" : "unverified";
 }
 
 function sorted(stored: readonly StoredRecord[], views: readonly TicketRecord[]): TicketRecords {
@@ -132,7 +167,7 @@ export function viewsOf(db: DatabaseSync, stored: ReadonlyArray<WithId<StoredRec
       .all(JSON.stringify(filed)) as Array<{ id: string; identifier: string }>).map(({ id, identifier }) => [id, identifier]),
   );
   return stored.map(({ issueId: _, type, data, ...written }) => {
-    const base = { source: "record" as const, ...written, ...data };
+    const base = { source: "record" as const, process: null, ...written, ...data };
     // A ticket this device does not hold yet still says it was filed.
     return type === "finding" && "ticket" in base && base.ticket !== null ? { ...base, ticket: numbers.get(base.ticket) ?? base.ticket } : base;
   }) as TicketRecord[];

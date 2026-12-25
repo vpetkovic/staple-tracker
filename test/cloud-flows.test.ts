@@ -399,7 +399,7 @@ describe("reviews, checks and findings recorded on two devices", () => {
       const filed = a.store.createIssue({ title: "Rows are dropped" });
       await sync(a, b);
       a.use();
-      const review = recordReview(a.store, ticket.id, { verdict: "changes", reviewer: "security", findings: 1 }, "reviewer", { env: { CODEX_THREAD_ID: "one" } });
+      const review = recordReview(a.store, ticket.id, { verdict: "changes", reviewer: "security", findings: 1 }, "reviewer", { env: { CODEX_THREAD_ID: "one" }, process: "program" });
       await sync(...(first === "a" ? [a, b] : []));
       b.use();
       recordEvidence(b.store, ticket.id, { command: "npm test", exitCode: 1, summary: "1 failed" }, "bot-b", { env: { CLAUDE_CODE_SESSION_ID: "two" } });
@@ -410,17 +410,20 @@ describe("reviews, checks and findings recorded on two devices", () => {
       const fresh = await expectConverged(a, b);
 
       const here = flowReviewRecords(a.db, ticket.id);
-      expect(here.reviews).toMatchObject([{ id: review.id, session: sessionRefOf("codex", "one"), provider: "openai", flowId: flow.id, versionId: version.versionId, stage: "build", round: 1 }]);
+      expect(here.reviews).toMatchObject([{ id: review.id, session: sessionRefOf("codex", "one"), process: "program", provider: "openai", flowId: flow.id, versionId: version.versionId, stage: "build", round: 1 }]);
       expect(here.evidence).toMatchObject([{ actor: "bot-b", session: sessionRefOf("claude_code", "two"), exitCode: 1 }]);
       expect(here.findings.map(({ disposition, ticket: ref }) => [disposition, ref]).sort()).toEqual(
         first === "a" ? [["fix-here", null], ["follow-up", filed.identifier]] : [["fix-here", null]],
       );
       // Each is on every timeline once, dated by the record.
-      const told = (machine: Machine) => machine.db.prepare("SELECT kind, actor, created_at, payload FROM events WHERE kind LIKE '%_recorded' ORDER BY created_at, dedup_key").all();
+      const told = (machine: Machine) => machine.db.prepare("SELECT kind, actor, created_at, origin_device, payload FROM events WHERE kind LIKE '%_recorded' ORDER BY created_at, dedup_key").all();
       expect(told(a)).toHaveLength(first === "a" ? 4 : 3);
+      const wrote = { reviewer: a, "bot-a": a, "bot-b": b };
+      for (const { actor, origin_device } of told(a) as Array<{ actor: keyof typeof wrote; origin_device: string }>) expect(origin_device, actor).toBe(wrote[actor].deviceId);
       for (const machine of [b, fresh]) {
         expect(flowReviewRecords(machine.db, ticket.id)).toEqual(here);
-        expect(told(machine)).toEqual(told(a));
+        // A snapshot does not say which device wrote what it folds.
+        expect(told(machine)).toEqual(told(a).map((event) => (machine === fresh ? { ...event, origin_device: null } : event)));
       }
       const records = (entities: readonly SnapshotEntity[]) =>
         entities.filter(({ entity }) => entity === "flowRecord").map(({ entityId, state }) => ({ id: entityId, ...state })).sort(byId);

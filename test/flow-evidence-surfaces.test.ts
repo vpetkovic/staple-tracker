@@ -3,12 +3,14 @@
  * through one operation, stamped from their own process, and `show`, `get_task` and
  * `/api/agent-context` list them. Exit codes follow the rest of the CLI.
  */
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sessionIndependence, type WriterStamp } from "../src/core/flow-evidence.js";
 import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
-import { cliEnvelope, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
+import { REPO_ROOT, cliEnvelope, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { spawnAsync } from "./fixtures/spawn-async.js";
-import { cliNodeArgs } from "./fixtures/test-bundles.js";
+import { cliNodeArgs, mcpNodeArgs } from "./fixtures/test-bundles.js";
 
 const WS = "app";
 const SESSION = "builder-session";
@@ -93,6 +95,13 @@ describe("staple flow", () => {
     expect(await cli(["show", ref])).not.toHaveProperty("flowRecords");
   }, 60_000);
 
+  it("takes a negative exit code, as a Windows program returns one", async () => {
+    const ref = await newRef("Exit codes");
+    for (const args of [["--exit", "-1"], ["--exit=-1"]]) {
+      expect(await cli(["flow", "evidence", ref, "--command", "run", "--summary", "crashed", ...args])).toMatchObject({ exitCode: -1 });
+    }
+  });
+
   it("is in staple flow --help and staple help", async () => {
     for (const args of [["flow", "--help"], ["help"]]) {
       const { stdout } = await run(args);
@@ -122,11 +131,38 @@ describe("record_flow_evidence", () => {
     expect(flowRecords.evidence).toHaveLength(2);
   }, 60_000);
 
-  it("gives the holder's attempt a session it did not have, as the holder's comment does", async () => {
-    const ref = await newRef("Unknown until now");
-    await cli(["checkout", ref, "--agent", "late"]);
-    await cli(["flow", "evidence", ref, "--command", "npm test", "--exit", "0", "--summary", "ok", "--agent", "late"], { CLAUDE_CODE_SESSION_ID: "late-session" });
-    expect((await cli(["show", ref])).attempts.current.harness).toMatchObject({ sessionRef: sessionRefOf("claude_code", "late-session") });
+  it("never gives the holder's attempt a session, whoever's name the record is under", async () => {
+    const ref = await newRef("Recorded in the holder's name");
+    await cli(["checkout", ref, "--agent", "sub-agent"]);
+    await cli(["flow", "review", ref, "--verdict", "pass", "--reviewer", "x", "--findings", "0", "--agent", "sub-agent"], { CLAUDE_CODE_SESSION_ID: "a-reviewer" });
+    await tool({ ref, type: "review", verdict: "pass", reviewer: "x", findings: 0 });
+    expect((await cli(["show", ref])).attempts.current).toMatchObject({ agent: "sub-agent", harness: null });
+  }, 60_000);
+
+  it("stamps no session when the client is another agent than the variables name", async () => {
+    const ref = await newRef("Another client");
+    const other = await startMcpClient({ home, cwd: home, agent: "x", env: { CLAUDE_CODE_SESSION_ID: SESSION }, clientName: "codex-mcp-client" });
+    try {
+      const written = toolPayload(await other.call("record_flow_evidence", { ref, ws: WS, type: "evidence", command: "npm test", exit_code: 0, summary: "ok" }));
+      expect(written).toMatchObject({ session: null, provider: null });
+    } finally {
+      await other.close();
+    }
+  }, 60_000);
+
+  it("pages a ticket's records, as staple show does", async () => {
+    const ref = await newRef("Many checks");
+    for (let index = 1; index <= 21; index++) await tool({ ref, type: "evidence", command: `check ${index}`, exit_code: 0, summary: "ok" });
+    const page = async (records_before?: number) => (toolPayload(await mcp.call("get_task", { ref, ws: WS, ...(records_before ? { records_before } : {}) })) as Json).flowRecords;
+    const newest = await page();
+    expect(newest).toMatchObject({ page: { total: 21, before: 1 } });
+    expect(newest.evidence).toHaveLength(20);
+    const older = await page(1);
+    expect(older).toMatchObject({ evidence: [{ command: "check 1" }], page: { total: 21, before: 0 } });
+    expect((await cli(["show", ref])).flowRecords).toEqual(newest);
+    expect((await cli(["show", ref, "--records-before", "1"])).flowRecords).toEqual(older);
+    expect((await run(["show", ref])).stdout).toMatch(/reviews and checks 2–21 of 21:\n  Older ones: rerun with --records-before 1\n/);
+    expect((await run(["show", ref, "--records-before", "0"])).status).toBe(2);
   }, 60_000);
 
   it("refuses a field its type needs and lacks, or does not take", async () => {
@@ -140,4 +176,42 @@ describe("record_flow_evidence", () => {
     expect(await refuse({ type: "review", verdict: "pass", reviewer: "x", findings: 0, disposition: "blocker" })).toMatch(/type review does not take disposition/);
     expect(toolPayload(await mcp.call("get_task", { ref, ws: WS }))).not.toHaveProperty("flowRecords");
   });
+});
+
+/** Neither is read on Windows (`harness-process.ts`). */
+describe.skipIf(process.platform === "win32")("the agent program a record is written under", () => {
+  const env = (session?: string) => bareEnv({ STAPLE_HOME: home, HOME: home, STAPLE_AGENT: "builder", ...(session ? { CLAUDE_CODE_SESSION_ID: session } : {}) });
+  /** One agent program, recording once from its shell and once through an MCP server it started. */
+  async function agent(name: string, ref: string, sessions: { shell: string; mcp?: string }): Promise<{ shell: WriterStamp; mcp: WriterStamp }> {
+    const steps = [
+      { args: mcpNodeArgs(), env: env(sessions.mcp), call: { name: "record_flow_evidence", arguments: { ref, ws: WS, type: "review", verdict: "pass", reviewer: "sub-agent", findings: 0 } } },
+      { args: cliNodeArgs(["flow", "evidence", ref, "--command", "npm test", "--exit", "0", "--summary", "ok", "--ws", WS, "--json"]), env: env(sessions.shell) },
+    ];
+    const { stdout, stderr } = await spawnAsync(process.execPath, [join(REPO_ROOT, "test/fixtures/fake-harness.mjs"), JSON.stringify(steps)], { cwd: home, env: env(), encoding: "utf8", argv0: name });
+    expect(stdout, stderr).not.toBe("");
+    const [mcpRecord, shell] = JSON.parse(stdout) as [WriterStamp, WriterStamp];
+    return { shell, mcp: mcpRecord };
+  }
+
+  it("keeps the builder's own reviews its own after /clear gave its shell another session id", async () => {
+    const ref = await newRef("After a clear");
+    const builder = await agent("claude", ref, { mcp: "at-startup", shell: "after-clear" });
+    expect(builder.mcp.session).not.toBe(builder.shell.session);
+    expect(builder.mcp.process).toMatch(/^[0-9a-f]{16}$/);
+    expect(sessionIndependence(builder.mcp, [builder.shell])).toBe("same");
+
+    const reviewer = await agent("claude", ref, { mcp: "reviewer", shell: "reviewer" });
+    expect(sessionIndependence(reviewer.mcp, [builder.shell])).toBe("independent");
+    // The page a person reads it on carries no pid and no raw id.
+    expect(JSON.stringify(await cli(["show", ref]))).not.toMatch(/at-startup|after-clear|"reviewer-/);
+  }, 60_000);
+
+  it("knows the program of an MCP server that was given no session, as Codex's are", async () => {
+    const ref = await newRef("No session over MCP");
+    const builder = await agent("codex", ref, { shell: "thread" });
+    expect(builder.mcp.session).toBeNull();
+    expect(sessionIndependence(builder.mcp, [builder.shell])).toBe("same");
+    const reviewer = await agent("codex", ref, { shell: "another" });
+    expect(sessionIndependence(reviewer.mcp, [builder.shell])).toBe("unverified");
+  }, 60_000);
 });

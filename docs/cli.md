@@ -113,7 +113,7 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple update <ref> --paths p1,p2` | Replace the list for [overlap checks](#file-overlaps). Pass `--paths ""` to clear it. |
 | `staple new <title> --found-in R [--blocks [S]]` | File a review finding. `--found-in R` records the ticket it was found in: `staple show` lists it under that ticket's findings and names R as its found-in ticket. `--blocks` also makes it a blocker of R, in the same write; `--blocks S` blocks S instead (an identifier such as `APP-1`), which must be R's parent, an ancestor or its milestone. A finding is a blocker while it blocks one of those, and a follow-up otherwise. Blocking a finished ticket is refused, naming the open parent or milestone to block instead. |
 | `staple ls` | List open tickets. `--status s1,s2`, `--kind k`, `--assignee A`, `-q text`; `--all` includes finished ones. |
-| `staple show <ref> [--comments-before N]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). |
+| `staple show <ref> [--comments-before N] [--records-before N]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). |
 | `staple tree [ref]` | Tickets as a tree under their epics. |
 | `staple board` | A kanban board in the terminal. |
 | `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. |
@@ -166,15 +166,37 @@ staple flow finding APP-12 --review 5b1f0c9e --n 1 --disposition fix-here -m "Fi
 ```
 
 A finding names its review by id, or by the first 8 characters or more. `--n` counts that review's
-findings from 1. A record is never changed: to answer a finding differently, record it again. The
-records are listed by `staple show <ref>`, under `flowRecords` with `--json`, and a ticket without
-any shows nothing. They sync like comments do.
+findings from 1. `--ticket` names the ticket made for the finding, never the ticket it was found in.
+A record is never changed: to answer a finding differently, record it again. Each text holds up to
+4,000 characters; attach longer output as a file.
 
-Each record is stamped with the agent session that wrote it, read from the variable an agent such as
-Claude Code, Codex or Gemini CLI sets for the commands it runs. Only a hash of the session id is kept, with the provider and model where they are known. You cannot state it
-yourself. In a shell that belongs to no agent, or to two at once, `session` is null: the record
-stands, and nothing vouches for who wrote it. A sub-agent runs in its parent's session, so its
-review carries the same stamp as the work and is no independent review.
+`staple show <ref>` lists the newest 20 records, under `flowRecords` with `--json`. When there are
+older ones, `flowRecords.page` holds the total and how many come before; pass that number to
+`--records-before` for the previous page. A ticket without any shows nothing. Records sync like
+comments do.
+
+Each record is stamped with who wrote it, as far as its environment says:
+
+- `session`: the agent session, from the variable Claude Code, Codex, Gemini CLI or Antigravity sets
+  for the commands it runs, with its `provider` and `model` where they are known. For Codex it is the
+  session a thread shares with its sub-agents.
+- `process`: the agent program the command or MCP server runs under. It stays the same when the
+  session id changes, as it does after `/clear` in Claude Code. It is not read on Windows.
+
+Both are hashed, and both are null where nothing is found. A sub-agent shares its parent's session
+and program, so its review carries the same stamp as the work and is no independent review. Two
+reviewers count as apart only when both parts are known and both differ, so two Codex threads
+served by one Codex program do not.
+
+The stamp is what the agent's own environment reports. It catches an agent taking its own review for
+someone else's by accident. It is not proof of who wrote a record: anyone who can set a variable can
+change it.
+
+Codex starts MCP servers without its session variables, so a record made through its MCP server has
+no `session`, and a review recorded that way cannot count as independent. Record it from Codex's
+shell with `staple flow review`, which has them. `env_vars = ["CODEX_SESSION_ID"]` under
+`[mcp_servers.staple]` in Codex's configuration forwards the variable only where Codex itself was
+started with it.
 
 A `review: ...` comment still counts as a review for [autopilot runs](runs.md), and so does a
 recorded one.

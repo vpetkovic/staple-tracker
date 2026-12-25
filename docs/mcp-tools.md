@@ -46,7 +46,7 @@ The loop an agent follows, described in
 | `relate` | Set a relation with watched `scope` or edit it with `action: "scope"` | `staple relate`, `staple relate scope` | except `check` |
 | `source_change` | Compare a source for one or several consumers | `staple source change` | no |
 | `answer_source` | Verify, file a follow-up or explain why a change has no effect | `staple verify` | yes |
-| `record_flow_evidence` | Record a [review, a check or the answer to a finding](cli.md#reviews-checks-and-findings) (`type`: `review`, `evidence`, `finding`), stamped with the session this server runs in. `get_task` lists them under `flowRecords` | `staple flow review`, `staple flow evidence`, `staple flow finding` | yes |
+| `record_flow_evidence` | Record a [review, a check or the answer to a finding](cli.md#reviews-checks-and-findings) (`type`: `review`, `evidence`, `finding`), stamped with the session and program this server runs in, as its environment reports them. `get_task` lists the newest 20 under `flowRecords`; `records_before` reads an earlier page | `staple flow review`, `staple flow evidence`, `staple flow finding` | yes |
 | `reconcile_reviews` | Refresh [source review tasks](queue.md#source-review-tasks) in the consumer workspace | `staple source reconcile` | yes |
 | `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates) | `staple gate check` | no |
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |

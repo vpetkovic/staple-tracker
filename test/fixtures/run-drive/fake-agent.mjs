@@ -3,6 +3,7 @@
  * "node fake-agent.mjs <mode> {ref} {brief_file}"`. Never an LLM.
  *
  *   review      write <ref>.txt, record its review, move the ticket to in_review
+ *   recorded    the same, with the review recorded by `staple flow review` in place of a comment
  *   done        the same, then close the ticket
  *   unreviewed  write <ref>.txt and move the ticket to in_review with NO review comment
  *   uncheckpointed  review it, then hand it on with NO worklog, under another name
@@ -55,10 +56,12 @@ if (mode === "mainline-handed-on") {
   staple("status", ref, "in_review");
 }
 
-if (["review", "done", "unreviewed", "uncheckpointed", "background", "mainline"].includes(mode)) {
+if (["review", "recorded", "done", "unreviewed", "uncheckpointed", "background", "mainline"].includes(mode)) {
   writeFileSync(`${ref}.txt`, `${ref}\n`);
   if (mode !== "unreviewed") {
-    const reviewed = staple("comment", ref, `review: reproduced ${ref}.txt; nothing found`);
+    const reviewed = mode === "recorded"
+      ? staple("flow", "review", ref, "--verdict", "pass", "--reviewer", "skeptic", "--findings", "0")
+      : staple("comment", ref, `review: reproduced ${ref}.txt; nothing found`);
     if (reviewed.status !== 0) process.stderr.write(reviewed.stderr);
   }
   if (mode !== "uncheckpointed") {
