@@ -48,10 +48,10 @@ What this page promises holds for a fleet inside these three lines, and is not p
 outside them:
 
 - **The Worker is deployed before any client that needs it** (`worker/README.md`). The
-  workspace client speaks protocol 6 (`CLIENT_PROTOCOL`). The Worker accepts protocols
-  1 to 6 (`PROTOCOL_MIN`, `PROTOCOL_MAX`). If the Worker does not advertise 6, the client
+  workspace client speaks protocol 7 (`CLIENT_PROTOCOL`). The Worker accepts protocols
+  1 to 7 (`PROTOCOL_MIN`, `PROTOCOL_MAX`). If the Worker does not advertise 7, the client
   stops at the handshake before sending operations. See [Protocol evolution](#protocol-evolution).
-- **Every device runs a build that understands workspace schema 36.** The rules on this page
+- **Every device runs a build that understands workspace schema 39.** The rules on this page
   that name an older build describe what the current build does when it meets data one
   wrote, and are kept and tested as they stand; nothing further is promised for a fleet that
   still runs one.
@@ -393,7 +393,7 @@ entity's own primary key.
 
 | Table | Key | Fields that travel |
 |---|---|---|
-| `issues` | `id` | `identifier`, `title`, `normalized_title`, `description`, `status`, `status_version`, `priority`, `parent_id`, `depth`, `assignee`, `created_by`, `labels`, `acceptance_criteria`, `block_parent_until_done`, `unblock_owner`, `unblock_action`, `origin_kind`, `origin_id`, `idempotency_key`, `estimated_seconds`, `kind`, `project_id`, `source`, `gate_state`, `gate_owner`, `gate_requested_by`, `gate_requested_at`, `gate_resolved_by`, `gate_resolved_at`, `gate_released`, `started_at`, `blocked_transition_at`, `completed_at`, `cancelled_at`, `created_at`, `updated_at`, `derived_status`, and the plan fields `plan_maturity`, `plan_horizon_id`, `plan_start`, `plan_target`, `plan_baseline_start`, `plan_baseline_target`, `plan_rank` (workspace migration 020; left out of a create while null, so a task's create is unchanged; new fields on an existing entity, so no protocol change, see [plan](plan.md#storage-twelve-columns-on-issues-three-tables-no-new-entity)) |
+| `issues` | `id` | `identifier`, `title`, `normalized_title`, `description`, `status`, `status_version`, `priority`, `parent_id`, `depth`, `assignee`, `created_by`, `labels`, `acceptance_criteria`, `block_parent_until_done`, `unblock_owner`, `unblock_action`, `origin_kind`, `origin_id`, `idempotency_key`, `estimated_seconds`, `kind`, `project_id`, `source`, `gate_state`, `gate_owner`, `gate_requested_by`, `gate_requested_at`, `gate_resolved_by`, `gate_resolved_at`, `gate_released`, `started_at`, `blocked_transition_at`, `completed_at`, `cancelled_at`, `created_at`, `updated_at`, `derived_status`, and the plan fields `plan_maturity`, `plan_horizon_id`, `plan_start`, `plan_target`, `plan_baseline_start`, `plan_baseline_target`, `plan_rank` (workspace migration 020; left out of a create while null, so a task's create is unchanged; new fields on an existing entity, so no protocol change, see [plan](plan.md#storage-twelve-columns-on-issues-three-tables-no-new-entity)), and a ticket's flow state `flow_id`, `flow_version_id`, `flow_stage`, `flow_round`, `flow_cap_extra`, `flow_state_version` (workspace migration 039; left out of a create while null, always written together, and conflicting as one field, see [flows](#flows)) |
 | `comments` | `id` | `issue_id`, `author`, `author_type`, `body`, `idempotency_key`, `deleted_at`, `created_at` |
 | `documents` | `(issue_id, key)` | `current_revision`, `title`, `updated_at` |
 | `document_revisions` | `(issue_id, key, revision)` | `body`, `author`, `change_summary`, `created_at` — immutable once written, except that its number is where the log places it ([below](#conflicts-are-preserved-never-resolved-silently)) |
@@ -407,6 +407,11 @@ entity's own primary key.
 | `attempts` | `id` | `issue_id`, `agent`, `role` (workspace migration 014; a create without it is a `worker` attempt), `opened_by`, `resumes_attempt_id`, `started_at`, `device_id`, `claim_scope`, `claim_fencing_token`, `harness`, `provider_binding`, `estimate_at_start`, `idempotency_key`, `provenance`, `missing` on the create; then only the end: `state`, `outcome`, `end_reason`, `end_detection`, `ended_by`, `ended_at`, `ended_at_source`, always all seven together — protocol 3, see [execution telemetry](execution-telemetry.md#where-it-lives-and-what-synchronizes) |
 | `attempt_transitions` | `id` | `attempt_id`, `kind`, `at`, `actor`, `detection`, `reason`, `detail`, `concurrency` — immutable once written, like a document revision; protocol 3 |
 | `source_verdicts` | `id` | One immutable [source verdict](#source-verdicts-and-revision-snapshots) per UUID, replicated as a `verdict` create (protocol 6) |
+| `flows` | `id` | `scope`, `draft`, `headVersionId`, `protected`, `settings`, `retiredAt`, `createdBy`, `createdAt`, `updatedAt` — the `flow` entity, protocol 7, see [flows](#flows) |
+| `flow_versions` | `(flow_id, version_id)` | `number`, `stored`, `author`, `note`, `publishedAt` — the `flowVersion` entity, immutable, protocol 7 |
+| `flow_proposals` | `id` | `flowId`, `baseVersionId`, `stored`, `note`, `proposedBy`, `createdAt` on the create; then only `decision` — the `flowProposal` entity, protocol 7 |
+| `flow_stage_entries` | `id` | One append-only row of a ticket's stage history — the `flowStage` entity, immutable, protocol 7 |
+| `flow_records` | `id` | One append-only review, evidence or finding record — the `flowRecord` entity, immutable, protocol 7 |
 | `attachments` | `id` | `issue_id`, `filename`, `media_type`, `size`, `sha256`, `author`, `caption`, `byte_sync`, `created_at` — protocol 4. `create` and `delete` only. When `byte_sync` is `inline` the bytes travel inside the create as base64 `bytes`. `attachment_bytes` is not an entity: a `local` file's bytes stay on the device that attached it, and another device can say they are not here |
 | `meta` | `key` | **only** rows matching `setting:*` — the repository's prefix travels as one of them, `setting:repository.prefix` ([above](#the-prefix-is-the-repositorys-the-slug-is-the-machines)); `slug` and `prefix` themselves are this workspace's own |
 
@@ -988,8 +993,8 @@ One shape, for every mutation, on the wire and in the outbox.
 {
   "opId":      "sha256-hex-32",
   "repoId":    "0e77fa01-…",
-  "protocol":  6,
-  "schema":    36,
+  "protocol":  7,
+  "schema":    39,
   "entity":    "issue",
   "entityId":  "3f2b…",
   "verb":      "update",
@@ -1007,7 +1012,8 @@ One shape, for every mutation, on the wire and in the outbox.
 protocol 1, plus `registration` and `crossLink` at protocol 2 — the hub registry, and
 the reason the vocabulary is version-scoped rather than merely growing — and
 `attempt` and `attemptTransition` at protocol 3. Protocol 4 adds `attachment`,
-5 adds `externalResource`, `externalLink` and `externalStack`, and 6 adds `verdict`. See
+5 adds `externalResource`, `externalLink` and `externalStack`, 6 adds `verdict`, and 7 adds
+`flow`, `flowVersion`, `flowProposal`, `flowStage` and `flowRecord`. See
 [The hub is a repository](#the-hub-is-a-repository-and-that-is-the-whole-mechanism)
 and [Protocol evolution](#protocol-evolution). `verb` is `create`, `update`,
 `delete`, `replace` (ordered collections only), or `renumber` (issues only).
@@ -2895,13 +2901,81 @@ Two related records travel on existing entities.
   edits follow the usual field conflict rules. Git clones, fetch times and
   the local `sources.repositories` map stay on each computer.
 
+## Flows
+
+A flow is the process an agent follows on a ticket. Five entities carry flows between devices
+(protocol 7, workspace migration 039), and a ticket's place in its flow travels on the ticket.
+A workspace that defines no flow writes none of this: no entity, and no new key in any payload.
+
+| Entity | `entityId` | Verbs | Holds |
+|---|---|---|---|
+| `flow` | UUID | `create`, `update` | `scope` (`{ kind: "issue" \| "kind" \| "workspace", id }`, or null while none is chosen), `draft` (`{ stored, baseVersionId, author, savedAt }` or null), `headVersionId` (the published version in effect, or null), `protected`, `settings` (a JSON object or null), `retiredAt`, `createdBy`, `createdAt`, `updatedAt` |
+| `flowVersion` | `<flow id>/<version id>` | `create` | `flowId`, `versionId`, `number`, `stored`, `author`, `note`, `publishedAt` |
+| `flowProposal` | UUID | `create`, `update` | `flowId`, `baseVersionId`, `stored`, `note`, `proposedBy`, `createdAt`, `updatedAt`, and `decision` (`{ state: "adopted" \| "published" \| "dismissed", by, at, note }`, or null while it waits; the note of a dismissal is why) |
+| `flowStage` | UUID | `create` | `issueId`, `flowId`, `versionId`, `stage`, `round`, `kind` (`enter`, `outcome`, `refused`, `move`, `override`, `release` or `cap`), `outcome`, `toStage`, `stateVersion`, `actor`, `session` (the holder's hashed session ref), `gates` and `conditions` (what was judged, as it read then), `evidenceIds`, `reviewIds`, `note`, `detail`, `at` |
+| `flowRecord` | UUID | `create` | `issueId`, `type` (`review`, `evidence` or `finding`), `flowId`, `versionId`, `stage`, `round`, `actor`, `session`, `provider`, `model`, `data`, `at` |
+
+A create carries every field, with an explicit null for an unused one. A flow is retired, never
+deleted, so there is no tombstone for a late operation to meet.
+
+**The stored form travels as text.** `stored` is the canonical text of a flow
+(`src/core/flows/stored-form.ts`) and is never parsed and written again on the way: a block this
+build does not know survives only as its bytes. The version id is `fv_` and the SHA-256 of that
+text, and a receiver checks it. Two flows can hold one text, so a version is keyed by its flow
+and its id.
+
+**A flow's name is not a field of its own.** It is part of the stored form, so a rename is a new
+version. Every reader takes it from the version in effect, or from the draft while nothing is
+published, and the two cannot disagree.
+
+**A pin is a version id, never a number.** `number` is what the publishing device counted. Two
+devices publishing offline can count the same one, so the number shown is the version's place
+among its flow's versions ordered by `(number, publishedAt, versionId)`: the same on every device
+that holds the same versions, and free to move without touching a pin. Two offline publishes of
+different texts are two versions, and both stay. Which one is in effect is `headVersionId`, and
+two devices that set it differently hold a conflict.
+
+**The three create-only entities never change once written.** A row sent again is a no-op.
+
+- The same text published twice for one flow is one version. The two creates can differ in
+  author, note, time and number, and the earlier publication stands (`publishedAt`, then the
+  payload's own text), whichever reaches the log first.
+- A `flowStage` or `flowRecord` id is a UUID, so a second create of it with other content is not
+  a race but an error. The first in the log stands. A device writing one is refused, and a device
+  receiving one keeps its row and puts `flow_history_refused` on the ticket's timeline.
+
+The applier, the service's fold, the tail fold and the test service share that rule
+(`src/core/cloud/flow-fold.ts`, which the Worker imports as it stands). A row names its flow and
+version by id without requiring them, so neither has to arrive first. A `flowStage` or
+`flowRecord` waits for its ticket.
+
+**A ticket's flow state is one value.** `flowId`, `flowVersionId`, `flowStage`, `flowRound`,
+`flowCapExtra` and `flowStateVersion` are fields of `issue`. A mutation that changes any of them
+sends all six, so no reader can hold one device's stage with the other's round. They are screened
+as one field, `flow`: two devices that move one ticket differently get one conflict holding both
+states, and both stage-history rows. `collectionBases` names the write each move was made from,
+so a second offline move is caught as the first was. `flow_state_version` rises by one with each
+write and orders a ticket's history. It is bookkeeping: two states that differ in it alone do not
+conflict, and a resolution writes one higher than either side's.
+
+An outcome usually moves the status as well, in the same mutation, so one race can leave a `flow`
+and a `status` conflict. Deciding either decides the other for the same side, when both records
+come from the same two writes.
+
+A `flow` conflicts field by field (`scope`, `draft`, `headVersionId`, `protected`, `settings`,
+`retiredAt`), a draft whole, on its text and base. A proposal conflicts on what was decided: two
+devices that both dismissed it agree. `updatedAt` is bookkeeping, as everywhere.
+
+`refused` rows replicate like any other stage row. A local event does not travel, so without them
+no other device could count refusals.
+
 ## Protocol evolution
 
 Two version numbers, deliberately separate.
 
 **`protocol`** is the wire contract — the envelope, the verbs, the routes. It is
-an integer, currently `6`, sent in every envelope and as a request header. The
-server advertises `{ min, max }`, presently `{ min: 1, max: 6 }`. A client outside
+an integer, currently `7`, sent in every envelope and as a request header. The
+server advertises `{ min, max }`, presently `{ min: 1, max: 7 }`. A client outside
 that range is refused with `protocol_unsupported`, carrying the supported range,
 **before any write** — no partial batch, no half-applied page. The server supports
 the current version and the one before it for at least one release cycle, so a
@@ -2955,9 +3029,19 @@ with HTTP 426 `protocol_unsupported` and `requiredProtocol: 6`. It never filters
 verdicts out of the log. Upgrade the client before retrying. Even a page
 without verdicts can stop an older client with `schema_ahead`.
 
-**`schema`** is the workspace migration number, currently 38
-(`WORKSPACE_LATEST_VERSION`). The latest migrations are `036-source-verdicts`,
-`037-phase3-scheduling-overlap-runs` and `038-phase4-relation-scope`.
+Protocol 7 adds the five [flow entities](#flows): `flow`, `flowVersion`, `flowProposal`,
+`flowStage` and `flowRecord`. **Deploy the protocol 7 Worker before any client is upgraded.**
+A client at 7 talking to a Worker still at `{ min: 1, max: 6 }` is refused at the handshake,
+before anything is sent. An older client keeps syncing until the log holds something it cannot
+read. From then on a page or a fold that holds a flow entity is refused to it with
+`protocol_unsupported` and `requiredProtocol: 7`, whole and unfiltered: its cursor stays before
+that page, so it reads those operations once it is upgraded. The Worker admits `create` and
+`update` on a `flow` and a `flowProposal`, and `create` alone on the other three. A backup that
+holds a flow entity records `backups.protocol` 7.
+
+**`schema`** is the workspace migration number, currently 39
+(`WORKSPACE_LATEST_VERSION`). The latest migrations are `037-phase3-scheduling-overlap-runs`,
+`038-phase4-relation-scope` and `039-flows`.
 A device receiving operations stamped with a schema newer than it understands
 refuses with `schema_ahead` and says which version to upgrade to. It never applies
 part of a page and never guesses at a column it does not have. This mirrors the

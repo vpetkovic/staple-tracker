@@ -25,9 +25,9 @@ readings, autopilot runs, and file paths.
 
 ## Before you start
 
-Deploy the sync Worker with protocol 6 support first, then upgrade the
+Deploy the sync Worker with protocol 7 support first, then upgrade the
 clients that share the workspace. Older clients get HTTP 426
-(`protocol_unsupported`) when they need to read a verdict. Upgrade the
+(`protocol_unsupported`) when they need to read a verdict or a flow. Upgrade the
 client and sync again. Each computer still needs its own
 [local clone](configuration.md#local-clones-for-tracked-sources) to compare Git revisions.
 
