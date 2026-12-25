@@ -45,7 +45,7 @@ import type { Journal } from "./journal.js";
 import type { MemberLens } from "./cloud/member-lens.js";
 import { compareFollowUps, FOLLOW_UPS_SCOPE, isFollowUpsScope, type FollowUpKey, type FollowUpProximity } from "./follow-ups.js";
 import { ticketPrefix } from "./ids.js";
-import { milestoneProgress, milestoneDateBounds, MILESTONE_KIND, nearestMilestone, rankBetween, renumberedRanks } from "./milestones.js";
+import { type ListPlace, listPlaces, milestoneProgress, milestoneDateBounds, MILESTONE_KIND, nearestMilestone, positionBeside, rankBetween, renumberedRanks } from "./milestones.js";
 import { isPlanKind, planKindRefusal } from "./plan.js";
 import { WorkspaceStore } from "./store.js";
 import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, StapleError, nowIso } from "./types.js";
@@ -271,9 +271,9 @@ export class QueueStore {
    * refused through a number this device's issue moved off while that one may be meant
    * (`WorkspaceStore.writeTarget`).
    */
-  private requireIssue(ref: string): Issue {
+  private requireIssue(ref: string, options: { voided?: boolean } = {}): Issue {
     this.assertLocalRef(ref);
-    return this.store.writeTarget(ref);
+    return this.store.writeTarget(ref, options);
   }
 
   // ---------- revision ----------
@@ -388,7 +388,7 @@ export class QueueStore {
   /** The 0-based insertion index `position` names among `rows`, or the end. */
   private slotIndex(rows: readonly EntryRow[], position: QueuePosition): number {
     const indexOf = (ref: string): number => {
-      const target = this.requireIssue(ref);
+      const target = this.requireIssue(ref, { voided: true });
       const index = rows.findIndex((row) => row.issue_id === target.id);
       if (index < 0) {
         throw new StapleError("not_found", `${target.identifier} is not in the queue.`, {
@@ -625,13 +625,16 @@ export class QueueStore {
     return unestimated;
   }
 
-  /** Take an issue out of the plan; the others keep their ranks (sparse, so no renumber). */
+  /**
+   * Take an issue out of the plan; the others keep their ranks (sparse, so no renumber). A voided
+   * one too: queued on another device while this one voided it, its entry is a leftover.
+   */
   dequeue(
     ref: string,
     options: { baseRevision?: number } = {},
     actor: string | null = null,
   ): QueuePlan {
-    const issue = this.requireIssue(ref);
+    const issue = this.requireIssue(ref, { voided: true });
     return this.journaled(() => {
       const current = this.entryOf(issue.id);
       if (current === undefined) {
@@ -652,6 +655,43 @@ export class QueueStore {
       this.recordPlan(actor ?? null);
       return this.plan();
     });
+  }
+
+  /**
+   * Where each of these issues stands in the plan: beside which entries, and who put it there.
+   * What a void keeps, so a restore can put the entry back ({@link putBack}).
+   */
+  placesOf(ids: ReadonlySet<string>): Map<string, ListPlace> {
+    return listPlaces(this.rows(), ids);
+  }
+
+  /** Take these issues out of the plan because they were voided: one write, one revision. */
+  withdraw(ids: ReadonlySet<string>, actor: string | null): void {
+    const rows = this.rows();
+    const leaving = rows.map((row, index) => ({ row, position: index + 1 })).filter(({ row }) => ids.has(row.issue_id));
+    if (leaving.length === 0) return;
+    for (const { row } of leaving) this.remove(row.issue_id);
+    const revision = this.bumpRevision();
+    for (const { row, position } of leaving) {
+      this.emit("queue_dequeued", row.issue_id, actor, { identifier: row.identifier, position, reason: "voided", revision });
+    }
+    this.recordPlan(actor);
+  }
+
+  /**
+   * Put a restored issue back where it stood: after the entry it followed, else before the one it
+   * preceded, else at the end. Answers whether it is beside a neighbour it had.
+   */
+  putBack(issueId: string, place: ListPlace, actor: string | null): boolean {
+    if (this.entryOf(issueId) !== undefined) return true;
+    const queued = new Set(this.rows().map((row) => row.issue_id));
+    const position = positionBeside(place, queued);
+    const rank = this.rankFor(position ?? {});
+    this.insert(issueId, rank, { addedBy: place.by, addedAt: place.at, note: place.note });
+    const revision = this.bumpRevision();
+    this.emit("queue_enqueued", issueId, actor, { identifier: this.store.getIssue(issueId).identifier, rank, position: this.positionOf(issueId), revision });
+    this.recordPlan(actor);
+    return position !== null;
   }
 
   /** Move an entry to a new position. `not_found` if it is not in the plan. */
@@ -721,7 +761,7 @@ export class QueueStore {
   ): QueuePlan {
     return this.journaled(() => {
       const rows = this.rows();
-      const given = refs.map((ref) => this.requireIssue(ref));
+      const given = refs.map((ref) => this.requireIssue(ref, { voided: true }));
       const queued = new Set(rows.map((row) => row.issue_id));
       const seen = new Set<string>();
       for (const issue of given) {
@@ -774,7 +814,7 @@ export class QueueStore {
         .filter(({ row }) => this.store.isResolvedStatus(row.status));
       if (resolved.length === 0) return this.plan();
       // A bulk prune has the same record protections as an explicit dequeue.
-      for (const { row } of resolved) this.requireIssue(row.issue_id);
+      for (const { row } of resolved) this.requireIssue(row.issue_id, { voided: true });
       for (const { row } of resolved) this.remove(row.issue_id);
       const revision = this.bumpRevision();
       for (const { row, position } of resolved) {

@@ -837,6 +837,24 @@ export class RunStore {
   }
 
   /**
+   * The live runs that hold any of these issues, by issue, each named as a person reads it: a run
+   * whose scope is one of them, or holds it, or that took it. A run over the whole queue holds what
+   * it took and nothing else: every ticket is in its scope.
+   */
+  liveRunsHolding(ids: ReadonlySet<string>): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const run of this.list({ live: true })) {
+      const taken = new Set(run.tickets.map((ticket) => ticket.issueId));
+      const inside = this.scopeContains(run);
+      const scopeId = run.scope.kind === "issue" || run.scope.kind === "milestone" ? run.scope.issueId : null;
+      for (const id of ids) {
+        if (!out.has(id) && (taken.has(id) || scopeId === id || inside?.(id) === true)) out.set(id, `${run.id.slice(0, 8)} (${scopeLabel(run.scope)})`);
+      }
+    }
+    return out;
+  }
+
+  /**
    * The run a command without a run id means: the actor's one live run. None is
    * `not_found`; more than one (different scopes) is refused naming them.
    */
@@ -1925,7 +1943,7 @@ export class RunStore {
       if (row.state !== "active") {
         throw new StapleError("conflict", `Run ${row.id} is ${row.state}; it takes no tickets.`, { runId: row.id, state: row.state });
       }
-      const issue = this.store.getIssue(issueRef);
+      const issue = this.store.liveTarget(issueRef);
       const scopeId = row.scope_kind === "follow_ups" ? FOLLOW_UPS_SCOPE : row.scope_issue_id;
       const contains = row.scope_kind === "milestone-ref" ? this.scopeContains(this.toRun(row)) : null;
       const work = scopeId ? this.store.queue().scopeMembership(scopeId) : null;

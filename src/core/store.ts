@@ -135,6 +135,8 @@ import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRun
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
 import { scaffoldedFromOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
+import { voidedSql } from "./visibility.js";
+import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
 import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
@@ -506,6 +508,11 @@ interface IssueRow {
   plan_idea_number?: string | null;
   /** The ticket number a ticket converted into an idea keeps (migration 028); absent on a database from before it. */
   plan_ticket_number?: string | null;
+  /** When it was voided, by whom, why, and with which record (migration 039); absent on a database from before it. */
+  voided_at?: string | null;
+  voided_by?: string | null;
+  void_reason?: string | null;
+  void_root?: string | null;
 }
 
 /** An issue's stored criteria as a list: none stored reads as an empty one. */
@@ -556,6 +563,7 @@ function rowToIssue(row: IssueRow): Issue {
     updatedAt: row.updated_at,
     ...ideaNumberOf(row),
     ...(row.plan_ticket_number ? { ticketNumber: row.plan_ticket_number } : {}),
+    ...(row.voided_at ? { voided: { at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: row.void_root ?? row.id } } : {}),
   };
 }
 
@@ -840,7 +848,16 @@ const STATUS_MOVING_EVENT_KINDS = [
   "claim_stolen",
   "release",
   "claim_released_stale",
+  "issue_voided",
+  "retraction_restored",
 ] as const;
+
+/**
+ * The events the replay reads, as a condition on `events`. `retraction_restored` also says a
+ * comment or a document came back, and then it names no status and moved none.
+ */
+const STATUS_MOVING_SQL = `(kind IN (${STATUS_MOVING_EVENT_KINDS.map((kind) => `'${kind}'`).join(", ")})
+  AND (kind <> 'retraction_restored' OR json_extract(payload, '$.to') IS NOT NULL))`;
 
 /**
  * The `payload.derived` marker written on each rung of the parent-status
@@ -3053,9 +3070,14 @@ export class WorkspaceStore {
    * number means what it resolves to now, with the notice every read of it leaves
    * (`noteIfRenumbered`). Outside the window, with nothing held, that is also what happens
    * without asking.
+   *
+   * A voided record is refused first, whatever the caller, whatever `labs.retraction` says and
+   * whatever its status reads: only a restore writes to it (`voided`, `void-store.ts`), and the
+   * writes that take a leftover row for it off a list somebody ordered.
    */
-  private requireTarget(ref: string): IssueRow {
+  private requireTarget(ref: string, options: { voided?: boolean } = {}): IssueRow {
     const row = this.requireRow(ref);
+    if (options.voided !== true) this.assertNotVoided(row);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
     else if (this.isHorizon(row.id) && !this.planningOn()) {
       // Hidden while planning is not set up, a horizon its plan holds open says why: its ideas are hidden too.
@@ -3112,8 +3134,28 @@ export class WorkspaceStore {
    * The issue a write by another store names — {@link requireTarget}'s refusal included — for
    * the milestone, plan and project stores, whose writes take an issue reference too.
    */
-  writeTarget(ref: string): Issue {
-    return this.toIssue(this.requireTarget(ref));
+  writeTarget(ref: string, options: { voided?: boolean } = {}): Issue {
+    return this.toIssue(this.requireTarget(ref, options));
+  }
+
+  /** Refuse a write to a voided record, saying who voided it, why, and what brings it back. */
+  private assertNotVoided(row: IssueRow): void {
+    if (!row.voided_at) return;
+    const root = row.void_root && row.void_root !== row.id ? this.lookupRow(row.void_root) : undefined;
+    const back = root ?? row;
+    throw new StapleError(
+      "validation",
+      `${row.identifier} "${row.title}" was voided by ${row.voided_by ?? "somebody"} on ${row.voided_at.slice(0, 10)}${root ? ` with ${root.identifier}` : ""}: ${row.void_reason ?? "no reason recorded"}. ` +
+        `It should never have existed, so nothing is written to it. Stop any work on it. Only a person brings it back: staple void restore ${back.identifier} --person.`,
+      { voided: { identifier: row.identifier, at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: back.identifier } },
+    );
+  }
+
+  /** The issue a write names that never goes through a renumber guard of its own (a branch, a link): refused when voided. */
+  liveTarget(ref: string): Issue {
+    const row = this.requireRow(ref);
+    this.assertNotVoided(row);
+    return this.toIssue(row);
   }
 
   /**
@@ -4421,11 +4463,11 @@ export class WorkspaceStore {
     const latest = this.db
       .prepare(
         `SELECT issue_id, actor FROM events
-          WHERE kind IN (${STATUS_MOVING_EVENT_KINDS.map(() => "?").join(",")})
+          WHERE ${STATUS_MOVING_SQL}
             AND issue_id IN (${inputs.map(() => "?").join(",")})
           ORDER BY seq DESC LIMIT 1`,
       )
-      .get(...(STATUS_MOVING_EVENT_KINDS as readonly string[]), ...inputs.map((row) => row.id)) as
+      .get(...inputs.map((row) => row.id)) as
       | { issue_id: string; actor: string | null }
       | undefined;
     if (!latest) return { trigger: inputs[0]!.identifier, actor: null };
@@ -4499,7 +4541,8 @@ export class WorkspaceStore {
 
   /**
    * What a parent's status is derived from: its children, and for a milestone its
-   * members as well. A member is counted once even when it is also a child.
+   * members as well. A member is counted once even when it is also a child. A voided one is
+   * neither: it should never have existed, so it says nothing about the work that should.
    */
   private derivationInputs(ancestor: Pick<IssueRow, "id" | "kind">): string[] {
     return this.derivationInputRows(ancestor).map((row) => row.status);
@@ -4519,12 +4562,12 @@ export class WorkspaceStore {
         ? this.db
             .prepare(
               `SELECT id, identifier, status, title, kind FROM issues
-                WHERE origin_kind <> 'source_review' AND (parent_id = ?
+                WHERE origin_kind <> 'source_review' AND NOT ${voidedSql(this.db)} AND (parent_id = ?
                    OR id IN (SELECT issue_id FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?))
                 ORDER BY created_at`,
             )
             .all(ancestor.id, ancestor.id)
-        : this.stmt("SELECT id, identifier, status, title, kind FROM issues WHERE parent_id = ?")
+        : this.stmt(`SELECT id, identifier, status, title, kind FROM issues WHERE parent_id = ? AND NOT ${voidedSql(this.db)}`)
             .all(ancestor.id);
     const typed = (rows as Array<{ id: string; identifier: string; status: string; title: string; kind: string }>)
       .filter((row) => !isPlanKind(row.kind))
@@ -4576,6 +4619,8 @@ export class WorkspaceStore {
      * refactored away.
      */
     if (ancestor.pickup_hold || this.categoryOf(ancestor.status) === "gated") return false;
+    // Nor is a voided one: nothing under it is its work until a person restores it.
+    if (ancestor.voided_at) return false;
 
     const inputs = this.derivationInputs(ancestor);
     let target = this.isHorizon(ancestor.id) ? this.deriveHorizonStatus(ancestor.id, inputs) : this.deriveStatusFromChildren(inputs);
@@ -6334,18 +6379,7 @@ export class WorkspaceStore {
    * same patch has already walked that chain.
    */
   private afterMove(row: IssueRow, from: IssueRow | null, walkedNewChain: boolean, actor: string | null): void {
-    if (from !== null) {
-      this.wakeIfChildrenComplete(from.id);
-      /**
-       * A milestone a child leaves reports and never closes, as a membership edit (`rederiveMilestones`).
-       * A parent left with no children at all goes back to the start of the band when it holds a
-       * status derivation gave it (`childless`); a status a person set stays.
-       */
-      this.deriveHolders([from.id], row.identifier, actor, new Set([from.id]), {
-        mayCloseStart: from.kind !== MILESTONE_KIND,
-        childless: true,
-      });
-    }
+    if (from !== null) this.childLeft(from.id, row.identifier, actor);
     if (row.parent_id === null) return;
     // A landed ticket arriving where nothing else is open: the owner hears it before the parent closes.
     if (this.isResolvedStatus(row.status)) this.wakeIfChildrenComplete(row.parent_id);
@@ -6545,6 +6579,9 @@ export class WorkspaceStore {
       case "issue_created":
         return asStatus(payload.status);
       case "status_changed":
+      // Both name the status they left the record on, the one it already had included (an idea's).
+      case "issue_voided":
+      case "retraction_restored":
         return asStatus(payload.to);
       case "checkout":
       case "claim_stolen":
@@ -6905,10 +6942,10 @@ export class WorkspaceStore {
         `SELECT issue_id, kind, payload, created_at
            FROM events
           WHERE issue_id IN (${placeholders})
-            AND kind IN (${STATUS_MOVING_EVENT_KINDS.map(() => "?").join(",")})
+            AND ${STATUS_MOVING_SQL}
           ORDER BY issue_id, kind <> 'issue_created', ${EVENT_ORDER}`,
       )
-      .all(...([...ids, ...STATUS_MOVING_EVENT_KINDS] as never[])) as Array<{
+      .all(...(ids as never[])) as Array<{
       issue_id: string;
       kind: string;
       payload: string;
@@ -7377,9 +7414,9 @@ export class WorkspaceStore {
     const rawEvents = this.db
       .prepare(
         `SELECT kind, payload, created_at FROM events WHERE issue_id = ?
-            AND kind IN (${STATUS_MOVING_EVENT_KINDS.map(() => "?").join(",")}) ORDER BY ${EVENT_ORDER}`,
+            AND ${STATUS_MOVING_SQL} ORDER BY ${EVENT_ORDER}`,
       )
-      .all(issueId, ...(STATUS_MOVING_EVENT_KINDS as readonly string[])) as Array<{ kind: string; payload: string; created_at: string }>;
+      .all(issueId) as Array<{ kind: string; payload: string; created_at: string }>;
     // A blocker's resolved status conflict reads as its decision, as the blocker's own replay reads it.
     const parsed = rawEvents.map((event) => {
       let payload: Record<string, unknown> = {};
@@ -9209,6 +9246,7 @@ export class WorkspaceStore {
       const meta = readAttachment(this.db, id);
       if (!meta) throw new StapleError("not_found", `No file ${id}.`);
       const owner = this.stmt("SELECT * FROM issues WHERE id = ?").get(meta.issueId) as unknown as IssueRow | undefined;
+      if (owner) this.assertNotVoided(owner);
       if (owner) this.assertIdeaContentWrite(owner);
       this.stmt("DELETE FROM attachments WHERE id = ?").run(id);
       this.emitEvent({
@@ -9945,6 +9983,53 @@ export class WorkspaceStore {
     if (from === null || this.isResolvedStatus(row.status) || !unsettledAbove(this.db, from.ideaId)) return from;
     const parent = this.plan().ideaView(from.ideaId).heldBy?.parents[0];
     return parent === undefined ? from : { ...from, parentUnsettled: unsettledParentOf(this.db, parent) };
+  }
+
+  private voidStore: VoidStore | null = null;
+
+  /** Voiding a record that should never have existed, and restoring it. Built on first use. */
+  voids(): VoidStore {
+    return (this.voidStore ??= new VoidStore(this, {
+      target: (ref) => this.requireTarget(ref, { voided: true }).id,
+      blockersMoved: (blockedId, finding, actor) => this.blockersMoved(blockedId, finding, actor),
+      assertNoCycle: (blockedId, blockerId) => this.assertNoCycle(blockedId, [blockerId]),
+      childLeft: (parentId, trigger, actor) => this.childLeft(parentId, trigger, actor),
+      rederive: (ids, trigger, actor) => this.deriveHolders(ids, trigger, actor, new Set(ids), { mayCloseStart: true }),
+    }));
+  }
+
+  /**
+   * After edges into `blockedId` were written or removed one by one: its whole set travels as one
+   * operation and one event, as {@link setBlockedBy} says it, and it is woken or released if that
+   * left it with nothing to wait for. `finding`: one of the blockers that moved was a finding.
+   */
+  private blockersMoved(blockedId: string, finding: boolean, actor: string | null): void {
+    this.emitBlockerSet(blockedId, actor);
+    const edges = blockerFacts(this.db, blockedId);
+    const blockedBy = this.blockersOf(blockedId).map((blocker) => blocker.id);
+    this.journal.record({ entity: "relation", entityId: blockedId, verb: "update", payload: { blockedBy, edges }, actor });
+    const row = this.requireRow(blockedId);
+    if (row.voided_at) return;
+    // Losing its last open finding can release a container that is otherwise complete.
+    if (finding && (row.kind === "epic" || row.kind === MILESTONE_KIND)) {
+      this.deriveHolders([blockedId], row.identifier, actor, new Set([blockedId]), { mayCloseStart: true });
+    }
+    this.maybeEmitBlockersResolved(row);
+  }
+
+  /**
+   * A child left this parent, moved away or voided. A milestone a child leaves reports and never
+   * closes, as a membership edit (`rederiveMilestones`). A parent left with no children at all goes
+   * back to the start of the band when it holds a status derivation gave it (`childless`); a status
+   * a person set stays.
+   */
+  private childLeft(parentId: string, trigger: string, actor: string | null): void {
+    const parent = this.requireRow(parentId);
+    this.wakeIfChildrenComplete(parent.id);
+    this.deriveHolders([parent.id], trigger, actor, new Set([parent.id]), {
+      mayCloseStart: parent.kind !== MILESTONE_KIND,
+      childless: true,
+    });
   }
 
   private planStore: PlanStore | null = null;

@@ -775,6 +775,10 @@ const issueShape = {
   updatedAt: z.string(),
   ideaNumber: z.string().optional().describe("The permanent idea number, I-<PREFIX>-<n>, on a plan record: an idea's, kept once it is promoted"),
   ticketNumber: z.string().optional().describe("The ticket number an idea kept when a ticket was converted into it (convert_to_idea); the old number still names the idea"),
+  voided: z
+    .object({ at: z.string(), by: z.string().nullable(), reason: z.string().nullable(), root: z.string() })
+    .optional()
+    .describe("Present on a voided record: a person declared it should never have existed. Do not work on it or read it as context; every write is refused until a person restores it. root is the id of the record it was voided with"),
 };
 
 /** Plan provenance (`core/plan-provenance.ts`). */

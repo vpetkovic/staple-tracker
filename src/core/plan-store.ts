@@ -87,7 +87,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import { readLocalLease } from "./cloud/lease-store.js";
-import { allPlanLinks, planLinkField, planLinkPurposeOf, planLinkValue, planLinksOf, writePlanLink, type PlanLinkPurpose } from "./plan-links.js";
+import { allPlanLinks, planLinkField, planLinkPurposeOf, planLinkValue, planLinksOf, writePlanLink, type PlanLinkPurpose, type PlanLinkValue } from "./plan-links.js";
 import { allPlanBlockers, planBlockerField, writePlanBlocker } from "./plan-blockers.js";
 import { planRowsByRecord, planRowField, planRowsOf, planRowValue, writePlanRow, type PlanRowValue } from "./plan-rows.js";
 import {
@@ -161,6 +161,16 @@ export interface PlanFilesView {
 
 export interface PlanWriteOptions {
   person?: PersonDecision | null;
+}
+
+/** What the plan holds of one record (`PlanStore.holdingsOf`): part of what a void keeps. */
+export interface PlanHoldings {
+  /** The horizon it is on, by id. */
+  horizon?: string;
+  /** Links with it at either end, of either purpose. */
+  links?: Array<{ idea: string; issue: string; value: PlanLinkValue }>;
+  /** Idea blockers with it at either end: `idea` waits on `blocker`. */
+  blockers?: Array<{ idea: string; blocker: string }>;
 }
 
 export interface HorizonView {
@@ -2481,7 +2491,7 @@ export class PlanStore {
    * work rather than do it.
    */
   private sparkingTicket(ref: string): { id: string; identifier: string } {
-    const target = this.store.getIssue(ref.trim());
+    const target = this.store.liveTarget(ref.trim());
     if (target.kind === IDEA_KIND) {
       throw new StapleError("validation", `${ref.trim()} is an idea, not a ticket. An idea is sparked by the ticket whose work turned it up; to make it part of another idea, give that idea as its parent.`);
     }
@@ -3466,8 +3476,7 @@ export class PlanStore {
     if (purpose === null) throw new StapleError("validation", notLinked);
     const identifier = (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? issueId;
     this.store.journaled(() => {
-      writePlanLink(this.db, row.id, issueId, null);
-      this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planLinkField(issueId)]: null }, actor: actor ?? null });
+      this.writeLink(row.id, issueId, null, actor);
       insertEvent(this.db, { kind: "idea_unlinked", issueId: row.id, actor, payload: { issue: identifier, ...(purpose === "exploration" ? { purpose } : {}) } });
       this.settleMembership(actor);
     });
@@ -3488,7 +3497,18 @@ export class PlanStore {
     this.assertEnabled();
     const row = this.recordRow(ref);
     this.allowIdea(row, "edit", {});
-    const blocker = this.recordRow(blockerRef, false);
+    const blocker = this.recordRow(this.store.liveTarget(blockerRef).id, false);
+    if ((this.facts().blockers.get(row.id) ?? []).includes(blocker.id)) return this.ideaView(row.id);
+    this.assertBlockable(row, blocker);
+    this.store.journaled(() => {
+      this.writeBlocker(row.id, blocker.id, true, actor);
+      insertEvent(this.db, { kind: "idea_blocked", issueId: row.id, actor, payload: { blocker: blocker.id, title: blocker.title } });
+    });
+    return this.ideaView(row.id);
+  }
+
+  /** Refuse an edge that makes a record wait on itself, on one above or beneath it, or on one that waits on it. */
+  private assertBlockable(row: PlanRow, blocker: PlanRow): void {
     if (blocker.id === row.id) throw new StapleError("cycle", `${displayRef(row)} cannot be blocked by itself.`);
     const facts = this.facts();
     if (relatedRecords(facts.byId, blocker.id, row.id)) {
@@ -3497,7 +3517,6 @@ export class PlanStore {
         `${displayRef(row)} cannot be blocked by ${displayRef(blocker)}: one is above the other in the plan, and a parent's work already holds its sub-ideas'.`,
       );
     }
-    if ((facts.blockers.get(row.id) ?? []).includes(blocker.id)) return this.ideaView(row.id);
     /**
      * A loop: the blocker already waits on this record, or on one above or beneath it. A record
      * waits on what it is blocked by, on what the ideas above it are blocked by (it is held with
@@ -3534,12 +3553,6 @@ export class PlanStore {
       seen.add(at);
       for (const holder of [at, ...above(at), ...beneath(at)]) stack.push(...(facts.blockers.get(holder) ?? []));
     }
-    this.store.journaled(() => {
-      writePlanBlocker(this.db, row.id, blocker.id, true);
-      this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planBlockerField(blocker.id)]: true }, actor: actor ?? null });
-      insertEvent(this.db, { kind: "idea_blocked", issueId: row.id, actor, payload: { blocker: blocker.id, title: blocker.title } });
-    });
-    return this.ideaView(row.id);
   }
 
   /** Remove one edge `block` made. The other record is untouched. */
@@ -3552,8 +3565,7 @@ export class PlanStore {
     const blockerId = held.includes(blockerRef) ? blockerRef : this.row(blockerRef, false).id;
     if (!held.includes(blockerId)) throw new StapleError("validation", `${displayRef(row)} is not blocked by ${blockerRef}.`);
     this.store.journaled(() => {
-      writePlanBlocker(this.db, row.id, blockerId, null);
-      this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planBlockerField(blockerId)]: null }, actor: actor ?? null });
+      this.writeBlocker(row.id, blockerId, null, actor);
       insertEvent(this.db, { kind: "idea_unblocked", issueId: row.id, actor, payload: { blocker: blockerId } });
     });
     return this.ideaView(row.id);
@@ -3564,11 +3576,117 @@ export class PlanStore {
     if (previous === purpose) return;
     const identifier = (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string }).identifier;
     const value = planLinkValue(actor ?? "unknown", this.store.journal.mutationAt(), purpose);
-    writePlanLink(this.db, row.id, issueId, value);
-    this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planLinkField(issueId)]: value }, actor: actor ?? null });
+    this.writeLink(row.id, issueId, value, actor);
     // A relink from the other purpose says so: moving work to research can un-start the record.
     insertEvent(this.db, { kind: "idea_linked", issueId: row.id, actor, payload: { issue: identifier, ...(purpose === "exploration" ? { purpose } : {}), ...(previous !== null ? { from: previous } : {}) } });
     if (purpose === "delivery") this.keepBaselines(row.id, actor);
+  }
+
+  // ---------- a voided record leaves the plan (`void-store.ts`) ----------
+
+  /**
+   * What the plan holds of these issues, by issue: the horizon each is on, and every link and idea
+   * blocker with one of them at either end, listed once, on the first of its ends asked about. What
+   * a void keeps, so {@link putBack} can return it. Reads only.
+   */
+  holdingsOf(ids: readonly string[]): Map<string, PlanHoldings> {
+    const out = new Map<string, PlanHoldings>();
+    const asked = new Set(ids);
+    const owner = (first: string, second: string): PlanHoldings => {
+      const id = asked.has(first) ? first : second;
+      let held = out.get(id);
+      if (!held) out.set(id, (held = {}));
+      return held;
+    };
+    const list = JSON.stringify(ids);
+    const among = "IN (SELECT value FROM json_each(?))";
+    for (const row of this.store.stmt(`SELECT id, plan_horizon_id AS horizon FROM issues WHERE id ${among} AND plan_horizon_id IS NOT NULL`).all(list) as Array<{ id: string; horizon: string }>) {
+      owner(row.id, row.id).horizon = row.horizon;
+    }
+    for (const row of this.store.stmt(`SELECT idea_id, issue_id, linked_by, linked_at, purpose FROM plan_links WHERE idea_id ${among} OR issue_id ${among} ORDER BY linked_at, idea_id, issue_id`)
+      .all(list, list) as Array<{ idea_id: string; issue_id: string; linked_by: string; linked_at: string; purpose: PlanLinkPurpose }>) {
+      (owner(row.idea_id, row.issue_id).links ??= []).push({ idea: row.idea_id, issue: row.issue_id, value: planLinkValue(row.linked_by, row.linked_at, row.purpose) });
+    }
+    for (const row of this.store.stmt(`SELECT idea_id AS idea, blocker_id AS blocker FROM plan_blockers WHERE idea_id ${among} OR blocker_id ${among} ORDER BY idea_id, blocker_id`)
+      .all(list, list) as Array<{ idea: string; blocker: string }>) {
+      (owner(row.idea, row.blocker).blockers ??= []).push(row);
+    }
+    return out;
+  }
+
+  /** Take voided issues out of the plan: off their horizons, and out of every link and idea blocker. */
+  withdraw(held: ReadonlyMap<string, PlanHoldings>, actor: string | null): void {
+    if (held.size === 0) return;
+    for (const [id, holdings] of held) {
+      if (holdings.horizon) this.place(id, null, actor);
+      for (const link of holdings.links ?? []) this.writeLink(link.idea, link.issue, null, actor);
+      for (const edge of holdings.blockers ?? []) this.writeBlocker(edge.idea, edge.blocker, null, actor);
+    }
+    this.settleMembership(actor);
+  }
+
+  /**
+   * Return what {@link withdraw} took of one issue. Answers what could not go back, each as a
+   * sentence, and what only waits for its other end to be restored: that belongs to the other end now.
+   */
+  putBack(id: string, holdings: PlanHoldings, actor: string | null): { lost: string[]; waiting: Map<string, PlanHoldings> } {
+    const lost: string[] = [];
+    const waiting = new Map<string, PlanHoldings>();
+    const row = (of: string) => this.store.stmt("SELECT id, identifier, title, voided_at FROM issues WHERE id = ?").get(of) as
+      | { id: string; identifier: string; title: string; voided_at: string | null }
+      | undefined;
+    const later = (of: string): PlanHoldings => {
+      let held = waiting.get(of);
+      if (!held) waiting.set(of, (held = {}));
+      return held;
+    };
+    if (holdings.horizon) {
+      if (this.listedHorizon(holdings.horizon)) this.place(id, holdings.horizon, actor);
+      else lost.push("the horizon it was on is gone");
+    }
+    for (const link of holdings.links ?? []) {
+      const other = row(link.idea === id ? link.issue : link.idea);
+      if (!other) lost.push("a record it was linked to in the plan is gone");
+      else if (other.voided_at !== null) (later(other.id).links ??= []).push(link);
+      else if (planLinkPurposeOf(this.db, link.idea, link.issue) === null) this.writeLink(link.idea, link.issue, link.value, actor);
+    }
+    for (const edge of holdings.blockers ?? []) {
+      const other = row(edge.idea === id ? edge.blocker : edge.idea);
+      if (!other) lost.push("an idea it waited on, or that waited on it, is gone");
+      else if (other.voided_at !== null) (later(other.id).blockers ??= []).push(edge);
+      else {
+        try {
+          // The same rules as a new one: the plan may have grown a loop through here meanwhile.
+          this.assertBlockable(this.row(edge.idea, false), this.row(edge.blocker, false));
+          this.writeBlocker(edge.idea, edge.blocker, true, actor);
+        } catch (error) {
+          if (!(error instanceof StapleError)) throw error;
+          lost.push(error.message);
+        }
+      }
+    }
+    return { lost, waiting };
+  }
+
+  /** Rebuild the horizons' members after records came back ({@link settleMembership}). */
+  settle(actor: string | null): void {
+    this.settleMembership(actor);
+  }
+
+  private place(id: string, horizonId: string | null, actor: string | null): void {
+    const now = this.store.journal.mutationAt();
+    this.store.stmt("UPDATE issues SET plan_horizon_id = ?, updated_at = ? WHERE id = ?").run(horizonId, now, id);
+    this.store.journal.record({ entity: "issue", entityId: id, verb: "update", payload: { planHorizonId: horizonId, updatedAt: now }, actor });
+  }
+
+  private writeLink(ideaId: string, issueId: string, value: PlanLinkValue | null, actor: string | null): void {
+    writePlanLink(this.db, ideaId, issueId, value);
+    this.store.journal.record({ entity: "milestone", entityId: ideaId, verb: "update", payload: { [planLinkField(issueId)]: value }, actor });
+  }
+
+  private writeBlocker(ideaId: string, blockerId: string, value: true | null, actor: string | null): void {
+    writePlanBlocker(this.db, ideaId, blockerId, value);
+    this.store.journal.record({ entity: "milestone", entityId: ideaId, verb: "update", payload: { [planBlockerField(blockerId)]: value }, actor });
   }
 
   // ---------- the baseline ----------
