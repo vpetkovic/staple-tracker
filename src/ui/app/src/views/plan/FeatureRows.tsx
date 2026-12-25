@@ -14,6 +14,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 import type { PlainEpicFeatureData } from "@/lib/plan-types";
 import { cn } from "@/lib/utils";
+import { VoidedBadge } from "@/components/voided/VoidedBadge";
 import { STATE_WORDS } from "@/detail/plan-record";
 import { SegmentedBar } from "./plan-parts";
 import { dayLabel } from "./plan-model";
@@ -129,6 +130,7 @@ function FeatureLine({ feature, depth, selected, onOpen }: { feature: PlainEpicF
         >
           {feature.title}
         </span>
+        {feature.voided ? <VoidedBadge voided={feature.voided} /> : null}
         <span className="shrink-0 rounded border border-dashed border-border-strong px-1.5 text-caption leading-4 whitespace-nowrap text-text-secondary @max-[760px]/tree:mt-[2px]" data-plan-no-plan="">
           No plan
         </span>
