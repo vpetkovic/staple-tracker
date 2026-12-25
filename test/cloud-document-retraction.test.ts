@@ -5,6 +5,7 @@
  * holds the columns and the events they are made of.
  */
 import { afterEach, describe, expect, it } from "vitest";
+import { deleteConnection } from "../src/core/cloud/connection.js";
 import { StapleError } from "../src/core/types.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
@@ -171,6 +172,23 @@ describe("a revert naming a revision this device has not sent", () => {
     await sync(a, b);
     expectSame(a, b);
     expect(on(b, (store) => store.getDocument(epic, "rules").body)).toBe("A's third");
+  }, 60_000);
+});
+
+describe("a workspace whose connection is gone", () => {
+  it("reverts to what it never sent: no sync is coming that could renumber it", async () => {
+    const machines = start();
+    const a = machines.machine("a");
+    await sync(a);
+    const { epic } = await world(a);
+    on(a, (store) => {
+      store.putDocument(epic, "rules", "unsent", { author: "vp" });
+      store.putDocument(epic, "rules", "wrong", { author: "vp" });
+    });
+    const revert = () => on(a, (store) => store.revertDocument(epic, "rules", 3, { reason: "r", ...PERSON }, "vp"));
+    expect(code(revert)).toBe("conflict");
+    deleteConnection(a.home, REPO);
+    expect(revert()).toMatchObject({ revision: 5, revertedTo: 3 });
   }, 60_000);
 });
 

@@ -224,7 +224,7 @@ describe("what an agent may take back", () => {
     store.checkoutIssue(ref, OTHER);
     expect(refusal(() => store.retractDocument(ref, "notes", { reason: "r" }, AGENT)).message).toMatch(/does not hold/);
     const idea = store.plan().capture({ title: "Idea", brief: "wrong" }, AGENT).id;
-    expect(refusal(() => store.retractDocument(idea, "brief", { reason: "r" }, AGENT)).message).toMatch(/person/);
+    expect(refusal(() => store.retractDocument(idea, "brief", { reason: "r" }, AGENT)).message).toMatch(/Nobody holds an idea/);
   });
 
   it("is never a document somebody else wrote last, or wrote any part of when it is retracted", () => {
@@ -313,6 +313,16 @@ describe("a retracted document reads as none", () => {
     expect(store.getDocument(ref, "plan", 1)).toMatchObject({ body: `needle ${URL}`, retracted: true });
     store.restoreDocument(ref, "plan", PERSON, "vp");
     expect(store.getDocument(ref, "plan", 1)).not.toHaveProperty("retracted");
+  });
+
+  it("by its mark, not by its being empty: a retraction that carries text is hidden all the same", () => {
+    const ref = ticket();
+    put(ref, "rules", "one", "vp", { instructions: true });
+    store.retractDocument(ref, "rules", { reason: "wrong", ...PERSON }, "vp");
+    store.db.prepare("UPDATE document_revisions SET body = ?, instructions = 1 WHERE retracted = 1").run(`needle ${URL}`);
+    expect(store.listIssues({ q: "needle" })).toEqual([]);
+    expect(store.instructions(ref)).toEqual([]);
+    expect(new ExternalWork(store).preview({ ref: SOURCE, url: URL } as never).candidates).toEqual([]);
   });
 
   it("in what an agent catches up on", () => {
