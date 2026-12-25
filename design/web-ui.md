@@ -1174,8 +1174,8 @@ stay there while the page scrolls. The page is full width. Each lens keeps its
 own scroll position, and the address holds `lens`, `period`, `from`, `to`,
 `workspace`, on a role's page `role`, and on the Flows lens `lens-flow` and
 `lens-version`. The Flows lens adds one control before the period, the flow and
-its version; on a phone, where the row is full, it leads the lens and stays while
-the page scrolls.
+its version; under 1024px, where the row is full, it leads the lens and stays
+while the page scrolls.
 
 **One query.** `period.ts` (`toQuery`) turns the period and the workspace into
 the query every route takes: `scope` (`hub` or a slug) with `from` and `to`

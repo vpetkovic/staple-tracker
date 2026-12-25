@@ -9,7 +9,7 @@
  * flows people made), which adds a control of its own: the flow and its version.
  *
  * On a phone the lenses and both filters live in the shell's header row, beside the page name,
- * and stay there while the page scrolls; the flow leads its own lens. Switching lens keeps each lens's own scroll position.
+ * and stay there while the page scrolls; the flow leads its own lens there, and wherever the row is narrow. Switching lens keeps each lens's own scroll position.
  *
  * Every lens reads the real routes for one query (`period.ts`, `toQuery`): the shell reads
  * `/api/analytics` (`useAnalytics`) for the period picker and the empty state, the Overview
@@ -34,6 +34,7 @@ import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { useSession, type AnalyticsLanding } from "@/lib/session";
 import { emptyFilters, withDimension, withShowDone } from "@/lib/filters";
 import { TICKETS_DIMENSION, ticketSetValue } from "@/lib/ticket-set";
+import { useMediaQuery } from "@/lib/use-media";
 import { useAnalytics, useFlowInsights, useRoi } from "@/lib/use-analytics";
 import { cn } from "@/lib/utils";
 import { EstimatesLens } from "./EstimatesLens";
@@ -197,13 +198,15 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
   const stale = lens === "flows" ? flowsStale : reportStale;
 
   const compact = slot !== null;
-  const flowPicker = lens === "flows" && flows?.flows.length ? <FlowPicker flows={flows.flows} value={flow} onChange={setFlow} className={cn(CONTROL, "max-w-[min(18rem,100%)]")} /> : null;
+  /** A third control has room beside the lenses from 1024px. Below that the flow leads its own lens. */
+  const flowInRow = useMediaQuery("(min-width: 1024px)", true);
+  const flowPicker = lens === "flows" && flows?.flows.length ? <FlowPicker flows={flows.flows} value={flow} onChange={setFlow} className={cn(CONTROL, "min-w-0 max-w-[18rem] shrink")} /> : null;
   const tabs = <DetailTabStrip sheet={compact} compact label="Analytics lens" items={LENSES} active={lens} />;
   const filters = (
     <>
       {hub ? <WorkspaceFilter value={ws} onChange={chooseWorkspace} workspaces={session.workspaces} compact={compact} /> : null}
-      {compact ? null : flowPicker}
-      {lens === "estimates" ? null : <PeriodPicker value={period} onChange={setPeriod} compact={compact} resolved={data && !reportStale ? { from: data.period.from, to: data.period.to } : null} />}
+      {flowInRow ? flowPicker : null}
+      {lens === "estimates" ? null : <PeriodPicker value={period} onChange={setPeriod} compact={compact} tight={lens === "flows"} resolved={data && !reportStale ? { from: data.period.from, to: data.period.to } : null} />}
     </>
   );
 
@@ -247,8 +250,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
         )}
         <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto transition-opacity", stale && lens !== "estimates" && "opacity-60")} aria-busy={stale || (lens === "flows" ? insights : report).loading} data-analytics-scroll>
           <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">
-            {/* The header row of a phone has no room for a third control: it leads the lens, and stays while the page scrolls. */}
-            {compact && flowPicker ? <div className="sticky top-0 z-10 -mx-3 -mt-3 mb-3 flex border-b bg-card px-3 py-2">{flowPicker}</div> : null}
+            {!flowInRow && flowPicker ? <div className="sticky top-0 z-10 -mx-page -mt-4 mb-3 flex border-b bg-card px-page py-2 max-md:-mx-3 max-md:-mt-3 max-md:px-3">{flowPicker}</div> : null}
             {body}
           </div>
         </div>
@@ -336,7 +338,7 @@ function WorkspaceFilter({ value, onChange, workspaces, compact }: { value: stri
 }
 
 /** The period: presets as rows, and a custom range under them. */
-function PeriodPicker({ value, onChange, compact, resolved }: { value: PeriodAsk; onChange: (next: PeriodAsk) => void; compact: boolean; resolved: { from: string; to: string } | null }) {
+function PeriodPicker({ value, onChange, compact, tight, resolved }: { value: PeriodAsk; onChange: (next: PeriodAsk) => void; compact: boolean; /** Another control shares the row: the days are said only where they fit beside it. */ tight: boolean; resolved: { from: string; to: string } | null }) {
   const [open, setOpen] = useState(false);
   const preset = PRESETS.find((item) => item.id === value.preset);
   const [from, setFrom] = useState(value.from ?? "");
@@ -361,7 +363,7 @@ function PeriodPicker({ value, onChange, compact, resolved }: { value: PeriodAsk
           ) : (
             <>
               <span className="whitespace-nowrap">{custom ? "Custom" : preset?.label}</span>
-              {range ? <span className="font-normal whitespace-nowrap text-muted-foreground max-lg:hidden">{range}</span> : null}
+              {range ? <span className={cn("font-normal whitespace-nowrap text-muted-foreground", tight ? "max-xl:hidden" : "max-lg:hidden")}>{range}</span> : null}
             </>
           )}
           <ChevronDown aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />

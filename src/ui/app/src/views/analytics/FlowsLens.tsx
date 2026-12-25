@@ -94,7 +94,7 @@ function Tiles({ report, opens }: PartProps) {
   const capped = report?.caps.tickets ?? [];
   const since = report ? formatDay(report.period.from) : "";
   return (
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5 max-md:[&>*:last-child]:col-span-2" data-kpi-row>
+    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5 max-xl:[&>*:last-child]:col-span-2" data-kpi-row>
       <StatTile
         label="Finished" loading={loading} value={finished ? formatCount(finished.count) : null} {...opens("Finished", finished?.tickets)}
         sentence={finished ? <>{finished.count === 1 ? "Ticket" : "Tickets"} through the flow since {since}{finished.pastFlow > 0 ? `, ${finished.pastFlow} closed by hand` : ""}.</> : null}
@@ -182,7 +182,7 @@ function Waiting({ report, opens, onOpenTicket }: PartProps) {
                 <span className="flex items-center gap-1.5 text-label text-muted-foreground">
                   <span className="shrink-0 text-text-tertiary tabular-nums">{ticket.identifier}</span>
                   <span aria-hidden data-mark className="ml-1 size-1.5 shrink-0 rounded-full" style={{ background: ticket.person || ticket.atCap ? PERSON : AGENT }} />
-                  <span className="truncate">{ticket.stage}{ticket.atCap ? ", at the round cap" : ""}</span>
+                  <span className="truncate">{ticket.stage}{ticket.atCap ? ", at the cap" : ""}</span>
                   {ticket.person ? <span className="sr-only">, a person’s stage</span> : null}
                 </span>
               </span>
@@ -200,7 +200,7 @@ function Rounds({ report, opens }: PartProps) {
   return (
     <Widget title="Rounds" sentence={report ? roundsSentence(report) : null} state={quiet(report, rounds.length > 0, "Nothing finished in this period")}>
       <BarList
-        ariaLabel="Finished tickets by how many rounds they took" labelWidth="5rem"
+        ariaLabel="Finished tickets by how many rounds they took" labelWidth="5rem" valueWidth="2.5rem"
         items={rounds.map((row) => ({ id: String(row.rounds), label: roundWords(row.rounds), value: row.count, text: formatCount(row.count), ...opens(roundWords(row.rounds), row.tickets) }))}
       />
     </Widget>
@@ -215,7 +215,7 @@ function Gates({ report, opens }: PartProps) {
       help="An outcome is refused when a gate that holds it is not met. Each gate is counted against the outcomes it held, so one refusal can count for several gates. The same refusal again, with nothing changed, counts once."
     >
       <BarList
-        ariaLabel="Refused outcomes by gate" labelWidth="9.5rem"
+        ariaLabel="Refused outcomes by gate" labelWidth="9.5rem" valueWidth="4.5rem"
         items={gates.map((row) => {
           const reason = gateReason(row);
           return {
