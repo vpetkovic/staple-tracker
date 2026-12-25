@@ -856,8 +856,7 @@ const STATUS_MOVING_EVENT_KINDS = [
  * The events the replay reads, as a condition on `events`. `retraction_restored` also says a
  * comment or a document came back, and then it names no status and moved none.
  */
-const STATUS_MOVING_SQL = `(kind IN (${STATUS_MOVING_EVENT_KINDS.map((kind) => `'${kind}'`).join(", ")})
-  AND (kind <> 'retraction_restored' OR json_extract(payload, '$.to') IS NOT NULL))`;
+const STATUS_MOVING_SQL = `kind IN (${STATUS_MOVING_EVENT_KINDS.map((kind) => `'${kind}'`).join(", ")}) AND (kind <> 'retraction_restored' OR json_extract(payload, '$.to') IS NOT NULL)`;
 
 /**
  * The `payload.derived` marker written on each rung of the parent-status

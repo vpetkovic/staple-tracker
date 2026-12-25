@@ -133,14 +133,14 @@ export interface VoidOptions {
 /** What a void needs of the store beyond its public writes. */
 export interface VoidSeam {
   /** The record a restore names: a write's target, voided or not. Its id. */
-  target(ref: string): string;
+  target: (ref: string) => string;
   /** Edges into this issue were written one by one: say its set once, and wake or release it. */
-  blockersMoved(blockedId: string, finding: boolean, actor: string | null): void;
-  assertNoCycle(blockedId: string, blockerId: string): void;
+  blockersMoved: (blockedId: string, finding: boolean, actor: string | null) => void;
+  assertNoCycle: (blockedId: string, blockerId: string) => void;
   /** A child of this parent left for good. */
-  childLeft(parentId: string, trigger: string, actor: string | null): void;
+  childLeft: (parentId: string, trigger: string, actor: string | null) => void;
   /** Re-derive these issues and everything above them. */
-  rederive(ids: readonly string[], trigger: string, actor: string | null): void;
+  rederive: (ids: readonly string[], trigger: string, actor: string | null) => void;
 }
 
 /** Work an experiment's own rules hold together across workspaces: voiding would break it silently. */
@@ -285,7 +285,7 @@ export class VoidStore {
     const list = JSON.stringify(ids);
     const edges = this.store.stmt(`SELECT blocker_id AS blocker, blocked_id AS blocked, created_by AS "by", created_at AS at FROM relations
         WHERE type = 'blocks' AND (blocker_id IN (SELECT value FROM json_each(?)) OR blocked_id IN (SELECT value FROM json_each(?)))
-        ORDER BY created_at, blocker_id, blocked_id`)
+        ORDER BY created_at, id`)
       .all(list, list) as unknown as Edge[];
     for (const edge of edges) (priors.get(set.has(edge.blocked) ? edge.blocked : edge.blocker)!.edges ??= []).push({ ...edge });
     for (const [id, queue] of this.store.queue().placesOf(set)) priors.get(id)!.queue = queue;
