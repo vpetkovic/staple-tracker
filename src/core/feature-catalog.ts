@@ -199,7 +199,7 @@ export const FEATURES: FeatureEntry[] = [
     id: 'agent-flows',
     pillar: 'control',
     name: 'Configurable agent flows',
-    summary: 'Draw the stages a ticket goes through, such as build, review and your approval. Staple refuses to move a ticket on until the stage’s gates are met. An independent review gate catches an agent that reviews its own work by accident. Staple never merges for you.',
+    summary: 'Draw the stages a ticket goes through, such as build, review and your approval. Staple refuses to move a ticket on until the stage’s gates are met. An independent review gate catches an agent that reviews its own work by accident. Staple itself never merges.',
     status: 'shipped',
     surfaces: ['CLI', 'MCP', 'UI'],
     doc: '/docs/flows',
