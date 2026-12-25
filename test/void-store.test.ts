@@ -393,6 +393,70 @@ describe("a voided record", () => {
   });
 });
 
+describe("a voided idea counts as a dropped one", () => {
+  /** A horizon with one umbrella on it: a sub-idea whose one task is done, and one nobody started. */
+  function umbrella() {
+    const plan = store.plan();
+    const now = plan.createHorizon({ name: "Next release", date: "2027-01-31" }, VP, PERSON).id;
+    const shaped = (title: string, extra: Record<string, unknown> = {}) => plan.capture({ title, maturity: "shaped", plan: READY_PLAN, ...extra }, VP, PERSON).id;
+    const parent = shaped("Umbrella", { horizon: now });
+    const built = plan.promote(shaped("Built", { parent, horizon: now }), VP, PERSON).identifier!;
+    const wrong = shaped("Wrong", { parent });
+    const only = task("Its task", { parent: built });
+    store.checkoutIssue(only.id, "agent");
+    store.updateIssue(only.id, { status: "done" }, "agent");
+    const read = () => {
+      const view = plan.view();
+      const { progress, percent, units, state, stage, umbrella, unsized, linkCount, resolvedLinks } = view.ideas.find((idea) => idea.id === parent)!;
+      const horizon = view.horizons.find((entry) => entry.id === now)!;
+      const { memberCount, ideaCount, unsizedCount, records, complete, shipped } = horizon;
+      return {
+        status: store.categoryOf(statusOf(now)),
+        umbrella: { progress, percent, units, state, stage, umbrella, unsized, linkCount, resolvedLinks },
+        horizon: { progress: horizon.progress, percent: horizon.percent, units: horizon.units, memberCount, ideaCount, unsizedCount, records, complete, shipped },
+      };
+    };
+    return { plan, parent, wrong, read };
+  }
+
+  it("for its umbrella's progress and its horizon's, and the status the horizon derives", () => {
+    const dropped = umbrella();
+    dropped.plan.update(dropped.wrong, { maturity: "dropped" }, VP, PERSON);
+    const expected = dropped.read();
+    store = open();
+    const { wrong, read } = umbrella();
+    const before = read();
+    expect(before.umbrella.progress).toBeLessThan(1);
+    voided(wrong);
+    expect(read()).toEqual(expected);
+    expect(expected).toMatchObject({ status: "done", umbrella: { progress: 1 }, horizon: { complete: true, shipped: true } });
+    restore(wrong);
+    expect(read()).toEqual(before);
+  });
+
+  it("when it was promoted: neither its ticket nor what is under it counts for the umbrella", () => {
+    const { plan, wrong, read } = umbrella();
+    const epic = plan.promote(wrong, VP, PERSON).identifier!;
+    task("Never needed", { parent: epic });
+    expect(read().umbrella.progress).toBe(0.5);
+    voided(epic);
+    expect(read()).toMatchObject({ status: "done", umbrella: { progress: 1, linkCount: 1, resolvedLinks: 1 }, horizon: { ideaCount: 2, complete: true } });
+  });
+
+  it("for the shaped gate, which one sub-idea passes and none that stands does not", () => {
+    const plan = store.plan();
+    const { breakdown: _rows, ...noRows } = READY_PLAN;
+    const parent = plan.capture({ title: "Umbrella", plan: noRows }, "agent").id;
+    const sub = plan.capture({ title: "Its only sub-idea", parent }, "agent").id;
+    const offered = () => plan.view().ideas.find((idea) => idea.id === parent)!.actions.find((action) => action.id === "shape")!;
+    expect(offered().disabledReason).toBeUndefined();
+    voided(sub);
+    // The plan reads it from the records it holds, and the write from the database: both say so.
+    expect(offered().disabledReason).toMatch(/breakdown/i);
+    expect(refused(() => plan.update(parent, { maturity: "shaped" }, VP, PERSON)).message).toMatch(/breakdown/i);
+  });
+});
+
 describe("what names it is taken out, kept, and put back", () => {
   it("blocks edges, in both directions and with who made them", () => {
     const [before, wrong, after] = [task("Before"), task("Wrong"), task("After")];

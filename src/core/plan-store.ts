@@ -123,6 +123,7 @@ import { classifyStep, heldBySubIdeas, orderPlanSteps, planStepOf, type PlanStep
 import { holdsHorizon, horizonAccounting, isUmbrella, ownUnits, unitPercent, unitProgress, units, type HorizonAccounting, type OwnUnits, type RecordCounts, type RecordSize, type ScheduledRecord, type Units } from "./plan-accounting.js";
 import type { MilestoneProgress } from "./milestones.js";
 import type { WorkspaceStore } from "./store.js";
+import { voidedSql } from "./visibility.js";
 import { RESOLVED_CATEGORIES, StapleError, type PersonDecision, type StatusCategory } from "./types.js";
 
 /** Who is writing. A `person` is the distinction; without one the write is an agent's. */
@@ -1728,9 +1729,9 @@ export class PlanStore {
     return this.store.stmt("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(issueId) !== undefined;
   }
 
-  /** Every tracker issue (never an unpromoted idea), read once per view: the work's subtrees come from this. */
+  /** Every tracker issue that stands (never an unpromoted idea, nor a voided one), read once per view: the work's subtrees come from this. */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]> } {
-    const all = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent FROM issues")
+    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent FROM issues WHERE NOT ${voidedSql(this.db)}`)
       .all() as unknown as WorkRow[];
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
@@ -1858,9 +1859,11 @@ export class PlanStore {
       const ownWork = [...(promoted ? [row.id] : []), ...ownLinks];
       const ownPresent = ownWork.filter((id) => work.rows.has(id));
       const own = this.measure(ownPresent, work, categoryOf);
-      const maturity = readMaturity(row.plan_maturity);
+      // A voided record counts as a dropped one does: nowhere. One that is open all the same is shown (`voidedSql`).
+      const voided = row.voided_at !== null && (!promoted || categoryOf(row.status) === "cancelled");
+      const maturity = voided ? "dropped" : readMaturity(row.plan_maturity);
       const horizonId = row.plan_horizon_id !== null && horizonDates.has(row.plan_horizon_id) ? row.plan_horizon_id : null;
-      const stage = deriveStage({
+      const stage = voided ? "dropped" : deriveStage({
         maturity,
         scheduled: horizonId !== null,
         links: ownWork.length,
@@ -2078,7 +2081,7 @@ export class PlanStore {
       seen.add(id);
       const row = byId.get(id);
       if (!row) return out;
-      if (row.kind !== IDEA_KIND) out.add(row.id);
+      if (row.kind !== IDEA_KIND && records.get(id)!.stage !== "dropped") out.add(row.id);
       for (const link of links.get(row.id) ?? []) out.add(link);
       for (const child of childIds.get(id) ?? []) for (const item of rolledWork(child, seen)) out.add(item);
       return out;
@@ -2169,7 +2172,8 @@ export class PlanStore {
         title: row.title,
         description: row.description,
         briefLine: firstLine(this.documentBody(row.id, BRIEF_KEY)),
-        maturity,
+        // Its own, which a restore brings back, though a voided record counts as dropped.
+        maturity: readMaturity(row.plan_maturity),
         stage,
         parentId: row.parent_id !== null && byId.has(row.parent_id) ? row.parent_id : null,
         horizonId,
@@ -2302,11 +2306,11 @@ export class PlanStore {
   }
 
   /**
-   * Whether a record has a sub-idea that is not dropped, as the plan lists its records: an umbrella
+   * Whether a record has a sub-idea that is neither dropped nor voided, as the plan lists its records: an umbrella
    * passes the gate's breakdown on its sub-ideas.
    */
   private hasSubIdea(id: string): boolean {
-    const children = this.store.stmt("SELECT kind, status FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND plan_maturity <> 'dropped'")
+    const children = this.store.stmt(`SELECT kind, status FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND plan_maturity <> 'dropped' AND NOT ${voidedSql(this.db)}`)
       .all(id) as Array<{ kind: string; status: string }>;
     if (children.length === 0) return false;
     const resolved = this.resolvedStatuses();
@@ -3622,9 +3626,12 @@ export class PlanStore {
     return out;
   }
 
-  /** Take voided issues out of the plan: off their horizons, and out of every link and idea blocker. */
+  /**
+   * Take voided issues out of the plan: off their horizons, and out of every link and idea blocker.
+   * One that names nothing in it may still have held a horizon open, through the record above it.
+   */
   withdraw(held: ReadonlyMap<string, PlanHoldings>, actor: string | null): void {
-    if (held.size === 0) return;
+    if (held.size === 0 && !this.store.planningOn()) return;
     for (const [id, holdings] of held) {
       if (holdings.horizon) this.place(id, null, actor);
       for (const link of holdings.links ?? []) this.writeLink(link.idea, link.issue, null, actor);
