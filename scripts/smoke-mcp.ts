@@ -127,7 +127,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 46 &&
+    readOnly.length === 47 &&
       [
         "integration_read",
         "inbox",
@@ -201,8 +201,10 @@ try {
         // Source changes and coordination flow gates are pure reads.
         "source_change",
         "check_flow_gate",
+        // Agent flows: every read of them.
+        "flow_read",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 46 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 47 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.

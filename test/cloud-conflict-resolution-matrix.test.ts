@@ -199,7 +199,7 @@ describe("a conflict resolved on one device", () => {
 
         a.use();
         await new Promise((resolve) => setTimeout(resolve, 3)); // so the decision is not made in an edit's instant
-        for (const conflict of open) resolveConflict(a.db, { id: conflict.id, choice, actor: "alice" });
+        for (const conflict of open) resolveConflict(a.db, { id: conflict.id, choice, actor: "alice", person: { via: "cli" } });
         const chosen = kind.read(a.db, x);
         expect(chosen).toEqual(choice === "local" ? onA : onB);
         await a.sync();
