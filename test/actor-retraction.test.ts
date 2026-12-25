@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { actorPreviewText, actorRetractedText } from "../src/core/actor-retraction-words.js";
 import type { ActorWindow } from "../src/core/actor-retraction.js";
+import { Hub } from "../src/core/hub.js";
 import type { PlanPatch } from "../src/core/plan-sections.js";
 import type { PlanStore } from "../src/core/plan-store.js";
 import type { WorkspaceStore } from "../src/core/store.js";
@@ -487,6 +488,40 @@ describe("taking it back", () => {
     expect(everything()).toBe(before);
     fails.mockRestore();
     retract(fingerprint);
+  });
+
+  it("cuts links to other workspaces, which live in the hub, once the write is in, and not when it is not", () => {
+    const { store: other } = initWorkspace({ global: true, slug: "other" });
+    const waits = other.createIssue({ title: "Waits for it" });
+    at("10:30");
+    const junk = by(BOT, "Junk");
+    const id = shaped();
+    scaffold(id);
+    const [task] = tasks(id);
+    const linked = (write?: (hub: Hub) => void) => {
+      const hub = Hub.open();
+      try {
+        write?.(hub);
+        return hub.listCrossLinks().length;
+      } finally {
+        hub.close();
+      }
+    };
+    linked((hub) => {
+      hub.addCrossLink(junk.identifier, waits.identifier);
+      hub.addCrossLink(task!.identifier, waits.identifier);
+    });
+    const fails = vi.spyOn(store.unscaffolds(), "within").mockImplementation(() => {
+      throw new Error("the disk is full");
+    });
+    expect(() => retract()).toThrow("the disk is full");
+    expect(linked()).toBe(2);
+    fails.mockRestore();
+    expect(retract().warnings).toEqual([]);
+    expect(linked()).toBe(0);
+    store.voids().restore(junk.id, VP, PERSON);
+    expect(linked()).toBe(1);
+    other.db.close();
   });
 
   it("names everything in the way and writes nothing", () => {

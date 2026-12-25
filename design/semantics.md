@@ -741,6 +741,41 @@ with it off, so turning it off never shows a retracted document again. The plain
 old revision, which takes no reason, predates the experiment and is behind none; it refuses a
 document that is retracted.
 
+### Retracting an actor's work
+
+`src/core/actor-retraction.ts`, the same experiment: everything one actor wrote in a time window,
+taken back in one write. **It is a composition and adds no inverse of its own.** A record they created
+(`issues.created_by`) is voided, a comment (`comments.author`) retracted, a document whose head is
+theirs from the window (`document_revisions.author`) reverted or retracted, a scaffold they confirmed
+undone. There is no batch record: each piece is restored by its own restore, on any device.
+
+- **Found in replicated rows, never in `events`**, so a device that joined from a snapshot finds the
+  same. A scaffold is theirs when every task of the idea's current generation was created by them in the
+  window; one task that was not leaves the scaffold standing and their own tasks are voided one by one.
+  An epic with no task of its own, above sub-ideas scaffolded with it, is told by the `plan` revision
+  that scaffold wrote (`scaffold_promoted`, `scaffoldScope`).
+- **Covered once.** What is under a voided record or a scaffold's task goes with it, and so do comments
+  and documents on it: they are counted, not taken back again, so a restore of the record brings it back
+  whole. Each root is a void of its own (`VoidStore.writeEach`): `void_root` never names a batch.
+- **A document goes back to the newest revision that is not theirs from the window.** A revision by
+  somebody else inside the window stays, and so does their own from before it. When that revision is a
+  retraction, or there is none, the document is retracted.
+- **Left, with why:** a head somebody else wrote since, their own head from after the window, a head that
+  is itself a retraction, the keys the plan layer writes, a comment that records a gate decision, a
+  milestone and a horizon. These have no inverse here and are not in the way.
+- **In the way:** every refusal of the void and unscaffold guards, a document that must sync first, a record
+  two devices disagree on. All are named by record, and any one refuses the write. `except` names
+  records that stand; what is above one stands too, and a scaffold with one in it is not undone.
+- **One transaction.** The window is read again inside the write and compared with the preview's
+  fingerprint, which covers every item, its inverse, the statuses and heads read, what blocks, what is
+  left and the changes listed. A difference is `revision_conflict`; an empty fingerprint never passes.
+  Order: comments, documents, voids, scaffolds, because an epic that is an idea again takes no document
+  write in every state. The hub is another database, so its links are cut after the commit, best effort.
+- **`changes` is this device's event log** and says so in the answer (`CHANGES_DISCLOSURE`): only the kinds
+  a sync re-emits ([sync.md](sync.md#retractions)) reach another device, and none from before a snapshot.
+  A change made in the same instant as a record that goes is that record's own making, taken back with it.
+- **The person's**, like a void. An agent previews it (`retract_actor`).
+
 ## Duplicate and replay guards
 
 - **Idempotency-key replay on create.** Re-sending a create with the same key

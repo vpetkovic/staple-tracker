@@ -72,6 +72,16 @@ each reason and has no button. If anything changed since the card was drawn, not
 and **Read it again** shows it as it is now. The card is part of the `retraction`
 [Labs experiment](configuration.md#labs-experiments).
 
+### Take back an actor's work: `retract_actor`
+
+Everything [one actor wrote in a time window](cli.md#retract-an-actors-work), when an agent tells you
+another one (or it itself) went astray: the records that would be voided, the scaffolds undone, the
+comments retracted and the documents put back, then what stays, what nothing reverses and how far
+this computer can see. You can change the agent's reason. **Take it back** does all of it as you.
+When something is in the way the card names it and offers **Leave these standing** instead. If
+anything changed since the card was drawn, nothing is written and **Read it again** shows it as it is
+now. The card is part of the `retraction` [Labs experiment](configuration.md#labs-experiments).
+
 ### Progress: `show_progress`
 
 ![The progress view for REL-4 Debounce the file watcher: the newest milestone, Burst test passes at 500 files, recorded 18 minutes before the snapshot, then time spent 1h 06m beside a 3h estimate, 3 milestones, the last activity, and the activity newest first with two earlier entries folded](../site/static/img/screens/mcp-progress-light.webp)
