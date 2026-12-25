@@ -278,6 +278,22 @@ Preflight inspects:
   `staple.release.derived.workerProtocolMin` / `workerCapabilities`;
 - agent skill discovery and classification across global harness roots.
 
+Preflight reads local state only. A capability response from an already
+consented cloud operation updates `<home>/updates/worker-status.json` with the
+normalized origin, protocol range, capability names and observation time.
+Explicit per-repository status wins, followed by the latest observation for
+that origin, then the connection's enrollment protocol. An unconfirmed
+required capability or a protocol ceiling below the release minimum defers
+`auto_idle` and fleet installs. Manual review shows a warning.
+
+The stable and nightly `deploy-worker` gate verifies the live
+`GET /v1/capabilities` before npm publication. Discovery precedes negotiation
+and uses no protocol header by default. The Worker keeps protocol 1 and uses
+additive D1 migrations. Clients select the lower of the two protocol ceilings,
+checking the entire pending queue before upload. A newer service minimum calls
+for a client upgrade. A queued entity above the service ceiling calls for a
+Worker deployment.
+
 **Migration rehearsal:** Whenever the candidate raises `workspaceSchema` or
 `hubSchema` above any registered database on this computer:
 1. After staging the verified candidate into `<home>/runtime/staging/`, the

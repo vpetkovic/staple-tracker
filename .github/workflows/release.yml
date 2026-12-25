@@ -427,9 +427,51 @@ jobs:
           RELEASE_NOTES_FILE: ${{ needs.plan.outputs.channel == 'nightly' && format('{0}/nightly-release-notes.md', runner.temp) || '' }}
         run: npm run drill:npx
 
+  deploy-worker:
+    name: Deploy and verify Sync Worker
+    needs: [plan, unit, browser, worker, build]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.plan.result == 'success' &&
+        needs.plan.outputs.should_publish == 'true' &&
+        needs.unit.result == 'success' &&
+        needs.browser.result == 'success' &&
+        needs.worker.result == 'success' &&
+        needs.build.result == 'success'
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm ci --prefix worker
+      - name: Apply D1 migrations, deploy and check live capabilities
+        env:
+          RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          DEPLOY_SYNC_WORKER: ${{ vars.DEPLOY_SYNC_WORKER }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAPLE_SYNC_D1_DATABASE_ID: ${{ secrets.STAPLE_SYNC_D1_DATABASE_ID }}
+          STAPLE_SYNC_URL: ${{ vars.STAPLE_SYNC_URL }}
+          STAPLE_SYNC_WORKER_NAME: ${{ vars.STAPLE_SYNC_WORKER_NAME }}
+          STAPLE_SYNC_D1_DATABASE_NAME: ${{ vars.STAPLE_SYNC_D1_DATABASE_NAME }}
+          STAPLE_SYNC_R2_BUCKET: ${{ vars.STAPLE_SYNC_R2_BUCKET }}
+          STAPLE_SYNC_PLAN: ${{ vars.STAPLE_SYNC_PLAN }}
+        run: node --import tsx scripts/deploy-sync-worker.ts
+
   publish:
     name: Publish to npm with provenance (${{ needs.plan.outputs.dist_tag }})
-    needs: [plan, nightly-notes, unit, browser, worker, build]
+    needs: [plan, nightly-notes, unit, browser, worker, build, deploy-worker]
     if: >-
       ${{
         !cancelled() &&
@@ -439,7 +481,8 @@ jobs:
         needs.unit.result == 'success' &&
         needs.browser.result == 'success' &&
         needs.worker.result == 'success' &&
-        needs.build.result == 'success'
+        needs.build.result == 'success' &&
+        needs.deploy-worker.result == 'success'
       }}
     runs-on: ubuntu-latest
     permissions:

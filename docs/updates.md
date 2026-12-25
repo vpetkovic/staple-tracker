@@ -49,6 +49,18 @@ window** to keep it to certain hours, such as 02:00 to 05:00. Leave the
 window empty to allow any time of day. In **History**, these installs are
 marked **Automatic**.
 
+If you sync workspaces, **Install when idle** waits until your sync service
+supports the release's required features and protocol. Staple remembers the
+last capabilities it saw during normal sync and uses them for every workspace
+on that service. Reviewing an update makes no request to the service. After
+your operator upgrades a self-hosted Worker, choose **Sync now** to refresh
+what this computer knows.
+
+You can keep syncing with an older Worker while it understands all your
+queued changes. If a change needs a newer Worker, Staple keeps the queue
+on this computer until the operator deploys it. If the service requires a
+newer client, upgrade Staple on this computer.
+
 ## Review and install
 
 1. Open **Update available**. **What's new** groups highlights by release,
