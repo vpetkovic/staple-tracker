@@ -15,7 +15,7 @@
 import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS, evaluateCoordinationFlowGate, type CoordinationFlowGateBlock } from "./coordination/flow-gates.js";
 import { ticketCriteriaMarks } from "./criterion-marks.js";
 import { floorGates } from "./flow-floor.js";
-import { flowReviewRecords, stageStamp } from "./flow-evidence.js";
+import { flowReviewRecords, stageStamp, type TicketRecord } from "./flow-evidence.js";
 import { flowRecords, flowVersions, stageHistory, ticketFlowState, type FlowPayload, type WithId } from "./flow-records.js";
 import { filledFields, undescribed } from "./flows/fields.js";
 import type { BuilderStamp, DeclaredFindings, GateAbout, GateEvidence, GateVerdict, PullRequestFact, ReviewerFact } from "./flows/gates.js";
@@ -76,27 +76,48 @@ export function evaluateStageGates(store: WorkspaceStore, issueId: string, optio
     }
     const round = at.flowRound!;
     const history = stageHistory(store.db, row.id);
-    // A refusal names where it would have gone. Every other line with a `toStage` went there.
-    const entry = history.filter((line) => line.kind === "enter" || (line.toStage !== null && line.kind !== "refused")).at(-1);
-    const records = flowReviewRecords(store.db, row.id, entry?.at);
-    const here = <R extends { source: string; stage: string | null; round: number | null }>(all: readonly R[]): R[] =>
-      entry ? all.filter((each) => each.source === "comment" || (each.stage === stage.id && each.round === round)) : [];
+    const visit = visitOf(history, stage.id, round);
+    const records = flowReviewRecords(store.db, row.id);
+    const here = <R extends Written>(all: readonly R[]): R[] => all.filter((each) => visit?.covers(each));
     const [reviews, checks] = [here(records.reviews), here(records.evidence)];
 
     const about = { ref: row.identifier, stageName: stage.name, round };
-    const evidence = evidenceOf(store, row, { flow, stage, round, history, asked: entry?.detail?.reviewers as ReviewerFact[] | null | undefined, reviews, checks }, options);
+    const evidence = evidenceOf(store, row, { flow, stage, round, history, asked: visit?.detail?.reviewers as ReviewerFact[] | null | undefined, reviews, checks }, options);
     const gates = [
       ...stage.gates.map((gate) => ask(gate, evidence, about)),
       ...floorGates(store, stage).map((kind): GateResult => ({ ...ask({ kind, fields: {} }, evidence, about), floor: true })),
     ];
     const { kind, priority, labels } = factsOf(row);
     return {
-      ...about, flowId: at.flowId!, versionId: at.flowVersionId!, stage: stage.id, stateVersion: at.flowStateVersion!, since: entry?.at ?? null,
+      ...about, flowId: at.flowId!, versionId: at.flowVersionId!, stage: stage.id, stateVersion: at.flowStateVersion!, since: visit?.since ?? null,
       ticket: { kind, priority, labels: [...labels].sort() },
       passed: gates.every(({ state }) => state === "met"), gates,
       reviewIds: reviews.map(({ id }) => id), evidenceIds: checks.map(({ id }) => id),
     };
   });
+}
+
+type Line = WithId<FlowPayload<"flowStage">>;
+type Written = Pick<TicketRecord, "source" | "at" | "stage" | "round">;
+
+/**
+ * The ticket's time at the stage it is in: since when, what was fixed as it came, and which records
+ * are of it. A record says its stage and round itself, so the clocks of two devices are compared only
+ * where the ticket left the stage and came back within the round, and for a comment, which says
+ * neither. Null while the line that brought it here has not reached this device.
+ */
+function visitOf(history: readonly Line[], stage: string, round: number): { readonly since: string; readonly detail: Line["detail"]; readonly covers: (record: Written) => boolean } | null {
+  // A refusal names where it would have gone. Every other line with a `toStage` went there.
+  const arrivals = history.filter((line) => line.kind === "enter" || (line.toStage !== null && line.kind !== "refused"));
+  const last = arrivals.at(-1);
+  if (!last || (last.toStage ?? last.stage) !== stage) return null;
+  // Moved to another version that has the stage too, a ticket never left it.
+  const entry = arrivals.filter((line) => line.kind !== "move" || line.stage !== line.toStage).at(-1) ?? last;
+  const left = arrivals.some((line) => line.kind !== "enter" && line !== entry && line.stage === stage && line.toStage !== stage && line.round === round);
+  return {
+    since: entry.at, detail: last.detail,
+    covers: (record) => (record.source === "comment" ? record.at >= entry.at : record.stage === stage && record.round === round && (!left || record.at >= entry.at)),
+  };
 }
 
 function ask(gate: GateBlock, evidence: GateEvidence, about: GateAbout): GateResult {
@@ -136,7 +157,6 @@ export async function checkStageGates(store: WorkspaceStore, issueId: string, op
 
 // ------------------------------------------------------------------- the evidence
 
-type Line = WithId<FlowPayload<"flowStage">>;
 interface Place {
   readonly flow: Flow;
   readonly stage: StageBlock;
