@@ -4,8 +4,12 @@
  * is the idea it was under the number it kept, and scaffolding it again makes fresh tickets under
  * the epic's old number. What anybody else did stands in the way, named, or stays.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
+import { Hub } from "../src/core/hub.js";
 import type { PlanPatch } from "../src/core/plan-sections.js";
 import { scaffoldOriginId, scaffoldTaskId } from "../src/core/plan-provenance.js";
 import type { PlanStore } from "../src/core/plan-store.js";
@@ -13,6 +17,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { scopeFactsOf } from "../src/core/scoped-graph.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
+import { initWorkspace } from "../src/core/workspace.js";
 
 const VP = "Ada Person";
 const PERSON = { person: { via: "cli" } } as const;
@@ -198,6 +203,25 @@ describe("undoing a scaffold", () => {
     expect(row(root)).toMatchObject({ kind: "epic", status: "backlog", scaffold_generation: null });
   });
 
+  it("takes the epic out of what an idea has no place in, and leaves nothing waiting on it", () => {
+    const id = shaped();
+    scaffold(id);
+    const { identifier } = store.getIssue(id);
+    const [waits, before] = [store.createIssue({ title: "Waits" }), store.createIssue({ title: "Before" })];
+    store.setBlockedBy(waits.id, [id], "agent");
+    store.setBlockedBy(id, [before.id], "agent");
+    const { milestone } = store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string; identifier: string } };
+    store.milestones().addMember(milestone.id, id, {}, "agent");
+    expect(preview(id).removes).toEqual(expect.arrayContaining([
+      `${waits.identifier} no longer waits on ${identifier}`,
+      `${identifier} no longer waits on ${before.identifier}`,
+      `${identifier} leaves milestone ${milestone.identifier}`,
+    ]));
+    undo(id);
+    expect([store.blockersOf(waits.id), store.blockersOf(id)]).toEqual([[], []]);
+    expect(store.milestones().milestoneOf(id)).toBeNull();
+  });
+
   it("follows a task that was moved out from under the epic, and one that was cancelled as a stand-in for this", () => {
     const id = shaped();
     scaffold(id);
@@ -365,12 +389,21 @@ describe("what refuses it", () => {
     expect(problemsOf(id)[identifier]).toMatch(new RegExp(`is linked to the idea "Other" \\(${other.number}\\)`));
   });
 
-  it("names a claim, a gate and a parent outside the plan on the epic itself", () => {
+  it("names what an idea cannot have on the epic itself, and asks an epic that stays one for none of it", () => {
     const id = shaped();
     scaffold(id);
     const { identifier } = store.getIssue(id);
+    const outside = store.createIssue({ title: "Ordinary work", kind: "epic" });
+    // As another device, or an earlier build, may have left it.
+    const under = (parent: string | null) => store.db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(parent, id);
+    under(outside.id);
+    expect(problemsOf(id)[identifier]).toBe(`is under ${outside.identifier}, which is not part of the plan (move it out first)`);
+    under(null);
     store.gateIssue(id, { owner: VP }, "agent");
     expect(problemsOf(id)[identifier]).toMatch(/is parked behind a review gate awaiting Ada Person/);
+    // One that stays an epic keeps its gate; its tasks are all that is asked about.
+    store.db.prepare("UPDATE issues SET scaffold_promoted = NULL WHERE id = ?").run(id);
+    expect(preview(id).blockers).toEqual([]);
   });
 
   it("says when there is nothing to undo", () => {
@@ -435,5 +468,45 @@ describe("a task of an undone scaffold", () => {
     scaffold(id);
     expect(row(task!.id).void_root).toBe(task!.id);
     expect(refused(() => store.voids().restore(task!.id, VP, PERSON)).message).toMatch(/has been undone since/);
+  });
+});
+
+describe("links to other workspaces, which live in the hub", () => {
+  it("go with the epic and its tasks, whose old numbers name them there", () => {
+    const home = mkdtempSync(join(tmpdir(), "staple-undo-hub-"));
+    const previous = process.env.STAPLE_HOME;
+    process.env.STAPLE_HOME = home;
+    try {
+      const [a, b] = ["alpha", "beta"].map((slug) => initWorkspace({ global: true, slug }).store);
+      [store, plan] = [a!, a!.plan()];
+      store.setSetting("labs.retraction", true, VP, PERSON.person);
+      const id = shaped();
+      scaffold(id);
+      const epic = store.getIssue(id).identifier;
+      const [first] = tasks(id);
+      const waits = b!.createIssue({ title: "Waits" });
+      const links = () => {
+        const hub = Hub.open();
+        try {
+          return hub.listCrossLinks().length;
+        } finally {
+          hub.close();
+        }
+      };
+      const hub = Hub.open();
+      hub.addCrossLink(epic, waits.identifier);
+      hub.addCrossLink(first!.identifier, waits.identifier);
+      hub.close();
+      expect(links()).toBe(2);
+      const done = undo(id);
+      expect(done.warnings).toEqual([]);
+      expect(done.removes).toEqual(expect.arrayContaining([`${waits.identifier} no longer waits on ${epic}`, `${waits.identifier} no longer waits on ${first!.identifier}`]));
+      expect(links()).toBe(0);
+      for (const made of [a!, b!]) made.db.close();
+    } finally {
+      if (previous === undefined) delete process.env.STAPLE_HOME;
+      else process.env.STAPLE_HOME = previous;
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
