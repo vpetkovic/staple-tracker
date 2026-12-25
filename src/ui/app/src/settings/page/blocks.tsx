@@ -119,7 +119,7 @@ export function Row({
 /**
  * A setting as a row. Wide, the control sits at the right of its name and description; narrow
  * (the container, not the viewport), it drops under them. `changed` marks a value that differs
- * from the default; `actions` is for that row's own Reset.
+ * from the default, or says who changed it; `actions` is for that row's own Reset.
  */
 export function FieldRow({
   label,
@@ -131,6 +131,7 @@ export function FieldRow({
   changed = false,
   actions,
   stacked = false,
+  inline = false,
   className,
   ...rest
 }: {
@@ -142,31 +143,33 @@ export function FieldRow({
   error?: ReactNode;
   /** A line under the control: a state the control alone cannot say. */
   note?: ReactNode;
-  changed?: boolean;
+  changed?: ReactNode;
   actions?: ReactNode;
   /** The control IS the content (a list of described choices): it sits under the label at every width. */
   stacked?: boolean;
+  /** The control is small enough for a phone (a switch, a short menu): it stays at the right at every width. */
+  inline?: boolean;
   className?: string;
 } & Record<`data-${string}`, string | undefined>) {
   const side = !stacked;
   return (
     <li className={cn("@container px-3 py-2.5", className)} {...rest}>
-      <div className={cn("flex flex-col gap-x-6 gap-y-2", side && "@min-[34rem]:flex-row @min-[34rem]:items-start")}>
+      <div className={cn("flex gap-x-6 gap-y-2", inline ? "flex-row" : "flex-col", side && "@min-[34rem]:flex-row", (inline || side) && (description ? "@min-[34rem]:items-start" : "@min-[34rem]:items-center"), inline && (description ? "items-start" : "items-center"))}>
         <div className="min-w-0 flex-1">
           <div className="flex min-h-6 flex-wrap items-center gap-x-2">
             <label htmlFor={htmlFor} className="text-body font-medium">
               {label}
             </label>
             {changed ? (
-              <span className="text-label text-text-tertiary" title="Differs from the default">
-                Changed
+              <span className="text-label text-text-tertiary" title={changed === true ? "Differs from the default" : undefined}>
+                {changed === true ? "Changed" : changed}
               </span>
             ) : null}
           </div>
           {description ? <p className="max-w-readable text-label text-muted-foreground">{description}</p> : null}
         </div>
         <div className={cn("flex min-w-0 shrink-0 flex-col gap-1", side && "@min-[34rem]:w-64 @min-[34rem]:items-end")}>
-          <div className={cn("flex w-full min-w-0 items-center gap-2", side && "@min-[34rem]:justify-end")}>
+          <div className={cn("flex w-full min-w-0 items-center gap-2", inline && "min-h-6 justify-end", side && "@min-[34rem]:justify-end")}>
             {control}
             {actions}
           </div>

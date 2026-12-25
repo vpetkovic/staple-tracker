@@ -12,8 +12,10 @@ const FLOW_DEFAULTS = [
   { key: "flows.floor", scope: "workspace", value: {}, source: "default", version: 1 },
   { key: "flows.unverifiedSessions", scope: "workspace", value: "refuse", source: "default", version: 1 },
   { key: "flows.defaultsForNew", scope: "workspace", value: {}, source: "default", version: 1 },
+  { key: "flows.rowCue", scope: "workspace", value: "made", source: "default", version: 1 },
   { key: "flows.publishers", scope: "workspace", value: [], source: "default", version: 1 },
   { key: "flows.agentProposals", scope: "workspace", value: true, source: "default", version: 1 },
+  { key: "flows.offerBulkMove", scope: "workspace", value: true, source: "default", version: 1 },
 ];
 /** The Analytics cost model's four parts at their defaults (STA-575), as every settings read lists them. */
 const ANALYTICS_DEFAULTS = (["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => ({

@@ -17,7 +17,7 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { stmt } from "./db.js";
-import { flowNameIn, flowVersions, isRetired, readFlowRow } from "./flow-records.js";
+import { flowNameIn, flowVersions, isRetired, listFlows, readFlowRow } from "./flow-records.js";
 import { STAPLE_DEFAULT_FLOW, STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { serializeFlow } from "./flows/stored-form.js";
 import { flowVersionId } from "./flows/version-id.js";
@@ -187,6 +187,25 @@ export function assertFlowToFollow(db: DatabaseSync, flowId: string): void {
     unpublished: `${name ?? flowId} has no published version for a ticket to follow. Publish it first, and say where it applies as you do.`,
     missing: `No flow has the id "${flowId}" here. \`staple flow list\` prints the ids.`,
   }[reason], { flowId, reason });
+}
+
+/** A flow as a setting names it. `reason`: it has no version to give, so the tickets it is set for follow the next flow. */
+export interface FlowChoice {
+  readonly flowId: string;
+  readonly name: string | null;
+  readonly reason: IgnoredFlow["reason"] | null;
+}
+
+/** What `flows.default` and `flows.byKind` can say: every flow with a version to follow, Staple's own first, and any they name without one. */
+export function flowChoices(store: WorkspaceStore): FlowChoice[] {
+  const { workspace, byKind } = flowPointers(store);
+  const pointed = new Set([workspace, ...Object.values(byKind)]);
+  return [...new Set([STAPLE_DEFAULT_FLOW_ID, ...listFlows(store.db).map(({ id }) => id), ...pointed])]
+    .map((flowId): FlowChoice => {
+      const { flow, name = null, reason = null } = flowToFollow(store.db, flowId);
+      return { flowId, name: flow?.name ?? name, reason };
+    })
+    .filter(({ flowId, reason }) => reason === null || pointed.has(flowId));
 }
 
 export function writeFlowsByKind(store: WorkspaceStore, byKind: Readonly<Record<string, string>>, actor: string | null | undefined, person: PersonDecision | null | undefined): void {

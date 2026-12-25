@@ -1730,6 +1730,10 @@ export const integrationConfigure = <T>(command: Record<string, unknown>, ws?: s
  */
 export { request as apiRequest, qs as queryString };
 
+/** What Settings → Flows offers for a workspace's `flows.*` settings, and who last changed each. */
+export const getFlowSettings = (ws: string | undefined, signal?: AbortSignal) =>
+  request<import("../../../../core/flow-settings").FlowSettingChoices>(`/api/flow-settings${qs({ ws })}`, signal ? { signal } : undefined);
+
 // ---------- Labs (Settings → Labs) ----------
 
 /**

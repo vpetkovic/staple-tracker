@@ -192,8 +192,10 @@ describe("the queue policy is the same object on every surface", () => {
       "flows.floor = {}  (default)",
       "flows.unverifiedSessions = refuse  (default)",
       "flows.defaultsForNew = {}  (default)",
+      "flows.rowCue = made  (default)",
       "flows.publishers = []  (default)",
       "flows.agentProposals = true  (default)",
+      "flows.offerBulkMove = true  (default)",
       // The Analytics cost model (STA-575) is structured, so each part prints as JSON.
       ...(["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => `analytics.${part} = ${JSON.stringify(DEFAULT_COST_MODEL[part])}  (default)`),
       'plan.discoveryPaths = ["*.md","plans/**"]  (default)',

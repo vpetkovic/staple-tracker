@@ -124,11 +124,11 @@ export interface SettingUiMetadata {
 
 /**
  * Which editor a category needs. `fields` categories are driven entirely by
- * their definitions; the two vocabulary editors are bespoke and pre-date the
- * registry, and the registry lists them so the shell can enumerate every
+ * their definitions; the two vocabulary editors and the flow settings' are bespoke,
+ * and the registry lists them so the shell can enumerate every
  * category from one place rather than hard-coding the tabs.
  */
-export type SettingCategoryEditor = "fields" | "statuses" | "kinds" | "page" | "labs";
+export type SettingCategoryEditor = "fields" | "statuses" | "kinds" | "flows" | "page" | "labs";
 
 /**
  * `page`: the category's settings are edited on their own page (the Analytics cost model, on
@@ -217,7 +217,7 @@ const categories: SettingCategory[] = [
     label: "Flows",
     description: "The process agents follow on a ticket: which flow applies, and who publishes one.",
     scope: "workspace",
-    editor: "page",
+    editor: "flows",
     order: 40,
   },
   {
@@ -273,6 +273,10 @@ export const FLOWS_AGENT_PROPOSALS = "flows.agentProposals";
 export const FLOWS_FLOOR = "flows.floor";
 export const FLOWS_UNVERIFIED_SESSIONS = "flows.unverifiedSessions";
 export const FLOWS_DEFAULTS_FOR_NEW = "flows.defaultsForNew";
+export const FLOWS_ROW_CUE = "flows.rowCue";
+export const FLOWS_OFFER_BULK_MOVE = "flows.offerBulkMove";
+/** Which ticket rows show the stage: `made` is every flow but Staple's own. */
+export const FLOW_ROW_CUES = ["made", "every", "never"] as const;
 
 const isName = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
 
@@ -621,6 +625,17 @@ const definitions: SettingDefinition[] = [
     ui: { label: "New flows start with", description: "The round cap, who a ticket waits on there, who merges, and how independent reviewers are, in a copy of Staple's own flow. Any other copy keeps what it copied, and gets only the name it lacks.", control: "text", order: 15 },
   },
   {
+    key: FLOWS_ROW_CUE,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "enum", values: FLOW_ROW_CUES },
+    default: "made",
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "Show the stage on rows", description: "Which ticket rows show where the ticket is in its flow: made (every flow but Staple's own), every, or never.", control: "select", order: 30 },
+  },
+  {
     key: FLOWS_PUBLISHERS,
     category: "flows",
     scope: "workspace",
@@ -641,6 +656,17 @@ const definitions: SettingDefinition[] = [
     sensitivity: "normal",
     personOnly: true,
     ui: { label: "Agents may propose versions", description: "A proposal waits for a person to publish or dismiss. Off: agents write no drafts and no proposals.", control: "toggle", order: 61 },
+  },
+  {
+    key: FLOWS_OFFER_BULK_MOVE,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "boolean" },
+    default: true,
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "Offer to move active tickets when publishing", description: "Publishing a version offers to move the tickets already in the flow to it. Off: they stay on theirs until a person moves them.", control: "toggle", order: 62 },
   },
   ...(Object.entries(COST_MODEL_KEYS) as Array<[CostModelPart, string]>).map(
     ([part, key], index): SettingDefinition => ({

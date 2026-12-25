@@ -174,7 +174,8 @@ export function validateFieldValue(schema: SettingSchemaView, value: unknown): s
         ? null
         : `Must be one of ${schema.values.join(", ")}.`;
     case "kindAppearance":
-      // The glyph picker validates against its own contract; the store still refuses.
+    case "json":
+      // Its own editor validates it; the store still refuses.
       return null;
   }
 }

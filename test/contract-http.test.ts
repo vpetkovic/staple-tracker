@@ -668,6 +668,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/flow",
       // The coordination gate blocks on a ticket or milestone (sources-current, verified-current, checkpoints-met). GET-only.
       "/api/flow-gates/check",
+      // What Settings → Flows offers, and who last changed each of its settings. A read.
+      "/api/flow-settings",
       "/api/flow/compare",
       "/api/flow/moves",
       "/api/flow/resolve",

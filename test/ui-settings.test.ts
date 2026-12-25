@@ -463,19 +463,26 @@ describe("registered settings on /api/settings", () => {
       // R6d (STA-179): the Workflow category reaches the page from the registry alone.
       "queue:workspace:fields",
       "integrations:workspace:fields",
+      "flows:workspace:flows",
       "machine:global:fields",
     ]);
     expect(settings.registry.definitions.map((d) => `${d.key}:${d.scope}`)).toEqual([
       "integrations.mapping:workspace",
+      "flows.default:workspace",
       "integrations.repositories:workspace",
       "kinds.default:workspace",
       "machine.browser:global",
       "queue.policy:workspace",
+      "flows.byKind:workspace",
+      "flows.defaultsForNew:workspace",
       "machine.startupWorkspace:global",
       "queue.overlapPolicy:workspace",
+      "flows.floor:workspace",
       "kinds.appearance:workspace",
       "machine.port:global",
       "queue.silentClaimMinutes:workspace",
+      "flows.unverifiedSessions:workspace",
+      "flows.rowCue:workspace",
       "machine.setupComplete:global",
       "queue.requireEstimate:workspace",
       "queue.preserveAssignee:workspace",
@@ -486,7 +493,10 @@ describe("registered settings on /api/settings", () => {
       "queue.followUpUrgentAttention:workspace",
       "queue.followUpStaleDays:workspace",
       "machine.attentionNotifications:global",
+      "flows.publishers:workspace",
       "machine.openScope:global",
+      "flows.agentProposals:workspace",
+      "flows.offerBulkMove:workspace",
       "machine.tailnetUrl:global",
       "machine.openDestination:global",
     ]);
@@ -509,14 +519,15 @@ describe("registered settings on /api/settings", () => {
       "queue.followUpRunCap": { key: "queue.followUpRunCap", scope: "workspace", value: 3, source: "default", version: 1 },
       "queue.followUpUrgentAttention": { key: "queue.followUpUrgentAttention", scope: "workspace", value: true, source: "default", version: 1 },
       "queue.followUpStaleDays": { key: "queue.followUpStaleDays", scope: "workspace", value: 14, source: "default", version: 1 },
-      // Who follows which flow, and who publishes one: served, and edited on their own page.
       "flows.default": { key: "flows.default", scope: "workspace", value: "staple-default", source: "default", version: 1 },
       "flows.byKind": { key: "flows.byKind", scope: "workspace", value: {}, source: "default", version: 1 },
       "flows.floor": { key: "flows.floor", scope: "workspace", value: {}, source: "default", version: 1 },
       "flows.unverifiedSessions": { key: "flows.unverifiedSessions", scope: "workspace", value: "refuse", source: "default", version: 1 },
       "flows.defaultsForNew": { key: "flows.defaultsForNew", scope: "workspace", value: {}, source: "default", version: 1 },
+      "flows.rowCue": { key: "flows.rowCue", scope: "workspace", value: "made", source: "default", version: 1 },
       "flows.publishers": { key: "flows.publishers", scope: "workspace", value: [], source: "default", version: 1 },
       "flows.agentProposals": { key: "flows.agentProposals", scope: "workspace", value: true, source: "default", version: 1 },
+      "flows.offerBulkMove": { key: "flows.offerBulkMove", scope: "workspace", value: true, source: "default", version: 1 },
       // The Analytics cost model (STA-575): its values are served, its definitions are not (edited on the ROI page).
       ...Object.fromEntries(
         (["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => [
