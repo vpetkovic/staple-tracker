@@ -25,6 +25,7 @@ import { primeReviewContext } from "../core/coordination/review-tasks.js";
 import { checkpointRevisions } from "../core/coordination/verify.js";
 import { acknowledgeRenumbers } from "../core/identifier-moves.js";
 import type { MilestoneListRow, MilestoneView } from "../core/milestone-store.js";
+import { criterionLine } from "../core/criterion-marks.js";
 import type { CriterionVerdict } from "../core/milestone-goal.js";
 import { resolveWorkspace } from "../core/workspace.js";
 import { StapleError } from "../core/types.js";
@@ -138,11 +139,7 @@ function printGoal(view: MilestoneView): void {
     return;
   }
   console.log(`goal     ${goal.counts.met}/${goal.counts.total} met${goal.met ? " · met" : ""}`);
-  for (const criterion of goal.criteria) {
-    const evidence = criterion.evidence.length === 0 ? "" : `  [${criterion.evidence.map((item) => item.kind === "ticket" ? item.ref : item.value).join(", ")}]`;
-    const why = criterion.why && criterion.marked !== null ? `  (${criterion.why})` : "";
-    console.log(`  ${String(criterion.position).padStart(2)}. ${criterion.verdict.padEnd(7)} ${criterion.text}${evidence}${why}`);
-  }
+  for (const criterion of goal.criteria) console.log(criterionLine(criterion));
 }
 
 export async function runMilestoneCommand(rest: string[]): Promise<void> {

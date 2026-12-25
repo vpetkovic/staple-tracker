@@ -33,6 +33,7 @@ staple events --follow [--since N] [--max N]        stream events as they land
                                                     changes re-emit here (payload.deviceId)
 
 staple estimate <ref> <dur> | <ref> --clear         change only the estimate (no status to restate)
+staple criteria <ref> --mark N met|unmet|unknown [--evidence E]... [-m note]   judge one criterion
 staple compare <ref> [<ref> ...]                    total labor, estimate coverage and critical path
                                                     of named issues, with no tree dump
 staple timing quality [--kind K] [--exclude S]      one quality state per timing record, and coverage

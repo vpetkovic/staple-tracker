@@ -25,12 +25,12 @@ import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } f
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
 import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS } from "./core/coordination/flow-gates.js";
-import { primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
+import { markAnyCriterion, primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
 import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
-import { CRITERION_VERDICTS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
+import { CRITERION_VERDICTS, EVIDENCE_KINDS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -1450,7 +1450,7 @@ const ticketCardShape = {
   assignee: z.string().nullable(),
   criteria: z
     .array(z.object({ text: z.string(), mark: z.enum(["met", "unmet", "open"]) }))
-    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are met once it is done"),
+    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are its criteria's marks once one was marked, and until then met once it is done"),
   ...gateFields,
   decision: z
     .object({
@@ -1754,6 +1754,45 @@ server.registerTool(
     }),
 );
 
+/** An issue's criteria with their marks (`criterion-marks.ts`): a ticket's `criteriaMarks`, and the criteria half of a milestone's goal. */
+const criteriaMarksShape = {
+  criteria: z.array(
+    z.object({
+      position: z.number().describe("1-based"),
+      text: z.string(),
+      verdict: z.enum(CRITERION_VERDICTS).describe("What the mark is worth now; unknown unless one stands"),
+      marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
+      evidence: z.array(
+        z.object({
+          kind: z.enum(EVIDENCE_KINDS),
+          value: z.string(),
+          ref: z.string().nullable(),
+          document: z.string().nullable(),
+          target: z.string().optional().describe("The attachment id, or <ref>@<revision> for a revision"),
+          status: z.string().nullable(),
+          holds: z.boolean().describe("A ticket while done, a document or file while it exists, anything else always"),
+          problem: z.string().nullable(),
+          lapsed: z.boolean().describe("Does not hold now but did since the mark"),
+        }),
+      ),
+      note: z.string().nullable(),
+      markedBy: z.string().nullable(),
+      markedAt: z.string().nullable(),
+      runId: z.string().nullable(),
+      why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
+      criterionId: z.string().optional().describe("A milestone checkpoint's"),
+      waitingOn: z.array(z.string()).optional().describe("A milestone checkpoint's"),
+      toReverify: z.boolean().optional().describe("A milestone checkpoint's: a source it was judged against moved"),
+    }),
+  ),
+  counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
+  met: z.boolean().describe("Every criterion met"),
+  cleared: z
+    .array(z.object({ criterion: z.string(), verdict: z.enum(CRITERION_VERDICTS), markedBy: z.string(), markedAt: z.string(), reason: z.enum(["removed", "superseded"]) }))
+    .optional()
+    .describe("Marks that count for nothing: judged while another device removed the criterion, or replaced by a later one"),
+};
+
 server.registerTool(
   "get_task",
   {
@@ -1804,6 +1843,10 @@ server.registerTool(
         .array(z.object(attachmentMetaShape))
         .describe("Files on this issue. Metadata only; the bytes are a separate call."),
       ...instructionsField,
+      criteriaMarks: z
+        .object(criteriaMarksShape)
+        .optional()
+        .describe("The acceptance criteria with their marks (mark_criterion). Absent while none was marked, and on a milestone, whose goal get_milestone carries"),
       crossBlockers: z
         .array(z.object(crossBlockerShape))
         .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),
@@ -3787,35 +3830,7 @@ const milestoneProgressShape = {
 /** The goal check (`milestone-goal.ts`): each criterion's verdict with its evidence, and the pace. */
 const milestoneGoalShape = z
   .object({
-    criteria: z.array(
-      z.object({
-        position: z.number().describe("1-based"),
-        criterionId: z.string().optional(),
-        waitingOn: z.array(z.string()).optional(),
-        text: z.string(),
-        verdict: z.enum(CRITERION_VERDICTS).describe("What the check makes of it now; unknown unless a mark stands"),
-        marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
-        evidence: z.array(
-          z.object({
-            kind: z.enum(["ticket", "document", "text"]),
-            value: z.string(),
-            ref: z.string().nullable(),
-            document: z.string().nullable(),
-            status: z.string().nullable(),
-            holds: z.boolean().describe("Text always; a ticket while done; a document while it exists"),
-            problem: z.string().nullable(),
-            lapsed: z.boolean().describe("Does not hold now but did since the mark (why says no longer holds); false for evidence that never held (does not hold yet)"),
-          }),
-        ),
-        note: z.string().nullable(),
-        markedBy: z.string().nullable(),
-        markedAt: z.string().nullable(),
-        runId: z.string().nullable(),
-        why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
-      }),
-    ),
-    counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
-    met: z.boolean().describe("Every criterion met; true with none"),
+    ...criteriaMarksShape,
     pace: z.object({
       targetDate: z.string().nullable(),
       daysToTarget: z.number().nullable(),
@@ -4060,6 +4075,39 @@ server.registerTool(
         { ...snapshot, verdict, evidence: evidence ?? [], note: note ?? null, followUp: follow_up ?? null, run: run_id ?? null },
         who,
       ));
+    }),
+);
+
+server.registerTool(
+  "mark_criterion",
+  {
+    description:
+      "Judge one acceptance criterion of any issue: verdict met, unmet or unknown, with evidence. The tracker records your verdict and decides at each read what it is still worth: unmarked or reworded since is unknown, and a met criterion whose cited ticket is not done (or cited document or file is gone) reads unknown until it is. met needs at least one piece of evidence. Marking again replaces the mark; a mark follows its words when the criteria are edited (update_task). It replicates to every device; two devices judging the same criterion at once are a preserved conflict (conflict_list / conflict_resolve). On a milestone it is mark_milestone_criterion, which can also file a follow-up. Same payload as `staple criteria <ref> --mark N met --json`.",
+    inputSchema: {
+      ref: refSchema,
+      position: z.number().int().min(1).describe("The criterion's 1-based number in acceptanceCriteria"),
+      verdict: z.enum(CRITERION_VERDICTS),
+      evidence: z
+        .array(z.string())
+        .optional()
+        .describe("Each a ticket (ABC-12, counts while done), a document (ABC-12:plan), a file (attachment:<id>), an https URL (a CI run) or free text"),
+      note: z.string().optional(),
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      identifier: z.string(),
+      acceptanceCriteria: z.array(z.string()),
+      criteriaMarks: z.object(criteriaMarksShape),
+    },
+    annotations: { title: "Mark criterion", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ref, position, verdict, evidence, note, actor, ws }) =>
+    runAsync(async () => {
+      const store = storeFor(ws);
+      const criteriaMarks = await markAnyCriterion(store, ref, position, { verdict, evidence: evidence ?? [], note: note ?? null }, requireActor(actor));
+      const { identifier, acceptanceCriteria } = store.getIssue(ref);
+      return { identifier, acceptanceCriteria: acceptanceCriteria ?? [], criteriaMarks };
     }),
 );
 

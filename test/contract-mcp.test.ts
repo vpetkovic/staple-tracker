@@ -343,7 +343,8 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  it("exposes exactly these 119 tools with these annotations and output schemas", async () => {
+  // Marking any ticket's criterion added mark_criterion: 119 -> 120.
+  it("exposes exactly these 120 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -867,6 +868,18 @@ describe("tool inventory", () => {
           readOnlyHint: false,
           destructiveHint: false,
           idempotentHint: false,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      {
+        // Any issue's criterion. No follow-up, so marking again only replaces the mark.
+        name: "mark_criterion",
+        annotations: {
+          title: "Mark criterion",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
           openWorldHint: false,
         },
         hasOutputSchema: true,
@@ -2290,6 +2303,8 @@ describe("tool response shapes (31/31)", () => {
       "reset_idea_baseline",
       // Goal mode: pinned in test/milestone-goal-surfaces.test.ts against `milestone criterion --json`.
       "mark_milestone_criterion",
+      // Pinned in test/ticket-criterion-marks-surfaces.test.ts against `criteria --mark --json`.
+      "mark_criterion",
       "get_setting",
       "set_setting",
       // STA-168: the seven queue tools are pinned in test/queue-surfaces.test.ts,

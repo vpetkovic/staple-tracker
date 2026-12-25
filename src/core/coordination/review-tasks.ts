@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
+import { assertVerdict, markCriterion, type CriteriaCheck, type CriterionJudgement } from "../criterion-marks.js";
+import { MILESTONE_KIND } from "../milestones.js";
 import { readStoredRepositoryId } from "../repo-identity.js";
 import { listVerdicts } from "../source-verdicts.js";
 import type { WorkspaceStore } from "../store.js";
 import { type Issue, StapleError } from "../types.js";
 import { sourceReviewLine } from "./brief-lines.js";
 import { baselineOf, primeStanding, readStanding, sourceName, standingFromMemory, type EdgeStanding, type StandingOptions } from "./standing.js";
-import { sourceReviewOriginId } from "./verify.js";
+import { checkpointRevisions, sourceReviewOriginId } from "./verify.js";
 
 export const SOURCE_REVIEW_ORIGIN_KIND = "source_review";
 
@@ -49,6 +51,16 @@ export async function primeReviewContext(store: WorkspaceStore, ref?: string) {
   const issueId = issue.originKind === SOURCE_REVIEW_ORIGIN_KIND ? issue.originId?.split("/")[0] : issue.id;
   const repositoryId = readStoredRepositoryId(store.db);
   if (issueId && repositoryId) await readStanding(store, { consumers: [{ repositoryId, issueId }] });
+}
+
+/** `markCriterion` for a surface that can wait: a milestone's checkpoint is marked with what its sources hold now. */
+export async function markAnyCriterion(store: WorkspaceStore, ref: string, position: number, input: CriterionJudgement, actor: string | null): Promise<CriteriaCheck> {
+  // Refused before any source is read: the reads below may run git.
+  assertVerdict(input.verdict);
+  if (store.writeTarget(ref).kind !== MILESTONE_KIND) return markCriterion(store, ref, position, input, actor);
+  await primeReviewContext(store);
+  const snapshot = input.verdict === "met" && store.labFlagState("coordination").effective ? await checkpointRevisions(store, ref, position) : {};
+  return markCriterion(store, ref, position, { ...snapshot, ...input }, actor);
 }
 
 function openReviews(store: WorkspaceStore) {

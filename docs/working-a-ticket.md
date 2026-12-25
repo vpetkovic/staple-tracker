@@ -128,6 +128,9 @@ the ticket with a note of what was run and what passed:
 staple done APP-1 -m "GET /healthz returns 200 with the version; npm test: 42 passed"
 ```
 
+Before that, it can [mark each acceptance criterion](#mark-each-criterion) with what
+shows it.
+
 **6. See what it unblocked.** APP-2 was waiting on APP-1, so it is ready now:
 
 ```text
@@ -136,6 +139,24 @@ READY (pickup order):
 ```
 
 Then the agent goes back to step 1.
+
+## Mark each criterion
+
+A ticket's acceptance criteria can each be marked met or unmet, with what shows it (MCP
+`mark_criterion`). Marking is optional and never changes the ticket's status.
+
+```bash
+staple criteria APP-1 --mark 1 met --evidence https://ci.example.com/runs/42
+staple criteria APP-1 --mark 2 unmet -m "The empty state is missing"
+staple criteria APP-1                      # the list, with each verdict
+```
+
+`met` needs evidence: a ticket (`APP-2`), a document (`APP-1:plan`), a file on a ticket
+(`attachment:<id>`), an `https` URL or plain text. A cited ticket counts only while it is
+done, and a cited document or file while it exists; otherwise the criterion reads
+`unknown`. It also reads `unknown` after its wording changes, so mark it again. From the
+first mark on, `staple show`, `get_task` and the ticket's **Overview** say what each
+criterion reads and how many are met.
 
 ## When something gets in the way
 
