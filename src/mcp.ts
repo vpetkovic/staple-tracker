@@ -738,6 +738,11 @@ const pickupFeedbackShape = {
   predictionSkipped: z.literal("no_declared_paths_or_branch").optional(),
 };
 
+const voidedShape = z
+  .object({ at: z.string(), by: z.string().nullable(), reason: z.string().nullable(), root: z.string() })
+  .optional()
+  .describe("Present on a voided record: a person declared it should never have existed. Do not work on it or read it as context; every write is refused until a person restores it. root is the id of the record it was voided with");
+
 const issueShape = {
   paths: pathsSchema,
   id: z.string(),
@@ -777,10 +782,7 @@ const issueShape = {
   updatedAt: z.string(),
   ideaNumber: z.string().optional().describe("The permanent idea number, I-<PREFIX>-<n>, on a plan record: an idea's, kept once it is promoted"),
   ticketNumber: z.string().optional().describe("The ticket number an idea kept when a ticket was converted into it (convert_to_idea); the old number still names the idea"),
-  voided: z
-    .object({ at: z.string(), by: z.string().nullable(), reason: z.string().nullable(), root: z.string() })
-    .optional()
-    .describe("Present on a voided record: a person declared it should never have existed. Do not work on it or read it as context; every write is refused until a person restores it. root is the id of the record it was voided with"),
+  voided: voidedShape,
 };
 
 /** Plan provenance (`core/plan-provenance.ts`). */
@@ -1247,6 +1249,7 @@ const taskSummaryShape = {
   // is the question list_tasks exists to answer, and a queued row is one an
   // agent must not even try.
   ...gateFields,
+  voided: voidedShape,
 };
 
 const issueRefShape = { identifier: issueIdentifierSchema, draft: draftSchema, title: z.string(), status: statusEnum };
@@ -1724,6 +1727,10 @@ server.registerTool(
         .boolean()
         .optional()
         .describe("Shared workspaces: leave out work assigned to ANOTHER member (yours, unassigned and agents' stay). Refused with validation when this machine has no member list"),
+      voided: z
+        .boolean()
+        .optional()
+        .describe("List the voided records instead, whatever their status, ideas included, each with who voided it, when and why: for finding what was taken out by mistake, never for work or context. No other argument lists one, include_resolved included"),
       limit: limitSchema(ISSUE_PAGE_LIMITS),
       cursor: cursorSchema,
       ws: wsSchema,
@@ -1731,18 +1738,18 @@ server.registerTool(
     outputSchema: { items: z.array(z.object(taskSummaryShape)), ...pageTailShape },
     annotations: { title: "List tasks", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ status, kind, assignee, q, include_resolved, mine, limit, cursor, ws }) =>
+  ({ status, kind, assignee, q, include_resolved, mine, voided, limit, cursor, ws }) =>
     run(() => {
       const window = pageWindow(
-        // `mine` joins the cursor key only when set, so an existing cursor stays valid.
-        { t: "list_tasks", ws, status, kind, assignee, q, include_resolved, ...(mine ? { mine } : {}) },
+        // `mine` and `voided` join the cursor key only when set, so an existing cursor stays valid.
+        { t: "list_tasks", ws, status, kind, assignee, q, include_resolved, ...(mine ? { mine } : {}), ...(voided ? { voided } : {}) },
         { limit, cursor },
         ISSUE_PAGE_LIMITS,
       );
       const store = storeFor(ws);
       const excludeAssignees = mine ? store.otherMemberAssignees(requireMineLens(store.members(), "mine")) : undefined;
       const { items, hasMore } = store.listIssuesPage(
-        { status, kind, assignee, q, includeResolved: include_resolved, ...(excludeAssignees ? { excludeAssignees } : {}) },
+        { status, kind, assignee, q, includeResolved: include_resolved, voided, ...(excludeAssignees ? { excludeAssignees } : {}) },
         window,
       );
       // One batched query per fact for the whole page, never one per row.
@@ -1763,6 +1770,7 @@ server.registerTool(
           claim: claims.get(i.id) ?? null,
           gate: gates.get(i.id) ?? null,
           queuedBy: queued.get(i.id) ?? null,
+          ...(i.voided ? { voided: i.voided } : {}),
         })),
         nextCursor: nextCursorFor(window, items.length, hasMore),
         hasMore,

@@ -314,3 +314,27 @@ it("inherits instructions only from the home milestone even when another milesto
   ms.addMember(goal, ticket.id, { reference: true }, "sam");
   expect(a.store.instructions(ticket.id).map(rule => rule.body)).toEqual(["Home policy"]);
 });
+
+it("drops a ticket its own workspace voided, and refuses to tie anything new to it", () => {
+  const { a, goal, item, ms } = setup();
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  const kept = other.createIssue({ title: "Kept" });
+  for (const ref of [item.identifier, kept.identifier]) ms.addMember(goal, ref, {}, "sam");
+  const checkpoint = () => ms.criteriaCheck(goal).criteria[0]!;
+  a.store.updateIssue(goal, { acceptanceCriteria: ["Published"] }, "sam");
+  ms.markCriterion(goal, 1, { verdict: "met", evidence: [item.identifier] }, "sam");
+  expect(checkpoint().evidence).toMatchObject([{ status: "in_progress" }]);
+  // As its own workspace leaves it. That void could not reach the reference here.
+  other.db.prepare("UPDATE issues SET status = 'cancelled', checkout_agent = NULL, voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE id = ?").run(item.id);
+
+  const view = ms.get(goal);
+  expect(view.references?.map((row) => row.identifier)).toEqual([kept.identifier]);
+  expect(view.streams?.flatMap((stream) => stream.members)).toEqual([kept.identifier]);
+  expect(checkpoint().evidence).toMatchObject([{ status: null, holds: false }]);
+  expect(milestoneReferences(a.store.db, goal)).toHaveLength(2);
+  const second = release(a.store, "Second");
+  expect(() => ms.addMember(second, item.identifier, {}, "sam")).toThrow(/is voided in fds/);
+  // The leftover is still there to take away.
+  ms.removeMember(goal, item.id, { reference: true }, "sam");
+  expect(milestoneReferences(a.store.db, goal)).toHaveLength(1);
+});

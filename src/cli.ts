@@ -86,7 +86,7 @@ import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
 import { readConnection } from "./core/cloud/connection.js";
 import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
-import { voidedLine } from "./core/void-words.js";
+import { voidedCues, voidedLine } from "./core/void-words.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
 import { attachHolderSession } from "./core/session-identity.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
@@ -1261,11 +1261,14 @@ Tasks
               [--kind K]                epic|task|bug|chore|spike (default task),
               or whatever "staple kinds ls" shows for this workspace
               [--estimate <dur>]        record the plan-time estimate AT PLAN TIME
-  ls [--status s1,s2] [--kind k1,k2] [--assignee A] [-q text] [--all] [--mine]
+  ls [--status s1,s2] [--kind k1,k2] [--assignee A] [-q text] [--all] [--mine] [--voided]
               --mine: in a shared workspace, leave out work assigned to another
-              member (yours, unassigned and agents' stay) and say how much it hid
+              member (yours, unassigned and agents' stay) and say how much it hid;
+              --voided: the voided records instead, with who voided each, when and
+              why. Nothing else lists one, --all included; tree, board and inbox
+              take it too
   show <ref> [--comments-before N]      context with the newest 20 comments or an earlier page
-  tree [ref]                            subtask tree
+  tree [ref] [--voided]                 subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
               of each named issue, side by side, with no tree dump: every planned
               unit once (own estimate over descendants), unplanned units named,
@@ -1291,8 +1294,9 @@ Tasks
               this machine, pace, exhaustion, the work's burn and the
               probability it leaves less than the reserve at the reset;
               staple forecast --help
-  board                                 terminal kanban
-  inbox [--assignee A] [--hub] [--mine] ready vs queued vs blocked (pickup order);
+  board [--voided]                      terminal kanban
+  inbox [--assignee A] [--hub] [--mine] [--voided]
+              ready vs queued vs blocked (pickup order);
               QUEUED is work a HUMAN has to release (see Approval gates below) and
               checkout of it is refused; BLOCKED is work waiting on other WORK;
               --hub = all workspaces; --mine as for ls
@@ -1993,6 +1997,7 @@ async function main() {
           q: { type: "string", short: "q" },
           all: { type: "boolean" },
           mine: { type: "boolean" },
+          voided: { type: "boolean" },
         },
       });
       const { store } = getStore(values);
@@ -2007,6 +2012,7 @@ async function main() {
         assignee: values.assignee,
         q: values.q,
         includeResolved: values.all,
+        voided: values.voided,
       });
       const { mine: issues, hidden } = mineLens ? splitMine(mineLens, listed) : { mine: listed, hidden: [] };
       // One batched query per fact for the whole list, never one per row.
@@ -2030,7 +2036,8 @@ async function main() {
       }
       const shared = sharedLineOf(store);
       if (shared !== null) console.log(shared);
-      if (issues.length === 0) console.log("(no issues)");
+      if (issues.length === 0) console.log(values.voided ? "(nothing is voided)" : "(no issues)");
+      const cues = voidedCues(store, issues);
       for (const issue of issues) {
         const claim = claims.get(issue.id);
         console.log(
@@ -2038,7 +2045,7 @@ async function main() {
             issue,
             (claim
               ? ` · held ${formatAgo(claim.heldSeconds)} · silent ${formatAgo(claim.idleSeconds)}`
-              : "") + gateCue(gates.get(issue.id) ?? null, queued.get(issue.id) ?? null),
+              : "") + gateCue(gates.get(issue.id) ?? null, queued.get(issue.id) ?? null) + (cues.get(issue.id) ?? ""),
           ),
         );
       }
@@ -3181,26 +3188,29 @@ async function main() {
     }
 
     case "tree": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, voided: { type: "boolean" } } });
       const { store } = getStore(values);
+      const tree = store.tree(positionals[0], { voided: values.voided });
       if (values.json) {
-        outJson(store.tree(positionals[0]));
+        outJson(tree);
         break;
       }
+      const cues = values.voided ? voidedCues(store, store.listIssues({ voided: true })) : new Map<string, string>();
       const print = (nodes: ReturnType<WorkspaceStore["tree"]>, indent: string) => {
         for (const node of nodes) {
-          console.log(`${indent}${kindLine(node.issue)}`);
+          console.log(`${indent}${kindLine(node.issue, cues.get(node.issue.id) ?? "")}`);
           print(node.children as never, `${indent}  `);
         }
       };
-      print(store.tree(positionals[0]), "");
+      print(tree, "");
+      if (values.voided && cues.size === 0) console.log("(nothing is voided)");
       break;
     }
 
     case "board": {
-      const { values } = parseArgs({ args: rest, options: common });
+      const { values } = parseArgs({ args: rest, options: { ...common, voided: { type: "boolean" } } });
       const { store } = getStore(values);
-      const issues = store.listIssues({ includeResolved: true });
+      const issues = store.listIssues({ includeResolved: true, voided: values.voided });
       // Columns are the CONFIGURED statuses in configured order (STA-140). For a
       // default workspace that is the ISSUE_STATUSES order this used to hardcode.
       const columns = store.getStatuses();
@@ -3213,14 +3223,17 @@ async function main() {
         );
         break;
       }
+      const cues = voidedCues(store, issues);
+      if (values.voided && issues.length === 0) console.log("(nothing is voided)");
       for (const { id: status, category } of columns) {
         const column = issues.filter((i) => i.status === status);
+        if (column.length === 0 && values.voided) continue;
         // An empty RESOLVED column is noise on a terminal board; every other
         // empty column is information ("nothing is in review").
         if (column.length === 0 && (category === "done" || category === "cancelled")) continue;
         console.log(`\n${statusGlyph(status)} ${status.toUpperCase()} (${column.length})`);
         for (const issue of column.slice(0, 15)) {
-          console.log(`   ${issue.identifier.padEnd(9)} ${issue.title}${issue.assignee ? ` @${issue.assignee}` : ""}`);
+          console.log(`   ${issue.identifier.padEnd(9)} ${issue.title}${issue.assignee ? ` @${issue.assignee}` : ""}${cues.get(issue.id) ?? ""}`);
         }
         if (column.length > 15) console.log(`   … ${column.length - 15} more`);
       }
@@ -3230,8 +3243,11 @@ async function main() {
     case "inbox": {
       const { values } = parseArgs({
         args: rest,
-        options: { ...common, assignee: { type: "string" }, hub: { type: "boolean" }, mine: { type: "boolean" } },
+        options: { ...common, assignee: { type: "string" }, hub: { type: "boolean" }, mine: { type: "boolean" }, voided: { type: "boolean" } },
       });
+      if (values.hub && values.voided) {
+        throw new StapleError("validation", "--voided reads one workspace; it does not combine with --hub.");
+      }
       if (values.hub && values.mine) {
         throw new StapleError("validation", "--mine reads one workspace's member list; it does not combine with --hub.");
       }
@@ -3254,6 +3270,20 @@ async function main() {
       }
       const { store } = getStore(values);
       const mineLens = values.mine === true ? requireMineLens(store.members()) : null;
+      // Nothing voided is ever ready, queued or blocked: this is what would have been in here.
+      if (values.voided) {
+        const listed = store.listIssues({ voided: true, assignee: values.assignee });
+        const issues = mineLens ? splitMine(mineLens, listed).mine : listed;
+        if (values.json) {
+          outJson({ voided: issues });
+          break;
+        }
+        const cues = voidedCues(store, issues);
+        console.log("VOIDED (nobody works on these):");
+        for (const issue of issues) console.log(`  ${line(issue, cues.get(issue.id) ?? "")}`);
+        if (issues.length === 0) console.log("  (nothing is voided)");
+        break;
+      }
       const full = store.inbox(values.assignee);
       // `--mine` partitions each bucket the same way; the counts of what it left out are
       // said once, after the list, so nobody mistakes a filtered inbox for an empty one.

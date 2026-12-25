@@ -65,6 +65,18 @@ const rowOf = (machine: Machine, id: string) =>
 const reads = (machine: Machine, id: string) =>
   machine.db.prepare(`SELECT ${voidedSql(machine.db)} AS voided, ${voidConflictSql(machine.db)} AS conflict FROM issues WHERE id = ?`).get(id);
 
+/** What the readers of a machine show of a record. */
+function shownOn(machine: Machine, id: string) {
+  const { store } = machine;
+  const has = (issues: readonly { id: string }[]) => issues.some((issue) => issue.id === id);
+  return {
+    listed: has(store.listIssues({ includeResolved: true })),
+    voided: has(store.listIssues({ voided: true })),
+    tree: has(store.tree().map((node) => node.issue)),
+    queue: store.queue().effectiveQueue().rows.find((row) => row.issueId === id)?.eligibility,
+  };
+}
+
 function voidCheck(machine: Machine) {
   machine.use();
   return runDiagnostics({ dir: machine.dir }).checks.find((check) => check.id === "void-conflicts")!;
@@ -133,6 +145,7 @@ for (const fold of ["service", "tail"] as const) {
       const joined = machines.machine("joined");
       await sync(joined);
       for (const machine of [a, b, joined]) {
+        expect(made.ids.map((id) => shownOn(machine, id)), machine.label).toEqual(made.ids.map(() => ({ listed: false, voided: true, tree: false, queue: undefined })));
         for (const id of made.ids) {
           expect(rowOf(machine, id), machine.label).toMatchObject({ status: "cancelled", voided_by: VP, void_reason: "scaffolded by mistake", void_root: made.epic });
           expect(rowOf(machine, id), machine.label).toEqual(rowOf(a, id));
@@ -218,6 +231,9 @@ describe("a void one device makes while another works", () => {
     expect(reads(b, id)).toEqual({ voided: 0, conflict: 1 });
     expect(rowOf(a, id)).toMatchObject({ status: "cancelled", voided_by: VP });
     for (const machine of [a, b]) expect(listConflicts(machine.db).map((conflict) => conflict.field), machine.label).toContain("status");
+    // Every list on B still has it, so the agent working on it and whoever picks up next both see it.
+    expect(shownOn(b, id)).toEqual({ listed: true, voided: false, tree: true, queue: "claimed" });
+    expect(shownOn(a, id)).toEqual({ listed: false, voided: true, tree: false, queue: undefined });
     // Nothing tells B's readers it was voided: what the event would narrate did not happen there.
     expect(b.store.listEvents(0, 5000).filter((event) => event.kind === "issue_voided")).toEqual([]);
     // Doctor names it, on the device where the two stand side by side, whether or not the experiment is on.
@@ -309,6 +325,11 @@ describe("a void one device makes while another works", () => {
     const child = on(b, (store) => store.createIssue({ title: "Filed meanwhile", parent: epic }).id);
     await sync(a, b, a);
     for (const machine of [a, b]) expect(rowOf(machine, child), machine.label).toMatchObject({ status: "backlog", voided_at: null });
+    // Out of sight above it, the epic takes neither the ticket nor its place in the queue along.
+    for (const machine of [a, b]) {
+      expect(shownOn(machine, child), machine.label).toEqual({ listed: true, voided: false, tree: true, queue: "eligible" });
+      expect(machine.store.context(child).ancestors, machine.label).toEqual([]);
+    }
     for (const machine of [a, b]) {
       const identifier = machine.store.getIssue(child).identifier;
       expect(voidCheck(machine), machine.label).toMatchObject({ status: "warn", data: { open: [], beneath: [{ identifier, status: "backlog", parent: machine.store.getIssue(epic).identifier }] } });

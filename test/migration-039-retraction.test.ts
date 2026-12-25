@@ -123,6 +123,15 @@ describe("a sibling workspace an older build last opened", () => {
   it("still holds what it blocks, and still closes a loop through its own edge", () => {
     const { mine, sibling, blocker, blocked, last } = twoWorkspaces();
     expect(() => mine.store.checkoutIssue(blocked, "agent")).toThrow(new RegExp(blocker));
+    const hub = Hub.open();
+    try {
+      expect(hub.shownCrossLinks()).toHaveLength(2);
+      expect(hub.listHubEvents()).toEqual([]);
+      hub.db.prepare("INSERT INTO hub_events (kind, payload, created_at) VALUES ('cross_blockers_resolved', ?, ?)").run(JSON.stringify({ workspace: "mine", identifier: blocked, blockers: [blocker] }), nowIso());
+      expect(hub.listHubEvents()).toMatchObject([{ payload: { identifier: blocked, blockers: [blocker] } }]);
+    } finally {
+      hub.close();
+    }
     // blocked -> last -> first -> blocker -> blocked: only the sibling's file knows first -> blocker.
     expect(() => mine.store.setBlockedBy(last, [blocked], "agent")).toThrow(/cycle/i);
     const db = openReadOnlyDb(sibling);
