@@ -1858,7 +1858,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       started.length > 0 &&
       (
         h.store.db
-          .prepare(`SELECT EXISTS(SELECT 1 FROM issues WHERE status IN (${started.map(() => "?").join(", ")}) AND ${visibleSql(h.store.db)}) AS any`)
+          .prepare(`SELECT EXISTS(SELECT 1 FROM issues WHERE status IN (${started.map(() => "?").join(", ")})) AS any`)
           .get(...started) as { any: number }
       ).any === 1;
     const liveRunIds = (

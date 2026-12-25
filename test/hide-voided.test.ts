@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { attentionList } from "../src/core/attention.js";
 import { catchupReport } from "../src/core/catchup.js";
 import { ticketConnections } from "../src/core/coordination/connections.js";
+import { listGroupedMilestoneRuns } from "../src/core/coordination/milestone-runs.js";
 import { openDb } from "../src/core/db.js";
 import { Hub } from "../src/core/hub.js";
 import { latestEventSeq, instructionChangesSince } from "../src/core/instructions.js";
@@ -21,10 +22,12 @@ import { scopeFactsOf } from "../src/core/scoped-graph.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { subtreePullRequestsFor } from "../src/core/subtree-pull-requests.js";
 import { readUsage } from "../src/core/telemetry/read-usage.js";
+import { threadSnapshot } from "../src/core/thread-snapshot.js";
 import { ticketBranches } from "../src/core/ticket-branch.js";
 import type { Issue } from "../src/core/types.js";
 import { visibleSql } from "../src/core/visibility.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { listThread } from "../src/mcp-threads.js";
 import { inspectWorkspaceTarget } from "../src/onboarding/workspace-inspect.js";
 import { inventoryRow } from "../src/ui/workspace-routes.js";
 
@@ -265,8 +268,47 @@ describe("a ticket's context", () => {
     expect(read()).toEqual({ branch: 1, pulls: ["acme/app#1", "acme/app#2"], connected: ["Wrong"], dependents: ["Right"], catchup: 3 });
     voidedElsewhere(wrong.id);
     expect(read()).toEqual({ branch: 0, pulls: ["acme/app#2"], connected: [], dependents: ["Right"], catchup: 2 });
+    const parentOf = () => catchupReport(store, { ref: right.identifier }).entries[0]!.parent;
+    expect(parentOf()).toBe(epic.identifier);
+    voidedElsewhere(epic.id);
+    expect(parentOf()).toBeNull();
     voidedElsewhere(right.id);
     expect(read()).toMatchObject({ pulls: undefined, dependents: [] });
+  });
+});
+
+it("a conversation's cards say it was voided, and name it beside nothing else", () => {
+  const [epic, here] = [task("Epic", { kind: "epic" }), task("Here")];
+  const [child, right] = [task("Child", { parent: epic.id }), task("Right", { parent: epic.id })];
+  store.setBlockedBy(here.id, [child.id], "agent");
+  const item = { ref: { providerId: "github", host: "github.com", scopeId: "host", containerId: "R1", id: "P9", kind: "pull_request" as const }, key: "acme/app#9", url: "https://github.com/acme/app/pull/9", title: "PR 9" };
+  for (const id of [child.id, right.id]) store.externalLinks().link(id, item as never, "bot");
+  const resource = store.externalLinks().list(child.id)[0]!.resource.id;
+  const refs = [...[epic.id, here.id, child.id].map((id) => ({ kind: "issue" as const, id })), { kind: "pull_request" as const, id: resource }];
+  const read = () => {
+    const { items } = threadSnapshot(store, { kind: "list", items: refs });
+    const [onEpic, onHere, onChild, onPull] = refs.map((ref) => items.find((entry) => entry.ref.id === ref.id));
+    const listed = listThread(store, { refs: [child.identifier, "https://github.com/acme/app/pull/9"] }).items;
+    return {
+      children: titles(onEpic!.children?.items ?? []),
+      count: onEpic!.children?.count,
+      blockedBy: onHere!.blockedBy.identifiers,
+      child: onChild!.missing?.message ?? onChild!.issue!.title,
+      linkedTo: onPull!.pullRequest!.linkedTo,
+      listed: listed.map((entry) => entry.key ?? entry.title ?? entry.available),
+      ticket: listed.at(-1)!.ticket,
+    };
+  };
+  expect(read()).toEqual({ children: ["Child", "Right"], count: 2, blockedBy: [child.identifier], child: "Child", linkedTo: [child.identifier, right.identifier], listed: ["Child", "acme/app#9"], ticket: child.identifier });
+  voidedElsewhere(child.id);
+  expect(read()).toEqual({
+    children: ["Right"],
+    count: 1,
+    blockedBy: [],
+    child: `${child.identifier} was voided: it should never have existed. Drop what you read of it.`,
+    linkedTo: [right.identifier],
+    listed: [false, "acme/app#9"],
+    ticket: right.identifier,
   });
 });
 
@@ -436,6 +478,22 @@ describe("milestones and runs", () => {
     expect(parentOf()).not.toBeNull();
     voidedElsewhere(beneath.parentId!);
     expect(parentOf()).toBeNull();
+  });
+
+  it("a milestone's autopilot counts none among its members, nor one under a member", () => {
+    const { milestone } = store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string; identifier: string } };
+    const epic = task("Epic", { kind: "epic" });
+    const [deep, alone] = [task("Deep", { parent: epic.id }), task("Alone")];
+    task("Left", { parent: epic.id });
+    for (const id of [epic.id, alone.id]) store.milestones().addMember(milestone.id, id, {}, "alice");
+    // Two make a group.
+    for (const actor of ["bot", "other"]) store.runs().start({ actor, scope: milestone.identifier });
+    const total = () => listGroupedMilestoneRuns(null, [{ slug: "test", store }])[0]!.tiles.total;
+    expect(total()).toBe(3);
+    voidedElsewhere(deep.id);
+    expect(total()).toBe(2);
+    voidedElsewhere(alone.id);
+    expect(total()).toBe(1);
   });
 
   it("a run finds nothing left in a scope whose work is voided, and starts over none", () => {
