@@ -50,6 +50,7 @@
  * `beginBootstrap` and never touches the counter itself, and
  * `test/cloud-backup-restore.test.ts` pins that.
  */
+import { withCachedProtocol } from "./worker-status.js";
 import type { DatabaseSync } from "node:sqlite";
 import { StapleError, errorEnvelope, type ErrorEnvelope } from "../types.js";
 import { WORKSPACE_SCHEMA_VERSION } from "../schema.js";
@@ -162,14 +163,16 @@ export async function setBackupConsent(
   };
 
   if (enabled) {
-    await setRemoteBackupConsent(parseEndpoint(connection.endpoint), call, options);
+    const endpoint = parseEndpoint(connection.endpoint);
+    await setRemoteBackupConsent(endpoint, call, withCachedProtocol(home, endpoint, options));
     setConsent(home, repositoryId, { backup: true });
     return { enabled: true, serverAcknowledged: true, warning: null, warningCode: null };
   }
 
   setConsent(home, repositoryId, { backup: false });
   try {
-    await setRemoteBackupConsent(parseEndpoint(connection.endpoint), call, options);
+    const endpoint = parseEndpoint(connection.endpoint);
+    await setRemoteBackupConsent(endpoint, call, withCachedProtocol(home, endpoint, options));
     return { enabled: false, serverAcknowledged: true, warning: null, warningCode: null };
   } catch (error) {
     return {
@@ -196,10 +199,11 @@ export async function createBackup(
   const connection = requireConnection(home, repositoryId);
   requireBackupConsent(connection);
   const { token } = requireSession(home, repositoryId, options);
+  const endpoint = parseEndpoint(connection.endpoint);
   const result = await createRemoteBackup(
-    parseEndpoint(connection.endpoint),
+    endpoint,
     { repositoryId, token, deviceId: connection.deviceId, label },
-    options,
+    withCachedProtocol(home, endpoint, options),
   );
   return result.backup;
 }
@@ -213,10 +217,11 @@ export async function listBackups(
   const connection = requireConnection(home, repositoryId);
   requireBackupConsent(connection);
   const { token } = requireSession(home, repositoryId, options);
+  const endpoint = parseEndpoint(connection.endpoint);
   const result = await listRemoteBackups(
-    parseEndpoint(connection.endpoint),
+    endpoint,
     { repositoryId, token, deviceId: connection.deviceId },
-    options,
+    withCachedProtocol(home, endpoint, options),
   );
   return result.backups;
 }
@@ -231,10 +236,11 @@ export async function deleteBackup(
   const connection = requireConnection(home, repositoryId);
   requireBackupConsent(connection);
   const { token } = requireSession(home, repositoryId, options);
+  const endpoint = parseEndpoint(connection.endpoint);
   await deleteRemoteBackup(
-    parseEndpoint(connection.endpoint),
+    endpoint,
     { repositoryId, token, deviceId: connection.deviceId, backupId },
-    options,
+    withCachedProtocol(home, endpoint, options),
   );
 }
 
@@ -308,7 +314,8 @@ export async function restoreFromBackup(
   const endpoint = parseEndpoint(connection.endpoint);
   const call = { repositoryId, token, deviceId: connection.deviceId, backupId };
 
-  const listed = await listRemoteBackups(endpoint, call, options);
+  const request = withCachedProtocol(home, endpoint, options);
+  const listed = await listRemoteBackups(endpoint, call, request);
   const backup = listed.backups.find((candidate) => candidate.backupId === backupId);
   if (!backup) {
     throw new StapleError(
@@ -336,7 +343,7 @@ export async function restoreFromBackup(
     const progress = await advanceRemoteRestore(
       endpoint,
       { ...call, restoreId, actor: options.actor ?? null },
-      options,
+      request,
     );
     turns += 1;
     restoreId = progress.restoreId;

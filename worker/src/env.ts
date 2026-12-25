@@ -28,6 +28,7 @@ export interface Env {
    * correctness, because the server enforces whatever it advertises.
    */
   PLAN?: string;
+  WORKER_COMMIT?: string;
 
   SYNC_LIMITER?: RateLimiter;
 

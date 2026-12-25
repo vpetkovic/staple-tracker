@@ -430,6 +430,26 @@ describe("sync: the refusals a sync meets in use", () => {
     expect(await fromCli(s, "cloud", "sync")).toEqual(expectedCli("conflict"));
   });
 
+  it.each(["Needs newer entities", "Needs newer entities."])("punctuates the remedy when requiredProtocol alone exceeds this build: %s", async message => {
+    const s = scenario("newentity");
+    const fetchImpl = async () => Response.json({ code: "protocol_unsupported", message, min: 1,
+      max: CLIENT_PROTOCOL + 1, requiredProtocol: CLIENT_PROTOCOL + 1 }, { status: 426 });
+    await expect(fetchDevices(s.home, s.repositoryId, { fetchImpl })).rejects.toMatchObject({
+      message: "Needs newer entities. Upgrade Staple on this computer to sync.",
+      detail: { serverMessage: message, clientProtocol: CLIENT_PROTOCOL },
+    });
+  });
+
+  it("asks a stale session to renegotiate when a rolling deployment now supports the required version", async () => {
+    const s = scenario("rollout");
+    const fetchImpl = async () => Response.json({ code: "protocol_unsupported", message: "Verdict requires 6",
+      min: 1, max: 6, requiredProtocol: 6 }, { status: 426 });
+    await expect(fetchDevices(s.home, s.repositoryId, { fetchImpl, protocol: 5 })).rejects.toMatchObject({
+      code: "protocol_unsupported", message: "Your sync service upgraded mid-sync; retry sync to renegotiate.",
+      detail: { staleSession: true, max: 6, requiredProtocol: 6, clientProtocol: 6, serverMessage: "Verdict requires 6" },
+    });
+  });
+
   it("a service that no longer speaks this protocol is `protocol_unsupported`, exit 18", async () => {
     const protocol = { min: CLIENT_PROTOCOL + 1, max: CLIENT_PROTOCOL + 2 };
     const s = scenario("protocol", { server: { protocol } });

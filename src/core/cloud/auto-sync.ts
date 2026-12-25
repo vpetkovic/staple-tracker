@@ -346,7 +346,8 @@ export class AutoSyncScheduler {
           ? { status: "timeout", ms }
           : { status: "cancelled", ms };
       // Another attempt cannot repair a version mismatch. Allow time for an upgrade.
-      const incompatible = stopped.status === "failed" &&
+      const staleSession = (error as { detail?: { staleSession?: boolean } } | null)?.detail?.staleSession === true;
+      const incompatible = stopped.status === "failed" && !staleSession &&
         (stopped.code === "protocol_unsupported" || stopped.code === "schema_ahead");
       const asked = incompatible ? AUTO_SYNC_BACKOFF_CAP_MS : retryAfterFrom(error, this.now());
 

@@ -323,6 +323,27 @@ it("installs despite a missing skill, restarts after cutover and tolerates corru
   expect(readUpdateLock(home)).toBeNull();
 });
 
+it("keeps concurrent observations for distinct origins and ignores corrupt and temporary files", async () => {
+  const home = scratch();
+  const origins = Array.from({ length: 12 }, (_, i) => "https://worker-" + i + ".invalid");
+  const writer = `
+    import { rememberWorkerStatus } from "./src/core/cloud/worker-status.ts";
+    const [home, ...origins] = process.argv.slice(1);
+    for (const origin of origins) rememberWorkerStatus(home, origin, { protocol: { min: 1, max: 5 }, foldVersion: 2 });
+  `;
+  await Promise.all([0, 1, 2, 3].map(async index => {
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", writer, home,
+      ...origins.filter((_, i) => i % 4 === index)], { stdio: "inherit" });
+    expect((await once(child, "exit"))[0]).toBe(0);
+  }));
+  const dir = join(home, "updates", "worker-status");
+  writeFileSync(join(dir, "0".repeat(24) + ".json"), "{");
+  writeFileSync(join(dir, ".pending.tmp"), "{}");
+  const observed = readWorkerStatus(home);
+  expect(Object.keys(observed).sort()).toEqual(origins.sort());
+  for (const origin of origins) expect(observed[origin]).toMatchObject({ origin, protocolMax: 5, foldVersion: 2 });
+});
+
 it("shares observations only across the same origin, with explicit status taking priority and no preflight traffic", async () => {
   const home = scratch(), options = installed(home);
   const endpoint = parseEndpoint("https://WORKER.invalid:443/");
@@ -347,7 +368,8 @@ it("shares observations only across the same origin, with explicit status taking
     { repositoryId: "other", protocol: 4, workerProtocolMin: 6, missing: ["members", "fleet", "blobs"] },
   ]));
   expect(plan.warnings.some(w => w.startsWith("one "))).toBe(false);
-  writeFileSync(join(home, "updates", "worker-status.json"), "{");
+  const key = createHash("sha256").update(endpoint.origin).digest("hex").slice(0, 24);
+  writeFileSync(join(home, "updates", "worker-status", key + ".json"), "{");
   expect(computeUpdatePreflight({ ...options, release }).workers.every(w => w.protocol === 4)).toBe(true);
   expect(network).not.toHaveBeenCalled();
 });

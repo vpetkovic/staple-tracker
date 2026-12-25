@@ -7,6 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { acquireClaim } from "../src/core/cloud/lease.js";
+import { fetchDevices } from "../src/core/cloud/connect.js";
+import { syncRepository, type SyncOptions } from "../src/core/cloud/sync.js";
+import { WORKER_FOLD_VERSION } from "../src/core/cloud/protocol.js";
 import { applyToDatabase } from "../src/core/cloud/apply.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { editSource } from "../src/core/sources.js";
@@ -171,9 +175,57 @@ describe("an older protocol", () => {
     }
   }, 60_000);
 
+  it.each([null, 1])("refuses a legacy protocol-5 fold (%s) before sending even an issue", async foldVersion => {
+    const repo = randomUUID();
+    const server = new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 5 }, foldVersion });
+    fleet = new Fleet(server, repo);
+    const a = fleet.machine("a");
+    a.store.createIssue({ title: "Needs the current fold" });
+    await expect(a.sync()).rejects.toMatchObject({
+      message: expect.stringContaining("Deploy a newer Worker on your sync service first."),
+      detail: { cloudCode: "protocol_unsupported", min: 1, max: 5, requiredFoldVersion: 2, foldVersion: foldVersion ?? 0, clientProtocol: 6 },
+    });
+    expect(server.calls).toEqual(["GET /v1/capabilities"]);
+  });
+
+  it("rechecks the queue after a first-sync seed discovers a verdict", async () => {
+    const repo = randomUUID();
+    const server = new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 5 }, foldVersion: WORKER_FOLD_VERSION });
+    fleet = new Fleet(server, repo);
+    const a = fleet.machine("a");
+    a.store.setSetting("labs.coordination", true, "sam", { via: "settings" });
+    const consumer = a.store.createIssue({ title: "Consumer" });
+    const source = a.store.createIssue({ title: "Source" });
+    recordVerdict(a.store, { consumer: consumer.id, source: { repositoryId: repo, issueId: source.id,
+      identifier: source.identifier }, kind: "assessing" }, "alex");
+    // The local row predates journalling. Only the seed can put it back in the outbox.
+    a.db.exec("DELETE FROM sync_outbox WHERE entity = 'verdict'");
+    await expect(a.sync()).rejects.toMatchObject({
+      detail: { cloudCode: "protocol_unsupported", requiredProtocol: 6, entity: "verdict" },
+    });
+    expect(server.calls.some(call => call.endsWith("/snapshot"))).toBe(true);
+    expect(server.calls.every(call => call.startsWith("GET "))).toBe(true);
+  });
+
+  it("reuses the negotiated protocol for claims and devices without another probe or mutating sync options", async () => {
+    const repo = randomUUID();
+    const server = new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 5 }, foldVersion: WORKER_FOLD_VERSION });
+    fleet = new Fleet(server, repo);
+    const a = fleet.machine("a");
+    const issue = a.store.createIssue({ title: "Claim" });
+    const options: SyncOptions = { home: a.home, fetchImpl: server.fetch };
+    await syncRepository(a.db, repo, options);
+    expect(options.protocol).toBeUndefined();
+    server.calls.length = 0;
+    expect(await acquireClaim(a.store, repo, issue.id, "sam", options)).toMatchObject({ scope: "lease" });
+    expect(await fetchDevices(a.home, repo, options)).toHaveLength(1);
+    expect(server.calls).toHaveLength(2);
+    await expect(fetchDevices(a.home, repo, { ...options, protocol: 6 })).rejects.toMatchObject({ code: "protocol_unsupported" });
+  });
+
   it("syncs compatible work with a protocol-5 Worker and holds the entire queue once a verdict is pending", async () => {
     const repo = randomUUID();
-    const server = new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 5 }, maxBatchSize: 1 });
+    const server = new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 5 }, foldVersion: WORKER_FOLD_VERSION, maxBatchSize: 1 });
     fleet = new Fleet(server, repo);
     const a = fleet.machine("a");
     a.store.setSetting("labs.coordination", true, "sam", { via: "settings" });

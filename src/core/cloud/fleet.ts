@@ -169,7 +169,7 @@ async function contact(home: string, connection: CloudConnection, { fetchImpl, t
   if (scopeOf(active) !== scopeOf(connection)) return disconnected;
   let capabilities: Capabilities;
   try {
-    capabilities = await fetchCapabilities(endpoint, { ...options, home, protocol: 1 });
+    capabilities = await fetchCapabilities(endpoint, { ...options, home });
   } catch (error) {
     if (cloudCodeOf(error) === "protocol_unsupported") return unsupported;
     throw error;

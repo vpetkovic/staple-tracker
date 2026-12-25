@@ -23,6 +23,7 @@
  *  - **The round trip is property-style over generated registries**, not one fixture,
  *    and it goes through the fake's real fold rather than a local re-implementation.
  */
+import { readWorkerStatus } from "../src/core/cloud/worker-status.js";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1122,6 +1123,7 @@ describe("a workspace initialised the ordinary way is publishable", () => {
       expect(hub.list().map((r) => r.repositoryId)).toEqual([identity]);
 
       const report = await publishRegistry(hub, home, { fetchImpl: server.fetch });
+      expect(readWorkerStatus(home)[ENDPOINT]).toMatchObject({ protocolMin: 1, protocolMax: 6 });
       expect(report.unpublishable).toEqual([]);
       expect(report.published).toBe(1);
       expect(report.applied).toBe(1);

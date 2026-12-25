@@ -37,7 +37,7 @@
 import { StapleError } from "../types.js";
 import { endpointUrl, type CloudEndpoint } from "./endpoint.js";
 import { cloudCodeOf, cloudError, isCloudErrorCode } from "./errors.js";
-import { CLIENT_PROTOCOL } from "./protocol.js";
+import { CLIENT_PROTOCOL, MIN_WORKER_FOLD_VERSION } from "./protocol.js";
 import { rememberWorkerStatus } from "./worker-status.js";
 
 export { CLIENT_PROTOCOL };
@@ -47,6 +47,8 @@ export const DEFAULT_TIMEOUT_MS = 15_000;
 
 export interface Capabilities {
   protocol: { min: number; max: number };
+  readonly foldVersion?: number;
+  readonly commit?: string;
   maxBatchSize: number;
   maxOpBytes: number;
   maxPullLimit: number;
@@ -355,12 +357,17 @@ async function request<T>(call: Call): Promise<T> {
     }
     // A rolling deployment can change the range between discovery and an authenticated request.
     if (code === "protocol_unsupported") {
+      const requested = call.protocol ?? CLIENT_PROTOCOL;
+      if (typeof body.max === "number" && body.max >= CLIENT_PROTOCOL && requested < CLIENT_PROTOCOL) {
+        throw cloudError(code, "Your sync service upgraded mid-sync; retry sync to renegotiate.",
+          { ...detail, staleSession: true, clientProtocol: CLIENT_PROTOCOL, serverMessage: message });
+      }
       const clientBehind = (typeof body.min === "number" && body.min > CLIENT_PROTOCOL) ||
         (typeof body.requiredProtocol === "number" && body.requiredProtocol > CLIENT_PROTOCOL);
-      const workerBehind = typeof body.max === "number" && body.max < (call.protocol ?? CLIENT_PROTOCOL);
+      const workerBehind = typeof body.max === "number" && body.max < requested;
       if (clientBehind || workerBehind) {
         const remedy = clientBehind ? "Upgrade Staple on this computer to sync." : "Deploy a newer Worker on your sync service first.";
-        throw cloudError(code, message + " " + remedy, { ...detail, clientProtocol: CLIENT_PROTOCOL, serverMessage: message });
+        throw cloudError(code, message.replace(/\.?$/, ".") + " " + remedy, { ...detail, clientProtocol: CLIENT_PROTOCOL, serverMessage: message });
       }
     }
     throw cloudError(code, message, detail);
@@ -390,17 +397,25 @@ export async function fetchCapabilities(
 ): Promise<Capabilities> {
   // Older Workers negotiate even on discovery and interpret an absent header as their minimum.
   const capabilities = await request<Capabilities>({
-    ...options, endpoint, path: "/v1/capabilities", method: "GET", protocol: options.protocol ?? null,
+    ...options, endpoint, path: "/v1/capabilities", method: "GET", protocol: null,
   });
   if (options.home) rememberWorkerStatus(options.home, endpoint.origin, capabilities);
   return capabilities;
 }
 
-export function sessionProtocol({ protocol: { min, max } }: Capabilities): number {
+export function sessionProtocol(capabilities: Capabilities): number {
+  const { min, max } = capabilities.protocol;
   if (CLIENT_PROTOCOL < min) {
     throw cloudError("protocol_unsupported",
       `Your sync service requires protocol ${min} or later. Upgrade Staple on this computer to sync.`,
       { min, max, clientProtocol: CLIENT_PROTOCOL });
+  }
+  // Protocol 6 Workers already folded milestone context before advertising foldVersion.
+  const foldVersion = capabilities.foldVersion ?? 0;
+  if (max < CLIENT_PROTOCOL && foldVersion < MIN_WORKER_FOLD_VERSION) {
+    throw cloudError("protocol_unsupported",
+      "Your sync service's Worker uses older fold semantics than this build. Deploy a newer Worker on your sync service first.",
+      { min, max, requiredFoldVersion: MIN_WORKER_FOLD_VERSION, foldVersion, clientProtocol: CLIENT_PROTOCOL });
   }
   return Math.min(CLIENT_PROTOCOL, max);
 }

@@ -636,6 +636,12 @@ describe("the last failure, kept on the clock", () => {
     });
   });
 
+  it("retries a stale session on the normal first backoff", async () => {
+    const start = clock;
+    await fail(failing(cloudError("protocol_unsupported", "retry sync", { staleSession: true })));
+    expect(clock - start).toBe(autoSyncBackoffMs(1, () => 0.5) + 1);
+  });
+
   it.each(["protocol_unsupported", "schema_ahead"] as const)("waits for an upgrade after %s", async code => {
     const start = clock;
     await fail(failing(cloudError(code, "upgrade required")));

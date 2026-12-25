@@ -2,6 +2,14 @@
 export const CLIENT_PROTOCOL = 6;
 
 /**
+ * Bump WORKER_FOLD_VERSION when folding changes without a new entity kind.
+ * Raise MIN_WORKER_FOLD_VERSION when clients need those semantics to negotiate down.
+ * Version 2 folds milestone streamContext and foldFields.
+ */
+export const WORKER_FOLD_VERSION = 2;
+export const MIN_WORKER_FOLD_VERSION = 2;
+
+/**
  * The vocabulary from design/sync.md, PER PROTOCOL VERSION.
  *
  * This used to be one set with the comment *"additive within a protocol version"*.

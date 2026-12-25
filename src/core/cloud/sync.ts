@@ -554,7 +554,8 @@ async function syncRepositoryOnce(
   const store = new WorkspaceStore(db, "", "");
   store.plan().upgradeRecords();
 
-  // One private options object keeps the negotiated version and retry budget across every leg.
+  // Check fold compatibility before any push, even when all queued entity kinds fit.
+  // A seed or reconciliation can add more work, so pushPending checks the queue again.
   const capabilities = await attempt(() => fetchCapabilities(session.endpoint, options), options);
   options.protocol = sessionProtocol(capabilities);
   checkPendingProtocol(db, capabilities);

@@ -6,6 +6,7 @@
  * paid number fails permanently on the free one.
  */
 
+import { WORKER_FOLD_VERSION } from "../../src/core/cloud/protocol.js";
 import { ORPHAN_END_REASONS } from "../../src/core/cloud/attempt-ends.js";
 import type { Env, Plan } from "./env.js";
 
@@ -35,7 +36,7 @@ import type { Env, Plan } from "./env.js";
  * inside a transaction, to the request boundary, with the remedy in the response.
  *
  * The hub registry declares 2. Workspace sync negotiates down to the service's
- * ceiling when every pending entity fits, including on protocol-1 Workers.
+ * ceiling when the fold is compatible and every pending entity fits.
  */
 /**
  * Protocol 3 adds the execution attempts (`attempt`, `attemptTransition` —
@@ -122,6 +123,8 @@ export function planOf(env: Env): Plan {
 
 export interface Capabilities {
   protocol: { min: number; max: number };
+  foldVersion: number;
+  commit?: string;
   maxBatchSize: number;
   maxOpBytes: number;
   maxPullLimit: number;
@@ -158,6 +161,8 @@ export interface Capabilities {
 export function capabilities(env: Env): Capabilities {
   return {
     protocol: { min: PROTOCOL_MIN, max: PROTOCOL_MAX },
+    foldVersion: WORKER_FOLD_VERSION,
+    ...(env.WORKER_COMMIT && /^[0-9a-f]{40}$/i.test(env.WORKER_COMMIT) ? { commit: env.WORKER_COMMIT.toLowerCase() } : {}),
     maxBatchSize: maxBatchSize(planOf(env)),
     maxOpBytes: MAX_OP_BYTES,
     maxPullLimit: MAX_PULL_LIMIT,

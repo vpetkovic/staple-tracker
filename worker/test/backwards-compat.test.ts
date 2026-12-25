@@ -1,7 +1,7 @@
-import { CLIENT_PROTOCOL } from "../../src/core/cloud/protocol.js";
+import { CLIENT_PROTOCOL, WORKER_FOLD_VERSION } from "../../src/core/cloud/protocol.js";
 import { env } from "cloudflare:test";
 import { expect, it } from "vitest";
-import { PROTOCOL_MAX, PROTOCOL_MIN } from "../src/limits.js";
+import { capabilities, PROTOCOL_MAX, PROTOCOL_MIN } from "../src/limits.js";
 import { REPO, call, envelope, expectError, jsonOf, seedRepo } from "./helpers.js";
 
 const tiers = ["issue", "registration", "attempt", "attachment", "externalResource", "verdict"];
@@ -13,10 +13,16 @@ it("keeps every historical protocol available", () => {
   expect(tiers).toHaveLength(PROTOCOL_MAX);
 });
 
+it("advertises only valid release commits in lowercase", () => {
+  expect(capabilities(env)).not.toHaveProperty("commit");
+  expect(capabilities({ ...env, WORKER_COMMIT: "invalid" })).not.toHaveProperty("commit");
+  expect(capabilities({ ...env, WORKER_COMMIT: "A".repeat(40) }).commit).toBe("a".repeat(40));
+});
+
 it.each([null, 1, PROTOCOL_MAX, 99])("discovers capabilities before negotiating %s", async protocol => {
   const response = await call("/v1/capabilities", { protocol });
   expect(response.status).toBe(200);
-  expect(await jsonOf(response)).toMatchObject({ protocol: { min: 1, max: PROTOCOL_MAX }, members: true, fleet: true });
+  expect(await jsonOf(response)).toMatchObject({ protocol: { min: 1, max: PROTOCOL_MAX }, foldVersion: WORKER_FOLD_VERSION, members: true, fleet: true });
   expect((await call("/v1/capabilities", { method: "POST", protocol })).status).toBe(400);
 });
 
@@ -70,19 +76,38 @@ it.each(tiers.map((entity, i) => ({ entity, protocol: i + 1 })))(
   },
 );
 
-// Keep identifiers as tokens so SQLite's optional COLUMN keyword and quoted names are covered.
+// Keep quoted identifiers distinct from SQL keywords and compare names across the entire migration.
 function destructive(sql: string) {
-  const code = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\[[^\]]*\]/g,
-    token => token.startsWith("--") || token.startsWith("/*") ? " " : " identifier ");
-  return /\bDROP\b|\bALTER\s+TABLE\b[^;]*\bRENAME\b/i.test(code);
+  const quoted: string[] = [];
+  const code = sql.toLowerCase().replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\[[^\]]*\]/g,
+    token => {
+      if (token.startsWith("--") || token.startsWith("/*")) return " ";
+      quoted.push(token.slice(1, -1));
+      return " @" + (quoted.length - 1) + " ";
+    });
+  const name = (token: string) => token.startsWith("@") ? quoted[Number(token.slice(1))]! : token;
+  if (/\bdrop\b|\balter\s+table\b[^;]*\brename\b/.test(code)) return true;
+  for (const match of code.matchAll(/\bdelete\s+from\s+(?:[\w@]+\s*\.\s*)?([\w@]+)/g)) {
+    if (!["fold_versions", "fold_marks"].includes(name(match[1]!))) return true;
+  }
+  const created = new Set(Array.from(code.matchAll(/\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?([\w@]+)/g),
+    match => name(match[1]!)));
+  for (const match of code.matchAll(/\bcreate\s+unique\s+index\b[^;]*?\bon\s+([\w@]+)/g)) {
+    if (!created.has(name(match[1]!))) return true;
+  }
+  return false;
 }
 
 it("keeps D1 schema changes additive while old isolates drain", () => {
-  expect(env.TEST_MIGRATIONS.length).toBeGreaterThan(0);
+  expect(env.TEST_MIGRATIONS.length).toBeGreaterThanOrEqual(11);
   for (const { name, queries } of env.TEST_MIGRATIONS) {
-    for (const sql of queries) expect(destructive(sql), name + ": " + sql).toBe(false);
+    expect(destructive(queries.join(";\n")), name).toBe(false);
   }
   expect(destructive("/* DROP TABLE t */ SELECT 'it''s DROP COLUMN', \"drop\" -- RENAME TO")).toBe(false);
   for (const sql of ["DROP /* old */ TABLE t", "ALTER TABLE t DROP COLUMN x", "ALTER TABLE t RENAME COLUMN x TO y",
-    "ALTER TABLE t RENAME TO u", "ALTER TABLE t RENAME x TO y"]) expect(destructive(sql)).toBe(true);
+    "ALTER TABLE t RENAME TO u", "ALTER TABLE t RENAME x TO y", "DELETE FROM ops;", "DELETE FROM [ops];",
+    "CREATE UNIQUE INDEX idx ON ops(actor);", 'CREATE UNIQUE INDEX IF NOT EXISTS "idx" ON "ops"(actor);',
+  ]) expect(destructive(sql), sql).toBe(true);
+  expect(destructive('CREATE TABLE IF NOT EXISTS "fresh" (id); CREATE UNIQUE INDEX idx ON fresh(id);')).toBe(false);
+  expect(destructive("DELETE FROM fold_versions; DELETE FROM fold_marks;")).toBe(false);
 });

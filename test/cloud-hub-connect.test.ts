@@ -92,6 +92,7 @@ interface Recorded {
 
 const CAPABILITIES = {
   protocol: { min: 1, max: 1 },
+  foldVersion: 2,
   maxBatchSize: 25,
   maxOpBytes: 524288,
   maxPullLimit: 500,
