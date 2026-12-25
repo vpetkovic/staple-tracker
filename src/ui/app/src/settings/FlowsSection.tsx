@@ -22,8 +22,8 @@ import type { FlowSettingChoices } from "../../../../core/flow-settings";
 import { fieldWords, valueWords } from "./field-copy";
 import { Choice, ResetButton, UnsavedFooter } from "./FieldsForm";
 import {
-  flowLabel, flowsHref, hasOwnFlows, kindRow, newFlowProblem, publishersProblem, refusedRow, sameSetting, tidied, typedNames, withChosen, withFloorGate, withKindFlow,
-  withNewFlowValue, type FlowChoice, type FlowsByKind, type GateFloor, type NewFlowField,
+  alwaysOn, floorGates, flowLabel, flowsHref, goneKinds, hasOwnFlows, isDrawn, kindRow, namesIn, newFlowProblem, publishersProblem, refusedRow, sameSetting, saysOfNewFlow,
+  withChosen, withFloorGate, withKindFlow, type FlowChoice, type FlowsByKind, type GateFloor, type NewFlowField,
 } from "./flows-settings";
 import { fieldsDraftOps, isFieldsDraftDirty, isResettable, resetField, setFieldValue, shownValue, type FieldsDraft } from "./form/fields-draft";
 import { actionBarState, parseFieldInput, sameValue, snapshotSignature } from "./form/form-model";
@@ -85,23 +85,38 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
     served: NO_DRAFT,
     signature: snapshotSignature(definitions.map(({ key }) => served(key) ?? null)),
     isDirty: isFieldsDraftDirty,
-    write: (next) => write(tidied(fieldsDraftOps(next, definitions))),
+    write: (next) => write(fieldsDraftOps(next, definitions)),
     onDirtyChange,
   });
   const locked = draft.status === "pending";
   const definitionOf = (key: string) => definitions.find((definition) => definition.key === key)!;
   const read = <T,>(key: string) => shownValue(draft.value, definitionOf(key), served(key)) as T;
+  /** Task types that went while a flow was being chosen for them. Said until the next change. */
+  const [dropped, setDropped] = useState<readonly string[]>([]);
   /** A value back at its default is a reset, so nothing is left stored for it. */
-  const set = (key: string, value: unknown) => {
+  const put = (key: string, value: unknown) => {
     const definition = definitionOf(key);
     const held = served(key)?.value ?? definition.default;
     const back = !sameSetting(value, held) && sameSetting(value, definition.default);
     draft.set(back ? resetField(draft.value, definition, served(key)) : setFieldValue(draft.value, definition, served(key), sameSetting(value, held) ? held : value));
   };
+  const set = (key: string, value: unknown) => {
+    setDropped([]);
+    put(key, value);
+  };
 
   const byKind = read<FlowsByKind>("flows.byKind");
   const workspaceFlow = read<string>("flows.default");
   /** Every flow offered since the page opened: one chosen here may be removed before it is saved. */
+  const heldByKind = (served("flows.byKind")?.value ?? {}) as FlowsByKind;
+  const gone = goneKinds(byKind, heldByKind, settings.kinds);
+  useEffect(() => {
+    // One save is one batch: a type that is not there would refuse every other change with it.
+    if (locked || gone.length === 0) return;
+    setDropped((before) => [...new Set([...before, ...gone])]);
+    put("flows.byKind", gone.reduce((left, kind) => withKindFlow(left, kind, null), byKind));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locked, gone.join()]);
   const seen = useRef(new Map<string, FlowChoice>()).current;
   for (const flow of offered.flows) seen.set(flow.flowId, flow);
   const choices = { ...offered, flows: withChosen(offered.flows, [workspaceFlow, ...Object.values(byKind)], seen) };
@@ -109,10 +124,12 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
   const newFlow = read<Readonly<Record<string, unknown>>>("flows.defaultsForNew");
   const publishers = read<readonly string[]>("flows.publishers");
 
-  /** With nothing of its own said, a new flow starts as the default says. */
+  /** Judged and saved by what it says beyond the defaults: a value stored in full is the same one. */
   const setNewFlow = (field: NewFlowField, value: unknown) => {
-    const next = withNewFlowValue(newFlow, field, value);
-    set("flows.defaultsForNew", Object.keys(next).length > 0 ? next : definitionOf("flows.defaultsForNew").default);
+    const { default: unset } = definitionOf("flows.defaultsForNew");
+    const held = (served("flows.defaultsForNew")?.value ?? unset) as Readonly<Record<string, unknown>>;
+    const next = saysOfNewFlow(choices.newFlow, { ...newFlow, [field.key]: value });
+    set("flows.defaultsForNew", sameSetting(next, saysOfNewFlow(choices.newFlow, held)) ? held : Object.keys(next).length > 0 ? next : unset);
   };
   const newFlowValue = (field: NewFlowField) => newFlow[field.key] ?? field.default;
   const problems: Record<string, string | null> = Object.fromEntries([
@@ -120,8 +137,10 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
     ["flows.publishers", publishersProblem(publishers)],
   ]);
   const blocked = draft.conflict || Object.values(problems).some((problem) => problem !== null);
-  const refused = draft.refusal
-    && refusedRow(draft.refusal.message, fieldsDraftOps(draft.value, definitions), choices, { byKind: (served("flows.byKind")?.value ?? {}) as FlowsByKind });
+  const refusedAt = draft.refusal && refusedRow(draft.refusal.message, fieldsDraftOps(draft.value, definitions), choices, { byKind: heldByKind });
+  const kinds = settings.kinds.filter(({ id }) => !choices.flowlessKinds.includes(id));
+  /** Only a row on the page can say why; else the page does. */
+  const refused = refusedAt !== null && isDrawn(refusedAt, hasOwnFlows(choices.flows) ? kinds : null) ? refusedAt : null;
   const errorOf = (row: string) => problems[row] ?? (draft.refusal && refused === row ? draft.refusal.message : null);
 
   /** Who saved a value, until it is edited here. */
@@ -146,13 +165,17 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
   const passedOver = (flowId: string | undefined, next: string) => (choices.flows.some((flow) => flow.flowId === flowId && flow.reason) ? `Tickets follow ${next} until you choose another.` : undefined);
   const href = flowsHref(ws);
   const openFlows = href ? <a href={href} className={LINK}>Open Flows</a> : undefined;
-  const always = choices.stages.filter(({ gates }) => gates.some((gate) => gate.always));
   const reviews = definitionOf("flows.unverifiedSessions");
 
   return (
     <div data-settings-flows="" className="space-y-6">
       {draft.conflict ? <ConflictBanner what="settings" onReload={draft.cancel} onKeep={draft.keep} /> : null}
       {draft.refusal && !refused ? <Notice tone="danger">{draft.refusal.message}</Notice> : null}
+      {dropped.length > 0 ? (
+        <Notice tone="warn" icon={AlertTriangle} data-flow-settings-dropped={dropped.join(" ")}>
+          {listed(dropped.map((kind) => `"${kind}"`))} {dropped.length === 1 ? "is no longer a task type here. The flow you chose for it was" : "are no longer task types here. The flows you chose for them were"} left out.
+        </Notice>
+      ) : null}
 
       <PageGroup title="Which flow applies" data-flow-settings="applies" action={hasOwnFlows(choices.flows) ? openFlows : undefined}>
         {hasOwnFlows(choices.flows) ? (
@@ -161,7 +184,7 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
               {row("flows.default", (aria) => (
                 <Menu aria={aria} value={workspaceFlow} disabled={locked} options={flowOptions(workspaceFlow)} onChange={(next) => set("flows.default", next)} />
               ), { note: passedOver(workspaceFlow, "Staple default") })}
-              {settings.kinds.filter(({ id }) => !choices.flowlessKinds.includes(id)).map(({ id, label, appearance }) => (
+              {kinds.map(({ id, label, appearance }) => (
                 <SettingRow
                   key={id}
                   id={`setting-${kindRow(id)}`}
@@ -230,28 +253,27 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
 
       <PageGroup title="Gates every flow keeps" hint="A flow cannot drop these" data-flow-settings="floor">
         <Rows>
-          {always.length > 0 ? (
+          {alwaysOn(choices.stages).map(({ gate, stages }) => (
             <SettingRow
-              id="setting-flows.floor:always"
-              label={always[0]!.gates.find((gate) => gate.always)!.label}
-              description={`${listed(always.map(({ label }) => label))} stages.`}
+              key={gate.id}
+              id={`setting-flows.floor:always:${gate.id}`}
+              htmlFor={undefined}
+              label={gate.label}
+              description={`${listed(stages)} stages.`}
               inline
-              control={(aria) => (
-                <span id={aria.id} className="flex min-h-6 items-center gap-1.5 text-label text-text-tertiary"><Lock aria-hidden className="size-3.5" />Always on</span>
+              control={() => (
+                <span className="flex min-h-6 items-center gap-1.5 text-label text-text-tertiary"><Lock aria-hidden className="size-3.5" />Always on</span>
               )}
             />
-          ) : null}
+          ))}
           {choices.stages.map((stage) => {
-            const kept = floor[stage.id] ?? [];
-            // One a newer Staple knows stays listed, by its id.
-            const unknown = kept.filter((id) => !stage.gates.some((gate) => gate.id === id)).map((id) => ({ id, label: id, description: "This Staple does not know this gate.", always: false }));
-            const gates = [...stage.gates.filter((gate) => !gate.always), ...unknown];
+            const { gates, kept } = floorGates(stage, floor[stage.id] ?? []);
             return (
               <SettingRow
                 key={stage.id}
                 id={`setting-flows.floor:${stage.id}`}
                 label={`${stage.label} stages`}
-                description={gates.filter(({ id }) => kept.includes(id)).map(({ label }) => label).join(", ")}
+                description={kept.map(({ label }) => label).join(", ")}
                 inline
                 control={(aria) => (
                   <DropdownMenu>
@@ -265,7 +287,7 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
                       {gates.map((gate) => (
                         <DropdownMenuCheckboxItem
                           key={gate.id}
-                          checked={kept.includes(gate.id)}
+                          checked={kept.includes(gate)}
                           onSelect={(event) => event.preventDefault()}
                           onCheckedChange={(next) => set("flows.floor", withFloorGate(floor, stage.id, gate.id, next))}
                         >
@@ -305,20 +327,11 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
               value={publishers.length > 0 ? "named" : "people"}
               disabled={locked}
               options={[{ value: "people", label: "Every person" }, { value: "named", label: "Only people you name" }]}
-              onChange={(next) => set("flows.publishers", next === "people" ? [] : publishers.length > 0 ? publishers : typedNames(""))}
+              onChange={(next) => set("flows.publishers", next === "people" ? [] : publishers.length > 0 ? publishers : namesIn(""))}
             />
           ), {
             note: publishers.length > 0 ? (
-              <Input
-                aria-label="People who may publish, separated by commas"
-                aria-invalid={errorOf("flows.publishers") ? true : undefined}
-                aria-describedby={errorOf("flows.publishers") ? "setting-flows.publishers-error" : undefined}
-                placeholder="sam, kim"
-                value={publishers.join("flows.publishers" in draft.value ? "," : ", ")}
-                disabled={locked}
-                onChange={(event) => set("flows.publishers", typedNames(event.target.value))}
-                className={cn(SELECT, "text-foreground")}
-              />
+              <NamesField names={publishers} invalid={errorOf("flows.publishers") !== null} disabled={locked} onChange={(names) => set("flows.publishers", names)} />
             ) : undefined,
           })}
           {row("flows.agentProposals", toggle("flows.agentProposals"), { inline: true })}
@@ -330,8 +343,14 @@ export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange
         <UnsavedFooter
           count={Object.keys(draft.value).length}
           state={actionBarState({ dirty: draft.dirty, status: draft.status, blocked, resettable: false })}
-          onDiscard={draft.cancel}
-          onSave={() => void draft.save()}
+          onDiscard={() => {
+            setDropped([]);
+            draft.cancel();
+          }}
+          onSave={() => {
+            setDropped([]);
+            void draft.save();
+          }}
         />
       ) : null}
     </div>
@@ -378,6 +397,30 @@ function Menu({ aria, value, options, disabled, onChange, className }: { classNa
         {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
       </SelectContent>
     </Select>
+  );
+}
+
+/** The names as they are typed while the field is being edited, and tidied once it is left. */
+function NamesField({ names, invalid, disabled, onChange }: { names: readonly string[]; invalid: boolean; disabled: boolean; onChange: (names: string[]) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    // A label around the field carries the touch area an <input> cannot draw itself.
+    <label className={cn(TAP, "flex w-full")}>
+      <Input
+        aria-label="People who may publish, separated by commas"
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? "setting-flows.publishers-error" : undefined}
+        placeholder="sam, kim"
+        value={text ?? names.join(", ")}
+        disabled={disabled}
+        onChange={(event) => {
+          setText(event.target.value);
+          onChange(namesIn(event.target.value));
+        }}
+        onBlur={() => setText(null)}
+        className={cn(SELECT, "text-foreground")}
+      />
+    </label>
   );
 }
 

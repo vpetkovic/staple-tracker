@@ -152,6 +152,7 @@ export function FieldRow({
   className?: string;
 } & Record<`data-${string}`, string | undefined>) {
   const side = !stacked;
+  const noted = <p className={cn("w-full text-label text-text-tertiary", side && "@min-[34rem]:text-right")}>{note}</p>;
   return (
     <li className={cn("@container px-3 py-2.5", className)} {...rest}>
       <div className={cn("flex gap-x-6 gap-y-2", inline ? "flex-row" : "flex-col", side && "@min-[34rem]:flex-row", (inline || side) && (description ? "@min-[34rem]:items-start" : "@min-[34rem]:items-center"), inline && (description ? "items-start" : "items-center"))}>
@@ -173,9 +174,11 @@ export function FieldRow({
             {control}
             {actions}
           </div>
-          {note ? <p className={cn("w-full text-label text-text-tertiary", side && "@min-[34rem]:text-right")}>{note}</p> : null}
+          {note && !inline ? noted : null}
         </div>
       </div>
+      {/* Beside a small control there is no room for a sentence: it goes under the row. */}
+      {note && inline ? <div className="pt-1">{noted}</div> : null}
       {error ? (
         <p role="alert" className="pt-1.5 text-label text-destructive">
           {error}

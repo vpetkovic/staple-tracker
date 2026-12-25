@@ -2,8 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { FlowSettingChoices } from "../../../../core/flow-settings";
 import {
-  flowLabel, flowsHref, hasOwnFlows, kindRow, newFlowProblem, publishersProblem, refusedRow, sameSetting, tidied, typedNames, withChosen, withFloorGate,
-  withKindFlow, withNewFlowValue, type NewFlowField,
+  alwaysOn, floorGates, flowLabel, flowsHref, goneKinds, hasOwnFlows, isDrawn, kindRow, namesIn, newFlowProblem, publishersProblem, refusedRow, sameSetting,
+  saysOfNewFlow, withChosen, withFloorGate, withKindFlow, type NewFlowField,
 } from "./flows-settings";
 
 /** The views this build has a page for. */
@@ -25,7 +25,8 @@ describe("a setting that holds several rows", () => {
     expect(withKindFlow({ bug: "f1", task: "f2" }, "bug", null)).toEqual({ task: "f2" });
     expect(withFloorGate({}, "review", "review-recorded", true)).toEqual({ review: ["review-recorded"] });
     expect(withFloorGate({ review: ["review-recorded"], check: ["check-evidence"] }, "review", "review-recorded", false)).toEqual({ check: ["check-evidence"] });
-    expect(withNewFlowValue({ escalationOwner: "sam", roundCap: 5 }, CAP, 3)).toEqual({ escalationOwner: "sam" });
+    expect(saysOfNewFlow([CAP], { escalationOwner: "sam", roundCap: 3 })).toEqual({ escalationOwner: "sam" });
+    expect(saysOfNewFlow([CAP], { roundCap: 5 })).toEqual({ roundCap: 5 });
   });
 
   it("is unchanged when its rows are changed and put back, in any order", () => {
@@ -34,6 +35,9 @@ describe("a setting that holds several rows", () => {
     expect(sameSetting(withKindFlow(held, "bug", "f2"), held)).toBe(false);
     const floor = { review: ["independent-review", "review-recorded"] };
     expect(sameSetting(withFloorGate(withFloorGate(floor, "review", "independent-review", false), "review", "independent-review", true), floor)).toBe(true);
+    // Written by hand, a row may list nothing, or a gate twice.
+    expect(sameSetting({ review: [], check: ["a", "a"] }, { check: ["a"] })).toBe(true);
+    expect(sameSetting({ check: ["a", "b"] }, { check: ["a"] })).toBe(false);
   });
 
   it("refuses a round cap outside its range, or that is not a whole number", () => {
@@ -43,15 +47,48 @@ describe("a setting that holds several rows", () => {
 });
 
 describe("the people who may publish", () => {
-  it("keeps what is typed and saves the names in it once each", () => {
-    const typed = typedNames("sam, kim,,  sam ");
-    expect(typed.join(",")).toBe("sam, kim,,  sam ");
-    expect(tidied([{ op: "set", key: "flows.publishers", value: typed }])).toEqual([{ op: "set", key: "flows.publishers", value: ["sam", "kim"] }]);
+  it("are the names in the field, once each", () => {
+    expect(namesIn("sam, kim,,  sam ")).toEqual(["sam", "kim"]);
   });
 
   it("does not let a cleared field open publishing to everyone", () => {
-    expect(publishersProblem(typedNames(" , "))).toBe("Name at least one person, or choose Every person.");
+    expect(publishersProblem(namesIn(" , "))).toBe("Name at least one person, or choose Every person.");
     expect(publishersProblem([])).toBeNull();
+    expect(publishersProblem(["sam"])).toBeNull();
+  });
+});
+
+describe("the gates every flow keeps", () => {
+  const gate = (id: string, always = false) => ({ id, label: id.toUpperCase(), description: "", always });
+  const stages = [
+    { id: "agent", label: "Agent work", gates: [gate("worklog"), gate("signed", true)].map((each) => ({ ...each, always: true })) },
+    { id: "review", label: "Review", gates: [gate("worklog", true), gate("recorded")] },
+    { id: "person", label: "Person", gates: [gate("approved")] },
+  ];
+
+  it("lists each one no stage can be without, with the stages it holds", () => {
+    expect(alwaysOn(stages).map(({ gate: { id }, stages: held }) => [id, held])).toEqual([["worklog", ["Agent work", "Review"]], ["signed", ["Agent work"]]]);
+  });
+
+  it("counts a gate once, and leaves out the one that is there anyway", () => {
+    const { gates, kept } = floorGates(stages[1]!, ["worklog", "recorded", "recorded", "newer", "newer"]);
+    expect(kept.map(({ id }) => id)).toEqual(["recorded", "newer"]);
+    expect(gates.map(({ id }) => id)).toEqual(["recorded", "newer"]);
+    expect(floorGates(stages[1]!, ["worklog"]).kept).toEqual([]);
+  });
+});
+
+describe("a task type that went", () => {
+  it("is one a draft gives a flow, and not one the store already holds", () => {
+    const kinds = [{ id: "task" }, { id: "bug" }];
+    expect(goneKinds({ bug: "f1", spike: "f1", chore: "f2" }, { chore: "f2" }, kinds)).toEqual(["spike"]);
+  });
+  it("has no row to say why it was refused", () => {
+    expect(isDrawn(kindRow("spike"), [{ id: "bug" }])).toBe(false);
+    expect(isDrawn(kindRow("bug"), [{ id: "bug" }])).toBe(true);
+    expect(isDrawn("flows.default", [])).toBe(true);
+    expect(isDrawn("flows.default", null)).toBe(false);
+    expect(isDrawn("flows.floor", null)).toBe(true);
   });
 });
 

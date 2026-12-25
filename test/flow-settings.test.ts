@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { updateConfig } from "../src/config/file.js";
 import { openDb } from "../src/core/db.js";
 import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { readFlows, writeFlows } from "../src/core/flow-actions.js";
@@ -20,6 +21,7 @@ import { parseFlow, serializeFlow } from "../src/core/flows/stored-form.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import type { StapleError } from "../src/core/types.js";
+import { openWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
 import { buildAndReview } from "./flow-fixtures.js";
@@ -142,6 +144,14 @@ describe("what Settings → Flows offers", () => {
     expect(flowSettingChoices(store).changes["flows.floor"]).toBeUndefined();
     store.resetSetting("flows.rowCue", "Kim", PERSON);
     expect(flowSettingChoices(store).changes["flows.rowCue"]?.by).toBe("Kim");
+    // Reset here, then set on another device: the reset is not who chose this.
+    store.db.prepare("INSERT INTO meta (key, value) VALUES ('setting:flows.rowCue', ?)").run('{"v":1,"value":"every"}');
+    store.db.prepare("UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'settings_revision'").run();
+    expect(flowSettingChoices(store).changes["flows.rowCue"]).toBeUndefined();
+    // The settings of the prefix alone.
+    store.setSetting("queue.policy", "strict", "Kim");
+    expect(Object.keys(flowSettingChoices(store).changes)).toEqual([]);
+    expect([...store.settingChanges("queue.").keys()]).toEqual(["queue.policy"]);
   });
 });
 
@@ -193,6 +203,24 @@ describe("on every surface", () => {
     expect((await http(`/api/flow-settings?ws=${WS}`)).body.changes[key].by).toBe("Pat Example");
     expect((await cli("settings", "set", key, String(fallback), "--person", "--json")).status).toBe(0);
     expect(await held(key)).toBe(fallback);
+  });
+
+  it("records who the page names, else this computer's person, else the page", async () => {
+    const by = async () => (await http(`/api/flow-settings?ws=${WS}`)).body.changes["flows.rowCue"].by;
+    const change = (actor: string, value: string) => http("/api/settings", { ws: WS, actor, target: "settings", ops: [{ op: "set", key: "flows.rowCue", value }] });
+    await change("Kim", "never");
+    expect(await by()).toBe("Kim");
+    await change("ui", "every");
+    expect(await by()).toBe("Pat Example");
+    // The cost model is settings of the workspace too.
+    expect((await http("/api/analytics/cost-model", { actor: "ui", home: WS, scenario: { mode: "solo", currency: "USD" } })).status).toBe(200);
+    const { store } = openWorkspace(join(home, "workspaces", `${WS}.db`));
+    expect(store.settingChanges("analytics.").get("analytics.scenario")?.by).toBe("Pat Example");
+    store.db.close();
+    updateConfig(home, { humanName: "" });
+    await change("ui", "never");
+    expect(await by()).toBe("ui");
+    updateConfig(home, { humanName: "Pat Example" });
   });
 
   it("refuses a flow with nothing published, a gate the stage cannot have, and the locked gate where it does not belong", async () => {

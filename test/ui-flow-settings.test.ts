@@ -100,8 +100,8 @@ describe.skipIf(Boolean(reason))("Settings → Flows", () => {
     const served = await (await fetch(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/api/settings?ws=orchard`, { headers: { "x-staple-token": ui.token } })).json() as { kinds: { id: string }[] };
     expect(served.kinds.map(({ id }) => id)).toEqual(expect.arrayContaining(["idea", "milestone"]));
     expect(await page.locator('[data-settings-field^="setting-flows.byKind:"]').evaluateAll((rows) => rows.map((each) => each.getAttribute("data-settings-field")!.split(":")[1]))).toEqual(["epic", "task", "bug", "chore", "spike"]);
-    expect(await row(page, "flows.floor:always").innerText()).toContain("Always on");
-    expect(await row(page, "flows.floor:always").locator("button, input").count()).toBe(0);
+    expect(await row(page, "flows.floor:always:worklog-current").innerText()).toContain("Always on");
+    expect(await row(page, "flows.floor:always:worklog-current").locator("button, input").count()).toBe(0);
 
     await choose(page, "flows.default", "Build and review");
     await choose(page, "flows.byKind:bug", "Bug fix");
@@ -204,4 +204,96 @@ describe.skipIf(Boolean(reason))("Settings → Flows", () => {
     expect(Math.abs(name!.y + name!.height / 2 - (control!.y + control!.height / 2))).toBeLessThan(6);
     await close();
   });
+
+  it("leaves the names as they are typed, where they are typed", async () => {
+    orchard.setSetting("flows.publishers", ["sam", "kim"], "Sam", { via: "cli" });
+    const { page, close } = await open("orchard");
+    const names = page.getByRole("textbox", { name: /People who may publish/ });
+    const caret = () => names.evaluate((field) => (field as HTMLInputElement).selectionStart);
+    expect(await names.inputValue()).toBe("sam, kim");
+    await names.focus();
+    await names.evaluate((field) => (field as HTMLInputElement).setSelectionRange(5, 5));
+    await page.keyboard.press("Backspace");
+    expect([await names.inputValue(), await caret()]).toEqual(["sam,kim", 4]);
+    // The same two people: nothing to save.
+    expect(await footer(page).count()).toBe(0);
+    await page.keyboard.type("jo ,");
+    expect([await names.inputValue(), await caret()]).toEqual(["sam,jo ,kim", 8]);
+    await save(page);
+    expect(orchard.settingValue("flows.publishers").value).toEqual(["sam", "jo", "kim"]);
+    await expect.poll(() => names.inputValue()).toBe("sam, jo, kim");
+    await close();
+  });
+
+  it("has nothing to save once a new flow's setting is put back, however it is stored", async () => {
+    harbor.setSetting("flows.defaultsForNew", { roundCap: 5, independence: "session" }, "Sam", { via: "cli" });
+    const { page, close } = await open("harbor");
+    await choose(page, "flows.defaultsForNew:independence", "Anyone");
+    await footer(page).waitFor();
+    await choose(page, "flows.defaultsForNew:independence", "A new session");
+    expect(await footer(page).count()).toBe(0);
+    await close();
+  });
+
+  it("says a chosen flow is gone under its row on a phone, beside nothing it could squeeze", async () => {
+    orchard.setSetting("flows.byKind", { bug: bugFix }, "Sam", { via: "cli" });
+    orchard.db.prepare("UPDATE flows SET retired_at = ? WHERE id = ?").run(new Date().toISOString(), bugFix);
+    for (const width of [360, 390]) {
+      const { page, close } = await open("orchard", { ...PHONE, viewport: { width, height: 844 } });
+      const bug = row(page, "flows.byKind:bug");
+      const note = bug.getByText("Tickets follow the workspace default until you choose another.");
+      const [whole, name, menu, said] = await Promise.all([bug, bug.locator("label"), bug.getByRole("combobox"), note].map((each) => each.boundingBox()));
+      expect(said!.y).toBeGreaterThanOrEqual(menu!.y + menu!.height);
+      expect(said!.width).toBeGreaterThan(whole!.width * 0.8);
+      expect(name!.x + name!.width).toBeLessThanOrEqual(menu!.x);
+      expect(menu!.x + menu!.width).toBeLessThanOrEqual(whole!.x + whole!.width);
+      // 44px of touch on a 32px field: a finger just under it is still on its label.
+      const names = page.getByRole("textbox", { name: /People who may publish/ });
+      await names.scrollIntoViewIfNeeded();
+      expect(await names.evaluate((field) => {
+        const { left, bottom } = field.getBoundingClientRect();
+        return document.elementFromPoint(left + 40, bottom + 5)?.closest("label")?.contains(field) ?? false;
+      })).toBe(true);
+      await close();
+    }
+    // A label names a control: what is always on has none.
+    const { page, close } = await open("orchard");
+    expect(await row(page, "flows.floor:always:worklog-current").locator("label[for]").count()).toBe(0);
+    await close();
+    orchard.db.prepare("UPDATE flows SET retired_at = NULL WHERE id = ?").run(bugFix);
+    orchard.resetSetting("flows.byKind", "Sam", { via: "cli" });
+  });
+
+  it("drops the flow chosen for a task type that went, says so, and saves the rest", async () => {
+    const { page, close } = await open("orchard");
+    const dropped = page.locator("[data-flow-settings-dropped]");
+    await choose(page, "flows.byKind:chore", "Bug fix");
+    orchard.applyKindOps([{ op: "remove", id: "chore" }], "Sam");
+    await expect.poll(() => dropped.count(), { timeout: 10_000 }).toBe(1);
+    expect(await dropped.innerText()).toContain('"chore" is no longer a task type here.');
+    expect(await footer(page).count()).toBe(0);
+
+    // Gone while the save is on its way: the store refuses the batch, and the row is no longer there to say why.
+    await choose(page, "flows.byKind:spike", "Bug fix");
+    expect(await dropped.count()).toBe(0);
+    await choose(page, "flows.rowCue", "Never");
+    let saves = 0;
+    await page.route("**/api/settings", async (route) => {
+      if (route.request().method() === "POST" && saves++ === 0) {
+        orchard.applyKindOps([{ op: "remove", id: "spike" }], "Sam");
+        await row(page, "flows.byKind:spike").waitFor({ state: "detached" });
+      }
+      await route.continue();
+    });
+    const answer = page.waitForResponse((response) => response.request().method() === "POST" && response.url().includes("/api/settings"));
+    await footer(page).getByRole("button", { name: "Save" }).click();
+    expect((await answer).status()).toBe(409);
+    await dropped.waitFor();
+    expect(await dropped.innerText()).toContain('"spike" is no longer a task type here.');
+    expect(await footer(page).innerText()).toContain("1 unsaved change");
+    await save(page);
+    expect(orchard.settingValue("flows.rowCue").value).toBe("never");
+    expect(orchard.settingValue("flows.byKind").value).toEqual({});
+    await close();
+  }, 40_000);
 });

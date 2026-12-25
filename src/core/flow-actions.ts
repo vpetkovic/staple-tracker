@@ -519,11 +519,12 @@ function startedWith(store: WorkspaceStore, flow: Flow, staples: boolean, { acto
   const owner = settings.escalationOwner?.trim() || (person && staples ? actor : "");
   if (!staples) return flow.fields.escalationOwner || !owner ? flow : { ...flow, fields: { ...flow.fields, escalationOwner: owner } };
   const reviewer = (item: ListItem): ListItem => ({ ...item, fields: { ...item.fields, independence } });
-  const judged: readonly GateBlock[] = independence === "none" ? [] : [{ kind: "independent-review", fields: {} }];
+  const judged = (gates: readonly GateBlock[]): readonly GateBlock[] =>
+    (independence === "none" || gates.some(({ kind }) => kind === "independent-review") ? gates : [...gates, { kind: "independent-review", fields: {} }]);
   return {
     ...flow, fields: { ...flow.fields, ...settings, ...(owner ? { escalationOwner: owner } : {}) },
     stages: flow.stages.map((stage) => (!stage.unknown && Array.isArray(stage.fields.reviewers)
-      ? { ...stage, fields: { ...stage.fields, reviewers: (stage.fields.reviewers as readonly ListItem[]).map(reviewer) }, gates: [...stage.gates, ...judged] } : stage)),
+      ? { ...stage, fields: { ...stage.fields, reviewers: (stage.fields.reviewers as readonly ListItem[]).map(reviewer) }, gates: judged(stage.gates) } : stage)),
   };
 }
 

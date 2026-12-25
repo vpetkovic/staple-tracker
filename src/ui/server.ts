@@ -6127,7 +6127,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           if (body === null || typeof body !== "object" || Array.isArray(body)) throw new StapleError("validation", "The cost model write must be a JSON object.");
           const { response, written } = writeCostModel(costModelCandidates(), body as unknown as CostModelWrite, {
             scopeSlug: scopeSlugOf(scope),
-            actor: bodyActor(body),
+            actor: settingAuthor(body),
             now: nowIso(),
           });
           syncTargets(res, options.hub ? written : [undefined]);
