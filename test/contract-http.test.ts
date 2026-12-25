@@ -677,6 +677,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/flow/moves",
       "/api/flow/record",
       "/api/flow/resolve",
+      "/api/flow/test",
+      "/api/flow/test/last",
       "/api/flow/tickets",
       "/api/flow/trail",
       "/api/flow/version",

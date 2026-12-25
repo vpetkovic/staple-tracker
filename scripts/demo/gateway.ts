@@ -21,7 +21,7 @@ READS.add('/api/cloud/shared-workspaces');
 READS.add('/api/queue');
 // Settings → Labs shows the unified workflow this demo turns on; switching it stays a write, refused.
 READS.add('/api/labs');
-for (const path of ['/api/overlaps', '/api/sources/detect', '/api/sources/change', '/api/source-repositories', '/api/flow-gates/check', '/api/retractable', '/api/flows', '/api/flows/waiting', '/api/flow', '/api/flow/editor', '/api/flow/versions', '/api/flow/tickets', '/api/flow/trail']) READS.add(path);
+for (const path of ['/api/overlaps', '/api/sources/detect', '/api/sources/change', '/api/source-repositories', '/api/flow-gates/check', '/api/retractable', '/api/flows', '/api/flows/waiting', '/api/flow', '/api/flow/editor', '/api/flow/versions', '/api/flow/tickets', '/api/flow/trail', '/api/flow/test/last']) READS.add(path);
 for (const path of ['/api/analytics', '/api/analytics/roi', '/api/analytics/roi/tickets', '/api/analytics/cost-model']) READS.add(path);
 
 interface Session {scenario: DemoScenario; store: WorkspaceStore; ui: UiHandle; port: number; dir: string; seen: number; busy: boolean; actions: string[]}
