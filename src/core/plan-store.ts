@@ -30,7 +30,7 @@ import { insertEvent } from "./event-log.js";
 import { moveIdentifier } from "./identifier-moves.js";
 import { isIdeaNumber, nextIdeaNumber } from "./idea-numbers.js";
 import { newId } from "./ids.js";
-import { SCAFFOLD_ORIGIN_KIND, SPARKED_ORIGIN_KIND, scaffoldOriginId, scaffoldTaskId, sparkedByOf, sparkedIdeasOf, sparkedOriginId, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
+import { SCAFFOLD_ORIGIN_KIND, SPARKED_ORIGIN_KIND, scaffoldOriginId, scaffoldScope, scaffoldTaskId, sparkedByOf, sparkedIdeasOf, sparkedOriginId, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
 import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, rankBetween, renumberedRanks } from "./milestones.js";
 import {
   DEFAULT_HORIZONS,
@@ -280,7 +280,7 @@ export interface IdeaView {
   number: string | null;
   /** Promoted in place: this record is now an epic in the tracker. */
   promoted: boolean;
-  /** Scaffold made it an epic, or made tasks under it: what a person can undo (`unscaffold.ts`). */
+  /** There is a scaffold of it to undo (`scaffoldScope`), as `unscaffold.ts` decides it too. */
   scaffolded: boolean;
   /** Its kind: `idea`, or the kind it was promoted to. */
   kind: string;
@@ -836,6 +836,9 @@ interface WorkRow {
   plan_horizon_id: string | null;
   /** Who holds it checked out, or null: a claimed ticket is work moving (`allStartedFeatures`). */
   checkout_agent: string | null;
+  /** Where it came from: a task a scaffold made names its idea there (`plan-provenance.ts`). */
+  origin_kind: string;
+  origin_id: string | null;
   voided_at: string | null;
   voided_by: string | null;
   void_reason: string | null;
@@ -884,9 +887,6 @@ export interface ShapeProposal {
 /** The change summary of every document Scaffold writes, which is how undoing it knows its own (`unscaffold.ts`). */
 export const SCAFFOLDED_SUMMARY = "scaffolded from the idea";
 
-/** What a proposal says when its author gave no reason. */
-const PROPOSAL_DEFAULT_NOTE = "Ready to be marked shaped.";
-
 /**
  * The summary of a plan document written by a scaffold that also gave the epic its acceptance
  * criteria. It is the one record of that which every device holds: `idea_scaffolded` is an event,
@@ -894,6 +894,9 @@ const PROPOSAL_DEFAULT_NOTE = "Ready to be marked shaped.";
  * document that outlived an undo says nothing about a later scaffold.
  */
 export const scaffoldedCriteriaSummary = (generation: number | null): string => `${SCAFFOLDED_SUMMARY}, acceptance criteria included${(generation ?? 0) > 0 ? ` (scaffold ${generation! + 1})` : ""}`;
+
+/** What a proposal says when its author gave no reason. */
+const PROPOSAL_DEFAULT_NOTE = "Ready to be marked shaped.";
 
 export { scaffoldTaskId };
 
@@ -1799,7 +1802,7 @@ export class PlanStore {
    * that sits there all the same names the nearest ancestor that stands as its parent.
    */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]>; voided: Map<string, string | null> } {
-    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
+    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent, origin_kind, origin_id, voided_at, voided_by, void_reason, void_root, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as unknown as Array<WorkRow & { hidden: number }>;
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
@@ -2203,6 +2206,19 @@ export class PlanStore {
     return { rolledWork: (id) => rolledWork(id), rolledPlanned: (id) => rolledPlanned(id), rolledDelivered: (id) => rolledDelivered(id) };
   }
 
+  /** What {@link scaffoldScope} asks, from the facts and sections already read: the offer costs no statement. */
+  private scaffoldFacts(facts: PlanFacts, rowsOf: (id: string) => ReadonlyArray<{ id: string }>): Parameters<typeof scaffoldScope<PlanRow>>[1] {
+    const { work, byId } = facts;
+    const named = new Set<string>();
+    for (const row of work.rows.values()) if (row.origin_kind === SCAFFOLD_ORIGIN_KIND && row.origin_id !== null) named.add(row.origin_id.slice(0, row.origin_id.indexOf("/")));
+    return {
+      childrenOf: (id) => (work.children.get(id) ?? []).flatMap((child) => byId.get(child) ?? []),
+      // One an earlier build made carries no origin: its id says so.
+      hasTasks: (id) => named.has(id) || rowsOf(id).some((row) => work.rows.get(scaffoldTaskId(id, row.id, 0))?.origin_kind === "manual"),
+      hasRows: (id) => rowsOf(id).length > 0,
+    };
+  }
+
   /** The views of the records that stand, or of the voided ones alone: a read that leaves those out pays nothing for them. */
   private buildIdeaViews(today: string, facts: PlanFacts, voidedOnes = false): IdeaView[] {
     const { byId, childIds, horizonDates, work, categoryOf, records, sizes } = facts;
@@ -2214,6 +2230,7 @@ export class PlanStore {
       rows.map((row) => ({ id: row.id, identifier: shownIdentifier(row.identifier), title: row.title, rowKeys: sectionsOf.get(row.id)!.breakdown.map((entry) => entry.key), parentId: row.parent_id })),
     );
     const steps = this.stepsOn(facts, today);
+    const scaffoldFacts = this.scaffoldFacts(facts, (id) => sectionsOf.get(id)?.breakdown ?? []);
     return rows.map((row) => {
       const { promoted, voided, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
       const sized = sizes.get(row.id)!;
@@ -2274,7 +2291,7 @@ export class PlanStore {
         identifier: shownIdentifier(row.identifier),
         number: ideaNumberOf(row),
         promoted: row.kind !== IDEA_KIND,
-        scaffolded: promoted && !voided && (row.scaffold_promoted === 1 || hasScaffoldTasks),
+        scaffolded: !voided && row.voided_at === null && scaffoldScope(row, scaffoldFacts).undoable,
         kind: row.kind,
         title: row.title,
         description: row.description,

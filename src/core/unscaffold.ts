@@ -23,7 +23,7 @@ import { writtenSummary } from "./cloud/revision-placement.js";
 import { isIdeaNumber } from "./idea-numbers.js";
 import { IDEA_KIND, displayRef } from "./plan.js";
 import { planLinksOf } from "./plan-links.js";
-import { SCAFFOLD_ORIGIN_KIND, scaffoldTaskId } from "./plan-provenance.js";
+import { SCAFFOLD_ORIGIN_KIND, returnsToIdea, scaffoldScope, scaffoldTaskId } from "./plan-provenance.js";
 import { readSection, SECTION_KEYS } from "./plan-sections.js";
 import { SCAFFOLDED_SUMMARY, scaffoldedCriteriaSummary } from "./plan-store.js";
 import type { WorkspaceStore } from "./store.js";
@@ -173,21 +173,14 @@ export class UnscaffoldStore {
       blockers.set(row.identifier, entry);
     };
 
-    const scope: Scaffolded[] = [];
-    const made = new Map<string, Row>();
-    const strays: Row[] = [];
-    const level = [asked];
-    while (level.length > 0) {
-      const row = level.shift()!;
-      scope.push(this.scaffolded(row));
-      for (const task of this.tasksOf(row)) made.set(task.id, task);
-      for (const child of this.childrenOf(row.id)) {
-        if (child.kind === IDEA_KIND) continue;
-        if (this.isScaffoldedEpic(child)) level.push(child);
-        else strays.push(child);
-      }
-    }
-    if (made.size === 0 && !scope[0]!.becomesIdea) {
+    const { records, strays, undoable } = scaffoldScope(asked, {
+      childrenOf: (id) => this.childrenOf(id),
+      hasTasks: (id) => this.tasksOf(id).length > 0,
+      hasRows: (id) => this.store.stmt("SELECT 1 AS hit FROM plan_rows WHERE idea_id = ? LIMIT 1").get(id) !== undefined,
+    });
+    const scope = records.map((row) => this.scaffolded(row));
+    const made = new Map(records.flatMap((row) => this.tasksOf(row.id)).map((task) => [task.id, task]));
+    if (!undoable) {
       throw new StapleError("validation", `${displayRef(asked)} has no scaffold to undo: ${asked.kind === IDEA_KIND ? "it is an idea that made no tasks" : "Scaffold did not make it an epic, and no task under it came from its breakdown"}.`, { identifier: asked.identifier });
     }
     // A task moved out from under its epic since is still the scaffold's; one somebody added is theirs.
@@ -234,22 +227,14 @@ export class UnscaffoldStore {
    * Every task a scaffold of this record made that is still there, whatever generation made it and
    * wherever it was moved: by its origin, and by its id where an earlier build recorded no origin.
    */
-  private tasksOf(row: Row): Row[] {
-    const lead = `${row.id}/`;
+  private tasksOf(id: string): Row[] {
+    const lead = `${id}/`;
     const rows = this.store.stmt(`SELECT * FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? AND ${visibleSql(this.db)} ORDER BY created_at, rowid`)
       .all(SCAFFOLD_ORIGIN_KIND, lead.length, lead) as unknown as Row[];
-    const planRows = this.store.stmt("SELECT row_id FROM plan_rows WHERE idea_id = ?").all(row.id) as Array<{ row_id: string }>;
+    const planRows = this.store.stmt("SELECT row_id FROM plan_rows WHERE idea_id = ?").all(id) as Array<{ row_id: string }>;
     const unnamed = this.store.stmt(`SELECT * FROM issues WHERE origin_kind = 'manual' AND id IN (SELECT value FROM json_each(?)) AND ${visibleSql(this.db)} ORDER BY created_at, rowid`)
-      .all(JSON.stringify(planRows.map((planRow) => scaffoldTaskId(row.id, planRow.row_id, 0)))) as unknown as Row[];
+      .all(JSON.stringify(planRows.map((planRow) => scaffoldTaskId(id, planRow.row_id, 0)))) as unknown as Row[];
     return [...rows, ...unnamed];
-  }
-
-  /**
-   * A sub-idea scaffolded as a child epic. One scaffolded before `scaffold_promoted` was recorded
-   * is known by the tasks it has, or had: Scaffold is not offered on an idea somebody promoted.
-   */
-  private isScaffoldedEpic(row: Row): boolean {
-    return row.plan_maturity !== null && (row.scaffold_promoted === 1 || (row.scaffold_generation ?? 0) > 0 || this.tasksOf(row).length > 0);
   }
 
   /** What is under the made tasks and no scaffold here made: somebody's own. */
@@ -269,7 +254,7 @@ export class UnscaffoldStore {
   private scaffolded(row: Row): Scaffolded {
     return {
       row,
-      becomesIdea: row.kind !== IDEA_KIND && row.scaffold_promoted === 1 && row.plan_idea_number !== null,
+      becomesIdea: returnsToIdea(row),
       planRevision: this.scaffoldedPlan(row.id),
       criteria: this.criteriaOf(row),
     };
@@ -281,7 +266,7 @@ export class UnscaffoldStore {
       .all(id, PLAN_KEY) as Array<{ revision: number; body: string; change_summary: string | null; instructions: number; retracted: number }>;
     const head = revisions[0];
     if (head === undefined || head.retracted === 1 || head.instructions === 1) return null;
-    return revisions.some((revision) => writtenSummary(revision.change_summary) === SCAFFOLDED_SUMMARY && revision.body === head.body) ? head.revision : null;
+    return revisions.some((revision) => writtenSummary(revision.change_summary)?.startsWith(SCAFFOLDED_SUMMARY) && revision.body === head.body) ? head.revision : null;
   }
 
   /**

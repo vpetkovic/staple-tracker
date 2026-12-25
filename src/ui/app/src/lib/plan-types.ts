@@ -109,7 +109,7 @@ export interface IdeaData {
   number: string | null;
   /** Promoted in place: the record is an epic in the tracker now. */
   promoted: boolean;
-  /** Scaffold made it an epic, or made tasks under it: what a person can undo. Optional so fixtures need not care. */
+  /** There is a scaffold of it to undo. Optional so fixtures need not care. */
   scaffolded?: boolean;
   kind: string;
   title: string;

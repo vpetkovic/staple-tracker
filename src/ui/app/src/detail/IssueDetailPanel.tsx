@@ -682,6 +682,7 @@ export function DetailContent({
           )}
           <VoidedNotice detail={detail} controller={controller} className="mt-4" />
           <VoidDialog detail={detail} controller={controller} />
+          <UnscaffoldDialog detail={detail} controller={controller} />
           {sheet ? null : <ActionRefusal controller={controller} className="mt-4" />}
           <DetailTabs drawerTabs={drawerTabs} detail={detail} sheet={sheet} refresh={refresh} onAuthError={onAuthError} />
         </div>
