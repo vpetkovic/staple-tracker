@@ -35,7 +35,7 @@ import type { IntegrationOperations } from "./integrations/operations.js";
 import type { SessionStamp } from "./session-identity.js";
 import { checkStageGates, evaluateStageGates, type GateResult, type StageEvaluation } from "./stage-gates.js";
 import type { PlanInternal, UpdateIssueInput, WorkspaceStore } from "./store.js";
-import { askedAtEntry, assertPlaceRead, capBlock, capWords, factsOf, flowRow, onFlow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
+import { askedAtEntry, assertPlaceRead, capBlock, capWords, decisionWords, factsOf, flowRow, onFlow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
 import { StapleError, type Issue, type StatusCategory } from "./types.js";
 
 export interface OutcomeInput {
@@ -169,8 +169,7 @@ function refusalOf({ row, flow, stage, capped }: OutcomePlace, { name, kind }: P
   }
   if (isPersons(stage)) {
     if (person) return null;
-    const owner = stage.unknown ? "" : String(stage.fields.owner ?? "").trim();
-    return `${ref} waits at ${stage.name} on a decision by ${owner || "a person"}. An agent cannot make it. ${asPerson}`;
+    return `${decisionWords(ref, stage)} ${asPerson}`;
   }
   if (row.checkout_agent === actor) return null;
   return row.checkout_agent === null ? `Nobody holds ${ref}. Claim it first: staple checkout ${ref}` : `${row.checkout_agent} holds ${ref}, and only its holder records what came of ${stage.name}.`;

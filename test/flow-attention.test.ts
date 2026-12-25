@@ -168,6 +168,21 @@ describe("a ticket that reached a person's stage", () => {
     expect(row().detail).toBe("reached Approval · moved here by sam");
   });
 
+  it("waits there from the start in a flow that begins with a person, however it was started", async () => {
+    publish(withStage("start", { outcomes: [path("pass", "approval")] }, withStage("approval", { outcomes: [path("pass", "build"), path("send_back", "finished")] }, bare)));
+    const claimedFirst = store.checkoutIssue(store.createIssue({ title: "Claimed" }).id, "bot");
+    const statused = store.updateIssue(store.createIssue({ title: "Started by a status", assignee: "bot" }).id, { status: "in_progress" }, "bot");
+    const born = store.createIssue({ title: "Born started", status: "in_progress", assignee: "bot" });
+    for (const issue of [claimedFirst, statused, born]) {
+      expect(issue, issue.title).toMatchObject({ status: "in_review", checkoutAgent: null });
+      expect(now(issue)).toMatchObject({ status: "in_review", checkoutAgent: null });
+      expect(stageHistory(store.db, issue.id).map(({ kind, stage: at }) => [kind, at])).toEqual([["enter", "approval"]]);
+    }
+    expect(rows().map(({ kind, detail }) => [kind, detail])).toEqual(Array(3).fill(["stage_reached", "reached Approval"]));
+    expect((await record(claimedFirst, "pass", SAM)).stage).toMatchObject({ id: "build" });
+    expect(claim(claimedFirst)).toMatchObject({ status: "in_progress", checkoutAgent: "bot" });
+  });
+
   it("is listed by its status where this device cannot read the version", async () => {
     publish(bare);
     const ticket = await atApproval();

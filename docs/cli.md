@@ -589,7 +589,8 @@ staple flow record APP-12 send_back -m "Name the columns" --person
   taken. The answer names it, with the stage, the round and the status. An agent keeps its claim
   between stages it can work. Where the ticket waits on a person it is in the workspace's first status
   of the review category (`in_review`), nobody holds it, and it is one row of `staple attention`, At
-  your stage. At an end it is finished.
+  your stage. At an end it is finished. In a flow that begins with a person, a claim starts the
+  ticket there and holds nothing.
 - **Rounds.** `changes`, `fail` and `send_back` begin the next round, unless the flow says otherwise.
   `needs_info` and `escalate` do not. At the cap the ticket takes the stage's `escalate` path, or is
   blocked on the flow's escalation owner, who sees it in the Inbox. No agent lifts that block: a claim
@@ -605,7 +606,7 @@ staple flow record APP-12 send_back -m "Name the columns" --person
   all, and the answer carries `flowOutcome`. With none or several it is refused, and the refusal lists
   what can be recorded. `needs_info` and `escalate` are only recorded by name.
 - A status that puts the ticket back or blocks it ends the claim and moves nothing. A ticket that waits
-  on a person takes none from an agent.
+  on a person takes none from an agent, who cannot claim it either (exit 9), and no pickup offers it.
 - A ticket that a flow will take at its first claim is not reviewed or done before that. It can be
   cancelled.
 - A person's own status stands, as a line that says it was written past the flow: one set on the web

@@ -128,7 +128,7 @@ import { assertFloor } from "./flow-floor.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
 import type { GateFloor } from "./flows/validate.js";
 import type { SessionStamp } from "./session-identity.js";
-import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, onFlow, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
+import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, onFlow, personStageWords, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
@@ -3619,11 +3619,11 @@ export class WorkspaceStore {
       if (statusCategory === "active") {
         this.attempts().statusMoved(row, { exists: true, active: false, checkoutAgent: null }, null, "active", input.createdBy ?? null);
       }
-      watchStart(this, null, status)(id, input.createdBy ?? null);
+      const onFlow = watchStart(this, null, status)(id, input.createdBy ?? null);
       if (parent) {
         this.recomputeAncestorStatuses(row, input.createdBy ?? null);
       }
-      return { issue: this.toIssue(row), replayed: false };
+      return { issue: this.toIssue(onFlow ? this.requireRow(id) : row), replayed: false };
     });
   }
 
@@ -8369,6 +8369,8 @@ export class WorkspaceStore {
       }
       const capped = capBlock(this, row);
       if (capped) throw new StapleError("gated", `${capWords(row.identifier, capped)}. Pick a different task.`, { currentStatus: row.status, waitsOn: capped.waitsOn });
+      const waits = personStageWords(this, row);
+      if (waits) throw new StapleError("gated", `${waits} Pick a different task.`, { currentStatus: row.status });
       /**
        * A milestone is a container, a plan's horizon included: the queue expands it to its open
        * work and never hands it out, so a claim on one is a claim on nothing. After the re-claim
@@ -8721,13 +8723,15 @@ export class WorkspaceStore {
        */
       pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
-      if (!start(row.id, agent, opts.stamp)) noteClaim(this, row, activeStatus, agent, opts.stamp);
+      const started = start(row.id, agent, opts.stamp);
+      if (!started) noteClaim(this, row, activeStatus, agent, opts.stamp);
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have
       // missed the common case entirely.
       this.recomputeAncestorStatuses(claimed, agent);
-      return { ...this.toIssue(claimed), ...feedback };
+      // A flow that begins with a person took the claim it was started by.
+      return { ...this.toIssue(started ? this.requireRow(row.id) : claimed), ...feedback };
     });
   }
 

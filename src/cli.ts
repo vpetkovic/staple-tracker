@@ -2483,7 +2483,7 @@ async function main() {
       console.log(
         stolen
           ? `stole ${line(issue)} (was ${before.heldBy}, silent ${formatAgo(before.idleSeconds)})`
-          : `claimed ${line(issue)}`,
+          : issue.checkoutAgent === null ? `${line(issue)}  waits on a person: its flow begins with them, so you do not hold it` : `claimed ${line(issue)}`,
       );
       if (instructions.length > 0) {
         console.log("\ninstructions (follow these while you work it):");

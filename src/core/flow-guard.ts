@@ -97,7 +97,9 @@ export async function throughFlow<T>(store: WorkspaceStore, status: StatusWrite,
     return { written: write({ patch, ...(by.person ? { internal: { person: by.person } } : {}) }) };
   }
   const { row, refusal } = answer;
-  if (refusal !== undefined) throw new StapleError("validation", refusal, { ref: row.identifier, status: row.status });
+  // Taking it on by a status is a claim, and refused as one.
+  const code = status.status !== undefined && store.categoryOf(status.status) === "active" ? "gated" : "validation";
+  if (refusal !== undefined) throw new StapleError(code, refusal, { ref: row.identifier, status: row.status });
   return settleOutcome(store, row.id, { outcome: outcomeFor(store, row.id, status.status!, by), note: status.note, behindReason: status.behindReason }, by, write, status.status);
 }
 
