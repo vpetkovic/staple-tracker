@@ -79,8 +79,7 @@ describe("undoing a scaffold", () => {
     expect(shown).toMatchObject({ root: { identifier: epic.identifier, number: before.identifier, becomesIdea: true }, subIdeas: [], blockers: [], keeps: [] });
     expect(shown.records.map((record) => record.identifier)).toEqual(made.map((task) => task.identifier));
     expect(shown.removes).toEqual([
-      `The plan document of ${epic.identifier} is retracted: it says what the scaffold wrote`,
-      `${epic.identifier} no longer has the acceptance criteria the scaffold wrote`,
+      `${epic.identifier} loses the plan document and acceptance criteria the scaffold wrote`,
       `${epic.identifier} leaves the pickup queue`,
     ]);
 

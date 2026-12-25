@@ -207,10 +207,10 @@ export class UnscaffoldStore {
       becomesIdea,
     }));
     const removes = [
-      ...scope.flatMap(({ row, planRevision, clearAcceptance }) => [
-        ...(planRevision === null ? [] : [`The plan document of ${name(row)} is retracted: it says what the scaffold wrote`]),
-        ...(clearAcceptance ? [`${name(row)} no longer has the acceptance criteria the scaffold wrote`] : []),
-      ]),
+      ...scope.flatMap(({ row, planRevision, clearAcceptance }) => {
+        const written = [planRevision === null ? null : "plan document", clearAcceptance ? "acceptance criteria" : null].filter((part) => part !== null);
+        return written.length === 0 ? [] : [`${name(row)} loses the ${written.join(" and ")} the scaffold wrote`];
+      }),
       ...set.removes,
     ];
     const keeps = scope.flatMap((entry) => this.kept(entry));

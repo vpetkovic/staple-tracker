@@ -136,7 +136,7 @@ import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRun
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
 import { scaffoldedFromOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
-import { isHidden, visibleSql, voidedSql } from "./visibility.js";
+import { isHidden, standingDocumentSql, visibleSql, voidedSql } from "./visibility.js";
 import { UnscaffoldStore } from "./unscaffold.js";
 import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
@@ -6552,7 +6552,7 @@ export class WorkspaceStore {
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND COALESCE(r.retracted, 0) = 0`,
+          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND ${standingDocumentSql(this.db)}`,
       )
       .all(WORKLOG_KEY, ...(issueIds as never[])) as Array<{
       issue_id: string;
@@ -9200,7 +9200,7 @@ export class WorkspaceStore {
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.issue_id = ? AND COALESCE(r.retracted, 0) = 0 ORDER BY d.key`)
+          WHERE d.issue_id = ? AND ${standingDocumentSql(this.db)} ORDER BY d.key`)
       .all(row.id) as Array<{
       issue_id: string;
       key: string;
