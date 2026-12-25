@@ -2,7 +2,8 @@
  * The Inbox page's data and writes, apart from how they look: its rows (the root's one
  * `/api/attention` read, lib/attention.ts, narrowed to the page's workspace), which of them
  * are new to this browser, what each row's action does, the order the detail drawer walks,
- * and the two writes a person makes from here (resolve a sync conflict, dismiss a row).
+ * and the writes a person makes from here (decide a ticket at their stage or allow it another
+ * round, resolve a sync conflict, dismiss a row).
  *
  * The page component renders what this returns and owns nothing else, so the data flow can
  * change without touching the layout and the other way round.
@@ -23,7 +24,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openReview } from "@/components/review/SeeWhatChanged";
 import { personActor } from "@/detail/parts/person";
-import { dismissAttention, resolveCloudConflict } from "@/lib/api";
+import { allowFlowRound, dismissAttention, dismissFlowProposal, recordDecision, resolveCloudConflict } from "@/lib/api";
 import { scopeAttention, useAttentionRead } from "@/lib/attention";
 import { unseenKeys } from "@/lib/inbox-seen";
 import { markInboxSeen, useInboxSeen } from "@/lib/inbox-seen-store";
@@ -32,7 +33,7 @@ import { groupKeyOfRun, viewRunTarget } from "@/lib/run-link";
 import { useRuns } from "@/lib/runs";
 import { useSession } from "@/lib/session";
 import { markStopsSeen } from "@/lib/stop-seen-store";
-import type { AttentionList, AttentionRow } from "@/lib/types";
+import type { AttentionList, AttentionRow, StageDecision } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
 import { afterRowLeft, attentionGo, dismissTarget, inboxOrder, rowStopKey } from "./attention-model";
 
@@ -40,7 +41,11 @@ export interface AttentionHandlers {
   act: (row: AttentionRow) => void;
   link?: (row: AttentionRow) => void;
   resolve: (row: AttentionRow, take: "local" | "remote") => void;
-  dismiss: (row: AttentionRow) => void;
+  /** `note`: why a proposed version is not taken. */
+  dismiss: (row: AttentionRow, note?: string) => void;
+  /** Record what the person decided of a ticket at their stage. */
+  decide?: (row: AttentionRow, decision: StageDecision, note?: string) => void;
+  allowRound?: (row: AttentionRow) => void;
   /** An answer was recorded under a grouped row: the list re-reads. */
   answered?: () => void;
 }
@@ -68,6 +73,12 @@ export function dismissBody(row: AttentionRow, actor?: string): Parameters<typeo
   const who = actor ? { actor } : {};
   if (row.kind === "overlap" && row.meta) return { ws: row.workspace, target: row.key, kind: "overlap", overlap: row.meta, ...who };
   return { ws: row.workspace, target: dismissTarget(row), ...who };
+}
+
+/** What a decision at a stage sends, judged against the ticket as the row showed it. Sent back at the round cap, it takes the round that needs. */
+export function decisionBody(row: AttentionRow, { outcome, back }: StageDecision, note?: string, actor?: string): Parameters<typeof recordDecision>[0] {
+  const { atCap, stateVersion } = row.stage!;
+  return { ws: row.workspace, ref: row.ref!, outcome, stateVersion, ...(note?.trim() ? { note: note.trim() } : {}), ...(back && atCap ? { allowRound: true } : {}), ...(actor ? { actor } : {}) };
 }
 
 const seenFor = (row: AttentionRow): void => {
@@ -153,10 +164,14 @@ export function useAttention(): AttentionState {
     answered: () => session.refresh(),
     resolve: (row, take) =>
       void write(row.key, () => resolveCloudConflict({ ws: row.workspace, id: row.conflictId!, take, actor: personActor() })),
-    dismiss: (row) =>
+    decide: (row, decision, note) => void write(row.key, () => recordDecision(decisionBody(row, decision, note, personActor()))),
+    allowRound: (row) => void write(row.key, () => allowFlowRound({ ws: row.workspace, ref: row.ref!, actor: personActor() })),
+    dismiss: (row, note) =>
       void write(
         row.key,
-        () => dismissAttention(dismissBody(row, personActor())),
+        () => (row.proposal
+          ? dismissFlowProposal({ ws: row.workspace, flow: row.proposal.flowId, proposal: row.proposal.proposalId, note: note?.trim() || undefined, actor: personActor() })
+          : dismissAttention(dismissBody(row, personActor()))),
         () => seenFor(row),
       ),
   };

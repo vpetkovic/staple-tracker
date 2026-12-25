@@ -28,6 +28,7 @@ function row(over: Partial<AttentionRow> & Pick<AttentionRow, "key" | "kind">): 
 
 describe("the action word", () => {
   it("is the verb's word, never the row's own label", () => {
+    expect(actionWord("decide")).toBe("Decide");
     expect(actionWord("review")).toBe("Review");
     expect(actionWord("unblock")).toBe("Open");
     expect(actionWord("open")).toBe("Open");
@@ -122,6 +123,16 @@ describe("the keyboard on a focused row", () => {
     expect(inboxKey(keys, "b", "ArrowLeft", { ...resolve, expanded: true })).toEqual({ collapse: "b" });
     expect(inboxKey(keys, "b", "ArrowLeft", resolve)).toBeNull();
     expect(inboxKey(keys, "b", "ArrowRight", plain)).toBeNull();
+  });
+
+  it("approves with a and sends back with s, on an open row at a stage alone", () => {
+    const stage = { ...plain, resolve: true, stage: true };
+    expect(inboxKey(keys, "b", "a", { ...stage, expanded: true })).toEqual({ press: "approve" });
+    expect(inboxKey(keys, "b", "s", { ...stage, expanded: true })).toEqual({ press: "back" });
+    for (const key of ["a", "s"]) {
+      expect(inboxKey(keys, "b", key, stage)).toBeNull();
+      expect(inboxKey(keys, "b", key, { ...plain, resolve: true, expanded: true })).toBeNull();
+    }
   });
 
   it("ignores a row it does not know and every other key", () => {

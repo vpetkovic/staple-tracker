@@ -9,6 +9,7 @@
  */
 import { stmt } from "./db.js";
 import { flowChanges, type FlowChanges } from "./flow-changes.js";
+import { flowReviewRecords, type TicketRecords } from "./flow-evidence.js";
 import { outcomeChoices, outcomePlace } from "./flow-outcomes.js";
 import { flowProposals, flowVersions, isRetired, listFlows, readFlowRow, stageHistory, versionEntityId } from "./flow-records.js";
 import type { GateState } from "./flows/gates.js";
@@ -52,6 +53,8 @@ export interface AttentionStage {
   /** The stage's gates but the decision itself. One that is not met holds an approval. */
   readonly gates: ReadonlyArray<{ readonly gate: string; readonly label: string; readonly state: GateState; readonly message: string }>;
   readonly pullRequests: readonly RowPullRequest[];
+  /** Findings of its reviews that nobody has classified. */
+  readonly openFindings: number;
   /** None for a ticket the cap blocked where an agent works: only another round takes it on. */
   readonly decisions: readonly StageDecision[];
 }
@@ -114,6 +117,7 @@ function stageReached(store: WorkspaceStore, row: OpenRow): StageAttention | nul
   // What brought it here: the block at the cap, or else its last arrival. A move between versions that both have the stage is none.
   const entry = lines.filter(({ kind, stage: from, toStage }) =>
     capped ? kind === "cap" && toStage === null && from === at.stage : kind === "enter" || (toStage === at.stage && !(kind === "move" && from === toStage))).at(-1);
+  const records = flowReviewRecords(store.db, row.id);
   const cap = entry?.detail?.cap as { rounds: number } | undefined;
   const stageName = (id: string) => place!.flow.stages.find((each) => each.id === id)?.name ?? id;
   const atCap = at.cap !== null && at.round >= at.cap;
@@ -122,7 +126,7 @@ function stageReached(store: WorkspaceStore, row: OpenRow): StageAttention | nul
 
   return {
     id: `${row.id}@${entry?.id ?? at.stateVersion}`, ref: row.identifier, title: row.title,
-    detail: cap && atCap ? `reached the round cap at ${stageName(entry!.stage)} (${entry!.round} of ${cap.rounds})` : [`reached ${stage.name}`, ...(entry ? [passedWords(entry, stageName(entry.stage), cap !== undefined)] : [])].filter(Boolean).join(" · "),
+    detail: cap && atCap ? `reached the round cap at ${stageName(entry!.stage)} (${entry!.round} of ${cap.rounds})` : [`reached ${stage.name}`, ...(entry ? [passedWords(entry, stageName(entry.stage), cap !== undefined, records.reviews)] : [])].filter(Boolean).join(" · "),
     since: entry?.at ?? row.started_at ?? "",
     stage: {
       name: stage.name, flow: at.name ?? "", version: at.number,
@@ -131,20 +135,25 @@ function stageReached(store: WorkspaceStore, row: OpenRow): StageAttention | nul
       gates: evaluateStageGates(store, row.id)!.gates.filter(({ gate }) => gate !== "person-decision")
         .map(({ gate, state, message }) => ({ gate, label: flowBlock("gate", gate)?.label ?? gate, state, message })),
       pullRequests: rowPullRequests(store.externalLinks().pullRequests([row.id]).get(row.id)).pullRequests ?? [],
-      decisions: person ? decisionsAt(place!) : [],
+      openFindings: openFindings(records), decisions: person ? decisionsAt(place!) : [],
     },
   };
 }
 
-/** `Review passed in round 1, by codex`: what the ticket came from. */
-function passedWords({ kind, outcome, round, actor, conditions }: ReturnType<typeof stageHistory>[number], from: string, cap: boolean): string {
+function openFindings({ reviews, findings }: TicketRecords): number {
+  return reviews.reduce((open, { id, findings: count }) => open + (count ?? 0) - new Set(findings.filter(({ reviewId }) => reviewId === id).map(({ number }) => number)).size, 0);
+}
+
+/** `Review passed in round 1, by codex`: what the ticket came from, and who judged it there or else who recorded it. */
+function passedWords({ kind, outcome, round, actor, conditions, reviewIds }: ReturnType<typeof stageHistory>[number], from: string, cap: boolean, reviews: TicketRecords["reviews"]): string {
   if (cap) return `past the round cap at ${from}`;
   if (kind === "move") return `moved here by ${actor}`;
   if (kind === "override") return `reopened by ${actor}`;
   if (kind !== "outcome") return "";
   // The last path that was tried is the one it took.
   const forward = flowBlock("outcome", String(conditions?.at(-1)?.kind))?.line === "forward";
-  return `${from} ${forward ? `passed in round ${round}` : `ended with ${outcome}`}, by ${actor}`;
+  if (!forward) return `${from} ended with ${outcome}, by ${actor}`;
+  return `${from} passed in round ${round}, by ${reviews.filter(({ id }) => reviewIds?.includes(id)).at(-1)?.actor ?? actor}`;
 }
 
 function decisionsAt(place: NonNullable<ReturnType<typeof outcomePlace>>): StageDecision[] {

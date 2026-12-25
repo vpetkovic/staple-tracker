@@ -1204,18 +1204,6 @@ export interface FeatureProcess {
   stages: ReadonlyArray<{ name: string; count: number }>;
 }
 
-/**
- * Reserved for Flows: an Inbox row for a ticket that reached a person's stage (DESIGN-SPEC §6.7),
- * "reached Approval, your stage in Build and review", and what passed before it. Nothing sends it
- * today, so no row reads this way.
- */
-export interface AttentionStage {
-  name: string;
-  flow: string;
-  /** What passed before it: "Review passed in round 1, by agent-a". */
-  passed?: string | null;
-}
-
 /** One of a row's plain milestones (`IssueRow.milestones`). */
 export interface RowMilestone {
   id: string;
@@ -4549,10 +4537,15 @@ export interface AttentionRow {
   group?: string;
   /** The tickets a grouped row is about: one row per source revision unfolds into them. */
   children?: AttentionChild[];
-  /** Reserved for Flows (`AttentionStage`): the row is a ticket that reached a person's stage. */
-  stage?: AttentionStage | null;
+  /** A ticket that waits on a person at a stage of its flow: the row opens in place, on what they decide by. */
+  stage?: AttentionStage;
+  /** A version of a flow an agent proposed: the row opens in place, on what it changes. */
+  proposal?: AttentionProposal;
 }
 
+export type AttentionStage = import("../../../../core/flow-attention.js").AttentionStage;
+export type StageDecision = import("../../../../core/flow-attention.js").StageDecision;
+export type AttentionProposal = import("../../../../core/flow-attention.js").AttentionProposal;
 export type AttentionChild = import("../../../../core/attention.js").AttentionChild;
 export type AttentionVerb = import("../../../../core/attention.js").AttentionVerb;
 export type AttentionOverlapMeta = NonNullable<import("../../../../core/attention.js").AttentionRow["meta"]>;

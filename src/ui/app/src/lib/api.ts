@@ -1445,6 +1445,15 @@ export const dismissAttention = (body: { ws: string; target: string; actor?: str
     body: JSON.stringify(body),
   });
 
+/** A person's decision at a stage that waits on one. `allowRound`: sent back at the round cap, with the round that takes. */
+export const recordDecision = (body: { ws: string; ref: string; outcome: string; note?: string; allowRound?: boolean; stateVersion: number; actor?: string }) =>
+  postJson<unknown>("/api/flow/record", { ...body, person: true });
+/** One more round for a ticket at its flow's cap. */
+export const allowFlowRound = (body: { ws: string; ref: string; actor?: string }) => postJson<unknown>("/api/flow/allow-round", { ...body, person: true });
+/** A proposed version of a flow is not taken. */
+export const dismissFlowProposal = (body: { ws: string; flow: string; proposal: string; note?: string; actor?: string }) =>
+  postJson<unknown>("/api/flow/write", { ...body, action: "dismiss", person: true });
+
 /**
  * Settle one sync conflict by keeping this device's value or taking the other device's
  * (`staple cloud resolve <id> --take local|remote`). Never a default: the page asks which.

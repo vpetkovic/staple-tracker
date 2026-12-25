@@ -2,11 +2,11 @@
  * The Inbox: the work waiting on a person.
  *
  * The pickup queue answers what an agent may take; this page answers what only a person can
- * move — gates, resubmitted gates, blockers a person owns, reviews, tickets made ready again
- * by closed cross-workspace blockers, stopped autopilot runs, silent claims and sync
- * conflicts. The rows are `/api/attention`'s, which are `core/attention.ts`'s: the same rows
- * `staple attention` prints and the `attention` MCP tool returns, in the same order. Nothing
- * here decides membership or order.
+ * move — tickets at a person's stage of their flow, gates, resubmitted gates, versions of a flow
+ * agents propose, blockers a person owns, reviews, tickets made ready again by closed
+ * cross-workspace blockers, stopped autopilot runs, silent claims and sync conflicts. The rows are
+ * `/api/attention`'s, which are `core/attention.ts`'s: the same rows `staple attention` prints and
+ * the `attention` MCP tool returns, in the same order. Nothing here decides membership or order.
  *
  * ALL WORKSPACES. Unlike the queue, this list is meaningful across workspaces — each row is
  * one fact about one workspace — so "All workspaces" lists every workspace's rows, each with
@@ -16,12 +16,14 @@
  * into sections with sticky headers that fold. A row says what it is, why it waits, how long,
  * and offers ONE action named by its verb (InboxParts.tsx). Opening a ticket, a gate or a
  * review goes to the ticket's detail, where Approve and Request changes already live; a
- * stopped run opens that run; a conflict opens in place and asks which value to keep. A
+ * stopped run opens that run; a conflict opens in place and asks which value to keep, and a
+ * ticket at a person's stage and a proposed version open in place on what decides them. A
  * silent claim only opens the ticket: taking work over is never offered from here.
  *
  * THE KEYBOARD. The rows are one tab stop (`useRovingFocus`) across sections: Up and Down
  * (and k, j) move, Home and End jump, Enter or Space acts, e dismisses, Right and Left open
- * and close a conflict or a row that stands for several tickets (one per source revision). The focused row's buttons follow it in the tab order.
+ * and close a row that opens in place, where a and s approve a ticket at a stage and send it
+ * back. The focused row's buttons follow it in the tab order.
  */
 import { useIncomingPreview } from "./IncomingPreview";
 import { Inbox } from "lucide-react";
@@ -34,7 +36,7 @@ import { type Selection, useSession } from "@/lib/session";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import { ErrorState } from "@/views/ViewChrome";
 import { attentionSections } from "./attention-model";
-import { drawnRows, inboxKey, takesPlaceOf, unfolds } from "./inbox-model";
+import { decidedInPlace, drawnRows, inboxKey, takesPlaceOf, unfolds } from "./inbox-model";
 import { ElsewhereLine, FailedBanner, InboxRow, InboxSection, InboxSkeleton, actOnRow } from "./InboxParts";
 import { type AttentionHandlers, useAttention } from "./use-attention";
 import "@/components/task-list/task-list.css";
@@ -113,7 +115,7 @@ export function AttentionLists({
 }) {
   const sections = attentionSections(list.rows);
   const [folded, setFolded] = useState<Record<string, boolean>>({});
-  // One conflict is open at most.
+  // One row is open at most.
   const [expanded, setExpanded] = useState<string | null>(null);
   const drawn = drawnRows(sections, folded);
   const keys = drawn.map((row) => row.key);
@@ -143,11 +145,19 @@ export function AttentionLists({
       leaving.current = row.key;
       handlers.resolve(row, take);
     },
-    dismiss: (row) => {
+    dismiss: (row, note) => {
       leaving.current = row.key;
-      handlers.dismiss(row);
+      handlers.dismiss(row, note);
     },
     answered: handlers.answered,
+    decide: (row, decision, note) => {
+      leaving.current = row.key;
+      handlers.decide?.(row, decision, note);
+    },
+    allowRound: (row) => {
+      leaving.current = row.key;
+      handlers.allowRound?.(row);
+    },
   };
 
 
@@ -164,7 +174,7 @@ export function AttentionLists({
       keys,
       key,
       event.key,
-      { dismissible: row.dismissible && !isBusy, resolve: (row.action.verb === "resolve" || unfolds(row)) && !isBusy, expanded: expanded === key },
+      { dismissible: row.dismissible && !isBusy, resolve: (decidedInPlace(row) || unfolds(row)) && !isBusy, expanded: expanded === key, stage: row.stage !== undefined && !isBusy },
     );
     if (move === null) return;
     event.preventDefault();
@@ -173,6 +183,7 @@ export function AttentionLists({
       if (move.focus) roving.go(move.focus);
     } else if ("focus" in move) roving.go(move.focus);
     else if ("act" in move) actOnRow(row, { busy: isBusy, expanded: expanded === key }, handlers, expand(key));
+    else if ("press" in move) (event.target as HTMLElement).querySelector<HTMLElement>(`[data-stage-press="${move.press}"]`)?.click();
     else if ("expand" in move) setExpanded(key);
     else setExpanded(null);
   };

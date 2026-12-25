@@ -5871,7 +5871,7 @@ const attentionRowShape = {
     name: z.string(), flow: z.string(), version: z.number().nullable(), owner: z.string(), asked: z.string().nullable(), note: z.string().nullable(),
     round: z.number(), cap: z.number().nullable(), atCap: z.boolean(), stateVersion: z.number(),
     gates: z.array(z.object({ gate: z.string(), label: z.string(), state: z.string(), message: z.string() })),
-    pullRequests: z.array(z.record(z.unknown())),
+    pullRequests: z.array(z.record(z.unknown())), openFindings: z.number(),
     decisions: z.array(z.object({ outcome: z.string(), label: z.string(), back: z.boolean() })),
   }).optional().describe("On stage_reached: the stage of its flow a ticket waits at, and what a person can record there. Never an agent's to record"),
   proposal: z.object({

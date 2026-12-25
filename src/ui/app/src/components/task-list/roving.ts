@@ -42,7 +42,8 @@ export function useRovingFocus(keys: readonly string[]): RovingFocus {
     if (!moveFocus.current || !activeKey) return;
     moveFocus.current = false;
     elements.current.get(activeKey)?.focus();
-  }, [activeKey]);
+    // `focusKey` too: when the first row leaves, the tab stop is on the next one before it is asked for.
+  }, [activeKey, focusKey]);
 
   const go = useCallback((key: string) => {
     moveFocus.current = true;
