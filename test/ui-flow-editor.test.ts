@@ -259,6 +259,24 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await page.locator('[data-field="when.0.label"] input').fill("security");
     await soon(() => page.locator('[data-flow-way="build>review-2:forward"]').textContent()).toContain("label is security");
 
+    // A line two outcomes share gives the first of them, whatever was selected on another stage, and then the next.
+    await page.locator('[data-flow-stage="build"]').click();
+    await button(page, "Add outcome").click();
+    await page.locator('[data-add-entry="merged"]').click();
+    await page.locator('[data-outcome-form] [data-field="to"] [role="combobox"]').click();
+    await page.getByRole("option", { name: "Review 2" }).click();
+    await page.locator('[data-flow-way="review>approval:forward"] .staple-flow-label > span').first().click();
+    await page.locator('[data-outcome-form="0"]').waitFor();
+    const shared = page.locator('[data-flow-way="build>review-2:forward"] .staple-flow-label > span').first();
+    for (const index of [0, 2, 0]) {
+      await shared.click();
+      await soon(() => page.locator("[data-outcome-form]").innerText()).toContain("Build → Review 2");
+      await soon(() => page.locator("[data-outcome-form]").getAttribute("data-outcome-form")).toBe(String(index));
+    }
+    await page.locator('[data-outcome-form] [data-field="kind"] [role="combobox"]').focus();
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Control+z");
+
     // A way is selected by its line.
     await page.locator('[data-flow-way="review>build:back"] .staple-flow-label').click();
     await soon(() => page.locator("[data-outcome-form]").innerText()).toContain("Review → Build");
