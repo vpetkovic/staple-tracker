@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { COORDINATION_FLOW_GATE_BLOCKS } from "../src/core/coordination/flow-gates.js";
-import { conditionTest, testHolds, testImplies } from "../src/core/flows/conditions.js";
-import { allowedOn, flowBlock, flowBlocks, registerFlowBlock, type BlockCategory } from "../src/core/flows/registry.js";
+import { conditionTest, someTicketTakes, testHolds } from "../src/core/flows/conditions.js";
+import type { ConditionBlock } from "../src/core/flows/model.js";
+import { allowedOn, flowBlock, flowBlocks, registerFlowBlock, type BlockCategory, type ConditionTest } from "../src/core/flows/registry.js";
 
 const ids = (category: BlockCategory) => flowBlocks(category).map((block) => block.id);
 const holds = (kind: string, fields: Record<string, string | string[]>, ticket: { kind?: string; priority?: string; labels?: string[] }) =>
@@ -42,12 +43,20 @@ describe("registration", () => {
     ["an id that is not a slug", { ...block, id: "Not Ok" }, "an id is"],
     ["a word the command line uses", { ...block, id: "show" }, "reserved"],
     ["a field all outcomes already have", { ...block, id: "twice", fields: [{ key: "when", type: "toggle" as const, default: false, label: "When" }] }, "describes a field twice"],
+    ["a field called $raw", { ...block, id: "twice", fields: [{ key: "list", type: "list" as const, default: [] as const, label: "L", itemLabel: "l", fields: [{ key: "$raw", type: "toggle" as const, default: false, label: "R" }] }] }, "called $raw"],
   ])("refuses %s and leaves the registry as it was", (_what, definition, message) => {
     const before = flowBlocks("outcome");
     expect(() => registerFlowBlock("outcome", definition)).toThrow(message);
     expect(flowBlocks("outcome")).toEqual(before);
     expect(flowBlock("outcome", "twice")).toBeUndefined();
   });
+});
+
+it("takes a registered block out again", () => {
+  const remove = registerFlowBlock("gate", { id: "gone", label: "Gone", description: "", fields: [], stageKinds: [] });
+  expect(flowBlock("gate", "gone")).toBeDefined();
+  remove();
+  expect(flowBlock("gate", "gone")).toBeUndefined();
 });
 
 describe("conditions", () => {
@@ -66,22 +75,68 @@ describe("conditions", () => {
     expect(["low", "medium", "high", "critical"].map((value) => risk("at-most", "medium", `risk:${value}`))).toEqual([true, true, false, false]);
     expect(risk("at-least", "low", "surface:web")).toBe(false);
     expect(holds("label-value", { prefix: "surface", value: "web" }, { labels: ["surface:web"] })).toBe(true);
-    expect(holds("label-value", { prefix: "constructor", match: "at-least", value: "web" }, { labels: ["constructor:web"] })).toBe(false);
   });
 
-  it("does not judge a condition or a setting it cannot read", () => {
-    expect(conditionTest({ unknown: true, kind: "team", label: "team", raw: "{}" })).toBeNull();
-    expect(conditionTest({ kind: "label", fields: { label: { $raw: "[1]" } } })).toBeNull();
+  it.each<[string, ConditionBlock]>([
+    ["an unknown block", { unknown: true, kind: "team", label: "team", raw: "{}" }],
+    ["a value kept as written", { kind: "label", fields: { label: { $raw: "[1]" } } }],
+    ["a label match it does not know", { kind: "label", fields: { match: "starts-with", label: "a" } }],
+    ["a value match it does not know", { kind: "label-value", fields: { prefix: "risk", match: "above", value: "high" } }],
+    ["a priority it does not know", { kind: "priority", fields: { priorities: ["high", "urgent"] } }],
+    ["a member beside the ones it knows", { kind: "label", fields: { label: "a" }, extra: { negate: { $raw: "true" } } }],
+    ["a setting beside the ones it knows", { kind: "label", fields: { label: "a", negate: { $raw: "true" } } }],
+    ["a setting not filled in", { kind: "label", fields: { match: "has-not", label: "" } }],
+    ["an order on a prefix without one", { kind: "label-value", fields: { prefix: "constructor", match: "at-least", value: "web" } }],
+  ])("does not judge %s", (_what, condition) => {
+    expect(conditionTest(condition)).toBeNull();
   });
 
-  it("knows when one condition is inside another", () => {
-    const implies = (a: [string, Record<string, string | string[]>], b: [string, Record<string, string | string[]>]) =>
-      testImplies(conditionTest({ kind: a[0], fields: a[1] })!, conditionTest({ kind: b[0], fields: b[1] })!);
-    const risk = (value: string): [string, Record<string, string>] => ["label-value", { prefix: "risk", match: "at-least", value }];
-    expect(implies(risk("high"), risk("medium"))).toBe(true);
-    expect(implies(risk("medium"), risk("high"))).toBe(false);
-    expect(implies(["kind", { kinds: ["bug"] }], ["priority", { priorities: ["low"] }])).toBe(false);
-    expect(implies(["label", { label: "a" }], ["label", { match: "has-not", label: "a" }])).toBe(false);
-    expect(implies(["label", { match: "has-not", label: "a" }], ["label", { match: "has-not", label: "a" }])).toBe(true);
+  it("asks nothing in a block's own test for a match it does not know", () => {
+    for (const [kind, fields] of [["label", { label: "a" }], ["label-value", { prefix: "risk", value: "high" }]] as const) {
+      expect(flowBlock("condition", kind)!.test({ ...fields, match: "later" })).toBeNull();
+    }
+  });
+
+  describe("someTicketTakes", () => {
+    const test = (of: ConditionTest["of"], ...anyOf: string[]): ConditionTest => ({ of, anyOf });
+    const not = (each: ConditionTest): ConditionTest => ({ ...each, not: true });
+    const a = test("label", "a");
+    const b = test("label", "b");
+
+    it("finds conditions that contradict each other", () => {
+      expect(someTicketTakes([a, not(a)])).toBe(false);
+      expect(someTicketTakes([a, not(b)])).toBe(true);
+      expect(someTicketTakes([test("label", "a", "b"), not(a)])).toBe(true);
+      expect(someTicketTakes([test("label", "a", "b"), not(a), not(b)])).toBe(false);
+      expect(someTicketTakes([test("kind", "bug"), test("kind", "task")])).toBe(false);
+      expect(someTicketTakes([test("priority", "low", "high"), test("priority", "high")])).toBe(true);
+    });
+
+    it("adds up the earlier paths", () => {
+      expect(someTicketTakes([], [[a], [not(a)]])).toBe(false);
+      expect(someTicketTakes([], [[a], [not(b)]])).toBe(true);
+      expect(someTicketTakes([b], [[a, b], [not(a)]])).toBe(false);
+      expect(someTicketTakes([], [[test("priority", "critical", "high")], [test("priority", "medium", "low")]])).toBe(false);
+      expect(someTicketTakes([], [[test("priority", "critical", "high")], [test("priority", "medium")]])).toBe(true);
+    });
+
+    it("closes the task types only when it is told all of them", () => {
+      const both = [[test("kind", "bug")], [test("kind", "task")]];
+      expect(someTicketTakes([], both, ["bug", "task"])).toBe(false);
+      expect(someTicketTakes([], both, ["bug", "task", "spike"])).toBe(true);
+      expect(someTicketTakes([], both)).toBe(true);
+    });
+
+    it("never calls a path covered by one it cannot judge", () => {
+      expect(someTicketTakes([a], [[null]])).toBe(true);
+      expect(someTicketTakes([a], [[a, null]])).toBe(true);
+      expect(someTicketTakes([a, null], [[a]])).toBe(false);
+    });
+
+    it("gives up, saying perhaps, rather than run on", () => {
+      const free = (count: number) => Array.from({ length: count }, (_, i) => [test("label", `x${i}`), test("label", `y${i}`)]);
+      expect(someTicketTakes([b], [...free(3), [b]])).toBe(false);
+      expect(someTicketTakes([b], [...free(20), [b]])).toBe(true);
+    });
   });
 });

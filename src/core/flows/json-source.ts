@@ -6,7 +6,7 @@
  * read one level at a time as source slices and written back with `RawJson` in place.
  */
 
-/** Source text to write out exactly as it is. */
+/** Source text to write out exactly as it is. No field may be called `$raw` (`registerFlowBlock`). */
 export interface RawJson {
   readonly $raw: string;
 }
@@ -14,7 +14,7 @@ export interface RawJson {
 export type JsonOut = string | number | boolean | null | RawJson | readonly JsonOut[] | { readonly [key: string]: JsonOut };
 
 export function isRawJson(value: unknown): value is RawJson {
-  return typeof value === "object" && value !== null && typeof (value as RawJson).$raw === "string";
+  return typeof value === "object" && value !== null && typeof (value as RawJson).$raw === "string" && Object.keys(value).length === 1;
 }
 
 /** Keys in code-unit order, no insignificant whitespace, `RawJson` verbatim. */
