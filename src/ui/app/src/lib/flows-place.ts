@@ -55,6 +55,7 @@ export function setFlowsPlace(next: Partial<FlowsPlace>): void {
   const go = () => {
     const merged = { ...place, ...next };
     if ((Object.keys(merged) as (keyof FlowsPlace)[]).every((key) => merged[key] === place[key])) return;
+    if (merged.workspace && merged.workspace !== place.workspace) rememberShown(merged.workspace);
     place = merged;
     for (const listener of listeners) listener();
   };
@@ -65,14 +66,15 @@ export function setFlowsPlace(next: Partial<FlowsPlace>): void {
 
 /** The workspace shown from now on. What was open belongs to the one left. */
 export function chooseFlowsWorkspace(workspace: string): void {
-  leaving(() => {
-    try {
-      window.localStorage.setItem(LAST_KEY, workspace);
-    } catch {
-      /* a per-browser preference, best effort */
-    }
-    setFlowsPlace({ workspace, flow: null, ...NOTHING_OPEN });
-  });
+  setFlowsPlace({ workspace, flow: null, ...NOTHING_OPEN });
+}
+
+function rememberShown(workspace: string): void {
+  try {
+    window.localStorage.setItem(LAST_KEY, workspace);
+  } catch {
+    /* a per-browser preference, best effort */
+  }
 }
 
 function lastWorkspace(): string {
