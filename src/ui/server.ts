@@ -7625,9 +7625,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
 
-      /** `GET /api/flow/editor?ws=`: what the editor judges a flow by and offers in this workspace (`core/flow-editor.ts`). */
+      /** `GET /api/flow/editor?ws=&flow=`: what the editor judges a flow by and offers in this workspace (`core/flow-editor.ts`). */
       if (url.pathname === "/api/flow/editor") {
-        json(res, 200, flowEditorContext(handleFor(url.searchParams.get("ws") ?? undefined).store));
+        json(res, 200, flowEditorContext(handleFor(url.searchParams.get("ws") ?? undefined).store, url.searchParams.get("flow") ?? undefined));
         return;
       }
 
