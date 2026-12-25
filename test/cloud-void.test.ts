@@ -6,6 +6,7 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { runDiagnostics } from "../src/commands/doctor.js";
+import { applyToDatabase } from "../src/core/cloud/apply.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { releaseClaim } from "../src/core/cloud/lease.js";
 import { voidConflictSql, voidedSql } from "../src/core/visibility.js";
@@ -428,19 +429,24 @@ describe("a void one device makes while another works", () => {
   for (const first of ["the void", "the removal"] as const) {
     it(`stays voided everywhere when the cancelled status it went to is removed on another device, ${first} synced first`, async () => {
       const machines = start();
-      const [a, b] = [machines.machine("a"), machines.machine("b")];
+      const [a, b, c] = [machines.machine("a"), machines.machine("b"), machines.machine("c")];
       enable(a);
       const id = on(a, (store) => {
         store.applyStatusOps([{ op: "add", id: "binned", label: "Binned", category: "cancelled" }], VP);
         return store.createIssue({ title: "Wrong", status: "todo" }).id;
       });
-      await sync(a, b);
+      await sync(a, b, c);
       voidOn(a, id);
       on(b, (store) => store.applyStatusOps([{ op: "remove", id: "cancelled", migrateTo: "todo" }], VP));
-      await sync(...(first === "the void" ? [a, b, a, b] : [b, a, b, a]));
+      const [one, two] = first === "the void" ? [a, b] : [b, a];
+      // Never open in between either, on the device the other's write has just reached.
+      for (const machine of [one, two, c, one, two, c]) {
+        await sync(machine);
+        if (rowOf(machine, id).voided_at !== null) expect(reads(machine, id), machine.label).toEqual({ voided: 1, conflict: 0 });
+      }
       const fresh = machines.machine("fresh");
       await sync(fresh);
-      for (const machine of [a, b, fresh]) {
+      for (const machine of [a, b, c, fresh]) {
         expect(rowOf(machine, id), machine.label).toMatchObject({ status: "binned", voided_by: VP });
         expect(reads(machine, id), machine.label).toEqual({ voided: 1, conflict: 0 });
       }
@@ -450,6 +456,17 @@ describe("a void one device makes while another works", () => {
       for (const machine of [a, b, fresh]) expect(rowOf(machine, id), machine.label).toMatchObject({ status: "todo", voided_at: null });
     }, 60_000);
   }
+
+  it("stays voided from the moment a removal arrives, before anything else says where it went", async () => {
+    const { a, id } = await pair();
+    on(a, (store) => store.applyStatusOps([{ op: "add", id: "binned", label: "Binned", category: "cancelled" }], VP));
+    const dropped = on(a, (store) => store.createIssue({ title: "Cancelled, not voided", status: "cancelled" }).id);
+    voidOn(a, id);
+    const removal = { entity: "status", entityId: "cancelled", verb: "delete", payload: { migrateTo: "todo" }, actor: "b", deviceId: "device-b", at: new Date().toISOString(), opId: "c".repeat(32) };
+    on(a, () => applyToDatabase(a.db, removal as Parameters<typeof applyToDatabase>[1]));
+    expect(rowOf(a, dropped)).toMatchObject({ status: "todo" });
+    expect(rowOf(a, id)).toMatchObject({ status: "binned" });
+  }, 60_000);
 
   it("leaves a ticket filed under it meanwhile in sight, and the restore of the epic takes nothing from it", async () => {
     const machines = start();

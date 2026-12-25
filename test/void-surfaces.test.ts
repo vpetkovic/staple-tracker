@@ -199,6 +199,8 @@ describe("MCP", () => {
     const { tools } = await mcp.client.listTools();
     const meta = (name: string) => tools.find((tool) => tool.name === name)!._meta as { ui: Record<string, unknown> };
     expect(meta("void_issue").ui).toMatchObject({ resourceUri: "ui://staple/ticket" });
+    // The fingerprint is what the person confirmed: an empty one is not a value the tool takes.
+    expect(tools.find((tool) => tool.name === "void_from_view")!.inputSchema.properties!.expect).toMatchObject({ minLength: 1 });
     for (const name of ["void_from_view", "restore_from_view"]) expect(meta(name).ui.visibility, name).toEqual(["app"]);
     expect(tools.find((tool) => tool.name === "void_issue")!.annotations?.readOnlyHint).toBe(true);
   }, 60_000);

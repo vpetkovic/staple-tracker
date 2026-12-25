@@ -418,6 +418,8 @@ interface RecordSizeView {
  */
 interface RecordFacts {
   promoted: boolean;
+  /** Voided, and reads as it: it counts as a dropped one does. */
+  voided: boolean;
   ownLinks: string[];
   ownWork: string[];
   ownPresent: string[];
@@ -1871,7 +1873,7 @@ export class PlanStore {
         missingLinks: ownWork.length - ownPresent.length,
         deliveredOn: row.plan_delivered_on,
       });
-      records.set(row.id, { promoted, ownLinks, ownWork, ownPresent, own, maturity, horizonId, stage, state: ideaState({ stage, maturity }) });
+      records.set(row.id, { promoted, voided, ownLinks, ownWork, ownPresent, own, maturity, horizonId, stage, state: ideaState({ stage, maturity }) });
     }
     const sizes = new Map<string, RecordSizeView>();
     for (const row of rows) {
@@ -2114,7 +2116,7 @@ export class PlanStore {
     );
     const steps = this.stepsOn(facts, today);
     return rows.map((row) => {
-      const { promoted, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
+      const { promoted, voided, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
       const sized = sizes.get(row.id)!;
       const sections = sectionsOf.get(row.id)!;
       const questions = parseQuestions(this.documentBody(row.id, QUESTIONS_KEY));
@@ -2151,7 +2153,11 @@ export class PlanStore {
       const planIncomplete = maturity === "shaped" && (state === "shaped" || scaffolded) ? this.gateOf(row.id, undefined, subIdea) : [];
       const heldBy = facts.held.get(row.id) ?? null;
       const blockedBy = facts.blockers.get(row.id) ?? [];
-      const lifecycle = row.voided_at !== null ? { state, actions: [] } : ideaLifecycle({
+      // A voided record counts as a dropped one, and shows what it was: nobody dropped it, and a restore brings that back.
+      const own = readMaturity(row.plan_maturity);
+      const was: Stage = !voided ? stage : promoted ? "started" : own;
+      const shown = { stage: was, state: voided ? ideaState({ stage: was, maturity: own }) : state };
+      const lifecycle = row.voided_at !== null ? { state: shown.state, actions: [] } : ideaLifecycle({
         state,
         promoted,
         maturity,
@@ -2172,9 +2178,8 @@ export class PlanStore {
         title: row.title,
         description: row.description,
         briefLine: firstLine(this.documentBody(row.id, BRIEF_KEY)),
-        // Its own, which a restore brings back, though a voided record counts as dropped.
-        maturity: readMaturity(row.plan_maturity),
-        stage,
+        maturity: own,
+        stage: shown.stage,
         parentId: row.parent_id !== null && byId.has(row.parent_id) ? row.parent_id : null,
         horizonId,
         planned: { start: row.plan_start, target: row.plan_target },

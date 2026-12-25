@@ -557,6 +557,8 @@ describe("a voided idea counts as a dropped one", () => {
     expect(before.umbrella.progress).toBeLessThan(1);
     voided(wrong);
     expect(read()).toEqual(expected);
+    // It counts as one. It is not shown as one: nobody dropped it.
+    expect(store.plan().view().ideas.find((idea) => idea.id === wrong)).toMatchObject({ state: "shaped", stage: "shaped", maturity: "shaped", actions: [] });
     expect(expected).toMatchObject({ status: "done", umbrella: { progress: 1 }, horizon: { complete: true, shipped: true } });
     restore(wrong);
     expect(read()).toEqual(before);
@@ -569,6 +571,7 @@ describe("a voided idea counts as a dropped one", () => {
     expect(read().umbrella.progress).toBe(0.5);
     voided(epic);
     expect(read()).toMatchObject({ status: "done", umbrella: { progress: 1, linkCount: 1, resolvedLinks: 1 }, horizon: { ideaCount: 2, complete: true } });
+    expect(plan.view().ideas.find((idea) => idea.id === wrong)).toMatchObject({ state: "started", actions: [] });
   });
 
   it("and a voided task leaves its epic work of its own, as if it had never been under it", () => {
