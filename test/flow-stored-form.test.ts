@@ -70,6 +70,11 @@ describe("canonical form", () => {
     expect(() => parseFlow(text)).toThrow(message);
   });
 
+  it("takes only a lone $raw for source text", () => {
+    expect(canonicalJson({ $raw: "1.0" })).toBe("1.0");
+    expect(canonicalJson({ $raw: "1.0", other: 1 })).toBe('{"$raw":"1.0","other":1}');
+  });
+
   it("refuses to write a number JSON cannot hold", () => {
     expect(() => serializeFlow(withStage("build", { position: { x: Number.NaN, y: 0 } }))).toThrow(RangeError);
   });

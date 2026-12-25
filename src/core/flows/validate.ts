@@ -3,10 +3,10 @@
  * order a person reads the diagram. A draft is saved with problems; publishing refuses them.
  */
 import { conditionTest, someTicketTakes, type PathTests } from "./conditions.js";
-import { filledFields, hasFieldType, undescribed, type FieldDescriptor } from "./fields.js";
+import { fieldValue, filledFields, hasFieldType, undescribed, type FieldDescriptor } from "./fields.js";
 import type { Block, ConditionBlock, Fields, FieldValue, Flow, ListItem, OutcomeBlock, Stage, StageBlock, UnknownBlock } from "./model.js";
 import {
-  allowedOn, BLOCK_ID_PATTERN, blockFields, flowBlock, FLOW_FIELDS, mandatoryGates, RESERVED_OUTCOME_NAMES,
+  allowedOn, BLOCK_ID_PATTERN, blockFields, flowBlock, FLOW_FIELDS, mandatoryGates, RESERVED_OUTCOME_NAMES, TAKEN_WHEN,
   type BlockCategory, type FieldProblem, type StageDefinition,
 } from "./registry.js";
 import { STAPLE_DEFAULT_FLOW } from "./staple-default.js";
@@ -154,8 +154,8 @@ function outcomeProblems(stage: Stage, outcome: OutcomeBlock, index: number, con
 
 /** The outcome's conditions as tests; one that cannot be judged when they cannot be read. */
 function pathTests(outcome: OutcomeBlock): PathTests {
-  const when = outcome.unknown ? null : outcome.fields.when ?? [];
-  return Array.isArray(when) ? (when as readonly ConditionBlock[]).map(conditionTest) : [null];
+  const when = outcome.unknown ? null : fieldValue(TAKEN_WHEN, outcome.fields);
+  return hasFieldType(TAKEN_WHEN, when) ? (when as readonly ConditionBlock[]).map(conditionTest) : [null];
 }
 
 /** At the cap a ticket takes its stage's escalate path, or waits on the flow's escalation owner. It needs one of them. */

@@ -183,6 +183,9 @@ export const FLOW_FIELDS: readonly FieldDescriptor[] = [
   },
 ];
 
+/** The conditions on every outcome. */
+export const TAKEN_WHEN: FieldDescriptor = { key: "when", type: "conditions", default: [], label: "Take this path when", help: "All must hold." };
+
 function outcomeFields(countsRound: boolean): FieldDescriptor[] {
   return [
     {
@@ -191,7 +194,7 @@ function outcomeFields(countsRound: boolean): FieldDescriptor[] {
       pattern: { test: BLOCK_ID_PATTERN, hint: "lowercase letters, digits, - and _, starting with a letter" },
     },
     { key: "label", type: "text", default: "", label: "Label on the diagram" },
-    { key: "when", type: "conditions", default: [], label: "Take this path when", help: "All must hold." },
+    TAKEN_WHEN,
     { key: "countsRound", type: "toggle", default: countsRound, label: "Counts a round" },
   ];
 }

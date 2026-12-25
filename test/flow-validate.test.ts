@@ -140,6 +140,10 @@ describe("overlapping paths", () => {
     expect(last(priority("critical", "low"), priority("high"))).toEqual([]);
   });
 
+  it("reads a blank name as none, so it cannot hide an overlap", () => {
+    expect(problems(pathsFrom(path("pass", "security"), path("pass", "checks", { name: " " }))).map((problem) => problem.field)).toEqual(["name", "when"]);
+  });
+
   it("are refused when they are one and the same", () => {
     const twice = path("pass", "checks");
     expect(problems(pathsFrom(path("pass", "security", { name: "done" }), twice, twice)).map((problem) => problem.outcome)).toEqual([2]);
@@ -193,6 +197,8 @@ describe("a value of the wrong type", () => {
     ["choices", pathsFrom(path("pass", "security", { when: [{ kind: "kind", fields: { kinds: "bug" } }] }), path("pass", "checks")),
       { stage: "build", outcome: 0, field: "when.0.kinds", message: holds("Task type") }],
     ["conditions", pathsFrom(path("pass", "security", { when: 3 }), path("pass", "checks")), { stage: "build", outcome: 0, field: "when", message: holds("Take this path when") }],
+    ["list entry with no settings", withStage("security", { fields: { reviewers: [{ id: "r" }] as never } }), { stage: "security", field: "reviewers", message: holds("Reviewers") }],
+    ["condition with no settings", pathsFrom(path("pass", "security", { when: [{ kind: "label" }] as never }), path("pass", "checks")), { stage: "build", outcome: 0, field: "when", message: holds("Take this path when") }],
     ["conditions of something else", pathsFrom(path("pass", "security", { when: ["a"] }), path("pass", "checks")), { stage: "build", outcome: 0, field: "when", message: holds("Take this path when") }],
   ])("is a problem and not a crash: %s", (_what, flow, problem) => {
     expect(problems(flow)).toEqual([problem]);
@@ -202,6 +208,12 @@ describe("a value of the wrong type", () => {
 it("judges only the kind of a stage nothing registered", () => {
   const flow = withStage("checks", { kind: "later", outcomes: [path("pass", "approval", { name: "show" })] });
   expect(problems(flow).map((problem) => [problem.stage, problem.field])).toEqual([["checks", "kind"]]);
+});
+
+it("does not guess where a stage it cannot read leads", () => {
+  const vote = { ...future, id: "vote", name: "Vote", gates: [], outcomes: [] };
+  const flow = withStage("checks", { outcomes: [path("pass", "approval"), path("needs_info", "vote")] });
+  expect(problems({ ...flow, stages: [...flow.stages, vote] }).map((problem) => [problem.stage, problem.field])).toEqual([["vote", "kind"]]);
 });
 
 it("never lets an earlier path with a condition it cannot judge hide a later one", () => {
