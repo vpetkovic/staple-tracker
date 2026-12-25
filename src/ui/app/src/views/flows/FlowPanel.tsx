@@ -5,7 +5,7 @@
  * two views are the body of a sheet.
  */
 import { ArrowRight, ArrowUpRight, ChevronDown, CopyPlus, Lock, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { FlowTicket, FlowTrail as Trail } from "../../../../../core/flow-tickets";
 import { fieldValue } from "../../../../../core/flows/fields";
 import type { Flow, StageBlock } from "../../../../../core/flows/model";
@@ -23,6 +23,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { allowFlowRound, getFlowTrail, moveToVersion, recordDecision, type AuthError } from "@/lib/api";
 import { useResource, type Resource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
+import { readFlow } from "./flows-model";
 
 const TAP = "relative min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-1.5 pointer-coarse:before:content-['']";
 
@@ -39,13 +40,28 @@ export function FlowPanel({ crumbs, onOpenTicket, onClose, children, focusKey, o
 }) {
   const host = useRef<HTMLElement>(null);
   const opener = useRef<Element | null>(null);
+  const [asked, landed] = [useRef<string | null>(null), useRef<string | null>(null)];
+  // After every render: a ticket's title comes with its trail, some time after the panel opened.
   useEffect(() => {
-    // One thing opened from inside another's panel goes back to what opened the first.
-    if (!host.current?.contains(document.activeElement)) opener.current = document.activeElement;
-    host.current?.querySelector<HTMLElement>("[data-panel-title]")?.focus({ preventScroll: true });
-  }, [focusKey]);
+    const active = document.activeElement;
+    const within = host.current?.contains(active) === true;
+    if (asked.current !== focusKey) {
+      asked.current = focusKey;
+      // One thing opened from inside another's panel goes back to what opened the first.
+      if (!within) opener.current = active;
+    }
+    const title = landed.current === focusKey ? null : host.current?.querySelector<HTMLElement>(`[data-panel-title="${CSS.escape(focusKey)}"]`);
+    if (!title) return;
+    landed.current = focusKey;
+    // Whoever moved on while it loaded stays where they are.
+    if (within || active === opener.current || active === document.body) title.focus({ preventScroll: true });
+  });
   useEffect(() => () => {
-    if (document.activeElement === document.body && opener.current instanceof HTMLElement && opener.current.isConnected) opener.current.focus({ preventScroll: true });
+    if (document.activeElement !== document.body) return;
+    // A decision can have moved the row that opened it to another group, or off the diagram.
+    const back = opener.current?.isConnected && opener.current !== document.body ? opener.current
+      : document.querySelector(`[data-flow-row="${CSS.escape(asked.current ?? "")}"]`) ?? document.querySelector('[data-flow-row][tabindex="0"]');
+    if (back instanceof HTMLElement) back.focus({ preventScroll: true });
   }, []);
   return (
     <aside ref={host} aria-label="Details" data-flow-panel="" data-over={over ? "" : undefined} className="staple-flow-panel flex min-h-0 flex-col border-l bg-card">
@@ -102,7 +118,7 @@ export function StageView({ flow, stage, builtIn, tickets, now, phone = false, o
       <header className="flex flex-col gap-1.5 border-b px-4 pb-3 max-md:pt-1">
         <div className={cn("flex items-center gap-2.5", phone && !builtIn && "sr-only")}>
           {phone ? null : <span className="staple-flow-kind"><Icon aria-hidden /></span>}
-          <h2 data-panel-title="" tabIndex={-1} className={cn("m-0 min-w-0 flex-1 truncate text-title font-semibold outline-none", phone && "sr-only")}>{stage.name}</h2>
+          <h2 data-panel-title={stage.id} tabIndex={-1} className={cn("m-0 min-w-0 flex-1 truncate text-title font-semibold outline-none", phone && "sr-only")}>{stage.name}</h2>
           {builtIn ? <Button variant="outline" size="sm" className={cn(TAP, "h-7")} onClick={onDuplicate}><CopyPlus aria-hidden className="size-3.5" />Duplicate to edit</Button> : null}
         </div>
         <p className="m-0 text-label text-text-tertiary">{[facts.kind, place > 0 && `stage ${place} of ${stages.length}`, !builtIn && `${tickets.length} ${tickets.length === 1 ? "ticket" : "tickets"} here`].filter(Boolean).join(" · ")}</p>
@@ -163,8 +179,24 @@ export function useTrail(workspace: string, ref: string | null, version: number,
   return useResource(load, [workspace, ref, version], onAuthError, `${workspace}/${ref}`, false, { stable: true });
 }
 
-export function TicketView({ trail, flow, workspace, now, phone = false, onOpenTicket, onChanged }: { trail: Resource<Trail | null>; flow: Flow; workspace: string; now: number; phone?: boolean; /** Drawn under the trail in a sheet; the panel has it in its head. */ onOpenTicket?: () => void; onChanged: () => void }) {
+/** The way a ticket on the diagram took, read once it is pointed at for a moment: a pointer that crosses the stages asks for none. */
+export function usePeek(workspace: string, version: number, onAuthError: (error: AuthError) => void): { peeked: { ticket: string; steps: Trail["steps"] } | null; onPeek: (ref: string | null) => void } {
+  const [ref, setRef] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const onPeek = useCallback((next: string | null) => {
+    clearTimeout(timer.current);
+    if (next === null) setRef(null);
+    else timer.current = setTimeout(() => setRef(next), 80);
+  }, []);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const { data } = useTrail(workspace, ref, version, onAuthError);
+  return { peeked: useMemo(() => (ref !== null && data ? { ticket: ref, steps: data.steps } : null), [ref, data]), onPeek };
+}
+
+export function TicketView({ trail, workspace, now, phone = false, onOpenTicket, onChanged }: { trail: Resource<Trail | null>; workspace: string; now: number; phone?: boolean; /** Drawn under the trail in a sheet; the panel has it in its head. */ onOpenTicket?: () => void; onChanged: () => void }) {
   const { data, error } = trail;
+  // The version the ticket is on, which the published one may have left behind.
+  const flow = useMemo(() => readFlow(data?.flow.stored), [data?.flow.stored]);
   if (data === undefined) {
     return error
       ? <ProblemState className="mx-4 w-auto" title="This ticket could not be loaded" message={error.message} action={<EmptyStateAction onClick={trail.reload}>Try again</EmptyStateAction>} />
@@ -177,16 +209,16 @@ export function TicketView({ trail, flow, workspace, now, phone = false, onOpenT
     <>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" data-ticket-view={ticket.ref}>
         <header className="flex flex-col gap-1.5 border-b px-4 pb-3">
-          <h2 data-panel-title="" tabIndex={-1} title={ticket.title} className={cn("m-0 text-title font-semibold outline-none", phone ? "sr-only" : "truncate")}>{ticket.title}</h2>
+          <h2 data-panel-title={ticket.ref} tabIndex={-1} title={ticket.title} className={cn("m-0 text-title font-semibold outline-none", phone ? "sr-only" : "truncate")}>{ticket.title}</h2>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-            {ticket.state === "finished" ? <span className="text-label text-text-tertiary">Done · {ticket.round} {ticket.round === 1 ? "round" : "rounds"}</span> : <FlowCue ticket={ticket} />}
+            {ticket.state === "finished" ? <span className="text-label text-text-tertiary">{ticket.cancelled ? "Cancelled" : "Done"} · {ticket.round} {ticket.round === 1 ? "round" : "rounds"}</span> : <FlowCue ticket={ticket} />}
             <PrBadge pullRequests={ticket.pullRequests?.slice()} workspace={workspace} issueId={ticket.id} issueRef={ticket.ref} />
             <span className="ml-auto text-label text-text-tertiary">{[ticket.state === "waiting" ? "Nobody holds it" : holderWords(ticket), time].filter(Boolean).join(" · ")}</span>
           </div>
         </header>
         <div className="flex flex-col gap-4 p-4">
           {data.move ? <MoveLine key={ticket.stateVersion} trail={data} workspace={workspace} onChanged={onChanged} /> : null}
-          {phone && ticket.state !== "finished" ? <FlowStepper upright flow={flow} ticket={ticket} passed={stagesPassed(data.steps)} now={ticket.state === "needs_you" ? `Waiting on ${ticket.waitsOn} · ${time}` : time} /> : null}
+          {phone && flow && ticket.state !== "finished" ? <FlowStepper upright flow={flow} ticket={ticket} passed={stagesPassed(data.steps)} now={[ticket.state === "needs_you" ? `Waiting on ${ticket.waitsOn}` : ticket.state === "blocked" && holderWords(ticket), time].filter(Boolean).join(" · ")} /> : null}
           {data.told ? <Told ticket={ticket} text={data.told} /> : null}
           <FlowTrail trail={data} now={now} />
           {onOpenTicket ? <Button variant="outline" className="h-11 w-full" onClick={onOpenTicket}>Open ticket</Button> : null}
@@ -213,15 +245,24 @@ function Told({ ticket, text }: { ticket: FlowTicket; text: string }) {
   );
 }
 
-/** One write at a time, and what it was refused with. */
+/**
+ * One write at a time, and what it was refused with. What was pressed is off while it is written, and
+ * gone once it is: focus goes to the title of what it changed, or back to it with a refusal.
+ */
 function useWrite(onChanged: () => void) {
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  const pressed = useRef<Element | null>(null);
+  useEffect(() => {
+    if (!busy && refusal !== null && document.activeElement === document.body && pressed.current instanceof HTMLElement) pressed.current.focus({ preventScroll: true });
+  }, [busy, refusal]);
   const run = async (write: () => Promise<unknown>) => {
+    pressed.current = document.activeElement;
     setBusy(true);
     setRefusal(null);
     try {
       await write();
+      if (document.activeElement === document.body || document.activeElement === pressed.current) document.querySelector<HTMLElement>("[data-panel-title]")?.focus({ preventScroll: true });
       onChanged();
     } catch (error) {
       setRefusal(error instanceof Error ? error.message : String(error));
@@ -273,13 +314,13 @@ function Decision({ trail: { ticket, decisions, roundsSpent }, workspace, onChan
   const [sending, setSending] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const { busy, run, refusal } = useWrite(onChanged);
-  if (decisions.length === 0 && !roundsSpent) return null;
+  if (decisions.length === 0 && !ticket.blockedAtCap) return null;
   const record = (outcome: string, said?: string) => run(() => recordDecision({ ws: workspace, ref: ticket.ref, outcome, stateVersion: ticket.stateVersion, ...(said ? { note: said, allowRound: roundsSpent } : {}) }));
   const back = decisions.filter(({ kind }) => kind === "send_back");
   const button = "max-md:h-11 max-md:flex-1";
   return (
     <footer className="flex shrink-0 flex-col gap-2 border-t bg-card px-4 py-2.5 max-md:sticky max-md:-bottom-[max(0.75rem,env(safe-area-inset-bottom))] max-md:z-10 max-md:bg-popover max-md:pb-[calc(0.625rem+max(0.75rem,env(safe-area-inset-bottom)))]" data-flow-decision="">
-      {roundsSpent ? <p className="m-0 text-label text-text-tertiary">Round {ticket.round} of {ticket.cap}. {back.length ? "Sending it back allows one more." : "It goes on once a person allows one more."}</p> : null}
+      {roundsSpent && (ticket.blockedAtCap || back.length > 0) ? <p className="m-0 text-label text-text-tertiary">Round {ticket.round} of {ticket.cap}. {ticket.blockedAtCap ? "It goes on once a person allows one more." : "Sending it back allows one more."}</p> : null}
       {sending !== null ? (
         <form
           className="flex flex-col gap-2"
@@ -303,8 +344,8 @@ function Decision({ trail: { ticket, decisions, roundsSpent }, workspace, onChan
           {decisions.filter(({ kind }) => kind !== "send_back").map(({ outcome, to }, index) => (
             <Button key={outcome} size="sm" variant={index === 0 ? "default" : "outline"} className={button} disabled={busy} title={to ? `Goes to ${to}` : undefined} onClick={() => record(outcome)}>{verb(outcome)}</Button>
           ))}
-          {roundsSpent && ticket.blockedAtCap
-            ? <Button size="sm" variant={back.length ? "outline" : "default"} className={button} disabled={busy} onClick={() => run(() => allowFlowRound({ ws: workspace, ref: ticket.ref }))}>Allow one more round</Button>
+          {ticket.blockedAtCap
+            ? <Button size="sm" variant={decisions.length ? "outline" : "default"} className={button} disabled={busy} onClick={() => run(() => allowFlowRound({ ws: workspace, ref: ticket.ref }))}>Allow one more round</Button>
             : back.map(({ outcome, to }) => <Button key={outcome} size="sm" variant="outline" className={button} disabled={busy} onClick={() => setSending(outcome)}>{to ? `Send back to ${to}…` : "Send back…"}</Button>)}
         </div>
       )}

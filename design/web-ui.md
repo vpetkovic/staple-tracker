@@ -1429,18 +1429,25 @@ back through one lane shared by every way back to the same stage, dotted is an e
 ticket's state and nothing else. The drawing is at its own size where there is room and smaller where
 there is not, until someone moves or zooms it (`+`, `-`, `0` to fit).
 
-**The list** under it groups tickets by who has to move: *Needs you*, *Working*, *Waiting*, and
-folded, *Finished today*. The chips over the band pick one state and dim the others on the drawing.
+A pointer or the focus on a ticket lights the way it took. A flow whose text has not come from the
+other device yet says so where it would be drawn, over its tickets.
+
+**The list** under it groups tickets by who has to move: *Needs you*, *Blocked* (a block, a hold or
+an open ticket keeps anyone from taking it, and it names whom it waits on), *Working*, *Waiting*
+(anyone may claim it), and folded, *Finished today*. The chips over the band pick one state and dim
+the others on the drawing.
 
 **One panel** opens beside both, closed until something is pressed: a stage (what its agent is told,
-its gates, where its outcomes lead, who is there) or a ticket (what its holder is told now, then every
-round: what was recorded, what Staple refused and why, and what became of each finding; the way it took
-is lit on the drawing). A ticket on an older version can be moved to the published one, and one that
-waits on a person is approved or sent back, with a note, from the panel's foot. Where the page is under
-860px wide the panel lies over it.
+its gates, where its outcomes lead, who is there) or a ticket (what its holder is told now, then
+every round: what was recorded, what Staple refused and why, and what became of each finding; the
+way it took is lit on the drawing). A ticket on an older version can be moved to the published one,
+and one that waits on a person is approved or sent back, with a note, from the panel's foot. The
+focus goes to the panel's title once there is one, stays there with a decision, and goes back to
+what opened it. Where the page is under 860px wide the panel lies over it.
 
 A workspace nobody made a flow in shows Staple default, drawn, with no tickets: they carry no stage.
-On a phone the band is a strip of stages, and the panel is a sheet.
+On a phone the band is a strip of stages, and the panel is a sheet, with the stages of the version the
+ticket is on. Choosing another workspace anywhere closes what was open.
 
 The page reads `GET /api/flows`, `/api/flow`, `/api/flow/tickets` and `/api/flow/trail`; the mark reads
 `/api/flows/waiting`. A person's decision is `POST /api/flow/record` or `/api/flow/allow-round`.

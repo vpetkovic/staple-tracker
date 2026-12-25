@@ -5,12 +5,11 @@
  * who has to move, and a stage or a ticket opens in one panel beside both. On a phone the band is a strip
  * of stages and the panel a sheet. The page keeps its place in the address (`lib/flows-place.ts`).
  */
-import { Workflow } from "lucide-react";
+import { CloudDownload, Workflow } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { FlowTicketState } from "../../../../../core/flow-tickets";
 import type { Flow } from "../../../../../core/flows/model";
-import { parseFlow } from "../../../../../core/flows/stored-form";
 import { FlowDiagram } from "@/components/flows/FlowDiagram";
 import { layoutFlow } from "@/components/flows/flow-layout";
 import { STATE_WORDS, stageFacts, workedStages } from "@/components/flows/flow-words";
@@ -31,9 +30,9 @@ import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
 import { FlowControls, NewFlowDialog, StoredFormDialog, type FlowDialog } from "./FlowControls";
-import { FlowPanel, StageView, TicketView, useTrail } from "./FlowPanel";
+import { FlowPanel, StageView, TicketView, usePeek, useTrail } from "./FlowPanel";
 import { FlowTicketList, StateDot } from "./FlowTicketList";
-import { appliesWords, emptyWords, flowName, groupTickets, openingFlow, startOfDay, versionWords } from "./flows-model";
+import { appliesWords, emptyWords, flowName, groupTickets, isUnsynced, openingFlow, readFlow, startOfDay, versionWords } from "./flows-model";
 
 const PANEL_WIDTH = 384;
 const PANEL_BESIDE = 860;
@@ -57,17 +56,6 @@ export function FlowsView({ onAuthError }: { onAuthError: (error: AuthError) => 
       {workspace === null ? <LoadingState label="Opening flows" /> : <WorkspaceFlows key={workspace} workspace={workspace} width={width ?? 1200} onAuthError={onAuthError} />}
     </div>
   );
-}
-
-/** The flow a text says, or null where a newer Staple wrote it. */
-function readFlow(stored: string | null | undefined): Flow | null {
-  if (!stored) return null;
-  try {
-    const flow = parseFlow(stored);
-    return flow.raw === undefined ? flow : null;
-  } catch {
-    return null;
-  }
 }
 
 function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; width: number; onAuthError: (error: AuthError) => void }) {
@@ -98,7 +86,10 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const text = useMemo(() => readFlow(stored), [stored]);
   const tickets = useMemo(() => read.data?.tickets ?? [], [read.data]);
 
-  const stage = text?.stages.find((each) => each.id === place.stage) ?? null;
+  // A ticket ends at one of the others, and there is nothing to open there.
+  const worked = useMemo(() => (text ? workedStages(text) : []), [text]);
+  const stage = worked.find((each) => each.id === place.stage) ?? null;
+  const { peeked, onPeek } = usePeek(workspace, version, onAuthError);
   const close = useCallback(() => setFlowsPlace({ stage: null, ticket: null }), []);
   const openStage = useCallback((next: string) => setFlowsPlace({ flow: id, stage: next, ticket: null }), [id]);
   const openTicket = useCallback((ref: string) => setFlowsPlace({ flow: id, stage: null, ticket: ref }), [id]);
@@ -137,10 +128,14 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   );
   const chosen = tickets.find((each) => each.ref === ticket) ?? trail.data?.ticket ?? null;
   const stageView = stage ? <StageView flow={text!} stage={stage} builtIn={flow.builtIn} tickets={open.filter((each) => each.stage.id === stage.id)} now={now} phone={!desk} onDuplicate={() => setDialog({ kind: "new", from: flow.id })} onTicket={openTicket} /> : null;
-  const ticketView = ticket && text ? <TicketView trail={trail} flow={text} workspace={workspace} now={now} phone={!desk} onOpenTicket={desk ? undefined : () => { close(); whenHistoryIsFree(() => session.open(workspace, ticket)); }} onChanged={changed} /> : null;
+  const ticketView = ticket ? <TicketView trail={trail} workspace={workspace} now={now} phone={!desk} onOpenTicket={desk ? undefined : () => { close(); whenHistoryIsFree(() => session.open(workspace, ticket)); }} onChanged={changed} /> : null;
+
+  // The tickets are listed all the same, as far as they can be read without it.
+  const undrawn = !detail.data || text ? null : isUnsynced(flow) || !stored
+    ? <EmptyState size="pane" icon={CloudDownload} title="This flow has not synced to this computer yet">{tickets.length ? "Its tickets are listed below. Their stages are drawn once it is here." : "Its stages are drawn once it is here."}</EmptyState>
+    : <ProblemState title="A newer Staple wrote this flow" message="Update Staple to see its stages here. It is kept as written." />;
 
   const body = (): ReactNode => {
-    if (detail.data && !text) return <ProblemState title="A newer Staple wrote this flow" message="Update Staple to see it here. It is kept as written." />;
     if (!read.data) return read.error ? <ProblemState title="The tickets on this flow could not be loaded" message={read.error.message} action={<EmptyStateAction onClick={read.reload}>Try again</EmptyStateAction>} /> : <LoadingState rows={4} label="Loading the tickets on this flow" />;
     if (tickets.length === 0) {
       const { title, sentence } = emptyWords(flow, flows, workspace);
@@ -162,14 +157,14 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
           </div>
           <div className="relative flex min-h-0 flex-1">
             <div className="flex min-w-0 flex-1 flex-col">
-              {text ? <Band flow={text}><FlowDiagram flow={text} tickets={tickets} selected={{ stage: place.stage, ticket }} steps={trail.data?.steps} state={only} onStage={openStage} onTicket={openTicket} covered={over && (stage || ticket) ? PANEL_WIDTH : 0} className="size-full" /></Band> : detail.data ? null : <div className="h-[360px] max-h-[50%] shrink-0 border-b bg-surface-sunken" aria-hidden />}
+              {text ? <Band flow={text}><FlowDiagram key={id} flow={text} peeked={peeked} onPeek={onPeek} tickets={tickets} selected={{ stage: place.stage, ticket }} steps={trail.data?.steps} state={only} onStage={openStage} onTicket={openTicket} covered={over && (stage || ticket) ? PANEL_WIDTH : 0} className="size-full" /></Band> : undrawn ? <div className="shrink-0 border-b bg-surface-sunken" data-flow-undrawn="">{undrawn}</div> : <div className="h-[360px] max-h-[50%] shrink-0 border-b bg-surface-sunken" aria-hidden />}
               <div className="empty-host min-h-0 flex-1 overflow-y-auto">{body()}</div>
             </div>
             {stageView || ticketView ? (
               <FlowPanel
                 over={over} focusKey={ticket ?? place.stage!} onClose={close} onOpenTicket={ticket ? () => session.open(workspace, ticket) : undefined}
                 crumbs={ticketView
-                  ? [{ label: flowName(flow), onClick: close }, ...(chosen ? [{ label: chosen.stage.name, onClick: text!.stages.some((each) => each.id === chosen.stage.id) ? () => openStage(chosen.stage.id) : undefined }] : []), { label: ticket!, mono: true }]
+                  ? [{ label: flowName(flow), onClick: close }, ...(chosen ? [{ label: chosen.stage.name, onClick: worked.some((each) => each.id === chosen.stage.id) ? () => openStage(chosen.stage.id) : undefined }] : []), { label: ticket!, mono: true }]
                   : [{ label: flowName(flow), onClick: close }, { label: stage!.name }]}
               >
                 {ticketView ?? stageView}
@@ -183,6 +178,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
             flow={text} tickets={open} onDetails={openStage}
             foot={<p className="m-0 px-4 py-5 text-center text-label text-text-tertiary">{[versionWords(flow, clock), open.length ? null : appliesWords(flow, flows, workspace)].filter(Boolean).join(" · ")}</p>}
           >
+            {undrawn ? <div className="shrink-0 border-b bg-surface-sunken" data-flow-undrawn="">{undrawn}</div> : null}
             {body()}
           </PhoneFlow>
           <PhoneSheet open={stageView !== null || ticketView !== null} title={ticket ? chosen?.title ?? ticket : stage?.name ?? ""} description={ticket ? `${ticket} · ${flowName(flow)}` : undefined} onClose={close}>

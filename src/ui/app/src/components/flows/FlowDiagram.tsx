@@ -24,6 +24,9 @@ export interface FlowDiagramProps {
   selected?: { readonly stage: string | null; readonly ticket: string | null };
   /** The selected ticket's trail: the way it took is lit. */
   steps?: readonly TrailStep[] | null;
+  /** A ticket's token is under the pointer or has the focus; null once it is not. `peeked` is the answer: its way is lit instead. */
+  onPeek?: (ref: string | null) => void;
+  peeked?: { readonly ticket: string; readonly steps: readonly TrailStep[] } | null;
   /** Only tickets in this state are drawn at full strength. */
   state?: FlowTicketState | null;
   onStage?: (stage: string) => void;
@@ -56,7 +59,7 @@ interface WayData extends Record<string, unknown> {
 }
 
 /** What a node calls back, and the instance's marker prefix: kept out of the nodes' data so a refresh does not redraw them. */
-const Instance = createContext<{ onStage?: (stage: string) => void; onTicket?: (ref: string) => void; marker: string }>({ marker: "" });
+const Instance = createContext<{ onStage?: (stage: string) => void; onTicket?: (ref: string) => void; onPeek?: (ref: string | null) => void; marker: string }>({ marker: "" });
 
 const nodeTypes = { stage: memo(StageNode), terminal: memo(TerminalNode) };
 const edgeTypes = { way: memo(WayEdge) };
@@ -65,7 +68,7 @@ export function FlowDiagram(props: FlowDiagramProps) {
   return <ReactFlowProvider><Diagram {...props} /></ReactFlowProvider>;
 }
 
-function Diagram({ flow, tickets = NONE, selected, steps, state = null, onStage, onTicket, covered = 0, className }: FlowDiagramProps) {
+function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null, state = null, onStage, onTicket, covered = 0, className }: FlowDiagramProps) {
   const marker = `flow${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const at = useMemo(() => {
     const held = new Map<string, FlowTicket[]>();
@@ -74,7 +77,9 @@ function Diagram({ flow, tickets = NONE, selected, steps, state = null, onStage,
   }, [tickets]);
   const layout = useMemo(() => layoutFlow(flow, Object.fromEntries([...at].map(([id, held]) => [id, held.length]))), [flow, at]);
   const chosen = tickets.find((ticket) => ticket.ref === selected?.ticket) ?? null;
-  const way = useMemo(() => (chosen && steps ? wayTaken(layout, chosen, steps) : null), [layout, chosen, steps]);
+  const under = tickets.find((ticket) => ticket.ref === peeked?.ticket) ?? null;
+  const [lit, along] = under ? [under, peeked!.steps] : [chosen, steps];
+  const way = useMemo(() => (lit && along ? wayTaken(layout, lit, along) : null), [layout, lit, along]);
 
   const nodes = useMemo(() => layout.stages.map((laid): Node<StageData> => ({
     id: laid.id, type: laid.role ? "terminal" : "stage", position: { x: laid.x, y: laid.y },
@@ -92,7 +97,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, state = null, onStage,
   const { x, y, width, height } = layout.bounds;
   const open = layout.stages.find(({ id }) => id === (chosen?.stage.id ?? selected?.stage));
   const { controls, moved } = useFitted({ x, y, width, height }, covered && open ? { right: open.x + open.width, covered } : null);
-  const instance = useMemo(() => ({ onStage, onTicket, marker }), [onStage, onTicket, marker]);
+  const instance = useMemo(() => ({ onStage, onTicket, onPeek, marker }), [onStage, onTicket, onPeek, marker]);
   const lines = (["forward", "back", "exit"] as const).filter((line) => layout.edges.some((edge) => edge.line === line && edge.label !== ""));
   const host = useRef<HTMLDivElement>(null);
 
@@ -107,7 +112,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, state = null, onStage,
 
   return (
     <Instance value={instance}>
-      <div ref={host} className={cn("staple-flow", className)} data-flow-diagram="" onKeyDown={onKeyDown}>
+      <div ref={host} className={cn("staple-flow", className)} data-flow-diagram="" onKeyDown={onKeyDown} onPointerLeave={() => onPeek?.(null)}>
         <Twin flow={flow} at={at} />
         <Markers id={marker} />
         <div role="application" aria-label={`${flow.name}, diagram`} className="size-full">
@@ -213,7 +218,7 @@ function WayEdge({ data }: EdgeProps<Edge<WayData>>) {
 }
 
 function StageNode({ data }: NodeProps<Node<StageData>>) {
-  const { onStage, onTicket } = useContext(Instance);
+  const { onStage, onTicket, onPeek } = useContext(Instance);
   const { laid: { stage, height }, tickets, selected, dim, tone, ticket: chosen, state } = data;
   const facts = stageFacts(stage);
   const Icon = iconOf(stage);
@@ -240,6 +245,9 @@ function StageNode({ data }: NodeProps<Node<StageData>>) {
                 type="button" className="staple-flow-token" data-flow-token={ticket.ref} data-state={ticket.state} aria-pressed={ticket.ref === chosen}
                 data-dim={(chosen !== null && ticket.ref !== chosen) || (state !== null && ticket.state !== state) ? "" : undefined}
                 aria-label={tokenName(ticket)} title={ticket.title} onClick={() => onTicket?.(ticket.ref)}
+                // A finger has no hover, and a click's focus is not a look.
+                onPointerEnter={({ pointerType }) => pointerType !== "touch" && onPeek?.(ticket.ref)} onPointerLeave={() => onPeek?.(null)}
+                onFocus={({ currentTarget }) => currentTarget.matches(":focus-visible") && onPeek?.(ticket.ref)} onBlur={() => onPeek?.(null)}
               >
                 <span className="staple-flow-token-dot" aria-hidden />
                 {ticket.ref}

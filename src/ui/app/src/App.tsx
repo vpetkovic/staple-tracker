@@ -798,10 +798,12 @@ export function App() {
   const hubMode = bootstrap.data?.mode === "hub";
 
   // Read when the switch happens, so the callback keeps one identity while the filters move.
-  const switchFrom = useRef({ view, filters, hubMode });
-  switchFrom.current = { view, filters, hubMode };
+  const switchFrom = useRef({ ws, view, filters, hubMode });
+  switchFrom.current = { ws, view, filters, hubMode };
   const setWs = useCallback((next: string) => {
     const landing = afterWorkspaceSwitch({ view: switchFrom.current.view }, next, () => switchFrom.current.filters);
+    // What is open on the Flows page is the workspace's that is left.
+    if (next !== switchFrom.current.ws) setFlowsPlace({ flow: null, stage: null, ticket: null });
     setWsState(landing.ws);
     setView(landing.view);
     setMilestoneFocus(landing.focus);

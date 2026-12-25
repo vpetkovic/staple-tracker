@@ -3,8 +3,9 @@
 /**
  * THE FLOWS PAGE in a real browser against the real server and the built app: whose flows it shows on All
  * workspaces and what that leaves in the address, a workspace nobody made a flow in, opening a stage and a
- * ticket, the way a ticket took, a person's decision and the mark it takes off the rail, the size the
- * diagram is drawn at, and the page on a phone.
+ * ticket, the way a ticket took, where the focus goes, a person's decision and the mark it takes off the
+ * rail, the round cap, a ticket on an older version, the size the diagram is drawn at, and the page on a
+ * phone.
  *
  * SKIPPED, SAYING WHY, when there is no built bundle or no Chromium for `playwright-core` (the same rule
  * as ui-unified-nav.test.ts; in CI it must run). The server is in-process on port 0.
@@ -22,10 +23,12 @@ import { readFlows, writeFlows } from "../src/core/flow-actions.js";
 import { recordReview } from "../src/core/flow-evidence-store.js";
 import { recordOutcome } from "../src/core/flow-outcomes.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
+import type { Flow } from "../src/core/flows/model.js";
+import type { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
-import { oneLine } from "./flow-fixtures.js";
+import { oneLine, path, withStage } from "./flow-fixtures.js";
 
 const reason = browserSkipReason("ui-flows-page");
 const SAM = { actor: "sam", person: { via: "cli" } };
@@ -43,28 +46,12 @@ beforeAll(async () => {
   // Listed first, with nothing in it: the page must not open here while a ticket waits elsewhere.
   initWorkspace({ global: true, slug: "harbor" }).store.db.close();
   const { store } = initWorkspace({ global: true, slug: "orchard" });
-  for (const [name, scope] of [["Bug fix", "kind:bug"], ["Build and review", "workspace"]]) {
-    const { flow } = writeFlows(store, { action: "duplicate", flow: "staple-default" }, SAM);
-    const revision = () => (readFlows(store, { action: "show", flow: flow.id }) as { revision: string }).revision;
-    writeFlows(store, { action: "draft", flow: flow.id, stored: serializeFlow({ ...oneLine, name: name! }), baseRevision: revision() }, SAM);
-    writeFlows(store, { action: "publish", flow: flow.id, note: "First", baseRevision: revision(), scope }, SAM);
-  }
-  const claim = (title: string, kind = "task") => {
-    const { id, identifier } = store.createIssue({ title, kind });
-    refs[title] = identifier;
-    store.checkoutIssue(id, "claude");
-    writeCheckpoint(store, id, { done: "d", next: "n", filesTouched: "f" }, "claude");
-    return id;
-  };
-  claim("Being built");
-  claim("A bug", "bug");
-  for (const title of ["Approve me", "Send me back"]) {
-    const id = claim(title);
-    for (const outcome of ["done", "pass"]) await recordOutcome(store, id, { outcome }, { actor: "claude" });
-    recordReview(store, id, { verdict: "pass", reviewer: "Reviewer", findings: 0 }, "codex");
-    await recordOutcome(store, id, { outcome: "pass" }, { actor: "claude" });
-  }
+  for (const [name, scope] of [["Bug fix", "kind:bug"], ["Build and review", "workspace"]]) publish(store, { ...oneLine, name: name! }, { scope });
+  claim(store, "Being built");
+  claim(store, "A bug", "bug");
+  for (const title of ["Approve me", "Send me back"]) await toApproval(store, claim(store, title));
   store.db.close();
+  await seedWillow();
   ui = startUiServer({ port: 0, hub: true });
   await once(ui.server, "listening");
   browser = await chromium.launch();
@@ -75,6 +62,51 @@ afterAll(async () => {
   ui?.close();
   if (home) rmSync(home, { recursive: true, force: true });
 });
+
+function publish(store: WorkspaceStore, flow: Flow, { id, scope }: { id?: string; scope?: string }): string {
+  const at = id ?? (writeFlows(store, { action: "duplicate", flow: "staple-default" }, SAM) as { flow: { id: string } }).flow.id;
+  const revision = () => (readFlows(store, { action: "show", flow: at }) as { revision: string }).revision;
+  writeFlows(store, { action: "draft", flow: at, stored: serializeFlow(flow), baseRevision: revision() }, SAM);
+  writeFlows(store, { action: "publish", flow: at, note: "First", baseRevision: revision(), ...(scope ? { scope } : {}) }, SAM);
+  return at;
+}
+function claim(store: WorkspaceStore, title: string, kind = "task"): string {
+  const { id, identifier } = store.createIssue({ title, kind });
+  refs[title] = identifier;
+  store.checkoutIssue(id, "claude");
+  writeCheckpoint(store, id, { done: "d", next: "n", filesTouched: "f" }, "claude");
+  return id;
+}
+async function toReview(store: WorkspaceStore, id: string): Promise<void> {
+  for (const outcome of ["done", "pass"]) await recordOutcome(store, id, { outcome }, { actor: "claude" });
+}
+async function toApproval(store: WorkspaceStore, id: string): Promise<void> {
+  await toReview(store, id);
+  recordReview(store, id, { verdict: "pass", reviewer: "Reviewer", findings: 0 }, "codex");
+  await recordOutcome(store, id, { outcome: "pass" }, { actor: "claude" });
+}
+
+/** One round only, tickets that ran out of it, a version since without the checks, and a flow another device has not sent the text of. */
+async function seedWillow(): Promise<void> {
+  const { store } = initWorkspace({ global: true, slug: "willow" });
+  const once = withStage("review", { outcomes: [path("pass", "approval"), path("changes", "build")] }, { ...oneLine, name: "One round", fields: { ...oneLine.fields, roundCap: 1 } });
+  const flow = publish(store, once, { scope: "workspace" });
+  claim(store, "On the first");
+  await toApproval(store, claim(store, "Last round"));
+  const stopped = claim(store, "Out of rounds");
+  await toReview(store, stopped);
+  recordReview(store, stopped, { verdict: "changes", reviewer: "Reviewer", findings: 0 }, "codex");
+  await recordOutcome(store, stopped, { outcome: "changes" }, { actor: "claude" });
+  store.updateIssue(claim(store, "No key"), { status: "blocked", unblockOwner: "vendor", unblockAction: "Send the key" }, "claude");
+  const shipped = claim(store, "Shipped");
+  await toApproval(store, shipped);
+  await recordOutcome(store, shipped, { outcome: "pass" }, SAM);
+  publish(store, { ...withStage("build", { outcomes: [path("pass", "review", { name: "done" })] }, once), stages: withStage("build", { outcomes: [path("pass", "review", { name: "done" })] }, once).stages.filter(({ id }) => id !== "checks") }, { id: flow });
+  refs.far = publish(store, { ...oneLine, name: "Far away" }, { scope: "kind:chore" });
+  claim(store, "Sent ahead", "chore");
+  store.db.prepare("DELETE FROM flow_versions WHERE flow_id = ?").run(refs.far);
+  store.db.close();
+}
 
 const DESK: BrowserContextOptions = { viewport: { width: 1440, height: 900 } };
 const PHONE: BrowserContextOptions = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
@@ -94,6 +126,12 @@ const param = (page: Page, name: string) => new URL(page.url()).searchParams.get
 /** How large the diagram is drawn. */
 const zoom = (page: Page) => page.locator(".react-flow__viewport").evaluate((view) => new DOMMatrix(getComputedStyle(view).transform).a);
 const panel = (page: Page) => page.locator("[data-flow-panel]");
+/** What has the focus: a panel's title, a ticket's token or its row, by the name it carries. */
+const focused = (page: Page) => page.evaluate(() => {
+  const { panelTitle, flowToken, flowRow } = (document.activeElement as HTMLElement).dataset;
+  return panelTitle !== undefined ? `title ${panelTitle}` : flowToken !== undefined ? `token ${flowToken}` : flowRow !== undefined ? `row ${flowRow}` : document.activeElement!.tagName;
+});
+const lit = (page: Page) => page.locator('[data-flow-way][data-strength="lit"]').evaluateAll((ways) => ways.map((each) => each.getAttribute("data-flow-way")).sort());
 
 describe.skipIf(Boolean(reason))("the Flows page", () => {
   it("shows one workspace on All workspaces, chosen for the page alone", async () => {
@@ -102,7 +140,7 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.locator('[data-flows-workspace="orchard"]').waitFor();
     await soon(() => param(page, "workspace")).toBe("orchard");
     expect(param(page, "ws")).toBeNull();
-    expect(await page.locator('[data-nav-item="view:flows"] [data-flows-waiting]').getAttribute("data-flows-waiting")).toBe("2");
+    expect(await page.locator('[data-nav-item="view:flows"] [data-flows-waiting]').getAttribute("data-flows-waiting")).toBe("4");
 
     await page.locator("[data-flows-workspace]").click();
     await page.locator('[data-flows-workspace-option="harbor"]').click();
@@ -170,6 +208,120 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await close();
   });
 
+  it("gives the focus to the title of a ticket once it is read, and back to what opened it", async () => {
+    const { page, errors, close } = await open("ws=orchard&view=flows");
+    const ref = refs["Being built"]!;
+    for (const [name, where] of [["token", `[data-flow-token="${ref}"]`], ["row", `[data-flow-row="${ref}"]`]]) {
+      // The trail takes its time: the panel is open before there is a title to go to.
+      await page.route("**/api/flow/trail?**", async (route) => {
+        await new Promise((done) => setTimeout(done, 250));
+        await route.continue();
+      });
+      await page.locator(where!).click();
+      await panel(page).waitFor();
+      await soon(() => focused(page)).toBe(`title ${ref}`);
+      await page.unroute("**/api/flow/trail?**");
+      await page.keyboard.press("Escape");
+      await soon(() => panel(page).count()).toBe(0);
+      await soon(() => focused(page)).toBe(`${name} ${ref}`);
+    }
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("lights the way of a ticket under the pointer, or with the focus, and puts it out again", async () => {
+    const { page, errors, close } = await open("ws=orchard&view=flows");
+    const token = page.locator(`[data-flow-token="${refs["Approve me"]}"]`);
+    await token.waitFor();
+    expect(await lit(page)).toEqual([]);
+    await token.hover();
+    const way = ["build>checks:forward", "checks>review:forward", "review>approval:forward", "start>build:forward"];
+    await soon(() => lit(page)).toEqual(way);
+    expect(param(page, "ticket")).toBeNull();
+    await page.mouse.move(2, 2);
+    await soon(() => lit(page)).toEqual([]);
+    // The stage before it in the tab order, and on to its tickets.
+    await page.locator('[data-flow-stage="approval"]').focus();
+    await page.keyboard.press("Tab");
+    await soon(() => lit(page)).toEqual(way);
+    await page.locator('[data-flow-stage="build"]').focus();
+    await soon(() => lit(page)).toEqual([]);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("fits another flow anew, however the last one was moved", async () => {
+    const { page, close } = await open("ws=orchard&view=flows");
+    await soon(() => zoom(page)).toBe(1);
+    // Each press eases the drawing from where it is, so one is let finish before the next.
+    for (const below of [0.9, 0.75]) {
+      await page.getByRole("button", { name: "Zoom out" }).click();
+      await soon(() => zoom(page)).toBeLessThan(below);
+    }
+    await page.locator("[data-flow-picker]").click();
+    await page.getByRole("menuitem", { name: /Bug fix/ }).click();
+    await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Bug fix");
+    await soon(() => zoom(page)).toBe(1);
+    await close();
+  });
+
+  it("leaves what was open with the workspace it is in", async () => {
+    const { page, errors, close } = await open("ws=orchard&view=flows");
+    await page.locator(`[data-flow-row="${refs["Being built"]}"]`).click();
+    await panel(page).waitFor();
+    await soon(() => param(page, "ticket")).not.toBeNull();
+    const left = param(page, "flow");
+    await page.locator('[data-workspace-switcher="head"]').click();
+    await page.locator('[data-workspace-option="willow"]').click();
+    await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("One round");
+    await soon(() => param(page, "ws")).toBe("willow");
+    expect(await panel(page).count()).toBe(0);
+    for (const name of ["ticket", "stage"]) expect(param(page, name), name).toBeNull();
+    expect(param(page, "flow")).not.toBe(left);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("lists the tickets of a flow whose text has not come from the other device, and opens one", async () => {
+    const { page, errors, close } = await open(`ws=willow&view=flows&ticket=${refs["Sent ahead"]}`);
+    await soon(() => page.locator("[data-flow-undrawn]").innerText()).toContain("has not synced to this computer yet");
+    expect(await page.locator("body").innerText()).not.toContain("A newer Staple");
+    expect(await page.locator(`[data-flow-row="${refs["Sent ahead"]}"]`).count()).toBe(1);
+    await soon(() => panel(page).innerText()).toContain("Sent ahead");
+    expect(param(page, "flow") ?? refs.far).toBe(refs.far);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("lists a blocked ticket apart from those anyone can take, and opens no stage where a ticket ended", async () => {
+    const { page, errors, close } = await open("ws=willow&view=flows");
+    const blocked = page.locator('tbody[data-flow-group="blocked"]');
+    await soon(() => blocked.innerText()).toContain("Blocked on vendor");
+    await page.locator(`[data-flow-row="${refs["No key"]}"]`).click();
+    await soon(() => panel(page).innerText()).toContain("Send the key");
+    // Its own stage is a way up, and the end a finished one is at is only named.
+    const crumb = (name: string) => panel(page).getByRole("navigation").getByRole("button", { name });
+    expect(await crumb("Build").count()).toBe(1);
+    await page.locator('tbody[data-flow-group="finished"] button').click();
+    await page.locator(`[data-flow-row="${refs.Shipped}"]`).click();
+    await soon(() => panel(page).getByRole("navigation").innerText()).toContain("Finished");
+    expect(await crumb("Finished").count()).toBe(0);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("allows a ticket the round cap blocked one more, and keeps the focus in the panel", async () => {
+    const { page, errors, close } = await open("ws=willow&view=flows");
+    const ref = refs["Out of rounds"]!;
+    await page.locator(`[data-flow-row="${ref}"]`).click();
+    await page.getByRole("button", { name: "Allow one more round" }).click();
+    await page.locator('tbody[data-flow-group="waiting"]').waitFor();
+    await soon(() => panel(page).innerText()).toContain("allowed one more round");
+    await soon(() => focused(page)).toBe(`title ${ref}`);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
   it("opens a link to a ticket on the flow the ticket is on", async () => {
     const { page, close } = await open(`ws=orchard&view=flows&ticket=${refs["A bug"]}`);
     await soon(() => page.locator("[data-flow-picker]").innerText()).toContain("Bug fix");
@@ -196,15 +348,58 @@ describe.skipIf(Boolean(reason))("the Flows page", () => {
     await page.getByRole("button", { name: "Send back", exact: true }).click();
     await page.locator('tbody[data-flow-group="waiting"]').waitFor();
     await soon(() => panel(page).innerText()).toContain("Round the totals");
+    // What was pressed is gone with the decision.
+    await soon(() => focused(page)).toBe(`title ${refs["Send me back"]}`);
     await soon(() => mark.getAttribute("data-flows-waiting")).toBe("1");
 
     await row("Approve me").click();
     await page.getByRole("button", { name: "Approve", exact: true }).click();
     await page.locator('tbody[data-flow-group="finished"]').waitFor();
     await soon(() => mark.count()).toBe(0);
+    await soon(() => page.locator("[data-flow-decision]").count()).toBe(0);
+    await soon(() => focused(page)).toBe(`title ${refs["Approve me"]}`);
     // Finished work is folded, and off the diagram.
     expect(await row("Approve me").count()).toBe(0);
     expect(await page.locator(`[data-flow-token="${refs["Approve me"]}"]`).count()).toBe(0);
+    // The row that opened it is folded away with it, so the focus goes to one that is there.
+    await page.keyboard.press("Escape");
+    await soon(() => panel(page).count()).toBe(0);
+    await soon(() => focused(page)).toMatch(/^row /);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("sends a ticket back past the round cap on a phone, with a field that does not zoom", async () => {
+    const { page, errors, close } = await open("ws=willow&view=flows", PHONE);
+    await page.locator(`[data-flow-row="${refs["Last round"]}"]`).tap();
+    const sheet = page.locator('[data-sheet="flow-details"]');
+    await sheet.getByText("Sending it back allows one more.").waitFor();
+    await sheet.getByRole("button", { name: "Send back to Build…" }).tap();
+    const note = sheet.getByLabel("What needs to change");
+    expect(await note.evaluate((field) => getComputedStyle(field).fontSize)).toBe("16px");
+    await note.fill("Name the columns");
+    await sheet.getByRole("button", { name: "Send back", exact: true }).tap();
+    await soon(() => sheet.innerText()).toMatch(/Round 2\s*of 2/i);
+    expect(await sheet.innerText()).toContain("Name the columns");
+    expect(await sheet.getByRole("alert").count()).toBe(0);
+    await soon(() => focused(page)).toBe(`title ${refs["Last round"]}`);
+    expect(errors).toEqual([]);
+    await close();
+  });
+
+  it("draws a ticket on a phone along the version it is on, until a person moves it to the published one", async () => {
+    const { page, errors, close } = await open("ws=willow&view=flows", PHONE);
+    expect(await page.locator("[data-strip-stage]").evaluateAll((stages) => stages.map((each) => each.getAttribute("data-strip-stage")))).toEqual(["build", "review", "approval"]);
+    await page.locator(`[data-flow-row="${refs["On the first"]}"]`).tap();
+    const sheet = page.locator('[data-sheet="flow-details"]');
+    const stages = () => sheet.locator(".staple-stepper-kind").count();
+    await soon(stages).toBe(4);
+    expect(await sheet.locator(".staple-stepper").innerText()).toContain("Checks");
+    await sheet.getByRole("button", { name: "Move to v2" }).tap();
+    await sheet.getByRole("button", { name: "Move", exact: true }).tap();
+    await soon(stages).toBe(3);
+    await soon(() => sheet.innerText()).toMatch(/moved it to v2/);
+    await soon(() => focused(page)).toBe(`title ${refs["On the first"]}`);
     expect(errors).toEqual([]);
     await close();
   });
