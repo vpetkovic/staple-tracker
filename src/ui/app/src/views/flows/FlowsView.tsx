@@ -89,6 +89,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const waiting = useFlowsWaiting()?.workspaces.find((each) => each.workspace === workspace)?.flows ?? {};
   const [only, setOnly] = useState<FlowTicketState | null>(null);
   const [dialog, setDialog] = useState<FlowDialog>(null);
+  const [published, setPublished] = useState<Published | null>(null);
 
   const list = useResource((signal) => getFlows(workspace, signal), [workspace, version], onAuthError, workspace, false, { stable: true });
   const flows = list.data?.flows;
@@ -115,6 +116,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const openTicket = useCallback((ref: string) => setFlowsPlace({ flow: id, stage: null, ticket: ref, proposal: null }), [id]);
   const choose = useCallback((next: string) => leaving(() => {
     setOnly(null);
+    setPublished(null);
     setFlowsPlace({ flow: next, ...NOTHING_OPEN });
   }), []);
   const changed = useCallback(() => void refresh(), [refresh]);
@@ -135,7 +137,6 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
     setScope(next);
     rememberScope(workspace, id, next.trim() || NOWHERE);
   }, [workspace, id]);
-  const [published, setPublished] = useState<Published | null>(null);
   const [panel, setPanel] = useState(false);
 
   // ---- a version that waits on a person: drawn until something else is opened, or it is closed.

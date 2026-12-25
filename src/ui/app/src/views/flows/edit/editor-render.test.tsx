@@ -90,6 +90,15 @@ it("shows what a newer Staple wrote as it wrote it, with nothing to change it by
   expect(words(renderToStaticMarkup(<StoredForm flow={flow} />))).toContain("Staple writes it; it is not edited by hand.");
 });
 
+it("keeps a setting it does not know beside the ones it does", () => {
+  const flow = parseFlow(serializeFlow(oneLine).replace('"fields":{"command":"npm test"', '"fields":{"later":{"in":[1.0]},"command":"npm test"'));
+  const shown = inspected(flow, "checks");
+  const later = shown.split('data-kept=""')[1]!.split("data-field=")[0]!;
+  expect(later).toContain("[1.0]");
+  expect(later).not.toMatch(/<input|<textarea/);
+  expect(shown.split('data-field="command"')[1]).toContain('value="npm test"');
+});
+
 it("draws every field at 16px on a phone", () => {
   for (const markup of [inspected(oneLine, "review"), inspected(oneLine, "checks", 0)]) {
     const fields = [...markup.matchAll(/<(?:input(?! type="checkbox")|textarea|button[^>]*role="combobox")[^>]*class="([^"]*)"/g)].map((match) => match[1]!);

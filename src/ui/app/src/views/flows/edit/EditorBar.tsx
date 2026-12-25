@@ -3,7 +3,6 @@
  * chips were, and one line that says whom the draft reaches. The palette is the registry's kinds of stage.
  */
 import { Check, FlaskConical, PanelRight, PencilLine, Redo2, Trash2, TriangleAlert, Undo2, Upload, X } from "lucide-react";
-import type { ReactNode } from "react";
 import type { FlowDetail } from "../../../../../../core/flow-actions";
 import { paletteEntries, type PaletteEntry } from "../../../../../../core/flows/editor-model";
 import { BLOCK_TYPE } from "@/components/flows/FlowDiagram";
@@ -92,7 +91,7 @@ export function EditToolbar({ editor, onPanel }: { editor: FlowEditor; /** Opens
 /** Whom the draft reaches, in words. */
 export const followWords = (version: number | null): string => (version === null ? "No agent follows it until you publish." : `Agents follow v${version} until you publish.`);
 
-export function EditStrip({ editor, detail, refusal, phone = false, onLeave }: { editor: FlowEditor; detail: FlowDetail; refusal?: ReactNode; phone?: boolean; onLeave: () => void }) {
+export function EditStrip({ editor, detail, phone = false, onLeave }: { editor: FlowEditor; detail: FlowDetail; phone?: boolean; onLeave: () => void }) {
   const { unsaved, version, busy } = editor;
   const saved = detail.draft ? `Saved ${dayWords(detail.draft.savedAt)}` : "No draft saved yet";
   const state = [busy ? "Saving" : saved, unsaved ? `${unsaved} ${unsaved === 1 ? "change" : "changes"}${detail.draft ? " since" : ""}` : null].filter(Boolean).join(" · ");
@@ -104,7 +103,7 @@ export function EditStrip({ editor, detail, refusal, phone = false, onLeave }: {
         <span className={cn("shrink-0 text-text-tertiary", phone && "sr-only")}>{state}</span>
         <Button variant="ghost" size="icon-xs" className={cn(TAP, "-mr-1 shrink-0 text-text-tertiary hover:text-foreground")} aria-label="Stop editing" title="Stop editing (Esc)" onClick={onLeave}><X aria-hidden /></Button>
       </div>
-      {editor.refusal ? <p role="alert" className="m-0 px-page pb-2 text-label wrap-anywhere text-[var(--plain-risk-fg)]">{editor.refusal}</p> : refusal}
+      {editor.refusal ? <p role="alert" className="m-0 px-page pb-2 text-label wrap-anywhere text-[var(--plain-risk-fg)]">{editor.refusal}</p> : null}
     </div>
   );
 }

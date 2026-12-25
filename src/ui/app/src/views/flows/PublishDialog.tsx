@@ -5,7 +5,7 @@
  * one write, so either all of it happens or none does.
  */
 import { ArrowRight, FlaskConical } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
 import type { FlowDetail } from "../../../../../core/flow-actions";
 import type { MovableTicket } from "../../../../../core/flow-moves";
 import { Button } from "@/components/ui/button";
@@ -72,7 +72,6 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
   const [failure, setFailure] = useState<string | null>(null);
   const [asked, ask] = useState(0);
   const said = useId();
-  const foot = useRef<HTMLParagraphElement>(null);
   useBackToClose(true, onClose);
 
   const at = first && isPlace(scope) ? scope.trim() : undefined;
@@ -181,7 +180,7 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
             </div>
           </div>
           <div className="flex min-h-14 shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-2.5 max-md:pb-[max(0.625rem,env(safe-area-inset-bottom))]">
-            <p ref={foot} id={said} role={refusal ? "alert" : undefined} className={cn("m-0 min-w-0 flex-1 basis-60 text-label max-md:basis-full wrap-anywhere", refusal ? "text-[var(--plain-risk-fg)]" : "text-muted-foreground")}>{refusal?.message ?? sentence}</p>
+            <p id={said} role={refusal ? "alert" : undefined} className={cn("m-0 min-w-0 flex-1 basis-60 text-label max-md:basis-full wrap-anywhere", refusal ? "text-[var(--plain-risk-fg)]" : "text-muted-foreground")}>{refusal?.message ?? sentence}</p>
             <Button type="button" variant="ghost" size="sm" className="max-md:h-11 max-md:border" onClick={onClose}>Cancel</Button>
             <Button type="submit" size="sm" className="max-md:h-11 max-md:flex-1" disabled={!ready || busy} aria-describedby={said} data-publish-now="">Publish {version}{refusal?.replace ? " and take its place" : moves.length ? ` and move ${moves.length}` : ""}</Button>
           </div>

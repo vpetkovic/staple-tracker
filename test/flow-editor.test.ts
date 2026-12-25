@@ -22,6 +22,7 @@ describe("the editor's context", () => {
   it("names the task types a flow can apply to, the labels in use once each, and offers to move tickets", () => {
     store.createIssue({ title: "One", labels: ["security", "ui"] });
     store.createIssue({ title: "Two", labels: ["security"] });
+    for (const id of ["idea", "milestone"]) if (!store.getKinds().some((kind) => kind.id === id)) store.applyKindOps([{ op: "add", id, label: id }], "sam");
     const context = flowEditorContext(store);
     expect(context).toMatchObject({ hasReviewCategoryStatus: true, labels: ["security", "ui"], offerBulkMove: true });
     expect(context.kinds).toContain("bug");
