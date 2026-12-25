@@ -771,6 +771,9 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
       await question(page, "leave").getByRole("button", { name: "Keep editing" }).click();
       await question(page, "leave").waitFor({ state: "detached" });
       expect(await page.locator('[data-field="instructions"] textarea').inputValue(), name).toBe("Unsaved");
+      // No part of the step was taken: a project declined does not narrow Tasks from behind. What is kept of the lists is written a quarter of a second late.
+      if (name === "a project") await page.waitForTimeout(600);
+      expect(await page.evaluate((id) => Object.values(localStorage).filter((value) => value.includes(id)), project), name).toEqual([]);
     }
     // The tab is the browser's to ask about, with something to lose and without.
     let asked = 0;

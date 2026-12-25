@@ -32,7 +32,6 @@ import { replaceUrl, useBackToClose, whenHistoryIsFree } from "@/lib/back-to-clo
 import { NOTHING_OPEN, setFlowsPlace, useFlowsPlace, withFlowsPlace } from "@/lib/flows-place";
 import { useFlowsWaiting } from "@/lib/flows-waiting";
 import { floatingSurfaceIsOpen, isTyping } from "@/lib/keyboard";
-import { leaving } from "@/lib/leave-guard";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { isAllWorkspaces, useSession } from "@/lib/session";
 import { PAGE_SLOT, useTopBarLensSlot, VERBS_SLOT } from "@/lib/top-bar-lens-slot";
@@ -121,11 +120,12 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const { peeked, onPeek } = usePeek(workspace, version, onAuthError);
   const openStage = useCallback((next: string) => setFlowsPlace({ flow: id, stage: next, ticket: null, proposal: null }), [id]);
   const openTicket = useCallback((ref: string) => setFlowsPlace({ flow: id, stage: null, ticket: ref, proposal: null }), [id]);
-  const choose = useCallback((next: string) => leaving(() => {
+  const choose = useCallback((next: string) => setFlowsPlace({ flow: next, ...NOTHING_OPEN }), []);
+  // Another flow, and what was said of the last one is over.
+  useEffect(() => {
     setOnly(null);
     setPublished(null);
-    setFlowsPlace({ flow: next, ...NOTHING_OPEN });
-  }), []);
+  }, [id]);
   const changed = useCallback(() => void refresh(), [refresh]);
 
   // ---- editing. A flow just made is named by the address before the list has it: nothing else is edited meanwhile.
@@ -333,11 +333,8 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
           flows={flows} from={dialog.from} copy={dialog.copy} workspace={workspace} kinds={context.data?.kinds ?? []} onClose={() => setDialog(null)}
           onMade={(made, scope) => {
             setDialog(null);
-            leaving(() => {
-              setMeant({ flow: made, scope });
-              setOnly(null);
-              setFlowsPlace({ flow: made, ...NOTHING_OPEN, mode: "edit" });
-            });
+            setMeant({ flow: made, scope });
+            setFlowsPlace({ flow: made, ...NOTHING_OPEN, mode: "edit" });
             changed();
           }}
         />
