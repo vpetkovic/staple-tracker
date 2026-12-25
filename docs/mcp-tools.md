@@ -284,6 +284,10 @@ tokens and cost, which is the CLI's
 
 What a flow is and which one a ticket follows: [Agent flows](cli.md#agent-flows).
 
+For a ticket on a flow, `get_task`, `checkout_task`, `next_task` and `continue_run` answer with `flow` and
+[`stage`](cli.md#the-stage-wherever-you-read-the-ticket): what to do there, what to fix, each gate with
+what it still needs, and the outcomes to record. Record one with `record_flow_outcome`.
+
 ## Setup and settings
 
 | Tool | What it does | CLI | Writes |

@@ -68,7 +68,13 @@ and contain Markdown headings **Done**, **Next**, and **Files touched**, each wi
 content. Write "none" when appropriate. Comments do not substitute for a worklog.
 A missing, older or incomplete checkpoint fails the session as `no_worklog`.
 On a ticket that is on [a flow](cli.md#leave-a-stage) the flow's gates decide instead: a session hands it
-on by an outcome, and one handed on by a status past its flow fails as `past_flow`.
+on by an outcome, and one handed on by a status past its flow fails as `past_flow`. Its brief is
+[the stage the ticket is at](cli.md#the-stage-wherever-you-read-the-ticket). A session goes on through the
+stages it can work, and ends where an outcome takes the ticket to a review that has to come from another
+session. The next session gets the same ticket back with that stage, and it counts as one ticket.
+Where a person decides, the ticket waits in their Inbox and counts as handed on: the run works the rest
+of its scope, and waits when that ticket is all that is left. It starts every session with the agent you chose: a stage that
+wants another provider's review needs a run, or a session, of that provider.
 Interactive run hooks ask for the same checkpoint before advancing, using the
 current ticket tenure as the cutoff. Human stop and loop-limit escapes still apply.
 
@@ -169,7 +175,7 @@ run stays stopped; start a new one to carry on.
 | `scope_empty` | Everything in scope is done or cancelled |
 | `planning_needed` | No ticket is left, but the horizon's ideas still need planning (with planning on); the steps are listed ([plan steps](plan.md#what-agents-do-with-the-ideas-that-are-not-tickets-yet)) |
 | `stopped_by_human` | Someone ran `run stop` or pressed Stop; the note says why |
-| `budget` | It reached `--max-tickets`, `--until` or `--ceiling` |
+| `budget` | It reached `--max-tickets`, `--until` or `--ceiling`, or sent one ticket to a fresh session for review too often (`sessions`): more than twice for each round its flow allows, and at least 4 times |
 | `failure_streak` | Two tickets in a row failed; read their comments and logs |
 | `gate_pending` | What is left waits on an [approval gate](approval-gates.md) |
 | `vp_blocked` | A ticket is blocked on a person, or its flow begins with one: the run puts it in their Inbox and works the rest |
@@ -270,6 +276,11 @@ Each ticket's work stays on its own branch (`autopilot/app-8`), with a draft pul
 request when there is a remote. Sessions are told never to merge or push to `master`
 or `main`, and `run drive` checks: if either moves, the run stops with
 `touched_main_line`. Landing the work is your call.
+
+The exception is a flow you published with merging set to the agent. At the stage that records
+`merged`, once every gate is met, a session may merge the pull request and record it. When `master` or
+`main` moved to that merge and no further, `run drive` reports it and goes on. A merge at another stage,
+before the gates were met, or recorded as anything else stops the run as above.
 
 Runs stay on the machine that started them. The tickets, comments and statuses they
 produce sync like any other.

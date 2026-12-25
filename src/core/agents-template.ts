@@ -251,6 +251,56 @@ and skipped checks before advancing a gated flow.
   (MCP \`update_task\` takes \`behind_reason\`). Recheck a **To re-verify**
   checkpoint before marking it met again.
 
+## Tickets on a flow
+
+A **flow** is the process a person set for a ticket: stages, the gates to leave each
+one and the outcomes between them. Most tickets are on none, and everything else in this
+guide holds for them unchanged. You can tell by the answer: when \`staple show\`,
+\`staple checkout\`, \`staple queue next\` or \`staple run continue\` (MCP \`get_task\`,
+\`checkout_task\`, \`next_task\`, \`continue_run\`) carries \`flow\` and \`stage\`, the ticket is on
+one, and its stage says what to do now in place of the steps you would take otherwise.
+
+| \`stage\` has | What you do |
+|---|---|
+| \`instructions\`, and \`command\` at a check | That, and no other stage's work |
+| \`fix\` | Fix each finding. Classify the ones marked \`unanswered\` first |
+| \`gates\` | Each is \`met\`, \`missing\` or \`unverifiable\`, with a \`message\` that says what to do. Only \`met\` opens one |
+| \`outcomes\` | What to record when the stage's work is over, the command for it, and where it takes this ticket |
+| \`suggestedAgent\`, \`reviewers\` | A suggestion of who does it. You decide |
+| \`newSession\` | The review has to come from another session than the work. If you did the work, end your session |
+| \`waitsOn\` | A person decides here. Stop and tell them |
+
+1. Do what the stage asks, and record what its gates go by as you do it (MCP
+   \`record_flow_evidence\`). Anyone may record these, on any ticket:
+
+   \`\`\`bash
+   staple flow evidence ${ref} --command "npm test" --exit 0 --summary "214 passed"
+   staple flow review ${ref} --verdict changes --reviewer security --findings 1
+   staple flow finding ${ref} --review <review id> --n 1 --disposition fix-here -m "…"
+   \`\`\`
+
+   A reviewer records its own review. Each record is stamped with the session that wrote
+   it, so a review from your own sub-agent reads as yours. Never set a session variable
+   by hand to change that.
+2. \`staple flow gates ${ref}\` (MCP \`check_flow_gate\`) says what is still missing.
+3. Record what came of the stage: \`staple flow record ${ref} <outcome> -m "…"\` (MCP
+   \`record_flow_outcome\`). That takes the ticket on, never a status. A refusal names each
+   gate that is not met and leaves the ticket where it is: do that, then record it again.
+   Never write a status or use another name to get past a gate.
+4. Read the ticket again. You keep your claim between stages an agent works.
+
+\`flowMoved\` says that a person moved the ticket to another version or stage while you held it:
+work from where it is now. \`flowChanged\` says that another flow applies to it now, and that it
+stays on its own until a person moves it. \`floorChanged\` names gates the workspace adds.
+
+**Merging is the flow's to say.** \`stage.merge\` is \`person\` unless the flow lets its agent
+merge. With \`agent-when-gates-pass\` you merge the pull request at this stage, once every
+gate of it is met, and then record it as \`merged\`. With \`not-here\` you do that at another stage.
+
+**You cannot change a flow, but you can propose a change.** When one asks for something that does
+not work, say so on the ticket and propose a version for a person to publish or dismiss:
+\`staple flow propose <flow> --put <file> -m "<why>"\` (MCP \`flow_write\` with \`action: "propose"\`).
+
 ## Findings and rulings on open work
 
 A reviewer reports findings; the owner of the ticket they were found in
@@ -875,10 +925,16 @@ The rules, whichever way the run is worked:
   read, by a separate reviewer if you can start one, recorded as a comment that
   starts with \`review:\`. The driver fails a ticket handed on without one
   (\`no_review\`), and the hook sends you back to write it. Green gates are not
-  evidence.
+  evidence. A ticket on a flow is handed on by its outcomes instead, held to the
+  gates of its stage.
+- **End your session where the next stage needs a new one.** When an outcome takes
+  the ticket to a review that has to come from another session, your work on it is
+  done although the run still holds it. The next session gets it back
+  (\`resumed: true\`) with the stage it is at.
 - **Never merge to master or main**, and never push to them. A merge is a
   deploy and a person's decision: leave your work on a branch (and a draft pull
-  request), stacked on the last one.
+  request), stacked on the last one. Only a flow that has its agent merge says
+  otherwise, at the stage it names.
 - **Stop means stop.** On a \`stop\` answer, or a person's \`staple run stop\`, end
   the loop. Never start a new run to keep going.
 

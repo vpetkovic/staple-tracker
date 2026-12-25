@@ -28,14 +28,14 @@ import { stageHistory, ticketFlowState } from "./flow-records.js";
 import { addStageEntry, setTicketFlow } from "./flow-store.js";
 import { testHolds, type TicketFacts } from "./flows/conditions.js";
 import { fieldValue, filledFields } from "./flows/fields.js";
-import type { Flow, Outcome, OutcomeBlock, StageBlock } from "./flows/model.js";
+import type { Flow, Outcome, OutcomeBlock, Stage, StageBlock } from "./flows/model.js";
 import { blockFields, flowBlock, FLOW_FIELDS, mandatoryGates, type ConditionTest } from "./flows/registry.js";
 import { outcomeName, pathTests, stageRole } from "./flows/validate.js";
 import type { IntegrationOperations } from "./integrations/operations.js";
 import type { SessionStamp } from "./session-identity.js";
 import { checkStageGates, evaluateStageGates, type GateResult, type StageEvaluation } from "./stage-gates.js";
 import type { PlanInternal, UpdateIssueInput, WorkspaceStore } from "./store.js";
-import { askedAtEntry, assertPlaceRead, capBlock, capWords, decisionWords, factsOf, flowRow, onFlow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
+import { askedAtEntry, assertPlaceRead, capBlock, capWords, decisionWords, factsOf, flowRow, onFlow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow, type TicketFlowRead } from "./ticket-flow.js";
 import { StapleError, type Issue, type StatusCategory } from "./types.js";
 
 export interface OutcomeInput {
@@ -97,7 +97,7 @@ export interface OutcomeWrite {
 // ---------------------------------------------------------------- where a ticket is
 
 /** The place of a ticket on a flow, with the flow it is read by. */
-interface OutcomePlace {
+export interface OutcomePlace {
   readonly row: FlowRow;
   readonly at: TicketFlow;
   readonly flow: Flow;
@@ -112,12 +112,18 @@ export function outcomePlace(store: WorkspaceStore, issueId: string): OutcomePla
   const row = flowRow(store.db, issueId);
   const read = readTicketFlow(store, row);
   if (!read) return null;
-  const flow = readableFlow(read.stored ?? "");
-  const stage = flow?.stages.find(({ id }) => id === read.flow.stage);
-  if (!flow || !stage || stage.unknown) {
+  const place = readPlace(store, row, read);
+  if (!place) {
     throw new StapleError("unavailable", `This computer cannot read the stage ${row.identifier} is at in its flow. Sync, or update Staple, and try again.`, { ref: row.identifier, flowId: read.flow.flowId, versionId: read.flow.versionId });
   }
-  return { row, at: read.flow, flow, stage, facts: factsOf(row), capped: capBlock(store, row) };
+  return place;
+}
+
+/** {@link outcomePlace} of a ticket whose flow is read already; null where this device cannot read the stage. */
+export function readPlace(store: WorkspaceStore, row: FlowRow, read: TicketFlowRead): (OutcomePlace & { readonly stage: Stage }) | null {
+  const flow = readableFlow(read.stored ?? "");
+  const stage = flow?.stages.find(({ id }) => id === read.flow.stage);
+  return !flow || !stage || stage.unknown ? null : { row, at: read.flow, flow, stage, facts: factsOf(row), capped: capBlock(store, row) };
 }
 
 const nameOf = ({ id, name }: StageBlock): StageName => ({ id, name });
@@ -154,7 +160,7 @@ const choices = ({ identifier }: FlowRow, stage: StageBlock): string => {
 // ------------------------------------------------------------------ who may say so
 
 const isPersons = (stage: StageBlock): boolean => stage.kind === "person";
-const agentMerges = (flow: Flow): boolean => fieldValue(FLOW_FIELDS.find(({ key }) => key === "merge")!, flow.fields) === "agent-when-gates-pass";
+export const agentMerges = (flow: Flow): boolean => fieldValue(FLOW_FIELDS.find(({ key }) => key === "merge")!, flow.fields) === "agent-when-gates-pass";
 
 /** Why `by` may not record `name`, whose path is of `kind`, here; null when they may. */
 function refusalOf({ row, flow, stage, capped }: Pick<OutcomePlace, "row" | "flow" | "stage" | "capped">, { name, kind }: Pick<OutcomeChoice, "name" | "kind">, { actor, person }: FlowActor): string | null {
@@ -184,6 +190,35 @@ export interface OutcomeChoice {
   readonly refusal: string | null;
   /** Refused to an agent, and a person's to record. */
   readonly person: boolean;
+}
+
+/** Where a path takes the ticket when it would begin a round past the cap: the stage's `escalate` path, or no further until a person answers. */
+interface PastCap {
+  readonly path: Outcome | null;
+  readonly to: StageBlock | null;
+  readonly waitsOn: string | null;
+  readonly tried: readonly TriedPath[];
+}
+
+const stageCalled = ({ stages }: Flow, id: string | null | undefined): StageBlock | null => stages.find((each) => each.id === id) ?? null;
+/** One that finishes the ticket begins no round. */
+const beginsRound = (path: Outcome, target: StageBlock): boolean => settingsOf(path).countsRound === true && stageRole(target) !== "exit";
+
+/** Null while there is a round left for `path`, or it begins none. */
+function pastCap({ at, flow, stage, facts }: Pick<OutcomePlace, "at" | "flow" | "stage" | "facts">, path: Outcome, target: StageBlock, cap = at.cap): PastCap | null {
+  if (!beginsRound(path, target) || cap === null || at.round < cap) return null;
+  const escalated = route(stage.outcomes.filter(({ kind }) => kind === "escalate"), facts);
+  const to = stageCalled(flow, escalated.path?.to);
+  if (to) return { path: escalated.path, to, waitsOn: null, tried: escalated.tried };
+  const owner = String(fieldValue(FLOW_FIELDS.find(({ key }) => key === "escalationOwner")!, flow.fields)).trim();
+  return { path: null, to: null, waitsOn: owner || "a person", tried: escalated.tried };
+}
+
+/** {@link pastCap} of the path the outcome `name` would take. */
+export function choicePastCap(place: OutcomePlace, name: string): PastCap | null {
+  const { path } = route(place.stage.outcomes.filter((each) => outcomeName(each) === name), place.facts);
+  const target = stageCalled(place.flow, path?.to);
+  return path && target ? pastCap(place, path, target) : null;
 }
 
 export const outcomeChoices = (place: Pick<OutcomePlace, "row" | "flow" | "stage" | "facts" | "capped">, by: FlowActor): OutcomeChoice[] =>
@@ -292,22 +327,16 @@ function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, st
     assertAtCap(row.identifier, at);
   }
   const cap = at.cap === null ? null : at.cap + (allow ? 1 : 0);
-  const end = (id: string | null | undefined) => flow.stages.find((each) => each.id === id) ?? null;
   const base = { place, name, kind, tried: first.tried, atCap: null, round: at.round, cap };
-  if (!first.path || !end(first.path.to)) {
+  const target = stageCalled(flow, first.path?.to);
+  if (!first.path || !target) {
     const why = first.path || first.tried.some(({ holds }) => holds === null)
       ? `This Staple cannot read where ${name} leads from ${stage.name}. Update Staple.` : `No ${name} path out of ${stage.name} takes a ticket like ${row.identifier}: none of their conditions holds. A person changes the flow, or the ticket.`;
     return { ...base, taken: null, target: null, refused: why };
   }
-  const target = end(first.path.to)!;
-  if (settingsOf(first.path).countsRound !== true || stageRole(target) === "exit") return { ...base, taken: first.path, target, refused: null };
-  if (cap === null || at.round < cap) return { ...base, taken: first.path, target, round: at.round + 1, refused: null };
-
-  const escalated = route(stage.outcomes.filter(({ kind }) => kind === "escalate"), place.facts);
-  const tried = [...first.tried, ...escalated.tried];
-  if (escalated.path && end(escalated.path.to)) return { ...base, tried, taken: escalated.path, target: end(escalated.path.to), atCap: { waitsOn: null, to: target.id }, refused: null };
-  const owner = String(fieldValue(FLOW_FIELDS.find(({ key }) => key === "escalationOwner")!, flow.fields)).trim();
-  return { ...base, tried, taken: null, target: null, atCap: { waitsOn: owner || "a person", to: target.id }, refused: null };
+  const past = pastCap(place, first.path, target, cap);
+  if (!past) return { ...base, taken: first.path, target, round: at.round + (beginsRound(first.path, target) ? 1 : 0), refused: null };
+  return { ...base, tried: [...first.tried, ...past.tried], taken: past.path, target: past.to, atCap: { waitsOn: past.waitsOn, to: target.id }, refused: null };
 }
 
 /**

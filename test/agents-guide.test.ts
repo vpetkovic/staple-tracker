@@ -343,6 +343,17 @@ describe("the guide teaches the whole protocol", () => {
     expect(section).toMatch(/Stop means stop/);
   });
 
+  it("teaches a ticket on a flow, and that a ticket on none is worked as everything else here says", () => {
+    const section = guide.slice(guide.indexOf("## Tickets on a flow"), guide.indexOf("## Findings and rulings on open work"));
+    expect(section).toMatch(/on none, and everything else in this\s+guide holds for them unchanged/);
+    for (const field of ["instructions", "command", "fix", "gates", "outcomes", "suggestedAgent", "reviewers", "newSession", "waitsOn", "flowMoved", "flowChanged", "floorChanged"]) expect(section, field).toContain(`\`${field}\``);
+    for (const command of ["flow evidence DEM-42", "flow review DEM-42", "flow finding DEM-42", "flow gates DEM-42", "flow record DEM-42", "flow propose"]) expect(section, command).toContain(`staple ${command}`);
+    for (const tool of ["record_flow_evidence", "check_flow_gate", "record_flow_outcome", "flow_write"]) expect(section, tool).toContain(`\`${tool}\``);
+    // Who merges is the flow's to say, and only there.
+    for (const merge of ["person", "agent-when-gates-pass", "not-here"]) expect(section, merge).toContain(`\`${merge}\``);
+    expect(guide.slice(guide.indexOf("## Autopilot runs"))).toMatch(/Only a flow that has its agent merge says\s+otherwise/);
+  });
+
   it("teaches instruction documents: how to make one, where they arrive, and which one wins", () => {
     const section = guide.slice(guide.indexOf("## Instructions"), guide.indexOf("## Approval gates"));
     expect(section).toContain("--instructions");

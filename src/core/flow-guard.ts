@@ -22,6 +22,7 @@ import { choiceLines, categoryAt, outcomeChoices, outcomePlace, settleOutcome, t
 import type { FlowActor } from "./flow-actions.js";
 import { stageHistory } from "./flow-records.js";
 import { BUILT_IN_FLOW, resolveFlow } from "./flow-resolution.js";
+import { nextSessionStage } from "./flow-stage-block.js";
 import { flowBlock } from "./flows/registry.js";
 import type { WorkspaceStore } from "./store.js";
 import { capBlock, capWords, everStarted, flowRow, onFlow, placeWords, versionWords, type FlowRow } from "./ticket-flow.js";
@@ -135,6 +136,8 @@ export interface FlowSettlement {
   readonly record: string;
   /** Set when a status written past the flow is what took it out of the holder's hands: `reason` says whose. */
   readonly past: string | null;
+  /** The stage its outcome took it to, where the review has to come from another session: this one is done with it. */
+  readonly nextSession: string | null;
 }
 
 /**
@@ -148,11 +151,12 @@ export function flowSettles(store: WorkspaceStore, issueId: string, actor: strin
   if (!onFlow(row)) return null;
   const left = stageHistory(store.db, row.id).filter(({ kind, at }) => at >= since && ["enter", "outcome", "cap", "override"].includes(kind)).at(-1);
   const past = left?.kind === "override" && left.detail?.person === undefined && row.checkout_agent === null ? `${row.identifier} is ${row.status} by a status ${left.actor} wrote past its flow, which held it to no gate` : null;
+  const nextSession = nextSessionStage(store, issueId, since);
   try {
-    return { record: choiceLines(row.identifier, outcomeChoices(outcomePlace(store, issueId)!, { actor })), past };
+    return { record: choiceLines(row.identifier, outcomeChoices(outcomePlace(store, issueId)!, { actor })), past, nextSession };
   } catch (error) {
     // A version not here yet cannot say what to record, and is still a flow.
-    if (error instanceof StapleError) return { record: `  ${error.message}`, past };
+    if (error instanceof StapleError) return { record: `  ${error.message}`, past, nextSession };
     throw error;
   }
 }

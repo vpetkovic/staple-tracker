@@ -88,6 +88,7 @@ export function stopReasonText(stop: Pick<RunStop, "reason" | "detail"> & Partia
         const of = typeof detail.milestone === "string" ? `${detail.milestone}'s goal` : "The goal";
         return `${of} is not met and it created all ${tickets(Number(detail.childCap))} it may`;
       }
+      if (detail.budget === "sessions") return `${String(detail.ticket)} went to a fresh session for review ${String(detail.handed)} times without finishing`;
       return STOP_REASON_WORDS.budget;
     }
     case "failure_streak": {

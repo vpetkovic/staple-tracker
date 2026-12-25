@@ -567,6 +567,38 @@ its holder reads `floorChanged` on the ticket. `flows.unverifiedSessions` says w
 review counts when nothing shows which session wrote it. The default, `refuse`, leaves the gate
 `unverifiable`; `allow` opens it and labels the result `unverified`.
 
+#### The stage, wherever you read the ticket
+
+A ticket on a flow brings its stage along. `staple show`, `checkout`, `queue next` and `run continue`
+print it, and carry it with `--json` as `flow` (the version, where it comes from, the round) and
+`stage`. So do MCP `get_task`, `checkout_task`, `next_task` and `continue_run`, with the same facts.
+
+```console
+$ staple show APP-12
+flow   Build and review v2 · at Build · round 2 of 3
+       do         Work on the branch.
+       fix        Totals are off by one
+       to leave   ✓ Worklog current
+                  ○ Branch recorded
+       record     staple flow record APP-12 done  goes to Security
+                    Security when label is security
+                    Checks otherwise
+```
+
+| `stage` has | What it says |
+|---|---|
+| `instructions`, `command` | What to do here, and what a check runs. |
+| `fix` | The findings of the last round that were kept to be fixed here, and any that nobody has classified (`unanswered`). |
+| `gates` | What it takes to leave, as `staple flow gates` answers it. |
+| `outcomes` | What can be recorded, its command, and the stage it takes this ticket to now. `paths` lists the conditions when they decide, `person` marks a person's, and `pastCap` one past the round cap. |
+| `suggestedAgent`, `reviewers` | Who the stage suggests, and how far from the work each reviewer has to be (`independence`). |
+| `newSession` | A review here counts only from another session, or another provider, than did the work. |
+| `waitsOn` | Why no agent takes it on: a person decides here, or the ticket is at its round cap. |
+| `merge` | Who merges: `person`; `agent-when-gates-pass`, the holder, at this stage; `not-here`, the holder, at another stage. |
+
+`flowMoved`, `flowChanged` and `floorChanged` come beside it when one applies. A ticket on no flow has
+none of these, a finished one is asked nothing more, and lists never carry a stage.
+
 #### Leave a stage
 
 A ticket leaves its stage by an outcome: `pass`, `changes`, `fail`, `needs_info`, `escalate`,

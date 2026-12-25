@@ -110,7 +110,9 @@ outcome) and is printed as the usual error envelope on stderr.
      on a live run it is **not finished**. Nothing is recorded; step 5 hands it
      back (`resumed: true`). On an ended run nothing will come back to it, so
      it is recorded `failed` (reason: the run's stop reason) and released,
-     rather than left held for good.
+     rather than left held for good. A ticket on a flow whose outcome took it to
+     a review that has to come from another session is held the same way: `why`
+     and `stage` say that a session that did none of the work takes it on.
    - Else the actor's attempt that ended on it after it was taken: `completed`
      (review or done) is `done`, `failed` is `failed`.
    - Else the ticket's status: `done`, `review` and `gated` categories mean the
@@ -202,6 +204,19 @@ file overlaps and source reviews. A person's Defer also adds
 time and handoff message. The holder checkpoints and releases at the next
 handoff. The decision itself leaves the claim intact.
 
+A take of a ticket on a flow carries `flow` and `stage`, with `flowMoved`,
+`flowChanged` and `floorChanged` when they apply: the same facts `staple show`
+and `get_task` answer (`flow-stage-block.ts`). On no flow all are absent.
+
+A run claims the ticket before the session that works it has begun, so that
+line of the ticket's history says `run`. Who did the work is read from what the
+sessions wrote at the stage, claim by claim: what was written between one claim
+and the next claim or release is that session's. When nothing there names a
+session, the claim stands for one nobody can tell, and an independent review
+stays `unverifiable`, whoever took the work on afterwards. So a session that
+died without recording anything leaves the review to a person's word
+(`flows.unverifiedSessions`).
+
 Every answer carries `goal`. The owning workspace reports the current
 goal check in [goal mode](#goal-mode). Other runs return `null`.
 
@@ -219,7 +234,7 @@ Stable: never renamed. Stop reasons, first match wins:
 |---|---|---|
 | `stopped_by_human` | somebody ran `run stop` (`run.stop.by`, `run.stop.note`) | `stopped` |
 | `touched_main_line` | `run drive` saw a session move `master` or `main` (`detail.ticket`, `detail.moves`) | `stopped` |
-| `budget` | `detail.budget` is `tickets` (the run took `--max-tickets` distinct tickets), `time` (`--until` passed), `ceiling` (a current rate-limit window's high-water use reached `--ceiling`) or `goal_children` (a goal run's scope is empty short of its goal and it created its `--goal-cap` tickets) | `stopped` |
+| `budget` | `detail.budget` is `tickets` (the run took `--max-tickets` distinct tickets), `time` (`--until` passed), `ceiling` (a current rate-limit window's high-water use reached `--ceiling`) `goal_children` (a goal run's scope is empty short of its goal and it created its `--goal-cap` tickets) or `sessions` (the ticket it works went to a fresh session for a review more often than twice per round its flow allows, once per review stage and round where that is more, and at least 4 times: `detail.ticket`, `handed`, `limit`) | `stopped` |
 | `failure_streak` | the last two recorded outcomes are both `failed` | `stopped` |
 | `scope_gone` | the scope no longer resolves: its issue was deleted (a restore can remove it) or it holds nothing any more (a parent left with no children). `detail.why` says which | `stopped` |
 | `vp_blocked` | a ticket the run took is blocked on a named person, or nothing is workable and something in scope is; a ticket whose flow begins with a person is one: `continue` starts it for them, never hands it out and never counts it | `stopped` |
@@ -438,11 +453,12 @@ staple run drive [--run <id> | (--scope <queue|follow-ups|ref> | --milestone <re
   | exit 0, reviewed, latest `worklog` missing, older than the session, or incomplete | `failed`, `no_worklog: …`; Done, Next, and Files touched headings each need content |
   | exit 0, on a flow, moved on by an outcome | nothing stated: the two rows above are not asked, because the flow's gates were as it was recorded (`flow-guard.ts`) |
   | exit 0, on a flow, moved on by a status past it that no person decided | `failed`, `past_flow: …` |
+  | exit 0, on a flow, still held, at a review that has to come from another session, where an outcome of this session took it | nothing stated: `continue` hands the ticket to a fresh session (`resumed: true`), and `session_ended` names the stage in `nextSession` |
   | non-zero exit or a signal | `failed`, `session exited N` |
   | past `--ticket-timeout` | `failed`, `timed out: …`; the process group is ended |
   | the run ended while it worked | `failed`, `stopped_by_human: …` (or the reason the run ended) |
   | the driver was interrupted | nothing: left held for the next driver to resume |
-  | `master` or `main` moved during the session | `failed`, `touched_main_line: …`, and the run is stopped |
+  | `master` or `main` moved during the session | `failed`, `touched_main_line: …`, and the run is stopped; on a flow whose agent merges, reported only (`main_line_moved`, `byFlow`) when the session recorded that merge ([below](#a-merge-by-a-flow)) |
 
   A stated `failed` on a held ticket releases it and ends its attempt, so the
   ticket goes back to the queue; the tracker retries it once, and two failures
@@ -486,7 +502,8 @@ staple run drive [--run <id> | (--scope <queue|follow-ups|ref> | --milestone <re
   ticket, the environment, the exact command (the brief as
   `"$(cat <brief_file>)"`) and the brief. For a local milestone the brief carries
   the goal section the goal run's would, and `--gate-owner` and `--goal-cap` are read
-  and refused as `run start` reads them; no gate is opened.
+  and refused as `run start` reads them; no gate is opened. A ticket's own first claim
+  puts it on its flow, so before that the brief shown has no stage.
 - **`--json`** prints one object per line: `attached`, `take`,
   `session_started`, `attempt_heartbeat_failed` (`ref`, `message`: a heartbeat
   the store refused for a reason other than the claim leaving the session, once
@@ -513,12 +530,29 @@ repository's common directory; no git process). If either moved, the ticket is
 recorded `failed` with reason `touched_main_line: …`, the run is stopped with
 its own reason, `touched_main_line` (by `staple run drive`, the ticket and the
 moves in `detail`), and the driver exits: nothing more runs until a person
-looks. A repository whose refs live in a reftable (`extensions.refStorage =
+looks. A flow can have its agent merge instead (below). A repository whose refs live in a reftable (`extensions.refStorage =
 reftable` in its config) has no ref files to read: the driver says once, at
 attach, that it cannot guard the main line there (`main_line_unguarded`) and
 reads nothing, rather than reporting that nothing moved. It sees the local repository only; a push
 straight to a remote that leaves the local refs alone is the remote's branch
 protection's to refuse.
+
+#### A merge by a flow
+
+A flow with `merge: agent-when-gates-pass` has its agent merge at the stage with a
+`merged` outcome, and the brief says so. The guard then reports the move and stops
+nothing, when all of this holds (`landsByFlow`):
+
+- The session recorded `merged` there, an agent and not a person, with every gate
+  met on that line of the ticket's history. Another outcome does not say it merged.
+- Each branch that moved is at the merge commit of the pull request that line was
+  judged by, or at its head.
+- It was written after the ticket came to that stage, by the file's own time.
+- As the driver saw it move, which it looks for on every poll, the ticket was at that
+  stage and no gate there was missing. Gates that go by a pull request are left out
+  here, because this computer's copy can be older than what the agent merged on.
+
+Anything else is `touched_main_line`.
 
 ## Interactive sessions: stop hooks
 
@@ -583,6 +617,7 @@ a sub-agent, and for a run a live driver has since attached to.
 | it was handed on (review, done, gated) with no recorded review and no `review: …` comment since the run took it | keep going: review it adversarially and record the review. The rule `run drive` enforces as `no_review`, reached the interactive way: the session is asked to do it, not failed |
 | it was handed on and reviewed, but its latest worklog is missing, older than the current ticket tenure, or incomplete | keep going: write a current worklog with content under Done, Next, and Files touched. The same loop-limit escapes apply |
 | it is on a flow | the first row names the outcomes there are to record, and the two above are not asked: the flow's gates were, as its outcome was recorded. One moved on by a status past its flow, and not by a person's decision, is held as `past_flow` |
+| it is on a flow, still held, at a review that has to come from another session, where an outcome took it since this session was bound | the session may stop, and its binding is removed: a new session binds to the run, or `run drive` goes on. One bound since then is held to the stage as to any |
 | otherwise, `run continue` answers `take` | keep going: "next ticket REF "title"", already checked out to the run's actor, with the steps (read it, branch, plan and worklog, gates, adversarial review, `in_review`), the environment to act as the actor (`STAPLE_AGENT=… STAPLE_DB=…`), never merge to master or main. A goal check gets the goal-check steps instead |
 | `wait` | the session may stop, with the reason shown: a wait can last hours, and a session held in a loop burns its turn budget for nothing. Ask again later, or bind again |
 | `stop` | the session may stop, with the stop reason (and who stopped it, and why) shown; the binding is removed |

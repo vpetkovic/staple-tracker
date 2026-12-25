@@ -102,6 +102,7 @@ import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange
 import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
 import { evaluateStageGates } from "./core/stage-gates.js";
 import { flowDecides, throughFlow } from "./core/flow-guard.js";
+import { stageBlock } from "./core/flow-stage-block.js";
 import { decideAtStage, recordOutcome, type OutcomeRecorder } from "./core/flow-outcomes.js";
 import { flowRecordsField, recordFlowEvidence, recordFlowEvidenceInput } from "./mcp-flow-records.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
@@ -1315,7 +1316,8 @@ const instructionsField = {
 const flowVersionShape = { flowId: z.string(), name: z.string().nullable(), versionId: z.string(), number: z.number().nullable() };
 const flowPlaceShape = z.object({ ...flowVersionShape, stage: z.string(), stageName: z.string().nullable() });
 const flowSourceShape = z.object({ kind: z.string(), ref: z.string().nullable() });
-/** A ticket's place in its flow (`core/ticket-flow.ts`). Absent on a ticket that is on none. */
+const flowStageName = z.object({ id: z.string(), name: z.string() });
+/** A ticket's place in its flow and the stage it is in (`core/flow-stage-block.ts`). Absent on a ticket that is on none. */
 const ticketFlowField = {
   flow: flowPlaceShape.extend({
     source: flowSourceShape.nullable(),
@@ -1328,6 +1330,22 @@ const ticketFlowField = {
     .describe("A person moved the ticket while you held it: work from `to`"),
   floorChanged: z.object({ stage: z.string(), gates: z.array(z.object({ id: z.string(), label: z.string() })) }).optional()
     .describe("The workspace asks for these gates at the ticket's stage beside the ones its version has. They hold for it too"),
+  stage: z.object({
+    id: z.string(), name: z.string().nullable(), kind: z.string().nullable(),
+    instructions: z.string().nullable(), command: z.string().optional(), suggestedAgent: z.string().nullable(),
+    reviewers: z.array(z.object({ id: z.string(), name: z.string(), suggestedAgent: z.string().nullable(), independence: z.string() })).nullable().optional(),
+    newSession: z.boolean().describe("A review here counts only from another session, or another provider, than did the work"),
+    waitsOn: z.string().nullable().describe("Why no agent takes it on: a person decides here, or the ticket is at its round cap. Stop there"),
+    fix: z.array(z.object({ review: z.string(), number: z.number(), reviewer: z.string(), note: z.string().nullable(), unanswered: z.literal(true).optional() }))
+      .describe("The findings to fix this round. unanswered: nobody has classified it yet (record_flow_evidence, type finding)"),
+    gates: z.array(z.object({ gate: z.string(), label: z.string(), state: z.enum(["met", "missing", "unverifiable"]), message: z.string(), floor: z.literal(true).optional() }))
+      .describe("What it takes to leave, as it stands now, each with what to do. Only met opens a gate"),
+    outcomes: z.array(z.object({
+      outcome: z.string(), command: z.string(), to: flowStageName.nullable(), person: z.boolean(), pastCap: z.object({ waitsOn: z.string().nullable() }).optional(),
+      paths: z.array(z.object({ to: flowStageName.nullable(), when: z.array(z.string().nullable()) })).optional(),
+    })).describe("What to record when the stage's work is over (record_flow_outcome): where each leads this ticket as it is now, and `paths` when conditions decide. person: only a person records it"),
+    merge: z.enum(["person", "agent-when-gates-pass", "not-here"]).describe("Who merges the work. agent-when-gates-pass: you, at this stage, once every gate above is met. not-here: you, but at another stage"),
+  }).optional().describe("The stage of its flow the ticket is in: do what `instructions` say, meet `gates`, then record one of `outcomes`. Absent on a ticket that is on no flow"),
 };
 
 /** One plan step (design/plan.md, "Plan steps"): derived, never claimed. */
@@ -2561,6 +2579,7 @@ server.registerTool(
       waitsOnPerson: z.string().optional().describe("The ticket's flow begins with a person, so the claim put it in their Inbox and you do NOT hold it: why, and who decides. Pick a different task"),
       ...attemptOutputField,
       ...instructionsField,
+      ...ticketFlowField,
       ...worklogField,
       ticket: z.object(ticketCardShape).describe("The claimed ticket as show_ticket would answer it: what the ticket card draws"),
       thread: threadTrackingSchema,
@@ -2595,7 +2614,9 @@ server.registerTool(
     return runTracked(() => {
       assertThreadInput(threadInput);
       const store = storeFor(ws);
+      let onFlow = false;
       const issue = store.checkoutIssue(ref, requireActor(actor, agent), expected_statuses as IssueStatus[] | undefined, {
+        onFlow: () => { onFlow = true; },
         stealIfIdleSeconds: steal_if_idle_seconds,
         override, overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt, server.server.getClientVersion()?.name),
@@ -2607,6 +2628,7 @@ server.registerTool(
       return {
         ...withAttemptResult(store, issue),
         instructions: store.instructions(issue.id),
+        ...(onFlow ? stageBlock(store, issue.id) : {}),
         ...worklogNudge(store, issue.identifier, issue.checkoutAgent),
         ticket: ticketCard(store, issue.identifier),
         ...(thread ? { thread } : {}),
@@ -4856,6 +4878,7 @@ server.registerTool(
       instructions: instructionsField.instructions.describe(
         "The instructions that apply to `next`, nearest first ([] when next is null): what you work it under once you claim it",
       ),
+      ...ticketFlowField,
       planSteps: planStepsField,
     },
     annotations: { title: "Next task", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -4864,12 +4887,13 @@ server.registerTool(
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store);
-      const { revision, scope, next, skipped } = store
+      const { revision, scope, next, skipped, nextOnFlow } = store
         .queue()
         .effectiveQueue({ actor, scope: scopeRef, pickup: anyAssignee === true ? null : store.members() });
       const instructions = next ? store.instructions(next.issueId) : [];
       const steps = store.queue().pickupSteps(scope, next?.issueId ?? null);
-      return scope ? { revision, scope, next, skipped, instructions, ...steps } : { revision, next, skipped, instructions, ...steps };
+      const stage = nextOnFlow ? stageBlock(store, next!.issueId) : null;
+      return scope ? { revision, scope, next, skipped, instructions, ...stage, ...steps } : { revision, next, skipped, instructions, ...stage, ...steps };
     }),
 );
 
@@ -5103,6 +5127,8 @@ const runFactsShape = z
     waiting: z.array(z.object({ issueId: z.string(), identifier: z.string(), eligibility: z.string(), reason: z.string().nullable() })),
     pendingGates: z.array(z.object({ issueId: z.string(), identifier: z.string(), owner: z.string().nullable(), state: z.string().optional().describe("pending, or a person's changes_requested") })),
     personBlocks: z.array(z.object({ issueId: z.string(), identifier: z.string(), owner: z.string(), action: z.string().nullable() })),
+    sessions: z.object({ identifier: z.string(), handed: z.number(), limit: z.number() }).optional()
+      .describe("The run's current ticket, on a flow: how often it went to a fresh session for a review, and how often it may"),
     ceiling: z
       .object({ usedPercent: z.number().nullable(), accountRef: z.string().nullable(), limitKey: z.string().nullable(), missing: z.string().nullable() })
       .nullable(),
@@ -5247,7 +5273,7 @@ server.registerTool(
   "run_status",
   {
     description:
-      "Autopilot runs, their followUps policy, cap, drained and parked findings, and what the stop rules make of them now, without changing anything. A run whose scope no longer resolves reads decision scope_gone rather than failing. With run_id (full id, or a prefix of 8+ characters): that run. Without: actor's live (active or paused) runs; with all: every run of every actor, newest first. Each entry is {run, decision, facts}. decision.reason is one of, first match wins: stopped_by_human, touched_main_line (run drive saw a session move master or main), budget (detail.budget tickets | time | ceiling | goal_children), failure_streak (two failed tickets in a row), scope_gone (the scope issue was deleted or holds nothing any more), vp_blocked (a ticket the run took is blocked on a person, or nothing is workable and something in scope is), gate_pending (the scope issue holds a person's open gate, pending or with changes requested, or nothing is workable and something in scope does; detail.gates[].state says which; a goal run's gate on its milestone is not one), planning_needed (with planning on: nothing left to take but a horizon in scope still lists plan steps, in detail.planSteps, with detail.earliestWait when every one waits), goal_met (a goal run: nothing left and every criterion met; ends completed, the milestone left gated), scope_empty (nothing left; the run ends completed). A goal run with its scope empty short of its goal answers {stop:false, goalCheck}: the next continue_run creates and takes a goal-check ticket; past its cap it stops budget (detail.budget goal_children). goal is the goal run's goal check (criteria with verdicts and evidence, pace, the run's tickets against its cap, the gate), null on any other run. driver is the `staple run drive` process working the run ({pid, host, agent, heartbeatAt, ticket, sessionPid, logDir, alive}), or null when none is attached; stop_run stops it mid-ticket. Same payload as `staple run status --json`.",
+      "Autopilot runs, their followUps policy, cap, drained and parked findings, and what the stop rules make of them now, without changing anything. A run whose scope no longer resolves reads decision scope_gone rather than failing. With run_id (full id, or a prefix of 8+ characters): that run. Without: actor's live (active or paused) runs; with all: every run of every actor, newest first. Each entry is {run, decision, facts}. decision.reason is one of, first match wins: stopped_by_human, touched_main_line (run drive saw a session move master or main), budget (detail.budget tickets | time | ceiling | goal_children | sessions), failure_streak (two failed tickets in a row), scope_gone (the scope issue was deleted or holds nothing any more), vp_blocked (a ticket the run took is blocked on a person, or nothing is workable and something in scope is), gate_pending (the scope issue holds a person's open gate, pending or with changes requested, or nothing is workable and something in scope does; detail.gates[].state says which; a goal run's gate on its milestone is not one), planning_needed (with planning on: nothing left to take but a horizon in scope still lists plan steps, in detail.planSteps, with detail.earliestWait when every one waits), goal_met (a goal run: nothing left and every criterion met; ends completed, the milestone left gated), scope_empty (nothing left; the run ends completed). A goal run with its scope empty short of its goal answers {stop:false, goalCheck}: the next continue_run creates and takes a goal-check ticket; past its cap it stops budget (detail.budget goal_children). goal is the goal run's goal check (criteria with verdicts and evidence, pace, the run's tickets against its cap, the gate), null on any other run. driver is the `staple run drive` process working the run ({pid, host, agent, heartbeatAt, ticket, sessionPid, logDir, alive}), or null when none is attached; stop_run stops it mid-ticket. Same payload as `staple run status --json`.",
     inputSchema: {
       run_id: z.string().optional(),
       all: z.boolean().optional().describe("Every run, any actor or state"),
@@ -5360,6 +5386,7 @@ server.registerTool(
         .array(z.object(instructionChangeShape))
         .optional()
         .describe("take only: instruction edits and inheritance changes in the run's scope since its last take (what run_status listed as pending); `instructions` already holds the new text for this ticket"),
+      ...ticketFlowField,
       planSteps: planStepsField,
       coordination: z
         .object({
@@ -5386,7 +5413,7 @@ server.registerTool(
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store);
-      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null }));
+      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null, stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }) }));
     }),
 );
 
