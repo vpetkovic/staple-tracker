@@ -13,6 +13,9 @@
  * row: a done task can be cancelled from its status menu, so it can be from a selection too.
  */
 import { tx } from "../core/db.js";
+import type { FlowActor } from "../core/flow-actions.js";
+import { assertFlowSilent } from "../core/flow-guard.js";
+import type { OutcomeWrite } from "../core/flow-outcomes.js";
 import { notifyHubResolvedSafe } from "../core/hub.js";
 import type { UpdateIssueInput, WorkspaceStore } from "../core/store.js";
 import { assertPriority, StapleError, type Issue, type IssuePriority, type IssueStatus } from "../core/types.js";
@@ -48,6 +51,7 @@ export const MAX_BATCH_ITEMS = 500;
 /**
  * A status write, exactly as `/api/action` `type: "status"` does it: the store's update, then
  * the hub told about a resolution. Shared so a batch cancel and a single-row cancel cannot drift.
+ * `flow`: what the ticket's flow makes of the write (`throughFlow`).
  */
 export function writeRowStatus(
   handle: BatchHandle,
@@ -57,8 +61,9 @@ export function writeRowStatus(
   actor: string,
   notifyResolved: (slug: string, identifier: string) => void = notifyHubResolvedSafe,
   patch: UpdateIssueInput = {},
+  flow: OutcomeWrite = { patch: {} },
 ): Issue {
-  const updated = handle.store.updateIssue(ref, { ...patch, status, comment }, actor);
+  const updated = handle.store.updateIssue(ref, { ...patch, status, comment, ...flow.patch }, actor, undefined, flow.internal);
   if (handle.store.isResolvedStatus(status)) {
     notifyResolved(handle.slug, updated.identifier);
   }
@@ -112,7 +117,7 @@ export function applyBatch(
   handleFor: (ws?: string) => BatchHandle,
   items: readonly BatchItem[],
   op: BatchOp,
-  actor: string,
+  by: FlowActor,
   notifyBatchResolved?: (resolved: ReadonlyArray<{ slug: string; identifier: string }>) => void,
 ): BatchResult {
   const result: BatchResult = { changed: [], unchanged: [] };
@@ -155,7 +160,7 @@ export function applyBatch(
         try {
           const issue = handle.store.getIssue(item.ref);
           name = issue.identifier;
-          const reason = applyOne(handle, issue, op, actor, deferNotify);
+          const reason = applyOne(handle, issue, op, by, deferNotify);
           if (reason === null) result.changed.push(name);
           else result.unchanged.push({ ref: name, reason });
         } catch (error) {
@@ -181,26 +186,27 @@ function applyOne(
   handle: BatchHandle,
   issue: Issue,
   op: BatchOp,
-  actor: string,
+  by: FlowActor,
   notifyResolved: (slug: string, identifier: string) => void,
 ): string | null {
   const { store } = handle;
   switch (op.type) {
     case "queue":
       // The row menu's "Queue last": appended, and a row already in the plan is a replay.
-      return store.queue().enqueue(issue.id, {}, actor).replayed ? "already queued" : null;
+      return store.queue().enqueue(issue.id, {}, by.actor).replayed ? "already queued" : null;
     case "priority":
       if (issue.priority === op.priority) return `already ${op.priority} priority`;
-      store.updateIssue(issue.id, { priority: op.priority }, actor);
+      store.updateIssue(issue.id, { priority: op.priority }, by.actor);
       return null;
     case "label":
       // The drawer's label editor: the label is added to the set the row already has.
       if (issue.labels.includes(op.label)) return `already labelled ${op.label}`;
-      store.updateIssue(issue.id, { labels: [...issue.labels, op.label] }, actor);
+      store.updateIssue(issue.id, { labels: [...issue.labels, op.label] }, by.actor);
       return null;
     case "cancel":
       if (store.categoryOf(issue.status) === "cancelled") return "already cancelled";
-      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, actor, notifyResolved);
+      assertFlowSilent(store, issue.id, store.primaryStatusFor("cancelled"), by);
+      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, by.actor, notifyResolved, {}, by.person ? { patch: {}, internal: { person: by.person } } : undefined);
       return null;
   }
 }

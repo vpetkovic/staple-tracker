@@ -51,7 +51,7 @@ afterAll(async () => {
 });
 
 it("no word of staple flow can be an outcome's name", () => {
-  const words = [...FLOW_HELP.matchAll(/^staple flow (\w+)/gm)].map(([, word]) => word);
+  const words = [...FLOW_HELP.matchAll(/^staple flow ([\w-]+)/gm)].map(([, word]) => word);
   expect(words.length).toBeGreaterThan(18);
   expect(words.filter((word) => !RESERVED_OUTCOME_NAMES.includes(word!))).toEqual([]);
 });

@@ -47,3 +47,16 @@ describe("every request carries the token header", () => {
     for (const call of seen) expect(call.token, `${call.method} ${call.url}`).toBe(TOKEN);
   });
 });
+
+it("a status set on the page says it is a person's, whoever's name it carries, and nothing else does", async () => {
+  const bodies: Array<Record<string, unknown>> = [];
+  vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+    return { ok: true, status: 200, json: async () => ({}), clone: () => ({ json: async () => ({}) }) } as unknown as Response;
+  });
+  const api = await import("./api");
+  await api.action({ ref: "ABC-1", actor: "Kim" }, { type: "status", status: "done" });
+  await api.batchAction([{ ws: "app", ref: "ABC-1" }], { op: "cancel" });
+  await api.action({ ref: "ABC-1", actor: "claude" }, { type: "checkout" });
+  expect(bodies.map(({ actor, person }) => [actor, person])).toEqual([["Kim", true], ["ui", true], ["claude", undefined]]);
+});

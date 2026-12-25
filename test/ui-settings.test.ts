@@ -514,6 +514,7 @@ describe("registered settings on /api/settings", () => {
       "flows.byKind": { key: "flows.byKind", scope: "workspace", value: {}, source: "default", version: 1 },
       "flows.floor": { key: "flows.floor", scope: "workspace", value: {}, source: "default", version: 1 },
       "flows.unverifiedSessions": { key: "flows.unverifiedSessions", scope: "workspace", value: "refuse", source: "default", version: 1 },
+      "flows.defaultsForNew": { key: "flows.defaultsForNew", scope: "workspace", value: {}, source: "default", version: 1 },
       "flows.publishers": { key: "flows.publishers", scope: "workspace", value: [], source: "default", version: 1 },
       "flows.agentProposals": { key: "flows.agentProposals", scope: "workspace", value: true, source: "default", version: 1 },
       // The Analytics cost model (STA-575): its values are served, its definitions are not (edited on the ROI page).

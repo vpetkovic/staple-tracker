@@ -3003,7 +3003,8 @@ the pair of the decision later in the log. The one status that outlives the choi
 by somebody who knew of both moves: on the deciding device with the record open, or on a third
 device after both.
 
-A `status` conflict with no contested place is an ordinary one.
+A `status` conflict with no contested place is an ordinary one. On a ticket that is on a flow only a
+person settles either, since the status says how far the work was taken as the place does.
 
 A `flow` conflicts field by field (`scope`, `draft`, `headVersionId`, `protected`, `settings`,
 `retiredAt`), a draft whole, on its text and base. A proposal conflicts on what was decided: two
@@ -3025,13 +3026,19 @@ is written, `stateVersion` the version of that place, `session` that of whoever 
 |---|---|---|
 | `enter` | The first start pins a version and enters its first stage: a claim, or a status in the active or review category | null for a claim, else `from` (null for a ticket born so) and `to`, the statuses |
 | `release` | A claim ends with no outcome: released, stolen, or put back to a ready, unstarted, blocked or gated status by its holder | `from` and `to`, the statuses, and `holder` |
-| `override` | Any other status written past the flow: finished, cancelled, reopened (by a claim too), sent back, a gate answered, or given back with nobody holding it | the same and `toCategory`; `done` and `cancelled` end the stage |
+| `override` | Any other status written past the flow: finished, cancelled, reopened (by a claim too), sent back, or given back with nobody holding it. One that reopens a ticket at the end of its flow, or finished past it as it waited on a person, takes it back, `stage` where it was and `toStage` the last stage it left that an agent works, or for a review status that waits on a person | the same and `toCategory`; `done` and `cancelled` end the stage. `person` when it was a person's decision, and for a reopened ticket what is fixed for its stage |
+| `outcome` | What came of the stage was recorded. `stage` and `round` are the ones it leaves, `outcome` its name there, `toStage` where it went | `ticket` (what the conditions were asked of) and `removedLabels` (the labels it had as it entered the stage and has no more), `person` when a person's decision, `allowed` when a person who sent the ticket back allowed the round, the cap there is now, `cap` (`rounds`, and `to`, where it was leading) when it took the escalate path at the round cap, the rest of the recorder's stamp, and what is fixed for the next stage: `labels`, `reviewers` |
+| `refused` | An outcome was refused. `toStage` is where it would have gone, and `stateVersion` that of the place it stays at. The same refusal by the same actor and session, with the same verdicts and nothing moved since, is not written again | as `outcome` |
+| `cap` | The round cap blocked the ticket (`toStage` null), or a person allowed one more round (`outcome` null, `toStage` where a blocked ticket went) | `cap` with `waitsOn` as well, or `allowed`, the cap there is now, and `person` |
 | `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at. Deciding a contested place writes one too, from the place turned down | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, `holder`, and `settled` for a decision |
 | `claim` | An agent takes the ticket after its first start: another one, a takeover, or its holder in another session | null, or the session's stamp |
 
 Every line about a holder carries what is known of its session: `process`, `sharedSession` and
-`provider`. Only `enter` and `move` write the ticket's flow state; an outcome does as well, once there is one. A
-status that derivation gives a parent writes no line, because every device derives it for itself. A
+`provider`. `enter`, `outcome`, `cap`, `move` and an `override` that reopens write the ticket's flow state, `cap` at a place that may be the
+same, so that another device's outcome is contested with the status that came with it. `conditions`
+holds each path that was tried: its `outcome`, `kind`, `to`, whether it `holds` (null where this build
+cannot read a condition) and what each condition said. An `enter` or `move` line also has the `labels`
+the ticket had. A ticket on a flow takes no status from the tickets under it. A
 new parent, another task type and a blocker leave no line either. Two devices that start a ticket
 apart each keep their line, and agree on the place. A ticket was started before when it has a
 `started_at`, is in the active or review category, or its timeline names a status in the review

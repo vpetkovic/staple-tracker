@@ -67,6 +67,8 @@ The driver also checks the latest `worklog`: it must be written during that sess
 and contain Markdown headings **Done**, **Next**, and **Files touched**, each with
 content. Write "none" when appropriate. Comments do not substitute for a worklog.
 A missing, older or incomplete checkpoint fails the session as `no_worklog`.
+On a ticket that is on [a flow](cli.md#leave-a-stage) the flow's gates decide instead: a session hands it
+on by an outcome, and one handed on by a status past its flow fails as `past_flow`.
 Interactive run hooks ask for the same checkpoint before advancing, using the
 current ticket tenure as the cutoff. Human stop and loop-limit escapes still apply.
 

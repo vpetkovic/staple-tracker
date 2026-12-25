@@ -29,6 +29,7 @@
  * carrying `{ currentRevision }` while the server order stands untouched.
  */
 import { stapleHome } from "../config/home.js";
+import { flowRow, personStageWords } from "./ticket-flow.js";
 import { queueReviews, SOURCE_REVIEW_ORIGIN_KIND, type SourceReviewMeta } from "./coordination/review-tasks.js";
 import { coordinationGuidanceLines, matchSummary } from "./coordination/brief-lines.js";
 import { activeDeferralFor, detectObservedOverlaps, predictOverlap, type OverlapPair } from "./coordination/overlap.js";
@@ -797,7 +798,7 @@ export class QueueStore {
   /** Every issue in the file, keyed by id: the tree the expansion walks. */
   private nodes(): ReadonlyMap<string, IssueNode> {
     return this.store.inScope("queue.nodes", () => {
-      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, priority, created_at, origin_kind, origin_id, plan_rank FROM issues")
+      const rows = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, priority, created_at, origin_kind, origin_id, plan_rank, flow_id FROM issues")
         .all() as unknown as IssueNode[];
       // The resolver never sees a plan: no idea or horizon is ever an effective row.
       return new Map(rows.filter((row) => !isPlanKind(row.kind)).map((row) => [row.id, row]));
@@ -1060,6 +1061,7 @@ export class QueueStore {
       }) ? "open_work" : "shipped";
     };
 
+    const waitsOnPerson = (node: IssueNode) => (node.flow_id ? personStageWords(this.store, flowRow(this.store.db, node.id)) : null);
     const rows: EffectiveQueueRow[] = raw.map((row, index) => {
       const node = row.node;
       /**
@@ -1134,6 +1136,11 @@ export class QueueStore {
       } else if (!checkoutStatuses.has(node.status)) {
         eligibility = "unavailable";
         reason = `${node.identifier} is ${node.status}, which cannot be checked out.`;
+        detail = { status: node.status };
+      } else if (waitsOnPerson(node)) {
+        // Its flow has it wait on a person's decision, whatever status it was given since.
+        eligibility = "unavailable";
+        reason = waitsOnPerson(node);
         detail = { status: node.status };
       } else if (opts.pickup) {
         /**
@@ -1841,4 +1848,5 @@ interface IssueNode {
   checkout_agent: string | null;
   pickup_hold: string | null;
   assignee: string | null;
+  flow_id?: string | null;
 }

@@ -22,7 +22,7 @@ Common tools by area
 
 | Area | Tools |
 |---|---|
-| Issues and claims | `inbox`, `list_tasks`, `get_task`, `create_task`, `update_task`, `set_estimate`, `mark_criterion`, `checkout_task`, `release_task`, [`link_tasks`](../docs/cli.md#choose-a-relation), `set_blocked_by`, `record_attempt_event`, `record_flow_evidence` |
+| Issues and claims | `inbox`, `list_tasks`, `get_task`, `create_task`, `update_task`, `set_estimate`, `mark_criterion`, `checkout_task`, `release_task`, [`link_tasks`](../docs/cli.md#choose-a-relation), `set_blocked_by`, `record_attempt_event`, `record_flow_evidence`, `record_flow_outcome` |
 | Comments, documents, events | `add_comment`, `list_comments`, `put_document` (`instructions` flags an instruction document), `get_document`, `events_since` |
 | Approval gates | `gate_task`, `approve_task`, `request_changes` |
 | Pickup queue | `list_queue`, `next_task`, `enqueue_task`, `dequeue_task`, `move_queue_entry`, `reorder_queue`, `prune_queue` |

@@ -11,11 +11,17 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { writeCheckpoint } from "../src/core/checkpoint.js";
+import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
+import type { Flow } from "../src/core/flows/model.js";
+import { serializeFlow } from "../src/core/flows/stored-form.js";
 import type { ExternalItem, IntegrationAdapter } from "../src/core/integrations/contracts.js";
 import { IntegrationOperations } from "../src/core/integrations/operations.js";
+import { setTicketBranch } from "../src/core/ticket-branch.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { CONTRACT_AGENT, runCliAsync, startMcpClient, type McpHarness } from "./fixtures/contract-support.js";
+import { buildAndReview, path, stage } from "./flow-fixtures.js";
 
 let home: string;
 let emptyDir: string;
@@ -141,3 +147,29 @@ describe("a ticket's branch and pull requests", () => {
     expect(human.stdout).toContain(`A pull request is merged. If the work is finished: staple done ${ref}`);
   });
 });
+
+it("reads a pull request again as a status on the page is held to its gate", async () => {
+  const { store } = resolveWorkspace({ ws: "app" });
+  try {
+    const person: FlowActor = { actor: "sam", person: { via: "cli" } };
+    const write = (action: string, command: object): any => writeFlows(store, { action, ...command }, person);
+    const flow: Flow = { ...buildAndReview, stages: [
+      buildAndReview.stages[0]!, { ...stage("agent", "build", {}, [path("pass", "finished")]), gates: [{ kind: "worklog-current", fields: {} }, { kind: "pr-linked", fields: {} }] }, stage("end", "finished", {}, []),
+    ] };
+    const made = write("duplicate", { flow: "staple-default" }).flow;
+    write("publish", { flow: made.id, baseRevision: write("draft", { flow: made.id, stored: serializeFlow(flow), baseRevision: made.revision }).flow.revision, note: "First", scope: "kind:bug" });
+    const { id } = store.createIssue({ title: "On a flow", kind: "bug" });
+    store.checkoutIssue(id, "bot");
+    writeCheckpoint(store, id, { done: "a", next: "b", filesTouched: "c" }, "bot");
+    setTicketBranch(store, id, { branch: "feat/surfaces" }, "bot");
+    // Nobody looked for its pull request yet: only this write does.
+    forBranches.mockClear();
+    const response = await fetch(`${origin}/api/action`, { method: "POST", headers: { "content-type": "application/json", "x-staple-token": ui.token }, body: JSON.stringify({ type: "status", ref: id, status: "done", actor: "bot" }) });
+    const body = (await response.json()) as { flowOutcome: { gates: unknown[] } };
+    expect(response.status, JSON.stringify(body)).toBe(200);
+    expect(forBranches).toHaveBeenCalled();
+    expect(body.flowOutcome.gates).toContainEqual(expect.objectContaining({ gate: "pr-linked", state: "met" }));
+  } finally {
+    store.db.close();
+  }
+}, 30_000);
