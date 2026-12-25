@@ -783,6 +783,8 @@ interface PlanRow {
   plan_idea_number: string | null;
   /** 1 once a write made it more complete while raw (migration 029); `plan_maturity` already reads it (`MATURITY_READ`). */
   plan_explored: number | null;
+  /** When it was voided (`void-store.ts`): its state then offers nothing but a restore, which is no plan action. */
+  voided_at: string | null;
 }
 
 interface HorizonRow extends PlanRow {
@@ -810,7 +812,7 @@ interface WorkRow {
 const RANK_STEP = 1024;
 // `plan_maturity` is read as every surface sees it: a raw record made more complete reads exploring.
 const PLAN_COLUMNS = `id, identifier, title, description, kind, status, parent_id, depth, created_at, updated_at,
-  ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored`;
+  ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored, voided_at`;
 
 /** Column name to the payload field the issue entity carries it as. */
 const FIELD_OF: Record<string, string> = {
@@ -2146,7 +2148,7 @@ export class PlanStore {
       const planIncomplete = maturity === "shaped" && (state === "shaped" || scaffolded) ? this.gateOf(row.id, undefined, subIdea) : [];
       const heldBy = facts.held.get(row.id) ?? null;
       const blockedBy = facts.blockers.get(row.id) ?? [];
-      const lifecycle = ideaLifecycle({
+      const lifecycle = row.voided_at !== null ? { state, actions: [] } : ideaLifecycle({
         state,
         promoted,
         maturity,

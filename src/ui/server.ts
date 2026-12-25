@@ -56,6 +56,7 @@ import {
   StapleError,
   errorEnvelope,
   nowIso,
+  type Issue,
   type IssuePriority,
   type ProjectKind,
   type ProjectSourceKind,
@@ -862,6 +863,12 @@ function personActor(body: Record<string, unknown>): string {
   const actor = named || readConfig(stapleHome()).config.humanName?.trim() || "VP";
   assertNotReservedActor(actor);
   return actor;
+}
+
+/** The record this one was voided with, when it is another's void that took it along. */
+function voidedWith(store: WorkspaceStore, issue: Pick<Issue, "id" | "voided">): { voidedWith?: { id: string; identifier: string; title: string } } {
+  const root = issue.voided && issue.voided.root !== issue.id ? store.issuesById([issue.voided.root]).get(issue.voided.root) : undefined;
+  return root ? { voidedWith: { id: root.id, identifier: root.identifier, title: root.title } } : {};
 }
 
 /** A required string field of a POST body, refused as `validation` when it is missing. */
@@ -2184,6 +2191,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       gate: handle.store.gate(context.issue.id),
       queuedBy: handle.store.queuedBy(context.issue.id),
       childrenQueued,
+      // What a voided record was voided with, by number: `voided.root` is an id. Absent on its own void.
+      ...voidedWith(handle.store, context.issue),
       // Additive: the Analytics tab's whole payload, from the one store
       // method get_task also spreads, so the two cannot drift.
       ...handle.store.detailTiming(context.issue.id),

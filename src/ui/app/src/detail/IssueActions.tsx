@@ -54,6 +54,7 @@ import {
   type ActionId,
   type WriteCall,
 } from "./plain-actions";
+import { VoidMenuItem, VoidedNotice, voidOffered } from "./VoidRecord";
 import { contextOf, type Feedback, type IssueActionsController } from "./use-issue-actions";
 
 export {
@@ -309,7 +310,7 @@ export function SheetActions({
           <MessageSquare aria-hidden className="size-4" />
         </Button>
         {idea ? (
-          <PlanOverflow workspace={detail.workspace} idea={idea} controller={controller} triggerClassName={DOCK_ICON} />
+          <PlanOverflow detail={detail} idea={idea} controller={controller} triggerClassName={DOCK_ICON} />
         ) : (
           <OverflowMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} triggerClassName={DOCK_ICON} />
         )}
@@ -411,7 +412,8 @@ export function OverflowMenu({
             </DropdownMenuItem>
           );
         })}
-        {items.length > 0 ? <DropdownMenuSeparator /> : null}
+        <VoidMenuItem detail={detail} controller={controller} className={MENU_ITEM} />
+        {items.length > 0 || voidOffered(session, detail) ? <DropdownMenuSeparator /> : null}
         {session && unifiedWorkflowOn(session.labs) && labEnabled(session.labs, "coordination", detail.workspace) &&
           detail.issue.kind !== "milestone" && detail.issue.kind !== "idea" && (
           <DropdownMenuItem className={MENU_ITEM} onSelect={() => {
@@ -659,7 +661,7 @@ function RequestGatePanel({
 
 /**
  * THE NOTICE SLOT (STA-810 §4): between the facts (or the open Properties panel) and the tabs,
- * every notice the ticket has, in the one order `noticesFor` decides: the review gate, a
+ * every notice the ticket has, in the one order `noticesFor` decides: that it was voided, the review gate, a
  * refused action, a pickup hold or unblock note, a merged pull request, a live session or run,
  * a source behind. One shape (`DetailNotice`) in five tones; the gate is the only one with a
  * body. The producer's source card follows, as the last of the source notices.
@@ -710,6 +712,8 @@ function SlotItem({ notice, detail, controller }: { notice: SlotNotice; detail: 
       return null;
     case "refusal":
       return <RefusalNotice feedback={notice.feedback} onDismiss={controller.dismiss} />;
+    case "voided":
+      return <VoidedNotice detail={detail} controller={controller} />;
     case "hold":
       return (
         <DetailNotice tone="blocked" icon={<Hourglass />} data-pickup-hold="" title={<>Pickup on hold for <strong className="font-medium">{notice.hold.owner}</strong> · {notice.hold.action}</>} />
