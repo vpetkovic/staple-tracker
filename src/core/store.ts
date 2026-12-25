@@ -128,7 +128,7 @@ import { assertFloor } from "./flow-floor.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
 import type { GateFloor } from "./flows/validate.js";
 import type { SessionStamp } from "./session-identity.js";
-import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteRelease, noteStatusWrite, onFlow, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
+import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, onFlow, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
@@ -8361,6 +8361,7 @@ export class WorkspaceStore {
       if (this.isActiveStatus(row.status) && row.checkout_agent === agent) {
         // crash-recovery re-claim: the open attempt stays open, or a new one resumes an ended one
         this.attempts().reclaimed(row, agent, opts.attempt);
+        noteReclaim(this, row, agent, opts.stamp);
         const issue = this.toIssue(row);
         const { coordination } = agentCoordination(this, issue);
         const { overlapWarnings } = overlapFeedback(this, issue.id);
@@ -8656,6 +8657,7 @@ export class WorkspaceStore {
                 pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
                 this.attempts().stolen(stolen, agent, this.factsOf(row), opts.attempt);
                 noteRelease(this, row, activeStatus, agent);
+                noteClaim(this, row, activeStatus, agent, opts.stamp);
                 // Transition site 4 of 5. A takeover is a fresh start by a new
                 // agent; if the epic went quiet in the meantime it must light up
                 // again, attributed to whoever took over.
@@ -8719,7 +8721,7 @@ export class WorkspaceStore {
        */
       pinAtCheckout(this, row.id, agent, now, awaitingAgreement);
       this.attempts().checkedOut(claimed, agent, opts.attempt, this.factsOf(row));
-      if (!start(row.id, agent, opts.stamp)) noteClaim(this, row, activeStatus, agent);
+      if (!start(row.id, agent, opts.stamp)) noteClaim(this, row, activeStatus, agent, opts.stamp);
       // Transition site 3 of 5, and the one that matters most in practice: a
       // plain `staple checkout` IS how work starts, and its UPDATE above sets
       // status = 'in_progress' directly. Hooking only `updateIssue` would have

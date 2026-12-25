@@ -19,7 +19,9 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { identityOptions, sessionStamp, type StampSource } from "../src/core/session-identity.js";
 import { checkStageGates, evaluateStageGates, judgeAgain, type EvaluateOptions } from "../src/core/stage-gates.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { holderWorklog } from "../src/core/worklog-standing.js";
 import { setTicketBranch } from "../src/core/ticket-branch.js";
+import { sessionOf } from "../src/core/ticket-flow.js";
 import type { Issue } from "../src/core/types.js";
 import { buildAndReview, gated, label, reviewer, walkTo } from "./flow-fixtures.js";
 
@@ -50,18 +52,26 @@ function claimed(source: StampSource = claude("builder"), input: Partial<Paramet
   return ticket;
 }
 type Walk = NonNullable<Parameters<typeof walkTo>[3]>;
+const pass = (at: number) => { while (Date.now() <= at) { /* a millisecond */ } };
+/** Records of one instant are read in the order of their ids, which is none. */
+function apart<T>(written: T): T {
+  pass(Date.now());
+  return written;
+}
 /** Never in the same instant as what was written before or is written after: a comment counts by its time. */
 function go(to: string, walk: Partial<Walk> = {}): void {
-  const pass = (at: number) => { while (Date.now() <= at) { /* a millisecond */ } };
   pass(Date.now());
   walkTo(store, ticket.id, to, { source: claude("builder"), ...walk });
   pass(Date.parse(stageHistory(store.db, ticket.id).at(-1)!.at));
 }
+function claim(agent: string, session: string, options: object = {}, expected?: string[]): void {
+  store.checkoutIssue(ticket.id, agent, expected as never, { attempt: identityOptions({}, claude(session)), stamp: () => sessionStamp(claude(session)), ...options });
+}
 const judged = (options?: EvaluateOptions) => evaluateStageGates(store, ticket.id, options)!;
 const gate = (id: string, options?: EvaluateOptions) => judged(options).gates.find((each) => each.gate === id)!;
 const checkpoint = () => writeCheckpoint(store, ticket.id, { done: "built", next: "ship it", filesTouched: "a.ts" }, "bot");
-const evidence = (command: string, exitCode: number, source = claude("builder"), actor = "bot") => recordEvidence(store, ticket.id, { command, exitCode, summary: "ran" }, actor, source);
-const review = (source: StampSource, input: Partial<Parameters<typeof recordReview>[2]> = {}, actor = "critic") => recordReview(store, ticket.id, { verdict: "pass", reviewer: "security", findings: 0, ...input }, actor, source);
+const evidence = (command: string, exitCode: number, source = claude("builder"), actor = "bot") => apart(recordEvidence(store, ticket.id, { command, exitCode, summary: "ran" }, actor, source));
+const review = (source: StampSource, input: Partial<Parameters<typeof recordReview>[2]> = {}, actor = "critic") => apart(recordReview(store, ticket.id, { verdict: "pass", reviewer: "security", findings: 0, ...input }, actor, source));
 
 it("every gate has an evaluator, and says what to do when it is not met", () => {
   publish(gated());
@@ -115,6 +125,18 @@ describe("at the build", () => {
     }
   });
 
+  it("judges the worklog by what every device holds: not by a heartbeat", () => {
+    checkpoint();
+    const later = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const { id } = store.attemptSummary(ticket.id).current!;
+    store.db.prepare("INSERT INTO attempt_heartbeats (attempt_id, at) VALUES (?, ?)").run(id, later);
+    store.db.prepare("INSERT INTO events (kind, issue_id, actor, payload, created_at) VALUES ('noted', ?, 'bot', '{}', ?)").run(ticket.id, later);
+    expect(holderWorklog(store, ticket.id, "bot")!.state).toBe("behind");
+    expect(gate("worklog-current").state).toBe("met");
+    store.db.prepare("UPDATE attempt_transitions SET at = ? WHERE attempt_id = ?").run(later, id);
+    expect(gate("worklog-current").state).toBe("missing");
+  });
+
   it("asks for the branch, and for a plan with something in it", () => {
     expect(gate("branch-set")).toMatchObject({ state: "missing", message: expect.stringContaining("staple branch APP-1") });
     expect(gate("plan-present")).toMatchObject({ state: "missing", message: expect.stringContaining("staple doc APP-1 plan") });
@@ -165,12 +187,17 @@ describe("a recorded check", () => {
     expect(gate("check-evidence").state).toBe("missing");
   });
 
-  it("is of the command the stage names, whatever stands around it", () => {
+  it("is of exactly the command the stage names", () => {
     go("checks");
-    evidence("true", 0);
-    expect(gate("check-evidence")).toMatchObject({ state: "missing", message: expect.stringContaining('No run of "npm test"') });
-    evidence("CI=1  npm  test -- --run", 0);
+    for (const other of ["true", "npm run test:worker", "npm test:worker", "npm test || true", "echo skipped npm test", "CI=1 npm test"]) {
+      evidence(other, 0);
+      expect(gate("check-evidence"), other).toMatchObject({ state: "missing", message: expect.stringContaining('No run of "npm test"') });
+    }
+    evidence(" npm  test\n", 0);
     expect(gate("check-evidence").state).toBe("met");
+    evidence("npm test", 1);
+    evidence("npm test || true", 0);
+    expect(gate("check-evidence").state).toBe("missing");
   });
 });
 
@@ -199,8 +226,20 @@ describe("a review", () => {
     const at = ticketFlowState(store.db, ticket.id)!;
     setTicketFlow(store, ticket.id, { ...at, flowStage: "security" }, at.flowStateVersion, "bot");
     store.addComment(ticket.id, "review: of the build", "critic", "agent");
-    expect(judged()).toMatchObject({ since: null, reviewIds: [], evidenceIds: [] });
-    expect(gate("independent-review")).toMatchObject({ state: "missing", facts: { reviewers: [{ id: "security" }] } });
+    expect(judged()).toMatchObject({ passed: false, since: null, reviewIds: [], evidenceIds: [] });
+    for (const id of ["review-recorded", "independent-review"]) expect(gate(id), id).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/history has synced/) });
+  });
+
+  it("of an earlier round does not count while the line that began this one is on its way", () => {
+    go("security");
+    review(claude("critic"));
+    // Back to the build and here again, on another device: its place came first, its lines are to follow.
+    const at = ticketFlowState(store.db, ticket.id)!;
+    setTicketFlow(store, ticket.id, { ...at, flowRound: 2 }, at.flowStateVersion, "bot");
+    expect(judged()).toMatchObject({ round: 2, since: null, reviewIds: [] });
+    expect(gate("review-recorded").state).toBe("unverifiable");
+    store.addComment(ticket.id, "review: of round 1", "critic", "agent");
+    expect(gate("review-recorded").state).toBe("unverifiable");
   });
 
   it("counts by the stage and round it names, whatever the clock it was written by", () => {
@@ -310,7 +349,7 @@ describe("an independent review", () => {
     claimed();
     store.checkoutIssue(ticket.id, "second", undefined, { stealIfIdleSeconds: 0, attempt: { harness: "claude_code", harnessSession: "second" } });
     evidence("npm test", 0, claude("second"), "second");
-    store.checkoutIssue(ticket.id, "third", undefined, { stealIfIdleSeconds: 0 });
+    claim("third", "third", { stealIfIdleSeconds: 0 });
     go("security", { source: claude("third"), actor: "third" });
     review(claude("second"));
     expect(independent().state).toBe("missing");
@@ -332,6 +371,212 @@ describe("an independent review", () => {
     attached();
     expect(builders()).toEqual([known]);
     expect(independent().state).toBe("met");
+  });
+
+  it("is not that of someone who built in an earlier round, whoever builds now", () => {
+    built(claude("one"));
+    store.releaseIssue(ticket.id, "bot");
+    review(claude("critic"), { verdict: "changes" });
+    go("build", { source: claude("critic"), actor: "critic", again: true });
+    claim("two", "two");
+    evidence("npm test", 0, claude("two"), "two");
+    go("security", { source: claude("two"), actor: "two" });
+    review(claude("one"), {}, "bot");
+    expect(independent().state).toBe("missing");
+    review(claude("critic"));
+    expect(independent().state).toBe("met");
+  });
+
+  it("is again the reviewer's who sent the work back and gave up the claim that went with it", () => {
+    built(claude("one"));
+    store.releaseIssue(ticket.id, "bot");
+    claim("critic", "critic");
+    review(claude("critic"), { verdict: "changes" });
+    go("build", { source: claude("critic"), actor: "critic", again: true });
+    store.releaseIssue(ticket.id, "critic");
+    claim("bot", "one");
+    evidence("npm test", 0, claude("one"));
+    go("security", { source: claude("one") });
+    review(claude("fresh"), {}, "fresh");
+    expect(independent().state).toBe("met");
+    go("build", { source: claude("one"), again: true });
+    go("security", { source: claude("one") });
+    review(claude("critic"), {}, "critic");
+    expect(independent().state).toBe("met");
+  });
+
+  it.each([
+    ["a check", () => evidence("npm test", 0, claude("critic"), "critic")],
+    ["an outcome refused", () => go("security", { kind: "refused", source: claude("critic"), actor: "critic" })],
+    ["a status", () => store.updateIssue(ticket.id, { status: "in_review" }, "critic")],
+  ])("is not that of a reviewer who then worked at the build: %s", (_, work) => {
+    built(claude("one"));
+    store.releaseIssue(ticket.id, "bot");
+    claim("critic", "critic");
+    go("build", { source: claude("critic"), actor: "critic", again: true });
+    work();
+    if (store.getIssue(ticket.id).checkoutAgent) store.releaseIssue(ticket.id, "critic");
+    claim("bot", "one", {}, ["todo", "in_review"]);
+    go("security", { source: claude("one") });
+    review(claude("critic"), {}, "critic");
+    expect(independent().state).toBe("missing");
+  });
+
+  it.each([
+    ["claimed it and gave it back", () => store.releaseIssue(ticket.id, "two")],
+    ["was taken over", () => claim("three", "three", { stealIfIdleSeconds: 0 })],
+    ["had taken it over", () => {
+      claim("three", "three", { stealIfIdleSeconds: 0 });
+      claim("two", "again", { stealIfIdleSeconds: 0 });
+      store.releaseIssue(ticket.id, "two");
+    }, "again"],
+    ["a person moved it from under", () => {
+      const { flowId } = ticketFlowState(store.db, ticket.id)!;
+      const renamed = JSON.parse(JSON.stringify(gated()).replaceAll('"build"', '"make"')) as Flow;
+      const { revision } = write("draft", { flow: flowId, stored: serializeFlow(renamed), baseRevision: (readFlows(store, { action: "show", flow: flowId! }) as { revision: string }).revision }).flow;
+      write("publish", { flow: flowId, note: "Next", baseRevision: revision, moves: [{ ref: ticket.identifier, stage: "security", stateVersion: ticketFlowState(store.db, ticket.id)!.flowStateVersion! }] });
+    }],
+    ["somebody closed it over", () => store.updateIssue(ticket.id, { status: "done" }, "sam")],
+  ])("is not that of a second holder who only had it at the build: %s", (_, then, session = "two") => {
+    claimed(claude("one"));
+    store.releaseIssue(ticket.id, "bot");
+    claim("two", "two");
+    then();
+    if (ticketFlowState(store.db, ticket.id)!.flowStage !== "security") go("security", { source: claude("one") });
+    review(claude(session), {}, "two");
+    expect(independent().state).toBe("missing");
+    review(claude("critic"));
+    expect(independent().state).toBe("met");
+  });
+
+  it("is not that of a session that checked the work, nor of one that recorded something for the holder in an earlier round", () => {
+    claimed(claude("one"));
+    evidence("npm test", 0, claude("aside"));
+    go("checks", { source: claude("one") });
+    store.releaseIssue(ticket.id, "bot");
+    claim("checker", "checker");
+    store.releaseIssue(ticket.id, "checker");
+    go("build", { source: claude("one"), again: true });
+    go("security", { source: claude("one") });
+    for (const session of ["checker", "aside"]) {
+      review(claude(session));
+      expect(independent().state, session).toBe("missing");
+    }
+    review(claude("critic"));
+    expect(independent().state).toBe("met");
+  });
+
+  it("is not that of someone who took it on after an outcome was refused", () => {
+    claimed(claude("one"));
+    go("security", { kind: "refused", source: claude("one") });
+    store.releaseIssue(ticket.id, "bot");
+    claim("two", "two");
+    store.releaseIssue(ticket.id, "two");
+    go("security", { source: claude("one") });
+    review(claude("two"), {}, "two");
+    expect(independent().state).toBe("missing");
+  });
+
+  it("is not that of who worked it before it was on a flow", () => {
+    write("scope", { flow: store.getSetting("flows.default"), scope: "none" });
+    claimed(claude("one"));
+    expect(judged()).toBeNull();
+    const flow = publish(gated());
+    write("move", { flow, version: "current", moves: [{ ref: ticket.identifier, stage: "security", stateVersion: 0 }] });
+    review(claude("one"));
+    expect(independent()).toMatchObject({ state: "missing", facts: { builders: [{ session: sessionStamp(claude("one")).session }] } });
+  });
+
+  it("is judged by the same agent's next session too, when it claims its ticket again", () => {
+    claimed(claude("one"));
+    claim("bot", "one");
+    claim("bot", "after");
+    expect(stageHistory(store.db, ticket.id).map(({ kind }) => kind)).toEqual(["enter", "claim"]);
+    go("security", { source: claude("one") });
+    review(claude("after"));
+    expect(independent().state).toBe("missing");
+  });
+
+  it("carries the whole stamp of whoever held the ticket on each line about it", () => {
+    claimed(claude("one"));
+    store.releaseIssue(ticket.id, "bot");
+    claim("two", "two");
+    store.updateIssue(ticket.id, { status: "done" }, "sam");
+    const { session, process, sharedSession, provider } = sessionStamp(claude("one"));
+    const lines = stageHistory(store.db, ticket.id);
+    expect(lines.map(({ kind }) => kind)).toEqual(["enter", "release", "claim", "override"]);
+    expect(lines[1]).toMatchObject({ session, detail: { holder: "bot", process, sharedSession, provider } });
+    expect(lines[3]).toMatchObject({ session: sessionStamp(claude("two")).session, detail: { holder: "two", process: "two-program" } });
+  });
+
+  it("carries the session its attempt was given after the claim, with what else is known of it", () => {
+    claimed(NOBODY);
+    const next = sessionStamp(claude("next"));
+    store.attachHookSession(store.hookTarget(ticket.id, "bot"), { harness: "claude_code", sessionRef: next.session! });
+    evidence("npm test", 0, claude("next"));
+    store.releaseIssue(ticket.id, "bot");
+    expect(stageHistory(store.db, ticket.id).at(-1)).toMatchObject({ kind: "release", session: next.session, detail: { process: "next-program", provider: "anthropic" } });
+  });
+
+  it("knows a session's program from any line or record it wrote", () => {
+    claimed({ ...claude("one"), process: null });
+    go("security", { source: { ...claude("one"), process: null } });
+    review({ ...claude("critic"), process: null });
+    expect(independent().state).toBe("unverifiable");
+    recordFinding(store, ticket.id, { review: review(claude("other"), { findings: 1, reviewer: "x" }).id, number: 1, disposition: "note-only" }, "bot", claude("one"));
+    expect((independent().facts as { builders: unknown[] }).builders).toEqual([{ session: sessionStamp(claude("one")).session, sharedSession: false, process: "one-program", provider: "anthropic" }]);
+    expect(independent().state).toBe("unverifiable");
+    evidence("npm test", 0, claude("critic"), "critic");
+    expect(independent().state).toBe("met");
+  });
+
+  it("is not kept from someone who only recorded something while another built", () => {
+    claimed();
+    evidence("npm test", 0, claude("critic"), "critic");
+    go("security");
+    review(claude("critic"));
+    expect(independent().state).toBe("met");
+  });
+
+  it("is not judged by a person who allows one more round", () => {
+    claimed();
+    const at = ticketFlowState(store.db, ticket.id)!;
+    setTicketFlow(store, ticket.id, { ...at, flowCapExtra: 1 }, at.flowStateVersion, "sam");
+    addStageEntry(store, {
+      issueId: ticket.id, flowId: at.flowId!, versionId: at.flowVersionId!, stage: "build", round: 1, kind: "cap", outcome: null, toStage: null, stateVersion: at.flowStateVersion! + 1, session: null,
+      gates: null, conditions: null, evidenceIds: null, reviewIds: null, note: null, detail: { person: "cli" },
+    }, "sam");
+    go("security");
+    review(claude("critic"));
+    expect(independent().state).toBe("met");
+  });
+
+  it("cannot be told where the ticket was worked under a version this device does not hold", () => {
+    built();
+    const { flowVersionId } = ticketFlowState(store.db, ticket.id)!;
+    const line = stageHistory(store.db, ticket.id)[0]!;
+    store.db.prepare("UPDATE flow_stage_entries SET version_id = 'fv_elsewhere' WHERE id = ?").run(line.id);
+    review(claude("critic"));
+    expect(flowVersionId).not.toBe("fv_elsewhere");
+    expect(independent()).toMatchObject({ state: "unverifiable", facts: { builders: null } });
+  });
+
+  it("is judged by the attempt the claim opened, not a later one", () => {
+    ticket = store.createIssue({ title: "Export the report" });
+    store.checkoutIssue(ticket.id, "bot", undefined, { attempt: identityOptions({}, claude("one")) });
+    const [first] = stageHistory(store.db, ticket.id);
+    store.db.prepare("UPDATE flow_stage_entries SET session = NULL WHERE id = ?").run(first!.id);
+    store.releaseIssue(ticket.id, "bot");
+    vi.useFakeTimers({ now: Date.now() + 60_000 });
+    try {
+      store.checkoutIssue(ticket.id, "bot", undefined, { attempt: identityOptions({}, claude("two")) });
+    } finally {
+      vi.useRealTimers();
+    }
+    const at = ticketFlowState(store.db, ticket.id)!;
+    expect(sessionOf(store.db, ticket.id, "bot", first!.at)).toBe(sessionStamp(claude("one")).session);
+    expect(sessionOf(store.db, ticket.id, "bot")).toBe(sessionStamp(claude("two")).session);
+    expect(at.flowStage).toBe("build");
   });
 
   it("is not judged by a person who only started the ticket", () => {
@@ -395,6 +640,25 @@ describe("an independent review", () => {
   });
 });
 
+it("a person's move fixes the reviewers of the stage it goes to, as an outcome does", () => {
+  const flow = publish(gated([reviewer("security"), reviewer("risk", { when: [label("risky")] })]));
+  claimed();
+  const renamed = JSON.parse(serializeFlow(gated([reviewer("security"), reviewer("risk", { when: [label("risky")] })])).replaceAll('"build"', '"make"')) as object;
+  const { revision } = write("draft", { flow, stored: JSON.stringify(renamed), baseRevision: (readFlows(store, { action: "show", flow }) as { revision: string }).revision }).flow;
+  write("publish", { flow, note: "Next", baseRevision: revision, moves: [{ ref: ticket.identifier, stage: "security", stateVersion: 1 }] });
+  store.updateIssue(ticket.id, { labels: ["risky"] }, "bot");
+  expect(gate("independent-review").facts).toMatchObject({ reviewers: [{ id: "security" }] });
+});
+
+it("a coordination gate says what it waits on and what it could not look at", () => {
+  const { judge } = flowBlocks("gate").find(({ id }) => id === "sources-current")!.evaluator;
+  const said = (passed: boolean, blocking: object[], notes: string[]) => judge({ passed, reason: "2 sources are not current", blocking, notes } as never, { ref: "APP-1", stageName: "Build", round: 1 });
+  expect(said(false, [{ ref: "APP-1", state: "Behind" }, { ref: "APP-2", state: "Follow-up open" }], ["APP-3: SDK is not tracked here"])).toEqual({
+    state: "missing", message: "2 sources are not current: APP-1 (Behind) and APP-2 (Follow-up open). Settle each one. Not checked: APP-3: SDK is not tracked here.",
+  });
+  expect(said(true, [], ["one", "two"])).toEqual({ state: "met", message: "2 sources are not current. Not checked: one and two." });
+});
+
 describe("the findings of a review", () => {
   it("are each answered, and a blocker by a ticket that blocks this one", () => {
     publish(gated());
@@ -402,7 +666,7 @@ describe("the findings of a review", () => {
     go("security");
     expect(gate("findings-classified").state).toBe("met");
     const { id } = review(claude("critic"), { findings: 2 });
-    const answer = (number: number, disposition: string, filed?: string) => recordFinding(store, ticket.id, { review: id, number, disposition, ticket: filed }, "bot", claude("builder"));
+    const answer = (number: number, disposition: string, filed?: string) => apart(recordFinding(store, ticket.id, { review: id, number, disposition, ticket: filed }, "bot", claude("builder")));
     answer(1, "fix-here");
     expect(gate("findings-classified")).toMatchObject({ state: "missing", message: expect.stringContaining(`finding 2 of review ${id.slice(0, 8)}`) });
     answer(2, "blocker");
@@ -423,11 +687,11 @@ describe("the findings of a review", () => {
 
 describe("the pull request", () => {
   const AT = Date.parse("2026-12-01T12:00:00.000Z");
-  const pr = (id: number, more: { branch?: string | null; state?: string; checks?: NonNullable<ExternalItem["pullRequest"]>["checks"]; minutesOld?: number; sha?: string } = {}): ExternalItem => ({
+  const pr = (id: number, more: { branch?: string | null; state?: string; checks?: NonNullable<ExternalItem["pullRequest"]>["checks"]; minutesOld?: number; noChecks?: "none" | "unreadable" } = {}): ExternalItem => ({
     ref: { providerId: "github", host: "github.com", scopeId: "host", containerId: "42", id: String(id), kind: "pull_request" },
     key: `acme/api#${id}`, url: `https://github.com/acme/api/pull/${id}`, title: "Export", body: null, status: { id: more.state ?? "open", name: more.state ?? "open" },
     fetchedAt: new Date(AT - (more.minutesOld ?? 0) * 60_000).toISOString(),
-    ...(more.branch === null ? {} : { pullRequest: { headBranch: more.branch ?? "feature/export", headSha: (more.sha ?? "a").repeat(40), checks: more.checks === undefined ? { state: "passing", failing: [], completedAt: null } : more.checks } }),
+    ...(more.branch === null ? {} : { pullRequest: { headBranch: more.branch ?? "feature/export", headSha: "a".repeat(40), ...(more.noChecks ? { noChecks: more.noChecks } : {}), checks: more.checks === undefined ? { state: "passing", failing: [], completedAt: null } : more.checks } }),
   });
   const link = (item: ExternalItem) => store.externalLinks().link(ticket.id, item, "bot");
   const now = { now: AT };
@@ -456,13 +720,47 @@ describe("the pull request", () => {
     link(pr(2, { state: "merged", checks: null }));
     expect(states()).toEqual(["met", "unverifiable"]);
     link(pr(3));
-    expect(gate("checks-passing", now)).toMatchObject({ state: "met", facts: { key: "acme/api#3" } });
+    expect(gate("checks-passing", now)).toMatchObject({ state: "met", facts: { prs: [{ key: "acme/api#3" }] } });
+  });
+
+  it("passes only with every live one on the branch, whichever was linked last", () => {
+    setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
+    link(pr(1, { checks: { state: "failing", failing: ["test"], completedAt: null } }));
+    link(pr(2));
+    link(pr(3, { branch: "feature/other", checks: { state: "failing", failing: ["test"], completedAt: null } }));
+    expect(gate("checks-passing", now)).toMatchObject({ state: "missing", message: "Failing on acme/api#1 at aaaaaaa: test. Fix it and push." });
+    link(pr(1));
+    expect(gate("checks-passing", now)).toMatchObject({ state: "met", facts: { prs: [{ key: "acme/api#1" }, { key: "acme/api#2" }] } });
+    // One whose branch is not known here may be a third.
+    link(pr(4, { branch: null }));
+    expect(states()).toEqual(["met", "unverifiable"]);
+  });
+
+  it("is the merged one linked last, whatever order a person put them in", () => {
+    setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
+    const failing = { state: "failing" as const, failing: ["test"], completedAt: null };
+    const { resource } = link(pr(1, { state: "merged", checks: failing }));
+    link(pr(2, { state: "merged" }));
+    store.externalLinks().setStack(ticket.id, resource.id, { parentResourceId: null, position: 5 }, "bot");
+    expect(gate("checks-passing", now)).toMatchObject({ state: "met", facts: { prs: [{ key: "acme/api#2" }] } });
+  });
+
+  it("merged, is judged by the checks its head had, however old the copy", () => {
+    setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
+    const merged = (checks: Parameters<typeof pr>[1]) => { link(pr(1, { state: "merged", minutesOld: 600, ...checks })); return gate("checks-passing", now); };
+    expect(merged({ checks: { state: "pending", failing: [], completedAt: null }, minutesOld: 601 }).state).toBe("unverifiable");
+    expect(merged({ checks: { state: "failing", failing: [], completedAt: null } })).toMatchObject({ state: "missing", message: "A check fails on acme/api#1 at aaaaaaa. Fix it and push." });
+    expect(merged({})).toMatchObject({ state: "met", facts: { prs: [{ merged: true, headSha: "a".repeat(40), state: "passing", staleMinutes: null }] } });
+    expect(merged({ checks: null, noChecks: "none", minutesOld: 0 })).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/^No check ran on acme\/api#1/) });
+    expect(merged({ checks: null, noChecks: "unreadable", minutesOld: 0 })).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/may not read the checks/) });
   });
 
   it("passes every check on its head commit, by a copy fresh enough to go by", () => {
     setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
+    link(pr(1, { minutesOld: 11, checks: { state: "failing", failing: ["test"], completedAt: null } }));
+    expect(gate("checks-passing", now)).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/is 11 minutes old/) });
     link(pr(1, { minutesOld: 9 }));
-    expect(gate("checks-passing", now)).toMatchObject({ state: "met", facts: { pr: "https://github.com/acme/api/pull/1", headSha: "a".repeat(40), state: "passing", failing: [], fetchedAt: "2026-12-01T11:51:00.000Z" } });
+    expect(gate("checks-passing", now)).toMatchObject({ state: "met", facts: { prs: [{ pr: "https://github.com/acme/api/pull/1", headSha: "a".repeat(40), state: "passing", failing: [], fetchedAt: "2026-12-01T11:51:00.000Z" }] } });
     expect(gate("checks-passing", { now: AT + 61_000 })).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/is 10 minutes old/) });
     expect(gate("checks-passing", { now: AT + 50 * 3_600_000 })).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/is 2 days old/) });
     link(pr(1, { checks: { state: "failing", failing: ["lint", "test"], completedAt: null } }));
@@ -470,7 +768,7 @@ describe("the pull request", () => {
     link(pr(1, { checks: { state: "pending", failing: [], completedAt: null } }));
     expect(gate("checks-passing", now)).toMatchObject({ state: "missing", message: expect.stringMatching(/still running/) });
     link(pr(1, { checks: null }));
-    expect(gate("checks-passing", now)).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/No check is known/) });
+    expect(gate("checks-passing", now)).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/The copy here has no checks/) });
   });
 
   it("is read again once when an outcome is recorded, and only when the copy does not already open the gate", async () => {
@@ -516,6 +814,9 @@ describe("the gate floor", () => {
     expect(() => floor({ reviews: ["branch-set"] })).toThrow(/is not a kind of stage/);
     expect(() => floor({ agent: ["review-recorded"] })).toThrow(/not a gate a stage of the kind Agent work/);
     expect(() => floor(["branch-set"])).toThrow(/each kind of stage/);
+    for (const kind of ["recording", "constructor", "__proto__"]) {
+      for (const gates of ["[]", '["branch-set"]']) expect(() => floor(JSON.parse(`{"${kind}":${gates}}`)), kind).toThrow(expect.objectContaining({ code: "validation", message: `"${kind}" is not a kind of stage.` }));
+    }
   });
 
   it("refuses a version below it, naming the stage and the gate, and says so on the draft", () => {
@@ -603,12 +904,83 @@ describe("the snapshot", () => {
   });
 });
 
-it("reads a stage's own unknown gate and one a newer Staple gave a setting as unverifiable", () => {
-  publish(gated());
-  claimed();
-  const at = ticketFlowState(store.db, ticket.id)!;
-  const { stored } = flowVersions(store.db, at.flowId!)[0]!;
-  const newer = stored.replace('{"fields":{},"kind":"branch-set"}', '{"fields":{"strict":true},"kind":"branch-set"}').replace('"kind":"plan-present"', '"kind":"video"');
-  store.db.prepare("UPDATE flow_versions SET stored = ?").run(newer);
-  expect(judged().gates.filter(({ facts }) => facts === null)).toMatchObject([{ gate: "branch-set", state: "unverifiable" }, { gate: "video", state: "unverifiable" }]);
+describe("what this build cannot read", () => {
+  /** The ticket's version as a newer Staple would have written it. */
+  function newer(edit: (stored: string) => string): void {
+    const { stored } = flowVersions(store.db, ticketFlowState(store.db, ticket.id)!.flowId!)[0]!;
+    expect(edit(stored)).not.toBe(stored);
+    store.db.prepare("UPDATE flow_versions SET stored = ?").run(edit(stored));
+  }
+  const stageGate = () => judged().gates[0]!;
+  beforeEach(() => {
+    publish(gated());
+    claimed();
+  });
+
+  it("holds a gate shut: one it does not know, and one with a setting it does not", () => {
+    newer((stored) => stored.replace('{"fields":{},"kind":"branch-set"}', '{"fields":{"strict":true},"kind":"branch-set"}').replace('"kind":"plan-present"', '"kind":"video"'));
+    expect(judged().gates.filter(({ facts }) => facts === null)).toMatchObject([{ gate: "branch-set", state: "unverifiable" }, { gate: "video", state: "unverifiable" }]);
+  });
+
+  it("holds a stage of a kind it does not know shut, and to the floor that names it", () => {
+    go("security");
+    newer((stored) => stored.replace('"kind":"review"', '"kind":"panel"'));
+    const floor = (value: object) => () => store.setSetting("flows.floor", value, "sam", { via: "cli" });
+    // Set where the kind is known.
+    const remove = registerFlowBlock("stage", { id: "panel", label: "Panel", description: "", icon: "users", fields: [], gates: ["branch-set"] });
+    floor({ panel: ["branch-set"], review: [] })();
+    remove();
+    setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
+    expect(judged()).toMatchObject({ passed: false, gates: [{ gate: "stage", state: "unverifiable", facts: { unread: "stage" } }, {}, {}, {}, {}, { gate: "branch-set", state: "met", floor: true }] });
+    expect(judgeAgain(judged())[0]).toEqual({ gate: "stage", state: stageGate().state, message: stageGate().message });
+    // What the setting already says of such a kind may stay. Nothing may be added to it here.
+    expect(floor({ panel: ["branch-set", "plan-present"] })).toThrow(/does not know the kind of stage "panel"/);
+    expect(floor({ panel: ["branch-set"], agent: ["branch-set"] })).not.toThrow();
+  });
+
+  it.each([
+    ["a setting it does not know", '"command":"npm test"', '"command":"npm test","shell":"zsh"'],
+    ["a command that is no text", '"command":"npm test"', '"command":["npm test"]'],
+  ])("holds a stage shut for %s", (_, from, to) => {
+    go("checks");
+    evidence("true", 0);
+    evidence("npm test", 0);
+    checkpoint();
+    expect(judged().passed).toBe(true);
+    newer((stored) => stored.replace(from, to));
+    expect(judged().passed).toBe(false);
+    expect(stageGate()).toMatchObject({ gate: "stage", state: "unverifiable", message: expect.stringMatching(/cannot read all that Checks asks for/) });
+  });
+
+  it("holds a review shut that has to be apart from something new", () => {
+    newer((stored) => stored.replace('"independence":"session"', '"independence":"team"'));
+    go("security");
+    review(claude("critic"));
+    expect(stageGate().gate).toBe("stage");
+    expect(gate("independent-review")).toMatchObject({ state: "unverifiable", message: expect.stringMatching(/does not know what the review by Security has to be apart from/) });
+  });
+
+  it("still asks for a reviewer whose condition it cannot judge", () => {
+    newer((stored) => stored.replace('"when":[]}', '"when":[{"kind":"moon","fields":{"phase":"full"}}]}').replace('"when":[],"', '"when":[{"kind":"moon","fields":{"phase":"full"}}],"'));
+    go("security");
+    expect(gate("independent-review")).toMatchObject({ state: "missing", facts: { reviewers: [{ id: "security" }] } });
+  });
+
+  it("says a version that is not here has not synced, and asks for no gate of it", () => {
+    store.db.prepare("DELETE FROM flow_versions").run();
+    expect(judged()).toMatchObject({ passed: false, stage: "build", stageName: "build", gates: [{ gate: "stage", state: "unverifiable", message: expect.stringMatching(/has not synced to this computer/), facts: { unread: "version" } }] });
+  });
+});
+
+describe("what a check of the gates costs", () => {
+  it("is one judgement, unless something was read again", async () => {
+    publish(gated());
+    claimed();
+    setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
+    const judgements = vi.spyOn(store, "blockersOf");
+    await checkStageGates(store, ticket.id);
+    expect(judgements).toHaveBeenCalledTimes(1);
+    await checkStageGates(store, ticket.id, { operations: { discover: async () => ({}) as DiscoveryReport } });
+    expect(judgements).toHaveBeenCalledTimes(3);
+  });
 });

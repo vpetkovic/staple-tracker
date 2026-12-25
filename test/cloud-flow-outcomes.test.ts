@@ -188,6 +188,26 @@ describe.each(["a", "b"] as const)("two devices that record different outcomes a
     expect([place(fresh, ticket).flowStage, held(fresh, ticket).status]).toEqual(["approval", "in_review"]);
   }, 60_000);
 
+  it("keep the block at the cap from agents when a person settles on it", async () => {
+    const { server, repo, a, b, ticket } = await twoDevices();
+    await record(a, ticket, "done");
+    await sync(a, b);
+    await record(a, ticket, "pass");
+    await record(b, ticket, "fail");
+    await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
+    b.use();
+    resolveConflict(b.db, { id: listConflicts(b.db).find(({ field }) => field === "flow")!.id, choice: "local", actor: "sam", person: { via: "cli" } });
+    await sync(b, a, b);
+    const fresh = await expectConverged(server, repo, ticket, a, b);
+    for (const machine of [a, b, fresh]) {
+      machine.use();
+      expect([place(machine, ticket).flowStage, held(machine, ticket).status], machine.label).toEqual(["checks", "blocked"]);
+      expect(() => machine.store.checkoutIssue(ticket, "bot"), machine.label).toThrow(/is at its round cap/);
+    }
+    a.use();
+    expect(allowRound(a.store, ticket, SAM)).toMatchObject({ stage: { id: "build" }, round: 2, status: "todo" });
+  }, 60_000);
+
   it("to different stages hold one conflict on the place, and the pair a person picks", async () => {
     const { server, repo, a, b, ticket } = await twoDevices();
     a.use();

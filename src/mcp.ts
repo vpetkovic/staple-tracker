@@ -100,7 +100,7 @@ import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
 import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
 import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
-import { checkStageGates } from "./core/stage-gates.js";
+import { evaluateStageGates } from "./core/stage-gates.js";
 import { flowDecides, throughFlow } from "./core/flow-guard.js";
 import { recordOutcome, type OutcomeRecorder } from "./core/flow-outcomes.js";
 import { flowRecordsField, recordFlowEvidence, recordFlowEvidenceInput } from "./mcp-flow-records.js";
@@ -2221,7 +2221,8 @@ server.registerTool(
   ({ ref, blocks, ws }) => runAsync(async () => {
     const store = storeFor(ws);
     const checked = await checkCoordinationFlowGates(store, ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS);
-    const stage = blocks ? null : await checkStageGates(store, store.getIssue(ref).id);
+    // What the stage's own coordination gates read was loaded for the ones above.
+    const stage = blocks ? null : evaluateStageGates(store, store.getIssue(ref).id);
     return { ...checked, ...(stage ? { stage } : {}) };
   }),
 );

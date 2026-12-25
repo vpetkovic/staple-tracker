@@ -24,7 +24,7 @@ const instant = z.string().datetime({ offset: true });
 const count = z.number().int().nonnegative().safe();
 const object = z.record(z.string(), z.unknown());
 
-export const FLOW_STAGE_KINDS = ["enter", "outcome", "refused", "move", "override", "release", "cap"] as const;
+export const FLOW_STAGE_KINDS = ["enter", "claim", "outcome", "refused", "move", "override", "release", "cap"] as const;
 export const FLOW_PROPOSAL_DECISIONS = ["adopted", "published", "dismissed"] as const;
 export const REVIEW_VERDICTS = ["pass", "changes"] as const;
 /** The five answers to a review finding, as the findings rules name them. */

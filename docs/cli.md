@@ -518,7 +518,7 @@ moves it.
 
 Publishing changes nothing for a ticket on an older version, and neither does a new parent, another
 task type, a release, a steal, a block or a reopen: it keeps its version, stage and round. Each
-release, and each status written past the flow, is a line of its history. When another flow applies
+claim and release, and each status written past the flow, is a line of its history. When another flow applies
 to it now, the answer of the write and every later read carry `flowChanged`. A write that brings
 another flow to many, by moving a parent (`flowChangedBelow`) or changing where a flow applies, names
 the first 50 and says how many there are.
@@ -538,18 +538,20 @@ they go on from there or their claim ends. A finished ticket keeps the version i
 |---|---|
 | `worklog-current` | Whoever holds the ticket wrote its worklog since claiming it, with Done, Next and Files touched. Every stage an agent works has this gate. |
 | `branch-set`, `plan-present` | The ticket names its branch; it has a `plan` document. |
-| `check-evidence` | The newest check recorded in this stage and round exited 0. At a stage that names a command, only a run of that command counts. The agent recorded it: Staple did not run it. |
+| `check-evidence` | The newest check recorded in this stage and round exited 0. At a stage that names a command, only a run recorded with exactly that command counts, spacing aside. The agent recorded it: Staple did not run it. |
 | `review-recorded` | A review was recorded since the ticket came to the stage. A `review: ...` comment counts. |
-| `independent-review` | Each reviewer the stage asks for has recorded a review, under `--reviewer <its id or name>`, from a [session](#reviews-checks-and-findings) that did not do the work, or from another provider where the stage says so. Which reviewers is fixed when the ticket enters the stage. |
+| `independent-review` | Each reviewer the stage asks for has recorded a review, under `--reviewer <its id or name>`, from a [session](#reviews-checks-and-findings) that never built or checked it, in any round, or from another provider where the stage says so. A reviewer who sent the work back may review it again. Which reviewers is fixed when the ticket enters the stage. |
 | `findings-classified` | Every finding a review counted has an answer, and a `blocker` names a ticket that blocks this one. |
 | `pr-linked` | A linked pull request is on the ticket's branch. One closed without merging is not. |
-| `checks-passing` | Every check on that pull request's head commit passes, by a copy at most 10 minutes old. |
+| `checks-passing` | Every check passes on the head commit of every open pull request on the branch, by copies at most 10 minutes old. With none open, the checks the newest merged one had. |
 | `criteria-marked` | Every acceptance criterion is [marked met](working-a-ticket.md#mark-each-criterion). |
 | `person-decision` | A person decided. |
 | `sources-current`, `verified-current`, `checkpoints-met` | The [coordination gate](milestones.md#coordination-flow-gates) of that name passes. |
 
 `unverifiable` means it cannot be told on this computer: a pull request with no copy here, a copy too
-old, a review from a session nobody reported. `staple integrations discover --ref APP-12` reads the
+old, a review from a session nobody reported, history or a flow version that has not synced, or
+something a newer Staple added. A stage this Staple cannot read whole has the gate `stage`, which is
+never met. `staple integrations discover --ref APP-12` reads the
 pull request again.
 
 A person sets two rules for the whole workspace:

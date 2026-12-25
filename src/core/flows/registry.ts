@@ -126,7 +126,7 @@ export const BLOCK_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/;
 export const RESERVED_OUTCOME_NAMES: readonly string[] = [
   "help", "version", "yes", "no", "true", "false", "all", "none",
   "list", "ls", "show", "get", "set", "draft", "publish", "propose", "dismiss", "versions", "diff", "restore",
-  "duplicate", "remove", "rm", "test", "move", "record", "review", "evidence", "finding",
+  "duplicate", "remove", "rm", "test", "move", "moves", "record", "review", "evidence", "finding", "gates", "discard", "adopt", "scope", "allow-round",
 ];
 
 /** Add a block, and return what takes it out again. A bad or repeated id throws and leaves the registry as it was. */

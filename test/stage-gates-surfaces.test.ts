@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { FLOW_HELP } from "../src/commands/flow.js";
+import { RESERVED_OUTCOME_NAMES } from "../src/core/flows/registry.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
 import { stageHistory } from "../src/core/flow-records.js";
@@ -48,6 +50,12 @@ afterAll(async () => {
   removeDir(home);
 });
 
+it("no word of staple flow can be an outcome's name", () => {
+  const words = [...FLOW_HELP.matchAll(/^staple flow ([\w-]+)/gm)].map(([, word]) => word);
+  expect(words.length).toBeGreaterThan(18);
+  expect(words.filter((word) => !RESERVED_OUTCOME_NAMES.includes(word!))).toEqual([]);
+});
+
 it("a ticket on no flow is answered as it always was, by the tool and the command", async () => {
   const ref = newRef();
   await cli("checkout", ref);
@@ -78,6 +86,16 @@ describe("a ticket on a flow", () => {
     const { stdout } = await run("flow", "gates", ref);
     expect(stdout).toContain(`${ref}  Build · round 1 · not every gate is met\n`);
     expect(stdout).toContain(`  missing       branch-set · ${ref} names no branch. Record it: staple branch ${ref} <name>\n`);
+  }, 60_000);
+
+  it("keeps the coordination answers where the flow's version has not synced, and says so of the stage", async () => {
+    const ref = newRef();
+    await cli("checkout", ref);
+    store.db.prepare("UPDATE issues SET flow_version_id = 'fv_elsewhere' WHERE identifier = ?").run(ref);
+    const { stage, results } = await check({ ref });
+    expect(results).toHaveLength(3);
+    expect(stage).toMatchObject({ passed: false, gates: [{ gate: "stage", state: "unverifiable", message: expect.stringMatching(/has not synced to this computer/) }] });
+    expect((await run("flow", "gates", ref)).stdout).toContain("  unverifiable  stage · The version of the flow");
   }, 60_000);
 
   it("shows its holder a floor raised under it", async () => {

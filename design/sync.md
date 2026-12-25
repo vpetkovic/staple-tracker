@@ -2914,7 +2914,7 @@ A workspace that defines no flow writes none of this: no entity, and no new key 
 | `flowVersion` | `<flow id>/<version id>` | `create` | `flowId`, `versionId`, `number`, `stored`, `author`, `note`, `publishedAt` |
 | `flowPublication` | UUID | `create` | `flowId`, `versionId`, `author`, `note`, `publishedAt` |
 | `flowProposal` | UUID | `create`, `update` | `flowId`, `baseVersionId`, `stored`, `note`, `proposedBy`, `createdAt`, `updatedAt`, and `decision` (`{ state: "adopted" \| "published" \| "dismissed", by, at, note }`, or null while it waits; the note of a dismissal is why) |
-| `flowStage` | UUID | `create` | `issueId`, `flowId`, `versionId`, `stage`, `round`, `kind` (`enter`, `outcome`, `refused`, `move`, `override`, `release` or `cap`), `outcome`, `toStage`, `stateVersion`, `actor`, `session` (the holder's hashed session ref), `gates` and `conditions` (what was judged, as it read then), `evidenceIds`, `reviewIds`, `note`, `detail`, `at` |
+| `flowStage` | UUID | `create` | `issueId`, `flowId`, `versionId`, `stage`, `round`, `kind` (`enter`, `claim`, `outcome`, `refused`, `move`, `override`, `release` or `cap`), `outcome`, `toStage`, `stateVersion`, `actor`, `session` (the holder's hashed session ref), `gates` and `conditions` (what was judged, as it read then), `evidenceIds`, `reviewIds`, `note`, `detail`, `at` |
 | `flowRecord` | UUID | `create` | `issueId`, `type` (`review`, `evidence` or `finding`), `flowId`, `versionId`, `stage`, `round`, `actor`, `session`, `provider`, `model`, `data`, `at` |
 
 A record's `data` depends on its type: `{ reviewer, verdict: "pass" | "changes", findings, note }`
@@ -2927,7 +2927,7 @@ the ticket it was filed as, which no renumber changes, and readers show the numb
 is known. `data` also carries `process`, the hashed ref of the agent program it ran under
 (`src/core/harness-process.ts`: machine, pid and start time), or null, and
 `sharedSession`, whether the harness gives that session to every sub-agent under one root. A
-`flowStage` entry carries both in `detail`, with `provider`, and the one that brings a ticket to a review stage also carries `reviewers`, those the stage asks for as the ticket entered. `gates` holds each gate with the `facts` it was judged from, so any device reads the same verdict from it (`src/core/stage-gates.ts`), a pull request's checks included, which only the judging computer has a copy of. Independence is judged on the three, all self-reported. Writing a record puts `review_recorded`, `evidence_recorded` or `finding_recorded` on the
+`flowStage` entry carries both in `detail`, with `provider`, and the one that brings a ticket to a review stage also carries `reviewers`, those the stage asks for as the ticket entered. `gates` holds each gate with the `facts` it was judged from, so any device reads the same verdict from it (`src/core/stage-gates.ts`), a pull request's checks included, which only the judging computer has a copy of. A ticket whose `flowStateVersion` is past its last entry's has history still to come, and what depends on its stage is unverifiable until then. Independence is judged on the three, all self-reported. Writing a record puts `review_recorded`, `evidence_recorded` or `finding_recorded` on the
 ticket's timeline. A device that applies it writes the same event, keyed and dated by the record.
 
 A create carries every field, with an explicit null for an unused one. A flow is retired, never
@@ -3030,14 +3030,15 @@ is written, `stateVersion` the version of that place, `session` that of whoever 
 | `outcome` | What came of the stage was recorded. `stage` and `round` are the ones it leaves, `outcome` its name there, `toStage` where it went | `ticket` (what the conditions were asked of) and `removedLabels` (the labels it had as it entered the stage and has no more), `person` when a person's decision, `allowed` when a person who sent the ticket back allowed the round, the cap there is now, `cap` (`rounds`, and `to`, where it was leading) when it took the escalate path at the round cap, the rest of the recorder's stamp, and what is fixed for the next stage: `labels`, `reviewers` |
 | `refused` | An outcome was refused. `toStage` is where it would have gone, and `stateVersion` that of the place it stays at. The same refusal by the same actor and session, with the same verdicts and nothing moved since, is not written again | as `outcome` |
 | `cap` | The round cap blocked the ticket (`toStage` null), or a person allowed one more round (`outcome` null, `toStage` where a blocked ticket went) | `cap` with `waitsOn` as well, or `allowed`, the cap there is now, and `person` |
-| `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, and `holder` |
+| `move` | A person moves the ticket to another version. `versionId` is the new one, `stage` the one it left and `toStage` the one it is at. Deciding a contested place writes one too, from the place turned down | `from`, the `{ flowId, versionId, stage }` it left, null when it was on no flow, `holder`, and `settled` for a decision |
+| `claim` | An agent takes the ticket after its first start: another one, a takeover, or its holder in another session | null, or the session's stamp |
 
-`enter`, `outcome`, `cap`, `move` and an `override` that reopens write the ticket's flow state, `cap` at a place that may be the
+Every line about a holder carries what is known of its session: `process`, `sharedSession` and
+`provider`. `enter`, `outcome`, `cap`, `move` and an `override` that reopens write the ticket's flow state, `cap` at a place that may be the
 same, so that another device's outcome is contested with the status that came with it. `conditions`
 holds each path that was tried: its `outcome`, `kind`, `to`, whether it `holds` (null where this build
 cannot read a condition) and what each condition said. An `enter` or `move` line also has the `labels`
-the ticket had. A
-ticket on a flow takes no status from the tickets under it. A
+the ticket had. A ticket on a flow takes no status from the tickets under it. A
 new parent, another task type and a blocker leave no line either. Two devices that start a ticket
 apart each keep their line, and agree on the place. A ticket was started before when it has a
 `started_at`, is in the active or review category, or its timeline names a status in the review
