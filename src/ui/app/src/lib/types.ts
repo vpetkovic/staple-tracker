@@ -1822,7 +1822,8 @@ export type ActionPayload =
    */
   | { type: "doc_restore"; key: string; revision: number; baseRevision: number }
   /** Take a mistaken comment out of what agents read, or give it back. Refused while the `retraction` experiment is off. */
-  | { type: "comment_retract"; commentId: string; reason: string }
+  /** `acknowledgeGate`: the person was warned that a gate decision the comment may record stands. */
+  | { type: "comment_retract"; commentId: string; reason: string; acknowledgeGate?: boolean }
   | { type: "comment_restore"; commentId: string }
   /**
    * Create a task from the page (U5). The only action with no `ref` — there is no

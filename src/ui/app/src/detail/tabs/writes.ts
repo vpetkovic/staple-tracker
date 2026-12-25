@@ -28,9 +28,9 @@ export function commentWrite(ws: string, issueId: string, body: string, person: 
   return { target: signed(ws, issueId, person), payload: { type: "comment", body } };
 }
 
-/** Take a comment out of what agents read, with the person's reason. */
-export function retractCommentWrite(ws: string, issueId: string, commentId: string, reason: string, person: string | null | undefined): TabWrite {
-  return { target: signed(ws, issueId, person), payload: { type: "comment_retract", commentId, reason } };
+/** Take a comment out of what agents read, with the person's reason; `acknowledgeGate` once the dialog warned about a gate. */
+export function retractCommentWrite(ws: string, issueId: string, commentId: string, reason: string, acknowledgeGate: boolean, person: string | null | undefined): TabWrite {
+  return { target: signed(ws, issueId, person), payload: { type: "comment_retract", commentId, reason, ...(acknowledgeGate ? { acknowledgeGate } : {}) } };
 }
 
 /** Give a retracted comment back. */

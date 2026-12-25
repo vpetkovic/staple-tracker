@@ -28,10 +28,11 @@ describe("tab writes", () => {
   });
 
   it("signs a comment's retraction and its restore the same way", () => {
-    expect(retractCommentWrite("staple", "id-1", "c-1", "wrong cache", "VP")).toEqual({
+    expect(retractCommentWrite("staple", "id-1", "c-1", "wrong cache", false, "VP")).toEqual({
       target: { ws: "staple", ref: "id-1", actor: "VP" },
       payload: { type: "comment_retract", commentId: "c-1", reason: "wrong cache" },
     });
+    expect(retractCommentWrite("staple", "id-1", "c-1", "wrong cache", true, "VP").payload).toMatchObject({ acknowledgeGate: true });
     expect(restoreCommentWrite("staple", "id-1", "c-1", null)).toEqual({ target: { ws: "staple", ref: "id-1" }, payload: { type: "comment_restore", commentId: "c-1" } });
   });
 

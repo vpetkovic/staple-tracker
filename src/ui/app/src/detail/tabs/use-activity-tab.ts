@@ -58,6 +58,8 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
   const now = useNow();
   const retracted = detail.retracted?.comments ?? NONE;
   const [showRetracted, setShowRetracted] = useState(false);
+  // The control is gone once nothing is retracted, so the next retraction hides its comment again.
+  if (showRetracted && retracted.length === 0) setShowRetracted(false);
 
   // Both refetch when the issue changes under us: the panel reloads `detail` on every
   // fingerprint change, and comment count / updatedAt move whenever anything here does.
@@ -134,12 +136,12 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
     eventsError: events.error, revisionsError: revisions.error,
     retraction: {
       count: retracted.length,
-      shown: showRetracted && retracted.length > 0,
+      shown: showRetracted,
       toggle: () => {
         holdScroll?.();
         setShowRetracted((shown) => !shown);
       },
-      ...useCommentRetraction({ workspace, issueId, onDone: onSent }),
+      ...useCommentRetraction({ workspace, issueId, gated: detail.gate !== null, onDone: onSent }),
     },
     composerProps: { workspace, issueId, onSent, tabIntent, clearTabIntent },
   };
@@ -148,12 +150,17 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
 /**
  * A person's Retract and Restore on a comment, offered while the `retraction` experiment is on
  * in this workspace. Retract asks for a reason first (`pending`); Restore is one click.
+ *
+ * On a task that has been through a gate, a comment with no key may record its decision. The
+ * dialog then says the decision stands (`gateMayStand`) before the write says it was said; the
+ * server refuses one that was not warned (`detail.gateHistory`), which shows the warning too.
  */
-function useCommentRetraction({ workspace, issueId, onDone }: { workspace: string; issueId: string; onDone: () => void }) {
+function useCommentRetraction({ workspace, issueId, gated, onDone }: { workspace: string; issueId: string; gated: boolean; onDone: () => void }) {
   const enabled = labEnabled(useSession().labs, "retraction", workspace);
   const [pending, setPending] = useState<TimelineEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [gateMayStand, setGateMayStand] = useState(false);
 
   const send = async (write: ReturnType<typeof restoreCommentWrite>): Promise<void> => {
     if (busy) return;
@@ -164,7 +171,8 @@ function useCommentRetraction({ workspace, issueId, onDone }: { workspace: strin
       setPending(null);
       onDone();
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : String(caught));
+      if (caught instanceof ApiError && caught.detail?.gateHistory === true) setGateMayStand(true);
+      else setError(caught instanceof ApiError ? caught.message : String(caught));
     } finally {
       setBusy(false);
     }
@@ -174,15 +182,17 @@ function useCommentRetraction({ workspace, issueId, onDone }: { workspace: strin
     busy,
     error,
     pending,
+    gateMayStand,
     ask: (entry: TimelineEntry) => {
       setError("");
+      setGateMayStand(gated && !entry.keyed);
       setPending(entry);
     },
     cancel: () => {
       setError("");
       setPending(null);
     },
-    retract: (commentId: string, reason: string) => send(retractCommentWrite(workspace, issueId, commentId, reason, personActor())),
+    retract: (commentId: string, reason: string) => send(retractCommentWrite(workspace, issueId, commentId, reason, gateMayStand, personActor())),
     restore: (commentId: string) => send(restoreCommentWrite(workspace, issueId, commentId, personActor())),
   };
 }
