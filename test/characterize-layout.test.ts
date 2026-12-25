@@ -183,10 +183,10 @@ describe("a fresh repo-local `staple init`", () => {
       // 016-milestone-goals, to "17" by 017-derived-status, to "18" by
       // 018-attachments, to "19" by 019-instruction-documents, to "20" by 020-plan-fields and to
       // "21" by 021-plan-delivered, then "22" by 022-external-links, "23" by 023, "24" by
-      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold, "33" by 033-gate-recall "34" by 034-coordination "35" by 035-stream-matches and "36" by 036-source-verdicts, then "37" by 037-phase3-scheduling-overlap-runs and "38" by 038-phase4-relation-scope; the TEXT
+      // 024-ticket-branch, "25" by 025-attempt-heartbeats "26" by 026-idea-numbers "27" by 027-plan-link-purpose, "28" by 028-plan-ticket-number "29" by 029-plan-explored, "30" by 030-plan-blockers "31" by 031-perf-indexes "32" by 032-pickup-hold, "33" by 033-gate-recall "34" by 034-coordination "35" by 035-stream-matches and "36" by 036-source-verdicts, then "37" by 037-phase3-scheduling-overlap-runs "38" by 038-phase4-relation-scope and "39" by 039-flows; the TEXT
       // typing is the characterization, the number
       // just tracks the migration list.
-      { key: "schema_version", value: "38" },
+      { key: "schema_version", value: "39" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "metarepo" },
     ]);
@@ -220,6 +220,12 @@ describe("a fresh repo-local `staple init`", () => {
       "index:external_links_resource_idx",
       "index:external_resources_kind_idx",
       "index:external_resources_url_idx",
+      // 039-flows: the five flow tables, by scope, flow and ticket.
+      "index:flow_proposals_flow_idx",
+      "index:flow_records_issue_idx",
+      "index:flow_stage_entries_flow_idx",
+      "index:flow_stage_entries_issue_idx",
+      "index:flows_scope_idx",
       "index:foreign_relations_producer_idx",
       "index:issues_assignee_status_idx",
       // STA-143: the partial index 006 creates over active gates — the "what
@@ -276,6 +282,12 @@ describe("a fresh repo-local `staple init`", () => {
       "index:sqlite_autoindex_external_private_cache_1",
       "index:sqlite_autoindex_external_resources_1",
       "index:sqlite_autoindex_external_resources_2",
+      // 039-flows: the five flow tables' primary keys.
+      "index:sqlite_autoindex_flow_proposals_1",
+      "index:sqlite_autoindex_flow_records_1",
+      "index:sqlite_autoindex_flow_stage_entries_1",
+      "index:sqlite_autoindex_flow_versions_1",
+      "index:sqlite_autoindex_flows_1",
       "index:sqlite_autoindex_foreign_relations_1",
       "index:sqlite_autoindex_foreign_relations_2",
       "index:sqlite_autoindex_issues_1",
@@ -348,6 +360,12 @@ describe("a fresh repo-local `staple init`", () => {
       "table:external_links",
       "table:external_private_cache",
       "table:external_resources",
+      // 039-flows: the five flow tables.
+      "table:flow_proposals",
+      "table:flow_records",
+      "table:flow_stage_entries",
+      "table:flow_versions",
+      "table:flows",
       "table:foreign_relations",
       "table:issues",
       "table:meta",
@@ -588,9 +606,9 @@ describe("global workspaces", () => {
       { key: "milestone_status_rederived", value: "1" },
       { key: "next_issue_number", value: "3" },
       { key: "prefix", value: "SOL" },
-      // WORKSPACE_SCHEMA_VERSION — 38 since 038-phase4-relation-scope. The hub beside it
+      // WORKSPACE_SCHEMA_VERSION — 39 since 039-flows. The hub beside it
       // is still 8; the two databases version independently.
-      { key: "schema_version", value: "38" },
+      { key: "schema_version", value: "39" },
       { key: "settings_revision", value: "2" },
       { key: "slug", value: "solo" },
     ]);

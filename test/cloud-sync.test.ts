@@ -640,7 +640,7 @@ describe("an epoch is a discontinuity, and it is never a silent reset", () => {
 
 describe("unsupported protocol and schema refuse before anything changes", () => {
   it("refuses a protocol outside the advertised range and sends nothing else", async () => {
-    server = new FakeSyncServer({ repositoryId: REPO_ID, protocol: { min: 7, max: 9 } });
+    server = new FakeSyncServer({ repositoryId: REPO_ID, protocol: { min: 8, max: 9 } });
     const a = device("device-a", "token-a");
     a.store.createIssue({ title: "Never sent" });
 

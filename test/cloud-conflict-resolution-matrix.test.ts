@@ -11,6 +11,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { listConflicts, resolveConflict, type ResolutionChoice } from "../src/core/cloud/conflicts.js";
+import { readFlowRow } from "../src/core/flow-records.js";
+import { addFlowProposal, createFlow, decideFlowProposal, setTicketFlow, updateFlow } from "../src/core/flow-store.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet, type Machine } from "./fixtures/sync-machines.js";
 
@@ -132,6 +134,42 @@ const KINDS: readonly Kind[] = [
     setup: (a) => ({ project: a.store.projects().create({ name: "Web" }, "alice").id }),
     edit: (m, x, which) => void m.store.projects().update(x.project!, { name: `Web by ${which}` }, which),
     read: (db, x) => db.prepare("SELECT name FROM projects WHERE id = ?").get(x.project!),
+  },
+  {
+    name: "a ticket's place in its flow",
+    entity: "issue",
+    field: "flow",
+    setup: (a) => {
+      const issue = a.store.createIssue({ title: "On a flow" }).id;
+      setTicketFlow(a.store, issue, { flowId: "flow-1", flowVersionId: "fv_1", flowStage: "build", flowRound: 1, flowCapExtra: null }, null, "alice");
+      return { issue };
+    },
+    edit: (m, x, which) =>
+      void setTicketFlow(m.store, x.issue!, { flowId: "flow-1", flowVersionId: "fv_1", flowStage: which === "a" ? "review" : "build", flowRound: which === "a" ? 1 : 2, flowCapExtra: null }, 1, which),
+    // The state version is the decision's, one above either side's.
+    read: (db, x) => db.prepare("SELECT flow_id, flow_version_id, flow_stage, flow_round, flow_cap_extra FROM issues WHERE id = ?").get(x.issue!),
+  },
+  ...(["draft", "scope", "headVersionId", "settings"] as const).map((field): Kind => ({
+    name: `a flow's ${field}`,
+    entity: "flow",
+    field,
+    setup: (a) => ({ flow: createFlow(a.store, {}, "alice").id }),
+    edit: (m, x, which) =>
+      void updateFlow(m.store, x.flow!, {
+        draft: { draft: { stored: `{"fields":{},"name":"From ${which}","schema":1,"stages":[]}`, baseVersionId: null, author: which, savedAt: "2026-12-01T10:00:00.000Z" } },
+        scope: { scope: { kind: "kind" as const, id: which === "a" ? "bug" : "task" } },
+        headVersionId: { headVersionId: `fv_${which}` },
+        settings: { settings: { from: which } },
+      }[field], which),
+    read: (db, x) => readFlowRow(db, "flow", x.flow!)![field],
+  })),
+  {
+    name: "a proposal's decision",
+    entity: "flowProposal",
+    field: "decision",
+    setup: (a) => ({ proposal: addFlowProposal(a.store, { flowId: "flow-1", baseVersionId: null, stored: "{}", note: null }, "bot").id }),
+    edit: (m, x, which) => void decideFlowProposal(m.store, x.proposal!, which === "a" ? "adopted" : "dismissed", null, which),
+    read: (db, x) => readFlowRow(db, "flowProposal", x.proposal!)!.decision,
   },
 ];
 
