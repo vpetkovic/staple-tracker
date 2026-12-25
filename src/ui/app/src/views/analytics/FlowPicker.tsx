@@ -2,7 +2,6 @@
 import { ChevronDown, Workflow } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { FlowAsk, FlowChoice } from "@/lib/analytics-api";
-import { cn } from "@/lib/utils";
 import { flowInView, flowKey, flowName } from "./flows-data";
 
 export function FlowPicker({ flows, value, onChange, className }: { flows: readonly FlowChoice[]; value: FlowAsk; onChange: (next: FlowAsk) => void; className: string }) {
@@ -19,7 +18,7 @@ export function FlowPicker({ flows, value, onChange, className }: { flows: reado
           <Workflow aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
           <span className="truncate">{flow ? flowName(flow) : "All flows"}</span>
           {place ? <span className="max-w-[45%] shrink-0 truncate font-normal text-muted-foreground">{place}</span> : null}
-          {flow ? <span className={cn("font-normal whitespace-nowrap text-muted-foreground", !version && "lg:max-xl:hidden")}>{versionWords}</span> : null}
+          {flow ? <span className="font-normal whitespace-nowrap text-muted-foreground">{versionWords}</span> : null}
           <ChevronDown aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
         </button>
       </DropdownMenuTrigger>

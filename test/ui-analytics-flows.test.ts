@@ -56,6 +56,8 @@ beforeAll(async () => {
   const other = initWorkspace({ global: true, slug: "bakery" });
   other.store.createIssue({ title: "Order flour" });
   oven = other.store.createIssue({ title: "Fix the oven", priority: "high" }).identifier;
+  // The computer's work goes back further than its flows do.
+  other.store.db.prepare("UPDATE issues SET created_at = ? WHERE identifier = ?").run(new Date(Date.now() - 40 * 86_400_000).toISOString(), oven);
   other.store.db.close();
   const big = initWorkspace({ global: true, slug: "depot" });
   makeMany(big.store, 3_000);
@@ -167,6 +169,18 @@ describe.skipIf(Boolean(reason))("a figure on Analytics › Flows", () => {
       const remembered = () => page.evaluate(() => localStorage.getItem("staple:view:v1"));
       await expect.poll(remembered).toContain('"priority":["high"]');
       expect(await remembered()).not.toContain("assignee");
+    });
+  }, 60_000);
+
+  it("says the days the lens is about, which for all time begin with the flows and not with the work before them", async () => {
+    await onPage("view=analytics&lens=flows&period=all", async (page) => {
+      await finishedTile(page).waitFor();
+      const days = () => page.locator("[data-period-picker]").textContent();
+      const today = new Date().toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      await expect.poll(days).toBe(`All time${today} – ${today}`);
+      await page.getByRole("tab", { name: "Overview" }).click();
+      await expect.poll(days).toMatch(new RegExp(`– ${today}$`));
+      expect(await days()).not.toBe(`All time${today} – ${today}`);
     });
   }, 60_000);
 
