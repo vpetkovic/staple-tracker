@@ -331,6 +331,35 @@ export interface UnscaffoldPreview {
   fingerprint: string;
 }
 
+interface RetractedItem {
+  issueId: string;
+  identifier: string;
+  title: string;
+}
+
+/** What taking one actor's work back does, or did (src/core/actor-retraction.ts `ActorRetractionResult`). */
+export interface ActorRetraction {
+  actor: string;
+  since: string;
+  until: string | null;
+  /** The records left standing, by number. */
+  except: string[];
+  records: Array<RetractedItem & { records: VoidPreview["records"]; others: Array<{ identifier: string; title: string; createdBy: string | null }> }>;
+  scaffolds: Array<RetractedItem & Pick<UnscaffoldPreview, "root" | "subIdeas" | "records" | "removes" | "keeps">>;
+  comments: Array<RetractedItem & { commentId: string; at: string; excerpt: string; warning: string | null }>;
+  documents: Array<RetractedItem & { key: string; revision: number; to: number | null; toAuthor: string | null }>;
+  covered: { comments: number; documents: number };
+  removes: string[];
+  left: Array<RetractedItem & { what: string; why: string }>;
+  changes: { items: Array<{ kind: string; identifier: string | null; title: string | null; count: number; at: string }>; groups: number; total: number; disclosure: string };
+}
+
+/** What `POST /api/retract-actor/preview` answers. */
+export interface ActorRetractionPreview extends ActorRetraction {
+  blockers: VoidPreview["blockers"];
+  fingerprint: string;
+}
+
 export interface Issue {
   id: string;
   /**

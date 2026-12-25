@@ -23,7 +23,7 @@
  * Times are relative inside today ("12 min ago") and a clock time on older days, where
  * the day heading already says the date. The exact instant is always in the tooltip.
  */
-import { memo, useCallback, useRef, type ChangeEventHandler, type KeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useRef, useState, type ChangeEventHandler, type KeyboardEvent, type KeyboardEventHandler, type ReactNode, type Ref } from "react";
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
@@ -56,6 +56,7 @@ import type { TimelineEntry, TimelineRun } from "../timeline";
 import { useFileBytes } from "./file-bytes";
 import { fileGroupId } from "./files";
 import { openDetailTab } from "./open-tab";
+import { ActorName, RetractActorContext, RetractActorDialog, type AskedActor } from "./RetractActorDialog";
 import { RetractCommentDialog } from "./RetractCommentDialog";
 import { ACTIVITY_FILTERS, useActivityTab, useCommentComposer, type ActivityProps, type ComposerProps } from "./use-activity-tab";
 import "./tabs.css";
@@ -268,13 +269,13 @@ function Actor({ entry }: { entry: TimelineEntry }) {
         </>
       ) : null}
       {entry.actor ? (
-        <span
+        <ActorName
+          actor={entry.actor}
+          at={entry.at}
           data-person={entry.actor}
           data-person-kind={isWebAppActor(entry.actor) ? "web-app" : personKind(entry)}
           className="font-medium text-foreground"
-        >
-          {actorLabel(entry.actor)}
-        </span>
+        />
       ) : (
         <span className="font-medium text-foreground">Staple</span>
       )}
@@ -480,7 +481,11 @@ export const CommentRow = memo(function CommentRow({
       <article className={cn("min-w-0 flex-1 rounded-[10px] px-3.5 py-2.5", retraction ? "border border-dashed border-border-strong" : "bg-surface-sunken")}>
         <header className="mb-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-label text-text-secondary">
           {entry.member ? <MemberChip member={entry.member} /> : null}
-          <span className="min-w-0 truncate text-body font-semibold text-foreground">{actorLabel(entry.actor)}</span>{" "}
+          {entry.actor ? (
+            <ActorName actor={entry.actor} at={entry.at} className="min-w-0 truncate text-body font-semibold text-foreground" />
+          ) : (
+            <span className="min-w-0 truncate text-body font-semibold text-foreground">{actorLabel(entry.actor)}</span>
+          )}{" "}
           {kind === "agent" ? (
             <>
               <span className="inline-flex h-4 items-center rounded-[4px] border border-border bg-card px-1.5 text-caption text-text-secondary">
@@ -589,6 +594,7 @@ export function ActivityTab(props: ActivityProps) {
     else if (entry.commentId) void latest.current.restore(entry.commentId);
   }, []);
   const onComment = retraction.enabled ? act : undefined;
+  const [askedActor, setAskedActor] = useState<AskedActor | null>(null);
   const OrderIcon = order === "newest" ? ArrowDownWideNarrow : ArrowUpNarrowWide;
 
   return (
@@ -641,6 +647,7 @@ export function ActivityTab(props: ActivityProps) {
         </div>
       ) : null}
       {retraction.pending ? <RetractCommentDialog entry={retraction.pending} retraction={retraction} /> : null}
+      {askedActor ? <RetractActorDialog asked={askedActor} workspace={workspace} onClose={() => setAskedActor(null)} onDone={composerProps.onSent} /> : null}
 
       {loading ? (
         <div className="mt-4">
@@ -658,6 +665,7 @@ export function ActivityTab(props: ActivityProps) {
         )
       ) : null}
 
+      <RetractActorContext.Provider value={retraction.enabled ? setAskedActor : null}>
       {days.map((day) => (
         <section key={day.key} aria-label={day.label}>
           <h3 className="mt-[22px] mb-2 flex items-center gap-2.5 text-label font-medium text-text-secondary">
@@ -678,6 +686,7 @@ export function ActivityTab(props: ActivityProps) {
           </ol>
         </section>
       ))}
+      </RetractActorContext.Provider>
 
       {/* The drawer loads the latest page of comments. Say so where the reader runs out. */}
       {detail.commentPage && !empty ? (
