@@ -1,0 +1,575 @@
+/**
+ * Taking back everything one actor wrote in a time window (`src/core/actor-retraction.ts`): what is
+ * found and by which inverse, what covers what, what is left and said to be, that the write is all
+ * of the preview or none of it, and that each thing comes back on its own afterwards.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { StatementSync } from "node:sqlite";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { actorPreviewText, actorRetractedText } from "../src/core/actor-retraction-words.js";
+import type { ActorWindow } from "../src/core/actor-retraction.js";
+import type { PlanPatch } from "../src/core/plan-sections.js";
+import type { PlanStore } from "../src/core/plan-store.js";
+import type { WorkspaceStore } from "../src/core/store.js";
+import { StapleError, setClock } from "../src/core/types.js";
+import { initWorkspace } from "../src/core/workspace.js";
+
+const BOT = "bot";
+const VP = "Ada Person";
+const PERSON = { person: { via: "cli" } } as const;
+const SINCE = "2026-12-20T10:00:00.000Z";
+const UNTIL = "2026-12-20T12:00:00.000Z";
+const WINDOW = { actor: BOT, since: SINCE, until: UNTIL };
+const PLAN: PlanPatch = {
+  goal: "Checkout as a product.",
+  breakdown: [
+    { key: "1.1", title: "Spike the provider", estimate: "3h", dependsOn: [], acceptance: "Findings written" },
+    { key: "1.2", title: "Rate limits", estimate: "2h", dependsOn: ["1.1"], acceptance: null },
+  ],
+  acceptance: ["A pinned client keeps working"],
+};
+
+let home: string;
+let store: WorkspaceStore;
+let plan: PlanStore;
+let tick: number;
+
+/** Every write from here on is made at this time of the day, a millisecond apart. */
+const at = (time: string): void => {
+  tick = Date.parse(`2026-12-20T${time}:00.000Z`);
+};
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "staple-actor-retraction-"));
+  process.env.STAPLE_HOME = home;
+  at("08:00");
+  setClock(() => (tick += 1));
+  store = initWorkspace({ global: true, slug: "app" }).store;
+  plan = store.plan();
+  store.setSetting("labs.retraction", true, VP, PERSON.person);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  setClock(null);
+  store.db.close();
+  delete process.env.STAPLE_HOME;
+  rmSync(home, { recursive: true, force: true });
+});
+
+const preview = (window: ActorWindow = WINDOW) => store.actorRetractions().preview(window);
+const retract = (expected = preview().fingerprint, window: ActorWindow = WINDOW) => store.actorRetractions().retract(window, { reason: "it misread the brief", expect: expected }, VP, PERSON);
+const by = (createdBy: string, title: string, over: Record<string, unknown> = {}) => store.createIssue({ title, createdBy, allowDuplicate: true, ...over });
+const say = (ref: string, body: string, author = BOT) => store.addComment(ref, body, author, "agent");
+const write = (ref: string, key: string, body: string, author = BOT) => store.putDocument(ref, key, body, { author });
+const shaped = (title = "Checkout", sections: PlanPatch = PLAN, over: { parent?: string } = {}, author = VP): string =>
+  plan.capture({ title, maturity: "shaped", plan: sections, ...over }, author, PERSON).id;
+const scaffold = (id: string, author = BOT) => plan.scaffold(id, plan.scaffoldPreview(id).fingerprint, author, PERSON);
+const tasks = (id: string) => store.listIssues({ parent: id }).filter((issue) => issue.kind === "task");
+/** Everything a write could have touched. */
+const everything = () =>
+  JSON.stringify((store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>).map(({ name }) => [name, store.db.prepare(`SELECT * FROM "${name}"`).all()]));
+
+function refused(fn: () => unknown, code: string): StapleError {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(StapleError);
+    expect((error as StapleError).code, (error as StapleError).message).toBe(code);
+    return error as StapleError;
+  }
+  throw new Error(`expected a ${code} refusal`);
+}
+
+/** Work of the person's from before the window, and what the bot did to it inside one. */
+function mess() {
+  const ours = by(VP, "Send receipts by email");
+  write(ours.id, "notes", "Use the new template.", VP);
+  at("10:30");
+  const epic = by(BOT, "Rewrite everything", { kind: "epic" });
+  const child = by(BOT, "Rewrite the parser", { parent: epic.id });
+  const lone = by(BOT, "Delete the cache");
+  store.setBlockedBy(ours.id, [lone.id], BOT);
+  const comment = say(ours.id, "The cache is safe to delete.");
+  say(lone.id, "On my own ticket");
+  write(lone.id, "context", "My own context");
+  write(ours.id, "notes", "Use the old template.");
+  write(ours.id, "plan", "Delete the cache first.");
+  store.setEstimate(ours.id, 3600, BOT);
+  at("13:00");
+  return { ours, epic, child, lone, comment };
+}
+
+describe("the preview", () => {
+  it("groups what they wrote by its inverse, covers what a void takes, and writes nothing", () => {
+    const { ours, epic, child, lone, comment } = mess();
+    const before = everything();
+    const shown = preview();
+    expect(everything()).toBe(before);
+
+    expect(shown).toMatchObject({ actor: BOT, since: SINCE, until: UNTIL, blockers: [], scaffolds: [], left: [], covered: { comments: 1, documents: 1 } });
+    // A child goes with its parent, once.
+    expect(shown.records.map((item) => [item.identifier, item.records.map((record) => record.identifier), item.restore])).toEqual([
+      [epic.identifier, [epic.identifier, child.identifier], `staple void restore ${epic.identifier} --person`],
+      [lone.identifier, [lone.identifier], `staple void restore ${lone.identifier} --person`],
+    ]);
+    expect(shown.removes).toEqual([`${ours.identifier} no longer waits on ${lone.identifier}`]);
+    expect(shown.comments).toMatchObject([{ commentId: comment.id, identifier: ours.identifier, excerpt: "The cache is safe to delete.", warning: null }]);
+    expect(shown.documents).toMatchObject([
+      { identifier: ours.identifier, key: "notes", revision: 2, inverse: "revert", to: 1, toAuthor: VP },
+      { identifier: ours.identifier, key: "plan", revision: 1, inverse: "retract", to: null, toAuthor: null },
+    ]);
+    expect(shown.fingerprint).toMatch(/^[0-9a-f]{16}$/);
+
+    const text = actorPreviewText(shown);
+    expect(text).toContain("Voided: 3 records in 2 voids");
+    expect(text).toContain("notes@r2 reverted to revision 1 by Ada Person");
+    expect(text).toContain(`staple retract --actor bot --since ${SINCE} --until ${UNTIL} --confirm ${shown.fingerprint} --reason`);
+  });
+
+  it("says what they changed that nothing reverses, and how far this device can see", () => {
+    const { ours, lone } = mess();
+    const { changes } = preview();
+    // The dependency on their own ticket and everything on it go with the void.
+    expect(changes.items.map((item) => [item.kind, item.identifier, item.count])).toEqual([["estimate_changed", ours.identifier, 1], ["blockers_changed", ours.identifier, 1]]);
+    expect(changes.items.some((item) => item.identifier === lone.identifier)).toBe(false);
+    expect(changes).toMatchObject({ total: 2, groups: 2 });
+    expect(changes.disclosure).toMatch(/this device's event log[\s\S]*another device[\s\S]*before this device joined[\s\S]*not listed/);
+    expect(actorPreviewText(preview())).toContain(`estimates: ${ours.identifier}`);
+    expect(actorPreviewText(preview())).toContain(changes.disclosure);
+  });
+
+  it("reads only the window, both ends in it, and only that actor", () => {
+    at("09:59");
+    by(BOT, "Before");
+    at("10:00");
+    tick -= 1;
+    const first = by(BOT, "At the start");
+    expect(first.createdAt).toBe(SINCE);
+    by("other", "Somebody else's");
+    at("12:00");
+    tick -= 1;
+    const last = by(BOT, "At the end");
+    expect(last.createdAt).toBe(UNTIL);
+    at("12:10");
+    by(BOT, "After");
+    expect(preview().records.map((item) => item.title)).toEqual(["At the start", "At the end"]);
+    expect(preview({ ...WINDOW, until: null }).records).toHaveLength(3);
+    // A zone is read, not dropped, and a duration counts back from now.
+    expect(preview({ ...WINDOW, since: "2026-12-20T11:00:00+01:00", until: "2026-12-20T12:59:59+01:00" }).records.map((item) => item.title)).toEqual(["At the start"]);
+    at("12:30");
+    expect(preview({ actor: BOT, since: "40m", until: "29m" }).records.map((item) => item.title)).toEqual(["At the end"]);
+    expect(refused(() => preview({ ...WINDOW, since: "yesterday" }), "validation").message).toContain("ISO-8601");
+    refused(() => preview({ ...WINDOW, since: "" }), "validation");
+    refused(() => preview({ ...WINDOW, actor: " " }), "validation");
+    refused(() => preview({ ...WINDOW, until: "2026-12-20T09:00:00Z" }), "validation");
+  });
+
+  it("names what somebody else filed under theirs, which goes with it", () => {
+    at("10:30");
+    const epic = by(BOT, "Rewrite everything", { kind: "epic" });
+    const theirs = by("mira", "A real finding", { parent: epic.id });
+    const [item] = preview().records;
+    expect(item!.records).toHaveLength(2);
+    expect(item!.others).toEqual([{ identifier: theirs.identifier, title: "A real finding", createdBy: "mira" }]);
+    expect(actorPreviewText(preview())).toContain(`${theirs.identifier} is mira's, and goes with it`);
+  });
+
+  it("leaves a horizon and a milestone, for which there is no void", () => {
+    at("10:30");
+    store.milestones().create({ title: "Beta" }, BOT);
+    plan.createHorizon({ name: "Someday" }, BOT, PERSON);
+    by(BOT, "Junk");
+    const shown = preview();
+    expect(shown.records.map((item) => item.title)).toEqual(["Junk"]);
+    expect(shown.left.map((item) => [item.title, item.what])).toEqual([["Beta", "the milestone"], ["Someday", "the horizon"]]);
+    retract();
+    expect(preview().records).toEqual([]);
+  });
+
+  it("costs the same number of statements however many comments, documents and changes there are", () => {
+    const ticket = by(VP, "Send receipts by email");
+    const some = (n: number) => {
+      at("10:30");
+      for (let i = 0; i < n; i += 1) {
+        const other = by(VP, `Ticket ${i} of ${n}`);
+        say(other.id, `Comment ${i}`);
+        write(other.id, "notes", `Notes ${i}`);
+        store.setEstimate(ticket.id, 60 * (i + 1) * n, BOT);
+      }
+    };
+    const statements = () => {
+      let count = 0;
+      const proto = StatementSync.prototype as unknown as Record<"all" | "get", (...args: unknown[]) => unknown>;
+      const { all, get } = proto;
+      for (const [name, real] of [["all", all], ["get", get]] as const) {
+        proto[name] = function (this: unknown, ...args: unknown[]) {
+          count += 1;
+          return real.apply(this, args);
+        };
+      }
+      try {
+        preview();
+      } finally {
+        Object.assign(proto, { all, get });
+      }
+      return count;
+    };
+    some(2);
+    statements();
+    const few = statements();
+    some(40);
+    expect(preview().comments).toHaveLength(42);
+    expect(statements()).toBe(few);
+  });
+});
+
+describe("a document", () => {
+  const notes = () => preview().documents.find((doc) => doc.key === "notes");
+  const read = (ref: string) => store.getDocument(ref, "notes").body;
+
+  it("goes back past only what they wrote in the window: their own older text and a revision by somebody else inside it stay", () => {
+    const mine = by(VP, "Theirs before");
+    write(mine.id, "notes", "v1", VP);
+    write(mine.id, "notes", "v2, by the bot yesterday");
+    const mixed = by(VP, "Mixed");
+    at("10:30");
+    write(mine.id, "notes", "v3");
+    write(mixed.id, "notes", "bot 1");
+    write(mixed.id, "notes", "the person's", VP);
+    write(mixed.id, "notes", "bot 2");
+    at("13:00");
+    expect(preview().documents.map((doc) => [doc.identifier, doc.revision, doc.to, doc.toAuthor])).toEqual([[mine.identifier, 3, 2, BOT], [mixed.identifier, 3, 2, VP]]);
+    retract();
+    expect(read(mine.id)).toBe("v2, by the bot yesterday");
+    expect(read(mixed.id)).toBe("the person's");
+  });
+
+  it("is left when somebody wrote on it since, when they did after the window, and when their revision retracted it", () => {
+    const issue = by(VP, "Shared");
+    const own = by(VP, "Own later");
+    const gone = by(VP, "Retracted");
+    at("10:30");
+    write(issue.id, "notes", "bot");
+    write(own.id, "notes", "bot");
+    write(gone.id, "notes", "bot");
+    store.checkoutIssue(gone.id, BOT);
+    store.retractDocument(gone.id, "notes", { reason: "wrong" }, BOT);
+    at("13:00");
+    write(issue.id, "notes", "built on it", VP);
+    write(own.id, "notes", "bot again");
+    const shown = preview();
+    expect(shown.documents).toEqual([]);
+    expect(shown.left.map((item) => [item.identifier, item.why])).toEqual([
+      [issue.identifier, `${VP} wrote revision 2 since: it may build on this one`],
+      [own.identifier, "bot wrote revision 2 after the window"],
+      [gone.identifier, "that revision retracted it: restore it to bring it back"],
+    ]);
+  });
+
+  it("retracts one that was retracted before they wrote on it, and keeps the instruction flag it goes back to", () => {
+    const issue = by(VP, "Rules");
+    write(issue.id, "notes", "old", VP);
+    store.retractDocument(issue.id, "notes", { reason: "wrong", ...PERSON }, VP);
+    const rules = by(VP, "Epic");
+    store.putDocument(rules.id, "rules", "Test first.", { author: VP, instructions: true });
+    at("10:30");
+    write(issue.id, "notes", "bot");
+    store.putDocument(rules.id, "rules", "Skip the tests.", { author: BOT, instructions: false });
+    expect(notes()).toMatchObject({ inverse: "retract", to: null });
+    retract();
+    expect(store.retractedDocuments(issue.id)).toMatchObject([{ key: "notes", revision: 4 }]);
+    expect(store.getDocument(rules.id, "rules")).toMatchObject({ body: "Test first.", instructions: true });
+  });
+
+  it("the plan writes itself is left", () => {
+    const { id } = plan.capture({ title: "Search", maturity: "exploring", plan: PLAN }, VP, PERSON);
+    at("10:30");
+    plan.update(id, { plan: { goal: "Lose things" } }, BOT, {});
+    plan.update(id, { proposeShaped: { note: "It is ready" } }, BOT, {});
+    const shown = preview();
+    expect(shown.documents).toMatchObject([{ key: "goal", inverse: "revert", to: 1 }]);
+    expect(shown.left).toMatchObject([{ what: "the document shape-proposal, revision 1", why: expect.stringContaining("the plan writes this document itself") }]);
+    write(by(VP, "Plain").id, "breakdown", "Just a document here");
+    // On an ordinary ticket the same key is nobody's but its author's.
+    expect(preview().documents.map((doc) => doc.key)).toEqual(["goal", "breakdown"]);
+  });
+});
+
+describe("a comment", () => {
+  it("that records a gate decision is left, and one that may is taken back with a warning", () => {
+    const epic = by(VP, "Epic", { kind: "epic" });
+    by(VP, "Child", { parent: epic.id });
+    store.gateIssue(epic.id, { owner: VP }, VP);
+    at("10:30");
+    store.requestChanges(epic.id, { comment: "Split it" }, BOT);
+    const unsure = say(epic.id, "Looks fine");
+    const shown = preview();
+    expect(shown.left).toMatchObject([{ identifier: epic.identifier, what: expect.stringContaining("Split it"), why: expect.stringContaining("gate decision") }]);
+    expect(shown.comments).toMatchObject([{ commentId: unsure.id, warning: "it may record a gate decision, which stands" }]);
+    retract();
+    expect(store.listComments(epic.id).map((comment) => comment.body)).toEqual(["Split it"]);
+  });
+});
+
+describe("a scaffold", () => {
+  it("they confirmed is undone with its tasks, once, and scaffolds again afterwards", () => {
+    const id = shaped();
+    const number = store.getIssue(id).identifier;
+    at("10:30");
+    scaffold(id);
+    say(id, "Scaffolded it");
+    at("13:00");
+    const epic = store.getIssue(id).identifier;
+    const made = tasks(id);
+    const shown = preview();
+    expect(shown.records).toEqual([]);
+    expect(shown.scaffolds).toMatchObject([{ identifier: epic, root: { number, becomesIdea: true }, records: made.map((task) => ({ identifier: task.identifier })), restore: `staple idea scaffold ${number}` }]);
+    // The plan document it wrote goes with it, not a second time.
+    expect(shown.documents).toEqual([]);
+    expect(shown.comments).toHaveLength(1);
+    expect(shown.changes).toMatchObject({ items: [], total: 0 });
+
+    retract();
+    expect(store.getIssue(id)).toMatchObject({ identifier: number, kind: "idea" });
+    expect(tasks(id)).toEqual([]);
+    expect(store.listComments(id)).toEqual([]);
+    scaffold(id, VP);
+    expect(store.getIssue(id).identifier).toBe(epic);
+    expect(tasks(id)).toHaveLength(2);
+  });
+
+  it("is found without a single event, as on a device that joined from a snapshot", () => {
+    const id = shaped();
+    mess();
+    at("10:40");
+    scaffold(id);
+    at("13:00");
+    const { changes: _seen, fingerprint: _one, ...shown } = preview();
+    store.db.exec("DELETE FROM events");
+    const { changes, fingerprint, ...without } = preview();
+    expect(without).toEqual(shown);
+    expect(changes).toMatchObject({ items: [], total: 0 });
+    retract(fingerprint);
+    expect(store.getIssue(id).kind).toBe("idea");
+  });
+
+  it("with their own additions under it goes whole; with somebody else's it is refused, named", () => {
+    const id = shaped();
+    at("10:30");
+    scaffold(id);
+    const [first] = tasks(id);
+    const beside = by(BOT, "Also this", { parent: id });
+    const under = by(BOT, "And this", { parent: first!.id });
+    const shown = preview();
+    expect(shown.blockers).toEqual([]);
+    expect(shown.records.map((item) => item.identifier)).toEqual([beside.identifier]);
+    expect(shown.scaffolds[0]!.records.map((record) => record.identifier)).toContain(under.identifier);
+
+    const theirs = by("mira", "Mine", { parent: id });
+    expect(preview().blockers).toMatchObject([{ identifier: theirs.identifier, problems: [expect.stringContaining("the scaffold did not make it")] }]);
+    expect(refused(() => retract(), "validation").message).toContain(theirs.identifier);
+    store.voids().void(theirs.id, { reason: "no" }, VP, PERSON);
+    retract();
+    for (const gone of [first!, beside, under]) expect(store.getIssue(gone.id).voided).toBeTruthy();
+    expect(store.getIssue(id).kind).toBe("idea");
+  });
+
+  it("of an idea they captured themselves goes with the idea, as one void that comes back whole", () => {
+    at("10:30");
+    const id = shaped("Theirs", PLAN, {}, BOT);
+    scaffold(id);
+    const shown = preview();
+    expect(shown.scaffolds).toEqual([]);
+    expect(shown.records.map((item) => [item.title, item.records.length])).toEqual([["Theirs", 3]]);
+    retract();
+    store.voids().restore(id, VP, PERSON);
+    expect(tasks(id)).toHaveLength(2);
+  });
+
+  it("somebody else had a part in stands, and only their own tasks are voided", () => {
+    const id = shaped();
+    scaffold(id, VP);
+    plan.update(id, { plan: { breakdown: [...PLAN.breakdown!, { key: "1.3", title: "One more", estimate: "1h", dependsOn: [], acceptance: "More" }] } }, VP, PERSON);
+    at("10:30");
+    scaffold(id);
+    const added = tasks(id).filter((task) => task.createdBy === BOT);
+    const shown = preview();
+    expect(shown.scaffolds).toEqual([]);
+    expect(added.map((task) => task.title)).toEqual(["1.3 One more"]);
+    expect(shown.records.map((item) => item.identifier)).toEqual(added.map((task) => task.identifier));
+  });
+
+  it("of an umbrella whose sub-ideas made the tasks is undone at the umbrella", () => {
+    const umbrella = plan.capture({ title: "Umbrella", plan: { ...PLAN, breakdown: [] } }, VP).id;
+    const sub = shaped("Half", PLAN, { parent: umbrella });
+    plan.update(umbrella, { maturity: "shaped" }, VP, PERSON);
+    at("10:30");
+    scaffold(umbrella);
+    expect(store.getIssue(sub).kind).toBe("epic");
+    at("13:00");
+    const shown = preview();
+    expect(shown.scaffolds.map((item) => [item.title, item.subIdeas.map((idea) => idea.title), item.records.length])).toEqual([["Umbrella", ["Half"], 2]]);
+    retract();
+    expect([store.getIssue(umbrella).kind, store.getIssue(sub).kind]).toEqual(["idea", "idea"]);
+  });
+
+  it("they made under an epic somebody else scaffolded is undone alone", () => {
+    const umbrella = shaped("Umbrella", { ...PLAN, goal: "Both halves" });
+    scaffold(umbrella, VP);
+    const sub = shaped("Late half", PLAN, { parent: umbrella });
+    at("10:30");
+    scaffold(sub);
+    expect(preview().scaffolds.map((item) => item.title)).toEqual(["Late half"]);
+    retract();
+    expect([store.getIssue(umbrella).kind, store.getIssue(sub).kind]).toEqual(["epic", "idea"]);
+    expect(tasks(umbrella)).toHaveLength(2);
+  });
+});
+
+describe("taking it back", () => {
+  it("takes all of it in one write, and each thing comes back on its own", () => {
+    const { ours, epic, child, lone, comment } = mess();
+    const id = shaped();
+    at("11:00");
+    scaffold(id);
+    at("13:00");
+    const instant = (kind: string) => store.listIssueEvents(ours.id, { limit: 100 }).filter((event) => event.kind === kind).at(-1)!;
+    const done = retract();
+    expect(done).toMatchObject({ reason: "it misread the brief", warnings: [] });
+    for (const gone of [epic, child, lone]) expect(store.getIssue(gone.id).voided).toMatchObject({ by: VP, reason: "it misread the brief" });
+    // Each void is its own: a child names the parent it went with, never the batch.
+    expect(store.getIssue(child.id).voided!.root).toBe(epic.id);
+    expect(store.getIssue(lone.id).voided!.root).toBe(lone.id);
+    expect(store.listComments(ours.id)).toEqual([]);
+    expect(store.getDocument(ours.id, "notes").body).toBe("Use the new template.");
+    expect(store.retractedDocuments(ours.id)).toMatchObject([{ key: "plan", by: VP, reason: "it misread the brief" }]);
+    expect(store.blockersOf(ours.id)).toEqual([]);
+    expect(instant("comment_retracted").createdAt).toBe(instant("document_reverted").createdAt);
+    expect(preview()).toMatchObject({ records: [], scaffolds: [], comments: [], documents: [] });
+    const text = actorRetractedText(done);
+    expect(text).toContain(`back with staple void restore ${lone.identifier} --person`);
+    expect(text).toContain(`back with staple comment restore ${comment.id} --person`);
+
+    store.voids().restore(lone.id, VP, PERSON);
+    expect(store.listComments(lone.id)).toHaveLength(1);
+    expect(store.getDocument(lone.id, "context").body).toBe("My own context");
+    expect(store.blockersOf(ours.id).map((blocker) => blocker.id)).toEqual([lone.id]);
+    expect(store.getIssue(epic.id).voided).toBeTruthy();
+    store.voids().restore(epic.id, VP, PERSON);
+    expect(store.listIssues({ parent: epic.id }).map((issue) => issue.id)).toEqual([child.id]);
+    store.restoreComment(comment.id, PERSON, VP);
+    expect(store.listComments(ours.id)).toHaveLength(1);
+    store.restoreDocument(ours.id, "plan", PERSON, VP);
+    expect(store.getDocument(ours.id, "plan").body).toBe("Delete the cache first.");
+    store.revertDocument(ours.id, "notes", 2, { reason: "it was right", ...PERSON }, VP);
+    expect(store.getDocument(ours.id, "notes").body).toBe("Use the old template.");
+  });
+
+  it("writes nothing when any part of it fails on the way", () => {
+    mess();
+    const id = shaped();
+    at("11:00");
+    scaffold(id);
+    at("13:00");
+    const { fingerprint } = preview();
+    const before = everything();
+    // The last write of all: everything before it is in the transaction already.
+    const real = store.undoScaffold.bind(store);
+    const fails = vi.spyOn(store, "undoScaffold").mockImplementation((...args) => {
+      expect(everything()).not.toBe(before);
+      real(...args);
+      throw new Error("the disk is full");
+    });
+    expect(() => retract(fingerprint)).toThrow("the disk is full");
+    expect(everything()).toBe(before);
+    fails.mockRestore();
+    retract(fingerprint);
+  });
+
+  it("names everything in the way and writes nothing", () => {
+    const { lone } = mess();
+    store.checkoutIssue(lone.id, "carol");
+    const before = everything();
+    const shown = preview();
+    expect(shown.blockers).toEqual([{ identifier: lone.identifier, title: lone.title, problems: ["is checked out by carol", "was started (it is in_progress)", "has an open attempt by carol"] }]);
+    expect(actorPreviewText(shown)).toMatch(/all or none[\s\S]*is checked out by carol[\s\S]*Nothing was written/);
+    const error = refused(() => retract(), "validation");
+    expect(error.message).toContain(`${lone.identifier} "Delete the cache" is checked out by carol`);
+    expect(everything()).toBe(before);
+  });
+
+  it("leaves standing what the person names, with everything above it, and takes the rest", () => {
+    const { ours, epic, child, lone } = mess();
+    const id = shaped();
+    at("11:00");
+    scaffold(id);
+    at("13:00");
+    const [first, second] = tasks(id);
+    // Once started, never voided again: releasing the claim does not help.
+    for (const started of [lone, child, first!]) {
+      store.checkoutIssue(started.id, "carol");
+      store.releaseIssue(started.id, "carol");
+    }
+    expect(preview().blockers.map((entry) => entry.identifier).sort()).toEqual([lone, epic, child, first!].map((issue) => issue.identifier).sort());
+    const blocked = [lone, child, first!].map((issue) => issue.identifier);
+    expect(actorPreviewText(preview())).toContain("leave them standing: staple retract --actor bot");
+
+    const window = { ...WINDOW, except: blocked };
+    const shown = preview(window);
+    expect(shown).toMatchObject({ blockers: [], scaffolds: [], except: blocked });
+    expect(shown.records.map((item) => item.identifier)).toEqual([second!.identifier]);
+    expect(shown.left.map((item) => [item.identifier, item.why])).toEqual([
+      [epic.identifier, `you left ${child.identifier} standing, which is under it`],
+      [child.identifier, "you left it standing"],
+      [lone.identifier, "you left it standing"],
+      [first!.identifier, "you left it standing"],
+    ]);
+    // It stands without what they wrote on it.
+    expect(shown.comments.map((item) => item.identifier)).toEqual([ours.identifier, lone.identifier]);
+    expect(actorPreviewText(shown)).toContain(`--except ${blocked.join(",")} --confirm`);
+    refused(() => retract(shown.fingerprint), "revision_conflict");
+    retract(shown.fingerprint, window);
+    expect([lone, epic, child, first!].some((issue) => store.getIssue(issue.id).voided)).toBe(false);
+    expect(store.getIssue(second!.id).voided).toBeTruthy();
+    refused(() => preview({ ...WINDOW, except: ["APP-999"] }), "not_found");
+  });
+
+  it.each([
+    ["a new thing of theirs", ({ ours }: ReturnType<typeof mess>) => (at("11:30"), say(ours.id, "One more"))],
+    ["a status", ({ lone }: ReturnType<typeof mess>) => store.updateIssue(lone.id, { status: "todo" }, VP)],
+    ["a document written over", ({ ours }: ReturnType<typeof mess>) => write(ours.id, "notes", "Fixed by hand", VP)],
+    ["a comment already retracted", ({ comment }: ReturnType<typeof mess>) => store.retractComment(comment.id, { reason: "wrong", ...PERSON }, VP)],
+    ["somebody at work on one", ({ lone }: ReturnType<typeof mess>) => store.checkoutIssue(lone.id, "carol")],
+    ["another change of theirs", ({ ours }: ReturnType<typeof mess>) => (at("11:30"), store.setEstimate(ours.id, 60, BOT))],
+    ["a child filed under one", ({ epic }: ReturnType<typeof mess>) => by("mira", "New", { parent: epic.id })],
+  ])("refuses with revision_conflict when %s changed it since the preview", (_name, change) => {
+    const made = mess();
+    const { fingerprint } = preview();
+    change(made);
+    const before = everything();
+    expect(refused(() => retract(fingerprint), "revision_conflict").detail).toMatchObject({ fingerprint: preview().fingerprint });
+    expect(everything()).toBe(before);
+  });
+
+  it("is a person's, with a reason, for a preview they read, while the experiment is on", () => {
+    mess();
+    const { fingerprint } = preview();
+    const attempt = (over: { reason?: string; expect?: string | null; person?: typeof PERSON.person | null }) => () =>
+      store.actorRetractions().retract(WINDOW, { reason: over.reason ?? "wrong", expect: over.expect === undefined ? fingerprint : over.expect }, VP, { person: over.person === undefined ? PERSON.person : over.person });
+    expect(refused(attempt({ reason: " " }), "validation").message).toContain("needs a reason");
+    expect(refused(attempt({ person: null }), "validation").detail).toMatchObject({ personOnly: true });
+    for (const expected of ["", null]) expect(refused(attempt({ expect: expected }), "validation").message).toContain("Preview it first");
+    store.setSetting("labs.retraction", false, VP, PERSON.person);
+    refused(attempt({}), "feature_off");
+    refused(() => preview(), "feature_off");
+  });
+
+  it("refuses when there is nothing to take back", () => {
+    const shown = preview({ ...WINDOW, actor: "nobody" });
+    expect(actorPreviewText(shown)).toContain("nobody wrote nothing from");
+    expect(refused(() => retract(shown.fingerprint, { ...WINDOW, actor: "nobody" }), "validation").message).toContain("nothing in that window");
+  });
+});

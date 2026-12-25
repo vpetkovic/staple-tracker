@@ -470,6 +470,26 @@ export class VoidStore {
     for (const parentId of parents) if (this.row(parentId)!.kind !== IDEA_KIND) this.seam.childLeft(parentId, root.identifier, actor);
   }
 
+  /**
+   * Void a set gathered for several roots, none under another, as that many voids: each root is the
+   * one its own subtree names, so each is restored without the others.
+   */
+  writeEach(set: VoidSet, rootIds: readonly string[], reason: string, actor: string | null, person: PersonDecision): void {
+    const parents = new Map(set.rows.map((row) => [row.id, row.parent_id]));
+    const rootOf = (id: string): string => {
+      let at = id;
+      for (let parent = parents.get(at); !rootIds.includes(at) && parent != null && parents.has(parent); parent = parents.get(at)) at = parent;
+      return at;
+    };
+    const roots = new Map(set.rows.map((row) => [row.id, rootOf(row.id)]));
+    for (const rootId of rootIds) {
+      const mine = (id: string): boolean => roots.get(id) === rootId;
+      const rows = set.rows.filter((row) => mine(row.id));
+      const priors = new Map([...set.priors].filter(([id]) => mine(id)));
+      this.write({ ...set, rows, leaving: [], priors, records: set.records.filter((record) => mine(record.id)) }, rows[0]!, reason, actor, person);
+    }
+  }
+
   /** Each issue whose blocker set these edges changed says so once. */
   private blockersMoved(edges: readonly Edge[], actor: string | null): void {
     const finding = this.store.stmt("SELECT 1 AS hit FROM issues WHERE id = ? AND origin_kind = 'finding'");

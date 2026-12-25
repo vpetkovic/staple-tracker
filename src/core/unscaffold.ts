@@ -100,6 +100,23 @@ interface Scaffolded {
   criteria: "none" | "scaffolded" | "changed" | "unrecorded";
 }
 
+/** What the write that undoes a scaffold takes beside it (`actor-retraction.ts`): it stands in no undo's way, and stays in no preview. */
+export interface TakenBeside {
+  /** Records it voids. One under a task the scaffold made goes with that task. */
+  readonly records: ReadonlySet<string>;
+  /** Records whose plan document it takes back. */
+  readonly planDocuments: ReadonlySet<string>;
+}
+
+const NOTHING_BESIDE: TakenBeside = { records: new Set(), planDocuments: new Set() };
+
+/** An undo asked for as part of a larger write. */
+export interface GatheredUndo {
+  preview: UnscaffoldPreview;
+  /** Records whose plan document the undo itself takes back. */
+  planDocuments: string[];
+}
+
 interface Planned {
   scope: Scaffolded[];
   set: VoidSet;
@@ -121,8 +138,34 @@ export class UnscaffoldStore {
 
   /** Undo it: a person's write, with a reason. `expect` is the fingerprint of the preview they confirmed. */
   unscaffold(ref: string, input: { reason: string; expect?: string | null }, actor: string | null, options: UnscaffoldOptions = {}): UnscaffoldResult {
-    const { person } = options;
-    const { result, set } = this.store.journaled(() => {
+    const { result, set } = this.within(ref, input, actor, options);
+    this.store.voids().cutCrossLinks(set, result.warnings);
+    return result;
+  }
+
+  /** The records one undo reaches: the idea asked about, and the sub-ideas scaffolded under it. */
+  scope(id: string, beside: TakenBeside = NOTHING_BESIDE): string[] {
+    return this.scopeOf(this.row(id), beside).records.map((row) => row.id);
+  }
+
+  /** What the undo would take beside what the same write takes elsewhere. Writes nothing. */
+  gather(id: string, beside: TakenBeside): GatheredUndo {
+    const { scope, preview } = this.plan(id, beside);
+    return { preview, planDocuments: scope.filter((entry) => entry.planRevision !== null).map((entry) => entry.row.id) };
+  }
+
+  /**
+   * The undo's own write, which may be part of a larger one. What the set held in the hub, another
+   * database, is the caller's to cut (`VoidStore.cutCrossLinks`) once its write is in.
+   */
+  within(
+    ref: string,
+    input: { reason: string; expect?: string | null },
+    actor: string | null,
+    { person }: UnscaffoldOptions,
+    beside: TakenBeside = NOTHING_BESIDE,
+  ): { result: UnscaffoldResult; set: VoidSet } {
+    return this.store.journaled(() => {
       this.store.assertLabFlag("retraction");
       const reason = input.reason?.trim() ?? "";
       if (!reason) throw new StapleError("validation", "Say what was wrong with it: undoing a scaffold needs a reason.");
@@ -133,7 +176,7 @@ export class UnscaffoldStore {
           { personOnly: true },
         );
       }
-      const { scope, set, preview } = this.plan(ref);
+      const { scope, set, preview } = this.plan(ref, beside);
       const { blockers, fingerprint, ...undone } = preview;
       if (input.expect === "") throw new StapleError("validation", "The preview's fingerprint is empty. Preview it, and confirm with the fingerprint that names what was shown.", { field: "expect" });
       const subject = `${nameOf(preview.root)} "${preview.root.title}"`;
@@ -156,11 +199,17 @@ export class UnscaffoldStore {
       this.store.voids().write(set, { id: preview.root.id, identifier: root }, reason, actor, person);
       return { result: { ...undone, reason, warnings: [] as string[] }, set };
     });
-    this.store.voids().cutCrossLinks(set, result.warnings);
-    return result;
   }
 
-  private plan(ref: string): Planned {
+  private scopeOf(asked: Row, beside: TakenBeside): ReturnType<typeof scaffoldScope<Row>> {
+    return scaffoldScope(asked, {
+      childrenOf: (id) => this.childrenOf(id, beside),
+      hasTasks: (id) => this.tasksOf(id, beside).length > 0,
+      hasRows: (id) => this.store.stmt("SELECT 1 AS hit FROM plan_rows WHERE idea_id = ? LIMIT 1").get(id) !== undefined,
+    });
+  }
+
+  private plan(ref: string, beside: TakenBeside = NOTHING_BESIDE): Planned {
     this.store.plan().assertEnabled();
     const asked = this.row(this.store.writeTarget(ref).id);
     if (asked.plan_maturity === null) {
@@ -173,19 +222,15 @@ export class UnscaffoldStore {
       blockers.set(row.identifier, entry);
     };
 
-    const { records, strays, undoable } = scaffoldScope(asked, {
-      childrenOf: (id) => this.childrenOf(id),
-      hasTasks: (id) => this.tasksOf(id).length > 0,
-      hasRows: (id) => this.store.stmt("SELECT 1 AS hit FROM plan_rows WHERE idea_id = ? LIMIT 1").get(id) !== undefined,
-    });
+    const { records, strays, undoable } = this.scopeOf(asked, beside);
     const scope = records.map((row) => this.scaffolded(row));
-    const made = new Map(records.flatMap((row) => this.tasksOf(row.id)).map((task) => [task.id, task]));
+    const made = new Map(records.flatMap((row) => this.tasksOf(row.id, beside)).map((task) => [task.id, task]));
     if (!undoable) {
       throw new StapleError("validation", `${displayRef(asked)} has no scaffold to undo: ${asked.kind === IDEA_KIND ? "it is an idea that made no tasks" : "Scaffold did not make it an epic, and no task under it came from its breakdown"}.`, { identifier: asked.identifier });
     }
     // A task moved out from under its epic since is still the scaffold's; one somebody added is theirs.
     for (const row of strays) if (!made.has(row.id)) refuse(row, `is under ${nameIn(scope, row.parent_id)} and the scaffold did not make it (move it out or void it first)`);
-    for (const row of this.addedUnder(made)) refuse(row, "was added under a task the scaffold made (move it out or void it first)");
+    for (const row of this.addedUnder(made, beside)) refuse(row, "was added under a task the scaffold made (move it out or void it first)");
     for (const row of made.values()) if (row.voided_at !== null) refuse(row, "was voided on one device and worked on on another (staple doctor says how to settle it)");
     for (const entry of scope) for (const problem of this.problems(entry)) refuse(entry.row, problem);
 
@@ -207,7 +252,7 @@ export class UnscaffoldStore {
       }),
       ...set.removes,
     ];
-    const keeps = scope.flatMap((entry) => this.kept(entry));
+    const keeps = scope.flatMap((entry) => this.kept(entry, beside));
     const fingerprint = createHash("sha256")
       .update(JSON.stringify([set.fingerprint, scope.map(({ row, becomesIdea, planRevision, criteria }) => [row.id, row.identifier, row.status_version, row.scaffold_generation, becomesIdea, planRevision, criteria]), keeps, [...blockers.keys()]]))
       .digest("hex")
@@ -219,31 +264,31 @@ export class UnscaffoldStore {
     return this.store.stmt("SELECT * FROM issues WHERE id = ?").get(id) as unknown as Row;
   }
 
-  private childrenOf(id: string): Row[] {
-    return this.store.stmt(`SELECT * FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} ORDER BY created_at, rowid`).all(id) as unknown as Row[];
+  private childrenOf(id: string, beside: TakenBeside): Row[] {
+    return (this.store.stmt(`SELECT * FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} ORDER BY created_at, rowid`).all(id) as unknown as Row[]).filter((row) => !beside.records.has(row.id));
   }
 
   /**
    * Every task a scaffold of this record made that is still there, whatever generation made it and
    * wherever it was moved: by its origin, and by its id where an earlier build recorded no origin.
    */
-  private tasksOf(id: string): Row[] {
+  private tasksOf(id: string, beside: TakenBeside): Row[] {
     const lead = `${id}/`;
     const rows = this.store.stmt(`SELECT * FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? AND ${visibleSql(this.db)} ORDER BY created_at, rowid`)
       .all(SCAFFOLD_ORIGIN_KIND, lead.length, lead) as unknown as Row[];
     const planRows = this.store.stmt("SELECT row_id FROM plan_rows WHERE idea_id = ?").all(id) as Array<{ row_id: string }>;
     const unnamed = this.store.stmt(`SELECT * FROM issues WHERE origin_kind = 'manual' AND id IN (SELECT value FROM json_each(?)) AND ${visibleSql(this.db)} ORDER BY created_at, rowid`)
       .all(JSON.stringify(planRows.map((planRow) => scaffoldTaskId(id, planRow.row_id, 0)))) as unknown as Row[];
-    return [...rows, ...unnamed];
+    return [...rows, ...unnamed].filter((row) => !beside.records.has(row.id));
   }
 
   /** What is under the made tasks and no scaffold here made: somebody's own. */
-  private addedUnder(made: ReadonlyMap<string, Row>): Row[] {
+  private addedUnder(made: ReadonlyMap<string, Row>, beside: TakenBeside): Row[] {
     const out: Row[] = [];
     const seen = new Set(made.keys());
     let level = [...made.keys()];
     for (let depth = 0; level.length > 0 && depth <= MAX_TREE_DEPTH; depth += 1) {
-      const under = level.flatMap((id) => this.childrenOf(id)).filter((row) => !seen.has(row.id));
+      const under = level.flatMap((id) => this.childrenOf(id, beside)).filter((row) => !seen.has(row.id));
       for (const row of under) seen.add(row.id);
       out.push(...under);
       level = under.map((row) => row.id);
@@ -308,11 +353,11 @@ export class UnscaffoldStore {
   }
 
   /** What the scaffold touched on one record and this leaves, with why. */
-  private kept({ row, becomesIdea, planRevision, criteria }: Scaffolded): string[] {
+  private kept({ row, becomesIdea, planRevision, criteria }: Scaffolded, beside: TakenBeside): string[] {
     const out: string[] = [];
     if (row.kind !== IDEA_KIND && !becomesIdea) out.push(`${name(row)} stays an epic: it was promoted on its own, or scaffolded before that was recorded`);
     const holds = this.store.stmt("SELECT 1 AS hit FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision WHERE d.issue_id = ? AND d.key = ? AND r.retracted = 0");
-    if (planRevision === null && holds.get(row.id, PLAN_KEY) !== undefined) out.push(`The plan document of ${name(row)} stays: it was written or changed by somebody else`);
+    if (planRevision === null && !beside.planDocuments.has(row.id) && holds.get(row.id, PLAN_KEY) !== undefined) out.push(`The plan document of ${name(row)} stays: it was written or changed by somebody else`);
     if (criteria === "changed") out.push(`The acceptance criteria of ${name(row)} stay: they are not the ones the scaffold wrote`);
     if (criteria === "unrecorded") out.push(`The acceptance criteria of ${name(row)} stay: nothing records that the scaffold wrote them`);
     return out;

@@ -140,6 +140,7 @@ import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, as
 import { PlanStore } from "./plan-store.js";
 import { scaffoldedFromOf, undoneScaffoldOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
 import { isHidden, standingDocumentSql, visibleSql, voidedSql } from "./visibility.js";
+import { ActorRetractionStore } from "./actor-retraction.js";
 import { UnscaffoldStore } from "./unscaffold.js";
 import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
@@ -601,6 +602,19 @@ interface EventRow {
   dedup_key: string | null;
   created_at: string;
   origin_device?: string | null;
+}
+
+/** A comment beside its ticket's gate, as {@link WorkspaceStore.gateStanding} reads them. */
+export interface GateComment {
+  id: string;
+  issue_id: string;
+  author: string;
+  created_at: string;
+  idempotency_key: string | null;
+  identifier: string;
+  gate_state: string | null;
+  gate_resolved_at: string | null;
+  gate_resolved_by: string | null;
 }
 
 interface CommentRow {
@@ -9028,29 +9042,39 @@ export class WorkspaceStore {
   }
 
   /**
-   * Whether a comment is the one a gate decision wrote. One written by this build says so in its
-   * key; an older one is told by the gate's own columns (the decision it stands on), or by the
-   * decision's event where this device has it.
+   * What each of these comments may have to do with a gate decision, by comment id; one that has
+   * nothing to do with any is not in it. Read once for all of them.
+   *
+   * `decision`: the comment a gate decision wrote. One written by this build says so in its key; an
+   * older one is told by the gate's own columns (the decision it stands on), or by the decision's
+   * event where this device has it.
+   *
+   * `unknown`: it carries no key and its ticket stood behind a gate (its gate columns, which sync
+   * and are never cleared, or a gate event here), so it may be a decision's from before the key,
+   * and only the device that decided it could tell.
    */
-  private recordsGateDecision(comment: CommentRow, issue: IssueRow): boolean {
-    if (comment.idempotency_key?.startsWith(GATE_DECISION_KEY)) return true;
-    if (issue.gate_resolved_at === comment.created_at && (issue.gate_resolved_by ?? "unknown") === comment.author) return true;
-    return this.stmt(`SELECT 1 FROM events WHERE created_at = ? AND COALESCE(actor, 'unknown') = ?
-        AND ((issue_id = ? AND kind IN ('gate_approved', 'gate_changes_requested'))
-          OR (kind = 'gate_child_approved' AND json_extract(payload, '$.gate') = ?)) LIMIT 1`)
-      .get(comment.created_at, comment.author, issue.id, issue.identifier) !== undefined;
-  }
-
-  /**
-   * Whether the ticket ever stood behind a gate: its gate columns, which sync and are never
-   * cleared, or a gate event here. On one that did, a comment with no key may be a decision's
-   * from before the key, and only the device that decided it could tell.
-   */
-  private hasGateHistory(issue: IssueRow): boolean {
-    return (
-      issue.gate_state !== null ||
-      this.stmt("SELECT 1 FROM events WHERE issue_id = ? AND kind IN ('gate_requested', 'gate_approved', 'gate_changes_requested') LIMIT 1").get(issue.id) !== undefined
+  gateStanding(comments: ReadonlyArray<GateComment>): Map<string, "decision" | "unknown"> {
+    const out = new Map<string, "decision" | "unknown">();
+    if (comments.length === 0) return out;
+    const events = this.stmt(`SELECT issue_id AS issueId, kind, created_at AS at, COALESCE(actor, 'unknown') AS actor, json_extract(payload, '$.gate') AS gate
+        FROM events WHERE kind IN ('gate_requested', 'gate_approved', 'gate_changes_requested', 'gate_child_approved')`)
+      .all() as Array<{ issueId: string | null; kind: string; at: string; actor: string; gate: string | null }>;
+    const gated = new Set(events.filter((event) => event.kind !== "gate_child_approved").map((event) => event.issueId));
+    const decided = new Set(
+      events.filter((event) => event.kind !== "gate_requested").map((event) => JSON.stringify([event.kind === "gate_child_approved" ? event.gate : event.issueId, event.at, event.actor])),
     );
+    for (const comment of comments) {
+      const at = (gate: string) => decided.has(JSON.stringify([gate, comment.created_at, comment.author]));
+      if (
+        comment.idempotency_key?.startsWith(GATE_DECISION_KEY) ||
+        (comment.gate_resolved_at === comment.created_at && (comment.gate_resolved_by ?? "unknown") === comment.author) ||
+        at(comment.issue_id) ||
+        at(comment.identifier)
+      ) {
+        out.set(comment.id, "decision");
+      } else if (comment.idempotency_key === null && (comment.gate_state !== null || gated.has(comment.issue_id))) out.set(comment.id, "unknown");
+    }
+    return out;
   }
 
   /** A retraction or a restore is always somebody's. */
@@ -9070,7 +9094,7 @@ export class WorkspaceStore {
    * idea cannot be held, so a comment on one is a person's to retract.
    *
    * A comment known to record a gate decision is refused for everybody. One that may record one
-   * ({@link hasGateHistory}) is refused for an agent, and for a person until `acknowledgeGate`
+   * ({@link gateStanding}) is refused for an agent, and for a person until `acknowledgeGate`
    * says they were warned that the decision stands: the refusal is `conflict` with
    * `detail.gateHistory`, and its message is the warning.
    */
@@ -9107,14 +9131,16 @@ export class WorkspaceStore {
           retractedAt: comment.deleted_at,
         });
       }
-      if (this.recordsGateDecision(comment, issue)) {
+      const { identifier, gate_state, gate_resolved_at, gate_resolved_by } = issue;
+      const standing = this.gateStanding([{ ...comment, identifier, gate_state, gate_resolved_at, gate_resolved_by }]).get(comment.id);
+      if (standing === "decision") {
         throw new StapleError(
           "validation",
           `That comment records ${comment.author}'s decision on ${issue.identifier}'s gate. Retracting it would hide the words and leave the decision standing, so it stays; decide the gate again instead (staple gate, approve or request-changes).`,
           { ...detail, gateDecision: true },
         );
       }
-      if (comment.idempotency_key === null && !(input.person && input.acknowledgeGate) && this.hasGateHistory(issue)) {
+      if (standing === "unknown" && !(input.person && input.acknowledgeGate)) {
         const warning = `${issue.identifier} has been through a gate, and nothing on this comment says whether a gate decision wrote it. Retracting it hides the words; any gate decision it records stands.`;
         if (input.person) throw new StapleError("conflict", warning, { ...detail, gateHistory: true });
         throw new StapleError("validation", `Retraction refused: ${warning} That makes it a person's to retract: staple comment retract ${comment.id} --reason "..." --person.`, { ...detail, gateHistory: true });
@@ -9733,6 +9759,37 @@ export class WorkspaceStore {
   }
 
   /**
+   * Why a person could not take this document back, to `revision` or altogether (null), or null
+   * when they could: what the write itself asks, for a preview. Nothing is written.
+   */
+  takeBackRefusal(issueId: string, key: string, revision: number | null, by: string | null): string | null {
+    const opts: TakeBackOptions = { reason: "preview", person: { via: "preview" } };
+    // Nobody named yet: a name no revision carries, so none reads as theirs already.
+    const actor = by ?? "";
+    try {
+      this.allowedDraft(this.requireTarget(issueId), key, actor, (row) => (revision === null ? retractDraft(this.db, row, key, opts, actor) : revertDraft(this.db, row, key, revision, opts, actor)));
+      return null;
+    } catch (error) {
+      if (error instanceof StapleError) return error.message;
+      throw error;
+    }
+  }
+
+  /** The revision a document's rules drafted, or their refusal. Reads only. */
+  private allowedDraft(row: IssueRow, key: string, actor: string | null, draft: (row: IssueRow, key: string) => RevisionDraft): RevisionDraft {
+    this.assertIdeaContentWrite(row);
+    this.plan().assertDocumentWrite(row.id, key, "");
+    const drafted = draft(row, key);
+    assertPlaced(this.db, row, key, { body: drafted.body, from: drafted.from }, actor);
+    try {
+      this.plan().assertDocumentWrite(row.id, key, drafted.body);
+    } catch (error) {
+      throw drafted.event === "retraction_restored" && error instanceof StapleError ? noLongerFits(row.identifier, key, error) : error;
+    }
+    return drafted;
+  }
+
+  /**
    * One of the three writes above: refused while the experiment is off, on a document the plan
    * writes itself and on an idea that takes no edit, then the revision its rules drafted.
    */
@@ -9747,15 +9804,7 @@ export class WorkspaceStore {
       this.assertLabFlag("retraction");
       const cleanKey = key.trim().toLowerCase();
       const row = this.requireTarget(ref);
-      this.assertIdeaContentWrite(row);
-      this.plan().assertDocumentWrite(row.id, cleanKey, "");
-      const { event, detail, from, ...revision } = draft(row, cleanKey);
-      assertPlaced(this.db, row, cleanKey, { body: revision.body, from }, actor);
-      try {
-        this.plan().assertDocumentWrite(row.id, cleanKey, revision.body);
-      } catch (error) {
-        throw event === "retraction_restored" && error instanceof StapleError ? noLongerFits(row.identifier, cleanKey, error) : error;
-      }
+      const { event, detail, from: _from, ...revision } = this.allowedDraft(row, cleanKey, actor, draft);
       const written = this.writeRevision(row, cleanKey, {
         ...revision,
         baseRevision: opts.baseRevision,
@@ -10498,6 +10547,13 @@ export class WorkspaceStore {
   }
 
   private unscaffoldStore: UnscaffoldStore | null = null;
+
+  /** Taking back everything one actor wrote in a time window, in one write (`actor-retraction.ts`). Built on first use. */
+  actorRetractions(): ActorRetractionStore {
+    return (this.actorRetractionStore ??= new ActorRetractionStore(this));
+  }
+
+  private actorRetractionStore: ActorRetractionStore | null = null;
 
   /**
    * A child left this parent, moved away or voided. A milestone a child leaves reports and never
