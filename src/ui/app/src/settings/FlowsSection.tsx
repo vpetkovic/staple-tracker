@@ -6,7 +6,7 @@
  *
  * Fields hold 16px text on a phone: a browser zooms the page into a smaller one.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ChevronDown, Lock, RefreshCw, Workflow } from "lucide-react";
 import { KindGlyph } from "@/components/task-list/KindGlyph";
 import { Button } from "@/components/ui/button";
@@ -22,8 +22,8 @@ import type { FlowSettingChoices } from "../../../../core/flow-settings";
 import { fieldWords, valueWords } from "./field-copy";
 import { Choice, ResetButton, UnsavedFooter } from "./FieldsForm";
 import {
-  flowLabel, flowsHref, hasOwnFlows, kindRow, newFlowProblem, publishersProblem, refusedRow, sameSetting, tidied, typedNames, withFloorGate, withKindFlow,
-  withNewFlowValue, type FlowsByKind, type GateFloor, type NewFlowField,
+  flowLabel, flowsHref, hasOwnFlows, kindRow, newFlowProblem, publishersProblem, refusedRow, sameSetting, tidied, typedNames, withChosen, withFloorGate, withKindFlow,
+  withNewFlowValue, type FlowChoice, type FlowsByKind, type GateFloor, type NewFlowField,
 } from "./flows-settings";
 import { fieldsDraftOps, isFieldsDraftDirty, isResettable, resetField, setFieldValue, shownValue, type FieldsDraft } from "./form/fields-draft";
 import { actionBarState, parseFieldInput, sameValue, snapshotSignature } from "./form/form-model";
@@ -78,7 +78,7 @@ export function FlowsSection({ ws, settings, ...form }: FlowsSectionProps) {
   );
 }
 
-export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: FlowsSectionProps & { choices: FlowSettingChoices }) {
+export function FlowsForm({ ws, settings, choices: offered, write, onDirtyChange }: FlowsSectionProps & { choices: FlowSettingChoices }) {
   const definitions = useMemo(() => settings.registry.definitions.filter(({ category }) => category === "flows"), [settings]);
   const served = (key: string): SettingValueView | undefined => settingValueIn(settings, key);
   const draft = useDraft<FieldsDraft>({
@@ -100,6 +100,11 @@ export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: Flows
   };
 
   const byKind = read<FlowsByKind>("flows.byKind");
+  const workspaceFlow = read<string>("flows.default");
+  /** Every flow offered since the page opened: one chosen here may be removed before it is saved. */
+  const seen = useRef(new Map<string, FlowChoice>()).current;
+  for (const flow of offered.flows) seen.set(flow.flowId, flow);
+  const choices = { ...offered, flows: withChosen(offered.flows, [workspaceFlow, ...Object.values(byKind)], seen) };
   const floor = read<GateFloor>("flows.floor");
   const newFlow = read<Readonly<Record<string, unknown>>>("flows.defaultsForNew");
   const publishers = read<readonly string[]>("flows.publishers");
@@ -137,7 +142,6 @@ export function FlowsForm({ ws, settings, choices, write, onDirtyChange }: Flows
   );
   const toggle = (key: string) => ({ id, ...aria }: Aria) => <Switch id={id} {...aria} checked={read<boolean>(key)} disabled={locked} onCheckedChange={(next) => set(key, next)} />;
 
-  const workspaceFlow = read<string>("flows.default");
   const flowOptions = (current: string | undefined) => choices.flows.filter(({ flowId, reason }) => reason === null || flowId === current).map((flow) => ({ value: flow.flowId, label: flowLabel(flow) }));
   const passedOver = (flowId: string | undefined, next: string) => (choices.flows.some((flow) => flow.flowId === flowId && flow.reason) ? `Tickets follow ${next} until you choose another.` : undefined);
   const href = flowsHref(ws);

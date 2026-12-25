@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { FlowSettingChoices } from "../../../../core/flow-settings";
 import {
-  flowLabel, flowsHref, hasOwnFlows, kindRow, newFlowProblem, publishersProblem, refusedRow, sameSetting, tidied, typedNames, withFloorGate,
+  flowLabel, flowsHref, hasOwnFlows, kindRow, newFlowProblem, publishersProblem, refusedRow, sameSetting, tidied, typedNames, withChosen, withFloorGate,
   withKindFlow, withNewFlowValue, type NewFlowField,
 } from "./flows-settings";
 
@@ -59,6 +59,12 @@ describe("a flow", () => {
   it("says what became of one a setting still names", () => {
     expect(flowLabel({ flowId: "f1", name: "Bug fix", reason: "removed" })).toBe("Bug fix (removed)");
     expect(flowLabel({ flowId: "f1", name: null, reason: "missing" })).toBe("f1 (not on this device)");
+  });
+  it("is still named when it was chosen here and has gone since", () => {
+    const [staples, bugFix, review] = CHOICES.flows;
+    const seen = new Map(CHOICES.flows.map((flow) => [flow.flowId, flow]));
+    expect(withChosen([staples!, review!], ["f1", "f2", "f1"], seen)).toEqual([staples, review, { ...bugFix, reason: "removed" }]);
+    expect(withChosen([staples!, review!], ["f2"], seen)).toEqual([staples, review]);
   });
   it("is one to choose only when it is not Staple's own", () => {
     expect(hasOwnFlows(CHOICES.flows.slice(0, 1))).toBe(false);

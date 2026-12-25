@@ -145,6 +145,9 @@ describe.skipIf(Boolean(reason))("Settings → Flows", () => {
     await choose(page, "flows.rowCue", "Never");
     // Gone between the page reading it and the person saving, as another device can make it.
     orchard.db.prepare("UPDATE flows SET retired_at = ? WHERE id = ?").run(new Date().toISOString(), bugFix);
+    orchard.createIssue({ title: "Something the page hears of" });
+    // It hears of the removal before the save, and still says which flow was chosen.
+    await expect.poll(() => row(page, "flows.byKind:chore").getByRole("combobox").innerText(), { timeout: 10_000 }).toBe("Bug fix (removed)");
     await footer(page).getByRole("button", { name: "Save" }).click();
     const refusal = row(page, "flows.byKind:chore").getByRole("alert");
     await refusal.waitFor();

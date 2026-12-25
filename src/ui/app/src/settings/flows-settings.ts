@@ -58,6 +58,12 @@ const GONE: Record<NonNullable<FlowChoice["reason"]>, string> = { removed: "remo
 
 export const flowLabel = ({ flowId, name, reason }: FlowChoice): string => `${name ?? flowId}${reason ? ` (${GONE[reason]})` : ""}`;
 
+/** The flows on offer, and any chosen here that has gone since: still named, so the row and a refusal can say which it was. */
+export function withChosen(offered: readonly FlowChoice[], chosen: readonly string[], seen: ReadonlyMap<string, FlowChoice>): readonly FlowChoice[] {
+  const gone = [...new Set(chosen)].filter((flowId) => seen.has(flowId) && !offered.some((flow) => flow.flowId === flowId));
+  return [...offered, ...gone.map((flowId): FlowChoice => ({ ...seen.get(flowId)!, reason: "removed" }))];
+}
+
 /** Whether the workspace has a flow to choose, or names one it had. */
 export const hasOwnFlows = (flows: readonly FlowChoice[]): boolean => flows.length > 1;
 
