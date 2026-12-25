@@ -135,8 +135,6 @@ export const FLOW_ENTITIES = Object.keys(FLOW_PAYLOADS) as FlowEntity[];
 export const isFlowEntity = (entity: string): entity is FlowEntity => (FLOW_ENTITIES as string[]).includes(entity);
 
 export type FlowVersion = FlowPayload<"flowVersion">;
-export type FlowDraft = NonNullable<FlowPayload<"flow">["draft"]>;
-export type FlowScope = NonNullable<FlowPayload<"flow">["scope"]>;
 
 // ------------------------------------------------------------------------ rows
 
