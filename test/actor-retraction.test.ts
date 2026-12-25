@@ -378,6 +378,7 @@ describe("a scaffold", () => {
     const shown = preview();
     expect(shown.records).toEqual([]);
     expect(shown.scaffolds).toMatchObject([{ identifier: epic, root: { number, becomesIdea: true }, records: made.map((task) => ({ identifier: task.identifier })), restore: `staple idea scaffold ${number}` }]);
+    expect(actorPreviewText(shown)).toContain("\n2 documents of theirs on the scaffold's tasks go with them and do not come back");
     // The plan document it wrote goes with it, not a second time.
     expect(shown.documents).toEqual([]);
     expect(shown.comments).toHaveLength(1);
