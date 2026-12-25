@@ -5,7 +5,7 @@
  * record out as it writes; the ones another device added meanwhile are what most readers here are
  * given, so what hides the record is the predicate and not the write.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -26,6 +26,8 @@ import type { Issue } from "../src/core/types.js";
 import { visibleSql } from "../src/core/visibility.js";
 import { referenceCandidate } from "../src/core/workspace-tickets.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { inspectWorkspaceTarget } from "../src/onboarding/workspace-inspect.js";
+import { inventoryRow } from "../src/ui/workspace-routes.js";
 
 const PERSON = { person: { via: "cli" } } as const;
 const VP = "Ada Person";
@@ -520,6 +522,36 @@ describe("the hub", () => {
       there!.store.db.close();
     }
   });
+});
+
+it("the list of workspaces, and the look at a folder before it is added, count no voided ticket", () => {
+  const before = process.env.STAPLE_HOME;
+  const root = mkdtempSync(join(tmpdir(), "staple-hide-count-"));
+  process.env.STAPLE_HOME = join(root, "home");
+  try {
+    const dir = join(root, "app");
+    mkdirSync(dir);
+    const made = initWorkspace({ dir });
+    const hub = Hub.open();
+    try {
+      for (const title of ["Wrong", "Right"]) made.store.createIssue({ title });
+      const read = () => {
+        const entry = hub.list()[0]!;
+        const row = inventoryRow(entry, { store: made.store }, null as never, () => false);
+        return [row.tasks, row.open, inspectWorkspaceTarget({ intent: "add", path: dir }, [entry]).stats?.tasks];
+      };
+      expect(read()).toEqual([2, 2, 2]);
+      made.store.db.prepare("UPDATE issues SET status = 'cancelled', voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE title = 'Wrong'").run();
+      expect(read()).toEqual([1, 1, 1]);
+    } finally {
+      hub.close();
+      made.store.db.close();
+    }
+  } finally {
+    if (before === undefined) delete process.env.STAPLE_HOME;
+    else process.env.STAPLE_HOME = before;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 describe("the predicate", () => {
