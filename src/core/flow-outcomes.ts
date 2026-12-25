@@ -257,7 +257,7 @@ function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, st
   if (refusal !== null) throw new StapleError("validation", refusal, { ref: row.identifier, stage: stage.id, outcome: name });
   if (kind === "send_back" && !note?.trim()) throw new StapleError("validation", `Say what has to change to send ${row.identifier} back: -m "<what>".`, { field: "note" });
   if (allow) {
-    if (!by.person || kind !== "send_back") throw new StapleError("validation", "Another round is allowed by a person, as they send the ticket back.", { field: "allowRound" });
+    if (kind !== "send_back") throw new StapleError("validation", "Another round is allowed by a person, as they send the ticket back.", { field: "allowRound" });
     assertAtCap(row.identifier, at);
   }
   const cap = at.cap === null ? null : at.cap + (allow ? 1 : 0);

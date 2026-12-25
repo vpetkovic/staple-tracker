@@ -257,6 +257,13 @@ it("a block at the round cap keeps who it waits on, whichever way an agent would
   expect((await cli("bot", "flow", "allow-round", ref, "--allow-round", "--person")).refused!.message).toMatch(/goes with staple flow record/);
 }, 90_000);
 
+it("a ticket begun before a flow applied to it is on none, and is finished as it always was", async () => {
+  const ref = ticket("task");
+  store.updateIssue(ref, { kind: "bug" }, "bot");
+  expect((await cli("someone", "done", ref)).body).toMatchObject({ status: "done" });
+  expect(lines(ref)).toEqual([]);
+}, 60_000);
+
 it("staple done and staple cancel are the same writes, and exit 2 when refused", async () => {
   const ref = ticket("bug", { checkpoint: false });
   expect(await cli("bot", "done", ref)).toMatchObject({ exit: 2, refused: { message: expect.stringContaining("no outcome there leads to done") } });

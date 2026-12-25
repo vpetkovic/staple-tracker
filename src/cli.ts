@@ -684,7 +684,7 @@ async function completeWithHub(
 async function writeStatus(store: WorkspaceStore, ref: string, patch: UpdateIssueInput, by: FlowActor, attempt?: AttemptOptions): Promise<Issue & { flowOutcome?: RecordedOutcome }> {
   const { throughFlow } = await import("./core/flow-guard.js");
   const { cliRecorder } = await import("./commands/flow-outcome.js");
-  const { written, outcome } = await throughFlow(store, { ref, status: patch.status, unblocks: patch.unblockOwner !== undefined, note: patch.comment, behindReason: patch.behindReason }, { ...cliRecorder(store, by.actor), person: by.person },
+  const { written, outcome } = await throughFlow(store, { ref, status: patch.status, note: patch.comment, behindReason: patch.behindReason }, { ...cliRecorder(store, by.actor), person: by.person },
     (flow) => store.updateIssue(ref, { ...patch, ...flow.patch }, by.actor, attempt, flow.internal));
   return outcome ? { ...written, flowOutcome: outcome } : written;
 }

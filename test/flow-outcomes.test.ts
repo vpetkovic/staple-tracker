@@ -9,7 +9,7 @@ import { readFlows, writeFlows, type FlowActor } from "../src/core/flow-actions.
 import { recordEvidence, recordReview } from "../src/core/flow-evidence-store.js";
 import { stageHistory, ticketFlowState } from "../src/core/flow-records.js";
 import { throughFlow, type StatusWrite } from "../src/core/flow-guard.js";
-import { setTicketFlow } from "../src/core/flow-store.js";
+import { addStageEntry, setTicketFlow } from "../src/core/flow-store.js";
 import { allowRound, recordOutcome, settleOutcome, type OutcomeInput, type OutcomeRecorder } from "../src/core/flow-outcomes.js";
 import type { Flow, Stage } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
@@ -20,6 +20,7 @@ import { sessionStamp, type StampSource } from "../src/core/session-identity.js"
 import { evaluateStageGates, judgeAgain, type StageEvaluation } from "../src/core/stage-gates.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { setTicketBranch } from "../src/core/ticket-branch.js";
+import { capBlock, flowRow } from "../src/core/ticket-flow.js";
 import type { Issue } from "../src/core/types.js";
 import { buildAndReview, gated, label, path, reviewer, stage, withStage } from "./flow-fixtures.js";
 
@@ -422,6 +423,23 @@ it("a status a person settled another way is no block at the cap any more", asyn
   // As a conflict decided for the other side leaves it: no line of history.
   store.db.prepare("UPDATE issues SET status = 'todo' WHERE id = ?").run(ticket.id);
   expect(allowRound(store, ticket.id, SAM)).toMatchObject({ stage: { id: "checks" }, round: 1, cap: 2, status: "todo" });
+  claim();
+});
+
+it("a block at the cap that another device's place outlived is no block here", async () => {
+  publish(buildAndReview);
+  claimed();
+  await record("done");
+  store.updateIssue(ticket.id, { status: "blocked", unblockOwner: "ops", unblockAction: "Give the key" }, "bot");
+  // The line a device wrote that had the ticket somewhere else, or in an earlier state, when the two were settled.
+  const { flowId, flowVersionId, flowStateVersion } = place();
+  for (const [stage, stateVersion] of [["build", flowStateVersion!], ["build", flowStateVersion! + 1], ["checks", flowStateVersion! + 1]] as const) {
+    addStageEntry(store, {
+      issueId: ticket.id, flowId: flowId!, versionId: flowVersionId!, stage, round: 1, kind: "cap", outcome: "fail", toStage: null, stateVersion, session: null, gates: null, conditions: null,
+      evidenceIds: null, reviewIds: null, note: null, detail: { cap: { rounds: 1, waitsOn: "sam", to: "build" } },
+    }, "bot");
+    expect(capBlock(store, flowRow(store.db, ticket.id)), `${stage} ${stateVersion}`).toBeNull();
+  }
   claim();
 });
 

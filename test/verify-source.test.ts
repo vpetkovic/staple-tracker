@@ -382,8 +382,17 @@ describe("a ticket on a flow", () => {
     setTicketBranch(store, consumer, { branch: "feat/schema" }, "sam");
     await expect(recordOutcome(store, consumer, { outcome: "done" }, { actor: "sam" })).rejects.toMatchObject({ code: "conflict", message: expect.stringMatching(/API/) });
     expect(store.getIssue(consumer).status).toBe("in_progress");
-    expect((await cli("done", consumer, "--behind-reason", "rolled back")).status).toBe(0);
+    expect((await cli("flow", "record", consumer, "done", "-m", "rolled back")).status).toBe(0);
     expect(store.listEvents(0, 200).filter(({ kind }) => kind === "closed_behind_source").map(({ payload }) => payload)).toEqual([{ reason: "rolled back", sources: [expect.stringContaining("API")] }]);
+  }, 60_000);
+
+  it("takes the reason a status gives before the note beside it", async () => {
+    const { consumer, behind } = setup();
+    onFlow(consumer);
+    setTicketBranch(store, consumer, { branch: "feat/schema" }, "sam");
+    behind();
+    expect((await cli("done", consumer, "--behind-reason", "accepted", "-m", "All of it")).status).toBe(0);
+    expect(store.listEvents(0, 200).find(({ kind }) => kind === "closed_behind_source")!.payload).toMatchObject({ reason: "accepted" });
   }, 60_000);
 
   it("that asks for a source's answer is not closed by the answer, and is finished with it", async () => {
