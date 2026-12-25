@@ -1419,8 +1419,10 @@ done, and lists the ones on their way. It belongs to a workspace, so the top bar
 
 **Beside the page's name** are the flow picker (Staple default first, protected; then the
 workspace's flows with their version, where each applies, a count of the tickets that wait on a person
-and a *Draft* or *Proposal* tag), a tag for the draft or proposal that waits, and the flow's menu:
-its round cap and who merges, *Duplicate* and *Show the stored form*.
+and a *Draft* or *Proposal* tag), a tag for the draft or proposal that waits (the draft's opens it),
+and the flow's menu: its round cap and who merges, *Edit*, *Duplicate*, *Versions* and *Show the stored
+form*. *New flow…* and *Duplicate* open one dialog: a name, what to start from, and where it applies
+(*Nothing yet* unless said). It makes a draft and opens it.
 
 **The band** draws the flow (`components/flows/FlowDiagram.tsx`; where things go is
 `flow-layout.ts`, which is pure). Stages stand on one row; one reached only on a condition is raised
@@ -1449,8 +1451,47 @@ A workspace nobody made a flow in shows Staple default, drawn, with no tickets: 
 On a phone the band is a strip of stages, and the panel is a sheet, with the stages of the version the
 ticket is on. Choosing another workspace anywhere closes what was open.
 
+**Editing is a mode of the same canvas** (`mode=edit` in the address, an entry of its own in the
+history), entered from a stage's *Edit*, the menu, the draft tag or `E`. The ticket list leaves and the
+canvas takes its height; the chips' row becomes the palette, *Undo*, *Redo* and the problem count; New
+task gives its place to *Discard*, *Test draft*, *Save draft* and *Publish…*; and a strip says agents
+still follow the published version. Staple default is duplicated to be edited.
+
+- *Everything drawn is the block registry's* (`src/core/flows/registry.ts`, `editor-model.ts`): the
+  palette, and in `views/flows/edit/BlockForm.tsx` a control for each type of setting. A new kind of
+  block needs nothing here. One a newer Staple wrote is shown as written, and is saved byte for byte.
+- *Without a pointer*: a block is a button (its stage lands after the selected one), a stage lists its
+  ways out, and each has *Goes to*. With one: a block is dropped where it should stand, a stage is
+  dragged, and a line is drawn from a handle to another stage, which asks what takes a ticket that way.
+  Placing one stage writes down where all of them stand, so no other moves.
+- *Problems* are `validateFlow`'s, judged with the workspace's own rules (`GET /api/flow/editor`). Each
+  flags its stage and its line, and is said at its field. *Publish…* waits for the last; so does the
+  server.
+- *A gate the workspace asks of every stage of a kind* is ticked and locked: *Kept by workspace
+  settings*. A review by another session or provider starts with the gate that judges it.
+- *Nothing unsaved goes unasked*: Back, Escape, another page (`lib/leave-guard.ts`), another workspace
+  and closing the tab. A save names the revision it was made from. A draft saved on another device since
+  is never written over: reload it, or go on in a copy.
+
+**Publishing** (`PublishDialog.tsx`) asks for a note, says what changed in words
+(`src/core/flow-changes.ts`) and in the stored form, and lists the active tickets on older versions with
+the stage each would keep. *Move all*, *Choose* or *Move none*; one whose stage is gone needs another
+before the button is live. `flows.offerBulkMove` decides which of them it starts at. The version and its
+tickets are one write: a ticket that went on since it was listed stops all of it.
+
+**Versions** is a sheet of the draft and every version. Two of them compare. *Restore* makes an older one
+the draft, and agents keep what they follow.
+
+**A proposal** is a purple strip over the canvas, which draws the proposed version until something else is
+opened. It is reviewed and published, or dismissed with a reason. One made from a version since replaced
+is opened as a draft instead.
+
+**On a phone** the draft is a list of its stages, and each opens its settings over the whole screen, in
+16px fields.
+
 The page reads `GET /api/flows`, `/api/flow`, `/api/flow/tickets` and `/api/flow/trail`; the mark reads
-`/api/flows/waiting`. A person's decision is `POST /api/flow/record` or `/api/flow/allow-round`.
+`/api/flows/waiting`. A person's decision is `POST /api/flow/record` or `/api/flow/allow-round`, and what
+the editor does is `POST /api/flow/write` with `person: true`.
 
 ## Task detail
 

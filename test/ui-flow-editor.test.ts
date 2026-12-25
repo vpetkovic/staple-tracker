@@ -167,6 +167,8 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
   });
 
   it("adds a stage, connects it and says what it asks, all from the keyboard", async () => {
+    // E is New epic with the unified workflow on, everywhere but where a flow is drawn.
+    updateConfig(home, { labs: { unifiedWorkflow: true } });
     const { page, errors, store, close } = await open("keys");
     const press = async (...keys: string[]) => { for (const key of keys) await page.keyboard.press(key); };
     /** Tab until the focus is on it, as a person would. */
@@ -180,6 +182,7 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await page.locator('[data-flow-stage="build"]').waitFor();
     await press("e");
     await editing(page).waitFor();
+    expect(await page.getByRole("dialog").count()).toBe(0);
     await tabTo('[data-flow-stage="build"]');
     await press("Enter");
     await page.locator('[data-stage-form="build"]').waitFor();
@@ -222,6 +225,7 @@ describe.skipIf(Boolean(reason))("editing a flow", { timeout: 60_000 }, () => {
     await soon(() => page.locator("[data-unsaved]").count()).toBe(1);
     await press("Control+Shift+z", "Control+Shift+z");
     await soon(() => page.locator("[data-unsaved]").count()).toBe(0);
+    updateConfig(home, { labs: { unifiedWorkflow: false } });
     expect(errors).toEqual([]);
     await close();
   });

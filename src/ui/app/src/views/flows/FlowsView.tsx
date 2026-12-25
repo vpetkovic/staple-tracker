@@ -177,13 +177,13 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   };
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => keys.current(event);
-    // A chord is the editor's before the field or the button with the focus reads it.
-    const onChord = (event: globalThis.KeyboardEvent) => { if (event.metaKey || event.ctrlKey) keys.current(event); };
+    // A chord is the editor's before the field or the button with the focus reads it, and E is Edit here before it is New epic.
+    const first = (event: globalThis.KeyboardEvent) => { if (event.metaKey || event.ctrlKey || event.key === "e") keys.current(event); };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("keydown", onChord, true);
+    window.addEventListener("keydown", first, true);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keydown", onChord, true);
+      window.removeEventListener("keydown", first, true);
     };
   }, []);
 
