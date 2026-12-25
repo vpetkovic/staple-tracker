@@ -2197,7 +2197,7 @@ export class RunStore {
     if (text.toLowerCase() === "queue") return { kind: "queue" };
     const foreign = this.foreignMilestoneScope(text);
     if (foreign !== null) return foreign;
-    const issue = this.store.getIssue(text.replace(new RegExp(`^${escapeRegExp(this.store.slug)}:`), ""));
+    const issue = this.store.liveTarget(text.replace(new RegExp(`^${escapeRegExp(this.store.slug)}:`), ""));
     if (this.store.isResolvedStatus(issue.status)) {
       throw new StapleError("validation", `${issue.identifier} is ${issue.status}; a run over it would have nothing to do.`, { identifier: issue.identifier, status: issue.status });
     }

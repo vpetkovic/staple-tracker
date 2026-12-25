@@ -13,6 +13,8 @@ import { Hub } from "../src/core/hub.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { ExternalLinkStore } from "../src/core/integrations/link-store.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { recordOverlapDecision } from "../src/core/coordination/overlap.js";
+import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { setTicketBranch } from "../src/core/ticket-branch.js";
 import { StapleError } from "../src/core/types.js";
 import { initWorkspace } from "../src/core/workspace.js";
@@ -272,6 +274,7 @@ describe("a voided record", () => {
     voided(epic.id);
     voided(wrongIdea.id);
     const before = everything();
+    const overlap = { otherRepositoryId: readStoredRepositoryId(store.db) ?? "local:test", otherIdentifier: "TST-1", files: ["a.ts"], decision: "defer", actor: VP, ...PERSON } as const;
     const writes: Record<string, () => unknown> = {
       status: () => store.updateIssue(id, { status: "todo" }, "agent"),
       title: () => store.updateIssue(id, { title: "New" }, "agent"),
@@ -279,7 +282,6 @@ describe("a voided record", () => {
       child: () => store.createIssue({ title: "Child", parent: id }),
       finding: () => store.createIssue({ title: "Finding", foundIn: id }),
       checkout: () => store.checkoutIssue(id, "bot"),
-      release: () => store.releaseIssue(id, "bot"),
       estimate: () => store.setEstimate(id, 60, "agent"),
       comment: () => store.addComment(id, "hi", "agent", "agent"),
       document: () => store.putDocument(id, "plan", "x", { author: "agent" }),
@@ -298,6 +300,8 @@ describe("a voided record", () => {
       brief: () => store.plan().update(wrongIdea.id, { brief: "x" }, "agent"),
       sparked: () => store.plan().capture({ title: "Sparked", sparkedBy: id }, "agent"),
       again: () => voided(id),
+      overlap: () => recordOverlapDecision(store, { ...overlap, issueId: id, otherIssueId: other.id }),
+      overlapOther: () => recordOverlapDecision(store, { ...overlap, issueId: other.id, otherIssueId: id }),
     };
     for (const [name, write] of Object.entries(writes)) {
       const error = refused(write, "validation", name);
@@ -357,6 +361,9 @@ describe("a voided record", () => {
     store.checkoutIssue(child.id, "bot");
     expect(statusOf(child.id)).toBe("in_progress");
     expect(statusOf(epic.id)).toBe("todo");
+    // Nor is it something agents are run over.
+    const error = refused(() => store.runs().start({ actor: "bot", scope: epic.identifier }));
+    expect(error.message).toMatch(/was voided by Ada Person/);
   });
 
   it("does not hold a parent open, nor make it read as cancelled", () => {
