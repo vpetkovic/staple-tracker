@@ -96,7 +96,7 @@
  * when their source is withheld — a row holding one device's title under the
  * other device's normalization is a corruption no user could explain. So is one person's void
  * or retraction under another's name and reason, so what describes `voided_at` and `deleted_at`
- * is derived from them the same way ({@link COMPANIONS}).
+ * is derived from them the same way (`MARKED_UNITS`, `apply.ts`).
  *
  * Document revisions are immutable and events are re-derived. A consumer's
  * typed relations, by contrast, travel together as a replaceable list.
@@ -111,6 +111,7 @@
  * reach for no gain.
  */
 import { trackedFields } from "./narration.js";
+import { releaseWithheldEvents } from "./withheld-events.js";
 import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
 import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
@@ -134,8 +135,10 @@ import { planBlockerFields, planBlockerId } from "../plan-blockers.js";
 import {
   COMMENT_COLUMNS,
   ISSUE_COLUMNS,
+  MARKED_UNITS,
   PROJECT_COLUMNS,
   decodeColumn,
+  type MarkedUnit,
   applyToDatabase, relationScopes, validRelationScopes,
   operationToInput,
   splitDocumentKey,
@@ -223,27 +226,34 @@ interface FieldPolicy {
 }
 
 const BOOKKEEPING = new Set(["updated_at"]);
-/**
- * What a retraction says beside the mark that makes it one (migration 039). A record is voided
- * by `voided_at` and a comment retracted by `deleted_at`; who, why, with which subtree and what
- * to put back describe THAT mark and nothing else. So they are derived from it: never contested
- * on their own, withheld with it while it is contested, and written back from the side chosen
- * (`companionsFor`), so no device shows one person's void under another's reason.
- *
- * `scaffold_generation` and `scaffold_promoted` are not here: each is a fact of its own, and two
- * devices that set one differently disagree about it.
- */
-const COMPANIONS: Readonly<Record<string, readonly string[]>> = {
-  voided_at: ["voided_by", "void_reason", "void_root", "void_prior"],
-  deleted_at: ["retracted_by", "retraction_reason"],
-};
 const DERIVED: Record<string, string> = {
   normalized_title: "title",
   status_version: "status",
   // Who wrote the status: it means nothing apart from the status it names (migration 017).
   derived_status: "status",
-  ...Object.fromEntries(Object.entries(COMPANIONS).flatMap(([mark, columns]) => columns.map((column) => [column, mark]))),
+  /**
+   * What describes a void or a retraction, from the mark that makes it one (`MARKED_UNITS`,
+   * `apply.ts`). `scaffold_generation` and `scaffold_promoted` are not here: each is a fact of
+   * its own, and two devices that set one differently disagree about it.
+   */
+  ...Object.fromEntries(Object.values(MARKED_UNITS).flatMap((unit) => unit!.companions.map(({ column }) => [column, unit!.mark.column]))),
 };
+
+/** The unit a contested field is the mark of, or undefined. */
+function unitMarkedBy(entity: string, field: string): MarkedUnit | undefined {
+  const unit = MARKED_UNITS[entity];
+  return unit?.mark.column === field ? unit : undefined;
+}
+
+/**
+ * Whether a field is withheld because of another that is contested: the one it is derived from,
+ * or the mark whose unit it rides in.
+ */
+function withheldWithAnother(entity: string, named: FieldPolicy, contested: ReadonlySet<string>): boolean {
+  if (named.derivedFrom !== undefined && contested.has(named.derivedFrom)) return true;
+  const unit = MARKED_UNITS[entity];
+  return unit !== undefined && contested.has(unit.mark.column) && unit.riders.some(({ column }) => column === named.name);
+}
 
 /** The whole-plan pseudo-field an ordered collection replicates as. */
 const WHOLE: Record<string, string> = {
@@ -964,9 +974,12 @@ function contest(
   const detectedAt = nowIso();
   const horizonDerived = op.entity === "issue" && derivedHorizonWrite(db, op.entityId, op.payload);
 
-  for (const [key, carried] of Object.entries(op.payload)) {
+  // A mark before what rides with it, which is no question of its own once the mark is one.
+  const markKey = MARKED_UNITS[op.entity]?.mark.key;
+  const carriedFields = Object.entries(op.payload).sort(([left], [right]) => Number(right === markKey) - Number(left === markKey));
+  for (const [key, carried] of carriedFields) {
     const named = policy(op.entity, key);
-    if (!named || named.bookkeeping || named.derivedFrom) continue;
+    if (!named || named.bookkeeping || named.derivedFrom || withheldWithAnother(op.entity, named, contested)) continue;
     /**
      * An issue's identifier carried by an `update` is a promotion's claim on a number
      * (design/plan.md, "Idea numbers"), never an edit somebody chose: the log decides it
@@ -1029,7 +1042,8 @@ function contest(
       detectedAt,
     });
     if (op.entity === "issue" && named.name === "status") keepStatusOwners(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entityId, local.value, carried, op.payload);
-    if (named.name in COMPANIONS) keepCompanions(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entity, op.entityId, named.name, op.payload);
+    const unit = unitMarkedBy(op.entity, named.name);
+    if (unit) keepCompanions(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entity, op.entityId, unit, op.payload);
     if (named.name === wholeField || (op.entity === "milestone" && named.name === "refs")) {
       keepEntries(
         db,
@@ -1060,7 +1074,7 @@ function contest(
       continue;
     }
     if (contested.has(named.name)) continue;
-    if (named.derivedFrom && contested.has(named.derivedFrom)) continue;
+    if (withheldWithAnother(op.entity, named, contested)) continue;
     kept[key] = value;
     if (!named.bookkeeping) contentful = true;
   }
@@ -1213,10 +1227,10 @@ function ownerFor(db: DatabaseSync, conflict: ConflictRecord, chosen: unknown): 
 }
 
 /**
- * Both sides' companions of a contested mark (`COMPANIONS`), kept beside the record like a
- * list's entries, device-local in `meta` (`conflict_companions:<id>`): the operation that
- * carried the other side's is gone by the time somebody decides. Under the wire's names,
- * absent ones null. Written once, when detected.
+ * What each side of a contested mark says beside it (`MARKED_UNITS`), kept with the record like
+ * a list's entries, device-local in `meta` (`conflict_companions:<id>`): the operation that
+ * carried the other side's is gone by the time somebody decides. A rider the other side did not
+ * send is left out, because there it did not change. Written once, when detected.
  */
 function companionsKey(conflictId: string): string {
   return `conflict_companions:${conflictId}`;
@@ -1224,30 +1238,37 @@ function companionsKey(conflictId: string): string {
 
 type Companions = Record<string, unknown>;
 
-function keepCompanions(db: DatabaseSync, id: string, entity: string, entityId: string, mark: string, payload: Record<string, unknown>): void {
-  const [table, columns] = entity === "issue" ? (["issues", ISSUE_COLUMNS] as const) : (["comments", COMMENT_COLUMNS] as const);
-  const names = COMPANIONS[mark]!;
-  const held = db.prepare(`SELECT ${names.join(", ")} FROM ${table} WHERE id = ?`).get(entityId) as Record<string, unknown>;
+function keepCompanions(db: DatabaseSync, id: string, entity: string, entityId: string, unit: MarkedUnit, payload: Record<string, unknown>): void {
   const local: Companions = {};
   const remote: Companions = {};
-  for (const name of names) {
-    const key = wireKey(name);
-    local[key] = decodeColumn(held[name], columns[name]!.encoding);
-    remote[key] = payload[key] ?? payload[name] ?? null;
+  for (const { key, column, encoding } of [...unit.companions, ...unit.riders]) {
+    local[key] = decodeColumn(readField(db, entity, entityId, column).value, encoding);
+    if (key in payload) remote[key] = payload[key];
   }
+  for (const { key } of unit.companions) remote[key] ??= null;
   db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(companionsKey(id), JSON.stringify({ local, remote }));
 }
 
 /**
- * What a decision about a mark writes beside it: the companions of the side whose value was
- * chosen, all null when the mark itself is cleared, and this device's for a value neither wrote.
+ * What a decision about a mark writes beside it: what the side whose value was chosen says. For
+ * a value neither side wrote, this device's, with nothing left to describe when the mark is
+ * cleared.
  */
-function companionsFor(db: DatabaseSync, conflict: ConflictRecord, chosen: unknown): Companions {
-  const names = (COMPANIONS[conflict.field] ?? []).map(wireKey);
+function companionsFor(db: DatabaseSync, conflict: ConflictRecord, unit: MarkedUnit, chosen: unknown): Companions {
+  const described = Object.fromEntries(unit.companions.map(({ key }) => [key, null]));
   const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(companionsKey(conflict.id)) as { value: string } | undefined;
-  if (row === undefined || chosen === null) return Object.fromEntries(names.map((name) => [name, null]));
+  if (row === undefined) return described;
   const kept = JSON.parse(row.value) as { local: Companions; remote: Companions };
-  return !sameValue(chosen, conflict.localValue) && sameValue(chosen, conflict.remoteValue) ? kept.remote : kept.local;
+  if (sameValue(chosen, conflict.localValue)) return kept.local;
+  if (sameValue(chosen, conflict.remoteValue)) return kept.remote;
+  return chosen === null ? { ...kept.local, ...described } : kept.local;
+}
+
+/** A decision about a mark decided its riders too: no record about one stays open. */
+function settleRiders(db: DatabaseSync, entity: string, entityId: string, field: string, at: string, actor: string | null, companions: Companions): void {
+  for (const { key, column } of unitMarkedBy(entity, field)?.riders ?? []) {
+    if (key in companions) settleOpenFor(db, entity, entityId, column, at, actor, companions[key]);
+  }
 }
 
 // ------------------------------------------- a snapshot re-read on this timeline
@@ -1281,7 +1302,7 @@ export function withoutOpenContests(
   const keeps = (key: string): boolean => {
     const named = policy(input.entity, key);
     if (!named) return true;
-    return !contested.has(named.name) && !(named.derivedFrom !== undefined && contested.has(named.derivedFrom));
+    return !contested.has(named.name) && !withheldWithAnother(input.entity, named, contested);
   };
   const payload = Object.fromEntries(Object.entries(input.payload).filter(([key]) => keeps(key)));
   return { input: { ...input, payload }, keeps };
@@ -1665,7 +1686,8 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
       companions.derivedStatus = ownerFor(db, conflict, chosen);
     }
     // A void's or a retraction's author, reason and the rest go with the mark that was chosen.
-    if (conflict.field in COMPANIONS) Object.assign(companions, companionsFor(db, conflict, chosen));
+    const unit = unitMarkedBy(conflict.entity, conflict.field);
+    if (unit) Object.assign(companions, companionsFor(db, conflict, unit, chosen));
     for (const write of writes) {
       const payload: Record<string, unknown> = { ...resolutionPayload(conflict.entity, conflict.field, write.value), ...companions };
       const roots = instructionMoveRoots(db, conflict.entity, write.entityId, payload);
@@ -1712,7 +1734,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
 
     close(db, conflict.id, at, actor, chosen);
     settleOpenFor(db, conflict.entity, conflict.entityId, conflict.field, at, actor, chosen);
+    settleRiders(db, conflict.entity, conflict.entityId, conflict.field, at, actor, companions);
     forgetClosedEntries(db);
+    releaseWithheldEvents(db);
     if (resolution !== null) settleAttemptEnds(db, conflict, request.choice === "local" ? "local" : sameValue(chosen, conflict.localValue) ? "local" : sameValue(chosen, conflict.remoteValue) ? "remote" : null, actor);
 
     /**
@@ -1995,6 +2019,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
   }
 
   const current = readField(db, entity, targetId, field);
+  const unit = unitMarkedBy(entity, field);
   // What the resolving write carried beside the value rides with the decision (`resolveConflict`),
   // and is written even where the value already stands.
   const companions: Record<string, unknown> = {
@@ -2006,7 +2031,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     ...(typeof payload.statusVersion === "number" ? { statusVersion: payload.statusVersion } : {}),
     ...(typeof payload.updatedAt === "string" ? { updatedAt: payload.updatedAt } : {}),
     ...(typeof payload.derivedStatus === "string" || payload.derivedStatus === null ? { derivedStatus: payload.derivedStatus } : {}),
-    ...Object.fromEntries((COMPANIONS[field] ?? []).map(wireKey).filter((key) => key in payload).map((key) => [key, payload[key]])),
+    ...Object.fromEntries((unit ? [...unit.companions, ...unit.riders] : []).filter(({ key }) => key in payload).map(({ key }) => [key, payload[key]])),
   };
   if (current.present && (!sameValue(current.value, value) || Object.keys(companions).length > 0)) {
     applyToDatabase(db, {
@@ -2027,7 +2052,9 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
    * deciding device could not have named — see {@link settleOpenFor}.
    */
   settleOpenFor(db, entity, targetId, field, at, resolvedBy, value);
+  settleRiders(db, entity, targetId, field, at, resolvedBy, companions);
   forgetClosedEntries(db);
+  releaseWithheldEvents(db);
   return true;
 }
 

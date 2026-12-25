@@ -149,6 +149,21 @@ describe("hasColumn", () => {
     });
   });
 
+  it("answers for each database apart, however many are open", () => {
+    withFixture(FIXTURES.workspaceV6, (path) => {
+      const old = openDb(path);
+      const current = openDb(":memory:");
+      try {
+        runMigrations(current, WORKSPACE_TARGET);
+        expect(hasColumn(current, "issues", "voided_at")).toBe(true);
+        expect(hasColumn(old, "issues", "voided_at")).toBe(false);
+      } finally {
+        old.close();
+        current.close();
+      }
+    });
+  });
+
   it("asks once per connection", () => {
     const db = openDb(":memory:");
     try {

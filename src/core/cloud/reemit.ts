@@ -26,6 +26,8 @@
  */
 import type { DatabaseSync } from "node:sqlite";
 import { insertEvent } from "../event-log.js";
+import { heldRevision } from "./apply.js";
+import { keepIfWithheld } from "./withheld-events.js";
 import type { RemoteOperation } from "./wire.js";
 
 /** What the apply is about to change, read before it: whether the issue existed, and its status. */
@@ -34,10 +36,13 @@ export interface BeforeApply {
   readonly exists: boolean;
 }
 
-/** A void moves a ticket's status, and restoring it moves it back; an idea's operation names no status, so nothing of it is withheld as one. */
-const STATUS_MOVING = new Set(["issue_created", "status_changed", "checkout", "claim_stolen", "release", "claim_released_stale", "issue_voided", "retraction_restored"]);
+const STATUS_MOVING = new Set(["issue_created", "status_changed", "checkout", "claim_stolen", "release", "claim_released_stale"]);
 
-/** The events that narrate a mark, `voided_at` or a comment's `deleted_at`, being set or cleared. */
+/**
+ * The events that narrate a mark, `voided_at` or a comment's `deleted_at`, being set or cleared,
+ * and for a ticket the status that moved with it. Withheld with either, and kept until it is
+ * decided (`withheld-events.ts`).
+ */
 const MARKING = new Set(["comment_retracted", "issue_voided", "retraction_restored"]);
 
 /** The entities whose operations carry `originEvents` only when they have some (`Journal.flush`). */
@@ -89,17 +94,6 @@ function issueOf(db: DatabaseSync, op: Pick<RemoteOperation, "entity" | "entityI
   return (db.prepare("SELECT issue_id FROM comments WHERE id = ?").get(op.entityId) as { issue_id: string } | undefined)?.issue_id ?? null;
 }
 
-/**
- * Whether a conflict withheld the mark this operation sets or clears: the row does not hold what
- * the operation says. An operation that names no mark withholds none.
- */
-function markWithheld(db: DatabaseSync, op: RemoteOperation, voidedAt: string | null): boolean {
-  if (op.entity === "issue") return "voidedAt" in op.payload && op.payload.voidedAt !== voidedAt;
-  if (op.entity !== "comment" || !("deletedAt" in op.payload)) return false;
-  const held = db.prepare("SELECT deleted_at FROM comments WHERE id = ?").get(op.entityId) as { deleted_at: string | null } | undefined;
-  return held?.deleted_at !== op.payload.deletedAt;
-}
-
 const born = (db: DatabaseSync, issueId: string): boolean =>
   db.prepare("SELECT 1 FROM events WHERE issue_id = ? AND kind = 'issue_created' LIMIT 1").get(issueId) !== undefined;
 
@@ -121,35 +115,37 @@ export function reemitEvents(db: DatabaseSync, op: RemoteOperation, before: Befo
   if (OCCASIONAL.has(op.entity) && !Array.isArray(payload.originEvents)) return;
   const issueId = issueOf(db, op);
   if (issueId === null) return;
-  const row = db.prepare("SELECT status, identifier, title, voided_at FROM issues WHERE id = ?").get(issueId) as
-    | { status: string; identifier: string; title: string; voided_at: string | null }
+  const row = db.prepare("SELECT status, identifier, title FROM issues WHERE id = ?").get(issueId) as
+    | { status: string; identifier: string; title: string }
     | undefined;
   if (!row) return;
   /**
    * A status a conflict withheld did not land here, so neither did the transition its events
-   * narrate: the replay would otherwise walk a path the row never took. They wait on the
-   * conflict record, and are written if it is resolved to that side (`conflicts.ts`).
+   * narrate: the replay would otherwise walk a path the row never took. They are not written
+   * later either: the decision writes its own `status_changed` (`conflicts.ts`).
    */
   const statusWithheld = op.entity === "issue" && typeof payload.status === "string" && row.status !== payload.status;
 
-  /**
-   * Nor did a mark one withheld: the record or comment is still as this device left it. The
-   * record keeps both sides, and who decided between them.
-   */
-  const notMarked = markWithheld(db, op, row.voided_at);
-
   const carried = carriedEvents(payload, issueId);
   if (carried !== null) {
-    for (const event of carried) {
+    /**
+     * What a revision's events are about is the revision this device holds for it: the log may
+     * have placed it under another number, or taken it for one it already had, which is
+     * retracted or not whatever this operation says (`sameRevision` does not compare the flag).
+     */
+    const revision = op.entity === "documentRevision" ? heldRevision(db, payload) : null;
+    for (const [index, event] of carried.entries()) {
       if (STATUS_MOVING.has(event.kind) && statusWithheld && event.issueId === issueId) continue;
-      if (MARKING.has(event.kind) && notMarked && event.issueId === issueId) continue;
       if (event.issueId !== issueId && identifierOf(db, event.issueId) === null) continue;
       if (event.kind === "issue_created" && born(db, event.issueId)) continue;
+      if (op.entity === "documentRevision" && revision?.retracted !== (event.kind === "document_retracted")) continue;
+      const body = { ...event.payload, ...(revision === null ? {} : { revision: revision.revision }), deviceId: op.deviceId };
+      if (MARKING.has(event.kind) && event.issueId === issueId && keepIfWithheld(db, op, { ...event, payload: body }, index)) continue;
       insertEvent(db, {
         kind: event.kind,
         issueId: event.issueId,
         actor: event.actor,
-        payload: { ...event.payload, deviceId: op.deviceId },
+        payload: body,
         createdAt: event.at,
         originDevice: op.deviceId,
         originSeq: event.seq,
