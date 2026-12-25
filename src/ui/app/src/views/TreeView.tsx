@@ -53,7 +53,7 @@ import { buildGateCaptions } from "@/lib/derived-queued";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { FilterEmptyState } from "@/components/filters/FilterEmptyState";
 import { viewIcon } from "@/components/nav/nav-model";
-import { EmptyState, EmptyStateAction } from "@/components/plain/States";
+import { EmptyState, EmptyStateAction, LoadingState, ProblemState } from "@/components/plain/States";
 import { EMPTY_FILTER_CONTEXT, applyFilterDimensions, projectLabel } from "@/lib/filter-dimensions";
 import { hiddenParents, withShowDone } from "@/lib/filters";
 import { openCreateIssue, openWorkspaceDialog } from "@/lib/shell-events";
@@ -61,7 +61,10 @@ import { placeForAxis } from "./tree/milestone-placement";
 import { AutopilotTreeContext, autopilotAncestors, useRuns } from "@/lib/runs";
 import { canCreateTask, currentWorkspace, useSession } from "@/lib/session";
 import { JoinOfferCard } from "@/components/join/JoinOffer";
+import type { FlowFigureResponse } from "@/lib/analytics-api";
+import { fetchFigure } from "@/lib/figure-link";
 import type { InboxRow, IssueStatus, QueueView } from "@/lib/types";
+import { FigureStrip } from "./tree/FigureStrip";
 import { useResource } from "@/lib/useStaple";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { keepCheckedRows, takeCheckedRows } from "@/lib/tasks-lens-memory";
@@ -510,9 +513,23 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
   const { claimed } = useRuns();
   const autopilotTree = useMemo(() => autopilotAncestors(all, claimed), [all, claimed]);
 
+  /**
+   * TASKS OPENED FROM A FIGURE (`session.figure`, lib/figure-link.ts): its tickets as the server
+   * answers them, once per link, so the list stays what the strip above it says it is while a person
+   * works through it. The choices below that narrow a person's own list leave these whole.
+   */
+  const figureLink = session.figure ?? null;
+  const figure = useResource<FlowFigureResponse | null>(() => (figureLink === null ? Promise.resolve(null) : fetchFigure(figureLink)), [figureLink], onAuthError, figureLink ?? "");
+  const behind = figureLink === null ? undefined : figure.data?.tickets;
+  const pool = useMemo(() => {
+    if (figureLink === null) return all;
+    const refs = new Set(behind);
+    return all.filter((row) => refs.has(row.issue.identifier));
+  }, [all, figureLink, behind]);
+
   const filtered = useMemo(
-    () => applyFilterDimensions(all, filters, filterContext),
-    [all, filters, filterContext],
+    () => applyFilterDimensions(pool, filters, filterContext),
+    [pool, filters, filterContext],
   );
 
   /**
@@ -532,10 +549,10 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
     () => (labEnabled(session.labs, "coordination", session.ws) ? filtered.filter((row) => isReviewTask(row.issue)).length : 0),
     [filtered, session.labs, session.ws],
   );
-  const listed = useMemo(() => withoutReviewTasks(filtered, hideReview && reviewCount > 0).rows, [filtered, hideReview, reviewCount]);
+  const listed = useMemo(() => withoutReviewTasks(filtered, hideReview && reviewCount > 0 && figureLink === null).rows, [filtered, hideReview, reviewCount, figureLink]);
 
   const [mine, setMine] = useMineToggle(session.ws);
-  const mineReason = useMineReason(members, session.issues.data, filters.showDone);
+  const mineReason = useMineReason(members, session.issues.data, filters.showDone) && figureLink === null;
   // The switch leads the filter line: the desk's Toolbar, or the phone's quick-filter strip.
   const mineSlot = useFilterLeadSlot();
   const mineSplit = useMemo(() => applyMine(members, mineReason, mine, listed), [members, mineReason, mine, listed]);
@@ -650,6 +667,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
 
   return (
     <div className="flex h-full flex-col">
+      {figureLink === null ? null : <FigureStrip figure={figure.data ?? undefined} onClose={() => session.closeFigure?.()} />}
       {/*
         The selection's actions and their answer, above the scroller rather than in it, so they
         stay in reach wherever the list is scrolled and never sit under a sticky group header.
@@ -688,6 +706,13 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
             // Why the list is empty, if it is (views/tree/tasks-state.ts): nothing yet, all
             // done, or narrowed to nothing by the filters or by Mine.
             const state = tasksState({ loaded: loaded.length, filtered: filtered.length, shown: rows.length, filters });
+            if (figureLink !== null && figure.error) {
+              return <ProblemState title="The tickets behind this figure could not be found" message={figure.error.message} action={<EmptyStateAction onClick={figure.reload}>Try again</EmptyStateAction>} />;
+            }
+            if (figureLink !== null && !figure.data) return <LoadingState />;
+            if (figureLink !== null && pool.length === 0) {
+              return <EmptyState kind="empty" icon={viewIcon("tree")} title="No tickets are behind this figure now">There may have been some when the link was made.</EmptyState>;
+            }
             if (state.kind === "empty") {
               // No workspace to put a task in (the first run, or none that opens): the way in is adding one.
               const creatable = canCreateTask(session);
@@ -738,7 +763,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
              * components/filters/FilterEmptyState.tsx.
              */
             if (state.kind === "filtered") {
-              return <FilterEmptyState rows={all} state={filters} context={filterContext} />;
+              return <FilterEmptyState rows={pool} state={filters} context={filterContext} />;
             }
             return (
               // The fold's autopilot map, over `all`: the parent links as this list nests them.

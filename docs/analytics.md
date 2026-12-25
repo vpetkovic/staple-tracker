@@ -19,13 +19,14 @@ here. A page opened for one workspace (`staple open --single`, `--db`, `STAPLE_D
 **Analytics** is at the foot of the rail, under *Integrations*. On a phone it is
 in *More*, under *This computer*. `⌘K` then *Go to Analytics* works anywhere.
 
-Beside the page name are three lenses and two filters:
+Beside the page name are four lenses and two filters:
 
 | Control | Does |
 | --- | --- |
-| *Overview*, *Return*, *Estimates* | The three lenses. Each keeps its own scroll position. |
+| *Overview*, *Return*, *Estimates*, *Flows* | The four lenses. Each keeps its own scroll position. |
 | The workspace filter | *All workspaces*, or one. Every figure, role and ticket list follows it. |
 | The period | The last 7, 30 or 90 days, this year, all time, or a custom range. *Estimates* always reads all finished work, so it has no period. |
+| The flow | On *Flows* only: all flows, or one, and all its versions or one. |
 
 The address holds the lens, the workspace and the period, so a link opens the same
 page.
@@ -165,6 +166,39 @@ by kind of work. Each row is worked out for that workspace on its own, because
 estimating habits differ between projects; the sentence above the rows is their
 average, weighted by how many tickets each rests on. The same report is
 `staple calibrate`; see [Budget and estimates](budget-and-estimates.md).
+
+## 6. Flows: how tickets move through your process
+
+The Flows lens reads the stage history of tickets that follow a flow you made: how
+long each stage takes, how many rounds, and what waits on whom. Tickets on
+Staple's default flow keep no stage history, so they are not counted.
+
+| Figure | Means |
+| --- | --- |
+| **Finished** | Tickets that reached the end of the flow in the period, those a person closed by hand included. |
+| **Claim to done** | The median time from a ticket's first claim to its finish. |
+| **Rounds** | How many rounds a finished ticket took on average. A round begins when work is sent back. |
+| **Gate refusals** | Outcomes Staple refused because a gate was not met, of all the outcomes recorded. |
+| **Round cap** | Tickets that ran out of rounds and went to a person. |
+
+- **Time in each stage:** the median stay at each stage. The solid part of a bar is
+  the time an agent was at work; the rest is waiting. A person's stage shows only
+  the wait.
+- **Waiting now:** the tickets that have sat at their stage longest, as of now.
+- **Rounds** and **Gate refusals:** how the finished tickets spread over rounds, and
+  which gate refuses most.
+- **Round cap and version moves:** which tickets reached the cap, and which a person
+  moved to another version of the flow.
+- **Finished per day:** the finished tickets over time.
+
+Every figure, bar and column opens the tickets behind it in *Tasks*. A line above the
+list says which tickets they are, for which flow and days, and as of when. Your own
+filters stay as they were: *My list*, or going to another page and back, returns to
+them.
+
+With *All workspaces* chosen, each flow is named with its workspace. When two
+computers whose clocks disagree worked the same ticket, a stay is never counted as
+less than zero, and the widget says how many were affected.
 
 ## What the figures do not know
 

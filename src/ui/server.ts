@@ -49,7 +49,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
-import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
+import { readAnalytics, readFlowFigure, readFlowInsights, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
 import { withRenumberAcknowledged } from "../core/identifier-moves.js";
@@ -6101,6 +6101,21 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // The person's agent-type rules come from the one cost model, wherever it is saved.
         const rules = costModelFor(scope).model.roleMapping.rules;
         json(res, 200, readAnalytics(scope, analyticsQuery(url.searchParams), rules));
+        return;
+      }
+
+      /**
+       * How tickets moved through the flows people made (`FlowsReport`): the lens's query, and `flow`
+       * (`<workspace>:<flow id>`) and `version` to narrow it. Replicated stage history and attempts only.
+       */
+      const flowsQuery = () => ({ ...analyticsQuery(url.searchParams), flow: url.searchParams.get("flow") ?? undefined, version: url.searchParams.get("version") ?? undefined });
+      if (url.pathname === "/api/analytics/flows") {
+        json(res, 200, readFlowInsights(analyticsScope(url.searchParams.get("scope")), flowsQuery()));
+        return;
+      }
+      /** The tickets behind one of its figures (`FlowFigureResponse`), which a link to them in Tasks asks for. */
+      if (url.pathname === "/api/analytics/flows/tickets") {
+        json(res, 200, readFlowFigure(analyticsScope(url.searchParams.get("scope")), flowsQuery(), url.searchParams.get("figure") ?? ""));
         return;
       }
 

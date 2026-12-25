@@ -852,17 +852,19 @@ function ticketPricing(scope: Pick<Scope, "attemptsOf" | "rules">, issue: Scoped
   return deriveAgentType({ agent: "", role: "worker", workspace: issue.prefix, kind: issue.kind, labels: issue.labels, title: issue.title }, scope.rules);
 }
 
+/** Names the bucket `day` falls in: itself, its week by its Monday, or its month. */
+export function bucketKey(day: DateKey, bucket: Bucket): string {
+  if (bucket === "day") return day;
+  if (bucket === "month") return day.slice(0, 7);
+  const weekday = (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
+  return new Date(Date.parse(`${day}T00:00:00Z`) - weekday * 86_400_000).toISOString().slice(0, 10);
+}
+
 function seriesOf(window: Window, daily: readonly DayFigures[], bucket: Bucket): SeriesPoint[] {
-  const keyFor = (day: DateKey): string => {
-    if (bucket === "day") return day;
-    if (bucket === "month") return day.slice(0, 7);
-    const weekday = (new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7;
-    return new Date(Date.parse(`${day}T00:00:00Z`) - weekday * 86_400_000).toISOString().slice(0, 10);
-  };
   const out: Array<{ key: string; start: DateKey; end: DateKey; done: number; created: number; seconds: number; peak: number; byWorkspace: Map<string, { done: number; seconds: number }> }> = [];
   for (const [index, day] of window.days.entries()) {
     const figures = daily[index]!;
-    const key = keyFor(day);
+    const key = bucketKey(day, bucket);
     let point = out[out.length - 1];
     if (point === undefined || point.key !== key) {
       point = { key, start: day, end: day, done: 0, created: 0, seconds: 0, peak: 0, byWorkspace: new Map() };
@@ -905,12 +907,13 @@ export interface ResolvedPeriod {
 }
 
 export function resolvePeriod(workspaces: readonly WorkspaceRows[], query: AnalyticsQuery): ResolvedPeriod {
+  return resolvePeriodOver((zone) => activitySpan(workspaces.flatMap((w) => w.issues), workspaces.flatMap((w) => w.attempts), zone), query);
+}
+
+/** {@link resolvePeriod} for a read whose activity is not issues and attempts: `spanOf` says its first and last day. */
+export function resolvePeriodOver(spanOf: (zone: Zone) => { first: DateKey | null; last: DateKey | null }, query: AnalyticsQuery): ResolvedPeriod {
   const zone = Zone.of(query.tz);
-  const span = activitySpan(
-    workspaces.flatMap((w) => w.issues),
-    workspaces.flatMap((w) => w.attempts),
-    zone,
-  );
+  const span = spanOf(zone);
   const today = zone.dateOf(query.now);
   const explicit = query.from !== undefined && query.from !== "";
   const given = explicit ? requireDay(query.from!, "from") : null;

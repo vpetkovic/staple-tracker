@@ -12,7 +12,8 @@
  * Readable on purpose: one parameter per filter dimension, repeated for each value (so a
  * label with a comma in it survives), `q` for the search box, `done=1` when finished work
  * is shown, `focus` for the milestone the Milestones view is on, `run` for the run
- * the Autopilot page is on (`?view=autopilot&run=<run id>`). `ws` absent means
+ * the Autopilot page is on (`?view=autopilot&run=<run id>`), `figure` for the figure whose
+ * tickets Tasks lists. `ws` absent means
  * every workspace. `view` is the one parameter the app ALWAYS writes, and its presence is
  * what says "this address describes a page": a bare `/` (a fresh tab, the printed launch
  * URL) says nothing, and the page then opens on what this browser last remembered.
@@ -56,7 +57,7 @@ export function viewFromSlug(slug: string | null): ViewName | null {
   return slug === null ? null : (SLUG_TO_VIEW.get(slug.toLowerCase()) ?? null);
 }
 
-export const URL_PARAMS = { ws: "ws", view: "view", text: "q", done: "done", focus: "focus", run: "run" } as const;
+export const URL_PARAMS = { ws: "ws", view: "view", text: "q", done: "done", focus: "focus", run: "run", figure: "figure" } as const;
 
 /** The Graph's own shareable layout parameter (views/graph/graph-share.ts). Kept only on the Graph. */
 export const GRAPH_PARAM = "graph";
@@ -75,6 +76,8 @@ export interface ShellUrlState {
   focus: string | null;
   /** The run the Autopilot page is on (its full id), or null: the page, or any other view. */
   run: string | null;
+  /** The figure whose tickets Tasks lists (lib/figure-link.ts). The filters are then over those, and nobody's own. */
+  figure?: string | null;
 }
 
 /**
@@ -104,6 +107,7 @@ export function readShellUrl(search: string): ShellUrlState | null {
     },
     focus: params.get(URL_PARAMS.focus) || null,
     run: view === "autopilot" ? params.get(URL_PARAMS.run)?.trim() || null : null,
+    ...(view === "tree" && params.get(URL_PARAMS.figure) ? { figure: params.get(URL_PARAMS.figure) } : {}),
   };
 }
 
@@ -144,6 +148,7 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   if (state.focus) next.set(URL_PARAMS.focus, state.focus);
   // A run belongs to the Autopilot page: it is never written onto another view's address.
   if (state.run && view === "autopilot") next.set(URL_PARAMS.run, state.run);
+  if (state.figure && view === "tree") next.set(URL_PARAMS.figure, state.figure);
   for (const [key, value] of extra) next.append(key, value);
   url.search = next.toString();
   return url.toString();
@@ -158,7 +163,7 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
 export function runHref(href: string, runId: string): string {
   const url = new URL(href);
   const params = url.searchParams;
-  for (const key of ["issue", "issue-ws", GRAPH_PARAM, "plan-lens", URL_PARAMS.focus, URL_PARAMS.text, URL_PARAMS.done, ...dimensionIds()]) params.delete(key);
+  for (const key of ["issue", "issue-ws", GRAPH_PARAM, "plan-lens", URL_PARAMS.focus, URL_PARAMS.text, URL_PARAMS.done, URL_PARAMS.figure, ...dimensionIds()]) params.delete(key);
   params.set(URL_PARAMS.view, VIEW_SLUGS.autopilot);
   params.set(URL_PARAMS.run, runId);
   return url.toString();
@@ -195,8 +200,8 @@ export function isNavigation(before: ShellUrlState | null, after: ShellUrlState)
   if (before === null) return false;
   // Opening a run and going back to the runs are places too: Back from a run returns to the list.
   // So is opening a milestone, moving to another and going back to the list: the focus is the
-  // milestone the Milestones view is on.
-  return before.ws !== after.ws || before.view !== after.view || before.run !== after.run || before.focus !== after.focus;
+  // milestone the Milestones view is on. And so is a figure's list of tickets, on Tasks.
+  return before.ws !== after.ws || before.view !== after.view || before.run !== after.run || before.focus !== after.focus || (before.figure ?? null) !== (after.figure ?? null);
 }
 
 /**

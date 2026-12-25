@@ -60,10 +60,12 @@ import { AttentionNotifier } from "@/components/attention/AttentionNotifier";
 import { reconcileInboxSeen } from "@/lib/inbox-seen-store";
 import { buildFilterContext, type MilestoneFacts, type ProjectFacts } from "@/lib/filter-dimensions";
 import {
+  emptyFilters,
   loadFilters,
   retainDimensionValues,
   saveFilters,
   withDimension,
+  withShowDone,
   type FilterState,
 } from "@/lib/filters";
 import { readMilestoneList } from "@/lib/milestone-list";
@@ -205,6 +207,9 @@ const VIEW_COMPONENTS: Record<ViewName, ViewComponent> = {
 const NO_SEARCH = { q: "", ids: [] as string[] };
 const NO_MILESTONE_MEMBERS: MilestoneView[] = [];
 
+/** The figure an address opens Tasks on, with the address's filters over its tickets (lib/figure-link.ts). */
+const figureOf = (url: ShellUrlState | null): { link: string; filters: FilterState } | null => (url?.figure ? { link: url.figure, filters: url.filters } : null);
+
 /**
  * Same list, same order? Compared by value so a rebuilt-but-identical order keeps its old
  * array identity and every `useMemo`/`useEffect` downstream stays asleep.
@@ -263,6 +268,12 @@ export function App() {
   const [milestoneFocus, setMilestoneFocus] = useState<string | null>(initialUrl?.focus ?? null);
   /** The run the Autopilot page is on (`?view=autopilot&run=`): the other half of `openRun`. */
   const [run, setRun] = useState<string | null>(initialUrl?.run ?? null);
+  /**
+   * TASKS OPENED FROM A FIGURE (lib/figure-link.ts): the link to its tickets, and the filters chosen
+   * over them. Held apart from the filters a person keeps per workspace and view, so opening a figure
+   * changes none of theirs, and it ends with the trip: going anywhere drops it.
+   */
+  const [figure, setFigure] = useState<{ link: string; filters: FilterState } | null>(() => figureOf(initialUrl));
   // Any explicit `ws` in the address (a short ticket link `?ws=staple&issue=STA-12` or a
   // bare `?ws=staple`) still lands on that workspace instead of the startup default.
   const [initialExplicitWs] = useState(() => {
@@ -300,7 +311,7 @@ export function App() {
   const [filterPrefs, setFilterPrefs] = useState<Record<string, FilterState>>(() => {
     const stored = loadViewPrefs(browserStorage() as Storage).filters;
     // An address that describes a page decides that page's filters, whatever was stored.
-    if (!initialUrl) return stored;
+    if (!initialUrl || figureOf(initialUrl)) return stored;
     return withFiltersForScope(stored, sortScopeKey(initialUrl.ws, initialUrl.view), initialUrl.filters);
   });
 
@@ -377,11 +388,18 @@ export function App() {
    * together. Off, the graph keeps its own, as it always did.
    */
   const filterScope = sortScopeKey(ws, filterScopeView(view, unified));
-  const filters = filtersForScope(filterPrefs, filterScope, legacyFilters);
+  const overFigure = figure !== null && view === "tree";
+  const filters = overFigure ? figure.filters : filtersForScope(filterPrefs, filterScope, legacyFilters);
   const setFilters = useCallback(
-    (next: FilterState) => setFilterPrefs((current) => withFiltersForScope(current, filterScope, next)),
-    [filterScope],
+    (next: FilterState) => {
+      if (overFigure) setFigure((current) => current && { ...current, filters: next });
+      else setFilterPrefs((current) => withFiltersForScope(current, filterScope, next));
+    },
+    [filterScope, overFigure],
   );
+  useEffect(() => {
+    if (view !== "tree") setFigure(null);
+  }, [view]);
 
   /**
    * The old key stays written, with the set that is on screen. It costs one synchronous
@@ -665,6 +683,7 @@ export function App() {
     (next: ViewName) => {
       setMilestoneFocus(null);
       setRun(null);
+      setFigure(null);
       const landing = viewLanding(next, ws, (landingSeq.current += 1));
       setAnalyticsLanding(landing.analytics);
       setView(landing.view);
@@ -747,6 +766,7 @@ export function App() {
   const showTasksOf = useCallback(
     (projects: readonly string[]) => {
       setFilterPrefs((current) => withScopeProjects(current, sortScopeKey(ws, "tree"), legacyFilters, projects));
+      setFigure(null);
       setMilestoneFocus(null);
       setRun(null);
       setView("tree");
@@ -790,9 +810,21 @@ export function App() {
     setView(landing.view);
     setMilestoneFocus(landing.focus);
     setRun(landing.run);
+    setFigure(null);
     if (switchFrom.current.hubMode) rememberLastWorkspace(landing.ws);
     if (next) rememberWorkspace(next);
   }, []);
+
+  /** lib/session.ts `openFigure`: Tasks on a figure's tickets, in a workspace that has them all. */
+  const openFigure = useCallback(
+    (link: string, scope: string) => {
+      if (scope !== ws) setWs(scope);
+      goToView("tree");
+      setFigure({ link, filters: withShowDone(emptyFilters(), true) });
+    },
+    [ws, setWs, goToView],
+  );
+  const closeFigure = useCallback(() => setFigure(null), []);
 
   /**
    * lib/session.ts `openHorizon`: Plan's Horizons lens, landing on the horizon. Planning is the
@@ -834,8 +866,8 @@ export function App() {
    */
   const correcting = useRef(false);
   const shellState = useMemo<ShellUrlState>(
-    () => ({ ws, view, filters, focus: milestoneFocus, run }),
-    [ws, view, filters, milestoneFocus, run],
+    () => ({ ws, view, filters, focus: milestoneFocus, run, figure: overFigure ? figure.link : null }),
+    [ws, view, filters, milestoneFocus, run, overFigure, figure],
   );
   const planWorkspace = ws || (bootstrap.data?.workspaces.length === 1 || bootstrap.data?.mode === "workspace" ? bootstrap.data?.workspaces[0]?.slug : "") || "";
   /**
@@ -1027,7 +1059,8 @@ export function App() {
       setView(next.view);
       setMilestoneFocus(next.focus);
       setRun(next.run);
-      setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(next.ws, filterScopeView(next.view, unified)), next.filters));
+      setFigure(figureOf(next));
+      if (!figureOf(next)) setFilterPrefs((current) => withFiltersForScope(current, sortScopeKey(next.ws, filterScopeView(next.view, unified)), next.filters));
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -1142,6 +1175,9 @@ export function App() {
       focusProject,
       showAllTasks,
       openAddress,
+      figure: overFigure ? figure.link : null,
+      openFigure,
+      closeFigure,
       ws,
       setWs,
       issues,
@@ -1179,6 +1215,10 @@ export function App() {
     focusProject,
     showAllTasks,
     openAddress,
+    overFigure,
+    figure?.link,
+    openFigure,
+    closeFigure,
     ws,
     setWs,
     issues,

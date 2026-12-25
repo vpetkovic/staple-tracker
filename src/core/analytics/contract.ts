@@ -589,3 +589,141 @@ export interface RoiTicketsResponse {
   /** Measured hours priced at this role on tickets NOT done in the period (still open, or done outside it). */
   readonly otherAgentHours: number;
 }
+
+// ------------------------------------------------------------------ the flows
+
+/** The identifiers of the tickets behind a figure, so the page can open exactly those. */
+export type TicketRefs = readonly string[];
+
+/** A flow the read could be narrowed to. Two workspaces can hold one flow id, so it is named by both. */
+export interface FlowChoice {
+  readonly workspace: string;
+  readonly flowId: string;
+  /** Null when this build cannot read the flow. */
+  readonly name: string | null;
+  /** First to last. `number` is a place in this list, to show; `versionId` names the version. */
+  readonly versions: ReadonlyArray<{ readonly versionId: string; readonly number: number }>;
+}
+
+/** What tickets spent at one stage, over the visits that ended in the period. */
+export interface FlowStageTime {
+  readonly workspace: string;
+  readonly flowId: string;
+  readonly stage: string;
+  readonly name: string;
+  /** It waits on a person's decision. */
+  readonly person: boolean;
+  readonly visits: number;
+  /** From arriving to leaving, the median visit. */
+  readonly medianHours: number;
+  /** Of it, the time an agent's attempt was at work, the median visit; null at a person's stage. */
+  readonly medianAgentHours: number | null;
+  readonly tickets: TicketRefs;
+}
+
+/** A ticket at a stage as the read was made, whatever the period. */
+export interface FlowWaitingRow {
+  readonly workspace: string;
+  readonly identifier: string;
+  readonly title: string;
+  readonly stage: string;
+  readonly person: boolean;
+  readonly round: number;
+  /** It is blocked at the round cap, on a person, wherever it stands. */
+  readonly atCap: boolean;
+  readonly since: string;
+  readonly hours: number;
+}
+
+/** One gate and how often it refused. `gate: null` counts the outcomes no path of the flow took. */
+export interface FlowGateRow {
+  readonly gate: string | null;
+  readonly label: string;
+  readonly refused: number;
+  /** The outcomes the gate held in the period, refused or not. */
+  readonly of: number;
+  /** Of `refused`: what the gate asks for was not there, and could not be checked. */
+  readonly missing: number;
+  readonly unverifiable: number;
+  readonly tickets: TicketRefs;
+}
+
+export interface FlowCapRow {
+  readonly workspace: string;
+  readonly identifier: string;
+  readonly at: string;
+  readonly stage: string;
+  /** Who it was blocked on, or the stage its flow escalates to. */
+  readonly escalatedTo: string;
+}
+
+export interface FlowMoveRow {
+  readonly workspace: string;
+  readonly flowId: string;
+  /** The version numbers; null for one this computer does not hold. */
+  readonly from: number | null;
+  readonly to: number | null;
+  readonly count: number;
+  readonly lastAt: string;
+  readonly tickets: TicketRefs;
+}
+
+/**
+ * `GET /api/analytics/flows/tickets?figure=…`: the tickets behind one figure of the lens, with the
+ * lens's own query. A link to them carries this question and never the answer, so it is as short for
+ * ten thousand tickets as for one, and `asOf` says when it was answered.
+ *
+ * `figure`: `finished`, `finished:<first day of a bucket>`, `rounds:<n>`, `refusals`,
+ * `gate:<gate>` (`gate:` alone for the outcomes no path took), `cap`, `moves`, `waiting`, or
+ * `stage:<workspace>:<flow id>:<stage>`.
+ */
+export interface FlowFigureResponse {
+  readonly figure: string;
+  /** What the tickets are, in words. */
+  readonly label: string;
+  /** The flow and version asked for; null for all of them. */
+  readonly flow: { readonly workspace: string; readonly name: string | null; readonly version: number | null } | null;
+  readonly scope: FlowsReport["scope"];
+  /** The days it is about; null for what waits now. */
+  readonly period: { readonly from: DateKey; readonly to: DateKey } | null;
+  readonly asOf: string;
+  readonly tickets: TicketRefs;
+}
+
+/**
+ * `GET /api/analytics/flows`: how tickets moved through the flows people made, from their
+ * replicated stage history and attempts. Staple's own flow keeps no history, so its tickets are in
+ * none of this.
+ *
+ * `finished` counts tickets that are done and whose last finish falls in the period, once each.
+ * Refusals, caps and moves count by when they happened, and `waiting` is as of now.
+ */
+export interface FlowsReport {
+  readonly asOf: string;
+  readonly scope: { readonly kind: "hub" | "workspace"; readonly workspaces: readonly AnalyticsWorkspaceRef[] };
+  readonly period: AnalyticsPeriod;
+  readonly flows: readonly FlowChoice[];
+  /** The flow and version the figures are for: null for all of them, and for one that is not in `flows`. */
+  readonly selected: { readonly workspace: string; readonly flowId: string; readonly versionId: string | null } | null;
+  readonly finished: {
+    readonly count: number;
+    /** Of them, closed by a status somebody wrote past the flow. */
+    readonly pastFlow: number;
+    /** From the first claim, the median; null with none finished. */
+    readonly medianHours: number | null;
+    readonly averageRounds: number | null;
+    readonly tickets: TicketRefs;
+  };
+  /** How many rounds the finished tickets took: every count from 1 to the most. */
+  readonly rounds: ReadonlyArray<{ readonly rounds: number; readonly count: number; readonly tickets: TicketRefs }>;
+  readonly refusals: { readonly count: number; readonly outcomes: number; readonly tickets: TicketRefs };
+  readonly gates: readonly FlowGateRow[];
+  readonly caps: { readonly tickets: TicketRefs; readonly rows: readonly FlowCapRow[] };
+  readonly moves: readonly FlowMoveRow[];
+  readonly stages: readonly FlowStageTime[];
+  /** Visits in `stages` whose two ends were written by clocks that disagree: each counted for no less than zero. */
+  readonly skewedVisits: number;
+  /** Longest first. */
+  readonly waiting: readonly FlowWaitingRow[];
+  readonly series: ReadonlyArray<{ readonly start: DateKey; readonly end: DateKey; readonly finished: number; readonly tickets: TicketRefs }>;
+}

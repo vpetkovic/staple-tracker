@@ -381,6 +381,16 @@ export interface StapleSession {
   openAddress: (target: { view: ViewName; filters: FilterState }) => void;
 
   /**
+   * TASKS OPENED FROM A FIGURE on another page (lib/figure-link.ts): the link to its tickets, or null.
+   * While it is on, Tasks lists those tickets alone, `filters` start empty and `setFilters` changes
+   * nothing a person keeps. Going anywhere ends it, and so does `closeFigure`, which shows the
+   * person's own list. `openFigure` goes there in the workspace `ws` names ("" for all of them).
+   */
+  figure?: string | null;
+  openFigure?: (link: string, ws: string) => void;
+  closeFigure?: () => void;
+
+  /**
    * "" means every workspace, and is only reachable in hub mode. It is its OWN state:
    * read it through `isAllWorkspaces` / `currentWorkspace` / `scopeName` above, never by
    * falling back to `workspaces[0]`.

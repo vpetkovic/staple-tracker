@@ -6,9 +6,12 @@
 import type { DatabaseSync } from "node:sqlite";
 import { StapleError } from "../types.js";
 import type { AgentTypeRule } from "./agent-type.js";
-import type { AnalyticsReport, AnalyticsWorkspaceRef, Caveat, CostModelResponse, RoiResponse, RoiTicketsResponse } from "./contract.js";
+import type { AnalyticsReport, AnalyticsWorkspaceRef, Caveat, CostModelResponse, FlowFigureResponse, FlowsReport, RoiResponse, RoiTicketsResponse } from "./contract.js";
 import { COST_MODEL_PARTS, activeProfile, aiSpendFor, resolveRoles, roi, spendCovers, type CostModel } from "./cost-model.js";
 import type { AgentType } from "./agent-type.js";
+import { readFlowRows } from "./flow-rows.js";
+import { flowFigure } from "./flow-figures.js";
+import { flowsReport, type FlowsQuery } from "./flows.js";
 import { analyticsReport, resolvePeriod, roleTallies, round2, type AnalyticsQuery } from "./metrics.js";
 import { readWorkspaceRows, type WorkspaceRows } from "./rows.js";
 
@@ -35,6 +38,14 @@ function rowsOf(scope: AnalyticsScope): WorkspaceRows[] {
 export function readAnalytics(scope: AnalyticsScope, query: Omit<AnalyticsQuery, "rules">, rules: readonly AgentTypeRule[] = []): AnalyticsReport {
   return analyticsReport(rowsOf(scope), { kind: scope.kind, workspaces: scope.refs }, { ...query, rules });
 }
+
+/** How tickets moved through the flows of the scope (`flows.ts`). A flow is named `<workspace>:<flow id>`. */
+export function readFlowInsights(scope: AnalyticsScope, query: FlowsQuery): FlowsReport {
+  return flowsReport(scope.sources.map(({ db, slug }) => readFlowRows(db, slug)), { kind: scope.kind, workspaces: scope.refs }, query);
+}
+
+/** The tickets behind one figure of {@link readFlowInsights}, for the same query. */
+export const readFlowFigure = (scope: AnalyticsScope, query: FlowsQuery, figure: string): FlowFigureResponse => flowFigure(readFlowInsights(scope, query), query, figure);
 
 /**
  * The ROI read (`RoiResponse`): the scope's value under both lenses against its share of the

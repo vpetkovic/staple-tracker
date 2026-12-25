@@ -49,6 +49,7 @@ describe("the Analytics page opening on a landing", () => {
 
   it("opens on the address's own lens and workspace without a landing", () => {
     expect(openingLens("?view=analytics&lens=return", null)).toBe("return");
+    expect(openingLens("?view=analytics&lens=flows", null)).toBe("flows");
     expect(openingLens("?view=analytics&lens=nonsense", null)).toBe("overview");
     expect(openingWorkspace("?view=analytics&workspace=exercises-api", null, WORKSPACES, true)).toBe("exercises-api");
   });

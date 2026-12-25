@@ -199,12 +199,17 @@ export interface CapBlock {
 export function capBlock(store: WorkspaceStore, row: FlowRow): CapBlock | null {
   if (!onFlow(row) || store.categoryOf(row.status) !== "blocked") return null;
   const at = ticketFlowState(store.db, row.id)!;
-  const lines = stageHistory(store.db, row.id).filter(({ kind }) => kind !== "refused");
+  return capStanding(stageHistory(store.db, row.id), { stage: at.flowStage, stateVersion: at.flowStateVersion });
+}
+
+/** {@link capBlock} of a blocked ticket, from its history and its place. */
+export function capStanding(history: readonly Pick<FlowPayload<"flowStage">, "kind" | "stage" | "toStage" | "stateVersion" | "detail">[], at: { readonly stage: string | null; readonly stateVersion: number | null }): CapBlock | null {
+  const lines = history.filter(({ kind }) => kind !== "refused");
   const last = lines.at(-1);
-  if (!last || last.stateVersion !== at.flowStateVersion) return null;
+  if (!last || last.stateVersion !== at.stateVersion) return null;
   const settled = (line: typeof last) => line.kind === "move" && line.detail?.settled === true;
   const before = settled(last) ? lines.filter((line) => !settled(line)) : [last];
-  const block = before.find((line) => line.kind === "cap" && line.toStage === null && line.stage === at.flowStage && line.stateVersion === before.at(-1)!.stateVersion);
+  const block = before.find((line) => line.kind === "cap" && line.toStage === null && line.stage === at.stage && line.stateVersion === before.at(-1)!.stateVersion);
   return (block?.detail?.cap as CapBlock | undefined) ?? null;
 }
 
