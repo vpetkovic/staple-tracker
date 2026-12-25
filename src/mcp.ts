@@ -1524,8 +1524,11 @@ const ticketCardShape = {
         )
         .describe("The newest 5 comments, oldest first"),
       retracted: z
-        .array(z.object({ id: z.string(), author: z.string(), at: z.string(), retractedBy: z.string().nullable(), retractedAt: z.string(), reason: z.string().nullable() }))
-        .describe("The comments retracted on the ticket, the newest retraction first, without their text (get_task retracted: true has it)"),
+        .object({
+          total: z.number().int(),
+          latest: z.array(z.object({ id: z.string(), author: z.string(), at: z.string(), retractedBy: z.string().nullable(), retractedAt: z.string(), reason: z.string().nullable() })),
+        })
+        .describe("The comments retracted on the ticket: the count and the newest 5, the newest first, without their text (get_task retracted: true has it all)"),
     })
     .describe("The ticket's comments: the count and the newest few"),
   person: z

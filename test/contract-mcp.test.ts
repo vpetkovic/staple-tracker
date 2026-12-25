@@ -1522,7 +1522,7 @@ describe("tool response shapes (31/31)", () => {
           subtreePullRequests: [],
           // What the In this thread card shows and edits: the description, the comments, the person.
           description: "Root of the contract fixture tree",
-          comments: { total: 0, latest: [], retracted: [] },
+          comments: { total: 0, latest: [], retracted: { total: 0, latest: [] } },
           person: null,
           // When the card was read: the snapshot time its Refresh reads again.
           asOf: ISO,

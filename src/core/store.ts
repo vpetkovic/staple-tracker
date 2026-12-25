@@ -57,6 +57,7 @@ import {
   INBOX_PICKUP_CATEGORY_ORDER,
   type Issue,
   type IssueComment,
+  type RetractedCommentNotes,
   type RetractedComment,
   type RetractedOutput,
   type IssueDocumentMeta,
@@ -9044,6 +9045,19 @@ export class WorkspaceStore {
       .all(row.id) as unknown as CommentRow[];
     return { comments: comments.map(rowToRetractedComment) };
   }
+  /**
+   * How many comments were retracted on `ref`, and the newest `limit` of them without their
+   * words, which are not read: for an answer that reaches an agent (the ticket card).
+   */
+  retractedCommentNotes(ref: string, limit: number): RetractedCommentNotes {
+    const row = this.requireRow(ref);
+    const { n } = this.stmt("SELECT COUNT(*) AS n FROM comments WHERE issue_id = ? AND deleted_at IS NOT NULL").get(row.id) as { n: number };
+    const latest = this.stmt(`SELECT id, author, created_at AS at, retracted_by AS retractedBy, deleted_at AS retractedAt, retraction_reason AS reason
+         FROM comments WHERE issue_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, rowid DESC LIMIT ?`)
+      .all(row.id, limit) as unknown as RetractedCommentNotes["latest"];
+    return { total: Number(n), latest: latest.map((comment) => ({ ...comment })) };
+  }
+
 
   listComments(ref: string, limit = 100): IssueComment[] {
     const row = this.requireRow(ref);

@@ -95,7 +95,7 @@ interface Card {
   /** Every Open in Staple destination, for when `url` is null; read defensively (shared/open-in-staple.ts). */
   destinations?: unknown;
   /** What was retracted on the ticket; absent from an older server's card. */
-  comments?: { retracted?: Retraction[] };
+  comments?: { retracted?: { total: number; latest: Retraction[] } };
   actions: { approve: boolean; requestChanges: boolean; restoreComments?: boolean };
   /** A parent's pull requests and its descendants'; null on a ticket with no children. Read defensively. */
   subtreePullRequests?: unknown;
@@ -446,13 +446,13 @@ function detailsSection(card: Card, host: ViewHost): HTMLElement | null {
 
 /** Comments retracted on the ticket: folded, each with who, when and why, and Restore for the person. */
 function retractedSection(card: Card, host: ViewHost): HTMLElement | null {
-  const retracted = card.comments?.retracted ?? [];
-  if (retracted.length === 0) return null;
+  const { total, latest: retracted } = card.comments?.retracted ?? { total: 0, latest: [] };
+  if (total === 0) return null;
   const offered = card.actions.restoreComments === true && !state.stale;
   return disclosure({
     key: "retracted",
     open: state.open,
-    summary: [retracted.length === 1 ? "Retracted comment" : "Retracted comments", h("span", { class: "view-aside" }, String(retracted.length))],
+    summary: [total === 1 ? "Retracted comment" : "Retracted comments", h("span", { class: "view-aside" }, total > retracted.length ? `the newest ${retracted.length} of ${total}` : String(total))],
     body: h(
       "ul",
       { class: "view-more-body ticket-retracted", "data-retracted": "" },

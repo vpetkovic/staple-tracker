@@ -1051,6 +1051,12 @@ export interface RetractedComment extends IssueComment {
   retractionReason: string | null;
 }
 
+/** The retractions on one issue without the words taken back: a count, and the newest few. */
+export interface RetractedCommentNotes {
+  total: number;
+  latest: Array<{ id: string; author: string; at: string; retractedBy: string | null; retractedAt: string; reason: string | null }>;
+}
+
 /** What was retracted on one issue, by type: what `show --retracted` lists. */
 export interface RetractedOutput {
   /** The newest retraction first. */
