@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { insertEvent } from "./event-log.js";
-import { flowNameIn, flowProposals, flowRows, flowVersions, readFlow, type FlowPayload, type FlowVersion, type WithId } from "./flow-records.js";
+import { flowNameIn, flowProposals, flowVersions, listFlows, readFlow, type FlowPayload, type FlowVersion, type WithId } from "./flow-records.js";
 import { BUILT_IN_FLOW, FLOWLESS_KINDS, assertKindFollows, flowPointers, resolveFlow, writeFlowsByKind, type FlowResolution } from "./flow-resolution.js";
 import { addFlowProposal, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
@@ -167,7 +167,7 @@ export interface FlowSummary {
 
 /** Staple's own first, then the workspace's, oldest first. */
 function flowSummaries(store: WorkspaceStore, removed = false): FlowSummary[] {
-  return [BUILT_IN, ...flowRows(store.db, "flow").map(({ entityId }) => readFlow(store.db, entityId)!)]
+  return [BUILT_IN, ...listFlows(store.db)]
     .map((flow) => summary(store, flow))
     .filter((flow) => removed || !flow.retired);
 }
@@ -264,7 +264,7 @@ function resolved(store: WorkspaceStore, ref: string): FlowResolution & { readon
 function find(store: WorkspaceStore, named: string): Held {
   const token = named.trim().toLowerCase();
   if (token === BUILT_IN.id || token === BUILT_IN.name!.toLowerCase()) return BUILT_IN;
-  const flows = flowRows(store.db, "flow").map(({ entityId }) => readFlow(store.db, entityId)!);
+  const flows = listFlows(store.db);
   const exact = flows.find((flow) => flow.id === token);
   if (exact) return exact;
   const called = flows.filter((flow) => flow.retiredAt === null && flow.name?.trim().toLowerCase() === token);
@@ -546,16 +546,14 @@ function targetIn(store: WorkspaceStore, named: string): Target {
 function place(store: WorkspaceStore, flow: Held, named: string, { replace }: Pick<Command, "replace">, { actor, person }: FlowActor): void {
   const target = targetIn(store, named);
   const { workspace, byKind } = flowPointers(store);
-  const flows = flowRows(store.db, "flow").filter(({ entityId, payload }) => entityId !== flow.id && payload.retiredAt === null);
-  const there = flows.filter(({ entityId, payload }) =>
-    target?.kind === "issue" ? payload.scope?.kind === "issue" && payload.scope.id === target.id
-      : target !== null && entityId === (target.kind === "kind" ? byKind[target.id] : workspace));
+  const there = target === null ? [] : listFlows(store.db).filter((other) => other.id !== flow.id && other.retiredAt === null && (
+    target.kind === "issue" ? other.scope?.kind === "issue" && other.scope.id === target.id
+      : other.id === (target.kind === "kind" ? byKind[target.id] : workspace)));
   if (there.length && !replace) {
-    const names = there.map(({ entityId }) => readFlow(store.db, entityId)!.name ?? entityId);
-    throw new StapleError("conflict", `${names.join(" and ")} already ${there.length > 1 ? "apply" : "applies"} there. Pass replace to take that place.`, { flows: there.map(({ entityId }) => entityId), confirm: "replace" });
+    throw new StapleError("conflict", `${there.map(titleOf).join(" and ")} already ${there.length > 1 ? "apply" : "applies"} there. Pass replace to take that place.`, { flows: there.map((other) => other.id), confirm: "replace" });
   }
 
-  if (target?.kind === "issue") for (const { entityId } of there) updateFlow(store, entityId, { scope: null }, actor);
+  if (target?.kind === "issue") for (const { id } of there) updateFlow(store, id, { scope: null }, actor);
   const issue = target?.kind === "issue" ? target : null;
   if (flow.scope?.id !== issue?.id) updateFlow(store, flow.id, { scope: issue }, actor);
 
