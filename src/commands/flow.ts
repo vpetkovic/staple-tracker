@@ -32,8 +32,11 @@ staple flow show <flow|ticket> [--stored [--draft]]
 staple flow gates <ticket>
   Each gate of the stage a claimed ticket is in: met, missing or unverifiable, and what
   to do about it. Only met opens a gate.
-staple flow review <ref> …, staple flow evidence <ref> …, staple flow finding <ref> …
-  Record what those gates go by. \`staple help\` lists their options.
+staple flow review <ref> --verdict pass|changes --reviewer <id> --findings N [-m TEXT]
+staple flow evidence <ref> --command TEXT --exit N --summary TEXT
+staple flow finding <ref> --review <id> --n K --disposition D [--ticket REF] [-m TEXT]
+  Record what those gates go by. Anyone may, not only the ticket's holder. D: fix-here,
+  blocker, follow-up, independent or note-only.
 staple flow versions <flow>
 staple flow diff <flow> [<from> [<to>]]
   A side is a version (2, v2, fv_…), current, draft or a proposal's id. Default:

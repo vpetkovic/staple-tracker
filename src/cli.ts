@@ -4120,7 +4120,7 @@ async function main() {
     case "flow": {
       const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
       const [verb = "", ...args] = rest;
-      if (isFlowRecordVerb(verb)) return runFlowRecordCommand(verb, args);
+      if (isFlowRecordVerb(verb) && !asksForHelp(args)) return runFlowRecordCommand(verb, args);
       const { runFlowCommand } = await import("./commands/flow.js");
       await runFlowCommand(rest);
       break;
