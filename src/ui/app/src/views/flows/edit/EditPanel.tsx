@@ -9,8 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { AppliesTo, ScopeField, type Scope } from "./AppliesTo";
-import { BlockForm, FIELD, Problem } from "./BlockForm";
+import { ScopeField } from "./AppliesTo";
+import { BlockForm, FIELD, HELP, Problem } from "./BlockForm";
 import { problemsAt, renameFlow, setFlowField } from "./flow-edits";
 import { Inspector } from "./Inspector";
 import { StoredForm } from "./StoredForm";
@@ -23,9 +23,6 @@ export interface PanelParts {
   readonly test: DraftTest;
   readonly detail: FlowDetail;
   readonly workspace: string;
-  /** Where it applies once it has a version. */
-  readonly scope: Scope;
-  readonly onScope: (scope: Scope) => void;
   readonly onChanged: () => void;
 }
 
@@ -73,7 +70,7 @@ export function Sought({ editor: { sought, selection }, children }: { editor: Fl
   return <div ref={host} tabIndex={-1} className="outline-none">{children}</div>;
 }
 
-export function FlowTab({ editor, detail, workspace, scope, onScope, onChanged }: PanelParts) {
+export function FlowTab({ editor, detail, workspace, onChanged }: PanelParts) {
   const { flow, problems, context, edit } = editor;
   const id = useId();
   const at = problemsAt(problems, null, null);
@@ -88,7 +85,7 @@ export function FlowTab({ editor, detail, workspace, scope, onScope, onChanged }
         <Problem id={`${id}-problem`}>{named}</Problem>
       </div>
       {detail.published ? <ScopeField key={JSON.stringify(detail.appliesTo)} flow={detail} workspace={workspace} kinds={context.kinds} onChanged={onChanged} />
-        : <AppliesTo value={scope} onChange={onScope} kinds={context.kinds} help="From when it is published." />}
+        : <div className="flex flex-col gap-1"><span className="text-body font-medium">Applies to</span><p className={HELP}>Nothing yet. You say where as you publish it.</p></div>}
       <BlockForm fields={inspectFields(FLOW_FIELDS, flow.fields, context, flow.extra)} at={at} set={(key, value) => edit(setFlowField(flow, key, value), `flow.${key}`)} />
     </div>
   );

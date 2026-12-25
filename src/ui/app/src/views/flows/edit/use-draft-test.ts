@@ -57,10 +57,10 @@ export function useDraftTest({ workspace, id, version, active, editor, onAuthErr
     setRunning(true);
     setRefusal(null);
     try {
-      const stored = serializeFlow(editor.flow);
-      if ((await editor.save()) === null) return;
+      const saved = await editor.save();
+      if (saved === null) return;
       const test = await testFlowDraft(workspace, editor.id, next);
-      setRan({ test, stored });
+      setRan({ test, stored: serializeFlow(saved.flow) });
       pick(null);
     } catch (error) {
       setRefusal(error instanceof Error ? error.message : String(error));

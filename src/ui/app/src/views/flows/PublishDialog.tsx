@@ -128,7 +128,11 @@ export function PublishDialog({ workspace, detail, next, lastTest, scope, onScop
       const message = error instanceof Error ? error.message : String(error);
       setBusy(false);
       if (takesPlace(error)) setRefusal({ message, replace: true });
-      else if (isRevisionConflict(error) && (error as ApiError).detail?.ref === undefined) setRefusal({ message: "This flow changed on another device since you opened this. Nothing was published. Close this and look at it again." });
+      else if (isRevisionConflict(error) && (error as ApiError).detail?.ref === undefined) {
+        // Which of the two it was is the server's to say: another version since, or another draft.
+        const older = (error as ApiError).detail?.baseVersionId !== undefined;
+        setRefusal({ message: older ? `Another version was published since this ${next.proposal ? "was proposed" : "draft was begun"}. Nothing was published. Close this, and ${next.proposal ? "open the proposal as a draft" : "update the draft"} first.` : "This flow changed since you opened this. Nothing was published. Close this and look at it again." });
+      }
       else {
         // A ticket went on since it was listed. What was chosen for the others stands.
         setRefusal({ message });

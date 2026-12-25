@@ -4,7 +4,7 @@
  * is and cannot be changed. Every field is 16px on a phone, so putting a finger in one never zooms the page.
  */
 import { Plus, X } from "lucide-react";
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ComponentProps, type ReactNode } from "react";
 import type { FieldOption } from "../../../../../../core/flows/fields";
 import { defaultFields } from "../../../../../../core/flows/fields";
 import { paletteEntries, type InspectorField } from "../../../../../../core/flows/editor-model";
@@ -57,7 +57,9 @@ export function BlockForm({ fields, at, set, path = "", inline = false }: {
 
 function Field({ field, value, readOnly, options, items, conditions, at, path, set, inline }: InspectorField & { at: ProblemsAt; path: string; set: (value: FieldValue) => void; inline: boolean }) {
   const id = useId();
-  const problem = at(path);
+  // A number half typed is not wrong yet.
+  const [typing, setTyping] = useState(false);
+  const problem = typing ? undefined : at(path);
   if (readOnly) return <div className="flex flex-col gap-1.5"><Kept label={field.label} raw={rawOf(value)} /><Problem>{problem}</Problem></div>;
   const described = [field.help && !inline && `${id}-help`, problem && `${id}-problem`].filter(Boolean).join(" ") || undefined;
   const common = { id, "aria-invalid": problem ? true : undefined, "aria-describedby": described, ...(inline ? { "aria-label": field.label } : {}) };
@@ -114,7 +116,7 @@ function Field({ field, value, readOnly, options, items, conditions, at, path, s
           <SelectContent>{options?.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
         </Select>
       ) : field.type === "integer" ? (
-        <Input {...common} type="number" inputMode="numeric" min={field.min} max={field.max} value={Number.isFinite(value) ? text : ""} onChange={(event) => set(event.target.value === "" ? 0 : Math.trunc(event.target.valueAsNumber))} className={cn(FIELD, "w-24")} />
+        <Whole {...common} min={field.min} max={field.max} value={value as number} onChange={set} onTyping={setTyping} className={cn(FIELD, "w-24")} />
       ) : field.multiline ? (
         <Textarea {...common} rows={3} value={text} onChange={(event) => set(event.target.value)} className={cn(FIELD, "max-h-80")} />
       ) : (
@@ -125,6 +127,29 @@ function Field({ field, value, readOnly, options, items, conditions, at, path, s
       )}
       {help}{wrong}
     </div>
+  );
+}
+
+/**
+ * A whole number as it is typed: empty, or part of one, changes nothing until it is a number the flow can
+ * hold. Left empty, it says again what the flow does.
+ */
+function Whole({ value, onChange, onTyping, ...rest }: Omit<ComponentProps<typeof Input>, "value" | "onChange"> & { value: number; onChange: (value: number) => void; onTyping: (typing: boolean) => void }) {
+  const [typed, setTyped] = useState<string | null>(null);
+  return (
+    <Input
+      {...rest} type="number" inputMode="numeric" value={typed ?? String(value)}
+      onChange={(event) => {
+        setTyped(event.target.value);
+        onTyping(true);
+        const next = Math.trunc(event.target.valueAsNumber);
+        if (Number.isSafeInteger(next)) onChange(next);
+      }}
+      onBlur={() => {
+        setTyped(null);
+        onTyping(false);
+      }}
+    />
   );
 }
 

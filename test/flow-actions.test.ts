@@ -51,7 +51,7 @@ function published(name = "Build and review"): FlowSummary {
   const flow = drafted(named(name));
   return write("publish", { flow: flow.id, baseRevision: flow.revision, note: "First version" }).flow;
 }
-const save = (flow: { id: string }, stored: string, by = SAM) => write("draft", { flow: flow.id, stored, baseRevision: show(flow.id).revision }, by).flow as FlowSummary;
+const save = (flow: { id: string }, stored: string, by = SAM, more = {}) => write("draft", { flow: flow.id, stored, baseRevision: show(flow.id).revision, ...more }, by).flow as FlowSummary;
 const publish = (flow: { id: string }, note = "Next", more = {}) => write("publish", { flow: flow.id, baseRevision: show(flow.id).revision, note, ...more });
 const propose = (flow: { id: string }, stored = named("Proposed"), more = {}) => write("propose", { flow: flow.id, stored, note: "Adds a check", ...more }, BOT).proposal as { id: string; stale: boolean };
 
@@ -115,6 +115,18 @@ describe("the draft", () => {
     expect(draft.stale).toBe(true);
     expect(save(flow, named("Mine"))).toMatchObject({ draft: { stale: false } });
     expect(show(flow.id).revision).not.toBe(revision);
+  });
+
+  it("stays on the version its writer says it was made from, until it is saved on the one in effect", () => {
+    const flow = published();
+    save(flow, named("Mine"));
+    const { versionId } = versionsOf(flow.id)[0]!;
+    publish(flow, "The bot's", { proposal: propose(flow).id });
+    expect(save(flow, named("Mine still"), SAM, { baseVersion: versionId })).toMatchObject({ draft: { stale: true, baseVersionId: versionId } });
+    expect(refusal(() => publish(flow))).toMatchObject({ code: "revision_conflict", detail: { baseVersionId: versionId } });
+    expect(save(flow, named("Mine still"), SAM, { baseVersion: "none" }).draft).toMatchObject({ stale: true, baseVersionId: null });
+    expect(save(flow, named("Mine, on theirs"), SAM, { baseVersion: "current" }).draft!.stale).toBe(false);
+    expect(refusal(() => save(flow, named("Mine"), SAM, { baseVersion: "9" })).code).toBe("not_found");
   });
 
   it("is stored canonically, saved with its problems, and refused when it is no flow", () => {
@@ -481,6 +493,17 @@ describe("a flow that is gone", () => {
     expect(flowVersions(store.db, flow.id).map((held) => held.versionId)).toEqual([versionId]);
     expect(refusal(() => save(flow, named("Again"))).message).toMatch(/was removed/);
     expect(write("duplicate", { flow: flow.id }).flow.name).toBe("Build and review copy");
+  });
+
+  it("is not removed by who has not seen what it is now, and answers the proposals that waited on it", () => {
+    const flow = drafted();
+    const { revision } = show(flow.id);
+    const { id } = propose(flow);
+    publish(flow, "Meanwhile");
+    expect(refusal(() => write("remove", { flow: flow.id, baseRevision: revision })).code).toBe("revision_conflict");
+    expect(show(flow.id)).toMatchObject({ retired: false, proposals: [{ id, decision: null }] });
+    write("remove", { flow: flow.id, baseRevision: show(flow.id).revision, note: "Never needed" });
+    expect(show(flow.id)).toMatchObject({ retired: true, waitingProposals: 0, proposals: [{ id, decision: { state: "dismissed", by: "sam", note: "Never needed" } }] });
   });
 
   it("is retired with the ticket it was set on, versions and all", () => {

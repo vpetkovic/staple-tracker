@@ -10,6 +10,7 @@ import type { Flow } from "../../../../../core/flows/model";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { useBackToClose } from "@/lib/back-to-close";
 import { needsYouWords } from "@/lib/flows-waiting";
 import { settingCategories } from "@/lib/settings";
 import { openSettings } from "@/lib/shell-events";
@@ -127,6 +128,7 @@ function WaitingTag({ icon, short, title, onPress, children }: { icon: ReactNode
 /** The flow as Staple keeps it: read, never written here. */
 export function StoredFormDialog({ name, stored, draft, onClose }: { name: string; stored: string; draft: boolean; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
+  useBackToClose(true, onClose);
   const words = indentedJson(stored.trim());
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>

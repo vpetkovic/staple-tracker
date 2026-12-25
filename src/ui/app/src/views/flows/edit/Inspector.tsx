@@ -33,7 +33,7 @@ export function Inspector({ editor }: { editor: FlowEditor }) {
 const BODY = "flex flex-col gap-5 p-4";
 
 function StageForm({ editor, stage }: { editor: FlowEditor; stage: StageBlock }) {
-  const { flow, context, problems, edit, select } = editor;
+  const { flow, context, problems, clashes, version, edit, select } = editor;
   const id = useId();
   const at = problemsAt(problems, stage.id, null);
   const Icon = iconOf(stage);
@@ -54,6 +54,7 @@ function StageForm({ editor, stage }: { editor: FlowEditor; stage: StageBlock })
         {canRemove(stage) ? <Button type="button" variant="ghost" size="sm" className={cn(TAP, "-mr-2 shrink-0")} onClick={() => { edit(removeStage(flow, stage.id)); select(null); }}><Trash2 aria-hidden />Remove stage</Button> : null}
       </header>
       {[at("kind"), at("id"), at("position"), at("")].filter(Boolean).map((message) => <Problem key={message}>{message}</Problem>)}
+      {clashes.filter((clash) => clash.stage === stage.id).map(({ message }) => <p key={message} data-clash="" className="m-0 text-label wrap-anywhere text-[var(--plain-tight-fg)]">v{version} changed this stage too. {message}</p>)}
       {raw === undefined ? null : <Kept label={stage.name} raw={raw} />}
       {stage.unknown ? null : (
         <>

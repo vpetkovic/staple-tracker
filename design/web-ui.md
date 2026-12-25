@@ -1469,9 +1469,16 @@ still follow the published version. Staple default is duplicated to be edited.
   server.
 - *A gate the workspace asks of every stage of a kind* is ticked and locked: *Kept by workspace
   settings*. A review by another session or provider starts with the gate that judges it.
-- *Nothing unsaved goes unasked*: Back, Escape, another page (`lib/leave-guard.ts`), another workspace
-  and closing the tab. A save names the revision it was made from. A draft saved on another device since
-  is never written over: reload it, or go on in a copy.
+- *Nothing unsaved goes unasked*. The shell's setters of the view and the workspace, and the page's of its
+  flow, all go through `lib/leave-guard.ts`, so a new way to another page is asked about without asking for
+  it. Back and Escape ask too, and so does closing the tab. A version brought back says what it replaces.
+- *Nothing saved elsewhere is lost*. A save names the revision it was made from: a draft saved on another
+  device is reloaded or left alone for a copy, and a flow removed there can be kept as a new one.
+- *A draft older than the published version* says so, and is not published until it takes that version in
+  (`src/core/flow-merge.ts`): its own changes go on top, and a stage both changed is flagged. A save keeps
+  the version it was begun from, so it never takes back what was published since.
+- *A new stage* gets an id no version, draft or proposal of the flow ever used, so a ticket left at a stage
+  that is gone is asked about, whatever the new one is called.
 
 **Testing** (`views/flows/edit/TestResults.tsx`, `use-draft-test.ts`) saves what is unsaved and runs the
 draft against finished tickets (`GET /api/flow/test`, `src/core/flow-test.ts` and `flow-replay.ts`): four

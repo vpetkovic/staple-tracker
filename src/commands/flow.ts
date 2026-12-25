@@ -61,10 +61,12 @@ staple flow test <flow> [--tickets <ref,ref...>] [--since <30d|date>]
 staple flow duplicate <flow> [--name N] [--version V]
   Copy a flow, Staple's own (staple-default) included, into a draft. It applies
   nowhere until a person publishes it and says where.
-staple flow draft <flow> --put <file|-> --base <revision>
+staple flow draft <flow> --put <file|-> --base <revision> [--base-version V]
 staple flow discard <flow> --base <revision>
   Save the one draft, or drop it. Agents following the flow never see it. --base is the
   revision show printed; a stale one is refused (exit 7) and nothing is overwritten.
+  --base-version says which version the text was made from, when that is not the published
+  one: such a draft is not published until it is saved again on the version in effect.
 staple flow propose <flow> --put <file|-> -m <why> [--base-version V]
   An agent's way to change a flow: the proposal waits for a person beside any draft.
 
@@ -82,7 +84,7 @@ staple flow dismiss <flow> <proposal> [-m <why>]
 staple flow scope <flow> <ref|kind:TYPE|workspace|none> [--replace]
   Where it applies: a ticket, an epic, a milestone, a task type or the workspace. The
   nearest wins. --replace takes the place of the flow already there.
-staple flow remove <flow>
+staple flow remove <flow> [--base <revision>] [-m <why>]
   Its versions stay, for the tickets pinned to them.
 staple flow move <ref[@N]> --to-version V [--stage S] [--flow F]
   Put a ticket that is not finished on a newer version. It keeps its stage where the

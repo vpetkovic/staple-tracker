@@ -27,12 +27,11 @@ import { keepTest, readingOnly, testDraft, type FlowTest } from "./flow-test.js"
 import { addFlowProposal, addFlowPublication, addFlowVersion, createFlow, decideFlowProposal, updateFlow } from "./flow-store.js";
 import { indentedJson } from "./flows/json-source.js";
 import type { Flow, ListItem } from "./flows/model.js";
+import { flowNameProblem, isStaplesName } from "./flows/names.js";
 import { STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { FlowFormatError, parseFlow, serializeFlow } from "./flows/stored-form.js";
 import { validateFlow, type FlowProblem } from "./flows/validate.js";
 import { flowVersionId } from "./flows/version-id.js";
-import { canonicalIdeaRef } from "./idea-numbers.js";
-import { parseIdentifier } from "./ids.js";
 import { IDEA_KIND } from "./plan.js";
 import { FLOWS_AGENT_PROPOSALS, FLOWS_DEFAULT, FLOWS_DEFAULTS_FOR_NEW, FLOWS_PUBLISHERS, type NewFlowDefaults } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
@@ -60,10 +59,10 @@ export const flowCommandSchema = z.object({
   from: z.string().optional().describe(`compare: ${version}, \`draft\`, or a proposal's id. Default: the published version`),
   to: z.string().optional().describe("compare: as `from`. Default: the draft"),
   stored: z.string().optional().describe("draft, propose: the whole flow in its stored form, the text `show` answers"),
-  baseRevision: z.string().optional().describe("draft, discard, publish, restore, adopt: the flow's `revision` you read"),
-  baseVersion: z.string().optional().describe(`propose: the version you changed, ${version}. Default: the published one`),
+  baseRevision: z.string().optional().describe("draft, discard, publish, restore, adopt: the flow's `revision` you read. remove: refused when the flow is at another"),
+  baseVersion: z.string().optional().describe(`draft, propose: the version you changed, ${version}. draft: \`none\` for no version. Default: the published one`),
   proposal: z.string().optional().describe("adopt, dismiss, publish, moves: the proposal's id"),
-  note: z.string().optional().describe("publish: what changed (required). propose: why (required). dismiss: why"),
+  note: z.string().optional().describe("publish: what changed (required). propose: why (required). dismiss: why. remove: why, for the agents whose proposals go with the flow"),
   name: z.string().optional().describe("duplicate: the copy's name"),
   scope: z.string().optional().describe("scope, publish, moves: where the flow applies, once it has a published version: a ticket, an epic or a milestone by its ref, `kind:<task type>`, `workspace`, or `none`"),
   moves: z.array(z.object({
@@ -123,7 +122,7 @@ function writeFlow(store: WorkspaceStore, command: Command, by: FlowActor) {
     case "dismiss": return dismiss(store, flow, command, by);
     case "publish": return sayingWhatChanged(store, () => publish(store, flow, command, by));
     case "scope": return sayingWhatChanged(store, () => scope(store, flow, command, by));
-    default: return sayingWhatChanged(store, () => remove(store, flow, by));
+    default: return sayingWhatChanged(store, () => remove(store, flow, command, by));
   }
 }
 
@@ -155,7 +154,6 @@ const BUILT_IN: Held = {
   protected: true, settings: null, retiredAt: null, createdBy: "staple", createdAt: null, updatedAt: null,
 };
 
-const isBuiltIn = (name: string): boolean => [BUILT_IN.id, BUILT_IN.name!.toLowerCase()].includes(name.toLowerCase());
 
 export type FlowPlace =
   | { readonly kind: "issue"; readonly id: string; readonly ref: string; readonly title: string; readonly issueKind: string }
@@ -337,7 +335,7 @@ function test(store: WorkspaceStore, command: Command): FlowTest {
 
 function find(store: WorkspaceStore, named: string): Held {
   const token = named.trim().toLowerCase();
-  if (isBuiltIn(token)) return BUILT_IN;
+  if (isStaplesName(token)) return BUILT_IN;
   const flows = listFlows(store.db);
   const exact = flows.find((flow) => flow.id === token);
   if (exact) return exact;
@@ -446,10 +444,7 @@ function canonical(store: WorkspaceStore, stored: string): string {
 
 /** The one way a new text gets in: under a name that finds it again, at a size that can be sent. */
 function textOf(store: WorkspaceStore, flow: Flow): string {
-  const name = flow.name.trim();
-  const problem = /[\p{Cc}\u2028\u2029]/u.test(flow.name) ? "A flow's name is one line of text."
-    : /^\d+$/.test(name) || parseIdentifier(name) || canonicalIdeaRef(name, store.prefix) ? `"${name}" is how a ticket is named. Give the flow another name.`
-      : isBuiltIn(name) ? `"${name}" is Staple's own flow. Give this one another name.` : null;
+  const problem = flowNameProblem(flow.name, store.prefix);
   if (problem) throw new StapleError("validation", problem, { field: "name" });
   const text = serializeFlow(flow);
   if (Buffer.byteLength(text) > STORED_MAX_BYTES) throw new StapleError("validation", `A flow is at most ${STORED_MAX_BYTES} bytes.`, { field: "stored" });
@@ -480,12 +475,16 @@ function written(store: WorkspaceStore, action: Command["action"], flowId: strin
 const draftOf = (store: WorkspaceStore, stored: string, baseVersionId: string | null, { actor, person }: FlowActor) =>
   ({ stored, baseVersionId, author: actor, person: !!person, savedAt: store.journal.mutationAt() });
 
-/** Saved with whatever problems it has: only publishing refuses them. Its base is the head the writer read. */
+/**
+ * Saved with whatever problems it has: only publishing refuses them. Its base is the head the writer read,
+ * unless they say their text was made from another: then it stays older than the version in effect.
+ */
 function saveDraft(store: WorkspaceStore, flow: Held, command: Command, by: FlowActor) {
   const stored = canonical(store, needed(command, "stored"));
   assertRevision(flow, command);
   assertOwnDraft(flow, by);
-  updateFlow(store, flow.id, { draft: draftOf(store, stored, flow.headVersionId, by) }, by.actor);
+  const base = command.baseVersion === undefined ? flow.headVersionId : command.baseVersion.trim().toLowerCase() === "none" ? null : oneVersion(store, flow, command.baseVersion).versionId;
+  updateFlow(store, flow.id, { draft: draftOf(store, stored, base, by) }, by.actor);
   return { ...written(store, "draft", flow.id, by), problems: problemsIn(store, stored) };
 }
 
@@ -574,7 +573,7 @@ function publish(store: WorkspaceStore, flow: Held, command: Command, by: FlowAc
   const next = proposal ?? flow.draft;
   if (!next) throw new StapleError("validation", `${titleOf(flow)} has no draft to publish.`, { flowId: flow.id });
   if (next.baseVersionId !== flow.headVersionId) {
-    throw new StapleError("revision_conflict", `A newer version of ${titleOf(flow)} was published since this ${proposal ? "was proposed. Adopt it into a draft" : "draft was saved. Look at that version, save the draft again"} and publish that.`, {
+    throw new StapleError("revision_conflict", `A newer version of ${titleOf(flow)} was published since this ${proposal ? "was proposed. Adopt it into a draft" : "draft was begun. Take in what that version changed, save the draft again"} and publish that.`, {
       flowId: flow.id, baseVersionId: next.baseVersionId, headVersionId: flow.headVersionId, revision: revisionOf(flow),
     });
   }
@@ -637,8 +636,14 @@ function scope(store: WorkspaceStore, flow: Held, command: Command, by: FlowActo
   return written(store, "scope", flow.id, by, { scope: command.scope });
 }
 
-/** Nothing follows it from here, and no write reaches it. Its versions stay, for the tickets pinned to them. */
-function remove(store: WorkspaceStore, flow: Held, by: FlowActor) {
+/**
+ * Nothing follows it from here, and no write reaches it. Its versions stay, for the tickets pinned to them.
+ * No proposal is left waiting on a flow that is gone: each is turned down, saying why.
+ */
+function remove(store: WorkspaceStore, flow: Held, command: Command, by: FlowActor) {
+  if (command.baseRevision !== undefined) assertRevision(flow, command);
+  const note = command.note?.trim() ? noteIn(command) : "The flow was removed.";
+  for (const { id } of waiting(store, flow)) decideFlowProposal(store, id, "dismissed", note, by.actor);
   place(store, flow, "none", {}, by);
   updateFlow(store, flow.id, { retiredAt: store.journal.mutationAt() }, by.actor);
   return written(store, "remove", flow.id, by);

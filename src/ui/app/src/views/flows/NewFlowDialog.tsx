@@ -6,8 +6,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { duplicateFlow } from "@/lib/api";
+import { useBackToClose } from "@/lib/back-to-close";
 import { cn } from "@/lib/utils";
-import { AppliesTo, isPlace, NOWHERE, rememberScope } from "./edit/AppliesTo";
+import { AppliesTo, isPlace, NOWHERE, type Scope } from "./edit/AppliesTo";
 import { FIELD, HELP, Problem } from "./edit/BlockForm";
 import { flowName } from "./flows-model";
 
@@ -19,7 +20,8 @@ export function NewFlowDialog({ flows, from, copy, workspace, kinds, onClose, on
   workspace: string;
   kinds: readonly string[];
   onClose: () => void;
-  onMade: (flow: string) => void;
+  /** The copy, and where the person means it to apply: the publish dialog starts from that. */
+  onMade: (flow: string, scope: Scope) => void;
 }) {
   const [source, setSource] = useState(from);
   const copied = flows.find(({ id }) => id === source);
@@ -27,6 +29,7 @@ export function NewFlowDialog({ flows, from, copy, workspace, kinds, onClose, on
   const [scope, setScope] = useState(NOWHERE);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null);
+  useBackToClose(true, onClose);
   const ready = name.trim() !== "" && isPlace(scope) && !busy;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -34,8 +37,7 @@ export function NewFlowDialog({ flows, from, copy, workspace, kinds, onClose, on
     setBusy(true);
     try {
       const { flow } = await duplicateFlow({ ws: workspace, flow: source, name: name.trim() });
-      rememberScope(workspace, flow.id, scope.trim());
-      onMade(flow.id);
+      onMade(flow.id, scope.trim());
     } catch (error) {
       setRefusal(error instanceof Error ? error.message : String(error));
       setBusy(false);
@@ -57,7 +59,7 @@ export function NewFlowDialog({ flows, from, copy, workspace, kinds, onClose, on
               </Select>
               <p className={HELP}>A copy of its stages, gates and outcomes. {copied?.published || copied?.builtIn ? "The original does not change." : "The original is a draft and does not change."}</p>
             </div>
-            <AppliesTo value={scope} onChange={setScope} kinds={kinds} help={scope === NOWHERE ? "It can be said as it is published." : "From when it is published."} />
+            <AppliesTo value={scope} onChange={setScope} kinds={kinds} help="From when it is published. You are asked again then." />
             {refusal ? <Problem>{refusal}</Problem> : null}
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2 border-t px-5 py-3">

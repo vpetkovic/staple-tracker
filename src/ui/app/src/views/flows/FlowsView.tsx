@@ -11,6 +11,7 @@
 import { CloudDownload, History, Workflow, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import type { FlowSummary } from "../../../../../core/flow-actions";
 import type { FlowTicket, FlowTicketState } from "../../../../../core/flow-tickets";
 import type { Flow } from "../../../../../core/flows/model";
 import { paletteEntries } from "../../../../../core/flows/editor-model";
@@ -39,11 +40,12 @@ import { useIsDesk } from "@/lib/use-media";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
-import { NOWHERE, rememberedScope, rememberScope, type Scope } from "./edit/AppliesTo";
+import { NOWHERE, type Scope } from "./edit/AppliesTo";
 import { addFrom, EditStrip, EditToolbar, EditVerbs, PublishButton, stageEntries } from "./edit/EditorBar";
 import { EditorQuestions } from "./edit/EditorQuestions";
 import { EditPanel } from "./edit/EditPanel";
 import { addOutcome, canRemove, flagWords, removeOutcome, removeStage } from "./edit/flow-edits";
+import { OlderStrip } from "./edit/OlderStrip";
 import { Outline } from "./edit/Outline";
 import { useDraftTest } from "./edit/use-draft-test";
 import { editable, useFlowEditor, type FlowEditor } from "./edit/use-flow-editor";
@@ -99,8 +101,13 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   // A link to a ticket that names no flow opens on the ticket's.
   const { ticket } = place;
   const trail = useTrail(workspace, ticket, version, onAuthError);
-  const flow = flows && openingFlow(flows, place.flow ?? trail.data?.flow.id ?? opened.current, waiting);
-  if (flow) opened.current = flow.id;
+  // One removed elsewhere while it is edited stays on the page until its editor has asked what becomes of the work.
+  const last = useRef<FlowSummary | null>(null);
+  const flow = flows && (place.mode === "edit" && last.current?.id === place.flow && !flows.some(({ id }) => id === place.flow) ? last.current! : openingFlow(flows, place.flow ?? trail.data?.flow.id ?? opened.current, waiting));
+  if (flow) {
+    opened.current = flow.id;
+    last.current = flow;
+  }
   const id = flow?.id ?? "";
   const since = startOfDay(clock);
   const detail = useResource((signal) => getFlow(workspace, id, signal), [workspace, id, version], onAuthError, id, !id, { stable: true });
@@ -125,20 +132,17 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   // ---- editing. A flow just made is named by the address before the list has it: nothing else is edited meanwhile.
   const asked = place.mode === "edit" && (place.flow === null || place.flow === id);
   const waits = useMemo(() => waitingProposals(detail.data), [detail.data]);
-  const context = useResource((signal) => getFlowEditor(workspace, signal), [workspace, version], onAuthError, workspace, !(asked || dialog || waits.length), { stable: true });
+  const context = useResource((signal) => getFlowEditor(workspace, id, signal), [workspace, id, version], onAuthError, id, !id || !(asked || dialog || waits.length), { stable: true });
   const editor = useFlowEditor({ active: asked, workspace, detail: detail.data, context: context.data, stage: place.stage, onChanged: changed });
   const test = useDraftTest({ workspace, id, version, active: asked || dialog?.kind === "publish", editor, onAuthError });
   const canEdit = useMemo(() => editable(detail.data) !== null, [detail.data]);
   const edit = useCallback(() => setFlowsPlace({ flow: id, ticket: null, proposal: null, mode: "edit" }), [id]);
   useEffect(() => {
-    if (asked && detail.data && !canEdit) setFlowsPlace({ mode: null });
-  }, [asked, detail.data, canEdit]);
-  const [scope, setScope] = useState<Scope>(NOWHERE);
-  useEffect(() => setScope(rememberedScope(workspace, id)), [workspace, id]);
-  const applyTo = useCallback((next: Scope) => {
-    setScope(next);
-    rememberScope(workspace, id, next.trim() || NOWHERE);
-  }, [workspace, id]);
+    if (asked && detail.data && !canEdit && !editor) setFlowsPlace({ mode: null });
+  }, [asked, detail.data, canEdit, editor]);
+  // Where a flow made here is meant to apply, until it is published. It is asked again there.
+  const [meant, setMeant] = useState<{ flow: string; scope: Scope } | null>(null);
+  const scope = meant?.flow === id ? meant.scope : NOWHERE;
   const [panel, setPanel] = useState(false);
 
   // ---- a version that waits on a person: drawn until something else is opened, or it is closed.
@@ -153,10 +157,20 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   }, [proposal, place.stage, place.ticket]);
 
   const publishDraft = useCallback(async () => {
-    if (!editor || editor.problems.length || !editor.differs) return;
-    const revision = await editor.save();
-    if (revision !== null) setDialog({ kind: "publish", next: { name: editor.flow.name, stored: serializeFlow(editor.flow), revision, proposal: null, note: "" } });
+    if (!editor?.ready || editor.busy) return;
+    // What is published is what is on the screen as it is pressed: nothing is typed into it on its way.
+    editor.lock(true);
+    const saved = await editor.save();
+    if (saved) setDialog({ kind: "publish", next: { name: saved.flow.name, stored: serializeFlow(saved.flow), revision: saved.revision, proposal: null, note: "" } });
+    else editor.lock(false);
   }, [editor]);
+  const closeDialog = () => {
+    setDialog(null);
+    editor?.lock(false);
+  };
+  useEffect(() => {
+    if (editor) setPublished(null);
+  }, [editor !== null]);
 
   const keys = useRef<(event: globalThis.KeyboardEvent) => void>(() => {});
   keys.current = (event) => {
@@ -210,7 +224,7 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const open = tickets.filter((each) => each.state !== "finished");
   const failure = list.error ?? detail.error ?? read.error ?? (asked ? context.error : undefined);
   const next = (flow.published?.number ?? 0) + 1;
-  const controls = !desk && editor ? <PublishButton editor={editor} onPublish={() => void publishDraft()} disabled={editor.busy || editor.problems.length > 0 || !editor.differs} className="h-[30px] min-h-0 px-2.5 text-body" /> : (
+  const controls = !desk && editor ? <PublishButton editor={editor} onPublish={() => void publishDraft()} className="h-[30px] min-h-0 px-2.5 text-body" /> : (
     <FlowControls flows={flows} flow={flow} detail={detail.data} text={text} waiting={waiting} workspace={workspace} compact={!desk} editing={editor ? { name: editor.flow.name, version: next } : null} onChoose={choose} onEdit={canEdit ? edit : undefined} onDialog={setDialog} />
   );
   const chosen = tickets.find((each) => each.ref === ticket) ?? trail.data?.ticket ?? null;
@@ -244,14 +258,17 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
   const proposalView = drawsProposal && detail.data ? <ProposalView detail={detail.data} proposal={proposal} phone={!desk} onDraft={() => setDialog({ kind: "adopt", proposal: proposal.id })} /> : null;
   // A link outlives what it names.
   const answered = named?.decision && !asked ? <p className="m-0 shrink-0 border-b bg-surface-sunken px-page py-2 text-label text-text-secondary" data-proposal-answered="">{named.decision.by} {named.decision.state === "adopted" ? "opened that proposal as a draft" : `${named.decision.state} that proposal`} {dayWords(named.decision.at)}.{named.decision.note ? ` ${named.decision.note}` : ""}</p> : null;
-  const parts = editor && detail.data ? { editor, test, detail: detail.data, workspace, scope, onScope: applyTo, onChanged: changed } : null;
+  const parts = editor && detail.data ? { editor, test, detail: detail.data, workspace, onChanged: changed } : null;
+  const older = parts ? <OlderStrip editor={parts.editor} detail={parts.detail} workspace={workspace} onAuthError={onAuthError} /> : null;
+  // While it is published nothing on the page takes a key or a press.
+  const inert = editor?.locked || undefined;
   const drawn = editor?.flow ?? (drawsProposal ? proposed : null) ?? text;
   const newStages = editor?.added ?? (drawsProposal && proposed && text ? new Set(proposed.stages.filter((each) => !text.stages.some(({ id: had }) => had === each.id)).map((each) => each.id)) : undefined);
   const beside = editor ? !over || editor.selection !== null || editor.tab !== "inspect" || panel : false;
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" data-flows-page={flow.id} data-mode={editor ? "edit" : "view"}>
-      {editor && verbsSlot ? createPortal(<EditVerbs editor={editor} testing={test.running} onTest={() => { editor.openTab("test"); if (editor.kept || editor.unsaved) test.run(); }} onPublish={() => void publishDraft()} />, verbsSlot) : null}
+      {editor && verbsSlot ? createPortal(<div className="contents" inert={inert}><EditVerbs editor={editor} testing={test.running} onTest={() => { editor.openTab("test"); if (editor.kept || editor.unsaved) test.run(); }} onPublish={() => void publishDraft()} /></div>, verbsSlot) : null}
       {slot ? createPortal(desk ? controls : <div className="flex min-w-0 items-center justify-end gap-1.5">{isAllWorkspaces(session) ? <FlowsWorkspaceMenu compact /> : null}{controls}</div>, slot) : null}
       {failure && read.data ? <StaleLine message={failure.message} /> : null}
       {desk ? (
@@ -262,8 +279,9 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
             {flow.builtIn || !flow.published ? null : <Button variant="ghost" size="sm" className="-mr-2 h-7 min-h-0 shrink-0 text-label" onClick={() => setDialog({ kind: "versions" })}><History aria-hidden className="size-3.5" />Versions</Button>}
           </div>}
           {parts ? <EditStrip editor={parts.editor} detail={parts.detail} onLeave={() => parts.editor.leave()} /> : strip}
+          {older}
           {answered}
-          <div className="relative flex min-h-0 flex-1">
+          <div className="relative flex min-h-0 flex-1" inert={inert}>
             <div className="flex min-w-0 flex-1 flex-col">
               {drawn ? (
                 <Band flow={drawn} whole={editor !== null}>
@@ -294,7 +312,8 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
       ) : parts ? (
         <>
           <EditStrip phone editor={parts.editor} detail={parts.detail} onLeave={() => parts.editor.leave()} />
-          <Outline {...parts} />
+          {older}
+          <div className="flex min-h-0 flex-1 flex-col" inert={inert}><Outline {...parts} /></div>
         </>
       ) : (
         <>
@@ -313,13 +332,14 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
         </>
       )}
       {editor ? <EditorQuestions editor={editor} /> : null}
-      {published ? <PublishedNotice {...published} onVersions={() => { setPublished(null); setDialog({ kind: "versions" }); }} onClose={() => setPublished(null)} /> : null}
+      {published && !editor && !stageView && !ticketView && !proposalView ? <PublishedNotice {...published} onVersions={() => { setPublished(null); setDialog({ kind: "versions" }); }} onClose={() => setPublished(null)} /> : null}
       {dialog?.kind === "new" ? (
         <NewFlowDialog
           flows={flows} from={dialog.from} copy={dialog.copy} workspace={workspace} kinds={context.data?.kinds ?? []} onClose={() => setDialog(null)}
-          onMade={(made) => {
+          onMade={(made, scope) => {
             setDialog(null);
             leaving(() => {
+              setMeant({ flow: made, scope });
               setOnly(null);
               setFlowsPlace({ flow: made, ...NOTHING_OPEN, mode: "edit" });
             });
@@ -329,11 +349,11 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
       ) : null}
       {dialog?.kind === "publish" && detail.data && context.data ? (
         <PublishDialog
-          workspace={workspace} detail={detail.data} next={dialog.next} lastTest={test.last} scope={scope} onScope={applyTo} kinds={context.data.kinds} offerMove={context.data.offerBulkMove} onClose={() => setDialog(null)} onChanged={changed}
+          workspace={workspace} detail={detail.data} next={dialog.next} lastTest={test.last} scope={scope} onScope={(next) => setMeant({ flow: id, scope: next })} kinds={context.data.kinds} offerMove={context.data.offerBulkMove} onClose={closeDialog} onChanged={changed}
           onPublished={(done) => {
-            setDialog(null);
+            closeDialog();
             setPublished(done);
-            applyTo(NOWHERE);
+            setMeant(null);
             setFlowsPlace(NOTHING_OPEN);
             changed();
           }}
@@ -341,8 +361,8 @@ function WorkspaceFlows({ workspace, width, onAuthError }: { workspace: string; 
       ) : null}
       {dialog?.kind === "versions" && detail.data ? (
         <VersionsSheet
-          workspace={workspace} detail={detail.data} version={version} onAuthError={onAuthError} onClose={() => setDialog(null)}
-          onOpenDraft={() => { setDialog(null); edit(); }} onRestored={() => { setDialog(null); edit(); changed(); }}
+          workspace={workspace} detail={detail.data} version={version} unsaved={editor?.unsaved ?? 0} onAuthError={onAuthError} onClose={() => setDialog(null)}
+          onOpenDraft={() => { setDialog(null); edit(); }} onRestored={() => { setDialog(null); editor?.forget(); edit(); changed(); }}
         />
       ) : null}
       {dialog?.kind === "dismiss" && proposal && detail.data ? <DismissDialog workspace={workspace} detail={detail.data} proposal={proposal} onClose={() => setDialog(null)} onDone={() => { setDialog(null); setFlowsPlace({ proposal: null }); changed(); }} /> : null}
@@ -360,7 +380,12 @@ function useCanvasEdit(editor: FlowEditor | null): { edit: FlowDiagramEdit; onSt
   latest.current = editor;
   const flow = editor?.flow;
   const problems = editor?.problems;
-  const flags = useMemo(() => (flow && problems ? problems.flatMap((problem) => (problem.stage === undefined ? [] : [{ stage: problem.stage, outcome: problem.outcome, words: flagWords(flow, problem), message: problem.message }])) : []), [flow, problems]);
+  const clashes = editor?.clashes;
+  const version = editor?.version;
+  const flags = useMemo(() => (flow && problems && clashes ? [
+    ...problems.flatMap((problem) => (problem.stage === undefined ? [] : [{ stage: problem.stage, outcome: problem.outcome, words: flagWords(flow, problem), message: problem.message }])),
+    ...clashes.flatMap(({ stage, message }) => (stage === null ? [] : [{ stage, words: `v${version} changed this too`, message, look: true as const }])),
+  ] : []), [flow, problems, clashes, version]);
   const acts = useMemo(() => {
     const at = () => latest.current!;
     return {
@@ -400,13 +425,15 @@ function editorKey(event: globalThis.KeyboardEvent, editor: FlowEditor, publish:
   }
   if (event.altKey || isTyping(event.target)) return false;
   const { flow, selection } = editor;
+  // What is selected goes only from the canvas: on a button of the panel the key is a slip.
+  const canvas = (event.target as HTMLElement).closest<HTMLElement>("[data-flow-diagram]");
   if (key === "escape") {
     if (selection) editor.select(null);
     else editor.leave();
     return true;
   }
   const stage = flow.stages.find(({ id }) => id === selection?.stage);
-  if ((key !== "delete" && key !== "backspace") || !selection || !stage) return false;
+  if ((key !== "delete" && key !== "backspace") || !selection || !stage || !canvas) return false;
   if (selection.outcome !== null) {
     if (stage.outcomes[selection.outcome]!.unknown) return true;
     editor.edit(removeOutcome(flow, stage.id, selection.outcome));
@@ -414,6 +441,8 @@ function editorKey(event: globalThis.KeyboardEvent, editor: FlowEditor, publish:
   } else if (canRemove(stage)) {
     editor.edit(removeStage(flow, stage.id));
     editor.select(null);
+    // The stage had the focus, and is gone.
+    canvas.focus({ preventScroll: true });
   }
   return true;
 }

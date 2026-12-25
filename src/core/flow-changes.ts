@@ -33,14 +33,18 @@ export function flowChanges(from: Flow | null | "unread", to: Flow | null): Flow
     ...(from && from.name !== to.name ? [`Name: ${from.name} to ${to.name}`] : []),
     ...(from ? fieldChanges(FLOW_FIELDS, from.fields, to.fields) : []),
   ];
+  const kept = (stages: readonly StageBlock[], others: readonly StageBlock[]) => stages.filter(({ id }) => others.some((other) => other.id === id)).map(({ id }) => id).join();
+  const reordered = from !== null && kept(from.stages, to.stages) !== kept(to.stages, from.stages);
+  const moved = from !== null && to.stages.some((stage) => JSON.stringify(stage.position) !== JSON.stringify(before.get(stage.id)?.position));
   const summary = ([[added.length, "added"], [removed.length, "removed"], [changed.length, "changed"]] as const).filter(([n]) => n > 0)
     .map(([n, what], index) => `${n}${index === 0 ? ` ${n === 1 ? "stage" : "stages"}` : ""} ${what}`).join(", ");
   return {
-    summary: summary || (flow.length ? "flow settings changed" : "the diagram's layout changed"),
+    summary: summary || (flow.length ? "flow settings changed" : reordered ? "the stages' order changed" : moved || from === null ? "the diagram's layout changed" : "changes this Staple cannot read"),
     changes: [
       ...added.map((stage) => `Stage added: ${stage.name} · ${[kindLabel(stage), gatesWords(stage.gates.length)].join(" · ")}`),
       ...removed.map((stage) => `Stage removed: ${stage.name}`),
-      ...changed, ...flow, ...(summary || flow.length ? [] : ["The stages were moved on the diagram."]),
+      ...changed, ...flow, ...(reordered ? ["The stages are counted in another order."] : []),
+      ...(summary || flow.length || reordered ? [] : [moved || from === null ? "The stages were moved on the diagram." : "Something changed that this Staple cannot read. Update Staple to read it."]),
     ],
   };
 }
@@ -54,14 +58,25 @@ function stageChanges(from: StageBlock, to: StageBlock, nameBefore: (id: string 
   const gates = (one: StageBlock, other: StageBlock) => one.gates.filter((gate) => !other.gates.some(({ kind }) => kind === gate.kind)).map(gateLabel);
   const [gained, lost] = [gates(to, from), gates(from, to)];
   const definition = flowBlock("stage", to.kind);
-  return [
+  const words = [
     ...(from.name === to.name ? [] : [`renamed from ${from.name}`]),
     ...(from.kind === to.kind ? [] : [`${kindLabel(from)} becomes ${kindLabel(to)}`]),
     ...(gained.length ? [`gates added: ${gained.join(", ")}`] : []),
     ...(lost.length ? [`gates removed: ${lost.join(", ")}`] : []),
+    ...to.gates.flatMap((gate) => gateChanges(from.gates.find(({ kind }) => kind === gate.kind), gate)),
     ...(from.kind !== to.kind || from.unknown || to.unknown || !definition ? [] : fieldChanges(blockFields("stage", definition), from.fields, to.fields).map(lowered)),
     ...pathChanges(from.outcomes, to.outcomes, nameBefore, nameAfter),
   ];
+  // Beside its place on the diagram: what a newer Staple wrote in it.
+  const said = ({ position: _, ...stage }: StageBlock) => JSON.stringify(stage);
+  return words.length || said(from) === said(to) ? words : ["changed in a way this Staple cannot read"];
+}
+
+/** A gate both have, asking something else now. */
+function gateChanges(from: GateBlock | undefined, to: GateBlock): string[] {
+  if (!from || JSON.stringify(from) === JSON.stringify(to)) return [];
+  const fields = from.unknown || to.unknown ? [] : fieldChanges(flowBlock("gate", to.kind)?.fields ?? [], from.fields, to.fields).map(lowered);
+  return [`the gate ${gateLabel(to)}: ${fields.join(", ") || "its settings changed"}`];
 }
 
 function pathChanges(from: readonly OutcomeBlock[], to: readonly OutcomeBlock[], nameBefore: (id: string | null) => string, nameAfter: (id: string | null) => string): string[] {
