@@ -112,7 +112,7 @@ const APPROVE_TOOL = "approve_gate_from_view";
 const SEND_BACK_TOOL = "request_changes_from_view";
 const RESTORE_TOOL = "restore_document";
 
-/** What the card says while a write is out, once it landed, and when it did not go through. */
+/** What the card says while a write is out, and the word for it when it did not go through. */
 const WRITES = {
   [APPROVE_TOOL]: { asking: "Asking the host to approve the gate…", failed: "Approve" },
   [SEND_BACK_TOOL]: { asking: "Asking the host to send it back…", failed: "Request changes" },
