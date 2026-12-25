@@ -258,8 +258,10 @@ describe("a revision that was sent and not placed yet", () => {
     await sync(b, a);
     a.db.exec("UPDATE sync_state SET cursor = NULL, bootstrap_cursor = NULL; DELETE FROM sync_applied");
     const retract = () => on(a, (store) => store.retractDocument(epic, "rules", { reason: "r", ...PERSON }, "vp"));
-    // Mid-bootstrap it holds none of the log for certain.
+    // Part-way through a snapshot its first page has named the cutoff, and the revisions may be on the next.
+    a.db.exec("INSERT INTO sync_applied (op_id, seq, applied_at) VALUES ('snap:999:issue first-page', 1, '2026-09-01T00:00:00.000Z')");
     expect(code(retract)).toBe("validation");
+    a.db.exec("DELETE FROM sync_applied");
     await sync(a);
     expect(retract()).toMatchObject({ revision: 4 });
     await sync(a, b);
