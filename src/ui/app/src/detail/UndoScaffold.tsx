@@ -97,7 +97,7 @@ export function UnscaffoldDialog({ detail, controller }: { detail: IssueDetail; 
     <Dialog open onOpenChange={(next) => { if (!next && !controller.busy) controller.closeDialog(); }}>
       <DialogContent data-unscaffold-dialog={refused ? "refused" : "confirm"} className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[480px]">
         <DialogHeader>
-          <DialogTitle>{refused ? `${issue.identifier}'s scaffold can't be undone` : `Undo the scaffold of ${issue.identifier}?`}</DialogTitle>
+          <DialogTitle>{refused ? "This can't be undone yet" : `Undo the scaffold of ${issue.identifier}?`}</DialogTitle>
           <DialogDescription>
             {refused
               ? "Someone may have started on it, or added work of their own. Settle these first."
