@@ -430,15 +430,20 @@ revisions, because a device that joined from a snapshot has no events. `sameRevi
 compare the flag, as it does not compare `instructions`: the service places revisions with the
 same function, so comparing it on the client alone would number them differently.
 
-Who, why and what to put back are **derived from the mark** (`COMPANIONS`,
-`src/core/cloud/conflicts.ts`): two devices that void one record offline hold one conflict, on
-`voided_at`, and each keeps its own void whole until it is decided. The record keeps both sides'
-companions, and the decision writes back the chosen side's on every device. A comment's
+The mark and what describes it are **one unit** (`MARKED_UNITS`, `src/core/cloud/apply.ts`),
+whole wherever they go. An update that touches any of a void's fields carries all of them, nulls
+included, whichever changed: a second void by the same person that sent only its new reason would
+land under somebody else's name. A receiver reads a companion that an operation naming the mark
+leaves out as null. Two devices that void one record offline hold one conflict, on `voided_at`,
+and each keeps its own void whole until it is decided. `cancelled_at`, which a void sets too, is
+withheld and settled with it there, and is an ordinary field anywhere else. The record keeps both
+sides' companions, and the decision writes back the chosen side's on every device. A comment's
 `deleted_at` works the same way. `scaffold_generation` and `scaffold_promoted` are facts of their
 own, and are contested on their own.
 
 A restore of a backup taken before the retraction [rewinds](#a-restore-rewinds) it: the epoch's
-row does not name these fields, so each device clears the ones it has nothing unsent for.
+row does not name these fields, so each device clears them, a unit at a time. A unit with
+anything still to be sent stays whole.
 
 `meta` is the one table that cannot take a single classification, so it is an
 allowlist and the default is deny. `setting:*` includes keys this build has no
@@ -650,10 +655,13 @@ them in that order.
 what it read. Each rides on the operation of the thing its payload names: a comment's on the
 `comment` operation (`commentId`), a document's on the `documentRevision` it wrote (`key`,
 `revision`), a record's on its `issue`. A `comment` or `documentRevision` operation carries
-`originEvents` only when it has such an event, and its absence means nothing to narrate. An event
-is not written where a conflict withheld what it narrates: `issue_voided` and
-`retraction_restored` where the status they moved was withheld, and any of them where the
-`voided_at` or `deleted_at` it set or cleared was.
+`originEvents` only when it has such an event, and its absence means nothing to narrate. A
+document's event is about the revision a device holds for the operation: it names the number the
+log placed that revision at, on the device that wrote it too, and `document_retracted` is not
+written where the log took the retraction for an earlier empty text by the same author, which is
+not retracted. An event waits where a conflict withheld what it narrates, the mark or the status
+that moved with it: it is kept beside the record (`src/core/cloud/withheld-events.ts`) and
+written, dated at its origin, if the conflict is decided for its side.
 
 **Every `issue` and `relation` operation says what it narrates**, an empty list included: a
 seed, a heal, a republish after a restore, a vocabulary migration and a settlement narrate
