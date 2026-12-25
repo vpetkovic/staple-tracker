@@ -44,10 +44,10 @@ describe("the row's flow cue", () => {
     expect(draw(line(at(1)), 390)).toContain('data-testid="flow-cue"');
   });
 
-  it("drops the stage's name and the version below 1024, and keeps the track and the round to 360", () => {
+  it("drops the stage's name below 1024, and keeps the track and the round to 360", () => {
     const older = at(3, { round: 2, newer: { id: "v3", number: 3 } });
     expect(Object.fromEntries(WIDTHS.map((width) => [width, words(draw(line(older), width))]))).toEqual({
-      1600: "Review r2 v2", 1440: "Review r2 v2", 1024: "Review r2 v2", 768: "r2", 480: "r2", 390: "r2", 360: "r2",
+      1600: "Review r2", 1440: "Review r2", 1024: "Review r2", 768: "r2", 480: "r2", 390: "r2", 360: "r2",
     });
     expect(draw(line(older), 360).match(/data-pip="\w+"/g)).toEqual(['data-pip="passed"', 'data-pip="passed"', 'data-pip="at"', 'data-pip="ahead"']);
   });
@@ -58,9 +58,7 @@ describe("the row's flow cue", () => {
       return [/data-among="([^"]*)"/.exec(markup)?.[1], markup.includes("staple-flow-round-room"), markup.match(/data-pip=/g)!.length];
     };
     expect(shape(at(1))).toEqual([stages.join("\n"), true, 4]);
-    for (const flow of [at(2), at(4, { state: "needs_you", waitsOn: "sam" }), at(1, { round: 2 })]) expect(shape(flow)).toEqual(shape(at(1)));
-    // One that never goes back has no round to show.
-    expect(shape(at(1, { cap: 1 }))[1]).toBe(false);
+    for (const flow of [at(2), at(4, { state: "needs_you", waitsOn: "sam" }), at(1, { round: 2 }), at(1, { cap: 1 }), at(3, { round: 10, newer: { id: "v3", number: 3 } })]) expect(shape(flow)).toEqual(shape(at(1)));
   });
 
   it("says itself in full to a reader who does not see it, and marks the round at the cap", () => {

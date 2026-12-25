@@ -13,12 +13,16 @@ import { FlowCue, cueWords } from "./FlowCue";
 // The stepper and the gates read a flow's text, which no list needs before a card is asked for.
 const { Component: FlowCard } = lazyNamed(() => import("./FlowCard"), "FlowCard");
 
-export function FlowCueButton({ flow, workspace, issueRef, name = true, older = name, row = false }: {
+/** The narrowest it gets on a row: a pip each, the room for a round and its own padding (`flows.css`). */
+const narrowest = (stages: number): string => `${stages * 8 - 1 + ROUND_ROOM + 14}px`;
+/** Room for `r10`, whatever the round is. */
+const ROUND_ROOM = 30;
+
+export function FlowCueButton({ flow, workspace, issueRef, name = true, row = false }: {
   flow: RowFlow;
   workspace: string;
   issueRef: string;
   name?: boolean;
-  older?: boolean;
   /** In a list, where it holds one width. */
   row?: boolean;
 }) {
@@ -31,10 +35,11 @@ export function FlowCueButton({ flow, workspace, issueRef, name = true, older = 
       cardLabel={`${issueRef} in ${flow.name ?? "its flow"}`}
       align="end"
       contentClassName="w-[320px]"
+      style={row && flow.place ? { minWidth: narrowest(flow.place.count) } : undefined}
       onPress={() => openFlowModal({ workspace, issueRef })}
       card={(close) => <FlowCard flow={flow} workspace={workspace} issueRef={issueRef} onClose={close} />}
     >
-      <FlowCue ticket={flow} name={name} older={older} among={row ? flow.stages : undefined} silent />
+      <FlowCue ticket={flow} name={name} among={row ? flow.stages : undefined} silent />
     </LinkHoverCard>
   );
 }

@@ -100,6 +100,38 @@
   flex-shrink: 1;
 }
 
+/*
+ * A row that says where its ticket is in a flow says one thing more than the others, and its title does
+ * not pay for it: the title keeps a readable width, and the signals share what is left. The cue gives way
+ * first, its stage's name before anything else is touched (`[data-steady]`, flows.css); then the horizon,
+ * the milestone and the labels narrow to their icons. What still does not fit is cut at the cluster's own
+ * edge, so nothing lies over anything.
+ */
+.staple-row[data-desk]:has(> .staple-row-cell .staple-flow-cue-button) {
+  --row-title-min: 140px;
+  --row-meta-track: minmax(0, max-content);
+}
+/* What stands beside the title in its cell takes its own room. */
+.staple-row[data-desk]:has(> .staple-row-cell .staple-flow-cue-button):has(.staple-row-title-cell > .staple-row-cue[data-pickup-pill]) { --row-title-min: 200px; }
+
+.staple-row-signals:has(> .staple-flow-cue-button) {
+  flex-shrink: 1;
+  margin-inline: -6px;
+  padding-inline: 6px;
+  overflow-x: clip;
+}
+.staple-row-signals > .staple-flow-cue-button { flex-shrink: 1000000; }
+.staple-row-signals:has(> .staple-flow-cue-button) > :is(.staple-row-milestone-chip, .staple-row-horizon-cue, .staple-row-signpost-chip) {
+  min-width: 26px;
+  flex-shrink: 1;
+}
+/* A label narrows to its dot and no further, and a count or a dot alone does not narrow. */
+.staple-row-signals:has(> .staple-flow-cue-button) > .staple-label-cluster { min-width: 22px; }
+.staple-row-signals:has(> .staple-flow-cue-button) > .staple-label-cluster:has(> .staple-label-pill + .staple-label-pill) { min-width: 56px; }
+.staple-row-signals:has(> .staple-flow-cue-button) > .staple-label-cluster:not(:has(> .staple-label-pill)) { flex-shrink: 0; }
+.staple-row-signals:has(> .staple-flow-cue-button) .staple-label-pill { min-width: 22px; }
+.staple-row-signals:has(> .staple-flow-cue-button) .staple-label-overflow { flex-shrink: 0; }
+
 /* Calm chips: a soft fill and no outline, so a row of them reads as one quiet cluster. `[data-desk-cues]`
    gives a cluster outside the row (a milestone's work tree) the same chips. */
 :is(.staple-row[data-desk], [data-desk-cues]) :is(.staple-label-pill, .staple-dep-badge, .staple-pr-badge) {
