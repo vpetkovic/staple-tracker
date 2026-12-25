@@ -24,6 +24,7 @@ import type { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 import { MCP_APPS_EXTENSION, expectPainted, keyboardSweep, loadView, measurePaint, renderView } from "./fixtures/mcp-apps-harness.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
 import { testPackageDir } from "./fixtures/package-payload.js";
 
 const VP = "Mira Lane";
@@ -77,6 +78,17 @@ function mess(bot: string) {
   store.putDocument(ours.id, "notes", "Use the old template.", { author: bot });
   store.setEstimate(ours.id, 60, bot);
   return { ours, epic, child };
+}
+
+/** A ticket somebody started, which may be left standing, and a rewritten section of an idea dropped since, which may not. */
+function stuckBehind(bot: string) {
+  const plan = store.plan();
+  const { id, number } = plan.capture({ title: "Search", maturity: "exploring", plan: { goal: "Find things" } }, VP, { person: { via: "cli" } });
+  plan.update(id, { plan: { goal: "Lose things" } }, bot, {});
+  const junk = store.createIssue({ title: "Started already", createdBy: bot, allowDuplicate: true });
+  store.checkoutIssue(junk.id, "carol");
+  plan.update(id, { maturity: "dropped" }, VP, { person: { via: "cli" } });
+  return { junk, idea: number! };
 }
 
 const card = async (bot: string, theme: "light" | "dark" = "light") =>
@@ -136,6 +148,45 @@ describe.skipIf(Boolean(browserSkipReason("mcp-views-retract", { requireUiBundle
       await view.frame.locator('[data-retract="taken"]').waitFor();
       expect([epic, child].some((issue) => store.getIssue(issue.id).voided)).toBe(false);
       expect(store.listComments(ours.id)).toEqual([]);
+    } finally {
+      await view.context.close();
+    }
+  }, 60_000);
+
+  it("says what others wrote is hidden with it, and that what is on a scaffold's tasks is not given back", async () => {
+    const { child } = mess("scaffolder");
+    store.addComment(child.id, "I need this one", "mira", "agent");
+    const plan = store.plan();
+    const { id } = plan.capture({ title: "Checkout", maturity: "shaped", plan: READY_PLAN }, VP, { person: { via: "cli" } });
+    plan.scaffold(id, plan.scaffoldPreview(id).fingerprint, "scaffolder", { person: { via: "cli" } });
+    const view = await card("scaffolder");
+    try {
+      expect(await view.frame.locator('[data-list="hidden"]').innerText()).toContain(`${child.identifier} mira's comment “I need this one”`);
+      expect(await view.frame.locator('[data-list="removes"]').innerText()).toMatch(/of theirs on the scaffold's tasks go with them and do not come back/);
+      expect(await view.frame.locator('[data-retract="proposed"]').innerText()).toContain("a scaffold is made again instead");
+      await view.frame.locator('[data-action="retract"]').click();
+      await view.frame.locator('[data-retract="taken"]').waitFor();
+      expect(await view.frame.locator('[data-retract="taken"]').innerText()).toContain("a scaffold is made again instead");
+      expect(await view.frame.locator('[data-list="removes"]').innerText()).toMatch(/went with them and do not come back/);
+    } finally {
+      await view.context.close();
+    }
+  }, 60_000);
+
+  it("offers to leave standing only what that clears, and says what the rest needs", async () => {
+    const { junk, idea } = stuckBehind("mixed");
+    const view = await card("mixed");
+    try {
+      const band = view.frame.locator('[data-retract="refused"]');
+      expect(await band.innerText()).toMatch(new RegExp(`${idea} Search: its document goal cannot be taken back[\\s\\S]*First: change its document goal by hand`));
+      const leave = view.frame.locator('[data-action="leave"]');
+      expect(await leave.innerText()).toBe(`Leave ${junk.identifier} standing`);
+      await leave.click();
+      await leave.waitFor({ state: "detached" });
+      // Only what leaving would not clear is left, and there is no button that goes nowhere.
+      expect(await band.innerText()).toContain("Search");
+      expect(await band.innerText()).not.toContain(junk.identifier);
+      expect((await view.record()).toolCalls).toEqual(["retract_actor"]);
     } finally {
       await view.context.close();
     }
