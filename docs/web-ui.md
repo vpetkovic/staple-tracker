@@ -312,6 +312,7 @@ section per workspace.
 **Flows**, at the foot of the rail, draws the process agents follow on a ticket and where
 each ticket is in it. To change one, open a stage and press **Edit** (or `E`). Staple's own
 flow is protected: **Duplicate to edit** makes a copy that is yours.
+[Agent flows](flows.md) builds one and follows a ticket through it.
 
 - Add a stage from the row over the diagram, by dragging it or pressing it, and draw a line
   from a stage's handle to where its outcome goes. Everything has a field in the panel too.

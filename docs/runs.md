@@ -279,3 +279,4 @@ produce sync like any other.
 - [How an agent works a ticket](working-a-ticket.md): what each session does.
 - [Milestones and goals](milestones.md): write the criteria a goal run works toward.
 - [Handoff and resume](handoff.md): when a session dies mid-ticket.
+- [Agent flows](flows.md): the steps and gates each session is held to.

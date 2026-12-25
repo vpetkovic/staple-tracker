@@ -486,7 +486,7 @@ import and title or brief edits do not.
 
 ### Agent flows
 
-A flow is the process an agent follows on a ticket. A ticket follows the nearest published
+Guide: [Agent flows](flows.md). A flow is the process an agent follows on a ticket. A ticket follows the nearest published
 one: its own, its parents' (nearest first), its milestone's, its task type's, the
 workspace's, else Staple's own, which describes how Staple works without one. Milestones,
 horizons and ideas follow none.

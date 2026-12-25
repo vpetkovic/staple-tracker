@@ -277,6 +277,8 @@ tokens and cost, which is the CLI's
 
 ## Agent flows
 
+Guide: [Agent flows](flows.md).
+
 | Tool | What it does | CLI | Writes |
 |---|---|---|---|
 | `flow_read` | The flows of a workspace. `action`: `list`, `show`, `resolve` (the flow a ticket follows and, once claimed, its stage, round and history), `versions`, `version`, `compare`, `moves` (the active tickets a publish could move), `test` (what the draft would have done with finished tickets, with `tickets` or `since`) | `staple flow list`, `show`, `versions`, `diff`, `moves`, `test` | no |

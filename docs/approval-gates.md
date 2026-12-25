@@ -140,6 +140,25 @@ current `owner` and `expected_requested_at` to `gate_task`.
 Approving that gate ends the cycle. A new gate can go on the same epic any time
 later, for the next review.
 
+## A gate, or a stage of a flow
+
+Both have you decide, about different things.
+
+| | An approval gate | A person's stage in a [flow](flows.md) |
+|---|---|---|
+| Holds | The tickets under an epic, and the epic's close | One ticket, at one step of its process |
+| Who puts it there | You or an agent, once, with `staple gate` | The flow, for every ticket that reaches the stage |
+| Status | `awaiting_approval` | `in_review`, or your workspace's first review status |
+| You answer with | `staple approve`, `staple request-changes` | `staple flow record APP-12 approve --person`, or `send_back` with a note |
+| In the Inbox | With the other gates | First, under **At your stage** |
+
+What you answer on a flow is an outcome, called what the flow calls it. `staple approve` and
+`staple request-changes` record it too, with `--person`, where the stage has one way to pass a ticket and one
+to send it back. An agent can neither record a person's outcome nor claim the ticket while it waits.
+
+A ticket on a flow takes no gate, because its flow already says who approves it. `staple gate` refuses and
+points to the outcome. An epic above it can still have one.
+
 ## Good to know
 
 - Only `gate`, `approve` and `request-changes` move a ticket into or out of
@@ -153,4 +172,5 @@ later, for the next review.
 
 - [Epics and dependencies](epics-and-dependencies.md): blocks, statuses and what is ready.
 - [The pickup queue](queue.md): set the order agents take work in.
+- [Agent flows](flows.md): have every ticket wait for you at a step you choose.
 - [Autopilot runs](runs.md): let an agent work an epic until your review is needed.

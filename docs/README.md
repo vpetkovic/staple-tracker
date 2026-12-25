@@ -66,6 +66,7 @@ the reference pages at the end are for looking things up.
 | [The pickup queue](queue.md) | Set the order agents take work in |
 | [Milestones and goals](milestones.md) | Put a date and a goal on work from several epics, and track it |
 | [Planning](plan.md) | Capture ideas, shape them into plans, schedule them on horizons and scaffold the epic and its tasks |
+| [Agent flows](flows.md) | Set the steps every agent follows on a ticket, the gates between them and where you decide |
 | [Autopilot runs](runs.md) | Let one agent work a scope ticket after ticket, within a budget |
 
 ## Across machines and repositories
