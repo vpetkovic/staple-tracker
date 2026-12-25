@@ -16,8 +16,8 @@
  * without a DOM. The width itself is `rail-mode.ts`'s.
  */
 import type { LucideIcon } from "lucide-react";
-import { BatteryMedium, Bot, Box, ChartNoAxesColumn, Gauge, GitFork, Inbox, LayoutGrid, Layers, Lightbulb, ListOrdered, Milestone } from "lucide-react";
-import { FOOT_VIEWS, TOP_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, isMachineView, isTopView, type ViewName } from "@/lib/session";
+import { BatteryMedium, Bot, Box, ChartNoAxesColumn, Gauge, GitFork, Inbox, LayoutGrid, Layers, Lightbulb, ListOrdered, Milestone, Workflow } from "lucide-react";
+import { FOOT_VIEWS, TOP_VIEWS, UNLISTED_VIEWS, VIEWS, VIEW_LABELS, WORKSPACE_FOOT_VIEWS, isMachineView, isTopView, type ViewName } from "@/lib/session";
 import { WORK_VIEWS, viewLabelFor } from "@/lib/unified-views";
 
 export interface NavItem {
@@ -56,6 +56,7 @@ const ICONS: Record<ViewName, LucideIcon> = {
   graph: GitFork,
   milestones: Milestone,
   plan: Lightbulb,
+  flows: Workflow,
   analytics: ChartNoAxesColumn,
   calibration: Gauge,
   budget: BatteryMedium,
@@ -87,20 +88,21 @@ function item(view: ViewName): NavItem {
  *            registry and the rail must not keep a second copy of it.
  *   machine  the machine's views, at the foot of the rail with Integrations and Settings:
  *            the provider budget is this computer's and reads the same whichever workspace
- *            is chosen, so filing it among the workspace's views would say otherwise.
+ *            is chosen, so filing it among the workspace's views would say otherwise. Flows is
+ *            listed under them and is the workspace's (`WORKSPACE_FOOT_VIEWS`).
  */
 export const NAV_GROUPS: readonly NavGroup[] = [
   { id: "top", label: "", items: TOP_VIEWS.map(item) },
   {
     id: "views",
     label: "Views",
-    items: VIEWS.filter((view) => !isTopView(view) && !isMachineView(view) && !UNLISTED_VIEWS.includes(view)).map(item),
+    items: VIEWS.filter((view) => !isTopView(view) && !isMachineView(view) && !UNLISTED_VIEWS.includes(view) && !WORKSPACE_FOOT_VIEWS.includes(view)).map(item),
   },
   {
     id: "machine",
     // The same words Settings uses for its computer-wide half.
     label: "This computer",
-    items: VIEWS.filter((view) => isMachineView(view) && !FOOT_VIEWS.includes(view)).map(item),
+    items: [...VIEWS.filter((view) => isMachineView(view) && !FOOT_VIEWS.includes(view)), ...WORKSPACE_FOOT_VIEWS].map(item),
   },
   // Under Integrations, at the very foot: what reads every workspace on this computer.
   { id: "foot", label: "", items: FOOT_VIEWS.map(item) },

@@ -111,6 +111,7 @@ describe("the narrow rail", () => {
       "Plan",
       "Workspaces",
       "Usage",
+      "Flows",
       "Integrations",
       "Analytics",
       "Settings",

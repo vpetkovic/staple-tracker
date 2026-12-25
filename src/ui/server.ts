@@ -8,6 +8,8 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
+import { allowRound, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
+import { flowsWaiting, flowTickets, flowTrail } from "../core/flow-tickets.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { primeReviewContext } from "../core/coordination/review-tasks.js";
@@ -48,7 +50,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileS
 import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
-import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
+import { Hub, describeAbsentRow, isAbsentRow, notifyHubResolvedSafe, type WorkspaceEntry } from "../core/hub.js";
 import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
@@ -1373,6 +1375,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
     new IntegrationOperations(null, { factories: options.discoveryFactories }), integrationWorkspaces,
   ));
   const integrationStores = new Map<string, WorkspaceStore>();
+  /** Who records what came of a stage: the page's person under their own name, or the agent the body names. */
+  function stageRecorder(store: WorkspaceStore, body: Record<string, unknown>): OutcomeRecorder {
+    const { person } = pageDecision(body);
+    const actor = person ? personActor(body.actor === "ui" ? {} : body) : bodyActor(body);
+    return { actor, person, operations: () => new IntegrationOperations(store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }) };
+  }
   function integrationWorkspaces(): Array<{ slug: string; store: WorkspaceStore }> {
     if (options.hub) return allHandles().map((h) => ({ slug: h.slug, store: h.store }));
     const current = handleFor();
@@ -3031,6 +3039,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/retract" ||
           /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
           url.pathname === "/api/flow/write" ||
+          url.pathname === "/api/flow/record" ||
+          url.pathname === "/api/flow/allow-round" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -7620,6 +7630,55 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const { store } = handleFor(ws as string | undefined);
         const by = person === true ? { actor: personActor({ actor }), person: { via: "flows" } } : { actor: bodyActor({ actor }) };
         json(res, 200, writeFlows(store, command, by));
+        return;
+      }
+
+      /**
+       * `GET /api/flow/tickets?flow=&since=`: the tickets on a flow, each with who has to act
+       * next. `since` adds the ones finished from then on (`core/flow-tickets.ts`).
+       */
+      if (url.pathname === "/api/flow/tickets") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        const since = url.searchParams.get("since") ?? undefined;
+        if (since !== undefined && Number.isNaN(Date.parse(since))) throw new StapleError("validation", "since is a date and time.", { field: "since" });
+        json(res, 200, { tickets: flowTickets(store, { flowId: url.searchParams.get("flow") || undefined, ...(since ? { finishedSince: new Date(since).toISOString() } : {}) }) });
+        return;
+      }
+
+      /** `GET /api/flow/trail?ref=`: what happened to a ticket in its flow, and what comes next. `trail` is null on no flow. */
+      if (url.pathname === "/api/flow/trail") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        json(res, 200, { trail: flowTrail(store, url.searchParams.get("ref")?.trim() ?? "") });
+        return;
+      }
+
+      /** `GET /api/flows/waiting`: how many tickets wait on a person, by workspace and flow. The rail's mark. */
+      if (url.pathname === "/api/flows/waiting") {
+        const wanted = url.searchParams.get("ws") || undefined;
+        const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        json(res, 200, { workspaces: targets.map(({ slug, store }) => ({ workspace: slug, flows: flowsWaiting(store) })) });
+        return;
+      }
+
+      /**
+       * What came of a stage, by whoever the body says decided it, a person as on every write of the
+       * page: `POST /api/flow/record { ws?, ref, outcome, note?, allowRound?, stateVersion }`, and
+       * `POST /api/flow/allow-round { ws?, ref, note? }`.
+       */
+      if (url.pathname === "/api/flow/record" || url.pathname === "/api/flow/allow-round") {
+        const body = await readBody(req);
+        const { store } = handleFor(body.ws as string | undefined);
+        const by = stageRecorder(store, body);
+        const ref = bodyText(body, "ref");
+        const note = typeof body.note === "string" ? body.note : null;
+        if (url.pathname === "/api/flow/allow-round") {
+          json(res, 200, allowRound(store, ref, by, note));
+          return;
+        }
+        if (typeof body.stateVersion !== "number") throw new StapleError("validation", "Say where you read the ticket: its stateVersion.", { field: "stateVersion" });
+        const { issue, outcome } = await recordOutcome(store, ref, { outcome: bodyText(body, "outcome"), note, stateVersion: body.stateVersion, allowRound: body.allowRound === true }, by);
+        if (store.isResolvedStatus(issue.status)) notifyHubResolvedSafe(store.slug, issue.identifier);
+        json(res, 200, outcome);
         return;
       }
 

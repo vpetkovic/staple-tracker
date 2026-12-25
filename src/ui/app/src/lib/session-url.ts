@@ -40,6 +40,7 @@ export const VIEW_SLUGS: Record<ViewName, string> = {
   graph: "graph",
   milestones: "milestones",
   plan: "plan",
+  flows: "flows",
   analytics: "analytics",
   calibration: "estimate-accuracy",
   budget: "budget",
@@ -60,6 +61,11 @@ export const URL_PARAMS = { ws: "ws", view: "view", text: "q", done: "done", foc
 
 /** The Graph's own shareable layout parameter (views/graph/graph-share.ts). Kept only on the Graph. */
 export const GRAPH_PARAM = "graph";
+
+/** What the Flows page says of itself (lib/flows-place.ts): its workspace on All workspaces, the flow, and what is open. */
+export const FLOWS_PARAMS = { workspace: "workspace", flow: "flow", stage: "stage", ticket: "ticket" } as const;
+/** A version waiting on a person, named by a link from the Inbox. The page keeps it in the address. */
+const FLOW_PROPOSAL_PARAM = "proposal";
 
 /** Every filter dimension id the address can carry. */
 function dimensionIds(): string[] {
@@ -117,6 +123,7 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   const view = state.view === "plan" && options.planningEnabled === false ? "tree" : state.view;
   const url = new URL(href);
   const params = url.searchParams;
+  const before = params.get(URL_PARAMS.view);
   for (const key of [...Object.values(URL_PARAMS), ...dimensionIds()]) params.delete(key);
   /*
    * THE GRAPH IS TASKS › GRAPH while the unified workflow is on (resolved on, and only then): the
@@ -131,6 +138,8 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   // into every link and bookmark — and re-appear on the Graph from a stale address.
   if (view !== "graph") params.delete(GRAPH_PARAM);
   if (view !== "plan") params.delete("plan-lens");
+  // Leaving Flows takes its own along: `workspace` would narrow Analytics, which reads the same word.
+  if (view !== "flows" && viewFromSlug(before) === "flows") for (const key of [...Object.values(FLOWS_PARAMS), FLOW_PROPOSAL_PARAM]) params.delete(key);
   const extra = [...params.entries()];
   const next = new URLSearchParams();
   if (state.ws) next.set(URL_PARAMS.ws, state.ws);

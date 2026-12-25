@@ -178,8 +178,8 @@ describe("the phone's tab bar", () => {
   });
 
   it("puts every other view in the More sheet, the machine's apart, and Plan only with planning on", () => {
-    expect(moreSheetViews(true)).toEqual({ views: ["graph", "milestones", "plan"], machine: ["workspaces", "budget"], foot: ["analytics"] });
-    expect(moreSheetViews(false)).toEqual({ views: ["graph", "milestones"], machine: ["workspaces", "budget"], foot: ["analytics"] });
+    expect(moreSheetViews(true)).toEqual({ views: ["graph", "milestones", "plan", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
+    expect(moreSheetViews(false)).toEqual({ views: ["graph", "milestones", "flows"], machine: ["workspaces", "budget"], foot: ["analytics"] });
     // A page for one workspace leaves Workspaces out (lib/labs.ts `hiddenViews` says so).
     expect(moreSheetViews(true, new Set(["workspaces"])).machine).toEqual(["budget"]);
     // Estimates is reached through Analytics, so no list offers it.

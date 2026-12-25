@@ -2,6 +2,8 @@ import { useLayoutEffect, useState } from "react";
 import { useIsDesk } from "./use-media";
 
 const SLOT = "[data-top-bar-lens-slot]";
+/** After the page name of a page that chooses what it shows there, whatever the unified workflow says (Flows). */
+export const PAGE_SLOT = "[data-top-bar-page-slot]";
 
 /**
  * The top bar's lens slot (AppShell's `[data-top-bar-lens-slot]`), or null: the shell draws it only
@@ -12,17 +14,17 @@ const SLOT = "[data-top-bar-lens-slot]";
  * record's while the page is open), so the slot is looked up again whenever the shell's children
  * change; a slot kept from before would be a detached element and the control would vanish.
  */
-export function useTopBarLensSlot(): HTMLElement | null {
+export function useTopBarLensSlot(selector: string = SLOT): HTMLElement | null {
   const desk = useIsDesk();
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const find = () => setSlot(document.querySelector<HTMLElement>(SLOT));
+    const find = () => setSlot(document.querySelector<HTMLElement>(selector));
     find();
     const shell = document.querySelector("[data-shell]");
     if (!shell || typeof MutationObserver === "undefined") return;
     const observer = new MutationObserver(find);
     observer.observe(shell, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [desk]);
+  }, [desk, selector]);
   return slot;
 }

@@ -1,0 +1,271 @@
+/*
+ * A flow, at every size it is drawn: the diagram, the cue, the stepper, the trail and the gates.
+ *
+ * Colour says a ticket's state and nothing else: working is the in-progress blue, waiting on a person
+ * the in-review purple, blocked or refused the risk red. A stage's kind is its icon and an outcome's kind its line,
+ * so a flow with no tickets on it is drawn in greys.
+ */
+
+:where(.staple-flow, .staple-flow-cue, .staple-stepper, .staple-trail, .staple-flow-state) {
+  --flow-working: var(--status-task-in_progress);
+  --flow-working-text: var(--ds-blue-800);
+  --flow-you: var(--status-task-in_review);
+  --flow-pip: var(--ds-gray-700);
+}
+:where([data-state="working"]) { --flow-state: var(--flow-working); --flow-state-text: var(--flow-working-text); }
+:where([data-state="needs_you"]) { --flow-state: var(--flow-you); --flow-state-text: var(--flow-you); }
+:where([data-state="blocked"]) { --flow-state: var(--status-task-blocked); --flow-state-text: var(--plain-risk-fg); }
+:where([data-state="waiting"]) { --flow-state: var(--flow-pip); --flow-state-text: var(--text-tertiary); }
+:where([data-state="finished"]) { --flow-state: var(--status-task-done); --flow-state-text: var(--text-tertiary); }
+
+/* ── The diagram ───────────────────────────────────────────────────────────────────── */
+
+.staple-flow {
+  --flow-line: var(--ds-gray-600);
+  position: relative;
+  overflow: hidden;
+  background: var(--card);
+}
+.staple-flow .react-flow {
+  background: transparent;
+  --xy-background-pattern-dots-color: var(--border-strong);
+}
+.staple-flow .react-flow__background { background: transparent; }
+.staple-flow .react-flow__node { cursor: inherit; }
+.staple-flow .react-flow__handle { visibility: hidden; pointer-events: none; }
+.staple-flow .react-flow__attribution { display: none; }
+.staple-flow .react-flow__edge { pointer-events: none; }
+
+.staple-flow-way path { fill: none; stroke: var(--flow-line); stroke-width: 1.5; }
+.staple-flow-way[data-line="back"] path { stroke-dasharray: 5 4; }
+.staple-flow-way[data-line="exit"] path { stroke-dasharray: 1.5 4; stroke-linecap: round; }
+.staple-flow-way[data-strength="lit"] path { stroke: var(--foreground); stroke-width: 1.75; }
+.staple-flow-way[data-strength="dim"] path { stroke: var(--border-strong); }
+.staple-flow-way path.staple-flow-way-under { stroke: var(--card); stroke-width: 4; stroke-dasharray: none; }
+.staple-flow-arrow { fill: none; stroke: var(--flow-line); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.staple-flow-arrow[data-strength="lit"] { stroke: var(--foreground); }
+.staple-flow-arrow[data-strength="dim"] { stroke: var(--border-strong); }
+
+.staple-flow-label { display: flex; height: 16px; font-size: 11px; line-height: 16px; color: var(--text-tertiary); }
+.staple-flow-label[data-anchor="middle"] { justify-content: center; }
+/* Between two stages: the gap is 44px, so a longer word is set smaller before it is cut. */
+.staple-flow-label[data-tight="long"] { font-size: 10px; letter-spacing: -0.02em; }
+.staple-flow-label[data-tight] > span { padding: 0; }
+.staple-flow-label[data-anchor="end"] { justify-content: flex-end; }
+.staple-flow-label > span { overflow: hidden; padding: 0 2px; background: var(--card); text-overflow: ellipsis; white-space: nowrap; }
+[data-strength="lit"] .staple-flow-label { color: var(--foreground); font-weight: 500; }
+
+.staple-flow-stage {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  text-align: left;
+  /* The canvas lets a press through to what it moves; what is on a stage takes it back. */
+  pointer-events: all;
+}
+.staple-flow-stage[data-selected] { border-color: var(--foreground); box-shadow: 0 0 0 1px var(--foreground); }
+.staple-flow-stage[data-tone="working"] { border-color: var(--flow-working); box-shadow: 0 0 0 1px var(--flow-working); }
+.staple-flow-stage[data-tone="needs_you"] { border-color: var(--flow-you); box-shadow: 0 0 0 1px var(--flow-you); }
+.staple-flow-stage[data-tone="blocked"] { border-color: var(--status-task-blocked); box-shadow: 0 0 0 1px var(--status-task-blocked); }
+.staple-flow-stage[data-tone="waiting"] { border-color: var(--text-secondary); box-shadow: 0 0 0 1px var(--text-secondary); }
+.staple-flow-stage-button { position: absolute; inset: -1px; min-height: 0; border-radius: 8px; cursor: pointer; }
+.staple-flow-stage-button:hover { background: var(--surface-hover); }
+.staple-flow-stage-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.staple-flow-stage-head { display: flex; height: 24px; align-items: center; gap: 8px; }
+.staple-flow-kind {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
+.staple-flow-kind svg { width: 14px; height: 14px; }
+.staple-flow-stage-name { min-width: 0; flex: 1; overflow: hidden; color: var(--foreground); font-size: 13px; font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.staple-flow-count { display: inline-flex; align-items: center; gap: 5px; color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+.staple-flow-count[data-waiting] { color: var(--flow-you); font-weight: 500; }
+.staple-flow-count[data-waiting]::before { width: 6px; height: 6px; border-radius: 50%; background: var(--flow-you); content: ""; forced-color-adjust: none; }
+.staple-flow-stage-line { display: flex; height: 16px; align-items: center; gap: 4px; margin: 6px 0 0; color: var(--text-tertiary); font-size: 11px; line-height: 16px; }
+.staple-flow-stage-line svg { width: 12px; height: 12px; flex-shrink: 0; }
+.staple-flow-stage-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staple-flow-stage > :is(.staple-flow-stage-head, .staple-flow-stage-line, .staple-flow-tokens) { position: relative; pointer-events: none; }
+.staple-flow-stage[data-dim] > :is(.staple-flow-stage-head, .staple-flow-stage-line) { opacity: 0.55; }
+
+.staple-flow-tokens { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border); list-style: none; }
+.staple-flow-tokens li { max-width: 100%; height: 20px; }
+.staple-flow-token {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  height: 20px;
+  min-height: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--foreground);
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: all;
+  white-space: nowrap;
+}
+.staple-flow-token > span:not(.staple-flow-token-dot) { color: var(--text-tertiary); }
+.staple-flow-token-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--flow-state); forced-color-adjust: none; }
+.staple-flow-token:hover { border-color: var(--border-strong); background: var(--surface-active); }
+.staple-flow-token:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+.staple-flow-token[data-dim] { opacity: 0.45; }
+.staple-flow-token[aria-pressed="true"] { border-color: var(--foreground); background: var(--foreground); color: var(--background); }
+.staple-flow-token[aria-pressed="true"] > span:not(.staple-flow-token-dot) { color: inherit; opacity: 0.7; }
+.staple-flow-more { display: flex; align-items: center; padding-left: 8px; color: var(--text-tertiary); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.staple-flow-terminal { display: flex; flex-direction: column; align-items: center; color: var(--text-tertiary); }
+.staple-flow-terminal[data-dim] { opacity: 0.55; }
+.staple-flow-terminal-mark { display: grid; width: 28px; height: 28px; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; background: var(--surface-raised); }
+.staple-flow-terminal-mark svg { width: 14px; height: 14px; }
+.staple-flow-terminal-name { margin-top: 4px; font-size: 11px; line-height: 16px; white-space: nowrap; }
+
+.staple-flow-zoom { position: absolute; bottom: 12px; left: 12px; z-index: 5; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.staple-flow-zoom button { display: grid; width: 28px; height: 28px; min-height: 0; place-items: center; color: var(--text-secondary); cursor: pointer; }
+.staple-flow-zoom button + button { border-top: 1px solid var(--border); }
+.staple-flow-zoom button:hover { background: var(--surface-hover); color: var(--foreground); }
+.staple-flow-zoom button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.staple-flow-zoom svg { width: 14px; height: 14px; }
+.staple-flow-legend { position: absolute; right: 12px; bottom: 12px; z-index: 5; display: flex; gap: 14px; margin: 0; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text-tertiary); font-size: 11px; line-height: 16px; list-style: none; }
+.staple-flow-legend li { display: flex; align-items: center; gap: 6px; }
+.staple-flow-legend line { stroke: var(--flow-line); stroke-width: 1.5; }
+.staple-flow-legend [data-line="back"] line { stroke-dasharray: 5 4; }
+.staple-flow-legend [data-line="exit"] line { stroke-dasharray: 1.5 4; stroke-linecap: round; }
+
+/* ── The cue and the stepper ───────────────────────────────────────────────────────── */
+
+.staple-flow-cue { display: inline-flex; height: 20px; min-width: 0; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 12px; line-height: 16px; }
+.staple-flow-pips { display: inline-flex; flex-shrink: 0; align-items: center; gap: 3px; }
+.staple-flow-pips > span, .staple-stepper-pip { box-sizing: border-box; width: 5px; height: 5px; border-radius: 50%; forced-color-adjust: none; }
+.staple-flow-pips [data-pip="passed"], [data-pip="passed"] > .staple-stepper-pip { background: var(--flow-pip); }
+.staple-flow-pips [data-pip="ahead"], [data-pip="ahead"] > .staple-stepper-pip { border: 1px solid var(--flow-pip); }
+.staple-flow-pips [data-pip="at"], [data-pip="at"] > .staple-stepper-pip { width: 7px; height: 7px; background: var(--flow-state); }
+:is(.staple-flow-cue, .staple-stepper)[data-state="waiting"] [data-pip="at"]:is(span), .staple-stepper[data-state="waiting"] [data-pip="at"] > .staple-stepper-pip { border: 1.5px solid var(--foreground); background: transparent; }
+:is(.staple-flow-cue)[data-state="needs_you"] [data-pip="at"], .staple-stepper[data-state="needs_you"] [data-pip="at"] > .staple-stepper-pip { box-shadow: 0 0 0 2px color-mix(in srgb, var(--flow-you) 30%, transparent); }
+.staple-flow-cue-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staple-flow-cue[data-state="needs_you"] .staple-flow-cue-name { color: var(--flow-you); font-weight: 500; }
+.staple-flow-round { display: inline-flex; height: 16px; flex-shrink: 0; align-items: center; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.staple-flow-round[data-at-cap] { border-color: var(--plain-tight-border); color: var(--plain-tight-fg); }
+.staple-flow-older { flex-shrink: 0; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+
+.staple-stepper { display: flex; margin: 0; padding: 0; list-style: none; }
+.staple-stepper > li { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 6px; color: var(--text-tertiary); font-size: 12px; line-height: 16px; }
+.staple-stepper > [data-pip="at"] .staple-stepper-name { color: var(--foreground); font-weight: 500; }
+.staple-stepper-note { margin-left: 6px; color: var(--text-tertiary); font-weight: 400; }
+.staple-stepper[data-state="needs_you"] > [data-pip="at"] .staple-stepper-note { color: var(--flow-you); }
+.staple-stepper[data-upright] { flex-direction: column; }
+.staple-stepper[data-upright] > li { position: relative; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; align-items: center; gap: 0 10px; padding: 5px 0; font-size: 13px; line-height: 20px; }
+.staple-stepper[data-upright] > li:not(:last-child)::before { position: absolute; top: 15px; bottom: -15px; left: 5.5px; width: 1px; background: var(--border-strong); content: ""; }
+.staple-stepper[data-upright] .staple-stepper-pip { position: relative; z-index: 1; width: 9px; height: 9px; justify-self: center; }
+.staple-stepper[data-upright] [data-pip="ahead"] > .staple-stepper-pip { background: var(--card); }
+.staple-stepper[data-upright] [data-pip="at"] > .staple-stepper-pip { width: 11px; height: 11px; }
+.staple-stepper-kind { display: inline-flex; align-items: center; gap: 4px; color: var(--text-tertiary); font-size: 11px; }
+.staple-stepper-kind svg { width: 12px; height: 12px; }
+.staple-stepper-open { grid-column: 2 / -1; padding: 4px 0 2px; }
+
+/* ── Gates ─────────────────────────────────────────────────────────────────────────── */
+
+.staple-gates { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.staple-gates > li { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 18px; }
+.staple-gates svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 2px; color: var(--text-tertiary); }
+.staple-gates [data-mark="met"] svg { color: var(--plain-ok-fg); }
+.staple-gates [data-mark="refused"] svg { color: var(--plain-risk-fg); }
+.staple-gates [data-mark="unverified"] svg { color: var(--plain-tight-fg); }
+.staple-gate-name { color: var(--foreground); }
+.staple-gate-detail { display: block; color: var(--text-tertiary); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.staple-gates[data-inline] { flex-flow: row wrap; gap: 2px 14px; margin-top: 6px; }
+.staple-gates[data-inline] > li { gap: 5px; font-size: 12px; line-height: 18px; }
+.staple-gates[data-inline] .staple-gate-name { color: var(--text-secondary); }
+
+/* ── The trail ─────────────────────────────────────────────────────────────────────── */
+
+.staple-outcome { display: inline-flex; height: 18px; flex-shrink: 0; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-secondary); font-size: 11px; font-weight: 500; line-height: 16px; white-space: nowrap; }
+.staple-outcome svg { width: 11px; height: 11px; }
+.staple-outcome[data-tone="ok"] { border-color: var(--plain-ok-border); background: var(--plain-ok-bg); color: var(--plain-ok-fg); }
+.staple-outcome[data-tone="back"] { border-color: var(--plain-tight-border); background: var(--plain-tight-bg); color: var(--plain-tight-fg); }
+.staple-outcome[data-tone="refused"] { border-color: var(--plain-risk-border); background: var(--plain-risk-bg); color: var(--plain-risk-fg); }
+.staple-outcome[data-tone="working"] { border-color: color-mix(in srgb, var(--flow-working) 40%, transparent); background: color-mix(in srgb, var(--flow-working) 12%, transparent); color: var(--flow-working-text); }
+.staple-outcome[data-tone="you"] { border-color: color-mix(in srgb, var(--flow-you) 40%, transparent); background: color-mix(in srgb, var(--flow-you) 12%, transparent); color: var(--flow-you); }
+
+.staple-trail { display: flex; flex-direction: column; gap: 14px; }
+.staple-trail-round { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: var(--text-tertiary); font-size: 11px; font-weight: 500; letter-spacing: 0.04em; line-height: 16px; text-transform: uppercase; }
+.staple-trail-round::after { height: 1px; flex: 1; background: var(--border); content: ""; }
+.staple-trail-cap { font-weight: 400; letter-spacing: 0; text-transform: none; }
+.staple-trail ol { margin: 0; padding: 0; list-style: none; }
+.staple-step { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 0 10px; padding-bottom: 16px; font-size: 13px; line-height: 18px; }
+.staple-step:last-child { padding-bottom: 0; }
+.staple-step:not(:last-child)::before { position: absolute; top: 26px; bottom: 2px; left: 12px; width: 1px; background: var(--border); content: ""; }
+.staple-step-mark { display: grid; width: 24px; height: 24px; place-items: center; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-sunken); color: var(--text-secondary); }
+.staple-step-mark svg { width: 14px; height: 14px; }
+.staple-step-mark[data-tone="refused"] { border-color: var(--plain-risk-border); background: var(--plain-risk-bg); color: var(--plain-risk-fg); }
+.staple-step-mark[data-tone="working"] { border-color: color-mix(in srgb, var(--flow-working) 50%, transparent); background: color-mix(in srgb, var(--flow-working) 12%, transparent); color: var(--flow-working-text); }
+.staple-step-mark[data-tone="you"] { border-color: color-mix(in srgb, var(--flow-you) 50%, transparent); background: color-mix(in srgb, var(--flow-you) 12%, transparent); color: var(--flow-you); }
+.staple-step-head { display: flex; min-height: 24px; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.staple-step-name { font-weight: 500; }
+.staple-step-time { margin-left: auto; color: var(--text-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.staple-step-who { margin: 0; color: var(--text-tertiary); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+.staple-step-note { margin: 6px 0 0; color: var(--text-secondary); overflow-wrap: anywhere; white-space: pre-line; }
+.staple-step-note code { font-family: var(--font-mono); font-size: 12px; }
+.staple-step[data-step="now"] .staple-gates { margin-top: 8px; }
+.staple-refusal { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--plain-risk-border); border-radius: 8px; background: var(--plain-risk-bg); color: var(--plain-risk-fg); font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
+.staple-refusal strong { font-weight: 600; }
+.staple-refusal p { margin: 2px 0 0; }
+.staple-findings { margin: 8px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; list-style: none; }
+.staple-findings li { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 7px 10px; font-size: 12px; line-height: 17px; }
+.staple-findings li + li { border-top: 1px solid var(--border); }
+.staple-findings li > span:first-child { overflow-wrap: anywhere; }
+.staple-finding-now { display: block; color: var(--text-tertiary); }
+
+@media (pointer: coarse) {
+  :is(.staple-flow-zoom button, .staple-flow-token) { position: relative; }
+  .staple-flow-token::before { position: absolute; inset: -2px -6px; content: ""; }
+}
+@media (forced-colors: active) {
+  .staple-flow-stage[data-selected], .staple-flow-stage[data-tone] { outline: 2px solid Highlight; }
+  .staple-flow-way[data-strength="lit"] path { stroke: Highlight; }
+}
+
+/* ── The page: its ticket list and the panel beside it ─────────────────────────────── */
+
+.staple-flow-table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; }
+.staple-flow-table thead th { position: sticky; top: 0; z-index: 3; height: 28px; padding: 0 12px 0 0; border-bottom: 1px solid var(--border); background: var(--card); color: var(--text-tertiary); font-size: 12px; font-weight: 400; text-align: left; }
+.staple-flow-table [data-col="stage"] { width: 156px; }
+.staple-flow-table [data-col="pr"] { width: 116px; }
+.staple-flow-table [data-col="holder"] { width: 136px; }
+.staple-flow-table [data-col="time"] { width: 84px; padding-right: var(--page-pad-x); color: var(--text-tertiary); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.staple-flow-table :is(thead th, td):first-child { padding-left: var(--page-pad-x); }
+.staple-flow-group th { position: sticky; top: 28px; z-index: 2; padding: 0; border-bottom: 1px solid var(--border); background: var(--card); font-weight: inherit; text-align: left; }
+.staple-flow-row { cursor: pointer; }
+.staple-flow-row td { height: 36px; padding: 0 12px 0 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.staple-flow-row td[data-col="time"] { font-size: 12px; }
+.staple-flow-row:hover { background: var(--surface-hover); }
+.staple-flow-row[aria-selected="true"] { background: var(--surface-selected); }
+tr.staple-flow-row:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+
+/* The columns go as the list narrows (`columnsAt`): the pull request, then the holder's name, then the holder and the stage's. */
+.staple-flow-table[data-tight] [data-col="stage"] { width: 140px; }
+.staple-flow-table[data-tight] [data-col="holder"] { width: 48px; }
+.staple-flow-table[data-tight="most"] [data-col="stage"] { width: 104px; }
+
+.staple-flow-panel { width: 384px; max-width: 100%; flex-shrink: 0; }
+/* No room beside the diagram: the panel lies over the page's right side until it is closed. */
+.staple-flow-panel[data-over] { position: absolute; inset: 0 0 0 auto; z-index: 20; box-shadow: -12px 0 32px rgb(0 0 0 / 0.16); }
+@media (prefers-reduced-motion: no-preference) {
+  .staple-flow-panel { animation: staple-flow-panel-in var(--motion-duration-fast, 160ms) var(--motion-ease-out, ease-out); }
+}
+@keyframes staple-flow-panel-in { from { opacity: 0; transform: translateX(16px); } }

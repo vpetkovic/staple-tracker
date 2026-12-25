@@ -29,7 +29,7 @@ import { recordPageState } from "./record-page";
  * preference. What the user sees is `VIEW_LABELS` — the tree view is called "Tasks"
  * everywhere a human reads it.
  */
-export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "calibration", "workspaces", "budget", "analytics"] as const;
+export const VIEWS = ["tree", "queue", "attention", "autopilot", "graph", "milestones", "plan", "flows", "calibration", "workspaces", "budget", "analytics"] as const;
 export type ViewName = (typeof VIEWS)[number];
 
 /**
@@ -57,6 +57,8 @@ export const VIEW_LABELS: Record<ViewName, string> = {
   graph: "Graph",
   milestones: "Milestones",
   plan: "Plan",
+  // How a ticket moves through the workspace's stages, and the tickets on their way (views/flows).
+  flows: "Flows",
   // What the work delivered and what it cost (views/analytics): capacity, delivery, speed,
   // reliability, and the return on AI spend as a lens of the same page.
   analytics: "Analytics",
@@ -76,6 +78,12 @@ export const VIEW_LABELS: Record<ViewName, string> = {
  * apart from the workspace's views.
  */
 export const MACHINE_VIEWS: readonly ViewName[] = ["workspaces", "budget", "analytics"];
+
+/**
+ * A workspace's view that the rail lists at its foot, under Usage. It is not about the computer: the
+ * head keeps its tone, the top bar names the workspace, and a phone lists it with the workspace's pages.
+ */
+export const WORKSPACE_FOOT_VIEWS: readonly ViewName[] = ["flows"];
 
 /**
  * Views only a page for every workspace has. Workspaces is the list a page for all of them
@@ -152,6 +160,7 @@ const VIEW_CONTROLS: Record<ViewName, ViewControls> = {
   graph: { arrange: false, filter: true, done: false },
   milestones: { arrange: false, filter: false, done: true },
   plan: { arrange: false, filter: false, done: false },
+  flows: { arrange: false, filter: false, done: false },
   analytics: { arrange: false, filter: false, done: false },
   queue: { arrange: false, filter: false, done: false },
   attention: { arrange: false, filter: false, done: false },

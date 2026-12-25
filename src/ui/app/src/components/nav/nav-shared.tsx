@@ -10,6 +10,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { integrationRead } from "@/lib/api";
+import { useFlowsAttention } from "@/lib/flows-waiting";
 import { projectsForWorkspace } from "@/lib/projects";
 import { useSession, useSessionNav } from "@/lib/session";
 import { attentionWorkspaces, attentionWords, useWorkspaceList, type ListedWorkspace } from "@/lib/workspace-list";
@@ -292,6 +293,19 @@ export function WorkspaceAttentionMark({ attention, words = false, className }: 
       <WarnDot />
       <span aria-hidden>{words ? attention.words : attention.count}</span>
       <span className="sr-only">, {attention.words}</span>
+    </span>
+  );
+}
+
+/** Flows' mark, on the rail and in the More sheet: the purple dot and how many tickets wait on a person. Nothing at none. */
+export function FlowsWaitingMark({ className }: { className?: string }) {
+  const { count, words } = useFlowsAttention();
+  if (words === null) return null;
+  return (
+    <span data-flows-waiting={count} data-nav-mark className={cn(MARK_CLASS, className)}>
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-[var(--status-task-in_review)] forced-color-adjust-none" />
+      <span aria-hidden>{count}</span>
+      <span className="sr-only">, {words}</span>
     </span>
   );
 }

@@ -285,8 +285,8 @@ describe("the phone with the unified workflow on", () => {
     const markup = sheet({}, started);
     const views = [...markup.matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1]);
     // One workspace's page: Workspaces is the page for every workspace's (`ALL_WORKSPACES_VIEWS`).
-    expect(views).toEqual(["plan", "milestones", "budget", "analytics"]);
-    expect([...sheet(HUB).matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1])).toEqual(["plan", "milestones", "workspaces", "budget", "analytics"]);
+    expect(views).toEqual(["plan", "milestones", "flows", "budget", "analytics"]);
+    expect([...sheet(HUB).matchAll(/data-more-view="([^"]+)"/g)].map((match) => match[1])).toEqual(["plan", "milestones", "flows", "workspaces", "budget", "analytics"]);
     expect(markup).toMatch(/data-more-view="plan"[\s\S]*?Features<\/span>/);
     expect(markup.match(/data-more-feature=/g)).toHaveLength(3);
     // A sheet row shows the whole title, cut by CSS, never at a colon.

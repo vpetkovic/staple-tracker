@@ -50,7 +50,7 @@ export interface MovedTicket {
 type StageName = { readonly id: string; readonly name: string };
 
 /** The stages a ticket can be at: all but where a claim enters and where it is finished. */
-const stagesOf = (flow: Flow | null): StageName[] =>
+export const stagesOf = (flow: Flow | null): StageName[] =>
   (flow?.stages ?? []).filter((stage) => stageRole(stage) === undefined).map(({ id, name }) => ({ id, name }));
 
 /** Every ticket `trial` could take once it is published: those on its flow at another version, and those that would follow it. */

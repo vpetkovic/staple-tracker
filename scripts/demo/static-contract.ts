@@ -27,6 +27,8 @@ export function demoReadKey(path: string, body?: {action?: unknown; ref?: unknow
     if (consumers) params.set('for', consumers);
   }
   if (url.pathname === '/api/flow-gates/check') selectors.push('blocks');
+  // `since` is the reader's own midnight: the demo has nothing finished on a flow to choose by it.
+  if (url.pathname.startsWith('/api/flow/') || url.pathname === '/api/flow') selectors.push('flow');
   for (const key of selectors) {
     const value = url.searchParams.get(key);
     if (value !== null) params.set(key, value);

@@ -83,7 +83,8 @@ import { FilterChips } from "@/components/filters/FilterChips";
 import { DoneToggle, Toolbar, doneLivesInTopBar } from "@/components/filters/Toolbar";
 import { NavRail } from "@/components/nav/NavRail";
 import { ViewTabBar } from "@/components/nav/ViewTabBar";
-import { WorkspaceSwitcher } from "@/components/nav/WorkspaceSwitcher";
+import { FlowsWorkspaceMenu } from "./nav/FlowsWorkspaceMenu";
+import { WorkspaceSwitcher, WorkspaceTile } from "@/components/nav/WorkspaceSwitcher";
 import { railKeyAction } from "@/components/nav/nav-model";
 import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
@@ -169,12 +170,15 @@ export function TopBar({
   // A feature's or a milestone's page (unified workflow): the crumb is the page it belongs to, the name is the record.
   const record = useRecordPage();
   const toggleLabel = railMode === "full" ? "Collapse navigation" : "Expand navigation";
-  const crumb = machine || railMode === "narrow";
+  // Flows belongs to a workspace and its row sits with the computer's: the bar always says which.
+  const flows = session.view === "flows";
+  const crumb = machine || flows || railMode === "narrow";
+  const sync = <CloudStrip report={cloud} hub={hubCloud} onSyncNow={onSyncNow} />;
   // The list the rail's mark already reads (one read per list version): is it empty?
   const listed = useWorkspaceList({ hub: session.mode === "hub", registryVersion: session.registryVersion });
   if (unified && record) return <RecordTopBar record={record} railMode={railMode} onToggleRail={onToggleRail} cloud={cloud} hubCloud={hubCloud} onSyncNow={onSyncNow} />;
   return (
-    <header data-top-bar className="flex h-topbar shrink-0 items-center gap-3 border-b px-page">
+    <header data-top-bar className={cn("flex h-topbar shrink-0 items-center gap-3 border-b px-page", flows && "@container/top-bar")}>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
@@ -203,16 +207,19 @@ export function TopBar({
             {/* "This computer" on it; the host's name on a page open from another device. */}
             {machineName(session.host)}
           </span>
-        ) : !crumb ? null : session.mode === "hub" ? (
-          <WorkspaceSwitcher variant="crumb" />
+        ) : !crumb ? null : flows && isAllWorkspaces(session) ? (
+          <FlowsWorkspaceMenu />
+        ) : session.mode === "hub" ? (
+          <WorkspaceSwitcher variant="crumb" tile={flows} />
         ) : (
           // One workspace, nothing to switch to: its name, as words, not a menu of one.
-          <span data-scope-name className="truncate text-body text-text-secondary">
+          <span data-scope-name className={cn("truncate text-body text-text-secondary", flows && "flex items-center gap-1.5 font-medium text-foreground")}>
+            {flows ? <WorkspaceTile workspace={currentWorkspace(session)} small /> : null}
             {scopeName(session)}
           </span>
         )}
         {crumb ? <ChevronRight aria-hidden className="size-4 shrink-0 text-text-tertiary" /> : null}
-        <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5")}>
+        <h1 className={cn("truncate text-heading font-semibold", crumb && "pl-0.5", flows && "shrink-0")}>
           {title}
           {/* The lens is part of the page's name for a screen reader; the lens control beside it shows it. */}
           {page.lens ? <span className="sr-only"> › {page.lens}</span> : null}
@@ -228,11 +235,13 @@ export function TopBar({
             {lenses ? <ShellLensControl lenses={lenses} /> : null}
           </div>
         ) : null}
+        {/* What the page is showing, chosen beside its name: Flows portals its flow picker in here. */}
+        {flows ? <div data-top-bar-page-slot className="ml-2 flex min-w-0 items-center gap-1.5 empty:hidden" /> : null}
         {/* A view behind an experiment wears its stage tag here, and only here. */}
         <ViewStageTag className="ml-1" />
       </div>
       {machine ? null : <SharedBadge slug={currentWorkspace(session)?.slug ?? ""} report={cloud} />}
-      {machine ? null : <CloudStrip report={cloud} hub={hubCloud} onSyncNow={onSyncNow} />}
+      {machine ? null : flows ? <div className="contents @max-[720px]/top-bar:hidden">{sync}</div> : sync}
       <div className="ml-auto flex shrink-0 items-center gap-2">
         {doneLivesInTopBar(controls) ? <DoneToggle /> : null}
         <button
@@ -250,6 +259,8 @@ export function TopBar({
             // named the same, with the shortcut in its tooltip-free accessible name.
             "w-control-md justify-center px-0 lg:w-[clamp(14rem,20vw,20rem)] lg:justify-start lg:pr-1.5 lg:pl-2.5",
             "text-body text-text-tertiary transition-colors hover:border-border-strong hover:text-text-secondary focus-ring",
+            // Flows has a flow, its tag and its menu beside its name: the field folds sooner.
+            flows && "@max-[1000px]/top-bar:w-control-md! @max-[1000px]/top-bar:justify-center! @max-[1000px]/top-bar:px-0! @max-[1000px]/top-bar:[&>:not(svg)]:hidden",
           )}
         >
           <Search aria-hidden className="size-4 shrink-0" />
@@ -273,7 +284,7 @@ export function TopBar({
               className="relative h-control-md gap-1.5 rounded-lg px-3 text-body pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
             >
               <Plus aria-hidden className="size-4" />
-              New task
+              {flows ? <span className="@max-[600px]/top-bar:sr-only">New task</span> : "New task"}
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom">
