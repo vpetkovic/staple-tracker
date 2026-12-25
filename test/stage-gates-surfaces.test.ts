@@ -100,8 +100,9 @@ describe("a ticket on a flow", () => {
     const shell = (session: string, ...args: string[]): Step => ({ args: cliNodeArgs([...args, "--ws", WS, "--json"]), env: env({ CLAUDE_CODE_SESSION_ID: session }) });
     const tool = (session: string | null, name: string, input: Json): Step => ({ args: mcpNodeArgs(), env: env(session ? { CLAUDE_CODE_SESSION_ID: session } : {}), call: { name, arguments: { ws: WS, ...input } } });
     /** Run the steps one after another under one agent program, and one that is new. */
-    async function agent(steps: Step[], name = "claude"): Promise<void> {
-      const { stdout, stderr } = await spawnAsync(process.execPath, [join(REPO_ROOT, "test/fixtures/fake-harness.mjs"), JSON.stringify(steps)], { cwd: home, env: env(), encoding: "utf8", argv0: name });
+    async function agent(steps: Step[], { name = "claude", meanwhile }: { name?: string; meanwhile?: () => Promise<void> } = {}): Promise<void> {
+      const program = () => spawnAsync(process.execPath, [join(REPO_ROOT, "test/fixtures/fake-harness.mjs"), JSON.stringify(steps)], { cwd: home, env: env(), encoding: "utf8", argv0: name });
+      const [{ stdout, stderr }] = await Promise.all([program(), meanwhile?.()]);
       expect(stdout, stderr).not.toBe("");
     }
     /** A step that ends when the test says so, for what happens to the ticket while the program runs on. */
@@ -134,10 +135,12 @@ describe("a ticket on a flow", () => {
     it("not one from the builder's shell after /clear gave it another id than its MCP server has", async () => {
       const ref = newRef();
       const [wait, go] = pause();
-      const building = agent([tool("at-startup", "checkout_task", { ref }), wait, shell("after-clear", ...reviewing(ref))]);
-      await vi.waitFor(() => toReview(ref, { CLAUDE_CODE_SESSION_ID: "at-startup" }), { timeout: 20_000, interval: 50 });
-      go();
-      await building;
+      await agent([tool("at-startup", "checkout_task", { ref }), wait, shell("after-clear", ...reviewing(ref))], {
+        meanwhile: async () => {
+          await vi.waitFor(() => toReview(ref, { CLAUDE_CODE_SESSION_ID: "at-startup" }), { timeout: 20_000, interval: 50 });
+          go();
+        },
+      });
       const { state, facts } = await independent(ref);
       const { builders, reviewers: [asked] } = facts as { builders: Json[]; reviewers: Array<{ reviews: Json[] }> };
       expect(asked!.reviews).toMatchObject([{ process: builders[0]!.process }]);
@@ -150,12 +153,15 @@ describe("a ticket on a flow", () => {
       const codex = (thread: string, session: string, ...args: string[]): Step => ({ ...shell("", ...args), env: env({ CODEX_THREAD_ID: thread, CODEX_SESSION_ID: session }) });
       const [first, go] = pause();
       const [second, goOn] = pause();
-      const working = agent([codex("root", "root", "checkout", ref), first, codex("child", "root", ...reviewing(ref)), second, codex("other", "other", ...reviewing(ref))], "codex");
-      await vi.waitFor(() => toReview(ref, { CODEX_THREAD_ID: "root", CODEX_SESSION_ID: "root" }, { sharedSession: true, provider: "openai" }), { timeout: 20_000, interval: 50 });
-      go();
-      await vi.waitFor(async () => expect((await independent(ref)).message).toMatch(/the session that did the work/), { timeout: 20_000, interval: 50 });
-      goOn();
-      await working;
+      await agent([codex("root", "root", "checkout", ref), first, codex("child", "root", ...reviewing(ref)), second, codex("other", "other", ...reviewing(ref))], {
+        name: "codex",
+        meanwhile: async () => {
+          await vi.waitFor(() => toReview(ref, { CODEX_THREAD_ID: "root", CODEX_SESSION_ID: "root" }, { sharedSession: true, provider: "openai" }), { timeout: 20_000, interval: 50 });
+          go();
+          await vi.waitFor(async () => expect((await independent(ref)).message).toMatch(/the session that did the work/), { timeout: 20_000, interval: 50 });
+          goOn();
+        },
+      });
       expect((await independent(ref)).state).toBe("met");
     }, 60_000);
 
