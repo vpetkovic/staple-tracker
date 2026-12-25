@@ -63,11 +63,14 @@ export function derivePlanMembers(db: DatabaseSync): Array<{ issueId: string; mi
     .sort((a, b) => (a.plan_rank ?? Number.MAX_SAFE_INTEGER) - (b.plan_rank ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
   const kindOf = new Map(records.map((record) => [record.id, record.kind]));
   // Delivery links only: research and proofs of concept linked to an idea are not its horizon's work.
-  // Every one in one read, each target's kind joined in (null for an issue this device lacks).
+  // Every one in one read, each target's kind joined in (null for an issue this device lacks, or a
+  // voided one). A voided idea's links, which another device may have made meanwhile, claim nothing.
   const linksOf = new Map<string, string[]>();
   const linkRows = stmt(
     db,
-    `SELECT l.idea_id, l.issue_id, i.kind FROM plan_links l LEFT JOIN issues i ON i.id = l.issue_id
+    `SELECT l.idea_id, l.issue_id, i.kind FROM plan_links l
+       JOIN issues a ON a.id = l.idea_id AND ${visibleSql(db, "a")}
+       LEFT JOIN issues i ON i.id = l.issue_id AND ${visibleSql(db, "i")}
       WHERE l.purpose = 'delivery' ORDER BY l.linked_at, l.issue_id`,
   ).all() as Array<{ idea_id: string; issue_id: string; kind: string | null }>;
   for (const link of linkRows) {

@@ -226,6 +226,38 @@ describe("horizons and epics", () => {
     expect(plan.removeHorizon(now, VP, PERSON).horizons.map((horizon) => horizon.name)).not.toContain("Now");
   });
 
+  it("counts no voided ticket an idea on the horizon links, in its members or before a gate", () => {
+    const now = horizonNamed("Now").id;
+    const right = idea("Right", { horizon: now });
+    const [wrong, late] = [task("Wrong"), task("Wrong too")];
+    plan.adopt(right.id, wrong.id, "alice");
+    expect(horizonNamed("Now").memberCount).toBe(1);
+    // Read before the next pull rebuilds the members, and after.
+    voidedElsewhere(wrong.id);
+    expect(horizonNamed("Now").memberCount).toBe(0);
+    const placed = () => store.db.prepare("SELECT issue_id FROM plan_members").all();
+    rebuildPlanMembers(store.db);
+    expect(placed()).toEqual([]);
+    store.milestones().addMember(now, late.id, {}, "alice");
+    voidedElsewhere(late.id);
+    expect(() => store.gateIssue(now, { owner: VP }, "alice")).toThrow(/no members and no children/);
+  });
+
+  it("reads the same on a voided idea's own page, and removing it writes to no voided record", () => {
+    const now = horizonNamed("Now").id;
+    const stands = idea("Right", { horizon: now });
+    const wrong = idea("Wrong", { horizon: now });
+    voidedElsewhere(wrong.id);
+    expect(plan.detail(wrong.id).horizon).toEqual(horizonNamed("Now"));
+    expect(plan.detail(wrong.id).horizon).toMatchObject({ ideaCount: 1 });
+    const row = () => store.db.prepare("SELECT plan_horizon_id, updated_at FROM issues WHERE id = ?").get(wrong.id);
+    const [was, seq] = [row(), store.listEvents(0, 10_000).at(-1)!.seq];
+    plan.removeHorizon(now, VP, PERSON);
+    expect(row()).toEqual(was);
+    const written = store.db.prepare("SELECT issue_id FROM events WHERE seq > ? AND kind = 'idea_updated'").all(seq);
+    expect(written).toEqual([{ issue_id: stands.id }]);
+  });
+
   it("puts no work on the horizon of a voided epic above it, and still on the one above that", () => {
     const [now, next] = [horizonNamed("Now").id, horizonNamed("Next").id];
     const top = task("Top epic", { kind: "epic" });
@@ -267,6 +299,12 @@ describe("horizons and epics", () => {
     expect(plan.epicScheduleRefusal(epic.id)).toMatch(/is the work of/);
     voidedElsewhere(wrong.id);
     expect(plan.epicScheduleRefusal(epic.id)).toBeNull();
+    // And doing it puts the epic there.
+    const now = horizonNamed("Now").id;
+    plan.scheduleEpic(epic.id, now, VP, PERSON);
+    expect(plan.plainEpics()).toMatchObject([{ title: "Epic", horizonId: now }]);
+    expect(horizonNamed("Now").memberCount).toBe(1);
+    expect(titles(store.milestones().get(now).members)).toEqual(["Epic"]);
     // Nor does one that is a voided record itself, above it.
     const above = idea("Wrong above");
     plan.promote(above.id, VP, PERSON);

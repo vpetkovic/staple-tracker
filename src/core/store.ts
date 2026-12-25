@@ -5412,7 +5412,7 @@ export class WorkspaceStore {
       ).length;
       const members =
         row.kind === MILESTONE_KIND
-          ? (this.db.prepare(`SELECT COUNT(*) AS n FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?`).get(row.id) as { n: number }).n
+          ? (this.db.prepare(`SELECT COUNT(*) AS n FROM ${MILESTONE_MEMBERSHIP} m JOIN issues i ON i.id = m.issue_id WHERE m.milestone_id = ? AND ${visibleSql(this.db, "i")}`).get(row.id) as { n: number }).n
           : 0;
       // A goal run's gate may stand on an empty milestone: it exists to hold the close.
       if (children === 0 && members === 0 && !(row.kind === MILESTONE_KIND && isGoalRunGate(requestedBy))) {

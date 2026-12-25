@@ -1473,9 +1473,9 @@ export class PlanStore {
 
   private buildPlainEpics(facts: PlanFacts): PlainEpicFeature[] {
     const { work, records, byId, categoryOf, horizonDates } = facts;
-    // What the plan records already stand for: their own work and everything beneath it.
+    // What the plan records already stand for: their own work and everything beneath it. A voided one stands for none.
     const planWork = new Set<string>();
-    for (const record of records.values()) for (const root of record.ownPresent) for (const id of this.subtree(root, work.children)) planWork.add(id);
+    for (const record of records.values()) if (!record.voided) for (const root of record.ownPresent) for (const id of this.subtree(root, work.children)) planWork.add(id);
     const plain = [...work.rows.values()]
       .filter((row) => row.kind === PROMOTED_KIND && !byId.has(row.id) && !planWork.has(row.id))
       .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
@@ -2324,7 +2324,7 @@ export class PlanStore {
       idea,
       parent: parentRow ? { id: parentRow.id, identifier: parentRow.identifier, title: parentRow.title } : null,
       children: ideas.filter((view) => view.parentId === idea.id),
-      horizon: horizonRow ? this.horizonView(horizonRow, ideas, facts) : null,
+      horizon: horizonRow ? this.horizonView(horizonRow, this.viewsOf(facts, today), facts) : null,
       brief: this.documentBody(row.id, BRIEF_KEY),
       questions: parseQuestions(this.documentBody(row.id, QUESTIONS_KEY)),
       decisions: parseDecisions(this.documentBody(row.id, DECISIONS_KEY)),
@@ -3883,7 +3883,8 @@ export class PlanStore {
    * Remove a horizon: the milestone is cancelled (issues are never deleted) and its unstarted
    * ideas become unscheduled. Refused while it holds open work or sits in the queue: cancelling
    * it then would leave that work inside a cancelled milestone, or take the horizon off the queue
-   * without anyone deciding to, so the refusal names what to move first.
+   * without anyone deciding to, so the refusal names what to move first. A voided record that
+   * still names it is written to by nothing but a restore, which finds the horizon gone.
    */
   removeHorizon(ref: string, actor: string | null, options: PlanWriteOptions = {}): PlanView {
     this.assertEnabled();
@@ -3893,7 +3894,7 @@ export class PlanStore {
     // open work, and this refuses exactly that, and a queued one; planned and done ones may go.
     this.assertRemovable(row);
     this.store.journaled(() => {
-      const on = this.store.stmt(`SELECT id, plan_maturity FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ?`).all(row.id) as Array<{ id: string; plan_maturity: string | null }>;
+      const on = this.store.stmt(`SELECT id, plan_maturity FROM issues WHERE ${SCHEDULED_ON_HORIZON} AND plan_horizon_id = ? AND ${visibleSql(this.db)}`).all(row.id) as Array<{ id: string; plan_maturity: string | null }>;
       for (const idea of on) this.write(idea.id, { plan_horizon_id: null }, actor, idea.plan_maturity === null ? "epic_scheduled" : "idea_updated", { fields: ["plan_horizon_id"] });
       this.settleMembership(actor);
       this.store.updateIssue(row.id, { status: this.store.primaryStatusFor("cancelled") }, actor, undefined, { plan: true });
