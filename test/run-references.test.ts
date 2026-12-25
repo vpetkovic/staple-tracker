@@ -179,6 +179,10 @@ describe("a run that names what a person voided since", () => {
     expect(runs.status(run.id).run.scope).toEqual({ kind: "issue", issueId: idOf(epic), identifier: null });
     expect(refsOf(run.id)).toMatchObject({ title: "A voided record", issues: [{ identifier: right }] });
     expect(shownRun(store, runs.get(run.id)).tickets).toHaveLength(1);
+    // Taken under another number, that one names it as well.
+    store.db.prepare("UPDATE run_tickets SET identifier = 'TST-901' WHERE issue_id = ?").run(idOf(taken));
+    store.db.prepare("UPDATE run_tickets SET reason = 'after TST-901' WHERE issue_id = ?").run(idOf(right));
+    expect(runs.status(run.id).run.tickets.map((ticket) => ticket.reason)).toEqual(["after a voided record"]);
     // The run itself keeps all of it.
     expect(runs.get(run.id).tickets).toHaveLength(2);
   });

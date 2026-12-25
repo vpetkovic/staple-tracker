@@ -213,6 +213,24 @@ describe("a mistake on every surface", () => {
       store.setSetting("labs.retraction", on, VP, PERSON.person);
       for (const [name, answer] of await read()) expect(names(answer), `${name}: ${answer.slice(0, 1500)}`).toEqual([]);
     }
+    const rows = JSON.parse(await http("/api/attention")) as { rows: Array<{ runId?: string }> };
+    expect(rows.rows.filter((row) => row.runId === id)).toEqual([]);
+    // The verbs that change a run answer it the same way.
+    const verbs = store.runs().start({ actor: "bot", scope: "queue" });
+    const taken = store.runs().continue({ actor: "bot" }) as { ref: string };
+    const holds = (answer: string) => new RegExp(`${taken.ref}(?!\\d)`).test(answer);
+    expect(holds(await cli("run", "pause", verbs.id, "--json"))).toBe(true);
+    store.db.prepare("UPDATE issues SET status = 'cancelled', checkout_agent = NULL, voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE identifier = ?").run(taken.ref);
+    for (const [name, answer] of [
+      ["resume", await cli("run", "resume", verbs.id, "--json")],
+      ["pause", await cli("run", "pause", verbs.id)],
+      ["mcp resume", await tool("resume_run", { run_id: verbs.id, actor: "bot" })],
+      ["mcp pause", await tool("pause_run", { run_id: verbs.id, actor: "bot" })],
+      ["mcp stop", await tool("stop_run", { run_id: verbs.id, actor: "bot" })],
+    ] as const) expect(holds(answer), `${name}: ${answer}`).toBe(false);
+    const again = store.runs().start({ actor: "bot", scope: "queue" });
+    store.db.prepare("INSERT INTO run_tickets SELECT ?, seq, issue_id, identifier, taken_at, outcome, reason, attempt_id, recorded_at, workspace, speculative FROM run_tickets WHERE run_id = ?").run(again.id, verbs.id);
+    expect(holds(await cli("run", "stop", again.id, "--json"))).toBe(false);
     // The run is still there to look at, over a record it does not name.
     expect(JSON.parse(await http(`/api/run?id=${id}`))).toMatchObject({ title: "A voided record", issues: [], run: { id, scope: { identifier: null }, stop: { reason: "vp_blocked" } } });
   }, 120_000);
