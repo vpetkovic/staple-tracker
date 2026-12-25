@@ -17,6 +17,8 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { scopeFactsOf } from "../src/core/scoped-graph.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
+import { ticketCard } from "../src/mcp-ticket-card.js";
+import { voidedLine } from "../src/core/void-words.js";
 import { initWorkspace } from "../src/core/workspace.js";
 
 const VP = "Ada Person";
@@ -92,7 +94,8 @@ describe("undoing a scaffold", () => {
       derived_status: null,
       acceptance_criteria: null,
       plan_maturity: "shaped",
-      plan_idea_number: null,
+      // Permanent: it never leaves the record.
+      plan_idea_number: before.identifier,
       plan_ticket_number: epic.identifier,
       plan_horizon_id: before.plan_horizon_id,
       plan_baseline_start: "2026-12-01",
@@ -265,6 +268,41 @@ describe("what stays", () => {
     expect(store.getIssue(id).acceptanceCriteria).toBeNull();
   });
 
+  it("keeps the criteria a converted ticket already had, though the plan repeats them", () => {
+    const criteria = PLAN.acceptance!;
+    const ticket = store.createIssue({ title: "Should have been an idea", acceptanceCriteria: criteria });
+    plan.convertTicket(ticket.identifier, "agent");
+    plan.update(ticket.id, { plan: PLAN }, "agent");
+    plan.update(ticket.id, { maturity: "shaped" }, VP, PERSON);
+    for (let round = 0; round < 2; round += 1) {
+      scaffold(ticket.id);
+      const { identifier } = store.getIssue(ticket.id);
+      const shown = preview(ticket.id);
+      expect(shown.removes).toEqual([`${identifier} loses the plan document the scaffold wrote`]);
+      expect(shown.keeps).toEqual([`The acceptance criteria of ${identifier} stay: nothing records that the scaffold wrote them`]);
+      undo(ticket.id);
+      expect(store.getIssue(ticket.id).acceptanceCriteria).toEqual(criteria);
+    }
+  });
+
+  it("keeps criteria no record says a scaffold wrote: one an earlier build made, or beside a plan document of somebody's own", () => {
+    const older = shaped("Older");
+    scaffold(older);
+    store.db.prepare("UPDATE document_revisions SET change_summary = 'scaffolded from the idea' WHERE issue_id = ? AND key = 'plan'").run(older);
+    expect(preview(older).keeps).toEqual([expect.stringMatching(/^The acceptance criteria of .* stay: nothing records/)]);
+    expect(preview(older).removes).toEqual([expect.stringMatching(/loses the plan document the scaffold wrote$/)]);
+    // The scaffold before last wrote criteria; a person wrote these, and the last scaffold left them.
+    const again = shaped("Again");
+    scaffold(again);
+    store.putDocument(again, "plan", "# Mine\n", { author: VP });
+    undo(again);
+    expect(store.getIssue(again).acceptanceCriteria).toBeNull();
+    store.db.prepare("UPDATE issues SET acceptance_criteria = ? WHERE id = ?").run(JSON.stringify(PLAN.acceptance), again);
+    scaffold(again);
+    undo(again);
+    expect(store.getIssue(again).acceptanceCriteria).toEqual(PLAN.acceptance);
+  });
+
   it("keeps a plan document a person made an instruction", () => {
     const id = shaped();
     scaffold(id);
@@ -319,7 +357,37 @@ describe("what stays", () => {
     const other = store.createIssue({ title: "Renumbered onto it" });
     store.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(identifier, other.id);
     scaffold(id);
+    const minted = store.getIssue(id).identifier;
+    expect(minted).not.toBe(identifier);
+    // It no longer claims the number the other issue holds, and the next undo keeps the one it has.
+    expect(store.getIssue(id).ticketNumber).toBeUndefined();
+    undo(id);
+    expect(row(id).plan_ticket_number).toBe(minted);
+    scaffold(id);
+    expect(store.getIssue(id).identifier).toBe(minted);
+  });
+
+  it("takes the next number when another record keeps the one the epic had", () => {
+    const id = shaped();
+    scaffold(id);
+    const { identifier } = store.getIssue(id);
+    undo(id);
+    const other = plan.capture({ title: "Keeps it" }, "agent");
+    store.db.prepare("UPDATE issues SET plan_ticket_number = ? WHERE id = ?").run(identifier, other.id);
+    scaffold(id);
     expect(store.getIssue(id).identifier).not.toBe(identifier);
+    expect(row(id).plan_ticket_number).toBeNull();
+  });
+
+  it("leaves a converted ticket's number alone at its first scaffold, held elsewhere or not", () => {
+    const ticket = store.createIssue({ title: "Should have been an idea" });
+    plan.convertTicket(ticket.identifier, "agent");
+    plan.update(ticket.id, { plan: PLAN }, "agent");
+    plan.update(ticket.id, { maturity: "shaped" }, VP, PERSON);
+    const other = store.createIssue({ title: "Renumbered onto it" });
+    store.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(ticket.identifier, other.id);
+    scaffold(ticket.id);
+    expect(row(ticket.id).plan_ticket_number).toBe(ticket.identifier);
   });
 
   it("takes the epic's old number back when it is promoted without a scaffold, and that promotion is not undone", () => {
@@ -361,6 +429,49 @@ describe("what refuses it", () => {
     expect(problems[store.getIssue(promoted).identifier]).toMatch(/the scaffold did not make it/);
     expect(problems[under.identifier]).toMatch(/was added under a task the scaffold made/);
     expect(Object.keys(problems)).toHaveLength(3);
+  });
+
+  it("names a sub-idea somebody promoted after its scaffold was undone", () => {
+    const root = shaped("Platform");
+    const child = shaped("Keys", PLAN, { parent: root });
+    scaffold(root);
+    undo(child);
+    plan.promote(child, VP, PERSON);
+    const { identifier } = store.getIssue(child);
+    expect(problemsOf(root)).toEqual({ [identifier]: `is under ${store.getIssue(root).identifier} and the scaffold did not make it (move it out or void it first)` });
+    expect(preview(root).subIdeas).toEqual([]);
+    refused(() => undo(root));
+    expect(row(child)).toMatchObject({ kind: "epic", scaffold_generation: 1 });
+  });
+
+  it("names a task voided here and moved on another device", () => {
+    const id = shaped();
+    scaffold(id);
+    const [first] = tasks(id);
+    store.voids().void(first!.id, { reason: "not this one" }, VP, PERSON);
+    // As a merge leaves it: the void, and the status somebody else set meanwhile.
+    store.db.prepare("UPDATE issues SET status = 'todo', cancelled_at = NULL WHERE id = ?").run(first!.id);
+    expect(problemsOf(id)).toEqual({ [first!.identifier]: "was voided on one device and worked on on another (staple doctor says how to settle it)" });
+  });
+
+  it("names a hold on pickup, and an idea number that is not the epic's alone", () => {
+    const id = shaped();
+    scaffold(id);
+    const { identifier } = store.getIssue(id);
+    const number = String(row(id).plan_idea_number);
+    store.db.prepare("UPDATE issues SET pickup_hold = '{}' WHERE id = ?").run(id);
+    expect(problemsOf(id)).toEqual({ [identifier]: "is held from pickup (settle the hold first)" });
+    store.db.prepare("UPDATE issues SET pickup_hold = NULL WHERE id = ?").run(id);
+    const contested = (held: string) => ({ [identifier]: `has an idea number another device's idea holds too, ${held} (sync first)` });
+    // A stand-in, until sync settles it.
+    store.db.prepare("UPDATE issues SET plan_idea_number = ? WHERE id = ?").run(`${number}+4`, id);
+    expect(problemsOf(id)).toEqual(contested(`${number}+4`));
+    store.db.prepare("UPDATE issues SET plan_idea_number = ? WHERE id = ?").run(number, id);
+    expect(preview(id).blockers).toEqual([]);
+    // Another idea holds it.
+    const other = plan.capture({ title: "Other" }, "agent");
+    store.db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(number, other.id);
+    expect(problemsOf(id)).toEqual(contested(number));
   });
 
   it("does not count work that was voided on its own", () => {
@@ -446,6 +557,78 @@ describe("what refuses it", () => {
   });
 });
 
+describe("what is offered", () => {
+  /** The view's offer and the preview's answer are one decision. */
+  const offered = (id: string): boolean => {
+    let undoable = true;
+    try {
+      preview(id);
+    } catch {
+      undoable = false;
+    }
+    expect(plan.ideaView(id).scaffolded).toBe(undoable);
+    return undoable;
+  };
+  const unmarked = (...ids: string[]) => ids.forEach((id) => store.db.prepare("UPDATE issues SET scaffold_promoted = NULL WHERE id = ?").run(id));
+
+  it("agrees with the preview on an epic scaffolded before that was recorded", () => {
+    const id = shaped();
+    expect(offered(id)).toBe(false);
+    scaffold(id);
+    unmarked(id);
+    expect(offered(id)).toBe(true);
+    // Every task cancelled, which derivation says of the epic too.
+    for (const task of tasks(id)) store.updateIssue(task.id, { status: "cancelled" }, "agent");
+    expect(row(id).status).toBe("cancelled");
+    expect(offered(id)).toBe(true);
+    // Every task voided on its own: nothing is left to undo.
+    for (const task of tasks(id)) store.voids().void(task.id, { reason: "mistake" }, VP, PERSON);
+    expect(offered(id)).toBe(false);
+  });
+
+  it("agrees with it on an umbrella with no rows, and on what is beneath one", () => {
+    const root = plan.capture({ title: "Platform", plan: { ...PLAN, breakdown: [] } }, "agent").id;
+    const middle = plan.capture({ title: "Middle", plan: { ...PLAN, breakdown: [] }, parent: root }, "agent").id;
+    const leaf = shaped("Keys", PLAN, { parent: middle });
+    for (const id of [middle, root]) plan.update(id, { maturity: "shaped" }, VP, PERSON);
+    scaffold(root);
+    unmarked(root, middle, leaf);
+    expect([root, middle, leaf].map(offered)).toEqual([true, true, true]);
+    expect(preview(root)).toMatchObject({ subIdeas: [{ id: middle }, { id: leaf }], blockers: [] });
+    undo(leaf);
+    expect([root, middle, leaf].map(offered)).toEqual([false, false, false]);
+  });
+
+  it("is not made of an idea's sub-ideas, and is of tasks left under an idea", () => {
+    const root = plan.capture({ title: "Platform", plan: PLAN }, "agent").id;
+    const child = shaped("Keys", PLAN, { parent: root });
+    plan.update(root, { maturity: "shaped" }, VP, PERSON);
+    scaffold(child);
+    expect(offered(root)).toBe(false);
+    expect(offered(child)).toBe(true);
+    // As another device's late scaffold leaves them.
+    const left = tasks(child)[0]!;
+    undo(child);
+    store.db.prepare("UPDATE issues SET voided_at = NULL, void_root = NULL, status = 'todo' WHERE id = ?").run(left.id);
+    // An idea's own status never moves for what is under it.
+    store.db.prepare("UPDATE issues SET status = 'in_progress', derived_status = 'in_progress' WHERE id = ?").run(child);
+    expect(offered(child)).toBe(true);
+    undo(child);
+    expect(row(child)).toMatchObject({ kind: "idea", status: "in_progress", scaffold_generation: 2 });
+    expect(events(child, "status_changed").filter((event) => (event.payload as { derived?: string }).derived !== undefined)).toEqual([]);
+  });
+
+  it("is a scaffold that makes something: one whose every task is already voided is refused", () => {
+    const id = shaped();
+    scaffold(id);
+    undo(id);
+    // As a device that read the count wrong would hold it.
+    store.db.prepare("UPDATE issues SET scaffold_generation = 0 WHERE id = ?").run(id);
+    expect(refused(() => scaffold(id), "conflict").message).toMatch(/would make no task: every one of its breakdown was made before and voided/);
+    expect(row(id).kind).toBe("idea");
+  });
+});
+
 describe("a task of an undone scaffold", () => {
   it("is not restored, under the idea or under the epic made again, and says what to do instead", () => {
     const id = shaped();
@@ -470,6 +653,61 @@ describe("a task of an undone scaffold", () => {
     scaffold(id);
     expect(row(task!.id).void_root).toBe(task!.id);
     expect(refused(() => store.voids().restore(task!.id, VP, PERSON)).message).toMatch(/has been undone since/);
+  });
+});
+
+describe("voiding what was scaffolded and undone before", () => {
+  it("restores the idea, and the epic scaffolded again, without the tasks of the undone scaffold", () => {
+    const id = shaped();
+    scaffold(id);
+    const old = tasks(id);
+    undo(id);
+    // The idea: only it comes back, and its undone tasks stay where they were.
+    store.voids().void(id, { reason: "not ours" }, VP, PERSON);
+    expect(store.voids().restore(id, VP, PERSON).records.map((record) => record.id)).toEqual([id]);
+    expect(row(id)).toMatchObject({ voided_at: null, kind: "idea" });
+    // The epic of the next scaffold, with its own tasks.
+    scaffold(id);
+    const fresh = tasks(id);
+    store.voids().void(id, { reason: "not ours" }, VP, PERSON);
+    expect(store.voids().restore(id, VP, PERSON).records.map((record) => record.id).sort()).toEqual([id, ...fresh.map((task) => task.id)].sort());
+    expect(tasks(id).map((task) => task.id)).toEqual(fresh.map((task) => task.id));
+    for (const task of old) {
+      expect(row(task.id)).toMatchObject({ voided_by: VP, void_reason: "wrong breakdown" });
+      expect(refused(() => store.voids().restore(task.id, VP, PERSON)).message).toMatch(/has been undone since/);
+    }
+  });
+
+  it("says a task's scaffold was undone by its generation, whatever is voided now", () => {
+    const id = shaped();
+    scaffold(id);
+    const [first, second] = tasks(id);
+    // Voided on its own, so its root is itself.
+    store.voids().void(first!.id, { reason: "not this one" }, VP, PERSON);
+    undo(id);
+    store.voids().void(id, { reason: "not ours" }, VP, PERSON);
+    for (const task of [first!, second!]) {
+      expect(voidedLine(store, store.getIssue(task.id))).toMatch(/Its scaffold was undone; scaffolding I-TST-1 again/);
+      expect(refused(() => store.addComment(task.id, "hello", "agent", "agent")).message).toMatch(/Its scaffold was undone: scaffolding I-TST-1 again/);
+      expect(ticketCard(store, task.id).voided).toMatchObject({ scaffoldUndone: "I-TST-1", restorable: false });
+    }
+    // One voided with a scaffold nobody undid is an ordinary void.
+    const other = shaped("Other");
+    scaffold(other);
+    const [task] = tasks(other);
+    store.voids().void(other, { reason: "not ours" }, VP, PERSON);
+    expect(voidedLine(store, store.getIssue(task!.id))).toContain(`staple void restore ${store.getIssue(other).identifier} --person`);
+    expect(ticketCard(store, task!.id).voided).toMatchObject({ scaffoldUndone: null, restorable: true });
+  });
+
+  it("knows a task an earlier build made without an origin, once it was moved away too", () => {
+    const id = shaped();
+    scaffold(id);
+    store.db.prepare("UPDATE issues SET origin_kind = 'manual', origin_id = NULL WHERE parent_id = ?").run(id);
+    const [first] = tasks(id);
+    store.updateIssue(first!.id, { parent: store.createIssue({ title: "Elsewhere", kind: "epic" }).id }, "agent");
+    undo(id);
+    expect(refused(() => store.voids().restore(first!.id, VP, PERSON)).message).toMatch(/has been undone since/);
   });
 });
 

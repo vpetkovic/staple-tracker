@@ -451,12 +451,13 @@ In the web UI it is **Undo scaffold…** in the epic's `⋯` menu, with the same
 
 - **What goes.** Every task the scaffold made is [voided](cli.md#void-a-mistake), wherever it was
   moved since, and so are the tasks of the sub-ideas scaffolded with it. The epic's plan document
-  is [retracted](cli.md#take-a-document-back) and its acceptance criteria cleared, if they are
-  still what the scaffold wrote. The epic also leaves the pickup queue, milestones and dependencies.
+  is [retracted](cli.md#take-a-document-back) and its acceptance criteria cleared, if the scaffold
+  wrote them and nobody changed them. The epic also leaves the pickup queue, milestones and dependencies.
 - **What comes back.** The epic is the idea it was, shaped, under its idea number, and so is each
   sub-idea. Its plan, horizon, dates, baseline, comments and files stay. Its ticket number still
   opens it.
-- **What stays.** A plan document or criteria that somebody changed. An epic you promoted yourself
+- **What stays.** A plan document or criteria that somebody changed, and criteria staple has no
+  record of writing: a ticket you turned into an idea may have had its own. An epic you promoted yourself
   stays an epic and only loses its tasks, as does one scaffolded before staple recorded who
   promoted it. The preview names each of these.
 - **What refuses it.** A task that is claimed, started, done, gated, on a branch or linked to an
@@ -464,7 +465,12 @@ In the web UI it is **Undo scaffold…** in the epic's `⋯` menu, with the same
   Work the idea was linked to for delivery. Every reason is named, and nothing is written.
 
 Then correct the plan and scaffold it again. The epic takes the ticket number it had and the tasks
-are new tickets. The voided ones do not come back: `staple void restore` refuses them and says so.
+are new tickets. The voided ones do not come back: `staple void restore` refuses them and says so,
+and restoring the idea or its epic after a void of its own leaves them voided.
+
+Two devices may undo and scaffold one idea at once, offline. Its idea number names it throughout. If
+one ends with an idea and the other with an epic, `staple cloud conflicts` asks which it is, and its
+number follows your answer.
 
 Two alternatives:
 
