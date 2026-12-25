@@ -75,6 +75,8 @@ export function useHoverCard(onPress?: () => void) {
       event.preventDefault();
       event.stopPropagation();
       if (onPress) {
+        // Quiet for the focus it takes now, and for the one it is given back.
+        quietFocus.current = true;
         trigger.current?.focus({ preventScroll: true });
         quietFocus.current = true;
         setOpen(false);
