@@ -86,6 +86,18 @@ describe("nearest first", () => {
     expect(shape(issue("Broken", { kind: "bug" }).id)).toEqual(["Staple default @ kind:bug", "Workspace @ workspace"]);
   });
 
+  it("follows the older of two flows set on one issue apart, and reports the other", () => {
+    const ticket = issue("Ticket");
+    const [first, second] = [published("First", ticket.id), published("Second", ticket.id)];
+    const createdAt = (id: string, at: string) => store.db.prepare("UPDATE flows SET created_at = ? WHERE id = ?").run(at, id);
+    const where = `ticket:${ticket.identifier}`;
+    for (const [older, newer, order] of [[first, second, ["First", "Second"]], [second, first, ["Second", "First"]]] as const) {
+      createdAt(older, "2026-12-01T10:00:00.000Z");
+      createdAt(newer, "2026-12-01T11:00:00.000Z");
+      expect(shape(ticket.id)).toEqual(order.map((name) => `${name} @ ${where}`));
+    }
+  });
+
   it("passes over a draft, a removed flow and a head this device does not hold", () => {
     const ticket = issue("Ticket");
     const draft = { stored: stored("Draft"), baseVersionId: null, author: "sam", savedAt: "2026-12-01T10:00:00.000Z" };

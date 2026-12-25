@@ -397,6 +397,8 @@ const QUEUE_VERBS: Record<string, QueueVerb> = {
   "/api/queue/reorder": "reorder",
   "/api/queue/prune": "prune",
 };
+const QUEUE_WRITE_PATHS = new Set(Object.keys(QUEUE_VERBS));
+
 /** Each flow read by its path, all GET. */
 const FLOW_READS: Readonly<Record<string, (typeof FLOW_READ_ACTIONS)[number]>> = {
   "/api/flows": "list",
@@ -406,8 +408,6 @@ const FLOW_READS: Readonly<Record<string, (typeof FLOW_READ_ACTIONS)[number]>> =
   "/api/flow/version": "version",
   "/api/flow/compare": "compare",
 };
-
-const QUEUE_WRITE_PATHS = new Set(Object.keys(QUEUE_VERBS));
 
 /**
  * A queue write's `overrideReason`: absent or null is no override, a string is one (the
