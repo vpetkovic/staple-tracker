@@ -37,7 +37,7 @@ and the CLI reports an exit status.
 |---|---|---|---|
 | 0 | | It worked | |
 | 1 | `unknown` | Something failed that staple has no code for, or `staple doctor` found a failing check | Read the message; `staple doctor` prints the fix for a failing check |
-| 2 | `validation` | The input is wrong: an unknown flag, kind, status or setting value, a bad duration. A preview that needs `--yes` (for example `install`, `add`, `config home --move`, `budget setup`, `budget forget`) also exits 2 and changes nothing | Fix the input the message names, or add `--yes` after reading the preview |
+| 2 | `validation` | The input is wrong: an unknown flag, kind, status or setting value, a bad duration. A preview that needs `--yes` (for example `install`, `add`, `config home --move`, `budget setup`, `budget forget`) also exits 2 and changes nothing. So does an [outcome a flow refuses](cli.md#leave-a-stage) | Fix the input the message names, or add `--yes` after reading the preview |
 | 3 | `not_found` | No such ticket, document, workspace, run or reading | Check the reference with `staple ls` or `staple hub`, or pass `--ws` |
 | 4 | `conflict` | A claim, status or blocker prevents the move, or the ticket is behind a source at close | For a refused checkout, pick a different ticket. For a closure, [check the source](cli.md#verify-consumers) or explain why with `--behind-reason` |
 | 5 | `duplicate` | An open ticket with this title already exists under the same parent, or the status or kind already exists | Use the existing one, or pass `--allow-duplicate` to `staple new` |

@@ -30,7 +30,8 @@
  *   3. It was handed on without a complete worklog from this tenure: block, asking for
  *      Done, Next, and Files touched. The same loop limits and human stop still apply.
  *      On a flow, 2 and 3 are not asked: its gates were, as its outcome was recorded
- *      (`flow-guard.ts`), and 1 names the outcomes there are to record.
+ *      (`flow-guard.ts`), and 1 names the outcomes there are to record. One handed on by a
+ *      status past its flow is held as `past_flow`.
  *   4. Otherwise `continue` answers: `take` blocks with the next ticket (already claimed);
  *      `wait` lets the session stop with a message (a wait can last hours, and holding a
  *      session in a loop burns its turn budget for nothing); `stop` lets it stop, prints the
@@ -105,7 +106,7 @@ export type HookAllowWhy =
   | "error";
 
 /** Why the hook kept the session going. */
-export type HookBlockWhy = "unfinished" | "no_review" | "no_worklog" | "take";
+export type HookBlockWhy = "unfinished" | "past_flow" | "no_review" | "no_worklog" | "take";
 
 /**
  * What a stop hook answers, provider-neutral. `message` on an allow is for the person
@@ -429,12 +430,13 @@ export function decideStop(input: {
     if (issue !== null) {
       const ref = issue.identifier;
       const as = actorPrefix(run.actor, binding.db);
-      const flow = flowSettles(store, issue.id, run.actor);
+      const flow = flowSettles(store, issue.id, run.actor, current.takenAt);
       if (issue.checkoutAgent === run.actor && store.isActiveStatus(issue.status)) {
         return block("unfinished", ref, unfinishedReason({ ref, title: issue.title, status: issue.status, run, as, record: flow?.record }));
       }
       const category = store.categoryOf(issue.status);
       const handedOn = category === "done" || category === "review" || category === "gated";
+      if (handedOn && flow?.past) return block("past_flow", ref, `staple autopilot: ${flow.past}. Take it back (${as} staple checkout ${ref}) and record what came of its stage: staple flow show ${ref}. If a person decided it, tell them the run waits on it and end your turn.`);
       // On a flow the gates held it to its review and its worklog, as it was recorded.
       if (flow === null && handedOn && !reviewedSince(store.db, issue.id, current.takenAt)) {
         return block("no_review", ref, noReviewReason({ ref, status: issue.status, as }));

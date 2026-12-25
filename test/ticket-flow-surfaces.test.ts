@@ -110,7 +110,7 @@ describe("a first start that is no claim", () => {
       expect(await cliJson("show", identifier), road).not.toHaveProperty("flow");
       await start(identifier);
       expect((await cliJson("show", identifier)).flow, road).toMatchObject({ stage: "build", round: 1, stateVersion: 1 });
-      await cliJson("status", identifier, "cancelled");
+      await cliJson("status", identifier, "cancelled", "--agent", "pat");
     }
   }, 90_000);
 });

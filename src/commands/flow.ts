@@ -32,6 +32,11 @@ staple flow show <flow|ticket> [--stored [--draft]]
 staple flow gates <ticket>
   Each gate of the stage a claimed ticket is in: met, missing or unverifiable, and what
   to do about it. Only met opens a gate.
+staple flow record <ticket> <outcome> [-m TEXT]
+  What came of the stage a ticket is in: pass, changes, fail or another outcome the stage
+  has. Its holder records it, once every gate is met; a refusal says what each one that is
+  not still wants. A stage that waits on a person takes --person. On a ticket you work,
+  staple done and staple status are the outcome that leads there, or are refused.
 staple flow review <ref> --verdict pass|changes --reviewer <id> --findings N [-m TEXT]
 staple flow evidence <ref> --command TEXT --exit N --summary TEXT
 staple flow finding <ref> --review <id> --n K --disposition D [--ticket REF] [-m TEXT]
@@ -76,6 +81,11 @@ staple flow move <ref[@N]> --to-version V [--stage S] [--flow F]
   version has it. Work begun before a flow applied has none: name one. V is a version of
   the flow that applies to the ticket now, else of the one it is on; --flow says which.
 
+staple flow record <ticket> <outcome> [-m TEXT]
+  Pass, or send_back with a note, at a stage that waits on you.
+staple flow allow-round <ticket> [-m TEXT]
+  One more round for a ticket at its flow's cap. One the cap blocked goes on with it.
+
   --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.`;
 
 const SUBCOMMANDS = ["list", "show", "gates", "versions", "diff", "moves", "duplicate", "draft", "discard", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove", "move"] as const;
@@ -98,7 +108,7 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
   const [sub = "list", named, second, third, extra] = positionals;
   if (values.help || sub === "help") return console.log(FLOW_HELP);
   const command = SUBCOMMANDS.find((name) => name === sub);
-  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${SUBCOMMANDS.join(", ")}, review, evidence, finding (staple flow --help)`);
+  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${SUBCOMMANDS.join(", ")}, record, allow-round, review, evidence, finding (staple flow --help)`);
   const words = command === "list" ? 1 : command === "diff" ? 4 : SECOND[command] ? 3 : 2;
   if (extra !== undefined || positionals.length > words) throw new StapleError("validation", `staple flow ${command} takes fewer words (staple flow --help).`);
   if (command !== "list" && !named) throw new StapleError("validation", command === "move" || command === "gates" ? `staple flow ${command} needs a ticket.` : `staple flow ${command} needs a flow. \`staple flow list\` prints them.`);
@@ -279,8 +289,8 @@ function printResolution(resolution: Resolution): void {
   if (flow.stored !== null && flow.name !== null) printStages(flow.stored);
   if (!("history" in resolution)) return;
   console.log("  history:");
-  for (const { at, kind, stage, toStage, round, actor } of resolution.history) {
-    console.log(`    ${at.slice(0, 16).replace("T", " ")}  ${kind} · ${stage}${toStage && toStage !== stage ? ` -> ${toStage}` : ""} · round ${round} · ${actor}`);
+  for (const { at, kind, outcome, stage, toStage, round, actor, note } of resolution.history) {
+    console.log(`    ${at.slice(0, 16).replace("T", " ")}  ${kind}${outcome ? ` · ${outcome}` : ""} · ${stage}${toStage && toStage !== stage ? ` -> ${toStage}` : ""} · round ${round} · ${actor}${note ? ` · ${note.replace(/\s+/g, " ")}` : ""}`);
   }
 }
 

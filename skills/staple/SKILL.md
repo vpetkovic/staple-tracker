@@ -302,7 +302,11 @@ file linked work or `not_affected` with a reason. Check each bulk result.
 Only a person can withdraw a verdict. Before advancing a gated flow,
 read `check_flow_gate` for blockers and skipped checks. On a ticket that is on
 a flow, its `stage` lists every gate to leave the stage: do what the `message`
-of each one that is not `met` says.
+of each one that is not `met` says. Then record what came of the stage with
+`record_flow_outcome` (on the CLI, see `staple flow --help`): that, not a status, takes the
+ticket on. A refusal names each gate still missing. Do not write a status or
+use another name to get past one. A stage that waits on a person is theirs to
+decide, so stop there and say so.
 
 Record a review, a check you ran or the answer to a finding with
 `record_flow_evidence` (on the CLI, `staple flow --help`), on any ticket,

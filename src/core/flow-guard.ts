@@ -15,6 +15,7 @@
  * A ticket on no flow, Staple's own included, never gets past the first line of either.
  */
 import { choiceLines, categoryAt, outcomeChoices, outcomePlace, settleOutcome, type OutcomeRecorder, type OutcomeWrite, type RecordedOutcome } from "./flow-outcomes.js";
+import { stageHistory } from "./flow-records.js";
 import type { WorkspaceStore } from "./store.js";
 import { attemptsOfIssue, laneOf } from "./telemetry/attempt-records.js";
 import { flowRow, onFlow, placeWords, type FlowRow } from "./ticket-flow.js";
@@ -80,20 +81,29 @@ export function assertFlowSilent(store: WorkspaceStore, ref: string, status: str
   throw new StapleError("validation", `${identifier} is on a flow and ${actor} works it. Record its outcome by itself: staple flow record ${identifier} <outcome>`, { ref: identifier });
 }
 
+/** What a run's ticket has to show when it is on a flow. */
+export interface FlowSettlement {
+  /** What its holder can record, a command to a line. */
+  readonly record: string;
+  /** Set when a status written past the flow is what took it out of the holder's hands: `reason` says whose. */
+  readonly past: string | null;
+}
+
 /**
- * What the ticket of a run is held to when it is on a flow, or null when it is on none and the run's
- * own rules hold: a review and a worklog since it was taken. On a flow the gates asked for those as
- * the outcome was recorded, or its flow asks for neither. `record` is what its holder can record.
+ * How a run judges its ticket, taken at `since`, or null on no flow, where the run's own rules hold: a
+ * review and a worklog since then. An outcome was held to the gates for those, or its flow asks for
+ * neither. A status written past the flow was held to nothing, so a run does not count it as done.
  */
-export function flowSettles(store: WorkspaceStore, issueId: string, actor: string): { readonly record: string } | null {
+export function flowSettles(store: WorkspaceStore, issueId: string, actor: string, since: string): FlowSettlement | null {
   const row = flowRow(store.db, issueId);
   if (!onFlow(row)) return null;
+  const left = stageHistory(store.db, row.id).filter(({ kind, at }) => at >= since && ["enter", "outcome", "cap", "override"].includes(kind)).at(-1);
+  const past = left?.kind === "override" && row.checkout_agent === null ? `${row.identifier} is ${row.status} by a status ${left.actor} wrote past its flow, which held it to no gate` : null;
   try {
-    const place = outcomePlace(store, issueId)!;
-    return { record: choiceLines(row.identifier, outcomeChoices(place, { actor })) };
+    return { record: choiceLines(row.identifier, outcomeChoices(outcomePlace(store, issueId)!, { actor })), past };
   } catch (error) {
     // A version not here yet cannot say what to record, and is still a flow.
-    if (error instanceof StapleError) return { record: `  ${error.message}` };
+    if (error instanceof StapleError) return { record: `  ${error.message}`, past };
     throw error;
   }
 }

@@ -2256,7 +2256,7 @@ server.registerTool(
       state_version: z.number().int().nonnegative().optional().describe("The ticket's flow.stateVersion as you read it. Refused with conflict when it moved since"),
       actor: actorSchema, ws: wsSchema,
     },
-    annotations: { title: "Record flow outcome", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    annotations: { title: "Record flow outcome", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   ({ ref, outcome, note, state_version, actor, ws }) => runAsync(async () => {
     const store = storeFor(ws);

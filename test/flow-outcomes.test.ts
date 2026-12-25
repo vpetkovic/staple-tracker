@@ -324,13 +324,13 @@ describe("rounds", () => {
     publish(capped(1));
     claimed();
     await record("done");
-    expect(await record("fail", BOT, { note: "Two tests fail" })).toMatchObject({ path: null, stage: { id: "checks" }, round: 1, cap: 1, atCap: { waitsOn: "sam" }, status: "blocked", heldBy: null, stateVersion: 2 });
+    expect(await record("fail", BOT, { note: "Two tests fail" })).toMatchObject({ path: null, stage: { id: "checks" }, round: 1, cap: 1, atCap: { waitsOn: "sam" }, status: "blocked", heldBy: null, stateVersion: 3 });
     expect(now()).toMatchObject({ status: "blocked", checkoutAgent: null, unblockOwner: "sam", unblockAction: expect.stringContaining(`staple flow allow-round ${ticket.identifier} --person`) });
     expect(place()).toMatchObject({ flowStage: "checks", flowRound: 1, flowCapExtra: null });
     expect(lines().at(-1)).toMatchObject({ kind: "cap", outcome: "fail", toStage: null, note: "Two tests fail", detail: { cap: { rounds: 1, waitsOn: "sam", to: "build" } } });
 
     expect(() => allowRound(store, ticket.id, BOT)).toThrow(/^Only a person allows another round/);
-    expect(allowRound(store, ticket.id, SAM, "Try once more")).toEqual({ ref: ticket.identifier, stage: { id: "build", name: "Build" }, round: 2, cap: 2, stateVersion: 3, status: "todo" });
+    expect(allowRound(store, ticket.id, SAM, "Try once more")).toEqual({ ref: ticket.identifier, stage: { id: "build", name: "Build" }, round: 2, cap: 2, stateVersion: 4, status: "todo" });
     expect(now()).toMatchObject({ status: "todo", unblockOwner: null, unblockAction: null });
     expect(place()).toMatchObject({ flowStage: "build", flowRound: 2, flowCapExtra: 1 });
     expect(lines().at(-1)).toMatchObject({ kind: "cap", stage: "checks", toStage: "build", note: "Try once more", detail: { allowed: 2 } });

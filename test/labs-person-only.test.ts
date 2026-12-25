@@ -61,7 +61,7 @@ describe("the registry", () => {
     for (const definition of labs) expect(definition.personOnly, definition.key).toBe(true);
     expect(SETTING_DEFINITIONS.filter((definition) => definition.personOnly && !definition.key.startsWith("labs.")).map((d) => d.key)).toEqual([
       "queue.followUps", "queue.followUpRuns", "queue.followUpRunCap", "queue.followUpUrgentAttention", "queue.followUpStaleDays",
-      "flows.default", "flows.byKind", "flows.floor", "flows.unverifiedSessions", "flows.publishers", "flows.agentProposals",
+      "flows.default", "flows.byKind", "flows.floor", "flows.unverifiedSessions", "flows.defaultsForNew", "flows.publishers", "flows.agentProposals",
     ]);
   });
 

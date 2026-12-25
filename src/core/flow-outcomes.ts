@@ -355,9 +355,9 @@ function land<T>(
     ? { status: statusFor(store, row, target, asked), ...completion }
     : { status: store.primaryStatusFor("blocked"), unblockOwner: atCap!.waitsOn, unblockAction: `Round ${at.round} of ${cap} ended at ${stage.name} with ${name}. Allow one more round (staple flow allow-round ${row.identifier} --person), or take it over.` };
   const written = write({ patch, internal: { flowOutcome: true } });
-  const now = target
-    ? setTicketFlow(store, row.id, { ...held, flowStage: target.id, flowRound: round }, held.flowStateVersion, by.actor)
-    : held;
+  // A block at the cap keeps the place and is written as one all the same: another device's outcome is
+  // then decided against it with its status, and not against the status alone.
+  const now = setTicketFlow(store, row.id, { ...held, ...(target ? { flowStage: target.id, flowRound: round } : {}) }, held.flowStateVersion, by.actor);
   const line = lineOf(plan, evaluation, by, stamp, note);
   addStageEntry(store, {
     ...line, kind: target ? "outcome" : "cap", toStage: target?.id ?? null, stateVersion: now.flowStateVersion!,

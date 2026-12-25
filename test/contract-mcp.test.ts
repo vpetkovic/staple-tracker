@@ -413,6 +413,7 @@ describe("tool inventory", () => {
       { name: "answer_source", annotations: { title: "Answer source review", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "check_flow_gate", annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "record_flow_evidence", annotations: { title: "Record flow evidence", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
+      { name: "record_flow_outcome", annotations: { title: "Record flow outcome", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
       { name: "reconcile_reviews", annotations: { title: "Reconcile source reviews", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       {
         name: "update_task",
@@ -2219,6 +2220,8 @@ describe("tool response shapes (31/31)", () => {
       "source_change", "answer_source", "check_flow_gate", "reconcile_reviews", "relate",
       // Pinned in test/flow-evidence-surfaces.test.ts, against `staple flow review|evidence|finding --json`.
       "record_flow_evidence",
+      // Pinned in test/flow-guard.test.ts, against `staple flow record --json`.
+      "record_flow_outcome",
       "update_task",
       "set_estimate",
       // Pinned in test/ticket-pull-requests-surfaces.test.ts, against `staple branch --json`.
