@@ -88,6 +88,11 @@ export function hydrationRank(entity: { entity: string; entityId: string }): num
     case "externalStack":
     case "queue":
       return 3;
+    // A flow, its versions and its proposals name nothing that has to be here first.
+    case "flow":
+    case "flowVersion":
+    case "flowProposal":
+      return 0;
     // A verdict names its consumer issue, and only by id, so it applies with the other issue-bound entities.
     case "verdict":
     default:

@@ -38,6 +38,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { writeEventRow } from "../event-row.js";
 import type { Journal, SyncEntity } from "../journal.js";
 import { moveIdentifier, recordRemovedHolder } from "../identifier-moves.js";
+import { FLOW_ENTITIES, deleteFlowRow, flowRows, readFlowRow, versionEntityId } from "../flow-records.js";
 import { WORKSPACE_SETTING_META_PREFIX } from "../settings-registry.js";
 import { BUILTIN_KIND_SEED, BUILTIN_STATUS_SEED, nowIso } from "../types.js";
 import { applyToDatabase, settingsMoved, snapshotToInput } from "./apply.js";
@@ -202,6 +203,8 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
     Object.keys(parsedPayload(op.payload)).map((field) => JSON.stringify([op.entity, op.id, field])),
   ));
   const clearSource = db.prepare("UPDATE issues SET source = NULL WHERE id = ? AND source IS NOT NULL");
+  const clearFlow = db.prepare(`UPDATE issues SET flow_id = NULL, flow_version_id = NULL, flow_stage = NULL, flow_round = NULL,
+    flow_cap_extra = NULL, flow_state_version = NULL WHERE id = ? AND flow_state_version IS NOT NULL`);
   const clearTyped = db.prepare("DELETE FROM relations WHERE blocked_id = ? AND type IN ('contract', 'may-affect')");
   const clearForeign = db.prepare("DELETE FROM foreign_relations WHERE local_issue_id = ?");
   const clearMilestone = Object.entries(milestoneTables).map(([field, table]) =>
@@ -215,6 +218,7 @@ export function reconcileBeforeRead(db: DatabaseSync, entities: readonly Snapsho
   for (const { entity, entityId, state } of [...entities, ...absent]) {
     const missing = (field: string) => !(field in state) && !pendingFields.has(JSON.stringify([entity, entityId, field]));
     if (entity === "issue" && missing("source")) clearSource.run(entityId);
+    if (entity === "issue" && missing("flowStateVersion")) clearFlow.run(entityId);
     if (entity === "relation" && missing("blockedBy")) initialBlockers.add(entityId);
     if (entity === "relation" && missing("typed")) {
       clearTyped.run(entityId);
@@ -501,6 +505,23 @@ function parsedPayload(raw: string): Record<string, unknown> {
   }
 }
 
+/** The flow and the version a ticket or a stage entry is pinned to. */
+function pinnedVersion(flowId: unknown, versionId: unknown): Array<readonly [string, string]> {
+  if (typeof flowId !== "string") return [];
+  return [["flow", flowId], ...(typeof versionId === "string" ? [["flowVersion", versionEntityId(flowId, versionId)] as const] : [])];
+}
+
+/**
+ * What a flow entity names. Only its ticket has to be there for it to apply, but a rewind keeps
+ * the rest beside it too: sent alone, it would name a version no device in the epoch holds.
+ */
+function flowReferents(entity: string, entityId: string, fields: Record<string, unknown>): Array<readonly [string, string]> {
+  const out = entity === "flow" ? pinnedVersion(entityId, fields.headVersionId).slice(1)
+    : pinnedVersion(fields.flowId, entity === "flowProposal" ? fields.baseVersionId : entity === "flowVersion" ? null : fields.versionId);
+  if (typeof fields.issueId === "string") out.unshift(["issue", fields.issueId]);
+  return out;
+}
+
 /** What an operation names that a receiver must already hold to apply it (`apply.ts`). */
 function operationReferents(entity: string, entityId: string, payload: Record<string, unknown>): Array<readonly [string, string]> {
   const out: Array<readonly [string, string]> = [];
@@ -516,6 +537,7 @@ function operationReferents(entity: string, entityId: string, payload: Record<st
       if (typeof payload.projectId === "string") out.push(["project", payload.projectId]);
       if (typeof payload.status === "string") out.push(["status", payload.status]);
       if (typeof payload.kind === "string") out.push(["kind", payload.kind]);
+      out.push(...pinnedVersion(payload.flowId, payload.flowVersionId));
       break;
     case "comment":
     case "documentRevision":
@@ -562,6 +584,13 @@ function operationReferents(entity: string, entityId: string, payload: Record<st
     case "verdict":
       issue(payload.consumerIssueId);
       break;
+    case "flow":
+    case "flowVersion":
+    case "flowProposal":
+    case "flowStage":
+    case "flowRecord":
+      out.push(...flowReferents(entity, entityId, payload));
+      break;
     default:
       break;
   }
@@ -595,6 +624,7 @@ function foldNeeds(entities: readonly SnapshotEntity[]): Set<Key> {
         need("project", field(state, "projectId", "project_id"));
         need("status", state.status);
         need("kind", state.kind);
+        for (const [entity, id] of pinnedVersion(field(state, "flowId", "flow_id"), field(state, "flowVersionId", "flow_version_id"))) need(entity, id);
         break;
       case "comment":
         if (entity.createdSeq === null) need("comment", entity.entityId);
@@ -637,6 +667,13 @@ function foldNeeds(entities: readonly SnapshotEntity[]): Set<Key> {
       case "verdict":
         need("issue", state.consumerIssueId);
         break;
+      case "flow":
+      case "flowVersion":
+      case "flowProposal":
+      case "flowStage":
+      case "flowRecord":
+        for (const [named, id] of flowReferents(entity.entity, entity.entityId, state)) need(named, id);
+        break;
       default:
         break;
     }
@@ -667,6 +704,7 @@ function heldEntities(db: DatabaseSync): Array<readonly [SyncEntity, string]> {
   for (const id of ids("SELECT id FROM external_links")) out.push(["externalLink", id]);
   for (const id of ids("SELECT id FROM attachments")) out.push(["attachment", id]);
   for (const id of ids("SELECT id FROM source_verdicts")) out.push(["verdict", id]);
+  for (const entity of FLOW_ENTITIES) for (const { entityId } of flowRows(db, entity)) out.push([entity, entityId]);
   return out;
 }
 
@@ -705,6 +743,12 @@ function holds(db: DatabaseSync, entity: string, id: string): boolean {
       return hit("SELECT 1 FROM attachments WHERE id = ?", id);
     case "verdict":
       return hit("SELECT 1 FROM source_verdicts WHERE id = ?", id);
+    case "flow":
+    case "flowVersion":
+    case "flowProposal":
+    case "flowStage":
+    case "flowRecord":
+      return readFlowRow(db, entity, id) !== null;
     default:
       return false;
   }
@@ -716,14 +760,15 @@ function referents(db: DatabaseSync, entity: string, id: string): Array<readonly
     (db.prepare(sql).all(...params) as Array<{ id: string | null }>).map((row) => row.id).filter((value): value is string => typeof value === "string");
   switch (entity) {
     case "issue": {
-      const row = db.prepare("SELECT parent_id, project_id, status, kind FROM issues WHERE id = ?").get(id) as
-        | { parent_id: string | null; project_id: string | null; status: string; kind: string | null }
+      const row = db.prepare("SELECT parent_id, project_id, status, kind, flow_id, flow_version_id FROM issues WHERE id = ?").get(id) as
+        | { parent_id: string | null; project_id: string | null; status: string; kind: string | null; flow_id: string | null; flow_version_id: string | null }
         | undefined;
       if (!row) return [];
       const out: Array<readonly [string, string]> = [["status", row.status]];
       if (row.parent_id) out.push(["issue", row.parent_id]);
       if (row.project_id) out.push(["project", row.project_id]);
       if (row.kind) out.push(["kind", row.kind]);
+      out.push(...pinnedVersion(row.flow_id, row.flow_version_id));
       return out;
     }
     case "comment":
@@ -748,6 +793,12 @@ function referents(db: DatabaseSync, entity: string, id: string): Array<readonly
       return column("SELECT issue_id AS id FROM attachments WHERE id = ?", id).map((issue) => ["issue", issue] as const);
     case "verdict":
       return column("SELECT consumer_issue_id AS id FROM source_verdicts WHERE id = ?", id).map((issue) => ["issue", issue] as const);
+    case "flow":
+    case "flowVersion":
+    case "flowProposal":
+    case "flowStage":
+    case "flowRecord":
+      return flowReferents(entity, id, readFlowRow(db, entity, id) ?? {});
     default:
       return [];
   }
@@ -828,6 +879,12 @@ function remove(db: DatabaseSync, entity: SyncEntity, id: string): number {
       return gone(db.prepare("DELETE FROM attachments WHERE id = ?").run(id).changes);
     case "verdict":
       return gone(db.prepare("DELETE FROM source_verdicts WHERE id = ?").run(id).changes);
+    case "flow":
+    case "flowVersion":
+    case "flowProposal":
+    case "flowStage":
+    case "flowRecord":
+      return deleteFlowRow(db, entity, id) ? 1 : 0;
     default:
       return 0;
   }

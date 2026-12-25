@@ -3,7 +3,7 @@
  * Regenerate with: npx tsx scripts/regen-migration-snapshots.ts
  *
  * The `sqlite_master` dump of a workspace database that walked migrations
- * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038. Executed verbatim by the runner when — and only when —
+ * 001, 002, 003, 004, 005, 006, 007, 008, 009, 010, 011, 012, 013, 014, 015, 016, 017, 018, 019, 020, 021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033, 034, 035, 036, 037, 038, 039. Executed verbatim by the runner when — and only when —
  * version detection proved the file has no tables at all.
  *
  * No `IF NOT EXISTS` anywhere, deliberately: reaching this text with tables
@@ -47,7 +47,7 @@ CREATE TABLE issues (
   cancelled_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
-, estimated_seconds INTEGER, kind TEXT NOT NULL DEFAULT 'task', gate_state TEXT, gate_owner TEXT, gate_requested_by TEXT, gate_requested_at TEXT, gate_resolved_by TEXT, gate_resolved_at TEXT, gate_released INTEGER NOT NULL DEFAULT 0, project_id TEXT, derived_status TEXT, plan_maturity TEXT, plan_horizon_id TEXT, plan_start TEXT, plan_target TEXT, plan_baseline_start TEXT, plan_baseline_target TEXT, plan_rank INTEGER, plan_run_mode TEXT, plan_delivered_on TEXT, branch TEXT, base_commit TEXT, plan_idea_number TEXT, plan_ticket_number TEXT, plan_explored INTEGER, pickup_hold TEXT, gate_recalled_by TEXT, source TEXT, paths TEXT);
+, estimated_seconds INTEGER, kind TEXT NOT NULL DEFAULT 'task', gate_state TEXT, gate_owner TEXT, gate_requested_by TEXT, gate_requested_at TEXT, gate_resolved_by TEXT, gate_resolved_at TEXT, gate_released INTEGER NOT NULL DEFAULT 0, project_id TEXT, derived_status TEXT, plan_maturity TEXT, plan_horizon_id TEXT, plan_start TEXT, plan_target TEXT, plan_baseline_start TEXT, plan_baseline_target TEXT, plan_rank INTEGER, plan_run_mode TEXT, plan_delivered_on TEXT, branch TEXT, base_commit TEXT, plan_idea_number TEXT, plan_ticket_number TEXT, plan_explored INTEGER, pickup_hold TEXT, gate_recalled_by TEXT, source TEXT, paths TEXT, flow_id TEXT, flow_version_id TEXT, flow_stage TEXT, flow_round INTEGER, flow_cap_extra INTEGER, flow_state_version INTEGER);
 
 CREATE UNIQUE INDEX issues_idempotency_uq
   ON issues(idempotency_key) WHERE idempotency_key IS NOT NULL;
@@ -632,4 +632,88 @@ CREATE TABLE overlap_decisions (
       );
 
 CREATE INDEX overlap_decisions_issue_idx ON overlap_decisions(issue_id, decision) WHERE cleared_at IS NULL;
+
+CREATE TABLE flows (
+        id TEXT PRIMARY KEY,
+        scope TEXT,
+        draft TEXT,
+        head_version_id TEXT,
+        protected INTEGER NOT NULL DEFAULT 0,
+        settings TEXT,
+        retired_at TEXT,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+CREATE INDEX flows_scope_idx ON flows(json_extract(scope, '$.kind'), json_extract(scope, '$.id'));
+
+CREATE TABLE flow_versions (
+        flow_id TEXT NOT NULL,
+        version_id TEXT NOT NULL,
+        number INTEGER NOT NULL,
+        stored TEXT NOT NULL,
+        author TEXT NOT NULL,
+        note TEXT,
+        published_at TEXT NOT NULL,
+        PRIMARY KEY (flow_id, version_id)
+      );
+
+CREATE TABLE flow_proposals (
+        id TEXT PRIMARY KEY,
+        flow_id TEXT NOT NULL,
+        base_version_id TEXT,
+        stored TEXT NOT NULL,
+        note TEXT,
+        proposed_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        decision TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+CREATE INDEX flow_proposals_flow_idx ON flow_proposals(flow_id, created_at);
+
+CREATE TABLE flow_stage_entries (
+        id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        flow_id TEXT NOT NULL,
+        version_id TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        round INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('enter', 'outcome', 'refused', 'move', 'override', 'release', 'cap')),
+        outcome TEXT,
+        to_stage TEXT,
+        state_version INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        session TEXT,
+        gates TEXT,
+        conditions TEXT,
+        evidence_ids TEXT,
+        review_ids TEXT,
+        note TEXT,
+        detail TEXT,
+        at TEXT NOT NULL
+      );
+
+CREATE INDEX flow_stage_entries_issue_idx ON flow_stage_entries(issue_id, state_version, at);
+
+CREATE INDEX flow_stage_entries_flow_idx ON flow_stage_entries(flow_id, at);
+
+CREATE TABLE flow_records (
+        id TEXT PRIMARY KEY,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        type TEXT NOT NULL CHECK (type IN ('review', 'evidence', 'finding')),
+        flow_id TEXT,
+        version_id TEXT,
+        stage TEXT,
+        round INTEGER,
+        actor TEXT NOT NULL,
+        session TEXT,
+        provider TEXT,
+        model TEXT,
+        data TEXT NOT NULL,
+        at TEXT NOT NULL
+      );
+
+CREATE INDEX flow_records_issue_idx ON flow_records(issue_id, at);
 `;

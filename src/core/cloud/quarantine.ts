@@ -24,6 +24,7 @@
  */
 import { holdsCollection } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
+import { FLOW_ENTITIES, readFlowRow } from "../flow-records.js";
 import { nowIso } from "../types.js";
 import { ReferentMissing } from "./apply.js";
 import type { RemoteOperation, SnapshotEntity } from "./wire.js";
@@ -207,7 +208,7 @@ export function retryQuarantine(
 }
 
 /** The entities a `create` brings whole; the collections — a blocker set, the plan, a milestone — have none. */
-const CREATED: ReadonlySet<string> = new Set(["issue", "comment", "project", "status", "kind", "documentRevision", "attempt", "attemptTransition", "attachment", "externalResource", "externalLink", "verdict"]);
+const CREATED: ReadonlySet<string> = new Set(["issue", "comment", "project", "status", "kind", "documentRevision", "attempt", "attemptTransition", "attachment", "externalResource", "externalLink", "verdict", ...FLOW_ENTITIES]);
 
 /**
  * An operation applied out of its place in the log — after operations later than it, because
@@ -300,6 +301,10 @@ function heldUpdatedAt(db: DatabaseSync, entity: string, entityId: string): stri
       return read("SELECT updated_at AS at FROM milestone_meta WHERE issue_id = ?");
     case "project":
       return read("SELECT updated_at AS at FROM projects WHERE id = ?");
+    case "flow":
+      return read("SELECT updated_at AS at FROM flows WHERE id = ?");
+    case "flowProposal":
+      return read("SELECT updated_at AS at FROM flow_proposals WHERE id = ?");
     default:
       return null;
   }
@@ -328,6 +333,12 @@ function entityHeld(db: DatabaseSync, entity: string, entityId: string): boolean
       return hit("SELECT 1 FROM attempt_transitions WHERE id = ?", entityId);
     case "verdict":
       return hit("SELECT 1 FROM source_verdicts WHERE id = ?", entityId);
+    case "flow":
+    case "flowVersion":
+    case "flowProposal":
+    case "flowStage":
+    case "flowRecord":
+      return readFlowRow(db, entity, entityId) !== null;
     case "externalStack":
       return hit("SELECT 1 FROM issues WHERE id = ?", entityId);
     case "externalResource":

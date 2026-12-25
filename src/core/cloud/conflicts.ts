@@ -141,6 +141,8 @@ import {
 import { resourcePayload, stackPayload, type ResourceRow } from "../integrations/link-store.js";
 import { settleIncomingAttempt } from "./apply-attempts.js";
 import { ATTEMPT_END_FIELDS, settledByApplyRule } from "./attempt-ends.js";
+import { TICKET_FLOW_FIELDS } from "./flow-fold.js";
+import { readFlowRow, ticketFlowFrom, ticketFlowState } from "../flow-records.js";
 import type { RemoteOperation } from "./wire.js";
 
 // ------------------------------------------------------------------- shapes
@@ -245,7 +247,14 @@ function policy(entity: string, key: string): FieldPolicy | null {
       return key === "entries" ? named("entries") : null;
     case "externalResource":
       return ["context", "key", "url", "updatedAt"].includes(key) ? named(key === "updatedAt" ? "updated_at" : key) : null;
+    case "flow":
+      return key === "updatedAt" ? named("updated_at") : trackedFields("flow").includes(key) ? { name: key } : null;
+    // Everything else on a proposal is written once, at its create.
+    case "flowProposal":
+      return key === "updatedAt" ? named("updated_at") : key === "decision" ? { name: "decision" } : null;
     case "issue":
+      // A ticket's place in its flow is one value, never one device's stage with the other's round.
+      if ((TICKET_FLOW_FIELDS as readonly string[]).includes(key)) return { name: TICKET_FLOW };
       return ISSUE_COLUMNS[key] ? named(ISSUE_COLUMNS[key]!.column) : null;
     case "comment":
       return COMMENT_COLUMNS[key] ? named(COMMENT_COLUMNS[key]!.column) : null;
@@ -294,7 +303,8 @@ function policy(entity: string, key: string): FieldPolicy | null {
       return (ATTEMPT_END_FIELDS as readonly string[]).includes(key) ? { name: "end" } : null;
     /**
      * Not screened, and each for its own reason. `documentRevision` rows are
-     * *"immutable once written"*, and so are `verdict` rows (`source-verdicts.ts`): a second
+     * *"immutable once written"*, and so are `verdict` rows (`source-verdicts.ts`) and a flow's
+     * versions, stage entries and records (`flow-records.ts`): a second
      * verdict is another id, never a second value of the same field; a `lease` is arbitrated by the server's fencing token, not by this
      * device; and a `conflict` operation is itself the resolution machinery.
      */
@@ -302,6 +312,9 @@ function policy(entity: string, key: string): FieldPolicy | null {
       return null;
   }
 }
+
+/** The conflict field a ticket's six flow-state fields make (`flow-fold.ts`). */
+const TICKET_FLOW = "flow";
 
 /** Verbs that can carry a field-level divergence at all. */
 function screenable(verb: string): boolean {
@@ -341,7 +354,16 @@ function readField(
       const row = db.prepare("SELECT * FROM external_resources WHERE id=?").get(entityId) as unknown as ResourceRow | undefined;
       return row ? { present: true, value: resourcePayload(row)[name === "updated_at" ? "updatedAt" : name] } : { present: false, value: null };
     }
+    case "flow":
+    case "flowProposal": {
+      const row = readFlowRow(db, entity, entityId) as Record<string, unknown> | null;
+      return row === null ? { present: false, value: null } : { present: true, value: row[name] ?? null };
+    }
     case "issue":
+      if (name === TICKET_FLOW) {
+        const state = ticketFlowState(db, entityId);
+        return { present: state !== null, value: state };
+      }
       if (name === "source") {
         // The coordination wire accepts an object, never the SQLite JSON text.
         const held = scalar("issues", "id", name);
@@ -431,6 +453,19 @@ function readField(
   }
 }
 
+/**
+ * The part of a value two devices can disagree about. Two that dismissed one proposal, saved one
+ * draft or put a ticket at one stage agree, whoever did it, when, and in how many writes.
+ */
+function contestable(entity: string, field: string, value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  const held = value as Record<string, unknown>;
+  if (entity === "issue" && field === TICKET_FLOW) return { ...held, flowStateVersion: null };
+  if (entity === "flow" && field === "draft") return [held.stored, held.baseVersionId];
+  if (entity === "flowProposal" && field === "decision") return held.state;
+  return value;
+}
+
 /** An attempt's end as one value, its seven fields in one order, absent ones null. */
 function attemptEndValue(fields: Readonly<Record<string, unknown>>): Record<string, unknown> {
   return Object.fromEntries(ATTEMPT_END_FIELDS.map((field) => [field, fields[field] ?? null]));
@@ -441,6 +476,7 @@ function resolutionPayload(entity: string, field: string, value: unknown): Recor
   if (entity === "attempt" && field === "end" && value !== null && typeof value === "object" && !Array.isArray(value)) {
     return attemptEndValue(value as Record<string, unknown>);
   }
+  if (entity === "issue" && field === TICKET_FLOW) return { ...ticketFlowFrom(value) };
   if (entity === "relation" && field === "gates") {
     if (!value || typeof value !== "object") return {};
     const { typed, blockedBy, edges } = value as Record<string, unknown>;
@@ -683,6 +719,11 @@ function baseValueFor(
       if (ATTEMPT_END_FIELDS.some((name) => name in payload)) return attemptEndValue(payload);
       continue;
     }
+    if (entity === "issue" && field === TICKET_FLOW) {
+      const state = ticketFlowFrom(payload);
+      if (state !== null) return state;
+      continue;
+    }
     for (const [key, value] of Object.entries(payload)) {
       if (policy(entity, key)?.name === field) return value;
     }
@@ -854,10 +895,12 @@ function contest(
   const observed = new Set<string>();
   if (bases && typeof bases === "object") {
     const held = localFieldWrites(db, op.entity, op.entityId, 0);
-    for (const field of trackedFields(op.entity)) {
-      if (!(field in op.payload) || !Object.hasOwn(bases, field)) continue;
-      const previous = (bases as Record<string, unknown>)[field];
+    for (const key of trackedFields(op.entity)) {
+      if (!(key in op.payload) || !Object.hasOwn(bases, key)) continue;
+      const previous = (bases as Record<string, unknown>)[key];
       if (previous !== null && typeof previous !== "string") continue;
+      // The conflict's name for it, which is the key itself for all but a ticket's flow state.
+      const field = policy(op.entity, key)?.name ?? key;
       observed.add(field);
       const side = held.get(field);
       if (!side || side.opId === previous || side.deviceId === op.deviceId) {
@@ -976,7 +1019,7 @@ function contest(
     const side = localWrites.get(named.name);
     if (!side) continue;
     // Older writers omit collectionBases. A sender still cannot race its own earlier edit.
-    if (trackedFields(op.entity).includes(named.name) && side.deviceId === op.deviceId) continue;
+    if (trackedFields(op.entity).some((tracked) => policy(op.entity, tracked)?.name === named.name) && side.deviceId === op.deviceId) continue;
 
     const local = readField(db, op.entity, op.entityId, named.name);
     if (!local.present) continue;
@@ -985,10 +1028,15 @@ function contest(
     // And so are the timestamps derivation writes with it (`DERIVATION_COMPANIONS`).
     if (horizonDerived && DERIVATION_COMPANIONS.includes(named.name)) continue;
     const endUnit = op.entity === "attempt" && named.name === "end";
-    const remoteValue = endUnit ? attemptEndValue({ ...(local.value as Record<string, unknown>), ...op.payload }) : carried;
+    const flowUnit = op.entity === "issue" && named.name === TICKET_FLOW;
+    const remoteValue = endUnit
+      ? attemptEndValue({ ...(local.value as Record<string, unknown>), ...op.payload })
+      : flowUnit
+        ? ticketFlowFrom(op.payload)
+        : carried;
     if ((op.entity === "milestone" && (named.name === "refs" || named.name === "streams" || named.name === "checkpointLinks")) || (op.entity === "relation" && (named.name === "typed" || named.name === "scope"))) {
       if (sameValue(coordinationRows(local.value), coordinationRows(remoteValue))) continue;
-    } else if (sameValue(local.value, remoteValue)) continue;
+    } else if (sameValue(contestable(op.entity, named.name, local.value), contestable(op.entity, named.name, remoteValue))) continue;
     // An orphan end and a real end, or an end and a state that is not one, are settled by the
     // apply rule, never recorded as a conflict.
     if (endUnit && settledByApplyRule(local.value as Record<string, unknown>, remoteValue as Record<string, unknown>)) continue;
@@ -1431,7 +1479,7 @@ export function countOpenConflicts(db: DatabaseSync): number {
  * accident rather than by contract.
  */
 /** The entities whose row records when it last changed (`updated_at`). */
-const STAMPED: ReadonlySet<string> = new Set(["issue", "project", "milestone"]);
+const STAMPED: ReadonlySet<string> = new Set(["issue", "project", "milestone", "flow", "flowProposal"]);
 
 function resolutionVerb(entity: string, field: string): SyncVerb {
   if (WHOLE[entity] === field) return "replace";
@@ -1499,6 +1547,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     }
     if (conflict.entity === "relation" && conflict.field === "typed" && !typedEdges(conflict.entityId, chosen)) {
       throw new StapleError("validation", "Choose a valid list of typed relations.");
+    }
+    if (conflict.entity === "issue" && conflict.field === TICKET_FLOW && ticketFlowFrom(chosen) === null) {
+      throw new StapleError("validation", "Choose a whole flow state: flowId, flowVersionId, flowStage and flowRound, with flowCapExtra when the cap was raised.");
     }
     if (conflict.entity === "milestone" && conflict.field === "checkpointLinks" && !milestoneFields.checkpointLinks(chosen)) {
       throw new StapleError("validation", "Choose a valid list of checkpoint links.");
@@ -1603,6 +1654,11 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
       // And who wrote the status chosen, withheld with it while the record was open.
       companions.derivedStatus = ownerFor(db, conflict, chosen);
     }
+    if (conflict.entity === "issue" && conflict.field === TICKET_FLOW) {
+      // Above both sides', so a later write made on either counts on from the decision.
+      const versions = [conflict.localValue, conflict.remoteValue, ticketFlowState(db, conflict.entityId)].map((side) => ticketFlowFrom(side)?.flowStateVersion ?? 0);
+      companions.flowStateVersion = Math.max(...versions) + 1;
+    }
     for (const write of writes) {
       const payload: Record<string, unknown> = { ...resolutionPayload(conflict.entity, conflict.field, write.value), ...companions };
       const roots = instructionMoveRoots(db, conflict.entity, write.entityId, payload);
@@ -1650,7 +1706,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     close(db, conflict.id, at, actor, chosen);
     settleOpenFor(db, conflict.entity, conflict.entityId, conflict.field, at, actor, chosen);
     forgetClosedEntries(db);
-    if (resolution !== null) settleAttemptEnds(db, conflict, request.choice === "local" ? "local" : sameValue(chosen, conflict.localValue) ? "local" : sameValue(chosen, conflict.remoteValue) ? "remote" : null, actor);
+    const side = request.choice === "local" || sameValue(chosen, conflict.localValue) ? "local" : sameValue(chosen, conflict.remoteValue) ? "remote" : null;
+    if (resolution !== null) settleAttemptEnds(db, conflict, side, actor);
+    settleOtherHalf(db, conflict, side, actor);
 
     /**
      * The decision replicates as its own operation so that every other device
@@ -1941,6 +1999,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     ...(entity === "milestone" && (field === "members" || field === "refs") && milestoneFields.streams(payload.streams)
       ? { streams: payload.streams } : {}),
     ...(typeof payload.statusVersion === "number" ? { statusVersion: payload.statusVersion } : {}),
+    ...(typeof payload.flowStateVersion === "number" ? { flowStateVersion: payload.flowStateVersion } : {}),
     ...(typeof payload.updatedAt === "string" ? { updatedAt: payload.updatedAt } : {}),
     ...(typeof payload.derivedStatus === "string" || payload.derivedStatus === null ? { derivedStatus: payload.derivedStatus } : {}),
   };
@@ -2028,4 +2087,19 @@ function settleAttemptEnds(db: DatabaseSync, status: ConflictRecord, side: "loca
    * end that goes with it — a completion, a steal's interruption, whatever that write made.
    */
   for (const record of open) decide(db, { id: record.id, choice: side, actor });
+}
+
+/**
+ * A flow outcome moves a ticket's stage and its status in one mutation, so two of them racing
+ * leave two records of one disagreement. Deciding either decides the other for the same side:
+ * apart, they could leave a ticket in one device's stage under the other's status. Only a record
+ * of the same two writes, instant for instant, as for an attempt's end above.
+ */
+function settleOtherHalf(db: DatabaseSync, decided: ConflictRecord, side: "local" | "remote" | null, actor: string | null): void {
+  if (side === null || decided.entity !== "issue" || (decided.field !== "status" && decided.field !== TICKET_FLOW)) return;
+  const other = decided.field === "status" ? TICKET_FLOW : "status";
+  const half = listConflicts(db).find((record) =>
+    record.entity === "issue" && record.entityId === decided.entityId && record.field === other &&
+    record.localAt === decided.localAt && record.remoteAt === decided.remoteAt);
+  if (half) decide(db, { id: half.id, choice: side, actor });
 }

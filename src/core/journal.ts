@@ -87,6 +87,12 @@ export const SYNC_ENTITIES = [
   "externalStack",
   // Protocol 6: the consumer's create-only source verdict log (`source-verdicts.ts`).
   "verdict",
+  // Protocol 7: agent flows, their versions, proposals, stage history and records (`flow-records.ts`).
+  "flow",
+  "flowVersion",
+  "flowProposal",
+  "flowStage",
+  "flowRecord",
 ] as const;
 export type SyncEntity = (typeof SYNC_ENTITIES)[number];
 
@@ -150,10 +156,10 @@ export const JOURNAL_MAX_OP_BYTES = 512 * 1024;
 
 /**
  * The protocol this build's operations are stamped with: the workspace client's
- * (`CLIENT_PROTOCOL`, `cloud/client.ts`). 6 since source verdicts (`verdict`).
+ * (`CLIENT_PROTOCOL`, `cloud/client.ts`). 7 since agent flows (`flow`).
  * A new entity kind is a protocol change; its Worker support must be deployed first.
  */
-export const SYNC_PROTOCOL = 6;
+export const SYNC_PROTOCOL = 7;
 
 /**
  * Derive the operation id.

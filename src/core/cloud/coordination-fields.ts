@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { settleAttemptEnd } from "./attempt-ends.js";
+import { settleFlowCreate } from "./flow-fold.js";
 
 // Each array is a separate sync field. Missing means unchanged, [] explicitly clears it.
 // Validate the whole replacement before deleting anything, including duplicate natural keys.
@@ -90,6 +92,12 @@ export function coordinationPayload(entity: string, owner: string, payload: Reco
     }
   }
   return payload;
+}
+
+/** What an operation adds to the state a fold holds for its entity, by the rule of that entity. */
+export function foldedPayload(entity: string, owner: string, state: Record<string, unknown>, payload: Record<string, unknown>): Record<string, unknown> {
+  if (entity === "attempt") return settleAttemptEnd(state, payload);
+  return settleFlowCreate(entity, state, coordinationPayload(entity, owner, payload));
 }
 
 /**
