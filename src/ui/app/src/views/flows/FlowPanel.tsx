@@ -14,7 +14,7 @@ import { FlowCue } from "@/components/flows/FlowCue";
 import { FlowStepper } from "@/components/flows/FlowStepper";
 import { FlowTrail, OutcomeTag } from "@/components/flows/FlowTrail";
 import { GateList } from "@/components/flows/GateList";
-import { holderWords, outcomeFacts, iconOf, stageFacts, timeIn, workedStages } from "@/components/flows/flow-words";
+import { holderWords, outcomeFacts, iconOf, stageFacts, stagesPassed, timeIn, workedStages } from "@/components/flows/flow-words";
 import { LoadingState, ProblemState, EmptyStateAction } from "@/components/plain/States";
 import { PrBadge } from "@/components/task-list/PrBadge";
 import { Button } from "@/components/ui/button";
@@ -171,7 +171,6 @@ export function TicketView({ trail, flow, workspace, now, phone = false, onOpenT
   if (data === null) return <p className="m-0 px-4 py-3 text-body text-text-tertiary">This ticket is on no flow.</p>;
   const { ticket } = data;
   const time = timeIn(ticket.state === "finished" ? ticket.finishedAt : ticket.since, now);
-  const been = new Set(data.steps.filter(({ kind }) => kind === "outcome").map(({ stage }) => stage.id));
   return (
     <>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" data-ticket-view={ticket.ref}>
@@ -185,7 +184,7 @@ export function TicketView({ trail, flow, workspace, now, phone = false, onOpenT
         </header>
         <div className="flex flex-col gap-4 p-4">
           {data.move ? <MoveLine key={ticket.stateVersion} trail={data} workspace={workspace} onChanged={onChanged} /> : null}
-          {phone && ticket.state !== "finished" ? <FlowStepper upright flow={flow} ticket={ticket} been={been} now={ticket.state === "needs_you" ? `Waiting on ${ticket.waitsOn} · ${time}` : time} /> : null}
+          {phone && ticket.state !== "finished" ? <FlowStepper upright flow={flow} ticket={ticket} passed={stagesPassed(data.steps)} now={ticket.state === "needs_you" ? `Waiting on ${ticket.waitsOn} · ${time}` : time} /> : null}
           {data.told ? <Told ticket={ticket} text={data.told} /> : null}
           <FlowTrail trail={data} now={now} />
           {onOpenTicket ? <Button variant="outline" className="h-11 w-full" onClick={onOpenTicket}>Open ticket</Button> : null}

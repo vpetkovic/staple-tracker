@@ -114,6 +114,12 @@ export function stateSentence(ticket: Pick<FlowTicket, "state" | "heldBy" | "wai
 /** A session, as short as a commit. */
 export const shortSession = (session: string): string => session.slice(0, 4);
 
+/** The stages a ticket left the way forward, the last time it was at each. */
+export function stagesPassed(steps: readonly TrailStep[]): ReadonlySet<string> {
+  const last = new Map(steps.filter(({ kind }) => kind === "outcome").map(({ stage, line }) => [stage.id, line]));
+  return new Set([...last].flatMap(([stage, line]) => (line === "forward" ? [stage] : [])));
+}
+
 /** The lines a ticket has gone along, and the stages it has been at. */
 export function wayTaken(layout: FlowLayout, ticket: FlowTicket, steps: readonly TrailStep[]): { edges: ReadonlySet<string>; stages: ReadonlySet<string> } {
   const edges = new Set<string>();
@@ -125,7 +131,8 @@ export function wayTaken(layout: FlowLayout, ticket: FlowTicket, steps: readonly
     if (to === null || kind === "refused" || kind === "move" || kind === "override") continue;
     stages.add(to.id);
     const between = layout.edges.filter((edge) => edge.from === stage.id && edge.to === to.id);
-    const taken = between.find((edge) => edge.line === line) ?? between[0];
+    // An outcome at the round cap goes the way out, and not its own.
+    const taken = between.find((edge) => edge.line === line) ?? between.find((edge) => edge.line === "exit") ?? between[0];
     if (taken) edges.add(taken.id);
   }
   return { edges, stages };

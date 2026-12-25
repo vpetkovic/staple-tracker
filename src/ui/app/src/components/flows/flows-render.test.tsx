@@ -21,7 +21,7 @@ import { FlowStepper } from "./FlowStepper";
 import { findingNow, FlowTrail } from "./FlowTrail";
 import { GateList } from "./GateList";
 import { layoutFlow } from "./flow-layout";
-import { outcomeFacts, stageFacts, stageLine, wayTaken } from "./flow-words";
+import { outcomeFacts, stageFacts, stageLine, stagesPassed, wayTaken } from "./flow-words";
 
 const SAM = { actor: "sam", person: { via: "cli" } } as const;
 const source = (id: string) => ({ env: { CLAUDE_CODE_SESSION_ID: id }, process: `${id}-p` });
@@ -104,9 +104,10 @@ describe("the cue", () => {
   });
 });
 
-it("calls a stage passed only where the ticket has been", () => {
+it("calls a stage passed only where the ticket last left it the way forward", () => {
+  expect([...stagesPassed(loop.steps)]).toEqual(["build", "checks"]);
   const at = { ...loop.ticket, stage: { id: "review", name: "Review", kind: "review" } };
-  const said = words(renderToStaticMarkup(<FlowStepper upright flow={oneLine} ticket={at} been={new Set(["build"])} now="2h">open</FlowStepper>));
+  const said = words(renderToStaticMarkup(<FlowStepper upright flow={oneLine} ticket={at} passed={new Set(["build"])} now="2h">open</FlowStepper>));
   expect(said).toBe("Build Passed Agent work Checks Check Review 2h Review open Approval Person");
 });
 
@@ -134,6 +135,9 @@ describe("the diagram", () => {
     const { edges, stages } = wayTaken(layoutFlow(oneLine), loop.ticket, loop.steps);
     expect([...edges].sort()).toEqual(["build>checks:forward", "checks>review:forward", "review>build:back", "start>build:forward"]);
     expect([...stages].sort()).toEqual(["build", "checks", "review"]);
+    // Changes asked for at the round cap: the ticket went out by the cap, and not back.
+    const capped = { ...loop.steps.at(-1)!, to: { id: "approval", name: "Approval", kind: "person" } };
+    expect([...wayTaken(layoutFlow(oneLine), loop.ticket, [capped]).edges]).toContain("review>approval:exit");
   });
 });
 

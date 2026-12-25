@@ -9,14 +9,14 @@ import { cn } from "@/lib/utils";
 import { stageFacts, stageIcon, workedStages } from "./flow-words";
 import "./flows.css";
 
-export function FlowStepper({ flow, ticket, now, upright = false, been, children, className }: {
+export function FlowStepper({ flow, ticket, now, upright = false, passed, children, className }: {
   flow: Flow;
   ticket: FlowTicket;
   /** Beside the name of the stage it is at: "Waiting on you · 2h". */
   now?: string;
   upright?: boolean;
-  /** The stages it has been at: only those before it that it passed are called passed. */
-  been?: ReadonlySet<string>;
+  /** The stages it left the way forward, last time it was there: only they are called passed. */
+  passed?: ReadonlySet<string>;
   children?: ReactNode;
   className?: string;
 }) {
@@ -32,7 +32,7 @@ export function FlowStepper({ flow, ticket, now, upright = false, been, children
             <span className="staple-stepper-pip" aria-hidden />
             <span className="staple-stepper-name">
               {stage.name}
-              {index < at && been?.has(stage.id) ? <span className="staple-stepper-note">Passed</span> : null}
+              {index < at && passed?.has(stage.id) ? <span className="staple-stepper-note">Passed</span> : null}
               {here && now ? <span className="staple-stepper-note">{now}</span> : null}
             </span>
             {upright ? <span className="staple-stepper-kind"><Icon aria-hidden /> {stageFacts(stage).kind}</span> : null}

@@ -284,7 +284,7 @@ export function TopBar({
               className="relative h-control-md gap-1.5 rounded-lg px-3 text-body pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']"
             >
               <Plus aria-hidden className="size-4" />
-              <span className={cn(flows && "@max-[600px]/top-bar:sr-only")}>New task</span>
+              {flows ? <span className="@max-[600px]/top-bar:sr-only">New task</span> : "New task"}
             </Button>
           </TooltipTrigger>
           <TooltipContent side="bottom">
