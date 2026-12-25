@@ -369,7 +369,7 @@ export async function foldLog(
        */
       const spelled = columnSpellingWins(payload as Record<string, unknown>);
       // What the operation narrates is not the entity's state (`src/core/cloud/narration.ts`).
-      const carried = entityFields(row.entity, foldedPayload(row.entity, row.entity_id, entry.state, spelled));
+      const carried = entityFields(row.entity, foldedPayload(row.entity, row.entity_id, row.verb, entry.state, spelled));
       for (const key of Object.keys(carried)) {
         const other = otherSpelling(key);
         if (other !== key) {
@@ -564,7 +564,7 @@ export function foldRow(
    * when it is written, state and provenance alike, so the state holds the latest.
    */
   const spelled = columnSpellingWins(payload as Record<string, unknown>);
-  const carried = entityFields(row.entity, foldedPayload(row.entity, row.entity_id, entry.state, spelled));
+  const carried = entityFields(row.entity, foldedPayload(row.entity, row.entity_id, row.verb, entry.state, spelled));
   for (const key of Object.keys(carried)) {
     const other = otherSpelling(key);
     if (other !== key) {
