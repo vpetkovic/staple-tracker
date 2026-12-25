@@ -198,6 +198,7 @@ describe("a conflict resolved on one device", () => {
         expect(open.length, kind.name).toBeGreaterThan(0);
 
         a.use();
+        await new Promise((resolve) => setTimeout(resolve, 3)); // so the decision is not made in an edit's instant
         for (const conflict of open) resolveConflict(a.db, { id: conflict.id, choice, actor: "alice" });
         const chosen = kind.read(a.db, x);
         expect(chosen).toEqual(choice === "local" ? onA : onB);
@@ -207,6 +208,14 @@ describe("a conflict resolved on one device", () => {
         const fresh = fleet.machine("fresh");
         await fresh.sync();
         for (const machine of [a, b, fresh]) expect(kind.read(machine.db, x), `${kind.name} on ${machine.label}`).toEqual(chosen);
+        // And the entity says when it was decided, on every device alike.
+        const flowId = x.flow ?? x.proposal;
+        if (flowId !== undefined) {
+          const [decided] = listConflicts(a.db, { includeResolved: true });
+          for (const machine of [a, b, fresh]) {
+            expect(readFlowRow(machine.db, kind.entity as "flow" | "flowProposal", flowId)!.updatedAt, machine.label).toBe(decided!.resolvedAt);
+          }
+        }
         for (const machine of [a, b]) {
           expect(
             listConflicts(machine.db).filter((c) => c.resolvedAt === null && c.entity === kind.entity),
