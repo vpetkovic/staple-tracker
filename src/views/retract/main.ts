@@ -26,12 +26,14 @@ interface Shared {
   since: string;
   until: string | null;
   except: string[];
-  counts: Record<"records" | "voided" | "scaffolds" | "comments" | "documents" | "removes" | "left", number>;
+  counts: Record<"records" | "voided" | "scaffolds" | "comments" | "documents" | "removes" | "hidden" | "left", number>;
   records: Array<Named & { size: number; others: Array<Named & { createdBy: string | null }> }>;
   scaffolds: Array<Named & { size: number; root: { becomesIdea: boolean; number: string | null }; removes: string[]; keeps: string[] }>;
   comments: Array<Named & { excerpt: string; warning: string | null }>;
   documents: Array<Named & { key: string; to: number | null; toAuthor: string | null }>;
   covered: { comments: number; documents: number };
+  onTasks: { comments: number; documents: number };
+  hidden: Array<Named & { kind: string; what: string; by: string | null }>;
   removes: string[];
   left: Array<Named & { what: string; why: string }>;
   changes: { items: Array<{ kind: string; identifier: string | null; count: number }>; total: number; groups: number; disclosure: string };
@@ -39,7 +41,7 @@ interface Shared {
 
 interface Proposed extends Shared {
   kind: "proposed";
-  blockers: Array<Named & { problems: string[] }>;
+  blockers: Array<Named & { problems: string[]; leave?: boolean; needs?: string | null }>;
   fingerprint: string;
   person: string | null;
 }
@@ -140,7 +142,8 @@ const line = (row: Named, ...rest: Array<HTMLElement | string | null>): HTMLElem
 const muted = (text: string): HTMLElement => h("span", { class: "view-muted" }, text);
 
 function items(data: Shared, done: boolean): Array<HTMLElement | null> {
-  const covered = [data.covered.comments > 0 ? plural(data.covered.comments, "comment") : null, data.covered.documents > 0 ? plural(data.covered.documents, "document") : null].filter((part) => part !== null);
+  const both = ({ comments, documents }: { comments: number; documents: number }) => [comments > 0 ? plural(comments, "comment") : null, documents > 0 ? plural(documents, "document") : null].filter((part) => part !== null).join(" and ");
+  const [covered, onTasks] = [both(data.covered), both(data.onTasks)];
   return [
     group(
       `${done ? "Voided" : "Voids"} ${plural(data.counts.voided, "record")}`,
@@ -174,10 +177,17 @@ function items(data: Shared, done: boolean): Array<HTMLElement | null> {
       data.counts.documents,
     ),
     group("Also", "removes", [
-      ...(covered.length > 0 ? [`${covered.join(" and ")} of theirs on what is voided ${done ? "went" : "go"} with it`] : []),
+      ...(covered ? [`${covered} of theirs on what is voided ${done ? "went" : "go"} with it, and come back with it`] : []),
+      ...(onTasks ? [`${onTasks} of theirs on the scaffold's tasks ${done ? "went" : "go"} with them and do not come back`] : []),
       ...data.removes,
       ...data.scaffolds.flatMap((item) => [...item.removes, ...item.keeps]),
     ]),
+    group(
+      "Also hidden with it",
+      "hidden",
+      data.hidden.map((item) => line(item, `${item.by ?? "somebody"}'s ${item.kind} `, item.kind === "comment" ? `“${item.what}”` : item.what)),
+      data.counts.hidden,
+    ),
     group("Not taken back", "left", data.left.map((item) => line(item, item.what, muted(`: ${item.why}`))), data.counts.left),
     h(
       "section",
@@ -201,16 +211,19 @@ function proposedBody(data: Proposed, host: ViewHost): Array<HTMLElement | null>
     return [h("section", { class: "view-band", "data-retract": "nothing", "aria-label": "Nothing to take back" }, h("p", { class: "view-band-line" }, icon("check"), h("span", {}, "They wrote nothing in this window that can be taken back."))), ...items(data, false)];
   }
   if (data.blockers.length > 0) {
-    const leave = h("button", { class: "view-button", type: "button", "data-action": "leave" }, state.busy ? "Reading it again…" : data.blockers.length === 1 ? "Leave it standing" : "Leave these standing");
+    // Only what standing would clear: the rest says what it needs.
+    const free = data.blockers.filter((entry) => entry.leave === true).map((entry) => entry.identifier);
+    const which = free.length < data.blockers.length ? free.join(", ") : free.length === 1 ? "it" : "these";
+    const leave = h("button", { class: "view-button", type: "button", "data-action": "leave" }, state.busy ? "Reading it again…" : `Leave ${which} standing`);
     leave.disabled = state.busy;
-    leave.addEventListener("click", () => void previewAgain(host, data, [...new Set([...data.except, ...data.blockers.map((entry) => entry.identifier)])]));
+    leave.addEventListener("click", () => void previewAgain(host, data, [...new Set([...data.except, ...free])]));
     return [
       h(
         "section",
         { class: "view-band", "data-retract": "refused", "aria-label": "Why it cannot be taken back" },
         h("p", { class: "view-band-line" }, icon("alert"), h("span", {}, h("strong", {}, "This cannot be taken back yet."), " It is all or none, and these are in the way:")),
-        h("ul", { class: "retract-list" }, ...data.blockers.map((entry) => line(entry, `${entry.title}: ${entry.problems.join(", ")}`))),
-        h("div", { class: "view-buttons" }, leave),
+        h("ul", { class: "retract-list" }, ...data.blockers.map((entry) => line(entry, `${entry.title}: ${entry.problems.join(", ")}`, entry.needs ? h("div", { class: "view-muted", "data-needs": "" }, `First: ${entry.needs}`) : null))),
+        free.length > 0 ? h("div", { class: "view-buttons" }, leave) : null,
       ),
       ...items(data, false),
     ];
@@ -258,7 +271,7 @@ function render(data: Data, host: ViewHost): void {
               "section",
               { class: "view-band", "data-retract": "taken", "data-tone": "success", "aria-label": "Taken back" },
               h("p", { class: "view-band-line" }, icon("check"), h("span", {}, h("strong", {}, `Taken back by ${data.by}`), `: ${data.reason}`)),
-              h("p", { class: "view-band-detail" }, "Each thing is restored on its own, where it was."),
+              h("p", { class: "view-band-detail" }, "Each thing is restored on its own, where it was; a scaffold is made again instead."),
             ),
             group("Not done", "notes", data.notes),
             ...items(data, true),

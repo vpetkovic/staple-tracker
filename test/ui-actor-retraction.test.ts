@@ -17,6 +17,7 @@ import type { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
+import { READY_PLAN } from "./fixtures/plan-ready.js";
 
 const reason = browserSkipReason("ui-actor-retraction");
 const PERSON = "Pat Example";
@@ -126,6 +127,57 @@ describe.skipIf(Boolean(reason))("an actor's name on Activity", () => {
       }
     }, 60_000);
   }
+
+  it("says what others wrote is hidden with it, and that what is on a scaffold's tasks is not given back", async () => {
+    flag(true);
+    const { ours, junk } = mess("scaffolder");
+    store.addComment(junk.id, "I need this one", "mira", "agent");
+    const plan = store.plan();
+    const { id } = plan.capture({ title: "Checkout", maturity: "shaped", plan: READY_PLAN }, PERSON, { person: { via: "cli" } });
+    plan.scaffold(id, plan.scaffoldPreview(id).fingerprint, "scaffolder", { person: { via: "cli" } });
+    const { page, close } = await activity(ours.identifier, { width: 1440, height: 900 });
+    try {
+      await page.locator('[data-timeline-kind="comment"] [data-actor-menu="scaffolder"]').click();
+      await page.getByRole("menuitem", { name: "Retract their work…" }).click();
+      const dialog = page.locator("[data-retract-actor]");
+      await dialog.locator('[data-retract-list="hidden"]').waitFor();
+      expect(await dialog.locator('[data-retract-list="hidden"]').innerText()).toContain(`${junk.identifier} mira's comment “I need this one”`);
+      expect(await dialog.locator('[data-retract-list="removes"]').innerText()).toMatch(/of theirs on the scaffold's tasks go with them and do not come back/);
+      expect(await dialog.innerText()).toContain("Each can be restored on its own; a scaffold is made again instead.");
+    } finally {
+      await close();
+    }
+  }, 60_000);
+
+  it("offers to leave standing only what that clears, and says what the rest needs", async () => {
+    flag(true);
+    const { ours, junk, started } = mess("mixed");
+    const plan = store.plan();
+    const { id } = plan.capture({ title: "Search", maturity: "exploring", plan: { goal: "Find things" } }, PERSON, { person: { via: "cli" } });
+    plan.update(id, { plan: { goal: "Lose things" } }, "mixed", {});
+    plan.update(id, { maturity: "dropped" }, PERSON, { person: { via: "cli" } });
+    store.checkoutIssue(started.id, "carol");
+    const { page, close } = await activity(ours.identifier, { width: 390, height: 844 });
+    try {
+      await page.locator('[data-timeline-kind="comment"] [data-actor-menu="mixed"]').click();
+      await page.getByRole("menuitem", { name: "Retract their work…" }).click();
+      const blockers = page.locator("[data-retract-blockers]");
+      await blockers.waitFor();
+      expect(await blockers.innerText()).toContain("First: change its document goal by hand");
+      const leave = page.locator("[data-retract-leave]");
+      expect(await leave.innerText()).toBe(`Leave ${started.identifier} standing`);
+      await leave.click();
+      await leave.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.querySelector("[data-retract-blockers]")?.closest("[aria-busy]")?.getAttribute("aria-busy") === "false");
+      expect(await blockers.innerText()).toContain("Search");
+      expect(await blockers.innerText()).not.toContain(started.identifier);
+      expect(await page.locator("[data-retract-except]").innerText()).toContain(started.identifier);
+      expect(await page.locator("[data-retract-confirm]").count()).toBe(0);
+      expect(store.getIssue(junk.id).voided).toBeFalsy();
+    } finally {
+      await close();
+    }
+  }, 60_000);
 
   it("reads the window again as its fields change, and says when it holds nothing", async () => {
     flag(true);

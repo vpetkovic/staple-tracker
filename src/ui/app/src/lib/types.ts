@@ -349,6 +349,10 @@ export interface ActorRetraction {
   comments: Array<RetractedItem & { commentId: string; at: string; excerpt: string; warning: string | null }>;
   documents: Array<RetractedItem & { key: string; revision: number; to: number | null; toAuthor: string | null }>;
   covered: { comments: number; documents: number };
+  /** Theirs on the tasks of an undone scaffold, which do not come back. */
+  onTasks: { comments: number; documents: number };
+  /** What somebody else, or they at another time, wrote on the records that go. */
+  hidden: Array<RetractedItem & { kind: "comment" | "document" | "file"; what: string; by: string | null; at: string }>;
   removes: string[];
   left: Array<RetractedItem & { what: string; why: string }>;
   changes: { items: Array<{ kind: string; identifier: string | null; title: string | null; count: number; at: string }>; groups: number; total: number; disclosure: string };
@@ -356,7 +360,8 @@ export interface ActorRetraction {
 
 /** What `POST /api/retract-actor/preview` answers. */
 export interface ActorRetractionPreview extends ActorRetraction {
-  blockers: VoidPreview["blockers"];
+  /** `leave`: leaving it standing clears it. Else `needs` is what has to happen first. */
+  blockers: Array<VoidPreview["blockers"][number] & { leave: boolean; needs: string | null }>;
   fingerprint: string;
 }
 

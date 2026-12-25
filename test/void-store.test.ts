@@ -315,6 +315,22 @@ describe("what refuses a void", () => {
   });
 });
 
+describe("a child two devices disagree on", () => {
+  it("is named, and holds its parent's void, instead of staying in sight under it", () => {
+    const parent = task("Parent", { kind: "epic" });
+    const child = task("Contested", { parent: parent.id, status: "todo" });
+    // As a sync leaves it: one device's void beside the status another gave it.
+    store.db.prepare("UPDATE issues SET voided_at = '2026-12-20T10:00:00.000Z', void_root = id WHERE id = ?").run(child.id);
+    expect(store.voids().preview(parent.id).blockers).toEqual([{ identifier: child.identifier, title: "Contested", problems: ["was voided on one device and worked on on another (staple doctor says how to settle it)"] }]);
+    expect(refused(() => voided(parent.id)).message).toContain(child.identifier);
+    expect(store.getIssue(parent.id).voided).toBeFalsy();
+    // Settled either way, it is in nobody's.
+    restore(child.id);
+    voided(parent.id);
+    expect(store.getIssue(child.id).voided).toMatchObject({ root: parent.id });
+  });
+});
+
 describe("a voided record", () => {
   it("refuses every write but a restore, naming who voided it, why, and what to restore", () => {
     const epic = task("Epic", { kind: "epic" });
@@ -800,6 +816,21 @@ describe("what names it is taken out, kept, and put back", () => {
 });
 
 describe("a restore", () => {
+  it("puts an epic scaffolded under an idea back under it, with the idea and by itself", () => {
+    const plan = store.plan();
+    const root = plan.capture({ title: "Umbrella", maturity: "shaped", plan: READY_PLAN }, VP, PERSON).id;
+    const sub = plan.capture({ title: "Half", maturity: "shaped", plan: READY_PLAN, parent: root }, VP, PERSON).id;
+    plan.scaffold(sub, plan.scaffoldPreview(sub).fingerprint, VP, PERSON);
+    const made = store.listIssues({ parent: sub }).map((issue) => issue.id);
+    voided(sub);
+    expect(restore(sub)).toMatchObject({ records: expect.arrayContaining([expect.objectContaining({ id: sub })]), notes: [] });
+    expect(store.getIssue(sub)).toMatchObject({ kind: "epic", parentId: root });
+    expect(store.listIssues({ parent: sub }).map((issue) => issue.id)).toEqual(made);
+    voided(root);
+    restore(root);
+    expect(store.getIssue(sub)).toMatchObject({ kind: "epic", parentId: root });
+  });
+
   it("returns every record to its status and leaves nothing of the void behind", () => {
     const epic = task("Epic", { kind: "epic" });
     const ready = task("Ready", { parent: epic.id, status: "todo" });

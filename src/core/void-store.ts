@@ -94,6 +94,7 @@ interface Row {
   voided_at: string | null;
   void_root: string | null;
   void_prior: string | null;
+  plan_maturity: string | null;
 }
 
 /** One record a void would take, or a restore brought back. */
@@ -172,6 +173,9 @@ export interface VoidSet {
   removes: string[];
   fingerprint: string;
 }
+
+/** One device voided it and another has it open: it is in sight, and would stay so under a voided parent (`voidConflictSql`). */
+export const CONTESTED = "was voided on one device and worked on on another (staple doctor says how to settle it)";
 
 /** What the guards read of the whole subtree at once ({@link VoidStore.problems}). */
 interface Evidence {
@@ -342,6 +346,7 @@ export class VoidStore {
       if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
     } else if (row.checkout_agent !== null) problems.push(`is checked out by ${row.checkout_agent}`);
     else if (readLocalLease(this.db, row.id) !== null) problems.push("is leased by this device");
+    if (row.voided_at !== null && !settled && row.kind !== IDEA_KIND) problems.push(CONTESTED);
     if (leaving && row.derived_status === row.status) {
       // A report about its children, who answer for themselves.
     } else if (category === "done") problems.push(`is ${row.status}`);
@@ -544,7 +549,8 @@ export class VoidStore {
         { identifier: root.identifier, parent: parent.identifier, restore: above.identifier },
       );
     }
-    if (parent !== undefined && parent.kind === IDEA_KIND && !isPlanKind(root.kind)) {
+    // An epic of the plan stands under an idea: a sub-idea scaffolded before the one above it.
+    if (parent !== undefined && parent.kind === IDEA_KIND && !isPlanKind(root.kind) && root.plan_maturity === null) {
       throw new StapleError(
         "validation",
         `${root.identifier} "${root.title}" sits under ${displayRef(parent)}, which is an idea ${scaffoldedFromOf(this.db, root) === null

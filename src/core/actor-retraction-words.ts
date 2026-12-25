@@ -1,9 +1,13 @@
 /** How taking an actor's work back reads as text: on the terminal, and over MCP where a host draws no view. */
-import { countItems, windowWords, type ActorChange, type ActorRetractionPreview, type ActorRetractionResult, type RetractedDocumentItem } from "./actor-retraction.js";
+import { countItems, windowWords, type ActorChange, type ActorRetractionPreview, type ActorRetractionResult, type HiddenItem, type RetractedDocumentItem } from "./actor-retraction.js";
 import { becomes } from "./unscaffold-words.js";
 import { recordLines } from "./void-words.js";
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/** `1 comment and 2 documents`, without the one there is none of. */
+const both = ({ comments, documents }: { comments: number; documents: number }): string =>
+  [...(comments > 0 ? [plural(comments, "comment")] : []), ...(documents > 0 ? [plural(documents, "document")] : [])].join(" and ");
 
 /** What an event kind says somebody did, where its own name would not. */
 const CHANGE_WORDS: Record<string, string> = {
@@ -71,11 +75,18 @@ function itemLines(preview: Omit<ActorRetractionPreview, "blockers" | "fingerpri
       listed,
     ),
     ...(preview.covered.comments + preview.covered.documents > 0
-      ? [`${plural(preview.covered.comments, "comment")} and ${plural(preview.covered.documents, "document")} of theirs on what is voided ${done ? "went" : "go"} out of sight with it, and come back with it.`]
+      ? [`${both(preview.covered)} of theirs on what is voided ${done ? "went" : "go"} out of sight with it, and come back with it.`]
       : []),
+    ...(preview.onTasks.comments + preview.onTasks.documents > 0
+      ? [`${both(preview.onTasks)} of theirs on the scaffold's tasks ${done ? "went" : "go"} with them and do not come back: scaffolding again makes the tasks and their context afresh.`]
+      : []),
+    ...section(`Also hidden with it, and not theirs from this window: ${plural(preview.hidden.length, "thing")}`, preview.hidden.map((item) => `${item.identifier.padEnd(9)} ${hiddenWords(item)}`), listed),
     ...section("From the rest of the workspace, until each is restored:", preview.removes, listed),
   ];
 }
+
+/** `mira's comment "I need this"`. */
+const hiddenWords = ({ kind, what, by }: HiddenItem): string => `${by === null ? "somebody" : by}'s ${kind} ${kind === "comment" ? `"${oneLine(what)}"` : what}`;
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -85,6 +96,18 @@ function leftLines({ left, changes }: Pick<ActorRetractionPreview, "left" | "cha
     ...section("Not taken back:", left.map((item) => `${item.identifier.padEnd(9)} ${oneLine(item.what)}: ${item.why}`), listed),
     ...section(`Changed on work that stands, which nothing here reverses (${plural(changes.total, "change")}${changes.groups > changes.items.length ? `, the newest ${changes.items.length} of ${changes.groups} listed` : ""}):`, changeLines(changes.items)),
     changes.disclosure,
+  ];
+}
+
+/** What gets past what is in the way: what must happen first, and the command that leaves standing what may be. */
+function waysPast(preview: ActorRetractionPreview): string[] {
+  const { blockers, except } = preview;
+  const stuck = blockers.filter((entry) => entry.needs !== null);
+  const free = blockers.filter((entry) => entry.leave).map((entry) => entry.identifier);
+  const leave = `staple retract ${windowWords({ ...preview, except: [...new Set([...except, ...free])] })}`;
+  return [
+    ...section("Leaving these standing would not do. They need:", stuck.map((entry) => `${entry.identifier.padEnd(9)} ${entry.needs}`)),
+    `Nothing was written.${free.length === 0 ? "" : stuck.length === 0 ? ` Settle these, or leave them standing: ${leave}` : ` Settle the others, or leave them standing: ${leave}`}`,
   ];
 }
 
@@ -104,7 +127,7 @@ export function actorPreviewText(preview: ActorRetractionPreview, listed?: numbe
       ? [
           "It cannot be taken back yet. It is all or none, and these are in the way:",
           ...blockers.map((entry) => `  ${entry.identifier.padEnd(9)} ${entry.title}: ${entry.problems.join(", ")}`),
-          `Nothing was written. Settle these, or leave them standing: staple retract ${windowWords({ ...preview, except: [...preview.except, ...blockers.map((entry) => entry.identifier)] })}`,
+          ...waysPast(preview),
         ]
       : [`Nothing was written. Only a person takes it back: staple retract ${windowWords(preview)} --confirm ${fingerprint} --reason "what was wrong with it" --person`]),
   ].join("\n");

@@ -155,6 +155,8 @@ for (const fold of ["service", "tail"] as const) {
       });
       const shown = preview(a, made.window);
       expect(shown.blockers).toMatchObject([{ problems: [expect.stringMatching(/document notes cannot be taken back: Revision 3 .*Sync first/)] }]);
+      // Leaving the ticket standing would not help: it stands already.
+      expect(shown.blockers).toMatchObject([{ leave: false, needs: expect.stringMatching(/^sync \(staple cloud sync\)/) }]);
       expect(() => retract(a, made.window)).toThrow(/Sync first/);
       await sync(a);
       expect(preview(a, made.window).blockers).toEqual([]);
@@ -177,6 +179,8 @@ for (const fold of ["service", "tail"] as const) {
           expect(store.getDocument(made.ours, "notes").body, machine.label).toBe("Use the new template.");
           expect(store.getIssue(made.child).assignee ?? store.getIssue(made.child).checkoutAgent, machine.label).toBe("carol");
         });
+        // The device that applied the other's write holds the disagreement, on that one ticket.
+        expect(unresolved(machine), machine.label).not.toEqual([]);
         expect(unresolved(machine).every((line) => line.startsWith("issue ")), machine.label).toBe(true);
         // Somebody may be at work on it, so it is not hidden, and a second go names it.
         let named = "";

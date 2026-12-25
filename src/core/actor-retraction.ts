@@ -7,14 +7,15 @@
  * document reverted or retracted (`document-retraction.ts`). So each comes back on its own
  * afterwards, by its own restore, and nothing here remembers a batch.
  *
- * What a void or an undone scaffold takes covers what is under it and what is written on it: a
- * record's own children, comments and documents leave with it and come back with it, and are not
- * taken back a second time.
+ * What a void takes covers what is under it and what is written on it: a record's own children,
+ * comments and documents leave with it and come back with it, and are not taken back a second time.
+ * What is on the tasks of an undone scaffold leaves with them too, and does not come back: scaffolding
+ * again makes the tasks afresh. So a record of theirs under such a task is in the way, not covered.
  *
  * All of it or none. A guard of any one inverse refuses the whole write and names the record. Some
  * guards never lift (a ticket once started is no longer a mistake nobody acted on), so the person
- * may name the records that stand (`except`); each stays, with everything above it, and the rest is
- * read around them. What no inverse exists for is not in the way: it is `left`, with why, and what
+ * may name the records that stand (`except`); each stays, with everything above it, and a scaffold
+ * that made one stays whole. The rest is read around them. What no inverse exists for is not in the way: it is `left`, with why, and what
  * the actor changed on work that stands is in `changes`. The two are read apart because they know different things:
  * everything taken back or left is found in replicated rows and revisions, never in `events`, so
  * every device finds the same; `changes` is this device's event log and says so
@@ -34,7 +35,7 @@ import { MAX_TREE_DEPTH, StapleError, nowIso, type PersonDecision } from "./type
 import type { TakenBeside, UnscaffoldPreview } from "./unscaffold.js";
 import { nameOf } from "./unscaffold.js";
 import { visibleSql } from "./visibility.js";
-import type { VoidPreview, VoidSet, VoidedRecord } from "./void-store.js";
+import { CONTESTED, type VoidPreview, type VoidSet, type VoidedRecord } from "./void-store.js";
 
 /** Whose work, and when it was written. Both ends are in the window. */
 export interface ActorWindow {
@@ -92,10 +93,30 @@ export interface RetractedDocumentItem extends Named {
   restore: string;
 }
 
+/** Something on a record that goes which is not theirs from the window. */
+export interface HiddenItem extends Named {
+  kind: "comment" | "document" | "file";
+  /** A comment's first words, a document's key, a file's name. */
+  what: string;
+  by: string | null;
+  at: string;
+}
+
 /** Something they wrote in the window that nothing here takes back, and why. */
 export interface LeftItem extends Named {
   what: string;
   why: string;
+}
+
+/** A record in the way, and what gets past it. */
+export interface ActorBlocker {
+  identifier: string;
+  title: string;
+  problems: string[];
+  /** Leaving it standing (`except`) clears it. */
+  leave: boolean;
+  /** What has to happen first, when leaving it standing would not do: what is in the way is not that it goes. */
+  needs: string | null;
 }
 
 /** What they changed on work that stands, by kind of change and record. */
@@ -123,8 +144,12 @@ export interface ActorRetractionPreview {
   documents: RetractedDocumentItem[];
   /** Their comments and documents on what is voided: out of sight with it, and back with it. */
   covered: { comments: number; documents: number };
+  /** Theirs on the tasks of an undone scaffold, which do not come back: scaffolding again makes them afresh. */
+  onTasks: { comments: number; documents: number };
+  /** What else is on the records that go, by somebody else or from outside the window: hidden with them. */
+  hidden: HiddenItem[];
   /** Why it is refused, by record; empty when all of it may be taken back. */
-  blockers: VoidPreview["blockers"];
+  blockers: ActorBlocker[];
   /** What the voids take out of the rest of the workspace, as sentences. */
   removes: string[];
   left: LeftItem[];
@@ -173,6 +198,7 @@ interface Created extends IssueColumns {
   kind: string;
   parent_id: string | null;
   plan_rank: number | null;
+  plan_maturity: string | null;
   origin_kind: string;
   origin_id: string | null;
   created_at: string;
@@ -197,6 +223,16 @@ interface HeadRow extends IssueColumns {
   is_plan: number;
   conflicted: number;
 }
+
+/** One scaffold: the topmost record it is undone at, that with the sub-ideas scaffolded under it, and every task they made. */
+interface Scaffold {
+  id: string;
+  records: string[];
+  tasks: string[];
+}
+
+/** Something on a record that nothing takes back until what it needs is done. */
+type Stuck = VoidPreview["blockers"][number] & { needs: string };
 
 /** Everything one write takes, read before any of it is written. */
 interface Planned {
@@ -274,7 +310,8 @@ export class ActorRetractionStore {
     if (since === null) throw new StapleError("validation", "Say since when: an ISO-8601 instant with a zone (2026-09-24T09:00:00Z) or a duration (90m, 2h, 3d).", { field: "since" });
     const until = parseSince(window.until?.trim() || undefined, now, "until");
     if (until !== null && until < since) throw new StapleError("validation", `The window ends (${until}) before it starts (${since}).`, { field: "until" });
-    const stands = new Map((window.except ?? []).map((ref) => this.store.writeTarget(ref)).map((issue) => [issue.id, issue.identifier]));
+    // One that two devices disagree on is voided and still in sight, and may be left standing like any other.
+    const stands = new Map((window.except ?? []).map((ref) => this.store.writeTarget(ref, { voided: true })).map((issue) => [issue.id, issue.identifier]));
     return { actor, since, until, stands };
   }
 
@@ -289,44 +326,64 @@ export class ActorRetractionStore {
       return why === null ? [] : [{ ...named(row), what: row.plan_rank !== null ? "the horizon" : "the milestone", why }];
     });
     const above = this.ancestors([...window.stands.keys(), ...all.map((row) => row.id)]);
-    // A record that stands cannot sit under one that is voided.
-    const stands = new Map(window.stands);
-    for (const [id, identifier] of window.stands) for (const over of above.get(id) ?? []) if (!stands.has(over)) stands.set(over, identifier);
-    for (const row of all) {
-      const below = stands.get(row.id);
-      if (below === undefined || refusedKind(row) !== null) continue;
-      left.push({ ...named(row), what: "the record", why: below === row.identifier ? "you left it standing" : `you left ${below} standing, which is under it` });
+    const mine = all.filter((row) => refusedKind(row) === null);
+    const { stands, standing } = this.standing(mine, above, window);
+    const members = new Set(standing.flatMap((scaffold) => [...scaffold.records, ...scaffold.tasks]));
+    // A scaffold that stands is said once, for all it made.
+    for (const row of mine) if (stands.has(row.id) && (!members.has(row.id) || window.stands.has(row.id))) left.push({ ...named(row), what: "the record", why: stands.get(row.id)! });
+    const epics = this.store.issuesById(standing.map((scaffold) => scaffold.id));
+    for (const { id, tasks, why } of standing) {
+      const { identifier, title } = epics.get(id)!;
+      left.push({ issueId: id, identifier, title, what: `the scaffold, its ${tasks.length === 1 ? "task" : `${tasks.length} tasks`} and what it wrote on them`, why });
     }
-    const created = all.filter((row) => refusedKind(row) === null && !stands.has(row.id));
+    const created = mine.filter((row) => !stands.has(row.id));
 
-    const scaffolds = this.scaffolds(created, stands, window);
+    const scaffolds = this.scaffolds(created, new Set(created.filter((row) => row.origin_kind !== SCAFFOLD_ORIGIN_KIND).map((row) => row.id)), window);
+    const undoneTasks = new Set(scaffolds.flatMap((scaffold) => scaffold.tasks));
     const reversed = new Set(created.map((row) => row.id));
     const covered = (row: Created): boolean => above.get(row.id)?.some((id) => reversed.has(id)) ?? false;
-    const roots = created.filter((row) => !scaffolds.tasks.has(row.id) && !covered(row)).map((row) => row.id);
+    const roots = created.filter((row) => !undoneTasks.has(row.id) && !covered(row)).map((row) => row.id);
     const voids = this.store.voids().gather(roots);
-    const voided = new Set([...voids.rows.map((row) => row.id), ...created.filter((row) => !scaffolds.tasks.has(row.id)).map((row) => row.id)]);
+    const voided = new Set([...voids.rows.map((row) => row.id), ...created.filter((row) => !undoneTasks.has(row.id)).map((row) => row.id)]);
 
-    const wrote = this.documents(window);
+    const wrote = this.documents(window, members);
     const planDocuments = wrote.filter((row) => row.key === "plan" && this.stays(row, window.actor) === null).map((row) => row.id);
     const beside: TakenBeside = { records: voided, planDocuments: new Set(planDocuments) };
-    const undos = scaffolds.roots.map((id) => ({ id, ...this.store.unscaffolds().gather(id, beside) }));
-    const gone = new Set([...voided, ...undos.flatMap((undo) => undo.preview.records.map((record) => record.id))]);
+    const undos = scaffolds.map(({ id }) => ({ id, ...this.store.unscaffolds().gather(id, beside) }));
+    const scaffolded = new Set(undos.flatMap((undo) => undo.preview.records.map((record) => record.id)));
+    const gone = new Set([...voided, ...scaffolded]);
     const undonePlans = new Set(undos.flatMap((undo) => undo.planDocuments));
 
-    const blockers = new Map<string, VoidPreview["blockers"][number]>();
-    const refuse = ({ identifier, title, problems }: VoidPreview["blockers"][number]) => {
-      const entry = blockers.get(identifier) ?? { identifier, title, problems: [] };
+    const blockers = new Map<string, ActorBlocker>();
+    const refuse = ({ identifier, title, problems }: VoidPreview["blockers"][number], needs: string | null = null) => {
+      const entry = blockers.get(identifier) ?? { identifier, title, problems: [], leave: true, needs: null };
       entry.problems.push(...problems.filter((problem) => !entry.problems.includes(problem)));
+      if (needs !== null) Object.assign(entry, { leave: false, needs: entry.needs ?? needs });
       blockers.set(identifier, entry);
     };
+    const comments = this.commentItems(window, gone, left);
+    const documents = this.documentItems(wrote, window.actor, gone, undonePlans, left);
+    const unplaced = unplacedDocuments(this.db);
+    // What they wrote on a record that stands, or would once it is left standing, and that cannot be taken back.
+    const stuck = (id: string): Stuck[] => [
+      ...(comments.contested.has(id) ? [{ ...conflicted(comments.contested.get(id)!), needs: SETTLE }] : []),
+      ...(documents.on.get(id) ?? []).flatMap((row) => this.stuckDocument(row, unplaced, by)),
+    ];
     for (const row of created) if (row.conflicted === 1) refuse(conflicted(row));
     for (const entry of [...voids.blockers, ...undos.flatMap((undo) => undo.preview.blockers)]) refuse(entry);
+    for (const { identifier } of [...blockers.values()]) for (const { needs, ...entry } of stuck(this.store.getIssue(identifier).id)) refuse({ ...entry, problems: [] }, needs);
+    for (const id of new Set([...comments.contested.keys(), ...documents.on.keys()])) if (!gone.has(id)) for (const { needs, ...entry } of stuck(id)) refuse(entry, needs);
 
-    const comments = this.commentItems(window, gone, left, refuse);
-    const documents = this.documentItems(wrote, window.actor, by, gone, undonePlans, left, refuse);
-    const records = this.recordItems(voids, roots, window.actor);
-    const undone = undos.flatMap(({ preview: { root, subIdeas } }) => [root, ...subIdeas].map((record) => record.id));
-    const { lines, ...changes } = this.changes(window, gone, undone, created.map((row) => row.created_at));
+    const scope = undos.flatMap(({ preview: { root, subIdeas } }) => [root, ...subIdeas]);
+    const ideasAgain = new Map(scope.flatMap((record) => (record.becomesIdea ? [[record.id, record.number!]] : [])));
+    const records = this.recordItems(voids, roots, window.actor, ideasAgain, new Map(created.map((row) => [row.id, row])));
+    // What a scaffold made of its epic goes with the undo, or stands with the scaffold.
+    const undone = scope.map((record) => record.id);
+    /** One count on what is voided for itself, one on what a scaffold's undo takes. */
+    const apart = (ids: readonly string[]): [number, number] => [ids.filter((id) => !scaffolded.has(id)).length, ids.filter((id) => scaffolded.has(id)).length];
+    const [commentsWith, commentsOnTasks] = apart(comments.covered);
+    const [documentsWith, documentsOnTasks] = apart(documents.covered);
+    const { lines, ...changes } = this.changes(window, gone, [...undone, ...members], mine.filter((row) => !stands.has(row.id) || (members.has(row.id) && row.origin_kind === SCAFFOLD_ORIGIN_KIND)).map((row) => row.created_at));
 
     const preview = {
       actor: window.actor,
@@ -347,7 +404,9 @@ export class ActorRetractionStore {
       })),
       comments: comments.items,
       documents: documents.items,
-      covered: { comments: comments.covered, documents: documents.covered },
+      covered: { comments: commentsWith, documents: documentsWith },
+      onTasks: { comments: commentsOnTasks, documents: documentsOnTasks },
+      hidden: this.hidden(window, gone),
       blockers: [...blockers.values()],
       removes: voids.removes,
       left,
@@ -362,7 +421,7 @@ export class ActorRetractionStore {
           undos.map((undo) => [undo.id, undo.preview.fingerprint]),
           preview.comments.map((comment) => [comment.commentId, comment.warning]),
           preview.documents.map((doc) => [doc.issueId, doc.key, doc.revision, doc.to]),
-          preview.covered,
+          this.contents([...gone, ...undone]),
           preview.blockers,
           left,
           lines,
@@ -373,9 +432,43 @@ export class ActorRetractionStore {
     return { preview: { ...preview, fingerprint }, voids, roots, beside };
   }
 
+  /**
+   * Everything these records hold, whoever wrote it: the records as they stand, their comments, the
+   * head of each document and their files. What the counts and lists of a preview say of them follows
+   * from this and the window, so the fingerprint names this and not those.
+   */
+  private contents(ids: readonly string[]): unknown[] {
+    const list = JSON.stringify(ids);
+    const on = "IN (SELECT value FROM json_each(?))";
+    return [
+      this.store.stmt(`SELECT id, status_version, updated_at FROM issues WHERE id ${on} ORDER BY id`).all(list),
+      this.store.stmt(`SELECT id FROM comments WHERE issue_id ${on} AND deleted_at IS NULL ORDER BY id`).all(list),
+      this.store.stmt(`SELECT issue_id, key, current_revision FROM documents WHERE issue_id ${on} ORDER BY issue_id, key`).all(list),
+      this.store.stmt(`SELECT id FROM attachments WHERE issue_id ${on} ORDER BY id`).all(list),
+    ];
+  }
+
+  /** What is on these records and is not theirs from the window, record by record. A document counts when somebody else, or they at another time, wrote any of it. */
+  private hidden(window: Bounds, gone: ReadonlySet<string>): HiddenItem[] {
+    const other = (alias: string): string => `${alias}.issue_id IN (SELECT value FROM json_each(:gone)) AND NOT (${alias}.author IS :actor AND ${alias}.created_at >= :since AND (:until IS NULL OR ${alias}.created_at <= :until))`;
+    const found = this.store.stmt(`SELECT i.id AS issueId, i.identifier, i.title, x.kind, x.what, x.by, x.at FROM (
+          SELECT c.issue_id, 'comment' AS kind, substr(c.body, 1, 120) AS what, c.author AS by, c.created_at AS at, c.rowid AS place FROM comments c WHERE ${other("c")} AND c.deleted_at IS NULL
+          UNION ALL
+          SELECT r.issue_id, 'document', r.key, r.author, r.created_at, 0 FROM document_revisions r
+            JOIN (SELECT r.issue_id, r.key, MAX(r.revision) AS revision FROM document_revisions r WHERE ${other("r")} AND r.retracted = 0 GROUP BY r.issue_id, r.key) n
+              ON n.issue_id = r.issue_id AND n.key = r.key AND n.revision = r.revision
+            JOIN documents d ON d.issue_id = r.issue_id AND d.key = r.key
+            JOIN document_revisions h ON h.issue_id = d.issue_id AND h.key = d.key AND h.revision = d.current_revision AND h.retracted = 0
+          UNION ALL
+          SELECT a.issue_id, 'file', a.filename, a.author, a.created_at, a.rowid FROM attachments a WHERE ${other("a")}
+        ) x JOIN issues i ON i.id = x.issue_id ORDER BY i.created_at, i.rowid, x.kind, x.at, x.place, x.what`)
+      .all({ gone: JSON.stringify([...gone]), actor: window.actor, since: window.since, until: window.until }) as unknown as HiddenItem[];
+    return found.map((row) => ({ ...row }));
+  }
+
   /** Every record they created in the window that is still there, oldest first. */
   private created(window: Bounds): Created[] {
-    return this.store.stmt(`SELECT id, identifier, title, kind, parent_id, plan_rank, origin_kind, origin_id, created_at, voided_at IS NOT NULL AS conflicted FROM issues
+    return this.store.stmt(`SELECT id, identifier, title, kind, parent_id, plan_rank, plan_maturity, origin_kind, origin_id, created_at, voided_at IS NOT NULL AS conflicted FROM issues
         WHERE created_by = ? AND ${within("issues")} AND ${visibleSql(this.db)} ORDER BY created_at, rowid`)
       .all(window.actor, window.since, window.until, window.until) as unknown as Created[];
   }
@@ -393,19 +486,52 @@ export class ActorRetractionStore {
   }
 
   /**
-   * The scaffolds they confirmed in the window, by the topmost record each is undone at, and every
-   * task those made. Told by the tasks: a scaffold makes them all as the one who confirmed it, so
-   * it is theirs when every task of the idea's current scaffold is, and theirs from the window. One
-   * task that is not (a row added since and scaffolded by somebody else) leaves the scaffold
-   * standing, and their own tasks are voided one by one.
+   * What the person left standing, with why, by id: each record they named, everything above it, and
+   * each scaffold of theirs that made or holds one, whole. A scaffold is one thing they confirmed, so
+   * it is undone or it stands; and a task of it stands wherever it was moved, under what it sits now.
+   */
+  private standing(mine: readonly Created[], above: ReadonlyMap<string, readonly string[]>, window: Bounds): { stands: Map<string, string>; standing: Array<Scaffold & { why: string }> } {
+    const stands = new Map([...window.stands.keys()].map((id) => [id, "you left it standing"]));
+    /** The record the person named that each of these stands for. */
+    const cause = new Map(window.stands);
+    const hold = (id: string, identifier: string, why: string) => {
+      if (stands.has(id)) return;
+      stands.set(id, why);
+      cause.set(id, identifier);
+    };
+    for (const [id, identifier] of window.stands) for (const over of above.get(id) ?? []) hold(over, identifier, `you left ${identifier} standing, which is under it`);
+    const standing: Array<Scaffold & { why: string }> = [];
+    while (stands.size > 0) {
+      const held = new Set(standing.flatMap((scaffold) => scaffold.tasks));
+      // Whatever else would go: a scaffold of an idea they captured stands like any other.
+      const next = this.scaffolds(mine.filter((row) => !held.has(row.id)), new Set(), window).find((scaffold) => [...scaffold.tasks, ...scaffold.records].some((id) => stands.has(id)));
+      if (next === undefined) break;
+      const hit = [...next.tasks, ...next.records].find((id) => stands.has(id))!;
+      const identifier = cause.get(hit)!;
+      const why = hit === next.id && window.stands.has(hit) ? "you left it standing" : `you left ${identifier} standing, ${next.tasks.includes(hit) && window.stands.has(hit) ? "which it made" : "which is under it"}`;
+      standing.push({ ...next, why });
+      // Its epics may be somebody else's, under a record of theirs, and its tasks moved elsewhere: what is above any of it stands.
+      const over = this.ancestors([...next.records, ...next.tasks]);
+      for (const id of [...next.records, ...next.tasks]) hold(id, identifier, why);
+      for (const id of next.records) for (const higher of over.get(id) ?? []) hold(higher, identifier, `you left ${identifier} standing, and its scaffold is under it`);
+      for (const id of next.tasks) for (const higher of over.get(id) ?? []) hold(higher, identifier, `you left ${identifier} standing, and a task of the same scaffold is under it`);
+    }
+    return { stands, standing };
+  }
+
+  /**
+   * The scaffolds they confirmed in the window, by the topmost record each is undone at. Told by the
+   * tasks: a scaffold makes them all as the one who confirmed it, so it is theirs when every task of
+   * the idea's current scaffold is, and theirs from the window. One task that is not (a row added
+   * since and scaffolded by somebody else) leaves the scaffold standing, and their own tasks are
+   * voided one by one.
    *
    * An epic that has no task of its own, above sub-ideas scaffolded with it, is told by the plan
-   * document that scaffold wrote on it. One the person left something standing under stands too.
+   * document that scaffold wrote on it. `direct` are the records voided for themselves.
    */
-  private scaffolds(created: readonly Created[], stands: ReadonlyMap<string, string>, window: Bounds): { roots: string[]; tasks: Set<string> } {
-    const direct = new Set(created.filter((row) => row.origin_kind !== SCAFFOLD_ORIGIN_KIND).map((row) => row.id));
+  private scaffolds(created: readonly Created[], direct: ReadonlySet<string>, window: Bounds): Scaffold[] {
     const ideas = new Set(created.flatMap((row) => (row.origin_kind === SCAFFOLD_ORIGIN_KIND ? [ideaOf(row.origin_id)] : [])));
-    if (ideas.size === 0) return { roots: [], tasks: new Set() };
+    if (ideas.size === 0) return [];
 
     // Every plan record, not only these ideas: an epic above one of them may have been scaffolded with it.
     const plans = new Map(
@@ -427,9 +553,9 @@ export class ActorRetractionStore {
     );
     const beside: TakenBeside = { records: direct, planDocuments: new Set() };
     const confirmed = (id: string): boolean => (made.has(id) ? made.get(id)!.every((task) => task.theirs === 1) : wrote.has(id));
-    const undoes = (id: string): string[] | null => {
-      const scope = this.store.unscaffolds().scope(id, beside);
-      return scope.every((record) => !stands.has(record) && (plans.get(record)?.kind === IDEA_KIND || confirmed(record))) ? scope : null;
+    const undoes = (id: string): Scaffold | null => {
+      const { records, tasks } = this.store.unscaffolds().scope(id, beside);
+      return records.every((record) => plans.get(record)?.kind === IDEA_KIND || confirmed(record)) ? { id, records, tasks } : null;
     };
     const lineage = (id: string): string[] => {
       const out: string[] = [];
@@ -437,38 +563,43 @@ export class ActorRetractionStore {
       return out;
     };
 
-    const roots = new Map<string, string[]>();
+    const roots = new Map<string, Scaffold>();
     for (const idea of ideas) {
       const line = lineage(idea);
       // Voided with the record they created above it, or itself one: no scaffold left to undo.
       if (line.length === 0 || line.some((id) => direct.has(id))) continue;
-      if ([...roots.values()].some((scope) => scope.includes(idea))) continue;
-      let top: { id: string; scope: string[] } | null = null;
+      if ([...roots.values()].some((scaffold) => scaffold.records.includes(idea))) continue;
+      let top: Scaffold | null = null;
       for (const id of line) {
         if (id !== idea && plans.get(id)!.scaffold_promoted !== 1) break;
-        const scope = undoes(id);
-        if (scope === null) break;
-        top = { id, scope };
+        const scaffold = undoes(id);
+        if (scaffold === null) break;
+        top = scaffold;
       }
       if (top !== null) {
-        for (const id of roots.keys()) if (top.scope.includes(id)) roots.delete(id);
-        roots.set(top.id, top.scope);
+        for (const id of roots.keys()) if (top.records.includes(id)) roots.delete(id);
+        roots.set(top.id, top);
       }
     }
-    return { roots: [...roots.keys()], tasks: new Set([...roots.values()].flat().flatMap((id) => made.get(id) ?? []).map((task) => task.id)) };
+    return [...roots.values()];
   }
 
-  private recordItems(voids: VoidSet, roots: readonly string[], actor: string): RetractedRecordItem[] {
+  /** `ideasAgain` are the epics the same write returns to being ideas, by their number: such a one holds no ticket until it is scaffolded again. */
+  private recordItems(voids: VoidSet, roots: readonly string[], actor: string, ideasAgain: ReadonlyMap<string, string>, created: ReadonlyMap<string, Created>): RetractedRecordItem[] {
     const creators = new Map(
       (this.store.stmt("SELECT id, created_by FROM issues WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(voids.rows.map((row) => row.id))) as Array<{ id: string; created_by: string | null }>)
         .map((row) => [row.id, row.created_by]),
     );
+    const wait = (row: { id: string; parent_id: string | null }): string => {
+      const idea = row.parent_id === null || created.get(row.id)?.plan_maturity !== null ? undefined : ideasAgain.get(row.parent_id);
+      return idea === undefined ? "" : `staple idea scaffold ${idea}, then `;
+    };
     const items = new Map<string, RetractedRecordItem>();
     const holder = new Map<string, string>();
     voids.rows.forEach((row, index) => {
       const root = roots.includes(row.id) ? row.id : holder.get(row.parent_id!)!;
       holder.set(row.id, root);
-      if (root === row.id) items.set(root, { ...named(row), kind: row.kind, records: [], others: [], restore: `staple void restore ${row.identifier} --person` });
+      if (root === row.id) items.set(root, { ...named(row), kind: row.kind, records: [], others: [], restore: `${wait(row)}staple void restore ${row.identifier} --person` });
       const item = items.get(root)!;
       item.records.push(voids.records[index]!);
       const createdBy = creators.get(row.id) ?? null;
@@ -477,21 +608,21 @@ export class ActorRetractionStore {
     return [...items.values()];
   }
 
-  private commentItems(window: Bounds, gone: ReadonlySet<string>, left: LeftItem[], refuse: (entry: VoidPreview["blockers"][number]) => void): { items: RetractedCommentItem[]; covered: number } {
+  private commentItems(window: Bounds, gone: ReadonlySet<string>, left: LeftItem[]): { items: RetractedCommentItem[]; covered: string[]; contested: Map<string, { identifier: string; title: string }> } {
     const rows = this.store.stmt(`SELECT c.id, c.issue_id, c.author, c.created_at, c.idempotency_key, substr(c.body, 1, 120) AS excerpt,
              i.identifier, i.title, i.gate_state, i.gate_resolved_at, i.gate_resolved_by, i.voided_at IS NOT NULL AS conflicted
         FROM comments c JOIN issues i ON i.id = c.issue_id
         WHERE c.author = ? AND ${within("c")} AND c.deleted_at IS NULL AND ${visibleSql(this.db, "i")} ORDER BY c.created_at, c.rowid`)
       .all(window.actor, window.since, window.until, window.until) as unknown as Written[];
     const standing = rows.filter((row) => !gone.has(row.issue_id));
-    const gates = this.store.gateStanding(standing);
+    const gates = this.store.gateStanding(rows);
+    const contested = new Map(rows.filter((row) => row.conflicted === 1 && gates.get(row.id) !== "decision").map((row) => [row.issue_id, { identifier: row.identifier, title: row.title }]));
     const items: RetractedCommentItem[] = [];
     for (const row of standing) {
       const issue = { issueId: row.issue_id, identifier: row.identifier, title: row.title };
-      if (row.conflicted === 1) refuse(conflicted(row));
-      else if (gates.get(row.id) === "decision") {
+      if (gates.get(row.id) === "decision") {
         left.push({ ...issue, what: `the comment "${row.excerpt}"`, why: "it records a gate decision, which would stand without its words: decide the gate again instead" });
-      } else {
+      } else if (row.conflicted === 0) {
         items.push({
           ...issue,
           commentId: row.id,
@@ -502,20 +633,22 @@ export class ActorRetractionStore {
         });
       }
     }
-    return { items, covered: rows.length - standing.length };
+    return { items, covered: rows.filter((row) => gone.has(row.issue_id)).map((row) => row.issue_id), contested };
   }
 
   /**
    * Each document they wrote a revision of in the window: its head, and where taking theirs out
    * goes back to, the newest revision that is not one of these. That is what somebody else last
-   * wrote, or what they wrote themselves before the window, which nobody asked to take back.
+   * wrote, or what they wrote themselves before the window, which nobody asked to take back. What a
+   * scaffold wrote on `members`, the records of one that stands, stands with it and is none of these.
    */
-  private documents(window: Bounds): HeadRow[] {
+  private documents(window: Bounds, members: ReadonlySet<string>): HeadRow[] {
+    const theirs = `r.author IS :actor AND ${NAMED_WINDOW} AND NOT (r.issue_id IN (SELECT value FROM json_each(:members)) AND COALESCE(r.change_summary, '') LIKE '${SCAFFOLDED_SUMMARY}%')`;
     return this.store.stmt(`WITH mine AS (
-          SELECT issue_id, key, MAX(revision) AS last FROM document_revisions r WHERE author = :actor AND ${NAMED_WINDOW} GROUP BY issue_id, key),
+          SELECT issue_id, key, MAX(revision) AS last FROM document_revisions r WHERE ${theirs} GROUP BY issue_id, key),
         back AS (
           SELECT m.issue_id, m.key, MAX(r.revision) AS revision FROM mine m JOIN document_revisions r ON r.issue_id = m.issue_id AND r.key = m.key
-           WHERE NOT (r.author IS :actor AND ${NAMED_WINDOW}) GROUP BY m.issue_id, m.key)
+           WHERE NOT (${theirs}) GROUP BY m.issue_id, m.key)
         SELECT i.id, i.identifier, i.title, m.key, m.last AS mine, h.revision AS head, h.author AS head_author, h.retracted AS head_retracted,
                t.revision AS to_revision, t.author AS to_author, t.retracted AS to_retracted,
                i.plan_maturity IS NOT NULL AS is_plan, i.voided_at IS NOT NULL AS conflicted
@@ -526,12 +659,13 @@ export class ActorRetractionStore {
           LEFT JOIN back b ON b.issue_id = m.issue_id AND b.key = m.key
           LEFT JOIN document_revisions t ON t.issue_id = b.issue_id AND t.key = b.key AND t.revision = b.revision
          WHERE ${visibleSql(this.db, "i")} ORDER BY i.created_at, i.rowid, m.key`)
-      .all({ actor: window.actor, since: window.since, until: window.until }) as unknown as HeadRow[];
+      .all({ actor: window.actor, since: window.since, until: window.until, members: JSON.stringify([...members]) }) as unknown as HeadRow[];
   }
 
-  private documentItems(rows: readonly HeadRow[], actor: string, by: string | null, gone: ReadonlySet<string>, undonePlans: ReadonlySet<string>, left: LeftItem[], refuse: (entry: VoidPreview["blockers"][number]) => void): { items: RetractedDocumentItem[]; covered: number } {
+  private documentItems(rows: readonly HeadRow[], actor: string, gone: ReadonlySet<string>, undonePlans: ReadonlySet<string>, left: LeftItem[]): { items: RetractedDocumentItem[]; covered: string[]; on: Map<string, HeadRow[]> } {
     const standing = rows.filter((row) => !gone.has(row.id) && !(row.key === "plan" && undonePlans.has(row.id)));
-    const unplaced = unplacedDocuments(this.db);
+    const on = new Map<string, HeadRow[]>();
+    for (const row of rows) if (this.stays(row, actor) === null && !(row.key === "plan" && undonePlans.has(row.id))) on.set(row.id, [...(on.get(row.id) ?? []), row]);
     const items: RetractedDocumentItem[] = [];
     for (const row of standing) {
       const issue = named(row);
@@ -540,16 +674,8 @@ export class ActorRetractionStore {
         left.push({ ...issue, what: `the document ${row.key}, revision ${row.mine}`, why });
         continue;
       }
-      if (row.conflicted === 1) {
-        refuse(conflicted(row));
-        continue;
-      }
-      const to = row.to_revision === null || row.to_retracted === 1 ? null : row.to_revision;
-      // Only a plan's own keys, and a revision still on its way through a sync, have more to say.
-      if (row.is_plan === 1 || unplaced.has(`${row.id}/${row.key}`)) {
-        const refusal = this.store.takeBackRefusal(row.id, row.key, to, by);
-        if (refusal !== null) refuse({ identifier: row.identifier, title: row.title, problems: [`its document ${row.key} cannot be taken back: ${refusal}`] });
-      }
+      if (row.conflicted === 1) continue;
+      const to = backTo(row);
       items.push({
         ...issue,
         key: row.key,
@@ -560,7 +686,24 @@ export class ActorRetractionStore {
         restore: to === null ? `staple doc ${row.identifier} ${row.key} --restore --person` : `staple doc ${row.identifier} ${row.key} --revert ${row.head} --reason "…" --person`,
       });
     }
-    return { items, covered: rows.filter((row) => gone.has(row.id)).length };
+    return { items, covered: rows.filter((row) => gone.has(row.id)).map((row) => row.id), on };
+  }
+
+  /** Why one of their documents cannot be taken back now, and what has to happen first; nothing when it can. */
+  private stuckDocument(row: HeadRow, unplaced: ReadonlySet<string>, by: string | null): Stuck[] {
+    if (row.conflicted === 1) return [{ ...conflicted(row), needs: SETTLE }];
+    // Only a plan's own keys, and a revision still on its way through a sync, have more to say.
+    if (row.is_plan === 0 && !unplaced.has(`${row.id}/${row.key}`)) return [];
+    const refusal = this.store.takeBackRefusal(row.id, row.key, backTo(row), by);
+    if (refusal === null) return [];
+    return [
+      {
+        identifier: row.identifier,
+        title: row.title,
+        problems: [`its document ${row.key} cannot be taken back: ${refusal.message}`],
+        needs: refusal.detail?.syncFirst === true ? "sync (staple cloud sync)" : `change its document ${row.key} by hand, once ${row.identifier} takes edits`,
+      },
+    ];
   }
 
   /** Why a document they wrote on stays as it reads now, or null when it may be taken back. */
@@ -613,10 +756,13 @@ const NAMED_WINDOW = "r.created_at >= :since AND (:until IS NULL OR r.created_at
 
 const named = (row: IssueColumns): Named => ({ issueId: row.id, identifier: row.identifier, title: row.title });
 const ideaOf = (originId: string | null): string => (originId ?? "").split("/", 1)[0]!;
+/** The revision a document goes back to; null when it is retracted instead. */
+const backTo = (row: HeadRow): number | null => (row.to_revision === null || row.to_retracted === 1 ? null : row.to_revision);
+const SETTLE = "settle which device was right (staple doctor says how)";
 const conflicted = (row: { identifier: string; title: string }): VoidPreview["blockers"][number] => ({
   identifier: row.identifier,
   title: row.title,
-  problems: ["was voided on one device and worked on on another (staple doctor says how to settle it)"],
+  problems: [CONTESTED],
 });
 
 /** How many things one confirmation takes back. */
