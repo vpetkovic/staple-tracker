@@ -5,21 +5,22 @@
  * `flow-outcomes.ts` and `flow-actions.ts`.
  *
  * A workspace whose tickets are on no flow and that has none of its own costs two statements and
- * lists nothing.
+ * lists nothing. Another costs the same few statements however many tickets wait
+ * (`test/flow-attention-cost.test.ts`).
  */
 import { stmt } from "./db.js";
 import { flowChanges, type FlowChanges } from "./flow-changes.js";
-import { flowReviewRecords, type TicketRecords } from "./flow-evidence.js";
-import { outcomeChoices, outcomePlace } from "./flow-outcomes.js";
-import { flowProposals, flowVersions, isRetired, listFlows, readFlowRow, stageHistory, versionEntityId } from "./flow-records.js";
+import type { TicketRecords } from "./flow-evidence.js";
+import { approvalAt, outcomeChoices } from "./flow-outcomes.js";
+import { flowProposals, flowStateIn, flowVersions, isRetired, listFlows } from "./flow-records.js";
 import type { GateState } from "./flows/gates.js";
-import type { Flow } from "./flows/model.js";
+import type { Stage } from "./flows/model.js";
 import { flowBlock } from "./flows/registry.js";
 import { rowPullRequests, type RowPullRequest } from "./integrations/pr-discovery.js";
-import { evaluateStageGates } from "./stage-gates.js";
+import { judgeStage } from "./stage-gates.js";
+import { stageReads, type StageReads, type StageRow } from "./stage-reads.js";
 import type { WorkspaceStore } from "./store.js";
-import { capBlock, onFlow, readableFlow, type FlowRow } from "./ticket-flow.js";
-import { StapleError } from "./types.js";
+import { arrives, capBlockIn, factsOf, onFlow, readableFlow, roundsOf, stays, type StageLine } from "./ticket-flow.js";
 
 /** One thing a person can record of a stage. */
 export interface StageDecision {
@@ -29,6 +30,8 @@ export interface StageDecision {
   readonly label: string;
   /** It sends the ticket back, which takes a note. */
   readonly back: boolean;
+  /** It is what approving the ticket means there. None is where a stage has several ways to pass it, or none: a person says which. */
+  readonly approves?: true;
 }
 
 /** A ticket that waits on a person, and what they decide by. */
@@ -36,8 +39,7 @@ export interface AttentionStage {
   /** The stage's name. */
   readonly name: string;
   readonly flow: string;
-  /** Null while this device does not hold the version. */
-  readonly version: number | null;
+  readonly version: number;
   /** Who decides, as the flow names them. */
   readonly owner: string;
   /** What the flow asks of them there. */
@@ -50,7 +52,7 @@ export interface AttentionStage {
   readonly atCap: boolean;
   /** The ticket's `stateVersion`, which a decision names. */
   readonly stateVersion: number;
-  /** The stage's gates but the decision itself. One that is not met holds an approval. */
+  /** The stage's gates but the decision itself. One that is not met holds an approval, so there are none where there is nothing to approve. */
   readonly gates: ReadonlyArray<{ readonly gate: string; readonly label: string; readonly state: GateState; readonly message: string }>;
   readonly pullRequests: readonly RowPullRequest[];
   /** Findings of its reviews that nobody has classified. */
@@ -85,68 +87,69 @@ export interface ProposalAttention extends FlowAttention {
   readonly proposal: AttentionProposal;
 }
 
-type OpenRow = FlowRow & { readonly title: string; readonly flow_id: string; readonly flow_version_id: string; readonly flow_stage: string };
-
 /** The open tickets that wait on a person at their stage, by id. One whose version is not here cannot say so, and is listed by its status. */
 export function stagesReached(store: WorkspaceStore): Map<string, StageAttention> {
   const rows = (stmt(store.db, "SELECT * FROM issues WHERE flow_id IS NOT NULL AND status IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid")
     .all(JSON.stringify(store.openStatusOrder())) as unknown as OpenRow[]).filter(onFlow);
-  const flows = new Map<string, Flow | null>();
-  const pinned = ({ flow_id, flow_version_id }: OpenRow): Flow | null => {
-    const id = versionEntityId(flow_id, flow_version_id);
-    if (!flows.has(id)) flows.set(id, readableFlow(readFlowRow(store.db, "flowVersion", id)?.stored ?? ""));
-    return flows.get(id)!;
-  };
-  return new Map(rows.flatMap((row) => {
-    const persons = pinned(row)?.stages.find(({ id }) => id === row.flow_stage)?.kind === "person";
-    const reached = persons || capBlock(store, row) ? stageReached(store, row) : null;
-    return reached ? [[row.id, reached] as const] : [];
+  if (rows.length === 0) return new Map();
+  const versions = stageReads(store, rows);
+  const stageOf = (row: OpenRow) => versions.flow(row.flow_id, row.flow_version_id)?.stages.find(({ id }) => id === row.flow_stage);
+  // The rest is read of the few that can be waiting: at a person's stage, or blocked, as the cap leaves one.
+  const waiting = rows.filter((row) => stageOf(row)?.kind === "person" || (stageOf(row) && store.categoryOf(row.status) === "blocked"));
+  const reads = stageReads(store, waiting);
+  return new Map(waiting.flatMap((row) => {
+    const flow = versions.flow(row.flow_id, row.flow_version_id)!;
+    const stage = stageOf(row)!;
+    const capped = store.categoryOf(row.status) === "blocked" ? capBlockIn(flowStateIn(row), reads.history(row.id)) : null;
+    if (stage.unknown || (stage.kind !== "person" && !capped)) return [];
+    return [[row.id, stageReached(store, row, reads, { row, flow, stage, facts: factsOf(row), capped }, versions.version(row.flow_id, row.flow_version_id)!.number)] as const];
   }));
 }
 
-function stageReached(store: WorkspaceStore, row: OpenRow): StageAttention | null {
-  let place: ReturnType<typeof outcomePlace>;
-  try {
-    place = outcomePlace(store, row.id);
-  } catch (error) {
-    if (error instanceof StapleError) return null;
-    throw error;
-  }
-  const { at, stage, capped } = place!;
-  const lines = stageHistory(store.db, row.id).filter(({ kind }) => kind !== "refused");
-  // What brought it here: the block at the cap, or else its last arrival. A move between versions that both have the stage is none.
-  const entry = lines.filter(({ kind, stage: from, toStage }) =>
-    capped ? kind === "cap" && toStage === null && from === at.stage : kind === "enter" || (toStage === at.stage && !(kind === "move" && from === toStage))).at(-1);
-  const records = flowReviewRecords(store.db, row.id);
-  const cap = entry?.detail?.cap as { rounds: number } | undefined;
-  const stageName = (id: string) => place!.flow.stages.find((each) => each.id === id)?.name ?? id;
-  const atCap = at.cap !== null && at.round >= at.cap;
-  const how = entry && passedWords(entry, stageName(entry.stage), cap !== undefined, records.reviews);
+type OpenRow = StageRow & { readonly title: string };
+type Place = Parameters<typeof outcomeChoices>[0] & { readonly stage: Stage };
+
+function stageReached(store: WorkspaceStore, row: OpenRow, reads: StageReads, place: Place, version: number): StageAttention {
+  const { flow, stage, capped } = place;
+  const at = flowStateIn(row);
+  const [round, cap] = [at.flowRound!, roundsOf(flow, at)];
+  // What brought it here: the block at the cap, or else its last arrival.
+  const entry = reads.history(row.id).filter((line) =>
+    capped ? line.kind === "cap" && line.toStage === null && line.stage === stage.id : arrives(line) && (line.toStage ?? line.stage) === stage.id && !stays(line)).at(-1);
+  const records = reads.records(row.id);
+  const reached = entry?.detail?.cap as { rounds: number } | undefined;
+  const stageName = (id: string) => flow.stages.find((each) => each.id === id)?.name ?? id;
+  const atCap = cap !== null && round >= cap;
+  const how = entry && passedWords(entry, stageName(entry.stage), reached !== undefined, records.reviews);
   const person = stage.kind === "person";
-  const setting = (key: string): string => (stage.unknown ? "" : String(stage.fields[key] ?? "").trim());
+  const setting = (key: string): string => String(stage.fields[key] ?? "").trim();
 
   return {
-    id: `${row.id}@${entry?.id ?? at.stateVersion}`, ref: row.identifier, title: row.title,
-    detail: cap && atCap ? `reached the round cap at ${stageName(entry!.stage)} (${entry!.round} of ${cap.rounds})` : `reached ${stage.name}${how ? ` · ${how}` : ""}`,
+    id: `${row.id}@${entry?.id ?? at.flowStateVersion}`, ref: row.identifier, title: row.title,
+    detail: reached && atCap ? `reached the round cap at ${stageName(entry!.stage)} (${entry!.round} of ${reached.rounds})` : `reached ${stage.name}${how ? ` · ${how}` : ""}`,
     since: entry?.at ?? row.started_at ?? "",
     stage: {
-      name: stage.name, flow: at.name ?? "", version: at.number,
+      name: stage.name, flow: flow.name, version,
       owner: capped?.waitsOn || (person ? setting("owner") : "") || "a person", asked: person ? setting("instructions") || null : null,
-      note: entry?.note ?? null, round: at.round, cap: at.cap, atCap, stateVersion: at.stateVersion,
-      gates: evaluateStageGates(store, row.id)!.gates.filter(({ gate }) => gate !== "person-decision")
+      note: entry?.note ?? null, round, cap, atCap, stateVersion: at.flowStateVersion!,
+      gates: !person ? [] : judgeStage(store, row, reads).gates.filter(({ gate }) => gate !== "person-decision")
         .map(({ gate, state, message }) => ({ gate, label: flowBlock("gate", gate)?.label ?? gate, state, message })),
-      pullRequests: rowPullRequests(store.externalLinks().pullRequests([row.id]).get(row.id)).pullRequests ?? [],
-      openFindings: openFindings(records), decisions: person ? decisionsAt(place!) : [],
+      pullRequests: rowPullRequests(reads.pullRequests(row.id)).pullRequests ?? [],
+      openFindings: openFindings(records), decisions: person ? decisionsAt(place) : [],
     },
   };
 }
 
+/** A finding is counted by its number, from 1 to as many as its review said it had. */
 function openFindings({ reviews, findings }: TicketRecords): number {
-  return reviews.reduce((open, { id, findings: count }) => open + (count ?? 0) - new Set(findings.filter(({ reviewId }) => reviewId === id).map(({ number }) => number)).size, 0);
+  return reviews.reduce((open, { id, findings: count }) => {
+    const answered = new Set(findings.flatMap(({ reviewId, number }) => (reviewId === id && number !== null && number >= 1 && number <= (count ?? 0) ? [number] : [])));
+    return open + (count ?? 0) - answered.size;
+  }, 0);
 }
 
 /** `Review passed in round 1, by codex`: what the ticket came from, and who judged it there or else who recorded it. */
-function passedWords({ kind, outcome, round, actor, conditions, reviewIds }: ReturnType<typeof stageHistory>[number], from: string, cap: boolean, reviews: TicketRecords["reviews"]): string {
+function passedWords({ kind, outcome, round, actor, conditions, reviewIds }: StageLine, from: string, cap: boolean, reviews: TicketRecords["reviews"]): string {
   if (cap) return `past the round cap at ${from}`;
   if (kind === "move") return `moved here by ${actor}`;
   if (kind === "override") return `reopened by ${actor}`;
@@ -157,12 +160,11 @@ function passedWords({ kind, outcome, round, actor, conditions, reviewIds }: Ret
   return `${from} passed in round ${round}, by ${reviews.filter(({ id }) => reviewIds?.includes(id)).at(-1)?.actor ?? actor}`;
 }
 
-function decisionsAt(place: NonNullable<ReturnType<typeof outcomePlace>>): StageDecision[] {
-  const choices = outcomeChoices(place, { actor: "", person: { via: "ui" } }).filter(({ to, refusal }) => to !== null && refusal === null);
-  const approvals = choices.filter(({ kind }) => kind === "pass").length;
-  return choices.map(({ name, kind, to }) => ({
-    outcome: name, back: kind === "send_back",
-    label: kind === "send_back" ? `Send back to ${to!.name}` : kind === "pass" ? (approvals === 1 ? "Approve" : `Approve as ${name}`) : kind === "merged" ? "Record merged" : `Record ${name}`,
+function decisionsAt(place: Place): StageDecision[] {
+  const approval = approvalAt(place.stage);
+  return outcomeChoices(place, { actor: "", person: { via: "ui" } }).filter(({ to, refusal }) => to !== null && refusal === null).map(({ name, kind, to }) => ({
+    outcome: name, back: kind === "send_back", ...(name === approval ? { approves: true as const } : {}),
+    label: name === approval ? "Approve" : kind === "send_back" ? `Send back to ${to!.name}` : kind === "pass" ? `Approve as ${name}` : kind === "merged" ? "Record merged" : `Record ${name}`,
   }));
 }
 
@@ -175,8 +177,8 @@ export function proposalsWaiting(store: WorkspaceStore): ProposalAttention[] {
     const name = flow.name ?? `The flow ${flow.id.slice(0, 8)}`;
     const next = Math.max(0, ...versions.map(({ number }) => number)) + 1;
     return waiting.map((proposal): ProposalAttention => {
-      const base = versions.find(({ versionId }) => versionId === proposal.baseVersionId);
-      const changes = flowChanges(base ? readableFlow(base.stored) : null, readableFlow(proposal.stored));
+      const base = readableFlow(versions.find(({ versionId }) => versionId === proposal.baseVersionId)?.stored ?? "");
+      const changes = flowChanges(proposal.baseVersionId === null ? null : base ?? "unread", readableFlow(proposal.stored));
       return {
         id: proposal.id, title: `${proposal.proposedBy} proposes v${next}`, detail: [proposal.note?.trim().split("\n")[0], changes.summary].filter(Boolean).join(" · "), since: proposal.createdAt,
         proposal: { flowId: flow.id, flow: name, proposalId: proposal.id, by: proposal.proposedBy, note: proposal.note, stale: proposal.baseVersionId !== flow.headVersionId, ...changes },

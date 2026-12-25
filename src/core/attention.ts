@@ -264,7 +264,9 @@ function pendingGates(context: AttentionContext): PendingGate[] {
 }
 
 function readPendingGates(context: AttentionContext): PendingGate[] {
-  const gates = context.store.gateFor(context.issues.map((issue) => issue.id));
+  // One left over on a ticket that waits at a person's stage is not what they answer there.
+  const issues = elsewhere(context);
+  const gates = context.store.gateFor(issues.map((issue) => issue.id));
   // A goal run's gate holds its milestone while the run works; it is the person's once the run ends.
   const liveRunScopes = new Set(
     (
@@ -274,7 +276,7 @@ function readPendingGates(context: AttentionContext): PendingGate[] {
     ).map((row) => row.scope_issue_id),
   );
   const pending: PendingGate[] = [];
-  for (const issue of context.issues) {
+  for (const issue of issues) {
     const gate = gates.get(issue.id);
     if (gate?.state !== "pending") continue;
     if (isGoalRunGate(gate.requestedBy) && liveRunScopes.has(issue.id)) continue;
@@ -368,11 +370,9 @@ export const ATTENTION_KINDS = [
     label: "At your stage",
     dismissible: false,
     collect: (context) => [...atStage(context).values()].map((row) => {
-      const approve = row.stage.decisions.find(({ back }) => !back);
-      return {
-        ...row,
-        action: { verb: "decide" as const, label: "Decide", command: `${approve ? `staple flow record ${row.ref} ${approve.outcome}` : `staple flow allow-round ${row.ref}`} --person ${ws(context)}` },
-      };
+      const approve = row.stage.decisions.find(({ approves }) => approves);
+      const command = approve ? `staple flow record ${row.ref} ${approve.outcome} --person` : row.stage.decisions.length ? `staple flow show ${row.ref}` : `staple flow allow-round ${row.ref} --person`;
+      return { ...row, action: { verb: "decide" as const, label: "Decide", command: `${command} ${ws(context)}` } };
     }),
   },
   {
@@ -988,10 +988,12 @@ function workspaceAttentionInScope(
 export function sortAttention(rows: AttentionRow[], position: AttentionOptions["position"] = "first"): AttentionRow[] {
   const rank = (kind: AttentionKind) => kind !== "external_issue" ? KIND_RANK.get(kind)! :
     position === "last" ? ATTENTION_KINDS.length : position === "checks" ? KIND_RANK.get("pr_checks_failing")! + 0.5 : KIND_RANK.get(kind)!;
+  // By the instant and not by the age, whose whole seconds two rows a moment apart share on one read and not on the next.
+  const since = (row: AttentionRow) => Date.parse(row.since) || Infinity;
   return [...rows].sort(
     (a, b) =>
       rank(a.kind) - rank(b.kind) ||
-      b.ageSeconds - a.ageSeconds ||
+      (since(a) === since(b) ? 0 : since(a) - since(b)) ||
       a.workspace.localeCompare(b.workspace) ||
       a.key.localeCompare(b.key),
   );

@@ -7,7 +7,7 @@
  * finished keeps its version for good, and one nobody has started gets its version when it is
  * claimed. Work that began before any flow applied is on none, and a move is how it gets on one.
  * One moved to a stage that waits on a person waits there as one an outcome took there does: nobody
- * holds it, and its status says so.
+ * holds it, and its status says so. One in review that is moved to an agent's stage is ready to claim.
  */
 import { insertEvent } from "./event-log.js";
 import { ticketFlowState } from "./flow-records.js";
@@ -117,10 +117,12 @@ export function moveTicket(store: WorkspaceStore, { ref, stage, stateVersion }: 
   }
 
   const category = categoryAt(flow!.stages.find(({ id }) => id === to.id)!);
-  const waits = category !== null && store.categoryOf(row.status) !== category;
-  if (waits) store.updateIssue(id, { status: store.primaryStatusFor(category) }, actor, undefined, { flowOutcome: true });
+  const held = store.categoryOf(row.status);
+  // Away from the person it is work again, for anybody: no agent takes a ticket in review.
+  const next = category ?? (held === "review" && row.checkout_agent === null ? "ready" : held);
+  if (next !== held) store.updateIssue(id, { status: store.primaryStatusFor(next!) }, actor, undefined, { flowOutcome: true });
   const now = movePlace(store, row, { flowId: target.flowId, versionId: target.versionId, stage: to.id }, actor);
   const place: FlowPlaceName = { flowId: target.flowId, name: target.name, versionId: target.versionId, number: target.number, stage: to.id, stageName: to.name };
   insertEvent(store.db, { kind: "flow_moved", issueId: id, actor, payload: { identifier, from, to: place } });
-  return { ref: identifier, heldBy: waits ? null : row.checkout_agent, from, to: place, round: now.flowRound!, stateVersion: now.flowStateVersion! };
+  return { ref: identifier, heldBy: flowRow(store.db, id).checkout_agent, from, to: place, round: now.flowRound!, stateVersion: now.flowStateVersion! };
 }

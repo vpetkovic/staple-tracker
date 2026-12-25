@@ -8,6 +8,7 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
+import { flowRow, onFlow } from "../core/ticket-flow.js";
 import { allowRound, decideAtStage, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
@@ -6426,6 +6427,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
                 // zero children.
                 children: stringList(body.children) ?? undefined,
                 comment: (body.comment as string) || undefined,
+                // A gate a flow has left over lets tickets through for a person alone.
+                ...(onFlow(flowRow(handle.store.db, handle.store.getIssue(ref).id)) ? pageDecision(body) : {}),
               },
               actor,
             );

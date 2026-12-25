@@ -15,8 +15,9 @@ export interface FlowChanges {
   readonly changes: readonly string[];
 }
 
-/** `from` null: there was no version before it. `to` null: this build cannot read it. */
-export function flowChanges(from: Flow | null, to: Flow | null): FlowChanges {
+/** `from` null: there was no version before it. `unread`, or `to` null: this computer does not hold the text, or cannot read it. */
+export function flowChanges(from: Flow | null | "unread", to: Flow | null): FlowChanges {
+  if (from === "unread") return { summary: "changes this computer cannot read yet", changes: ["The version it was made from has not synced to this computer, or a newer Staple wrote it. Sync, or update Staple, to read what it changes."] };
   if (!to || to.raw !== undefined || from?.raw !== undefined) {
     return { summary: "changes this Staple cannot read", changes: ["A newer Staple wrote this. Update Staple to read what it changes."] };
   }
@@ -68,9 +69,11 @@ function pathChanges(from: readonly OutcomeBlock[], to: readonly OutcomeBlock[],
   return names.flatMap((name) => {
     const [before, after] = [from, to].map((paths) => paths.filter((path) => outcomeName(path) === name)) as [OutcomeBlock[], OutcomeBlock[]];
     if (after.length === 0) return [`${name} is gone`];
-    const goes = [...new Set(after.map((path) => nameAfter(path.to)))].join(" or ");
+    const [goes, went] = [after.map((path) => nameAfter(path.to)), before.map((path) => nameBefore(path.to))].map((names) => [...new Set(names)].sort().join(" or "));
     if (before.length === 0) return [`${name} goes to ${goes}`];
-    if (JSON.stringify(before.map(({ to: end }) => end)) !== JSON.stringify(after.map(({ to: end }) => end))) return [`${name} goes to ${goes}, not ${[...new Set(before.map((path) => nameBefore(path.to)))].join(" or ")}`];
+    const ends = (paths: readonly OutcomeBlock[]) => JSON.stringify([...new Set(paths.map(({ to: end }) => end))].sort());
+    // Several paths to the same places, in another order or number, differ in when each is taken. So does one to a stage called the same.
+    if (ends(before) !== ends(after) && goes !== went) return [`${name} goes to ${goes}, not ${went}`];
     return JSON.stringify(before) === JSON.stringify(after) ? [] : [`the settings of ${name} changed`];
   });
 }

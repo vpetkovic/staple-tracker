@@ -2531,7 +2531,7 @@ server.registerTool(
   "checkout_task",
   {
     description:
-      "Atomically claim an issue (forces in_progress). Re-claiming an issue you already hold is idempotent (crash recovery). Refused while blockers are unresolved. Under queue.overlapPolicy = hold a predicted overlap returns conflict with detail.code overlap_hold. Only a person may override it with a reason. Read coordination.guidanceLines and overlapWarnings on success. Three refusal codes, none of them retryable, each naming what to do instead: `conflict` — somebody got there first, pick a DIFFERENT task now, never retry the same one; `gated` — a human must approve a gate above it, take something else from inbox `ready`; `out_of_order` — under queue.policy = strict, the plan puts an eligible row earlier, so take `detail.expected[0]`. Waiting clears none of them and steal_if_idle_seconds routes around none of them. Call next_task first and you will not see the third. A queued epic or milestone is not claimable work: it expands to its open leaves, which are what you take. Use steal_if_idle_seconds ONLY when a human has told you to take over a task whose holder is dead. In a host with MCP Apps the result renders as the ticket card, so do not follow it with show_ticket.",
+      "Atomically claim an issue (forces in_progress). Re-claiming an issue you already hold is idempotent (crash recovery). Refused while blockers are unresolved. Under queue.overlapPolicy = hold a predicted overlap returns conflict with detail.code overlap_hold. Only a person may override it with a reason. Read coordination.guidanceLines and overlapWarnings on success. Three refusal codes, none of them retryable, each naming what to do instead: `conflict` — somebody got there first, pick a DIFFERENT task now, never retry the same one; `gated` — a human must approve a gate above it, take something else from inbox `ready`; `out_of_order` — under queue.policy = strict, the plan puts an eligible row earlier, so take `detail.expected[0]`. Waiting clears none of them and steal_if_idle_seconds routes around none of them. Call next_task first and you will not see the third. A queued epic or milestone is not claimable work: it expands to its open leaves, which are what you take. An answer with waitsOnPerson is no claim: the ticket's flow begins with a person, who has it now. Use steal_if_idle_seconds ONLY when a human has told you to take over a task whose holder is dead. In a host with MCP Apps the result renders as the ticket card, so do not follow it with show_ticket.",
     inputSchema: {
       ref: refSchema,
       actor: actorSchema,
@@ -2558,6 +2558,7 @@ server.registerTool(
     outputSchema: {
       ...pickupFeedbackShape,
       ...issueShape,
+      waitsOnPerson: z.string().optional().describe("The ticket's flow begins with a person, so the claim put it in their Inbox and you do NOT hold it: why, and who decides. Pick a different task"),
       ...attemptOutputField,
       ...instructionsField,
       ...worklogField,
@@ -2878,10 +2879,12 @@ server.registerTool(
     _meta: appOnly,
   },
   ({ ref, view, scope, expected_gate_state, expected_gate_requested_at, ws }) =>
-    run(() => {
+    runAsync(async () => {
       const store = storeFor(ws);
       const person = personFor(store, ref);
-      const issue = store.approveGate(
+      const decided = await decideAtStage(store, ref, "approve", approvalComment(person.name, view), { ...recorderFor(store, person.name), person: { via: view } });
+      if (decided) notifyHubIfResolved(store, ref, decided.issue.status);
+      const issue = decided?.issue ?? store.approveGate(
         ref,
         { comment: approvalComment(person.name, view), person: { via: view }, expectGateState: expected_gate_state, expectGateRequestedAt: expected_gate_requested_at },
         person.name,
@@ -2920,13 +2923,14 @@ server.registerTool(
     _meta: appOnly,
   },
   ({ ref, comment, view, expected_gate_state, expected_gate_requested_at, ws }) =>
-    run(() => {
+    runAsync(async () => {
       const store = storeFor(ws);
       if (!comment?.trim()) {
         throw new StapleError("validation", "Request changes needs a note: say what has to change, or approve instead.");
       }
       const person = personFor(store, ref);
-      const issue = store.requestChanges(
+      const decided = await decideAtStage(store, ref, "request_changes", sendBackComment(comment, person.name, view), { ...recorderFor(store, person.name), person: { via: view } });
+      const issue = decided?.issue ?? store.requestChanges(
         ref,
         { comment: sendBackComment(comment, person.name, view), person: { via: view }, expectGateState: expected_gate_state, expectGateRequestedAt: expected_gate_requested_at },
         person.name,
@@ -5868,11 +5872,11 @@ const attentionRowShape = {
     claimedBy: z.string().nullable().optional(),
   })).optional(),
   stage: z.object({
-    name: z.string(), flow: z.string(), version: z.number().nullable(), owner: z.string(), asked: z.string().nullable(), note: z.string().nullable(),
+    name: z.string(), flow: z.string(), version: z.number(), owner: z.string(), asked: z.string().nullable(), note: z.string().nullable(),
     round: z.number(), cap: z.number().nullable(), atCap: z.boolean(), stateVersion: z.number(),
     gates: z.array(z.object({ gate: z.string(), label: z.string(), state: z.string(), message: z.string() })),
     pullRequests: z.array(z.record(z.unknown())), openFindings: z.number(),
-    decisions: z.array(z.object({ outcome: z.string(), label: z.string(), back: z.boolean() })),
+    decisions: z.array(z.object({ outcome: z.string(), label: z.string(), back: z.boolean(), approves: z.literal(true).optional() })),
   }).optional().describe("On stage_reached: the stage of its flow a ticket waits at, and what a person can record there. Never an agent's to record"),
   proposal: z.object({
     flowId: z.string(), flow: z.string(), proposalId: z.string(), by: z.string(), note: z.string().nullable(), stale: z.boolean(), summary: z.string(), changes: z.array(z.string()),

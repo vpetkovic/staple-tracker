@@ -977,7 +977,7 @@ describe("what a check of the gates costs", () => {
     publish(gated());
     claimed();
     setTicketBranch(store, ticket.id, { branch: "feature/export" }, "bot");
-    const judgements = vi.spyOn(store, "blockersOf");
+    const judgements = vi.spyOn(store, "listDocuments");
     await checkStageGates(store, ticket.id);
     expect(judgements).toHaveBeenCalledTimes(1);
     await checkStageGates(store, ticket.id, { operations: { discover: async () => ({}) as DiscoveryReport } });

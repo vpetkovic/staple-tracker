@@ -157,7 +157,7 @@ export class ExternalLinkStore {
    * `resource` for many ids, the private cache joined in, in one read per 500. A missing id
    * answers as `resource` does, `not_found`.
    */
-  private resources(ids: readonly string[]): Map<string, ExternalResource> {
+  resources(ids: readonly string[]): Map<string, ExternalResource> {
     const out = new Map<string, ExternalResource>();
     const unique = [...new Set(ids)];
     for (let at = 0; at < unique.length; at += 500) {

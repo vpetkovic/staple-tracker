@@ -47,26 +47,24 @@ function storedEvidence(value: string): Pick<CriterionMarkValue, "evidence" | "t
   return Array.isArray(parsed) ? { evidence: parsed } : parsed;
 }
 
+interface MarkRow { milestone_id: string; position: number; criterion: string; verdict: string; evidence: string; note: string | null; marked_by: string; run_id: string | null; marked_at: string; revisions: string | null }
+
+const markOf = (row: MarkRow): CriterionMarkValue => criterionMarkValue({
+  criterion: row.criterion,
+  verdict: row.verdict as CriterionVerdict,
+  ...storedEvidence(row.evidence),
+  // Written only through `parseRevisionSnapshots`; a row from before 036 has none.
+  ...(row.revisions === null ? {} : { revisions: JSON.parse(row.revisions) as RevisionSnapshot[] }),
+  note: row.note,
+  markedBy: row.marked_by,
+  runId: row.run_id,
+  markedAt: row.marked_at,
+});
+
 /** Every mark a milestone holds, as wire values keyed by field (`criterion<n>`). */
 export function criterionMarkFields(db: DatabaseSync, milestoneId: string): Record<string, CriterionMarkValue> {
-  const rows = stmt(db, "SELECT * FROM milestone_criterion_marks WHERE milestone_id = ? ORDER BY position")
-    .all(milestoneId) as Array<{ position: number; criterion: string; verdict: string; evidence: string; note: string | null; marked_by: string; run_id: string | null; marked_at: string; revisions: string | null }>;
-  return Object.fromEntries(
-    rows.map((row) => [
-      criterionMarkField(row.position),
-      criterionMarkValue({
-        criterion: row.criterion,
-        verdict: row.verdict as CriterionVerdict,
-        ...storedEvidence(row.evidence),
-        // Written only through `parseRevisionSnapshots`; a row from before 036 has none.
-        ...(row.revisions === null ? {} : { revisions: JSON.parse(row.revisions) as RevisionSnapshot[] }),
-        note: row.note,
-        markedBy: row.marked_by,
-        runId: row.run_id,
-        markedAt: row.marked_at,
-      }),
-    ]),
-  );
+  const rows = stmt(db, "SELECT * FROM milestone_criterion_marks WHERE milestone_id = ? ORDER BY position").all(milestoneId) as unknown as MarkRow[];
+  return Object.fromEntries(rows.map((row) => [criterionMarkField(row.position), markOf(row)]));
 }
 
 
@@ -75,6 +73,14 @@ export function heldMarks(db: DatabaseSync, issueId: string): Map<number, Criter
   return new Map(
     Object.entries(criterionMarkFields(db, issueId)).map(([field, value]) => [criterionMarkPosition(field)!, value] as const),
   );
+}
+
+/** {@link heldMarks} of many issues, in one statement. An issue with none is not named. */
+export function heldMarksOf(db: DatabaseSync, issueIds: readonly string[]): Map<string, Map<number, CriterionMarkValue>> {
+  const rows = stmt(db, "SELECT * FROM milestone_criterion_marks WHERE milestone_id IN (SELECT value FROM json_each(?)) ORDER BY milestone_id, position").all(JSON.stringify(issueIds)) as unknown as MarkRow[];
+  const held = new Map<string, Map<number, CriterionMarkValue>>();
+  for (const row of rows) held.set(row.milestone_id, (held.get(row.milestone_id) ?? new Map<number, CriterionMarkValue>()).set(row.position, markOf(row)));
+  return held;
 }
 
 /** Revisions to compare before a synchronous goal check, including sources no longer linked. */

@@ -91,7 +91,8 @@ touched_main_line (run drive saw a session move master or main), budget
 (detail.budget: tickets | time | ceiling | goal_children), failure_streak (two failed tickets in
 a row), scope_gone (the scope issue was deleted or holds nothing any more),
 vp_blocked (a ticket the run took is blocked on a person, or nothing is
-workable and something in scope is), gate_pending (the scope issue awaits
+workable and something in scope is, a ticket whose flow begins with a person
+included: the run starts it for them and never takes it), gate_pending (the scope issue awaits
 approval, or nothing is workable and something in scope does), planning_needed
 (with planning on: nothing left to take but a horizon in scope still lists plan
 steps; detail.planSteps, and detail.earliestWait when every one waits), goal_met (a

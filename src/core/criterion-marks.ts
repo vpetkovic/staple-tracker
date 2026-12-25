@@ -34,7 +34,7 @@ import {
   placeCriterionMarks,
   type TicketCitation,
 } from "./milestone-goal.js";
-import { heldMarks, placeMarksBeforeMark, writeCriterionMark } from "./milestone-marks.js";
+import { heldMarks, heldMarksOf, placeMarksBeforeMark, writeCriterionMark } from "./milestone-marks.js";
 import type { MarkCriterionInput } from "./milestone-store.js";
 import { MILESTONE_KIND } from "./milestones.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
@@ -90,6 +90,39 @@ export function assertLocalRef(store: WorkspaceStore, ref: string): void {
   }
 }
 
+interface EvidenceIssue { id: string; identifier: string; status: string }
+
+/** What judging evidence looks up here: a piece at a time, or loaded for all of it (`lookFor`). */
+interface EvidenceLook {
+  issue(ref: string): EvidenceIssue | null;
+  attachment(id: string): boolean;
+  document(issueId: string, key: string): boolean;
+  /** Whether a ticket that is not done was, after `since`. */
+  leftDone(issueId: string, since: string): boolean;
+}
+
+const lookOneByOne = (store: WorkspaceStore): EvidenceLook => ({
+  issue: (ref) => evidenceIssue(store, ref),
+  attachment: (id) => store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(id) !== undefined,
+  document: (issueId, key) => store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issueId, key) !== undefined,
+  leftDone: (issueId, since) => leftDoneSince(store, issueId, since),
+});
+
+/** All that `values` cite, in a statement for each kind of it. For whether a mark holds and not for why it does not: `leftDone` is not read. */
+function lookFor(store: WorkspaceStore, values: readonly string[]): EvidenceLook {
+  const cited = values.map((value) => parseEvidence(value, true));
+  const read = <R>(sql: string, wanted: ReadonlyArray<string | null | undefined>): R[] => {
+    const ids = [...new Set(wanted.filter((each) => each != null))];
+    return ids.length === 0 ? [] : (store.stmt(sql).all(JSON.stringify(ids)) as R[]);
+  };
+  const local = (ref: string | null) => (ref !== null && parseIdentifier(ref)?.prefix === store.prefix ? ref : null);
+  const issues = new Map(read<EvidenceIssue>("SELECT id, identifier, status FROM issues WHERE identifier IN (SELECT value FROM json_each(?))", cited.map(({ ref }) => local(ref))).map((issue) => [issue.identifier, issue]));
+  const attachments = new Set(read<{ id: string }>("SELECT id FROM attachments WHERE id IN (SELECT value FROM json_each(?))", cited.map(({ target, kind }) => (kind === "attachment" ? target : null))).map(({ id }) => id));
+  const documents = new Set(read<{ issue_id: string; key: string }>("SELECT issue_id, key FROM documents WHERE issue_id IN (SELECT value FROM json_each(?))",
+    cited.map(({ kind, ref }) => (kind === "document" ? issues.get(ref!)?.id : null))).map(({ issue_id, key }) => `${issue_id}/${key}`));
+  return { issue: (ref) => issues.get(ref) ?? null, attachment: (id) => attachments.has(id), document: (issueId, key) => documents.has(`${issueId}/${key}`), leftDone: () => false };
+}
+
 /** The issue a ticket or document evidence names, in this workspace; null when there is none. */
 function evidenceIssue(store: WorkspaceStore, ref: string): { id: string; identifier: string; status: string } | null {
   const parsed = parseIdentifier(ref);
@@ -112,6 +145,7 @@ function evidenceItem(
   factOf: ReturnType<typeof checkpointFacts>,
   tickets: TicketCitation[] | undefined,
   local: string | null,
+  look: EvidenceLook,
 ): EvidenceItem {
   const parsed = parseEvidence(value, !!tickets);
   // A note, a CI run's URL and a revision snapshot are what they say, and always hold.
@@ -120,8 +154,7 @@ function evidenceItem(
   }
   if (parsed.kind === "attachment") {
     // A mark cites only a file that exists, so a cited file that is gone was there and has lapsed.
-    const exists = store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!);
-    return exists
+    return look.attachment(parsed.target!)
       ? { ...parsed, status: null, holds: true, problem: null, lapsed: false }
       : { ...parsed, status: null, holds: false, problem: `attachment ${parsed.target} is gone`, lapsed: true };
   }
@@ -139,13 +172,11 @@ function evidenceItem(
     // Do not let an incomplete identity from a previous writer resolve by a reused number.
     return { ...parsed, status: null, holds: false, problem: `${parsed.ref} · Missing ticket identity`, lapsed: true };
   }
-  const issue = evidenceIssue(store, parsed.ref!);
+  const issue = look.issue(parsed.ref!);
   // A mark cites only what exists, so a cited issue that is gone was there and has lapsed.
   if (issue === null) return { ...parsed, status: null, holds: false, problem: `${parsed.ref} is not an issue in this workspace`, lapsed: true };
   if (parsed.kind === "document") {
-    const exists = store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
-      .get(issue.id, parsed.document!.toLowerCase());
-    return exists
+    return look.document(issue.id, parsed.document!.toLowerCase())
       ? { ...parsed, ref: issue.identifier, status: issue.status, holds: true, problem: null, lapsed: false }
       : { ...parsed, ref: issue.identifier, status: issue.status, holds: false, problem: `${issue.identifier} has no document "${parsed.document}"`, lapsed: true };
   }
@@ -156,7 +187,7 @@ function evidenceItem(
     status: issue.status,
     holds: done,
     problem: done ? null : `${issue.identifier} is ${issue.status}, not done`,
-    lapsed: !done && leftDoneSince(store, issue.id, markedAt),
+    lapsed: !done && look.leftDone(issue.id, markedAt),
   };
 }
 
@@ -250,10 +281,11 @@ export function judgeMarks(
   const factOf = checkpointFacts(store, [...placed.values()].flatMap(mark =>
     (mark.tickets ?? []).map(ticket => ({ ticket, since: mark.markedAt }))), readers);
   const local = placed.size > 0 ? readStoredRepositoryId(store.db) : null;
+  const look = lookOneByOne(store);
   return {
     judged: texts.map((text, index) => {
       const mark = placed.get(index + 1) ?? null;
-      return judgeCriterion(index + 1, text, mark, (mark?.evidence ?? []).map(value => evidenceItem(store, value, mark!.markedAt, factOf, mark!.tickets, local)));
+      return judgeCriterion(index + 1, text, mark, (mark?.evidence ?? []).map(value => evidenceItem(store, value, mark!.markedAt, factOf, mark!.tickets, local, look)));
     }),
     placed,
     cleared: [
@@ -291,12 +323,24 @@ export function criteriaMarks(store: WorkspaceStore, issue: Pick<Issue, "id" | "
  * many, and the 1-based position of each that does not, whether it was marked unmet, its mark no
  * longer stands, or nobody marked it.
  */
-export function ticketCriteriaMarks(store: WorkspaceStore, issueId: string): { met: number; total: number; unmet: number[] } {
-  const issue = store.getIssue(issueId);
-  const total = issue.acceptanceCriteria?.length ?? 0;
-  const read = criteriaMarks(store, issue)?.criteria.filter((criterion) => criterion.verdict === "met").map((criterion) => criterion.position) ?? [];
-  const unmet = Array.from({ length: total }, (_, index) => index + 1).filter((position) => !read.includes(position));
-  return { met: total - unmet.length, total, unmet };
+export type CriteriaMet = { met: number; total: number; unmet: number[] };
+
+/** Of many tickets at once: what their marks cite is read together, in the same few statements however many there are. */
+export function ticketsCriteriaMarks(store: WorkspaceStore, tickets: ReadonlyArray<{ readonly id: string; readonly criteria: readonly string[] }>): Map<string, CriteriaMet> {
+  const held = heldMarksOf(store.db, tickets.filter(({ criteria }) => criteria.length > 0).map(({ id }) => id));
+  const placed = new Map(tickets.map(({ id, criteria }) => [id, placeCriterionMarks(criteria, Array.from(held.get(id) ?? [], ([position, mark]) => ({ position, ...mark }))).placed]));
+  const marks = [...placed.values()].flatMap((each) => [...each.values()]);
+  const look = lookFor(store, marks.flatMap(({ evidence }) => evidence));
+  const factOf = checkpointFacts(store, marks.flatMap((mark) => (mark.tickets ?? []).map((ticket) => ({ ticket }))));
+  const local = marks.length > 0 ? readStoredRepositoryId(store.db) : null;
+  return new Map(tickets.map(({ id, criteria }) => {
+    const unmet = criteria.flatMap((text, index) => {
+      const mark = placed.get(id)!.get(index + 1) ?? null;
+      const evidence = (mark?.evidence ?? []).map((value) => evidenceItem(store, value, mark!.markedAt, factOf, mark!.tickets, local, look));
+      return judgeCriterion(index + 1, text, mark, evidence).verdict === "met" ? [] : [index + 1];
+    });
+    return [id, { met: criteria.length - unmet.length, total: criteria.length, unmet }];
+  }));
 }
 
 /** One criterion as the CLI prints it: `  1. met     Tests pass  [APP-4]`, and why a mark no longer stands. */

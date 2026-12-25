@@ -18,7 +18,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { stmt } from "./db.js";
 import { floorGates } from "./flow-floor.js";
-import { flowRecords, flowVersions, stageHistory, ticketFlowState, type FlowPayload, type TicketFlowState } from "./flow-records.js";
+import { flowRecords, flowVersions, stageHistory, ticketFlowState, type FlowPayload, type TicketFlowState, type WithId } from "./flow-records.js";
 import { BUILT_IN_FLOW, resolveFlow, type FlowSource, type ResolvedFlow } from "./flow-resolution.js";
 import { addStageEntry, setTicketFlow } from "./flow-store.js";
 import { conditionTest, testHolds, type TicketFacts } from "./flows/conditions.js";
@@ -114,14 +114,13 @@ function enter(store: WorkspaceStore, row: FlowRow, actor: string | null, from: 
   if (stage === null) {
     throw new StapleError("conflict", `A newer Staple published ${flow.name ?? "the flow"} v${flow.number}, which ${row.identifier} follows, and this one cannot read where it starts. Update Staple to start it, or pick a different task.`, { flowId: flow.flowId, versionId: flow.versionId });
   }
-  if (text?.stages.find(({ id }) => id === stage)?.kind === "person" && store.categoryOf(row.status) !== "review") {
-    store.updateIssue(row.id, { status: store.primaryStatusFor("review") }, actor, undefined, { flowOutcome: true });
-  }
+  const person = text?.stages.find(({ id }) => id === stage)?.kind === "person" && store.categoryOf(row.status) !== "review";
+  const status = person ? store.updateIssue(row.id, { status: store.primaryStatusFor("review") }, actor, undefined, { flowOutcome: true }).status : row.status;
   const held = ticketFlowState(store.db, row.id)!;
   setTicketFlow(store, row.id, { flowId: flow.flowId, flowVersionId: flow.versionId, flowStage: stage, flowRound: 1, flowCapExtra: null }, held.flowStateVersion, actor ?? "unknown");
   const said = stamp?.();
   const detail = {
-    ...(row.checkout_agent === null ? { from, to: row.status } : {}), ...(said ? stampDetail(said) : {}),
+    ...(row.checkout_agent === null ? { from, to: status } : {}), ...(said ? stampDetail(said) : {}),
     ...askedAtEntry(text?.stages.find(({ id }) => id === stage), factsOf(row)),
   };
   addLine(store, row.id, "enter", actor, row.checkout_agent ?? row.assignee, Object.keys(detail).length ? detail : null, said?.session ? { session: said.session } : {});
@@ -187,6 +186,17 @@ function stageToReopen(store: WorkspaceStore, issueId: string, forReview: boolea
   return to ? { from: end.id, to } : null;
 }
 
+export type StageLine = WithId<FlowPayload<"flowStage">>;
+
+/** A line that brought the ticket to a stage. A refusal names where it would have gone. */
+export const arrives = (line: StageLine): boolean => line.kind === "enter" || (line.toStage !== null && line.kind !== "refused");
+/**
+ * Moved to another version of its flow that has the stage too, a ticket never left it. One that came
+ * from no flow, or from another that has a stage of the same id, did not have this one.
+ */
+export const stays = ({ kind, stage, toStage, flowId, detail }: StageLine): boolean =>
+  kind === "move" && stage === toStage && (detail?.from as { flowId?: unknown } | null | undefined)?.flowId === flowId;
+
 /** What a ticket blocked at its round cap waits on, and the stage its outcome was leading to. */
 export interface CapBlock {
   readonly waitsOn: string;
@@ -200,10 +210,12 @@ export interface CapBlock {
  * block is of an earlier state, and so before it. One who settled a contested place on the block has
  * put it back, whatever the other device did meanwhile (`settlePlace`).
  */
-export function capBlock(store: WorkspaceStore, row: FlowRow): CapBlock | null {
-  if (!onFlow(row) || store.categoryOf(row.status) !== "blocked") return null;
-  const at = ticketFlowState(store.db, row.id)!;
-  const lines = stageHistory(store.db, row.id).filter(({ kind }) => kind !== "refused");
+export const capBlock = (store: WorkspaceStore, row: FlowRow): CapBlock | null =>
+  !onFlow(row) || store.categoryOf(row.status) !== "blocked" ? null : capBlockIn(ticketFlowState(store.db, row.id)!, stageHistory(store.db, row.id));
+
+/** {@link capBlock} of a blocked ticket, from its place and its history. */
+export function capBlockIn(at: TicketFlowState, history: readonly StageLine[]): CapBlock | null {
+  const lines = history.filter(({ kind }) => kind !== "refused");
   const last = lines.at(-1);
   if (!last || last.stateVersion !== at.flowStateVersion) return null;
   const settled = (line: typeof last) => line.kind === "move" && line.detail?.settled === true;
@@ -405,20 +417,25 @@ function placeRead(store: WorkspaceStore, row: FlowRow): TicketFlowRead {
   const state = ticketFlowState(db, row.id)!;
   const { flow: follows, shadowed } = resolveFlow(store, row.id);
   const { stored, flow, ...place } = placeOf(db, state.flowId!, state.flowVersionId!, state.flowStage!);
-  const roundCap = flow && flow.raw === undefined ? fieldValue(FLOW_FIELDS.find(({ key }) => key === "roundCap")!, flow.fields) : null;
   const changed = store.isResolvedStatus(row.status) || follows?.flowId === state.flowId ? null : flowChanged(db, state, follows);
   const moved = flowMoved(db, row);
   const raised = store.isResolvedStatus(row.status) ? null : floorChanged(store, flow?.stages.find(({ id }) => id === state.flowStage));
   return {
     flow: {
       ...place, source: follows?.flowId === state.flowId ? follows!.source : null, shadowed: shadowed.filter(({ flowId }) => flowId !== state.flowId),
-      round: state.flowRound!, cap: typeof roundCap === "number" ? roundCap + (state.flowCapExtra ?? 0) : null, capExtra: state.flowCapExtra ?? 0, stateVersion: state.flowStateVersion!,
+      round: state.flowRound!, cap: roundsOf(flow, state), capExtra: state.flowCapExtra ?? 0, stateVersion: state.flowStateVersion!,
     },
     stored,
     ...(changed ? { flowChanged: changed } : {}),
     ...(moved ? { flowMoved: moved } : {}),
     ...(raised ? { floorChanged: raised } : {}),
   };
+}
+
+/** The rounds a ticket has: its flow's cap and what a person added for it. */
+export function roundsOf(flow: Flow | null, { flowCapExtra }: TicketFlowState): number | null {
+  const cap = flow && flow.raw === undefined ? fieldValue(FLOW_FIELDS.find(({ key }) => key === "roundCap")!, flow.fields) : null;
+  return typeof cap === "number" ? cap + (flowCapExtra ?? 0) : null;
 }
 
 export function floorChanged(store: WorkspaceStore, stage: StageBlock | undefined): FloorChanged | null {
@@ -448,6 +465,17 @@ function flowMoved(db: DatabaseSync, row: FlowRow): FlowMoved | null {
   };
 }
 
+/**
+ * Who a ticket waits on before anyone has worked it, in a flow that begins with a person; null for any
+ * other. One that came to the person's stage from work was handed to them, which is another thing.
+ */
+export function personFirst(store: WorkspaceStore, row: FlowRow): { owner: string; stage: string } | null {
+  if (personStageWords(store, row) === null || !stageHistory(store.db, row.id).every(({ kind }) => kind === "enter" || kind === "refused")) return null;
+  const at = ticketFlowState(store.db, row.id)!;
+  const stage = placeOf(store.db, at.flowId!, at.flowVersionId!, at.flowStage!).flow!.stages.find(({ id }) => id === at.flowStage)!;
+  return { owner: ownerOf(stage), stage: stage.name };
+}
+
 /** Why no agent takes an open ticket that waits on a person's decision; null for one that does not. */
 export function personStageWords(store: WorkspaceStore, row: FlowRow): string | null {
   if (!onFlow(row) || store.isResolvedStatus(row.status)) return null;
@@ -457,7 +485,10 @@ export function personStageWords(store: WorkspaceStore, row: FlowRow): string | 
 }
 
 export const decisionWords = (ref: string, stage: StageBlock): string =>
-  `${ref} waits at ${stage.name} on a decision by ${(stage.unknown ? "" : String(stage.fields.owner ?? "").trim()) || "a person"}. An agent cannot make it.`;
+  `${ref} waits at ${stage.name} on a decision by ${ownerOf(stage)}. An agent cannot make it.`;
+
+/** Who decides at a person's stage, as the flow names them. */
+const ownerOf = (stage: StageBlock): string => (stage.unknown ? "" : String(stage.fields.owner ?? "").trim()) || "a person";
 
 /** A parent gate asks for a second word on what the ticket's flow already decides. */
 export const flowDecidesRefusal = ({ identifier }: Pick<FlowRow, "identifier">): StapleError =>

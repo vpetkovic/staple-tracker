@@ -504,7 +504,7 @@ horizons and ideas follow none.
 | `staple flow draft <flow> --put <file\|-> --base <revision>` / `discard` | Save the one draft, or drop it. Nobody follows a draft. A stale `--base` is refused with `revision_conflict` (exit 7), and an agent cannot replace a person's draft or another agent's. |
 | `staple flow propose <flow> --put <file\|-> -m <why>` | Suggest a version. Any number wait beside the draft. `--base-version` names the version it changes, when that is not the published one. |
 | `staple flow publish <flow> --base <revision> -m <what changed> --person` | Make the draft, or `--proposal <id>`, the version tickets follow. A version never changes once published. Refused while the flow has problems, or when a newer version came first. `--scope` says where it applies, as `scope` does. `--move <ref[@N][=stage]>`, repeated, takes active tickets along: the version is published and every ticket moved, or nothing is. Without `@N` a ticket is taken as it stands, since this one command is preview and confirm at once. |
-| `staple flow move <ref[@N]> --to-version V [--stage S] [--flow F] --person` | Move one active ticket to a newer version, of the flow that applies to it now, else of the one it is on. `--flow` says which. |
+| `staple flow move <ref[@N]> --to-version V [--stage S] [--flow F] --person` | Move one active ticket to a newer version. One in review that goes to a stage an agent works is ready to claim again. The version is of the flow that applies to it now, else of the one it is on. `--flow` says which. |
 | `staple flow restore <flow> <version>` / `adopt <flow> <proposal> --base <revision> --person` | Put an older version or a proposal in the draft. `--replace` drops the draft there. |
 | `staple flow dismiss <flow> <proposal> [-m <why>] --person` | Turn a proposal down. |
 | `staple flow scope <flow> <ref\|kind:TYPE\|workspace\|none> --person` | Where a published flow applies. `--replace` takes the place of the flow already there. |
@@ -579,7 +579,8 @@ staple flow record APP-12 send_back -m "Name the columns" --person
 
 - **Who records it.** The holder, where an agent works, checks or reviews. A person, with `--person`,
   at a stage that waits on one; `send_back` needs a note. There, `staple approve` and
-  `staple request-changes` with `--person` record `pass` and `send_back`.
+  `staple request-changes` with `--person` record the one outcome that passes the ticket, and the one
+  that sends it back. With several, they say which there are.
 - **What it needs.** `pass`, `merged` and any outcome that finishes the ticket as done need every gate
   of the stage met. At a review stage they also need `pass` as the latest verdict of every reviewer
   asked for. The rest say the work is not done, and need a current worklog alone.
@@ -590,7 +591,7 @@ staple flow record APP-12 send_back -m "Name the columns" --person
   between stages it can work. Where the ticket waits on a person it is in the workspace's first status
   of the review category (`in_review`), nobody holds it, and it is one row of `staple attention`, At
   your stage. At an end it is finished. In a flow that begins with a person, a claim starts the
-  ticket there and holds nothing.
+  ticket there and holds nothing: the answer says so (`waitsOnPerson`).
 - **Rounds.** `changes`, `fail` and `send_back` begin the next round, unless the flow says otherwise.
   `needs_info` and `escalate` do not. At the cap the ticket takes the stage's `escalate` path, or is
   blocked on the flow's escalation owner, who sees it in the Inbox. No agent lifts that block: a claim
@@ -613,7 +614,10 @@ staple flow record APP-12 send_back -m "Name the columns" --person
   page, or with `--person` on `staple status`, `update`, `done` and `cancel`.
 - Reopened, a finished ticket is back at the last stage an agent worked, in the same round. Reopened for
   review, it waits on the person again.
-- Finishing the tickets under it does not finish it, and it takes no `staple gate`.
+- Finishing the tickets under it does not finish it, and it takes no `staple gate`. One it was behind
+  before has no say once the ticket is worked: `approve` and `request-changes` are the stage's, or are
+  refused. The gate still holds the tickets under it until this one is finished, and a person can let
+  them through before with `staple approve <ref> --children R1,R2 --person`.
 
 `flows.defaultsForNew` sets what a copy of Staple's own flow starts with:
 

@@ -1784,7 +1784,8 @@ with no change to the page. What a row carries decides whether it opens in place
   would list it as besides. It opens in place (`FlowInPlace.tsx`): the flow and its
   version, what the stage asks, what whoever brought it there said, the stage's
   gates and the pull request, then *Approve* and *Send back to …*, which takes a
-  note. *Allow one more round* is there at the cap alone, and a send back at the
+  note. Only an outcome alone in passing the ticket is *Approve*, filled and on `a`;
+  with several each is a plain button by its name. *Allow one more round* is there at the cap alone, and a send back at the
   cap takes that round. Each is `POST /api/flow/record` or `/api/flow/allow-round`,
   under the person's name, and names the state the row was read at. The row's key
   names the entry into the stage, so a ticket sent back and returned is new to the
@@ -1795,7 +1796,8 @@ with no change to the page. What a row carries decides whether it opens in place
   optional reason. Nothing is published from the Inbox.
 - **Keyboard.** The rows are one tab stop: Up, Down, `k`, `j`, Home, End move;
   Enter or Space acts; `e` dismisses; Right and Left open and close a row that
-  opens in place. On an open row at a stage, `a` approves and `s` starts the note.
+  opens in place. On an open row at a stage, `a` approves and `s` starts the note,
+  where there is one way to.
   The focused row's buttons follow it in the tab order.
 - **The drawer walks the list.** With a ticket open from the Inbox, previous and
   next follow the rows, and when the open ticket's row leaves, the next row

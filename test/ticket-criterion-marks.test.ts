@@ -5,7 +5,7 @@
  */
 import { StatementSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { markCriterion, ticketCriteriaMarks } from "../src/core/criterion-marks.js";
+import { markCriterion, ticketsCriteriaMarks } from "../src/core/criterion-marks.js";
 import { openDb } from "../src/core/db.js";
 import { moveIdentifier, withRenumberAcknowledged } from "../src/core/identifier-moves.js";
 import { heldMarks } from "../src/core/milestone-marks.js";
@@ -37,6 +37,8 @@ function refused(fn: () => unknown, code: string): string {
 
 const met = (position: number, ...evidence: string[]) => markCriterion(store, ticket.id, position, { verdict: "met", evidence }, "judge");
 const verdicts = () => store.context(ticket.id).criteriaMarks!.criteria.map((criterion) => criterion.verdict);
+
+const howFar = (id: string) => ticketsCriteriaMarks(store, [{ id, criteria: store.getIssue(id).acceptanceCriteria ?? [] }]).get(id);
 
 describe("marking a ticket's criteria", () => {
   it("records the verdict with its evidence and who judged it, and the ticket shows it", () => {
@@ -164,18 +166,18 @@ describe("a milestone through the same call", () => {
     expect(marks).toEqual(goal);
     expect(store.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind = 'milestone_criterion_marked'").get()).toEqual({ n: 1 });
     expect(store.context(created.milestone.id)).not.toHaveProperty("criteriaMarks");
-    expect(ticketCriteriaMarks(store, created.milestone.id)).toEqual({ met: 1, total: 1, unmet: [] });
+    expect(howFar(created.milestone.id)).toEqual({ met: 1, total: 1, unmet: [] });
   });
 });
 
 describe("what a gate reads", () => {
   it("counts the met criteria and names every other position, marked unmet, lapsed or never marked", () => {
-    expect(ticketCriteriaMarks(store, ticket.id)).toEqual({ met: 0, total: 3, unmet: [1, 2, 3] });
+    expect(howFar(ticket.id)).toEqual({ met: 0, total: 3, unmet: [1, 2, 3] });
     met(1, "green");
     met(2, store.createIssue({ title: "Open" }).identifier);
     markCriterion(store, ticket.id, 3, { verdict: "unmet" }, "judge");
-    expect(ticketCriteriaMarks(store, ticket.id)).toEqual({ met: 1, total: 3, unmet: [2, 3] });
-    expect(ticketCriteriaMarks(store, store.createIssue({ title: "Bare" }).id)).toEqual({ met: 0, total: 0, unmet: [] });
+    expect(howFar(ticket.id)).toEqual({ met: 1, total: 3, unmet: [2, 3] });
+    expect(howFar(store.createIssue({ title: "Bare" }).id)).toEqual({ met: 0, total: 0, unmet: [] });
   });
 });
 

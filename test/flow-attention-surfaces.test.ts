@@ -14,11 +14,12 @@ import { recordOutcome } from "../src/core/flow-outcomes.js";
 import { stageHistory, ticketFlowState } from "../src/core/flow-records.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
+import { Hub } from "../src/core/hub.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { cliEnvelope, mcpEnvelope, runCliAsync, startMcpClient, toolPayload, type McpHarness } from "./fixtures/contract-support.js";
-import { buildAndReview, withStage } from "./flow-fixtures.js";
+import { buildAndReview, path, withStage } from "./flow-fixtures.js";
 
 const WS = "orchard";
 const SAM: FlowActor = { actor: "sam", person: { via: "cli" } };
@@ -154,6 +155,93 @@ describe("a person", () => {
     expect(last(id)).toMatchObject({ actor: "Pat", outcome: "pass" });
   }, 60_000);
 });
+
+describe("a gate left over from before the flow", () => {
+  /** A parent sent back at its gate, then worked to the person's stage. */
+  async function leftOver(): Promise<{ id: string; ref: string }> {
+    const ref = gated();
+    const { id } = store.requestChanges(ref, { comment: "Again" }, "pat");
+    // An epic follows no flow; the same ticket as a task does.
+    store.updateIssue(id, { kind: "task" }, "pat");
+    await work(id);
+    expect(store.getIssue(id).status).toBe("in_review");
+    return { id, ref };
+  }
+  const gate = (id: string) => store.gate(id);
+
+  it("has no say at a person's stage, and no agent has one either", async () => {
+    const { id, ref } = await leftOver();
+    const before = whole(id);
+    for (const answer of [
+      await cli("approve", ref), await cli("request-changes", ref, "-m", "Again"),
+      await tool("approve_task", { ref }), await tool("request_changes", { ref, comment: "Again" }),
+      await http("/api/gate/approve", { ref, actor: "bot" }), await http("/api/gate/request-changes", { ref, actor: "bot", comment: "Again" }),
+    ]) expect(answer.refused).toMatchObject({ code: "validation", message: expect.stringMatching(/An agent cannot make it/) });
+    const child = store.listIssues({ parent: ref })[0]!.identifier;
+    for (const answer of [await cli("approve", ref, "--children", child), await tool("approve_task", { ref, children: [child] }), await http("/api/gate/approve", { ref, actor: "bot", children: [child] })]) {
+      expect(answer.refused!.message).toMatch(/^Only a person lets tickets through the gate/);
+    }
+    expect(whole(id)).toBe(before);
+    expect((await http("/api/gate/approve", { ref, children: [child], actor: "ui" })).body.issue.status).toBe("in_review");
+    expect(gate(id)).toMatchObject({ state: "changes_requested", resolvedBy: "pat" });
+  }, 90_000);
+
+  it("is left as it is while the person decides the stage, on the CLI, in a card and on the page", async () => {
+    for (const [approve, back] of [
+      [(ref: string) => cli("approve", ref, "--person"), (ref: string) => cli("request-changes", ref, "--person", "-m", "Again")],
+      [(ref: string) => tool("approve_gate_from_view", { ref, view: "ticket_card" }), (ref: string) => tool("request_changes_from_view", { ref, comment: "Again", view: "ticket_card" })],
+      [(ref: string) => http("/api/gate/approve", { ref, actor: "ui" }), (ref: string) => http("/api/gate/request-changes", { ref, actor: "ui", comment: "Again" })],
+    ] as const) {
+      const { id, ref } = await leftOver();
+      expect((await back(ref)).refused).toBeNull();
+      expect(last(id)).toMatchObject({ actor: "sam", outcome: "send_back", toStage: "build", detail: { person: expect.any(String) } });
+      await work(id);
+      expect((await approve(ref)).refused).toBeNull();
+      expect(last(id)).toMatchObject({ actor: "sam", outcome: "pass", toStage: "finished" });
+      expect(store.getIssue(id).status).toBe("done");
+      expect(gate(id)).toMatchObject({ state: "changes_requested", resolvedBy: "pat" });
+    }
+  }, 90_000);
+});
+
+it("tells the tickets of other workspaces that waited on it, whichever way a person approves it", async () => {
+  expect((await runCliAsync(["init", "--global", "harbour"], { STAPLE_HOME: home, STAPLE_AGENT: "bot" })).status).toBe(0);
+  const harbour = resolveWorkspace({ ws: "harbour" }).store;
+  try {
+    for (const approve of [
+      (ref: string) => cli("approve", ref, "--person"),
+      (ref: string) => http("/api/gate/approve", { ref, actor: "ui" }),
+      (ref: string) => http("/api/flow/record", { ref, outcome: "pass", person: true, stateVersion: ticketFlowState(store.db, store.getIssue(ref).id)!.flowStateVersion }),
+    ]) {
+      const { ref } = await atApproval();
+      const waits = harbour.createIssue({ title: "Uses the report", allowDuplicate: true });
+      const hub = Hub.open();
+      try { hub.addCrossLink(ref, waits.identifier); } finally { hub.close(); }
+      const told = () => harbour.db.prepare("SELECT COUNT(*) AS n FROM events WHERE issue_id = ? AND kind = 'cross_blockers_resolved'").get(waits.id);
+      expect(told()).toEqual({ n: 0 });
+      expect((await approve(ref)).refused).toBeNull();
+      expect(told(), approve.toString()).toEqual({ n: 1 });
+    }
+  } finally {
+    harbour.db.close();
+  }
+}, 90_000);
+
+it("a claim in a flow that begins with a person says on each surface that it is none", async () => {
+  const write = (action: string, command: Record<string, unknown>): any => writeFlows(store, { action, ...command }, SAM);
+  const copy = write("duplicate", { flow: "staple-default" }).flow;
+  const first = withStage("start", { outcomes: [path("pass", "approval")] }, twoRounds);
+  const { revision } = write("draft", { flow: copy.id, stored: serializeFlow({ ...first, name: "Ask first" }), baseRevision: copy.revision }).flow;
+  write("publish", { flow: copy.id, note: "First", baseRevision: revision, scope: "kind:spike" });
+  const spike = () => store.createIssue({ title: "Try it", kind: "spike", allowDuplicate: true }).identifier;
+  const why = expect.stringMatching(/waits at Approval on a decision by sam\. .* you do not hold it\. Pick a different task\.$/);
+  expect((await cli("checkout", spike())).body).toMatchObject({ status: "in_review", checkoutAgent: null, waitsOnPerson: why });
+  expect((await tool("checkout_task", { ref: spike() })).body).toMatchObject({ status: "in_review", checkoutAgent: null, waitsOnPerson: why });
+  const ref = spike();
+  const said = await runCliAsync(["checkout", ref, "--ws", WS], { STAPLE_HOME: home, STAPLE_AGENT: "bot" });
+  expect(said.stdout).toMatch(new RegExp(`not claimed: .*${ref}[\\s\\S]*waits at Approval on a decision by sam`));
+  expect(said.stdout).not.toMatch(/(^|\n)claimed/);
+}, 60_000);
 
 it("a parent's gate is answered as it was, by whoever answered it before", async () => {
   expect((await cli("approve", gated())).body.gate).toMatchObject({ state: "approved", resolvedBy: "bot" });
