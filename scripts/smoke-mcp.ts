@@ -1066,7 +1066,8 @@ try {
   // Typed relations and source verification add link_tasks and verify_source, 100.
   // File overlaps adds overlaps and overlap_decide, 102.
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
-  assert(wsTargetable.length === 107, `107 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 110.
+  assert(wsTargetable.length === 110, `110 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1074,6 +1075,8 @@ try {
     "request_changes_from_view",
     "comment_from_view",
     "edit_from_view",
+    "void_from_view",
+    "restore_from_view",
     "capture_idea_from_view",
     "ask_question_from_view",
     "answer_question_from_view",

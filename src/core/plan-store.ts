@@ -2318,6 +2318,10 @@ export class PlanStore {
     return digest(planRowsOf(this.db, id).map(({ rank: _rank, ...row }) => row));
   }
 
+  private isVoided(id: string): boolean {
+    return this.store.stmt("SELECT 1 AS hit FROM issues WHERE id = ? AND voided_at IS NOT NULL").get(id) !== undefined;
+  }
+
   private issueExists(id: string): boolean {
     return this.store.stmt("SELECT 1 AS hit FROM issues WHERE id = ?").get(id) !== undefined;
   }
@@ -3395,7 +3399,7 @@ export class PlanStore {
     for (const task of dependencyOrder(preview.tasks.map((task) => ({ key: task.key, dependsOn: task.blockedBy })))) {
       const planned = byKey.get(task.key)!;
       const id = idOf.get(task.key)!;
-      const blockers = planned.blockedBy.map((key) => idOf.get(key)!).filter((blocker) => this.issueExists(blocker));
+      const blockers = planned.blockedBy.map((key) => idOf.get(key)!).filter((blocker) => this.issueExists(blocker) && !this.isVoided(blocker));
       if (!this.issueExists(id)) {
         this.store.createIssueResult(
           {
@@ -3418,6 +3422,8 @@ export class PlanStore {
         made += 1;
         continue;
       }
+      // One a person voided since is a task that should not exist: neither made again nor written to.
+      if (this.isVoided(id)) continue;
       const held = new Set(this.store.blockersOf(id).map((blocker) => blocker.id));
       const missing = blockers.filter((blocker) => !held.has(blocker));
       if (missing.length > 0) this.store.setBlockedBy(id, [...held, ...missing], actor ?? "staple");

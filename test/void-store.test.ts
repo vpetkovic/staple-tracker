@@ -331,6 +331,22 @@ describe("a voided record", () => {
     expect(store.getIssue(wrong.id).blockedTransitionAt).not.toBeNull();
   });
 
+  it("is not made again by scaffolding the rows added since, nor does the scaffold wait on it", () => {
+    const plan = store.plan();
+    const row = (key: string, dependsOn: string[]) => ({ key, title: `Row ${key}`, estimate: "1h", dependsOn, acceptance: "It works", owner: null, notes: null });
+    const idea = plan.capture({ title: "Feature", plan: { ...READY_PLAN, breakdown: [row("1", []), row("2", ["1"])] } }, "agent");
+    plan.update(idea.id, { maturity: "shaped" }, VP, PERSON);
+    const scaffold = () => plan.scaffold(idea.id, plan.scaffoldPreview(idea.id).fingerprint, VP, PERSON);
+    scaffold();
+    const byTitle = (title: string) => store.listIssues({ parent: idea.id, includeResolved: true }).find((issue) => issue.title.endsWith(title))!;
+    voided(byTitle("Row 2").id);
+    plan.update(idea.id, { plan: { breakdown: [row("1", []), row("2", ["1"]), row("3", ["2", "1"])] } }, "agent");
+    scaffold();
+    expect(blockers(byTitle("Row 3").id)).toEqual([byTitle("Row 1").id]);
+    expect(byTitle("Row 2").voided).toBeDefined();
+    expect(blockers(byTitle("Row 2").id)).toEqual([]);
+  });
+
   it("does not hold a parent open, nor make it read as cancelled", () => {
     const epic = task("Epic", { kind: "epic" });
     const real = task("Real", { parent: epic.id });
@@ -414,7 +430,8 @@ describe("what names it is taken out, kept, and put back", () => {
     const { milestone } = milestones.create({ title: "October", acceptanceCriteria: ["Documented", "Tested", "Shipped"] }, "agent") as { milestone: { id: string } };
     for (const issue of [a, wrong, b]) milestones.addMember(milestone.id, issue.id, { note: issue.title }, "alice");
     milestones.markCriterion(milestone.id, 1, { verdict: "met", evidence: [`${wrong.identifier}`] }, "bot");
-    milestones.markCriterion(milestone.id, 2, { verdict: "met", evidence: [a.identifier, wrong.identifier, "ran it"] }, "bot");
+    const file = store.attachFile(wrong.id, { filename: "proof.txt", bytes: new TextEncoder().encode("proof"), author: "bot" });
+    milestones.markCriterion(milestone.id, 2, { verdict: "met", evidence: [a.identifier, wrong.identifier, `attachment:${file.id}`, "ran it"] }, "bot");
     milestones.markCriterion(milestone.id, 3, { verdict: "unmet", evidence: [wrong.identifier], note: "not yet" }, "bot");
     const marks = () => store.db.prepare("SELECT * FROM milestone_criterion_marks ORDER BY position").all();
     const members = () => milestones.get(milestone.id).members.map((member) => member.issueId);

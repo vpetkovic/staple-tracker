@@ -1936,12 +1936,16 @@ export class MilestoneStore {
     return out;
   }
 
-  /** The issues of this workspace a mark's evidence names, by the evidence that names each: a ticket, or a document on one. */
+  /** The issues of this workspace a mark's evidence names, by the evidence that names each: a ticket, or a document or a file on one. */
   private citedIn(mark: CriterionMarkValue): Map<string, string> {
     const own = readStoredRepositoryId(this.db);
     const cited = new Map<string, string>();
     for (const value of mark.evidence) {
       const parsed = parseEvidence(value, !!mark.tickets);
+      if (parsed.kind === "attachment") {
+        const file = this.store.stmt("SELECT issue_id AS id FROM attachments WHERE id = ?").get(parsed.target!) as { id: string } | undefined;
+        if (file) cited.set(value, file.id);
+      }
       if (parsed.ref === null) continue;
       const portable = mark.tickets?.find((ticket) => ticket.identifier === parsed.ref);
       const id = portable ? (portable.repositoryId === own ? portable.issueId : null) : (this.evidenceIssue(parsed.ref)?.id ?? null);
