@@ -3,7 +3,7 @@
  * it does: a ticket at a person's stage, one at its round cap, and a proposed version.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { attentionList, attentionText, dismissAttention, workspaceAttention, type AttentionRow } from "../src/core/attention.js";
+import { attentionList, attentionText, dismissAttention, sortAttention, workspaceAttention, type AttentionRow } from "../src/core/attention.js";
 import { writeCheckpoint } from "../src/core/checkpoint.js";
 import { openDb } from "../src/core/db.js";
 import { readFlows, writeFlows, type FlowActor } from "../src/core/flow-actions.js";
@@ -110,6 +110,13 @@ describe("a ticket that reached a person's stage", () => {
     expect(rows()[0]!.stage!.pullRequests).toMatchObject([{ number: 7, state: "open", checks: "failing" }]);
     linkPullRequest(ticket, "merged", "passing");
     expect(listed()).toEqual(expected);
+  });
+
+  it("comes before external issues a person placed first", async () => {
+    publish(bare);
+    await atApproval();
+    const external = { ...row(), key: "test/external_issue/1", kind: "external_issue" as const, ageSeconds: 9_000_000 };
+    expect(sortAttention([external, row()]).map(({ kind }) => kind)).toEqual(["stage_reached", "external_issue"]);
   });
 
   it("shows its gates, met or not, and not the decision itself", async () => {

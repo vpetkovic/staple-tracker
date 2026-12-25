@@ -121,12 +121,13 @@ function stageReached(store: WorkspaceStore, row: OpenRow): StageAttention | nul
   const cap = entry?.detail?.cap as { rounds: number } | undefined;
   const stageName = (id: string) => place!.flow.stages.find((each) => each.id === id)?.name ?? id;
   const atCap = at.cap !== null && at.round >= at.cap;
+  const how = entry && passedWords(entry, stageName(entry.stage), cap !== undefined, records.reviews);
   const person = stage.kind === "person";
   const setting = (key: string): string => (stage.unknown ? "" : String(stage.fields[key] ?? "").trim());
 
   return {
     id: `${row.id}@${entry?.id ?? at.stateVersion}`, ref: row.identifier, title: row.title,
-    detail: cap && atCap ? `reached the round cap at ${stageName(entry!.stage)} (${entry!.round} of ${cap.rounds})` : [`reached ${stage.name}`, ...(entry ? [passedWords(entry, stageName(entry.stage), cap !== undefined, records.reviews)] : [])].filter(Boolean).join(" · "),
+    detail: cap && atCap ? `reached the round cap at ${stageName(entry!.stage)} (${entry!.round} of ${cap.rounds})` : `reached ${stage.name}${how ? ` · ${how}` : ""}`,
     since: entry?.at ?? row.started_at ?? "",
     stage: {
       name: stage.name, flow: at.name ?? "", version: at.number,
