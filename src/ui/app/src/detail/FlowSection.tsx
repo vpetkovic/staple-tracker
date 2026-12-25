@@ -28,10 +28,10 @@ export function FlowValue({ detail }: { detail: IssueDetail }) {
   const { data } = useOwnTrail(detail);
   const cue = useMemo(() => (data && data.ticket.state !== "finished" ? cueOf(data) : null), [data]);
   return (
-    <>
+    <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-1">
       {cue ? <FlowCueButton flow={cue} workspace={detail.workspace} issueRef={detail.issue.identifier} older={false} /> : null}
       <span className="min-w-0 text-text-secondary wrap-anywhere">{data?.ticket.state === "finished" ? endWords(data.ticket, true) : flowTitle(detail.flow!)}</span>
-    </>
+    </span>
   );
 }
 

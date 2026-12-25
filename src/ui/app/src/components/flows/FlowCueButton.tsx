@@ -13,7 +13,15 @@ import { FlowCue, cueWords } from "./FlowCue";
 // The stepper and the gates read a flow's text, which no list needs before a card is asked for.
 const { Component: FlowCard } = lazyNamed(() => import("./FlowCard"), "FlowCard");
 
-export function FlowCueButton({ flow, workspace, issueRef, name = true, older = name }: { flow: RowFlow; workspace: string; issueRef: string; name?: boolean; older?: boolean }) {
+export function FlowCueButton({ flow, workspace, issueRef, name = true, older = name, row = false }: {
+  flow: RowFlow;
+  workspace: string;
+  issueRef: string;
+  name?: boolean;
+  older?: boolean;
+  /** In a list, where it holds one width. */
+  row?: boolean;
+}) {
   return (
     <LinkHoverCard
       className="staple-flow-cue-button"
@@ -26,7 +34,7 @@ export function FlowCueButton({ flow, workspace, issueRef, name = true, older = 
       onPress={() => openFlowModal({ workspace, issueRef })}
       card={(close) => <FlowCard flow={flow} workspace={workspace} issueRef={issueRef} onClose={close} />}
     >
-      <FlowCue ticket={flow} name={name} older={older} among={flow.stages} />
+      <FlowCue ticket={flow} name={name} older={older} among={row ? flow.stages : undefined} silent />
     </LinkHoverCard>
   );
 }

@@ -152,7 +152,7 @@ function DiagramScreen({ trail: { ticket, flow: { name }, steps, gates }, flow, 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={(next) => !next && onBack()}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Content data-flow-diagram-screen="" className="fixed inset-0 z-50 flex flex-col bg-background pt-[env(safe-area-inset-top)] text-foreground outline-none">
+        <DialogPrimitive.Content data-flow-diagram-screen="" className="fixed inset-0 z-50 flex flex-col bg-surface-overlay pt-[env(safe-area-inset-top)] text-popover-foreground outline-none">
           <header className="flex h-12 shrink-0 items-center gap-1 border-b px-1">
             <button type="button" aria-label="Back to the stages" className={button} onClick={onBack}><ArrowLeft aria-hidden className="size-5" /></button>
             <DialogPrimitive.Title className="min-w-0 flex-1 truncate text-[15px] font-semibold">{ticket.ref} in {name ?? "its flow"}</DialogPrimitive.Title>

@@ -142,6 +142,7 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 .staple-flow-zoom button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .staple-flow-zoom svg { width: 14px; height: 14px; }
 .staple-flow-legend { position: absolute; right: 12px; bottom: 12px; z-index: 5; display: flex; gap: 14px; margin: 0; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text-tertiary); font-size: 11px; line-height: 16px; list-style: none; }
+[data-flow-diagram-screen] .staple-flow-legend { display: none; }
 .staple-flow-legend li { display: flex; align-items: center; gap: 6px; }
 .staple-flow-legend line { stroke: var(--flow-line); stroke-width: 1.5; }
 .staple-flow-legend [data-line="back"] line { stroke-dasharray: 5 4; }
@@ -169,7 +170,7 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 .staple-flow-older { flex-shrink: 0; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 
 /* The cue as a control: its box is the row's, its hit area a finger's. */
-.staple-flow-cue-button { position: relative; display: inline-flex; min-height: 0; height: 20px; align-items: center; margin: 0 -4px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; }
+.staple-flow-cue-button { position: relative; display: inline-flex; min-height: 0; height: 20px; align-items: center; margin: 0 -4px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; }
 .staple-flow-cue-button:is(:hover, [data-state="open"]) { background: var(--surface-hover); }
 .staple-flow-cue-button:is(:hover, [data-state="open"]) .staple-flow-cue-name { color: var(--foreground); }
 .staple-flow-cue-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
@@ -183,7 +184,6 @@ button.staple-flow-token:hover { border-color: var(--border-strong); background:
 .staple-stepper:not([data-upright]) .staple-stepper-name { max-width: 100%; overflow: hidden; padding: 0 2px; text-overflow: ellipsis; white-space: nowrap; }
 .staple-stepper:not([data-upright]) .staple-stepper-pip { position: relative; z-index: 1; width: 9px; height: 9px; margin: 2px 0; }
 .staple-stepper:not([data-upright]) [data-pip="at"] > .staple-stepper-pip { width: 11px; height: 11px; margin: 1px 0; }
-.staple-stepper:not([data-upright]) :is([data-pip="ahead"], [data-pip="at"]) > .staple-stepper-pip { background-color: var(--popover); }
 .staple-stepper:not([data-upright]) > li:not(:last-child)::after { position: absolute; top: 6px; left: calc(50% + 9px); width: calc(100% - 18px); height: 1px; background: var(--border-strong); content: ""; }
 .staple-stepper:not([data-upright]) > li[data-pip="passed"]:not(:last-child)::after { background: var(--flow-pip); }
 .staple-stepper-note { margin-left: 6px; color: var(--text-tertiary); font-weight: 400; }

@@ -401,7 +401,7 @@ function TaskRowLineBody({
    */
   const prBadge = Boolean(columns.pr && row.pullRequests?.length && (plan.prBadge || isSubtreeSet(row.pullRequests, issue.identifier, row.pullRequestCounts)));
   /** Last of the signals. The server sends a place only for a row that wears a cue, so any other row has no element here. */
-  const flowCue = columns.flow && row.flow && !row.ghost ? <FlowCueButton flow={row.flow} workspace={row.workspace} issueRef={issue.identifier} name={plan.stageName} /> : null;
+  const flowCue = columns.flow && row.flow && !row.ghost ? <FlowCueButton row flow={row.flow} workspace={row.workspace} issueRef={issue.identifier} name={plan.stageName} /> : null;
   /** Without the badge, the counted link badge carries the checks mark for the row's pull requests. */
   const prChecks = prBadge ? null : worstChecks((row.pullRequests ?? []).map((pr) => rowEntry(pr, issue.identifier)));
   /**
