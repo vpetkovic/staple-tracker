@@ -27,7 +27,7 @@ import { outcomeName, stageRole } from "./flows/validate.js";
 import { rowPullRequests, type RowPullRequest } from "./integrations/pr-discovery.js";
 import { evaluateStageGates, type GateResult } from "./stage-gates.js";
 import type { WorkspaceStore } from "./store.js";
-import { flowRow, onFlow, readableFlow, type FlowRow } from "./ticket-flow.js";
+import { capBlock, flowRow, onFlow, readableFlow, type FlowRow } from "./ticket-flow.js";
 import { StapleError } from "./types.js";
 
 export type FlowTicketState = "needs_you" | "working" | "waiting" | "finished";
@@ -132,10 +132,11 @@ function ticketsOf(store: WorkspaceStore, rows: readonly Row[]): FlowTicket[] {
     const worked = (pinned?.flow?.stages ?? []).filter((stage) => stageRole(stage) === undefined);
     const stage = pinned?.flow?.stages.find(({ id }) => id === row.flow_stage);
     const at = worked.findIndex(({ id }) => id === row.flow_stage);
-    const { since, capped } = arrivals.get(row.id) ?? { since: null, capped: null };
-    const blockedAtCap = capped !== null && store.categoryOf(row.status) === "blocked";
+    const { since, capped } = arrivals.get(row.id) ?? { since: null, capped: false };
+    // Read for each ticket the cap ever stopped, and no other.
+    const block = capped ? capBlock(store, row) : null;
     const finished = store.isResolvedStatus(row.status);
-    const state: FlowTicketState = finished ? "finished" : stage?.kind === "person" || blockedAtCap ? "needs_you" : row.checkout_agent === null ? "waiting" : "working";
+    const state: FlowTicketState = finished ? "finished" : stage?.kind === "person" || block ? "needs_you" : row.checkout_agent === null ? "waiting" : "working";
     const cap = pinned?.flow ? fieldValue(FLOW_FIELDS.find(({ key }) => key === "roundCap")!, pinned.flow.fields) : null;
     return {
       id: row.id, ref: row.identifier, title: row.title, status: row.status, state, flowId: row.flow_id,
@@ -143,8 +144,8 @@ function ticketsOf(store: WorkspaceStore, rows: readonly Row[]): FlowTicket[] {
       newer: head && head.id !== row.flow_version_id && !finished ? head : null,
       stage: nameOf(row.flow_stage, stage),
       place: at < 0 ? null : { index: at + 1, count: worked.length },
-      round: row.flow_round, cap: typeof cap === "number" ? cap + (row.flow_cap_extra ?? 0) : null, blockedAtCap,
-      heldBy: row.checkout_agent, waitsOn: state === "needs_you" ? (blockedAtCap ? capped : ownerOf(stage)) || "a person" : null,
+      round: row.flow_round, cap: typeof cap === "number" ? cap + (row.flow_cap_extra ?? 0) : null, blockedAtCap: block !== null,
+      heldBy: row.checkout_agent, waitsOn: state === "needs_you" ? (block ? block.waitsOn : ownerOf(stage)) || "a person" : null,
       since, finishedAt: finished ? row.completed_at ?? row.cancelled_at : null, stateVersion: row.flow_state_version,
     };
   }).sort((a, b) => (a.place?.index ?? 99) - (b.place?.index ?? 99) || ((a.since ?? "") < (b.since ?? "") ? -1 : 1));
@@ -169,19 +170,18 @@ function flowRead(db: DatabaseSync, flowId: string): { version: (id: string) => 
   return { version, head: head ? { id: head.versionId, number: head.number } : null };
 }
 
-/** When each ticket entered the stage it is at, and who the round cap blocked it on. A move to another version leaves it where it is. */
-function arrivalsOf(db: DatabaseSync, issueIds: readonly string[]): Map<string, { since: string | null; capped: string | null }> {
-  const lines = stmt(db, `SELECT issue_id AS issueId, kind, stage, to_stage AS toStage, at, json_extract(detail, '$.cap.rounds') AS cap, json_extract(detail, '$.cap.waitsOn') AS waitsOn
+/** When each ticket entered the stage it is at, and whether the round cap ever blocked it. A move to another version leaves it where it is. */
+function arrivalsOf(db: DatabaseSync, issueIds: readonly string[]): Map<string, { since: string | null; capped: boolean }> {
+  const lines = stmt(db, `SELECT issue_id AS issueId, kind, stage, to_stage AS toStage, at
       FROM flow_stage_entries WHERE issue_id IN (SELECT value FROM json_each(?)) AND (kind IN ('enter', 'cap') OR (to_stage IS NOT NULL AND kind <> 'refused')) ORDER BY state_version, at, id`)
-    .all(JSON.stringify(issueIds)) as unknown as Array<{ issueId: string; kind: string; stage: string; toStage: string | null; at: string; cap: number | null; waitsOn: string | null }>;
-  const read = new Map<string, { since: string | null; capped: string | null }>();
-  for (const { issueId, kind, stage, toStage, at, cap, waitsOn } of lines) {
-    const held = read.get(issueId) ?? { since: null, capped: null };
+    .all(JSON.stringify(issueIds)) as unknown as Array<{ issueId: string; kind: string; stage: string; toStage: string | null; at: string }>;
+  const read = new Map<string, { since: string | null; capped: boolean }>();
+  for (const { issueId, kind, stage, toStage, at } of lines) {
+    const held = read.get(issueId) ?? { since: null, capped: false };
     const arrives = kind === "enter" || (toStage !== null && !(kind === "move" && stage === toStage));
     read.set(issueId, {
       since: arrives || held.since === null ? at : held.since,
-      // A person who moves it to another version leaves it blocked.
-      capped: kind === "move" ? held.capped : kind === "cap" && toStage === null && cap !== null ? waitsOn ?? "" : null,
+      capped: held.capped || (kind === "cap" && toStage === null),
     });
   }
   return read;
@@ -204,10 +204,11 @@ export interface TrailStep {
   readonly id: string;
   /**
    * `outcome` and `refused`: what was recorded, and whether it took. `cap`: recorded, and blocked by the
-   * round cap. `allowed`: a person gave it another round. `move`: a person moved it. `release` and
-   * `override`: a claim ended, or a status was written, with no outcome.
+   * round cap. `allowed`: a person gave it another round. `move`: a person moved it. `claim`: somebody
+   * took it on after its first claim. `release` and `override`: a claim ended, or a status was written,
+   * with no outcome.
    */
-  readonly kind: "outcome" | "refused" | "cap" | "allowed" | "move" | "release" | "override";
+  readonly kind: "claim" | "outcome" | "refused" | "cap" | "allowed" | "move" | "release" | "override";
   readonly stage: FlowStageName;
   readonly to: FlowStageName | null;
   readonly round: number;
@@ -285,8 +286,8 @@ const decisionsOf = (store: WorkspaceStore, issueId: string): FlowTrail["decisio
   outcomeChoices(outcomePlace(store, issueId)!, { actor: "", person: { via: "flows" } })
     .filter(({ refusal }) => refusal === null).map(({ name, kind, to }) => ({ outcome: name, kind, to: to?.name ?? null }));
 
-/** What an outcome asked itself, beside the gates: it is no block, so the registry has no word for it. */
-const CHECK_LABELS: Readonly<Record<string, string>> = { "reviewers-pass": "A pass from every reviewer", "pull-request-merged": "Pull request merged" };
+/** What is judged beside the gates, by an outcome itself or for want of a version to read: no block, so the registry has no word for it. */
+const CHECK_LABELS: Readonly<Record<string, string>> = { stage: "The ticket's version of the flow", "reviewers-pass": "A pass from every reviewer", "pull-request-merged": "Pull request merged" };
 const gateOf = ({ gate, state, message, unverified }: Omit<GateResult, "facts">): TrailGate =>
   ({ gate, label: flowBlock("gate", gate)?.label ?? CHECK_LABELS[gate] ?? gate, state, message, ...(unverified ? { unverified } : {}) });
 
@@ -319,7 +320,7 @@ function stepsOf(store: WorkspaceStore, issueId: string): TrailStep[] {
     const reviewed = new Set(line.reviewIds ?? []);
     const answers = new Map(findings.filter((each) => each.reviewId !== null && reviewed.has(each.reviewId)).map((each) => [`${each.reviewId}#${each.number}`, each]));
     return [{
-      id, kind: line.kind === "cap" && detail?.allowed !== undefined ? "allowed" : line.kind,
+      id, kind: line.kind === "cap" && line.outcome === null ? "allowed" : line.kind,
       stage: nameOf(line.stage, stage), to: line.toStage === null ? null : nameOf(line.toStage, stageOf(line, line.toStage)),
       round, outcome, line: taken && !taken.unknown ? flowBlock("outcome", taken.kind)?.line ?? null : null,
       actor, person: detail?.person !== undefined || line.kind === "move", session: stageStamp(line).session,

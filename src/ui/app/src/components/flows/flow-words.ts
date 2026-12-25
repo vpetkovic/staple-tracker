@@ -122,7 +122,7 @@ export function wayTaken(layout: FlowLayout, ticket: FlowTicket, steps: readonly
   for (const edge of layout.edges) if (edge.to === first && layout.stages.find(({ id }) => id === edge.from)?.role === "entry") edges.add(edge.id);
   for (const { kind, stage, to, line } of steps) {
     stages.add(stage.id);
-    if (to === null || kind === "refused" || kind === "move") continue;
+    if (to === null || kind === "refused" || kind === "move" || kind === "override") continue;
     stages.add(to.id);
     const between = layout.edges.filter((edge) => edge.from === stage.id && edge.to === to.id);
     const taken = between.find((edge) => edge.line === line) ?? between[0];

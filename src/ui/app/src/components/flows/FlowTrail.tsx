@@ -3,7 +3,7 @@
  * which session, what it was judged by, what Staple refused and what a review found. It ends where the
  * ticket is now, with what is still needed to leave.
  */
-import { ArrowRightLeft, Hand, PencilLine, RotateCw, ShieldX, type LucideIcon } from "lucide-react";
+import { ArrowRightLeft, Hand, PencilLine, RotateCw, ShieldX, UserCheck, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { FlowTrail as Trail, TrailFinding, TrailStep } from "../../../../../core/flow-tickets";
 import { cn } from "@/lib/utils";
@@ -91,7 +91,7 @@ function StepMark({ icon: Icon, tone }: { icon: LucideIcon; tone: Tone }) {
 
 function Step({ step, time, trail }: { step: TrailStep; time: string; trail: Trail }) {
   const { kind, stage, to, outcome, line, actor, person, session, note, checks, findings, reviews } = step;
-  if (kind === "move" || kind === "release" || kind === "override" || kind === "allowed") return <Note step={step} time={time} />;
+  if (kind === "claim" || kind === "move" || kind === "release" || kind === "override" || kind === "allowed") return <Note step={step} time={time} />;
   const refused = kind === "refused";
   const open = step.gates.filter(({ state }) => state !== "met");
   return (
@@ -149,7 +149,7 @@ export function findingNow({ disposition, ticket }: Pick<TrailFinding, "disposit
   return now.round === round + 1 && now.state !== "finished" ? `Fixing in round ${round + 1}` : `Sent to round ${round + 1}`;
 }
 
-const NOTE_ICONS: Readonly<Record<string, LucideIcon>> = { move: ArrowRightLeft, release: Hand, override: PencilLine, allowed: RotateCw };
+const NOTE_ICONS: Readonly<Record<string, LucideIcon>> = { claim: UserCheck, move: ArrowRightLeft, release: Hand, override: PencilLine, allowed: RotateCw };
 
 /** What happened beside the outcomes, in one line. */
 function Note({ step, time }: { step: TrailStep; time: string }) {
@@ -157,7 +157,8 @@ function Note({ step, time }: { step: TrailStep; time: string }) {
   const words = kind === "move" ? `${actor} moved it to ${into ?? "another version"}${to && to.id !== stage.id ? `, at ${to.name}` : ""}`
     : kind === "allowed" ? `${actor} allowed one more round`
       : kind === "release" ? `${actor} ended the claim`
-        : `${actor} set it from ${from} to ${into}, past the flow`;
+        : kind === "claim" ? `${actor} took it on`
+          : `${actor} set it from ${from} to ${into}, past the flow${to ? `, back to ${to.name}` : ""}`;
   return (
     <li className="staple-step" data-step={kind}>
       <StepMark icon={NOTE_ICONS[kind]!} tone="plain" />

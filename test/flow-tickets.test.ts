@@ -106,6 +106,11 @@ describe("who has to act next", () => {
     allowRound(store, id, SAM);
     expect(flowTickets(store)[0]).toMatchObject({ state: "waiting", blockedAtCap: false, waitsOn: null, round: 2, cap: 2 });
     expect(flowTrail(store, id)!.steps.at(-1)).toMatchObject({ kind: "allowed", person: true, actor: "sam", to: { name: "Build" } });
+    // Nor is it once somebody else took it on and blocked it for a reason of their own.
+    store.checkoutIssue(id, "second");
+    store.updateIssue(id, { status: "blocked", unblockOwner: "vendor", unblockAction: "Send the key" }, "second");
+    expect(flowTickets(store)[0]).toMatchObject({ state: "waiting", blockedAtCap: false });
+    expect(flowTrail(store, id)!.steps.map(({ kind, actor }) => [kind, actor]).slice(-2)).toEqual([["claim", "second"], ["release", "second"]]);
   });
 
   it("counts the time in a stage from when the ticket came to it, not from a move to another version", async () => {
@@ -189,6 +194,7 @@ describe("a ticket's trail", () => {
     expect(flowTrail(store, id)!.decisions).toEqual([]);
     await to("approval", id);
     expect(flowTrail(store, id)!.decisions).toEqual([{ outcome: "pass", kind: "pass", to: "Finished" }, { outcome: "send_back", kind: "send_back", to: "Build" }]);
+    expect(flowTrail(store, id)!.roundsSpent).toBe(false);
   });
 
   it("is null for a ticket on no flow, and says so little of a version that is not here that nothing fails", () => {
@@ -198,7 +204,7 @@ describe("a ticket's trail", () => {
     const id = claim("Pinned");
     store.db.prepare("DELETE FROM flow_versions").run();
     expect(flowTickets(store)[0]).toMatchObject({ version: { number: null }, stage: { name: "build", kind: null }, place: null, state: "working" });
-    expect(flowTrail(store, id)).toMatchObject({ gates: null, told: null, move: null, steps: [] });
+    expect(flowTrail(store, id)).toMatchObject({ gates: [{ gate: "stage", state: "unverifiable" }], told: null, move: null, steps: [] });
   });
 });
 
@@ -251,6 +257,7 @@ describe("over HTTP", () => {
       const decide = (body: object) => http("/api/flow/record", { ws: "orchard", ref: ticket.ref, stateVersion: ticket.stateVersion, actor: "Pat Example", ...body });
       expect((await decide({ outcome: "send_back" })).body.message).toMatch(/Say what has to change/);
       expect((await decide({ outcome: "pass", stateVersion: 1 })).status).toBe(409);
+      expect((await decide({ outcome: "send_back", note: "Again", allowRound: true })).body.message).toMatch(/Another one is allowed once it is at the cap/);
       expect((await http("/api/flow/allow-round", { ws: "orchard", ref: ticket.ref })).body.message).toMatch(/Another one is allowed once it is at the cap/);
       expect((await decide({ outcome: "send_back", note: "Round the totals" })).body).toMatchObject({ stage: { name: "Build" }, round: 2 });
       expect((await http(`/api/flow/trail?ws=orchard&ref=${id}`)).body.trail.steps.at(-1)).toMatchObject({ outcome: "send_back", actor: "Pat Example", person: true, note: "Round the totals" });

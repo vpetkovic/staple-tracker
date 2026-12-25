@@ -7655,7 +7655,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
 
       /**
-       * A person's decision at a stage: `POST /api/flow/record { ws?, ref, outcome, note?, stateVersion }`,
+       * A person's decision at a stage: `POST /api/flow/record { ws?, ref, outcome, note?, allowRound?, stateVersion }`,
        * and `POST /api/flow/allow-round { ws?, ref, note? }`. The page is a person, as it is for a gate.
        */
       if (url.pathname === "/api/flow/record" || url.pathname === "/api/flow/allow-round") {
@@ -7672,7 +7672,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           return;
         }
         if (typeof body.stateVersion !== "number") throw new StapleError("validation", "Say where you read the ticket: its stateVersion.", { field: "stateVersion" });
-        const { issue, outcome } = await recordOutcome(store, ref, { outcome: bodyText(body, "outcome"), note, stateVersion: body.stateVersion }, by);
+        const { issue, outcome } = await recordOutcome(store, ref, { outcome: bodyText(body, "outcome"), note, stateVersion: body.stateVersion, allowRound: body.allowRound === true }, by);
         if (store.isResolvedStatus(issue.status)) notifyHubResolvedSafe(store.slug, issue.identifier);
         json(res, 200, outcome);
         return;

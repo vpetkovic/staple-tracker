@@ -273,12 +273,12 @@ function Decision({ trail: { ticket, decisions, roundsSpent }, workspace, onChan
   const [note, setNote] = useState("");
   const { busy, run, refusal } = useWrite(onChanged);
   if (decisions.length === 0 && !roundsSpent) return null;
-  const record = (outcome: string, said?: string) => run(() => recordDecision({ ws: workspace, ref: ticket.ref, outcome, stateVersion: ticket.stateVersion, ...(said ? { note: said } : {}) }));
+  const record = (outcome: string, said?: string) => run(() => recordDecision({ ws: workspace, ref: ticket.ref, outcome, stateVersion: ticket.stateVersion, ...(said ? { note: said, allowRound: roundsSpent } : {}) }));
   const back = decisions.filter(({ kind }) => kind === "send_back");
   const button = "max-md:h-11 max-md:flex-1";
   return (
     <footer className="flex shrink-0 flex-col gap-2 border-t bg-card px-4 py-2.5 max-md:sticky max-md:-bottom-[max(0.75rem,env(safe-area-inset-bottom))] max-md:z-10 max-md:bg-popover max-md:pb-[calc(0.625rem+max(0.75rem,env(safe-area-inset-bottom)))]" data-flow-decision="">
-      {roundsSpent ? <p className="m-0 text-label text-text-tertiary">Round {ticket.round} of {ticket.cap}. {back.length ? "Sending it back needs one more round." : "It goes on once a person allows one more."}</p> : null}
+      {roundsSpent ? <p className="m-0 text-label text-text-tertiary">Round {ticket.round} of {ticket.cap}. {back.length ? "Sending it back allows one more." : "It goes on once a person allows one more."}</p> : null}
       {sending !== null ? (
         <form
           className="flex flex-col gap-2"
@@ -302,8 +302,8 @@ function Decision({ trail: { ticket, decisions, roundsSpent }, workspace, onChan
           {decisions.filter(({ kind }) => kind !== "send_back").map(({ outcome, to }, index) => (
             <Button key={outcome} size="sm" variant={index === 0 ? "default" : "outline"} className={button} disabled={busy} title={to ? `Goes to ${to}` : undefined} onClick={() => record(outcome)}>{verb(outcome)}</Button>
           ))}
-          {roundsSpent
-            ? <Button size="sm" variant="outline" className={button} disabled={busy} onClick={() => run(() => allowFlowRound({ ws: workspace, ref: ticket.ref }))}>Allow one more round</Button>
+          {roundsSpent && ticket.blockedAtCap
+            ? <Button size="sm" variant={back.length ? "outline" : "default"} className={button} disabled={busy} onClick={() => run(() => allowFlowRound({ ws: workspace, ref: ticket.ref }))}>Allow one more round</Button>
             : back.map(({ outcome, to }) => <Button key={outcome} size="sm" variant="outline" className={button} disabled={busy} onClick={() => setSending(outcome)}>{to ? `Send back to ${to}…` : "Send back…"}</Button>)}
         </div>
       )}

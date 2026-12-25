@@ -1252,8 +1252,8 @@ export const duplicateFlow = (body: { ws: string; flow: string; name: string }) 
 /** A person moves a ticket to the published version of its flow. `stage` where that version has none of its own. */
 export const moveToVersion = ({ ws, ref, version, stateVersion, stage }: { ws: string; ref: string; version: string; stateVersion: number; stage?: string }) =>
   postJson<unknown>("/api/flow/write", { ws, action: "move", version, moves: [{ ref, stateVersion, ...(stage ? { stage } : {}) }], person: true });
-/** A person's decision at a stage that waits on one. */
-export const recordDecision = (body: { ws: string; ref: string; outcome: string; note?: string; stateVersion: number }) => postJson<unknown>("/api/flow/record", body);
+/** A person's decision at a stage that waits on one. `allowRound`: sent back at the round cap, with the round that takes. */
+export const recordDecision = (body: { ws: string; ref: string; outcome: string; note?: string; allowRound?: boolean; stateVersion: number }) => postJson<unknown>("/api/flow/record", body);
 export const allowFlowRound = (body: { ws: string; ref: string }) => postJson<unknown>("/api/flow/allow-round", body);
 
 /** What a person may withdraw through the retraction registry. */
