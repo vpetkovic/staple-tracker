@@ -274,8 +274,12 @@ instants.
   revision that is not from the window, or is retracted when there is none: what somebody else wrote,
   and what they wrote themselves before the window, stays.
 - **What goes along.** Nothing is taken back twice. What is under a voided record, and their comments
-  and documents on it, go out of sight with it and come back with it. When somebody else filed
-  something under it, the preview names that.
+  and documents on it, go out of sight with it and come back with it. Their comments and documents on
+  the tasks of an undone scaffold go with those tasks and do not come back: scaffolding again makes the
+  tasks and their context afresh.
+- **What others lose sight of.** Whatever else is on those records is hidden too: what somebody else
+  filed under them, and the comments, documents and files that are not the actor's from the window. The
+  preview lists all of it under *Also hidden with it*, so read that before you confirm.
 - **What stays, and is named.** A document somebody wrote on since, a comment that records a gate
   decision, a document the plan writes itself, a milestone, a horizon.
 - **What nothing reverses.** Status moves, claims, dependencies, edits and files on work that stands
@@ -283,17 +287,21 @@ instants.
   made on another device that a sync does not repeat here, and anything from before this device
   joined, are not in it, and the output says so.
 - **All or none.** One thing in the way (a ticket that is claimed, started, done, gated, on a branch or
-  linked to an external issue or pull request) refuses the whole write and is named. A ticket once
+  linked to an external issue or pull request, or one filed under a scaffold's task, by anybody: it
+  would go with a task that never comes back) refuses the whole write and is named. Move such a ticket
+  out, or leave its scaffold standing. A ticket once
   started can never be voided, so `--except APP-5,APP-6` leaves records standing, with what is above
   them; what else the actor wrote on them is still taken back. Cancel those yourself. A scaffold that
   made one of them stays whole, wherever the task was moved, with the plan and context it wrote. What
   leaving a record standing would not clear says what it needs instead: a document that must sync
   first, one on an idea you dropped, or a ticket two devices disagree on.
 - **What you saw is what goes.** `--confirm` takes the preview's fingerprint. If anything in it changed
-  since, nothing is written and the answer is `revision_conflict` (exit 7): preview again.
+  since, nothing is written and the answer is `revision_conflict` (exit 7): preview again. That
+  includes anything anybody did to a record that goes: an edit, a comment, a document, a file.
 - **Undoing it.** There is no batch to restore. Each thing comes back with its own command, which the
   output prints: `staple void restore`, `staple comment restore`, `staple doc --restore` or
-  `--revert`. A scaffold is made again instead.
+  `--revert`. A scaffold is made again instead, and a ticket the actor filed on its epic is restored
+  after that, because the idea holds no tickets until then: the printed command has both steps.
 
 `--json` prints the same preview or result. Cross-workspace links live in this computer's hub and are
 removed after the write; one that could not be is a warning.

@@ -76,7 +76,7 @@ and **Read it again** shows it as it is now. The card is part of the `retraction
 
 Everything [one actor wrote in a time window](cli.md#retract-an-actors-work), when an agent tells you
 another one (or it itself) went astray: the records that would be voided, the scaffolds undone, the
-comments retracted and the documents put back, then what stays, what nothing reverses and how far
+comments retracted and the documents put back, then what others wrote that is hidden with them, what stays, what nothing reverses and how far
 this computer can see. You can change the agent's reason. **Take it back** does all of it as you.
 When something is in the way the card names it, offers to leave standing what may stand, and says what the rest needs first. If
 anything changed since the card was drawn, nothing is written and **Read it again** shows it as it is
