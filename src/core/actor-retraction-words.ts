@@ -88,6 +88,18 @@ function leftLines({ left, changes }: Pick<ActorRetractionPreview, "left" | "cha
   ];
 }
 
+/** What gets past what is in the way: what must happen first, and the command that leaves standing what may be. */
+function waysPast(preview: ActorRetractionPreview): string[] {
+  const { blockers, except } = preview;
+  const stuck = blockers.filter((entry) => entry.needs !== null);
+  const free = blockers.filter((entry) => entry.leave).map((entry) => entry.identifier);
+  const leave = `staple retract ${windowWords({ ...preview, except: [...new Set([...except, ...free])] })}`;
+  return [
+    ...section("Leaving these standing would not do. They need:", stuck.map((entry) => `${entry.identifier.padEnd(9)} ${entry.needs}`)),
+    `Nothing was written.${free.length === 0 ? "" : stuck.length === 0 ? ` Settle these, or leave them standing: ${leave}` : ` Settle the others, or leave them standing: ${leave}`}`,
+  ];
+}
+
 /**
  * A preview as the terminal prints it, and as an agent's thread reads it where no view is drawn:
  * there with no more than `listed` lines under a heading, each heading still counting them all.
@@ -104,7 +116,7 @@ export function actorPreviewText(preview: ActorRetractionPreview, listed?: numbe
       ? [
           "It cannot be taken back yet. It is all or none, and these are in the way:",
           ...blockers.map((entry) => `  ${entry.identifier.padEnd(9)} ${entry.title}: ${entry.problems.join(", ")}`),
-          `Nothing was written. Settle these, or leave them standing: staple retract ${windowWords({ ...preview, except: [...preview.except, ...blockers.map((entry) => entry.identifier)] })}`,
+          ...waysPast(preview),
         ]
       : [`Nothing was written. Only a person takes it back: staple retract ${windowWords(preview)} --confirm ${fingerprint} --reason "what was wrong with it" --person`]),
   ].join("\n");

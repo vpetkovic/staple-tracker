@@ -143,9 +143,10 @@ export class UnscaffoldStore {
     return result;
   }
 
-  /** The records one undo reaches: the idea asked about, and the sub-ideas scaffolded under it. */
-  scope(id: string, beside: TakenBeside = NOTHING_BESIDE): string[] {
-    return this.scopeOf(this.row(id), beside).records.map((row) => row.id);
+  /** What one undo reaches: the idea asked about with the sub-ideas scaffolded under it, and every task those made, wherever it was moved. */
+  scope(id: string, beside: TakenBeside = NOTHING_BESIDE): { records: string[]; tasks: string[] } {
+    const records = this.scopeOf(this.row(id), beside).records.map((row) => row.id);
+    return { records, tasks: [...new Set(records.flatMap((record) => this.tasksOf(record, beside)).map((task) => task.id))] };
   }
 
   /** What the undo would take beside what the same write takes elsewhere. Writes nothing. */
@@ -282,15 +283,15 @@ export class UnscaffoldStore {
     return [...rows, ...unnamed].filter((row) => !beside.records.has(row.id));
   }
 
-  /** What is under the made tasks and no scaffold here made: somebody's own. */
+  /** What is under the made tasks and no scaffold here made: somebody's own. What is under one the same write takes is asked all the same. */
   private addedUnder(made: ReadonlyMap<string, Row>, beside: TakenBeside): Row[] {
     const out: Row[] = [];
     const seen = new Set(made.keys());
     let level = [...made.keys()];
     for (let depth = 0; level.length > 0 && depth <= MAX_TREE_DEPTH; depth += 1) {
-      const under = level.flatMap((id) => this.childrenOf(id, beside)).filter((row) => !seen.has(row.id));
+      const under = level.flatMap((id) => this.childrenOf(id, NOTHING_BESIDE)).filter((row) => !seen.has(row.id));
       for (const row of under) seen.add(row.id);
-      out.push(...under);
+      out.push(...under.filter((row) => !beside.records.has(row.id)));
       level = under.map((row) => row.id);
     }
     return out;

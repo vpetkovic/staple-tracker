@@ -387,6 +387,88 @@ describe("a scaffold", () => {
     expect(store.getIssue(id).kind).toBe("idea");
   });
 
+  it("holds up what its other tasks were moved under, and stands when its epic or the idea they captured is named", () => {
+    at("10:30");
+    const id = shaped("Theirs", PLAN, {}, BOT);
+    scaffold(id);
+    const own = by(BOT, "Their own epic", { kind: "epic" });
+    const [first, second] = tasks(id);
+    store.updateIssue(first!.id, { parent: null }, VP);
+    store.updateIssue(second!.id, { parent: own.id }, VP);
+    const epic = store.getIssue(id).identifier;
+    const left = (except: string) => {
+      const shown = preview({ ...WINDOW, except: [except] });
+      expect(shown).toMatchObject({ records: [], scaffolds: [], comments: [], documents: [] });
+      return Object.fromEntries(shown.left.map((item) => [`${item.identifier} ${item.what.split(",")[0]}`, item.why]));
+    };
+    const goal = expect.objectContaining({ key: "goal" });
+    expect(preview().documents).not.toContainEqual(goal);
+    expect(preview({ ...WINDOW, except: [first!.identifier] }).documents).toContainEqual(goal);
+    for (const doc of preview({ ...WINDOW, except: [epic] }).documents) store.putDocument(id, doc.key, store.getDocument(id, doc.key).body, { author: VP });
+    expect(left(first!.identifier)).toMatchObject({
+      [`${first!.identifier} the record`]: "you left it standing",
+      [`${own.identifier} the record`]: `you left ${first!.identifier} standing, and a task of the same scaffold is under it`,
+      [`${epic} the scaffold`]: `you left ${first!.identifier} standing, which it made`,
+    });
+    expect(left(epic)).toMatchObject({ [`${epic} the scaffold`]: "you left it standing" });
+  });
+
+  it("is stopped by somebody else's work under their own addition to one of its tasks", () => {
+    const id = shaped();
+    at("10:30");
+    scaffold(id);
+    const under = by(BOT, "And this", { parent: tasks(id)[0]!.id });
+    const theirs = by("mira", "Real work", { parent: under.id });
+    expect(preview().blockers).toMatchObject([{ identifier: theirs.identifier, problems: [expect.stringContaining("was added under a task the scaffold made")], leave: true }]);
+    expect(refused(() => retract(), "validation").message).toContain(theirs.identifier);
+    expect(store.getIssue(theirs.id).voided).toBeFalsy();
+    // Left standing, it holds up what it is under, and so the scaffold.
+    const window = { ...WINDOW, except: [theirs.identifier] };
+    expect(preview(window)).toMatchObject({ blockers: [], scaffolds: [], records: [] });
+  });
+
+  it.each(["to the top", "under another epic", "under an epic of their own"])("stands as a whole when a task of it that was moved %s is left standing", (where) => {
+    const id = shaped();
+    at("10:30");
+    const own = by(BOT, "Their own epic", { kind: "epic" });
+    scaffold(id);
+    const junk = by(BOT, "Junk");
+    say(id, "Scaffolded it");
+    at("13:00");
+    const [moved, other] = tasks(id);
+    const elsewhere = by(VP, "Elsewhere", { kind: "epic" });
+    store.updateIssue(moved!.id, { parent: where === "to the top" ? null : where === "under another epic" ? elsewhere.id : own.id }, VP);
+    const stays = () => {
+      const window = { ...WINDOW, except: [moved!.identifier] };
+      const shown = preview(window);
+      expect(shown).toMatchObject({ blockers: [], scaffolds: [] });
+      expect(shown.records.map((item) => item.title)).toEqual(where === "under an epic of their own" ? ["Junk"] : ["Their own epic", "Junk"]);
+      const epic = store.getIssue(id).identifier;
+      expect(shown.left).toEqual(expect.arrayContaining([
+        expect.objectContaining({ identifier: moved!.identifier, why: "you left it standing" }),
+        expect.objectContaining({ identifier: epic, what: "the scaffold, its 2 tasks and what it wrote on them", why: `you left ${moved!.identifier} standing, which it made` }),
+      ]));
+      // What the scaffold wrote stands with it; what they said beside it does not.
+      expect(shown.documents).toEqual([]);
+      expect(shown.comments.map((item) => item.excerpt)).toEqual(["Scaffolded it"]);
+      expect(shown.changes.items.map((item) => item.kind)).toEqual([]);
+      return { window, shown };
+    };
+    stays();
+    // In the way, it is what the person leaves standing to get past it.
+    store.checkoutIssue(moved!.id, "carol");
+    expect(preview().blockers.find((entry) => entry.identifier === moved!.identifier)).toMatchObject({ leave: true });
+    const { window, shown } = stays();
+    retract(shown.fingerprint, window);
+    for (const task of [moved!, other!]) {
+      expect(store.getIssue(task.id).voided).toBeFalsy();
+      expect(store.getDocument(task.id, "context").body).not.toBe("");
+    }
+    expect(store.getIssue(id).kind).toBe("epic");
+    expect(store.getIssue(junk.id).voided).toBeTruthy();
+    expect(store.listComments(id)).toEqual([]);
+  });
+
   it("of an idea they captured themselves goes with the idea, as one void that comes back whole", () => {
     at("10:30");
     const id = shaped("Theirs", PLAN, {}, BOT);
@@ -538,7 +620,7 @@ describe("taking it back", () => {
     store.checkoutIssue(lone.id, "carol");
     const before = everything();
     const shown = preview();
-    expect(shown.blockers).toEqual([{ identifier: lone.identifier, title: lone.title, problems: ["is checked out by carol", "was started (it is in_progress)", "has an open attempt by carol"] }]);
+    expect(shown.blockers).toEqual([{ identifier: lone.identifier, title: lone.title, problems: ["is checked out by carol", "was started (it is in_progress)", "has an open attempt by carol"], leave: true, needs: null }]);
     expect(actorPreviewText(shown)).toMatch(/all or none[\s\S]*is checked out by carol[\s\S]*Nothing was written/);
     const error = refused(() => retract(), "validation");
     expect(error.message).toContain(`${lone.identifier} "Delete the cache" is checked out by carol`);
@@ -547,12 +629,51 @@ describe("taking it back", () => {
 
   it("is stopped by a record of theirs that one device voided and another has open", () => {
     const { lone, ours } = mess();
+    at("11:00");
+    const bare = by(BOT, "Nothing on it");
     // As a sync leaves it: the void's mark beside a status that moved on.
-    store.db.prepare("UPDATE issues SET voided_at = ?, void_root = id WHERE id = ?").run(SINCE, lone.id);
-    const blocked = preview().blockers;
-    expect(blocked).toEqual([{ identifier: lone.identifier, title: lone.title, problems: [expect.stringContaining("voided on one device")] }]);
-    expect(refused(() => retract(), "validation").message).toContain(lone.identifier);
+    const contest = (id: string) => store.db.prepare("UPDATE issues SET voided_at = ?, void_root = id WHERE id = ?").run(SINCE, id);
+    contest(bare.id);
+    const told = [expect.stringContaining("voided on one device")];
+    expect(preview().blockers).toEqual([{ identifier: bare.identifier, title: bare.title, problems: told, leave: true, needs: null }]);
+    expect(refused(() => retract(), "validation").message).toContain(bare.identifier);
     expect(store.listComments(ours.id)).toHaveLength(1);
+
+    // Left standing, by the reference every surface offers.
+    const window = { ...WINDOW, except: [bare.identifier] };
+    expect(preview(window)).toMatchObject({ blockers: [], left: [{ identifier: bare.identifier, why: "you left it standing" }] });
+
+    // With their comment and document on it, leaving it standing would not do: nothing is written to it until it is settled.
+    contest(lone.id);
+    const stuck = { identifier: lone.identifier, problems: told, leave: false, needs: expect.stringContaining("staple doctor") };
+    expect(preview(window).blockers).toMatchObject([stuck]);
+    expect(preview({ ...window, except: [bare.identifier, lone.identifier] }).blockers).toMatchObject([stuck]);
+    const text = actorPreviewText(preview(window));
+    expect(text).toMatch(new RegExp(`They need:\\n  ${lone.identifier} +settle which device was right`));
+    expect(text).not.toContain("--except");
+    store.db.prepare("UPDATE issues SET voided_at = NULL, void_root = NULL WHERE id = ?").run(lone.id);
+    retract(preview(window).fingerprint, window);
+    expect(store.getIssue(lone.id).voided).toBeTruthy();
+  });
+
+  it("offers to leave standing only what that would clear, and names each record once", () => {
+    const { id } = plan.capture({ title: "Search", maturity: "exploring", plan: PLAN }, VP, PERSON);
+    at("10:30");
+    plan.update(id, { plan: { goal: "Lose things" } }, BOT, {});
+    const started = by(BOT, "Started");
+    at("13:00");
+    plan.update(id, { maturity: "dropped" }, VP, PERSON);
+    const number = store.getIssue(id).identifier;
+    const stuck = { identifier: number, leave: false, needs: expect.stringContaining("goal") };
+    expect(preview().blockers).toMatchObject([stuck]);
+    // Naming it anyway changes nothing, and is not offered again.
+    expect(preview({ ...WINDOW, except: [number, id] })).toMatchObject({ except: [number], blockers: [stuck] });
+    expect(actorPreviewText(preview({ ...WINDOW, except: [number] }))).not.toContain("--except");
+    store.checkoutIssue(started.id, "carol");
+    const text = actorPreviewText(preview());
+    expect(text).toContain(`Settle the others, or leave them standing: staple retract --actor bot --since ${SINCE} --until ${UNTIL} --except ${started.identifier}`);
+    expect(text.split("--except ")[1]).toBe(started.identifier);
+    expect(text).toMatch(new RegExp(`They need:\\n  ${number} +change its document goal by hand`));
   });
 
   it("leaves standing what the person names, with everything above it, and takes the rest", () => {
@@ -574,22 +695,20 @@ describe("taking it back", () => {
     const window = { ...WINDOW, except: blocked };
     const shown = preview(window);
     expect(shown).toMatchObject({ blockers: [], scaffolds: [], except: blocked });
-    expect(shown.records.map((item) => item.identifier)).toEqual([second!.identifier]);
+    expect(shown.records).toEqual([]);
     expect(shown.left.map((item) => [item.identifier, item.why])).toEqual([
       [epic.identifier, `you left ${child.identifier} standing, which is under it`],
       [child.identifier, "you left it standing"],
       [lone.identifier, "you left it standing"],
       [first!.identifier, "you left it standing"],
+      [store.getIssue(id).identifier, `you left ${first!.identifier} standing, which it made`],
     ]);
-    // The scaffold stands, so what it made of the epic beside its tasks is said to.
-    expect(shown.changes.items.filter((item) => item.identifier === store.getIssue(id).identifier).map((item) => item.kind).sort()).toEqual(["criteria_changed", "idea_promoted"]);
     // It stands without what they wrote on it.
     expect(shown.comments.map((item) => item.identifier)).toEqual([ours.identifier, lone.identifier]);
     expect(actorPreviewText(shown)).toContain(`--except ${blocked.join(",")} --confirm`);
     refused(() => retract(shown.fingerprint), "revision_conflict");
     retract(shown.fingerprint, window);
-    expect([lone, epic, child, first!].some((issue) => store.getIssue(issue.id).voided)).toBe(false);
-    expect(store.getIssue(second!.id).voided).toBeTruthy();
+    expect([lone, epic, child, first!, second!].some((issue) => store.getIssue(issue.id).voided)).toBe(false);
     refused(() => preview({ ...WINDOW, except: ["APP-999"] }), "not_found");
   });
 

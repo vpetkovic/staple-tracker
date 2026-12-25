@@ -9762,7 +9762,7 @@ export class WorkspaceStore {
    * Why a person could not take this document back, to `revision` or altogether (null), or null
    * when they could: what the write itself asks, for a preview. Nothing is written.
    */
-  takeBackRefusal(issueId: string, key: string, revision: number | null, by: string | null): string | null {
+  takeBackRefusal(issueId: string, key: string, revision: number | null, by: string | null): StapleError | null {
     const opts: TakeBackOptions = { reason: "preview", person: { via: "preview" } };
     // Nobody named yet: a name no revision carries, so none reads as theirs already.
     const actor = by ?? "";
@@ -9770,7 +9770,7 @@ export class WorkspaceStore {
       this.allowedDraft(this.requireTarget(issueId), key, actor, (row) => (revision === null ? retractDraft(this.db, row, key, opts, actor) : revertDraft(this.db, row, key, revision, opts, actor)));
       return null;
     } catch (error) {
-      if (error instanceof StapleError) return error.message;
+      if (error instanceof StapleError) return error;
       throw error;
     }
   }
