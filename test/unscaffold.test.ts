@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
+import { criteriaMarks, markCriterion } from "../src/core/criterion-marks.js";
 import { Hub } from "../src/core/hub.js";
 import type { PlanPatch } from "../src/core/plan-sections.js";
 import { scaffoldOriginId, scaffoldTaskId } from "../src/core/plan-provenance.js";
@@ -301,6 +302,19 @@ describe("what stays", () => {
     scaffold(again);
     undo(again);
     expect(store.getIssue(again).acceptanceCriteria).toEqual(PLAN.acceptance);
+  });
+
+  it("takes the marks on the criteria it clears with them, so the next scaffold's are unmarked", () => {
+    const id = shaped();
+    scaffold(id);
+    const { identifier } = store.getIssue(id);
+    markCriterion(store, id, 1, { verdict: "met", evidence: ["Seen in the demo"] }, VP);
+    expect(criteriaMarks(store, store.getIssue(id))?.met).toBe(true);
+    expect(preview(id).removes).toEqual([`${identifier} loses the plan document and acceptance criteria the scaffold wrote, with the marks on them`]);
+    undo(id);
+    scaffold(id);
+    expect(store.getIssue(id).acceptanceCriteria).toEqual(PLAN.acceptance);
+    expect(criteriaMarks(store, store.getIssue(id))).toBeNull();
   });
 
   it("keeps a plan document a person made an instruction", () => {

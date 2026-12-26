@@ -10391,7 +10391,11 @@ export class WorkspaceStore {
       const row = this.requireRow(issueId);
       const now = this.journal.mutationAt();
       const columns: Record<string, unknown> = { scaffold_generation: (row.scaffold_generation ?? 0) + 1, updated_at: now };
-      if (input.clearAcceptance) columns.acceptance_criteria = null;
+      if (input.clearAcceptance) {
+        columns.acceptance_criteria = null;
+        // And the marks on them: one left behind would read on the same criterion the next scaffold writes.
+        this.followMarks(row, { from: parseCriteria(row.acceptance_criteria), to: [] }, actor);
+      }
       const number = row.plan_idea_number ?? null;
       if (input.toIdea) {
         if (number === null) throw new StapleError("conflict", `${row.identifier} keeps no idea number to go back to.`, { identifier: row.identifier });
