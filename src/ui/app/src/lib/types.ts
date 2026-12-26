@@ -661,6 +661,12 @@ export interface IssueComment {
   createdAt: string;
 }
 
+/** A comment taken out of what agents read: `deletedAt` says when. */
+export interface RetractedComment extends IssueComment {
+  retractedBy: string | null;
+  retractionReason: string | null;
+}
+
 export interface IssueDocumentMeta {
   issueId: string;
   key: string;
@@ -1542,6 +1548,8 @@ export interface IssueDetail {
   sparked?: SparkedIdeaRef[];
   comments: IssueComment[];
   commentPage?: { total: number; before: number };
+  /** What was retracted on this issue, which no agent's read carries. Absent when nothing was. */
+  retracted?: { comments: RetractedComment[] };
   documents: IssueDocumentMeta[];
   /** File metadata. Empty when the ticket has no files. The bytes are a separate request. */
   attachments: IssueAttachment[];
@@ -1595,6 +1603,8 @@ export interface IssueDetail {
   milestone?: EffectiveMilestone | null;
   /** On a milestone's own detail: its plan (dates, state, progress, members). Else null. */
   milestonePlan?: MilestoneView | null;
+  /** A ticket's criteria with their marks; absent while none was marked, and on a milestone. */
+  criteriaMarks?: CriteriaMarks;
   /**
    * A plan record's plan detail (state, offered actions, brief, questions, decisions, links), or
    * null when the issue is not part of the plan. An unpromoted idea is drawn from this, never from
@@ -1829,6 +1839,10 @@ export type ActionPayload =
    * revision_conflict (409, retryable) instead of silently clobbering their work.
    */
   | { type: "doc_restore"; key: string; revision: number; baseRevision: number }
+  /** Take a mistaken comment out of what agents read, or give it back. Refused while the `retraction` experiment is off. */
+  /** `acknowledgeGate`: the person was warned that a gate decision the comment may record stands. */
+  | { type: "comment_retract"; commentId: string; reason: string; acknowledgeGate?: boolean }
+  | { type: "comment_restore"; commentId: string }
   /**
    * Create a task from the page (U5). The only action with no `ref` — there is no
    * issue yet — which is why `action()`'s target type in lib/api.ts makes `ref`
@@ -2270,18 +2284,22 @@ export interface GoalPace {
   message: string;
 }
 
-export interface MilestoneGoal {
+/** Criteria as a check reads their marks. Mirrors core `CriteriaCheck`. */
+export interface CriteriaMarks {
   criteria: GoalCriterion[];
   counts: GoalCounts;
-  /** Every criterion met; true when the milestone has none. */
+  /** Every criterion met; true when there are none. */
   met: boolean;
-  pace: GoalPace;
   /**
    * Present only while a mark counts for nothing: judged on one device while another removed its
    * criterion (`removed`), or an earlier of two concurrent judgements of one criterion
    * (`superseded`). The next criteria edit clears it. Mirrors core.
    */
   cleared?: ClearedCriterionMark[];
+}
+
+export interface MilestoneGoal extends CriteriaMarks {
+  pace: GoalPace;
 }
 
 /** A mark that counts for nothing, and why. Mirrors core `ClearedCriterionMark`. */

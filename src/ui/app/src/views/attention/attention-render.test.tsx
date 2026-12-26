@@ -3,7 +3,8 @@
  * row with its age and one action named by its verb; the workspace pill only on All
  * workspaces; a blocked row's to-do as words, never as a button; a silent claim offers no
  * takeover; only the dismissible kinds offer Dismiss; a conflict opens in place; a folded
- * section draws no rows; and the empty list says nothing is waiting.
+ * section draws no rows; and the empty list says nothing is waiting. Marking as read: the
+ * controls on a row, a section and the list, what the Cleared list draws, and the empty states.
  * The model's sectioning and the action routing are pinned here too.
  */
 import { renderToStaticMarkup } from "react-dom/server";
@@ -11,7 +12,7 @@ import { describe, expect, it } from "vitest";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import { AttentionLists, type AttentionHandlers } from "./AttentionView";
 import { ageText, attentionGo, attentionSections } from "./attention-model";
-import { InboxRow, InboxSection } from "./InboxParts";
+import { InboxRow, InboxSection, InboxSkeleton, UndoBar } from "./InboxParts";
 
 /** The core registry's kinds and labels, in its order (src/core/attention.ts). */
 const KINDS: Record<string, string> = {
@@ -26,7 +27,7 @@ const KINDS: Record<string, string> = {
   cloud_conflict: "Sync conflicts",
 };
 
-const noop: AttentionHandlers = { act: () => {}, resolve: () => {}, dismiss: () => {} };
+const noop: AttentionHandlers = { act: () => {}, resolve: () => {}, dismiss: () => {}, clear: () => {}, restore: () => {} };
 
 function row(over: Partial<AttentionRow> & Pick<AttentionRow, "kind">): AttentionRow {
   const label = KINDS[over.kind] ?? over.label ?? over.kind;
@@ -264,4 +265,136 @@ it("shows the provider, Preview, Link existing and Open externally without a dis
   const html = renderToStaticMarkup(<AttentionLists list={list([external])} busy={null} handlers={noop} allWorkspaces />);
   for (const text of ["New external issues", 'data-provider="github"', "Preview", "Link existing", "Open externally"]) expect(html).toContain(text);
   expect(html).not.toContain("data-attention-dismiss");
+});
+
+/** The opening tag that carries `attribute`. */
+const tag = (html: string, attribute: string) => {
+  const at = html.indexOf(attribute);
+  return at === -1 ? "" : html.slice(html.lastIndexOf("<", at), html.indexOf(">", at) + 1);
+};
+const values = (html: string, attribute: string) => [...html.matchAll(new RegExp(`${attribute}="([^"]*)"`, "g"))].map((match) => match[1]);
+
+describe("a row's controls", () => {
+  it("are one cluster on the right edge, with no column kept for a control the row does not have", () => {
+    const html = lists();
+    for (const r of EVERY_KIND) {
+      const markup = rowHtml(html, r.key);
+      const row = tag(markup, "data-attention-row");
+      expect(row).not.toContain("28px");
+      expect(row).toContain("_36px_auto]");
+      // Compact: dot, text, controls. Never a fourth column.
+      expect(row).toContain(" grid-cols-[6px_minmax(0,1fr)_auto] ");
+      expect(markup).not.toContain("col-start-4");
+      expect(row).toContain("inbox:pr-4");
+      const order = [...markup.matchAll(/data-attention-(action|clear|dismiss)="/g)].map((match) => match[1]);
+      expect(order).toEqual(r.dismissible ? ["action", "clear", "dismiss"] : ["action", "clear"]);
+    }
+    expect(renderToStaticMarkup(<InboxSkeleton />)).toContain("_36px_auto]");
+  });
+
+  it("offer Mark as read on every unread row, named after it, dismissible or not", () => {
+    const html = lists();
+    expect(values(html, "data-attention-clear")).toEqual(EVERY_KIND.map((r) => r.key));
+    const clear = tag(html, 'data-attention-clear="app/gate_pending/APP-1"');
+    expect(clear).toContain('aria-label="Mark as read: APP-1 Email as the second real channel"');
+    expect(clear).toContain('title="Mark as read"');
+    expect(html).not.toContain("data-attention-unread=");
+  });
+
+  it("offer no read controls where the page has none to act with", () => {
+    const html = lists({ handlers: { act: () => {}, resolve: () => {}, dismiss: () => {} } });
+    expect(html).not.toMatch(/data-attention-(clear|toolbar|unread)/);
+  });
+});
+
+describe("the Unread and Cleared lists", () => {
+  const cleared = new Set(["app/gate_pending/APP-1", "app/unblocked/WEB-2"]);
+
+  it("draw a cleared row in the one and not the other, with the counts of both", () => {
+    const unread = lists({ cleared });
+    expect(values(unread, "data-attention-row")).toEqual(EVERY_KIND.map((r) => r.key).filter((key) => !cleared.has(key)));
+    expect(unread).toMatch(/aria-pressed="true" data-attention-filter="unread"[^>]*>Unread<span[^>]*>7</);
+    expect(unread).toMatch(/aria-pressed="false" data-attention-filter="cleared"[^>]*>Cleared<span[^>]*>2</);
+    const read = lists({ cleared, view: "cleared" });
+    expect(values(read, "data-attention-row")).toEqual([...cleared]);
+    expect(values(read, "data-attention-section")).toEqual(["gate_pending", "unblocked"]);
+  });
+
+  it("draw a cleared row quietly, without the new dot, and offer Mark as unread", () => {
+    const read = lists({ cleared, view: "cleared", isNew: () => true });
+    expect(read).not.toContain("data-attention-new");
+    expect(tag(read, "data-attention-row")).toContain("data-attention-cleared");
+    const unread = tag(read, 'data-attention-unread="app/gate_pending/APP-1"');
+    expect(unread).toContain('aria-label="Mark as unread: APP-1 Email as the second real channel"');
+    expect(unread).toContain('title="Mark as unread"');
+    expect(read).not.toContain("data-attention-clear=");
+    // The row still does what it did: opening it and dismissing it are not the read mark's.
+    expect(values(read, "data-attention-action")).toEqual(["review", "open"]);
+    expect(values(read, "data-attention-dismiss")).toEqual(["app/unblocked/WEB-2"]);
+  });
+
+  it("act on a section from its header, beside the fold button and not inside it", () => {
+    const html = lists({ cleared });
+    expect(values(html, "data-attention-clear-section")).toEqual(values(html, "data-attention-section"));
+    expect(tag(html, 'data-attention-clear-section="in_review"')).toContain('aria-label="Clear all in In review"');
+    // No button opens before the one before it closed.
+    expect(html).not.toMatch(/<button\b(?:(?!<\/button>)[\s\S])*<button\b/);
+    const read = lists({ cleared, view: "cleared" });
+    expect(values(read, "data-attention-unread-section")).toEqual(["gate_pending", "unblocked"]);
+    expect(tag(read, "data-attention-unread-section")).toContain('aria-label="Mark all unread in Gates waiting on approval"');
+    expect(read).not.toContain("data-attention-clear-section");
+  });
+
+  it("offer the act on everything for the list on screen only, and nothing when it is empty", () => {
+    expect(lists({ cleared })).toContain("data-attention-clear-all");
+    expect(lists({ cleared })).not.toContain("data-attention-unread-all");
+    expect(lists({ cleared, view: "cleared" })).toContain("data-attention-unread-all");
+    expect(lists({ cleared, view: "cleared" })).not.toContain("data-attention-clear-all");
+    expect(lists({ view: "cleared" })).not.toContain("data-attention-unread-all");
+    expect(lists({ cleared: new Set(EVERY_KIND.map((r) => r.key)) })).not.toContain("data-attention-clear-all");
+  });
+
+  it("say all caught up when everything here is cleared, with the ways on", () => {
+    const html = lists({ cleared: new Set(EVERY_KIND.map((r) => r.key)), allWorkspaces: false, elsewhere: 3 });
+    expect(html).toContain("All caught up");
+    expect(html).not.toContain("Nothing is waiting on you");
+    expect(buttons(html).some((button) => button.includes("Show 9 cleared"))).toBe(true);
+    expect(buttons(html).some((button) => button.includes("3 waiting in other workspaces"))).toBe(true);
+  });
+
+  it("say nothing is cleared yet, and point back at what is unread", () => {
+    const html = lists({ view: "cleared" });
+    expect(html).toContain("Nothing cleared");
+    expect(buttons(html).some((button) => button.includes("Show 9 unread"))).toBe(true);
+  });
+
+  it("keep the plain empty state, and no strip, when nothing waits at all", () => {
+    for (const view of ["unread", "cleared"] as const) {
+      const html = lists({ list: list([]), view, cleared });
+      expect(html).toContain("Nothing is waiting on you");
+      expect(html).not.toContain("data-attention-toolbar");
+    }
+  });
+
+  it("point at the other workspaces from the Unread list only", () => {
+    const props = { cleared, allWorkspaces: false, elsewhere: 4 };
+    expect(lists(props)).toContain("4 more waiting in other workspaces.");
+    expect(lists({ ...props, view: "cleared" })).not.toContain("more waiting in other workspaces");
+  });
+});
+
+it("clears an external issue like any other row", () => {
+  const external = row({ kind: "external_issue", label: "New external issues", ref: null, key: "app/external_issue/id",
+    incoming: { key: "demo/app#386", id: "id", title: "Sample", source: "github.com/1", stale: false,
+      state: "open", active: true, openedAt: "2026-11-25T00:00:00Z", url: "https://github.com/demo/app/issues/386",
+      ref: { providerId: "github", host: "github.com", containerId: "1", scopeId: "host", kind: "issue", id: "386" } } });
+  expect(tag(lists({ list: list([external]) }), "data-attention-clear=")).toContain('aria-label="Mark as read: 386 Title"');
+  expect(tag(lists({ list: list([external]), cleared: new Set([external.key]), view: "cleared" }), "data-attention-unread=")).toContain('title="Mark as unread"');
+});
+
+it("says what was cleared in a status line, with Undo and Close", () => {
+  const html = renderToStaticMarkup(<UndoBar change={{ to: "cleared", keys: ["a", "b", "c", "d"] }} onUndo={() => {}} onDismiss={() => {}} />);
+  expect(html).toContain('role="status"');
+  expect(html).toContain("Cleared 4 items");
+  expect(buttons(html).map((button) => button.replace(/<[^>]*>/g, "") || /aria-label="([^"]*)"/.exec(button)?.[1])).toEqual(["Undo", "Close"]);
 });

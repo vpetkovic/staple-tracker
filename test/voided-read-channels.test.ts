@@ -29,6 +29,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { updateConfig } from "../src/config/file.js";
+import { markCriterion } from "../src/core/criterion-marks.js";
 import { openDb } from "../src/core/db.js";
 import { Hub } from "../src/core/hub.js";
 import type { WorkspaceStore } from "../src/core/store.js";
@@ -111,6 +112,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   "horizon ls": { kind: "reads", ask: () => ["horizon", "ls", "--json"] },
   show: [
     { kind: "reads", ask: () => ["show", right.ticket] },
+    { kind: "reads", ask: () => ["show", right.ticket, "--retracted", "--json"] },
     { kind: "reads", ask: () => ["show", right.parent, "--json"] },
   ],
   next: { kind: "reads", ask: () => ["next", "--json"] },
@@ -135,7 +137,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   "timing quality": { kind: "silent", why: FIGURES, ask: () => ["timing", "quality", "--json"] },
   attempts: { kind: "silent", why: OWN, ask: () => ["attempts", right.ticket, "--json"] },
   attempt: { kind: "silent", why: OWN, ask: () => ["attempt", right.attempt, "--json"] },
-  criteria: { kind: "silent", why: OWN, ask: () => ["criteria", right.ticket, "--json"] },
+  criteria: { kind: "reads", ask: () => ["criteria", right.ticket, "--json"] },
   branch: { kind: "silent", why: OWN, ask: () => ["branch", right.ticket, "--json"] },
   "source show": { kind: "silent", why: "a ticket's source and who uses it: a mistake cannot use one and be voided", ask: () => ["source", "show", right.ticket, "--json"] },
   "gate check": { kind: "silent", why: "the coordination checks of one ticket", ask: () => ["gate", "check", right.ticket, "--json"] },
@@ -151,7 +153,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   // Asked with nothing to write, each of these refuses or writes: the second test runs them so.
   writes: [
     ...["create", "new", "checkout", "start", "done", "cancel", "update", "status", "estimate", "release", "checkpoint", "gate", "approve", "request-changes", "block", "blocked-by", "move", "verify", "link", "comment", "void restore", "migrate"],
-    ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss"),
+    ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss", "comment retract|restore"),
     ...verbs("milestone new|set|criterion|add|rm|mv|reorder", "milestone checkpoint add|rm|relink", "milestone stream add|mv|rm", "queue add|rm|mv|reorder|prune", "horizon new|set|mv|rm"),
     ...verbs("idea new|task|import|propose|promote|convert|adopt|unlink|block|unblock|ask|resolve|defer|decide|reset-baseline", "idea files import|ignore|unignore", "idea task add|set|rm"),
     ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt"),
@@ -182,6 +184,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
   "attention.ts": { commands: ["attention"] },
   "budget.ts": { commands: ["budget"] },
   "cloud.ts": { commands: ["cloud"] },
+  "comment-retraction.ts": { commands: ["comment"] },
   "file.ts": { commands: ["file"] },
   "hub-registry.ts": { commands: ["hub registry"], not: ["create", "disable", "enable", "ls"] },
   "integrations.ts": { commands: ["integrations"] },
@@ -213,6 +216,7 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
   inbox: { kind: "reads", ask: () => ({}) },
   get_task: [
     { kind: "reads", ask: () => ({ ref: right.ticket }) },
+    { kind: "reads", ask: () => ({ ref: right.ticket, retracted: true }) },
     { kind: "reads", ask: () => ({ ref: right.parent }) },
   ],
   get_idea: { kind: "reads", ask: () => ({ ref: right.idea }) },
@@ -250,14 +254,14 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
 };
 const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   "writes, each answering about the record it wrote": [
-    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "put_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
+    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "retract_comment", "mark_criterion", "put_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
     ...["link_tasks", "relate", "cross_link", "cross_unlink", "verify_source", "answer_source", "reconcile_reviews", "overlap_decide", "dismiss_attention", "conflict_resolve"],
     ...["create_milestone", "update_milestone", "mark_milestone_criterion", "add_milestone_member", "remove_milestone_member", "move_milestone_member", "reorder_milestone_members", "enqueue_task", "dequeue_task", "move_queue_entry", "reorder_queue", "prune_queue"],
     ...["capture_idea", "import_idea", "update_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline", "start_run", "stop_run", "pause_run", "resume_run", "continue_run", "follow_items", "unfollow_items", "mark_thread_read"],
     ...["update_statuses", "update_kinds", "set_setting", "init", "hub_unregister", "hub_prune", "configure_integration", "integration_write", "record_budget_sample", "forget_budget_samples"],
   ],
   "a card's button, for the person alone": [
-    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
+    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "restore_comment", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
   ],
   "a void's preview, which names what it would take": ["void_issue"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],
@@ -455,10 +459,11 @@ beforeAll(async () => {
   const plan = store.plan();
   const horizon = plan.view().horizons[0]!;
   const parent = store.createIssue({ title: "Parent", kind: "epic", estimatedSeconds: 7200 });
-  const ticket = store.createIssue({ title: "Right", parent: parent.id, status: "todo", estimatedSeconds: 3600 });
+  const ticket = store.createIssue({ title: "Right", parent: parent.id, status: "todo", estimatedSeconds: 3600, acceptanceCriteria: ["Works", "Documented"] });
   store.checkoutIssue(ticket.id, CONTRACT_AGENT);
   store.putDocument(ticket.id, "notes", "Notes.", { author: CONTRACT_AGENT });
   store.addComment(ticket.id, "A comment.", CONTRACT_AGENT);
+  store.retractComment(store.addComment(ticket.id, "A wrong comment.", CONTRACT_AGENT).id, { reason: "wrong" }, CONTRACT_AGENT);
   const idea = plan.capture({ title: "Right idea", maturity: "shaped", plan: READY_PLAN, horizon: horizon.id }, VP, PERSON);
   plan.adopt(idea.id, ticket.id, CONTRACT_AGENT);
   const toBuild = plan.capture({ title: "Right plan", maturity: "shaped", plan: READY_PLAN }, VP, PERSON);
@@ -516,6 +521,7 @@ function makeMistakes(): void {
   store.putDocument(ticket.id, "notes", `${MARK} notes`, { author: CONTRACT_AGENT });
   store.attachFile(ticket.id, { filename: "wrong.txt", bytes: Buffer.from(MARK), author: CONTRACT_AGENT });
   store.setBlockedBy(id(right.ticket), [ticket.id, child.id], CONTRACT_AGENT);
+  markCriterion(store, id(right.ticket), 1, { verdict: "met", evidence: [`${ticket.ref}:notes`] }, CONTRACT_AGENT);
   plan.block(id(right.idea), idea.id, CONTRACT_AGENT);
   plan.adopt(id(right.idea), ticket.id, CONTRACT_AGENT);
   for (const mistake of [ticket.id, child.id]) {
