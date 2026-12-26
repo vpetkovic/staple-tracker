@@ -48,7 +48,7 @@ import {
   type ThreadSelections,
 } from "./thread-selections.js";
 import { StapleError, nowIso, type StatusCategory } from "./types.js";
-import { visibleSql, voidedSql } from "./visibility.js";
+import { standingSql, visibleSql, voidedSql } from "./visibility.js";
 
 /** Presentation order: what needs the person, what is held back, what changed, the rest, then what is gone. */
 export const THREAD_GROUPS = ["needs_you", "blocked", "changed", "unchanged", "missing"] as const;
@@ -475,7 +475,7 @@ function readFacts(store: WorkspaceStore, held: readonly ThreadItemRef[]): PageF
         .prepare(
           `SELECT d.issue_id, v.body FROM documents d
              JOIN document_revisions v ON v.issue_id = d.issue_id AND v.key = d.key AND v.revision = d.current_revision
-            WHERE d.key = 'questions' AND d.issue_id IN (SELECT value FROM json_each(?))`,
+            WHERE d.key = 'questions' AND ${standingSql(store.db, "v")} AND d.issue_id IN (SELECT value FROM json_each(?))`,
         )
         .all(ids) as Array<{ issue_id: string; body: string }>
     ).map((row) => [row.issue_id, row.body]),

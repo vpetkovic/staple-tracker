@@ -12,6 +12,7 @@ import type { WorkspaceStore } from "../store.js";
 import { ticketBranches } from "../ticket-branch.js";
 import { normalizePaths } from "../ticket-paths.js";
 import { StapleError, type Issue, type PersonDecision } from "../types.js";
+import { standingSql } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
 import { branchReader, gitDirectory, sameCheckout } from "./overlap-git.js";
 import { isPattern, pathsOverlap, worklogPaths } from "./overlap-paths.js";
@@ -133,7 +134,7 @@ function claimsIn(db: DatabaseSync, workspace: string, repositoryId: string, dir
       s.category, r.body, r.created_at AS worklog_at
     FROM issues i JOIN workspace_statuses s ON s.id=i.status
     LEFT JOIN documents d ON d.issue_id=i.id AND d.key='worklog'
-    LEFT JOIN document_revisions r ON r.issue_id=i.id AND r.key=d.key AND r.revision=d.current_revision
+    LEFT JOIN document_revisions r ON r.issue_id=i.id AND r.key=d.key AND r.revision=d.current_revision AND ${standingSql(db)}
     WHERE ${candidate ? "i.id=?" : `s.category='active' OR (s.category='review' AND ?)
       OR (i.checkout_agent IS NOT NULL AND s.category NOT IN ('done','cancelled','review'))`}
     ORDER BY i.rowid`).all(candidate?.id ?? Number(includeReview)) as ClaimRow[];

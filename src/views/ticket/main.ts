@@ -27,6 +27,9 @@
  * its text, since the card's answer reaches the agent. Restore calls the app-only
  * `restore_comment`, recorded under the person, and shows only while the experiment is on.
  *
+ * A card read with `retracted` also lists the documents retracted on the ticket (`retracted.ts`),
+ * each with Restore, the app-only `restore_document`: the person's too.
+ *
  * Under the facts the card lists the ticket's pull requests (`pull-requests.ts`): a parent's
  * with its descendants', a leaf's its own. A row asks the host to open the pull request.
  */
@@ -50,6 +53,7 @@ import {
 } from "../shared/runtime.js";
 import { openInStaple } from "../shared/open-in-staple.js";
 import { pullRequestsSection } from "./pull-requests.js";
+import { retractedDocumentsSection } from "./retracted.js";
 
 type Mark = "met" | "unmet" | "open";
 
@@ -107,6 +111,8 @@ interface Card {
   pullRequests?: unknown;
   /** Set on a voided record; absent from an older server's card. */
   voided?: { by: string | null; at: string; reason: string | null; root: string; restorable: boolean } | null;
+  /** The documents retracted here, on a card read with `retracted`. Read defensively (retracted.ts). */
+  retracted?: unknown;
   /** When the card was read; absent from an older server's card. */
   asOf?: string;
   /** What `void_issue` proposes; on no other tool's answer. */
@@ -146,7 +152,8 @@ const SEND_BACK_TOOL = "request_changes_from_view";
 const VOID_TOOL = "void_from_view";
 const RESTORE_TOOL = "restore_from_view";
 const RESTORE_COMMENT_TOOL = "restore_comment";
-type WriteTool = typeof APPROVE_TOOL | typeof SEND_BACK_TOOL | typeof VOID_TOOL | typeof RESTORE_TOOL | typeof RESTORE_COMMENT_TOOL;
+const RESTORE_DOCUMENT_TOOL = "restore_document";
+type WriteTool = typeof APPROVE_TOOL | typeof SEND_BACK_TOOL | typeof VOID_TOOL | typeof RESTORE_TOOL | typeof RESTORE_COMMENT_TOOL | typeof RESTORE_DOCUMENT_TOOL;
 
 /** What the card says while the host is asked, and what did not go through when it fails. */
 const WRITES: Record<WriteTool, { asking: string; name: string }> = {
@@ -155,6 +162,7 @@ const WRITES: Record<WriteTool, { asking: string; name: string }> = {
   [VOID_TOOL]: { asking: "Asking the host to void it…", name: "Void" },
   [RESTORE_TOOL]: { asking: "Asking the host to restore it…", name: "Restore" },
   [RESTORE_COMMENT_TOOL]: { asking: "Asking the host to restore the comment…", name: "Restore" },
+  [RESTORE_DOCUMENT_TOOL]: { asking: "Asking the host to restore the document…", name: "Restore" },
 };
 
 /** `from the card`, `from the queue`: where a person decided, as the card says it. */
@@ -163,7 +171,7 @@ function viaWords(via: string | null | undefined): string | null {
   return via === "ticket_card" ? "from the card" : `from the ${via.replace(/_/g, " ")}`;
 }
 
-/** The person a view decision was recorded under, from the tool's answer. */
+/** The person a view's write was recorded under, from the tool's answer: a gate decision's, or a restore's. */
 function decidedBy(result: CallToolResult): string | null {
   const answer = result.structuredContent as { decision?: { by?: unknown }; by?: unknown } | undefined;
   const by = answer?.decision?.by ?? answer?.by;
@@ -229,6 +237,19 @@ function rerender(host: ViewHost): void {
   if (lastShown) render(lastShown, host);
 }
 
+/**
+ * A write's answer with the retracted documents the card on screen was read with: only
+ * `show_ticket` and `restore_document` list them, and no other write here changes one. Not when
+ * the answer is another ticket's card. A record restored from a void takes writes again.
+ */
+function keepingRetracted(result: CallToolResult, tool: WriteTool): CallToolResult {
+  const next = read(result);
+  const shown = lastShown;
+  if (next === null || shown === null || next.identifier !== shown.identifier || next.retracted !== undefined || !isRecord(shown.retracted)) return result;
+  const retracted = tool === RESTORE_TOOL ? { ...shown.retracted, restore: true } : shown.retracted;
+  return { ...result, structuredContent: { ...result.structuredContent, ticket: { ...next, retracted } } };
+}
+
 async function act(host: ViewHost, card: Card, tool: WriteTool, args: Record<string, unknown>, done: string): Promise<void> {
   state.busy = true;
   state.note = WRITES[tool].asking;
@@ -262,7 +283,7 @@ async function act(host: ViewHost, card: Card, tool: WriteTool, args: Record<str
       return;
     }
     state.stale = false;
-    host.show(result);
+    host.show(keepingRetracted(result, tool));
   } catch (error) {
     state.busy = false;
     state.note = `${WRITES[tool].name} did not go through: ${errorText(error)}`;
@@ -281,6 +302,7 @@ async function refresh(host: ViewHost, card: Card): Promise<void> {
     const { proposal } = card;
     const result = await host.callTool(proposal ? "void_issue" : "show_ticket", {
       ref: identifier,
+      ...(!proposal && card.retracted ? { retracted: true } : {}),
       ...(proposal ? { reason: state.reason?.trim() || proposal.reason } : {}),
       ...wsArgument(host),
     });
@@ -638,6 +660,13 @@ function renderCard(card: Card, host: ViewHost): void {
           pullRequestsSection(card, (url) => void openLink(host, url)),
           detailsSection(card, host),
           retractedSection(card, host),
+          retractedDocumentsSection(card.retracted, {
+            when: (iso) => when(iso, host),
+            busy: state.busy || state.stale,
+            // Nothing on a voided record is written to until the record itself is restored.
+            offered: !card.voided,
+            onRestore: (row) => void act(host, card, RESTORE_DOCUMENT_TOOL, { view: "ticket_card", key: row.key, base_revision: row.revision }, `Restored ${row.key}.`),
+          }),
         ),
       ),
       state.note || open.note

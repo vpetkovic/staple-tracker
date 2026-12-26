@@ -109,7 +109,7 @@ describe("Activity", () => {
   });
 
   it("offers Retract on a comment only while the experiment is on, and Show retracted whenever something was", () => {
-    const retracted = { comments: [{ ...comment("c2", "wrong"), deletedAt: new Date().toISOString(), retractedBy: "VP", retractionReason: "a guess" }] };
+    const retracted = { comments: [{ ...comment("c2", "wrong"), deletedAt: new Date().toISOString(), retractedBy: "VP", retractionReason: "a guess" }], documents: [] };
     const off = render(ActivityTab, detail({ comments: [comment("c1", "hi")], retracted }), { retraction: false });
     expect(off).not.toContain("data-comment-retract");
     const on = render(ActivityTab, detail({ comments: [comment("c1", "hi")], retracted }), { retraction: true });
