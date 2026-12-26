@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { capabilities, PROTOCOL_MAX, PROTOCOL_MIN } from "../src/limits.js";
 import { REPO, call, envelope, expectError, jsonOf, seedRepo } from "./helpers.js";
 
-const tiers = ["issue", "registration", "attempt", "attachment", "externalResource", "verdict"];
+const tiers = ["issue", "registration", "attempt", "attachment", "externalResource", "verdict", "flow"];
 const root = `/v1/repos/${REPO}`;
 
 it("keeps every historical protocol available", () => {
@@ -75,6 +75,23 @@ it.each(tiers.map((entity, i) => ({ entity, protocol: i + 1 })))(
     expect(await jsonOf(await get("/snapshot"))).toMatchObject({ epoch: 2, entities: [{ entity, state: { title: entity } }] });
   },
 );
+
+it("keeps serving every older protocol what a newer client writes in the vocabulary it knows", async () => {
+  const token = await seedRepo();
+  const push = (protocol: number, clientSeq: number) => call(root + "/ops", { token, protocol, method: "POST", body: { protocol, deviceId: "device-a",
+    ops: [envelope({ protocol, clientSeq, entityId: "issue-" + clientSeq, verb: "create", baseVersion: null, payload: { title: "from " + protocol } })] } });
+  expect((await push(PROTOCOL_MAX, 100)).status).toBe(200);
+  for (let older = 1; older < PROTOCOL_MAX; older++) {
+    expect((await push(older, older)).status).toBe(200);
+    for (const path of ["/ops", "/snapshot"]) {
+      const response = await call(root + path, { token, protocol: older });
+      expect(response.status).toBe(200);
+      const body = await jsonOf<{ protocol: number; ops?: unknown[]; entities?: unknown[] }>(response);
+      expect(body.protocol).toBe(older);
+      expect(body.ops ?? body.entities).toHaveLength(older + 1);
+    }
+  }
+});
 
 // Keep quoted identifiers distinct from SQL keywords and compare names across the entire migration.
 function destructive(sql: string) {

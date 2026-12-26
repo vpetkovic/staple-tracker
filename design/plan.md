@@ -330,7 +330,8 @@ where a list belongs, an unknown section, a row without a key or a title) is ref
 before anything is written. A raw document write on a plan record (`put_document`, `staple doc
 put`, a restore) is held to the same shapes: the breakdown is not a document and is refused there,
 and a list section or the questions checklist must read as the list it holds, so a body can never
-read back as fewer items than it was given.
+read back as fewer items than it was given. A section whose document is
+[retracted](semantics.md#taking-a-document-back) is an empty section.
 
 **The gate** (`shapedGate`). An idea is shaped only with a goal; a task breakdown of at least one
 row, every row titled, no two rows on one key, no row depending on a key the breakdown does not

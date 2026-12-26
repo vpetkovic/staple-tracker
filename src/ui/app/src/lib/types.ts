@@ -794,6 +794,21 @@ export interface DocumentRevision {
   author: string | null;
   changeSummary: string | null;
   createdAt: string;
+  /** This revision retracted the document; its summary is the reason. Absent from an older server. */
+  retracted?: boolean;
+}
+
+/** A retracted document of a ticket. Mirrors `core/document-retraction.ts`. */
+export interface RetractedDocument {
+  key: string;
+  title: string | null;
+  /** The revision that retracted it. */
+  revision: number;
+  by: string | null;
+  at: string;
+  reason: string | null;
+  /** The revision a restore copies forward. */
+  restores: number | null;
 }
 
 export interface StapleEvent {
@@ -1549,7 +1564,7 @@ export interface IssueDetail {
   comments: IssueComment[];
   commentPage?: { total: number; before: number };
   /** What was retracted on this issue, which no agent's read carries. Absent when nothing was. */
-  retracted?: { comments: RetractedComment[] };
+  retracted?: { comments: RetractedComment[]; documents: RetractedDocument[] };
   documents: IssueDocumentMeta[];
   /** File metadata. Empty when the ticket has no files. The bytes are a separate request. */
   attachments: IssueAttachment[];
@@ -1838,7 +1853,10 @@ export type ActionPayload =
    * the UI believed was current: if someone else wrote in between, the store answers
    * revision_conflict (409, retryable) instead of silently clobbering their work.
    */
-  | { type: "doc_restore"; key: string; revision: number; baseRevision: number }
+  | { type: "doc_restore"; key: string; revision: number; baseRevision: number; /** Given, it is the recorded revert, which the `retraction` experiment gates. */ reason?: string }
+  /** Retract a document, and bring a retracted one back (`core/document-retraction.ts`). */
+  | { type: "doc_retract"; key: string; baseRevision: number; reason: string }
+  | { type: "doc_unretract"; key: string; baseRevision: number; reason?: string }
   /** Take a mistaken comment out of what agents read, or give it back. Refused while the `retraction` experiment is off. */
   /** `acknowledgeGate`: the person was warned that a gate decision the comment may record stands. */
   | { type: "comment_retract"; commentId: string; reason: string; acknowledgeGate?: boolean }

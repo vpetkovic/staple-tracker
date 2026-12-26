@@ -145,7 +145,10 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   overlaps: { kind: "silent", why: "live shared files: nothing here shares one", ask: () => ["overlaps", "--json"] },
   instructions: { kind: "silent", why: "the instructions that reach a ticket: a mistake is above none here", ask: () => ["instructions", right.ticket, "--json"] },
   "run status": { kind: "silent", why: "no run is live", ask: () => ["run", "status", "--json"] },
-  doc: { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "notes"] },
+  doc: [
+    { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "notes"] },
+    { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "wrong", "--revisions", "--json"] },
+  ],
   "file ls": { kind: "silent", why: OWN, ask: () => ["file", "ls", right.ticket, "--json"] },
   doctor: { kind: "silent", why: "the health of this machine and the workspace's disagreements", ask: () => ["doctor", "--json"] },
 };
@@ -254,14 +257,14 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
 };
 const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   "writes, each answering about the record it wrote": [
-    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "retract_comment", "mark_criterion", "put_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
+    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "retract_comment", "mark_criterion", "put_document", "revert_document", "retract_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
     ...["link_tasks", "relate", "cross_link", "cross_unlink", "verify_source", "answer_source", "reconcile_reviews", "overlap_decide", "dismiss_attention", "conflict_resolve"],
     ...["create_milestone", "update_milestone", "mark_milestone_criterion", "add_milestone_member", "remove_milestone_member", "move_milestone_member", "reorder_milestone_members", "enqueue_task", "dequeue_task", "move_queue_entry", "reorder_queue", "prune_queue"],
     ...["capture_idea", "import_idea", "update_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline", "start_run", "stop_run", "pause_run", "resume_run", "continue_run", "follow_items", "unfollow_items", "mark_thread_read"],
     ...["update_statuses", "update_kinds", "set_setting", "init", "hub_unregister", "hub_prune", "configure_integration", "integration_write", "record_budget_sample", "forget_budget_samples"],
   ],
   "a card's button, for the person alone": [
-    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "restore_comment", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
+    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "restore_comment", "restore_document", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
   ],
   "a void's preview, which names what it would take": ["void_issue"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],
@@ -466,6 +469,8 @@ beforeAll(async () => {
   store.putDocument(ticket.id, "notes", "Notes.", { author: CONTRACT_AGENT });
   store.addComment(ticket.id, "A comment.", CONTRACT_AGENT);
   store.retractComment(store.addComment(ticket.id, "A wrong comment.", CONTRACT_AGENT).id, { reason: "wrong" }, CONTRACT_AGENT);
+  store.putDocument(ticket.id, "wrong", "Wrong.", { author: CONTRACT_AGENT });
+  store.retractDocument(ticket.id, "wrong", { reason: "wrong" }, CONTRACT_AGENT);
   const idea = plan.capture({ title: "Right idea", maturity: "shaped", plan: READY_PLAN, horizon: horizon.id }, VP, PERSON);
   plan.adopt(idea.id, ticket.id, CONTRACT_AGENT);
   const toBuild = plan.capture({ title: "Right plan", maturity: "shaped", plan: READY_PLAN }, VP, PERSON);

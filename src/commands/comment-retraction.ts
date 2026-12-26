@@ -66,4 +66,9 @@ export function printRetracted(retracted: RetractedOutput): void {
     console.log(`  [${comment.createdAt.slice(0, 16)}] ${comment.author} (${comment.authorType}) ${comment.id}: ${comment.body}`);
     console.log(`    retracted by ${comment.retractedBy ?? "?"} ${comment.deletedAt?.slice(0, 16) ?? "?"}: ${comment.retractionReason ?? "no reason recorded"}`);
   }
+  console.log(`\nretracted documents:${retracted.documents.length === 0 ? " none" : ""}`);
+  for (const doc of retracted.documents) {
+    console.log(`  ${doc.key}@r${doc.revision}`);
+    console.log(`    retracted by ${doc.by ?? "?"} ${doc.at.slice(0, 16)}: ${doc.reason ?? "no reason recorded"}`);
+  }
 }

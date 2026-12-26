@@ -31,7 +31,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { StatusCategory } from "../types.js";
 import { attemptsOfIssue } from "../telemetry/attempt-records.js";
 import { issueEffort } from "../telemetry/effort.js";
-import { visibleSql, voidedSql } from "../visibility.js";
+import { standingSql, visibleSql, voidedSql } from "../visibility.js";
 
 export interface AnalyticsIssue {
   readonly id: string;
@@ -180,8 +180,8 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
   }));
 
   /** Written on a record that is not voided. */
-  const standing = (column: string): string => `${column} NOT IN (SELECT id FROM issues WHERE ${voidedSql(db)})`;
-  const withAttempts = (db.prepare(`SELECT DISTINCT issue_id AS id FROM attempts WHERE ${standing("issue_id")}`).all() as Array<{ id: string }>).map((row) => row.id);
+  const onVisible = (column: string): string => `${column} NOT IN (SELECT id FROM issues WHERE ${voidedSql(db)})`;
+  const withAttempts = (db.prepare(`SELECT DISTINCT issue_id AS id FROM attempts WHERE ${onVisible("issue_id")}`).all() as Array<{ id: string }>).map((row) => row.id);
   const attempts: AnalyticsAttempt[] = [];
   for (const issueId of withAttempts) {
     const records = new Map(attemptsOfIssue(db, issueId).map((record) => [record.id, record]));
@@ -209,16 +209,17 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
   }
   attempts.sort((a, b) => (a.startedAt < b.startedAt ? -1 : a.startedAt > b.startedAt ? 1 : a.id < b.id ? -1 : 1));
   const record: RecordRows = {
-    comments: (db.prepare(`SELECT created_at AS at FROM comments WHERE deleted_at IS NULL AND ${standing("issue_id")}`).all() as Array<{ at: string }>).map((row) => row.at),
+    comments: (db.prepare(`SELECT created_at AS at FROM comments WHERE deleted_at IS NULL AND ${onVisible("issue_id")}`).all() as Array<{ at: string }>).map((row) => row.at),
     documents: db
       .prepare(
         `SELECT d.key AS key, MIN(r.created_at) AS createdAt
            FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key
-          WHERE ${standing("d.issue_id")}
+          LEFT JOIN document_revisions h ON h.issue_id = d.issue_id AND h.key = d.key AND h.revision = d.current_revision
+          WHERE ${standingSql(db, "h")} AND ${onVisible("d.issue_id")}
           GROUP BY d.issue_id, d.key`,
       )
       .all() as Array<{ key: string; createdAt: string }>,
-    files: db.prepare(`SELECT created_at AS createdAt, size FROM attachments WHERE ${standing("issue_id")}`).all() as Array<{ createdAt: string; size: number }>,
+    files: db.prepare(`SELECT created_at AS createdAt, size FROM attachments WHERE ${onVisible("issue_id")}`).all() as Array<{ createdAt: string; size: number }>,
   };
   const milestones = db.prepare(`
     SELECT i.identifier, i.title, m.target_date AS targetDate,
@@ -234,7 +235,7 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
      GROUP BY i.id ORDER BY i.identifier`).all() as Array<Omit<AnalyticsMilestone, "verifiedAt"> & { marks: string }>;
   const runs = db.prepare(`
     SELECT r.id, r.started_at AS startedAt, COALESCE(r.ended_at, MAX(t.recorded_at)) AS endedAt,
-           json_group_array(t.recorded_at) FILTER (WHERE t.outcome = 'done' AND t.recorded_at IS NOT NULL AND ${standing("t.issue_id")}) AS landings
+           json_group_array(t.recorded_at) FILTER (WHERE t.outcome = 'done' AND t.recorded_at IS NOT NULL AND ${onVisible("t.issue_id")}) AS landings
       FROM runs r LEFT JOIN run_tickets t ON t.run_id = r.id
      GROUP BY r.id ORDER BY r.started_at, r.id`).all() as Array<Omit<AnalyticsRun, "landedAt"> & { landings: string }>;
   const gates = db.prepare(`
