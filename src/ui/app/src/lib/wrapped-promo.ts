@@ -147,10 +147,10 @@ function remember(year: number): void {
   }
 }
 
-/** Puts the cue away for its year, a previewed one included. */
+/** Puts the cue away; persists dismissal only when dismissing the live seasonal cue (off-season previews leave localStorage untouched). */
 export function dismissPromo(): void {
   if (!shown) return;
-  remember(shown.year);
+  if (live?.year === shown.year) remember(shown.year);
   preview = null;
   // The address asked for it: left there, a reload would bring it back.
   const url = new URL(window.location.href);
