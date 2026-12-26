@@ -141,7 +141,7 @@ export function WrappedLens({ place, onChange, compact }: { place: WrappedPlace;
         <ThemeSwitch value={theme} onChange={(id) => onChange({ theme: id })} compact={compact} poster={poster} />
         <div className="flex shrink-0 items-center gap-1 md:ml-auto">
           <span role="status" className="sr-only">{pictures.said ?? ""}</span>
-          {report.sample ? <span className="px-1 text-label whitespace-nowrap text-muted-foreground max-xl:hidden" title="These figures are invented, to judge the design.">Sample figures</span> : null}
+          {report.sample ? <span className="px-1 text-label whitespace-nowrap text-muted-foreground max-[1500px]:hidden" title="These figures are invented, to judge the design.">Sample figures</span> : null}
           {compact ? null : (
             <>
               <Button variant="ghost" size="sm" aria-pressed={hide.names} title="Workspaces become letters, titles become ticket numbers" className={cn(FOLDED, hide.names && "bg-surface-active")} onClick={() => setHide({ ...hide, names: !hide.names })} data-wrapped-redact="">

@@ -30,7 +30,7 @@ export function ThemeSwitch({ value, onChange, compact, poster }: { value: Theme
   }, [value.id, themes.length]);
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <div ref={strip} role="group" aria-label="Theme" data-wrapped-themes className={cn("relative flex min-w-0 items-center gap-0.5 overflow-x-auto p-1 [scrollbar-width:none]", own.length > 0 && "max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-10px),transparent)]")}>
+      <div ref={strip} role="group" aria-label="Theme" data-wrapped-themes className={cn("relative flex min-w-0 items-center gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", own.length > 0 && "max-md:[mask-image:linear-gradient(to_right,#000_calc(100%-10px),transparent)]")}>
         {themes.map((theme) => {
           const on = theme.id === value.id;
           const named = !compact && theme.roles === null;
@@ -43,7 +43,7 @@ export function ThemeSwitch({ value, onChange, compact, poster }: { value: Theme
               title={theme.about}
               data-wrapped-theme-choice={theme.id}
               onClick={() => onChange(theme.id)}
-              className={cn("focus-ring relative inline-flex h-7 min-h-0 min-w-7 shrink-0 items-center justify-center gap-1.5 rounded-md text-label font-medium transition-colors before:absolute before:-inset-y-2 before:inset-x-0 before:content-['']", named ? "xl:px-2" : "px-0", on ? "text-foreground" : "text-text-secondary hover:bg-surface-hover hover:text-foreground", on && named && "xl:bg-surface-active")}
+              className={cn("focus-ring relative inline-flex h-7 min-h-0 min-w-7 shrink-0 items-center justify-center gap-1.5 rounded-md text-label font-medium transition-colors before:absolute before:-inset-y-1 before:inset-x-0 before:content-['']", named ? "xl:px-2" : "px-0", on ? "text-foreground" : "text-text-secondary hover:bg-surface-hover hover:text-foreground", on && named && "xl:bg-surface-active")}
             >
               <span aria-hidden className={cn("grid size-[18px] place-items-center rounded-full border border-border-strong forced-color-adjust-none", on && "ring-2 ring-foreground ring-offset-2 ring-offset-background", on && named && "xl:ring-0 xl:ring-offset-0")} style={{ background: theme.swatch[0] }}>
                 <span className="size-2 rounded-full" style={{ background: theme.swatch[1] }} />
@@ -70,7 +70,7 @@ function ThemeMaker({ value, recipe, full, onChange, compact, poster }: { value:
         {compact ? (
           <button type="button" aria-label="Make a theme" className="focus-ring relative inline-flex size-8 min-h-0 shrink-0 items-center justify-center rounded-md hover:bg-surface-hover before:absolute before:-inset-1.5 before:content-['']" data-wrapped-make=""><Palette aria-hidden className="size-[18px]" /></button>
         ) : (
-          <Button variant="ghost" size="sm" className="shrink-0 px-2" title="Make a theme" data-wrapped-make=""><Palette aria-hidden /><span className="max-xl:sr-only">Make a theme</span></Button>
+          <Button variant="ghost" size="sm" className="shrink-0 px-2 max-[1500px]:w-8 max-[1500px]:px-0" title="Make a theme" aria-label="Make a theme" data-wrapped-make=""><Palette aria-hidden /><span className="max-[1500px]:sr-only">Make a theme</span></Button>
         )}
       </PopoverTrigger>
       <PopoverContent align={compact ? "end" : "start"} collisionPadding={8} className="w-[21rem] max-w-[calc(100vw-1rem)] p-3" data-wrapped-maker={recipe ? "edit" : "new"}>
