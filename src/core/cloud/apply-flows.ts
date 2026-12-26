@@ -1,6 +1,6 @@
 /**
- * Applying the flow entities (protocol 7): `flow`, `flowVersion`, `flowProposal`, `flowStage` and
- * `flowRecord`. Contract: `design/sync.md`, "Flows".
+ * Applying the flow entities (protocol 7): `flow`, `flowVersion`, `flowPublication`,
+ * `flowProposal`, `flowStage` and `flowRecord`. Contract: `design/sync.md`, "Flows".
  *
  * A stage entry and a record wait for their ticket, which their rows reference. Nothing waits for
  * a flow or a version: a row names them by id, so neither has to arrive first.
@@ -54,12 +54,11 @@ export function applyFlowEntity(db: DatabaseSync, input: FlowInput): boolean {
    * device's own comes back later in the log, over the row it yielded to, and is refused then.
    */
   if (samePayload(held, payload)) return false;
-  if (input.read !== undefined || holderYields(db, entity, entityId, ["issueId"], input.seq ?? null)) {
+  if (input.read !== undefined || holderYields(db, entity, entityId, [entity === "flowPublication" ? "flowId" : "issueId"], input.seq ?? null)) {
     updateFlowRow(db, entity, entityId, payload);
     return true;
   }
-  const mine = held as FlowPayload<"flowStage" | "flowRecord">;
-  if (!samePayload(mine, { ...payload, at: mine.at })) flagRefusedHistory(db, input, mine);
+  if ("issueId" in held && !samePayload(held, { ...payload, at: held.at })) flagRefusedHistory(db, input, held);
   return false;
 }
 

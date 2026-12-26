@@ -38,7 +38,7 @@ import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { recordVerdict } from "../src/core/source-verdicts.js";
 import {
-  addFlowProposal, addFlowRecord, addFlowVersion, addStageEntry, createFlow, decideFlowProposal, setTicketFlow, updateFlow,
+  addFlowProposal, addFlowPublication, addFlowRecord, addFlowVersion, addStageEntry, createFlow, decideFlowProposal, setTicketFlow, updateFlow,
 } from "../src/core/flow-store.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
 import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
@@ -165,11 +165,12 @@ function exerciseTheSeam(store: WorkspaceStore): void {
     evidence: ["https://ci.example.com/runs/1"],
   }, actor);
 
-  // Agent flows (protocol 7): each of the five entities, and a ticket's place in its flow.
+  // Agent flows (protocol 7): each of the six entities, and a ticket's place in its flow.
   const stored = '{"fields":{},"name":"Build","schema":1,"stages":[]}';
   const flow = createFlow(store, { scope: { kind: "issue", id: epic.id } }, actor);
   const version = addFlowVersion(store, { flowId: flow.id, stored, note: "first" }, actor);
   updateFlow(store, flow.id, { headVersionId: version.versionId }, actor);
+  addFlowPublication(store, { flowId: flow.id, versionId: version.versionId, note: "first" }, actor);
   const proposal = addFlowProposal(store, { flowId: flow.id, baseVersionId: version.versionId, stored, note: null }, actor);
   decideFlowProposal(store, proposal.id, "dismissed", "Not yet", actor);
   const place = { flowId: flow.id, versionId: version.versionId, stage: "build", round: 1 };

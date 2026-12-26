@@ -72,6 +72,10 @@ These are every registered setting today (`SETTING_DEFINITIONS`):
 | `queue.followUpRunCap` | workspace | integer 0–50 | `3` | Distinct optional tickets per run |
 | `queue.followUpUrgentAttention` | workspace | boolean | `true` | Eligible high and critical findings |
 | `queue.followUpStaleDays` | workspace | integer 0–365 | `14` | Eligible findings at least this old in days, zero disables |
+| `flows.default` | workspace | a flow's id | `staple-default` | Person: `staple flow scope <flow> workspace --person` |
+| `flows.byKind` | workspace | a map of task type to flow id | `{}` | Person: `staple flow scope <flow> kind:<type> --person` |
+| `flows.publishers` | workspace | a JSON list of names, empty for every person | `[]` | Person: `staple settings set flows.publishers <list> --person` |
+| `flows.agentProposals` | workspace | boolean | `true` | Person: `staple settings set flows.agentProposals <value> --person` |
 | `analytics.roles`, `analytics.roleMapping`, `analytics.scenario`, `analytics.solo`, `analytics.company` | workspace | the parts of the Analytics cost model, as JSON | the built-in cost model | the Analytics ROI page |
 | `plan.discoveryPaths` | workspace | a JSON list of repo-relative paths or globs | `["*.md","plans/**"]` | the Plan view's Plan files |
 | `filters.saved` | workspace | a JSON list of `{"name", "address"}` | `[]` | the web command palette |

@@ -509,6 +509,11 @@ describe("registered settings on /api/settings", () => {
       "queue.followUpRunCap": { key: "queue.followUpRunCap", scope: "workspace", value: 3, source: "default", version: 1 },
       "queue.followUpUrgentAttention": { key: "queue.followUpUrgentAttention", scope: "workspace", value: true, source: "default", version: 1 },
       "queue.followUpStaleDays": { key: "queue.followUpStaleDays", scope: "workspace", value: 14, source: "default", version: 1 },
+      // Who follows which flow, and who publishes one: served, and edited on their own page.
+      "flows.default": { key: "flows.default", scope: "workspace", value: "staple-default", source: "default", version: 1 },
+      "flows.byKind": { key: "flows.byKind", scope: "workspace", value: {}, source: "default", version: 1 },
+      "flows.publishers": { key: "flows.publishers", scope: "workspace", value: [], source: "default", version: 1 },
+      "flows.agentProposals": { key: "flows.agentProposals", scope: "workspace", value: true, source: "default", version: 1 },
       // The Analytics cost model (STA-575): its values are served, its definitions are not (edited on the ROI page).
       ...Object.fromEntries(
         (["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => [

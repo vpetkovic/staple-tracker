@@ -15,7 +15,7 @@ import { MAX_OP_BYTES, PROTOCOL_MAX, PROTOCOL_MIN } from "./limits.js";
 export { minProtocolFor };
 
 /** The flow entities that are immutable once written. */
-const FLOW_CREATE_ONLY: ReadonlySet<string> = new Set(["flowVersion", "flowStage", "flowRecord"]);
+const FLOW_CREATE_ONLY: ReadonlySet<string> = new Set(["flowVersion", "flowPublication", "flowStage", "flowRecord"]);
 
 /** The registry entities, named once so three files can ask about them. */
 export const REGISTRY_ENTITIES: ReadonlySet<string> = new Set(["registration", "crossLink"]);
