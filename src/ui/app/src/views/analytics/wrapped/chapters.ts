@@ -6,7 +6,10 @@
  * once, here, before anything is drawn. A chapter with nothing to say is not in the list.
  */
 import { formatCount, formatDay, formatDayRange, formatEffortHours, formatHours, formatMoney, formatMultiple, formatNumber, formatPercent } from "@/components/analytics/format";
-import type { WrappedReport } from "./types";
+import type { CaveatCode } from "@/lib/analytics-api";
+import { OUTCOME_WORDS } from "../overview-data";
+import { currencySymbol } from "../return-model";
+import type { ComparedFigures, Outcome, WrappedReport } from "./types";
 
 export interface Hiding {
   /** Workspace names become letters; epic, milestone and ticket titles become their numbers. */
@@ -38,9 +41,8 @@ export type Visual =
   | { readonly kind: "list"; readonly rows: readonly { readonly title: string; readonly meta: string; readonly value: string; readonly tone: Tone; readonly checks?: { readonly met: number; readonly of: number } }[] }
   | { readonly kind: "lanes"; readonly lanes: readonly { readonly tone: Tone; readonly from: number; readonly to: number }[]; readonly legend: readonly Part[]; readonly moment: string }
   | { readonly kind: "heat"; readonly cells: readonly (readonly number[])[] }
-  | { readonly kind: "range"; readonly low: number; readonly high: number; /** The same in money, unless it is hidden. */ readonly money: readonly Part[] }
-  | { readonly kind: "receipt"; readonly lines: readonly { readonly label: string; readonly value: string; readonly detail?: string }[]; readonly total: { readonly label: string; readonly value: string } | null }
-  | { readonly kind: "rules"; readonly rules: readonly { readonly name: string; readonly rule: string; readonly yours: string; readonly met: boolean }[] };
+  | { readonly kind: "range"; readonly measured: number; readonly planned: number | null; /** The same in money, unless it is hidden. */ readonly money: readonly Part[] }
+  | { readonly kind: "receipt"; readonly lines: readonly { readonly label: string; readonly value: string; readonly detail?: string }[]; readonly total: { readonly label: string; readonly value: string } | null };
 
 export interface Chapter {
   readonly id: string;
@@ -63,10 +65,15 @@ export const THIS_COMPUTER = "This computer only";
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const SLOTS: readonly Tone[] = ["s1", "s2", "s3", "s4", "s5"];
-const MODEL_SLOTS = ["claude-opus", "gpt-codex", "claude-sonnet", "claude-fable", "gemini"];
+const MODEL_SLOTS = ["claude-opus", "codex-gpt", "claude-sonnet", "claude-fable", "gemini"];
+/** What the server counts a novel at (`highlights.equivalents.outputTokenNovels`): said, never divided by. */
+const NOVEL_TOKENS = 100_000;
 const total = (values: readonly number[]): number => values.reduce((sum, value) => sum + value, 0);
 const whole = (value: number): string => Math.round(value).toLocaleString("en-US");
 const plural = (count: number, one: string, many = `${one}s`): string => `${whole(count)} ${count === 1 ? one : many}`;
+
+/** A year with a few hours in it still says them: "0.4", "7.5", "391". */
+const hoursHero = (hours: number): string => (hours < 10 ? formatNumber(hours, 1) : whole(hours));
 
 /** 61.4B, 486M, 9.2K: tokens are said in billions, which nothing else here reaches. */
 export function formatTokens(value: number): string {
@@ -80,27 +87,58 @@ export function hourName(hour: number): string {
   return hour < 12 ? `${hour} am` : `${hour - 12} pm`;
 }
 
+/** A, B … Z, AA, AB …, as a sheet names its columns: a hub of any size has a name for each workspace. */
+export function letters(index: number): string {
+  const last = String.fromCharCode(65 + (index % 26));
+  return index < 26 ? last : letters(Math.floor(index / 26) - 1) + last;
+}
+
+/** "$9,640", "€9,640", "CHF 9,640": the sign the currency is written with, or its code and a space. */
+export function amountOf(value: number, currency: string): string {
+  const sign = currencySymbol(currency);
+  return formatMoney(value, /^[a-z]+$/i.test(sign) ? `${sign} ` : sign);
+}
+
 /** How names, titles and money are said while something is hidden. */
-export function masks(report: Pick<WrappedReport, "hub">, hide: Hiding) {
-  const letter = (slug: string): string => String.fromCharCode(65 + Math.max(0, report.hub.findIndex((workspace) => workspace.slug === slug)));
+export function masks(report: Pick<WrappedReport, "hub"> & Partial<Pick<WrappedReport, "workspaces">>, hide: Hiding) {
+  const places = new Map(report.hub.map((workspace, index) => [workspace.slug, index]));
+  // The five with the most hours have a colour each, so the year's biggest are never the grey ones.
+  const ranks = new Map((report.workspaces ?? report.hub).map((workspace, index) => [workspace.slug, index]));
+  /** Null for a workspace the hub does not list: it must not pass for the first one. */
+  const letter = (slug: string): string | null => {
+    const place = places.get(slug);
+    return place === undefined ? null : letters(place);
+  };
+  const masked = (slug: string, ref: string): string => `${letter(slug) ?? "?"}-${/\d+$/.exec(ref)?.[0] ?? "?"}`;
   return {
-    workspace: (slug: string): string => (hide.names ? `Workspace ${letter(slug)}` : slug),
+    workspace: (slug: string): string => (hide.names ? (letter(slug) === null ? "Another workspace" : `Workspace ${letter(slug)}`) : slug),
     /** The prefix names the workspace, so a hidden EXE-412 is A-412. */
-    ref: (slug: string, ref: string): string => (hide.names ? `${letter(slug)}-${ref.split("-").pop()}` : ref),
-    title: (slug: string, ref: string, title: string): string => (hide.names ? `${letter(slug)}-${ref.split("-").pop()}` : title),
-    money: (amount: number): string => (hide.money ? "hidden" : formatMoney(amount)),
-    tone: (slug: string): Tone => SLOTS[report.hub.findIndex((workspace) => workspace.slug === slug)] ?? "other",
+    ref: (slug: string, ref: string): string => (hide.names ? masked(slug, ref) : ref),
+    title: (slug: string, ref: string, title: string): string => (hide.names ? masked(slug, ref) : title),
+    tone: (slug: string): Tone => SLOTS[ranks.get(slug) ?? -1] ?? "other",
   };
 }
 type Masks = ReturnType<typeof masks>;
 
+/** What limits these figures, among `codes`, as the end of a note. */
+const limits = (report: WrappedReport, ...codes: CaveatCode[]): string[] => codes.flatMap((code) => report.limits.filter((limit) => limit.code === code).map((limit) => limit.sentence));
+const noteOf = (...parts: (string | null | readonly string[])[]): string | null => parts.flat().filter((part) => part !== null).join(" ") || null;
+
+/** The most bars one picture carries. */
+const MOST_BARS = 6;
+
 /** "+143% on 2025", or null with no earlier year to stand on. */
-export function yearOnYear(report: WrappedReport, pick: (figures: NonNullable<WrappedReport["before"]>) => number): string | null {
+export function yearOnYear(report: WrappedReport, pick: (figures: ComparedFigures) => number): string | null {
   if (!report.before) return null;
   const before = pick(report.before);
   if (before === 0) return null;
   const change = pick(report.now) / before - 1;
   return `${change < 0 ? "−" : "+"}${formatPercent(Math.abs(change))} on ${report.year - 1}`;
+}
+
+/** The same as a sentence. A year before with nothing in it is still on record, so it is not called the first. */
+function comparedWith(report: WrappedReport, change: string | null): string {
+  return change ? `${change}. ` : report.before ? "" : `${report.year} is the first year on record. `;
 }
 
 export function busiestHour(report: Pick<WrappedReport, "rhythm">): { weekday: string; hour: string; count: number; night: number; weekend: number } | null {
@@ -112,33 +150,6 @@ export function busiestHour(report: Pick<WrappedReport, "rhythm">): { weekday: s
   const night = total(report.rhythm.flatMap((row) => [...row.slice(22), ...row.slice(0, 6)])) / all;
   const weekend = total(report.rhythm.slice(5).flat()) / all;
   return { weekday: WEEKDAYS[Math.floor(index / 24)]!, hour: hourName(index % 24), count, night, weekend };
-}
-
-const cacheHits = (tokens: NonNullable<WrappedReport["tokens"]>): number => tokens.cacheRead / (tokens.cacheRead + tokens.cacheWrite + tokens.input);
-export const allTokens = (tokens: NonNullable<WrappedReport["tokens"]>): number => tokens.input + tokens.cacheRead + tokens.cacheWrite + tokens.output + tokens.reasoning;
-/** A novel of 90,000 words, at three quarters of a word a token. */
-const NOVEL_TOKENS = 120_000;
-const WORK_WEEK = 40;
-
-export interface Archetype {
-  readonly name: string;
-  readonly rule: string;
-  readonly yours: string;
-  readonly met: boolean;
-}
-
-/** The tags a year can earn, in order. The first one whose rule the year's own figures meet is the year's. */
-export function archetypes(report: WrappedReport): Archetype[] {
-  const busy = busiestHour(report);
-  const fleet = report.fleet;
-  const autopilot = fleet?.autopilot ? fleet.autopilot.landed / report.now.done : 0;
-  const conducted = fleet ? fleet.orchestratorHours / (fleet.orchestratorHours + fleet.workerHours) : 0;
-  return [
-    { name: "The Conductor", rule: "10 or more agents at once, and 15% of hours spent directing others", yours: `${report.peak?.count ?? 0} at once, ${formatPercent(conducted)} directing`, met: (report.peak?.count ?? 0) >= 10 && conducted >= 0.15 },
-    { name: "The Night Shift", rule: "A quarter of tickets finished between 10 pm and 6 am", yours: formatPercent(busy?.night ?? 0), met: (busy?.night ?? 0) >= 0.25 },
-    { name: "The Autopilot", rule: "Half of tickets landed by autopilot runs", yours: formatPercent(autopilot), met: autopilot >= 0.5 },
-    { name: "The Steady Hand", rule: "Something finished on 200 days or more", yours: `${report.now.activeDays} days`, met: report.now.activeDays >= 200 },
-  ];
 }
 
 // ------------------------------------------------------------------ the chapters
@@ -168,7 +179,7 @@ function cover(report: WrappedReport, say: Masks): Draft {
           { label: "Agent hours", value: whole(report.now.agentHours) },
           { label: "Agents", value: String(report.fleet.agents) },
           { label: "Attempts", value: whole(report.fleet.attempts) },
-          { label: "Model families", value: String(report.fleet.models.length) },
+          { label: "Model families", value: String(report.fleet.modelFamilies) },
         ]
       : [
           { label: "Tickets finished", value: whole(report.now.done) },
@@ -184,7 +195,7 @@ function cover(report: WrappedReport, say: Masks): Draft {
     headline: where ? `What ${where} did ${report.period.complete ? "all year" : "this year"}.` : report.edition === "ai" ? "How you directed agents, and what they got done." : `Everything you shipped, across ${plural(report.workspaces.length, "workspace")}.`,
     facts,
     visual: monthsVisual(report, report.edition === "ai" ? "agentHours" : "done"),
-    note: report.period.complete ? null : `So far: ${formatDayRange(report.period.from, report.period.to)}.`,
+    note: noteOf(report.period.complete ? null : `So far: ${formatDayRange(report.period.from, report.period.to)}.`, limits(report, "workspace_unavailable")),
   };
 }
 
@@ -198,7 +209,7 @@ function volume(report: WrappedReport): Draft | null {
     kicker: "Finished",
     hero: whole(report.now.done),
     unit: "tickets",
-    headline: `${change ? `${change}. ` : `${report.year} is the first year on record. `}${MONTHS[best.month]} was the biggest month, with ${whole(best.done)}.`,
+    headline: `${comparedWith(report, change)}${MONTHS[best.month]} was the biggest month, with ${whole(best.done)}.`,
     facts: [
       { label: "Created", value: whole(report.now.created) },
       { label: "Bugs fixed", value: whole(report.now.bugsFixed) },
@@ -231,6 +242,10 @@ function footprint(report: WrappedReport, say: Masks): Draft | null {
   if (report.workspaces.length < 2) return null;
   const top = report.workspaces[0]!;
   const hours = total(report.workspaces.map((row) => row.agentHours));
+  // Work nobody timed has no hours to share out.
+  if (hours === 0) return null;
+  const rest = report.workspaces.length > MOST_BARS ? report.workspaces.slice(MOST_BARS - 1) : [];
+  const shown = rest.length > 0 ? report.workspaces.slice(0, MOST_BARS - 1) : report.workspaces;
   return {
     id: "workspaces",
     name: "Workspaces",
@@ -245,8 +260,12 @@ function footprint(report: WrappedReport, say: Masks): Draft | null {
     visual: {
       kind: "bars",
       caption: "Agent hours",
-      rows: report.workspaces.map((row) => ({ label: say.workspace(row.slug), value: row.agentHours, text: formatEffortHours(row.agentHours), detail: `${whole(row.done)} tickets`, tone: say.tone(row.slug) })),
+      rows: [
+        ...shown.map((row) => ({ label: say.workspace(row.slug), value: row.agentHours, text: formatEffortHours(row.agentHours), detail: plural(row.done, "ticket"), tone: say.tone(row.slug) })),
+        ...(rest.length > 0 ? [{ label: `${rest.length} others`, value: total(rest.map((row) => row.agentHours)), text: formatEffortHours(total(rest.map((row) => row.agentHours))), detail: plural(total(rest.map((row) => row.done)), "ticket"), tone: "other" as const }] : []),
+      ],
     },
+    note: noteOf(limits(report, "done_without_agent_time")),
   };
 }
 
@@ -254,40 +273,43 @@ function shareOfYear(report: WrappedReport, say: Masks): Draft | null {
   if (!report.share || !report.workspace) return null;
   const { slug } = report.workspace;
   const change = yearOnYear(report, (figures) => figures.agentHours);
+  const name = say.workspace(slug);
+  const split = (own: number, all: number, text: (value: number) => string): Part[] => [
+    { label: name, value: own, text: text(own), tone: "accent" },
+    { label: "Everything else", value: Math.max(0, all - own), text: text(Math.max(0, all - own)), tone: "other" },
+  ];
   return {
     id: "share",
     name: "Share",
     kicker: `Its part of your ${report.year}`,
     hero: formatPercent(report.share.hours),
     unit: "of your agent hours",
-    headline: `${formatEffortHours(report.now.agentHours)} went into ${say.workspace(slug)}${change ? `, ${change}` : ""}. It finished ${formatPercent(report.share.tickets)} of your tickets.`,
+    headline: `${formatEffortHours(report.now.agentHours)} went into ${name}${change ? `, ${change}` : ""}. It finished ${formatPercent(report.share.tickets)} of your tickets.`,
     facts: [
       { label: "Tickets finished", value: whole(report.now.done) },
       { label: "Rank by hours", value: `${report.share.rank} of ${report.share.of}` },
       { label: "Epics shipped", value: String(report.now.epicsDone) },
       { label: "Best day", value: report.bestDay ? `${report.bestDay.done} on ${formatDay(report.bestDay.date)}` : "None" },
     ],
-    visual: {
-      kind: "bars",
-      caption: "Agent hours by workspace",
-      rows: report.workspaces.map((row) => ({ label: say.workspace(row.slug), value: row.agentHours, text: formatEffortHours(row.agentHours), detail: `${whole(row.done)} tickets`, tone: row.slug === slug ? "accent" : "other" })),
-    },
+    visual: { kind: "splits", splits: [{ title: "Agent hours", parts: split(report.now.agentHours, report.share.hubHours, formatEffortHours) }, { title: "Tickets finished", parts: split(report.now.done, report.share.hubDone, whole) }] },
+    note: noteOf(limits(report, "hub_incomplete")),
   };
 }
 
 function mix(report: WrappedReport): Draft | null {
   const count = total(report.byKind.map((row) => row.count));
-  const bugs = report.byKind.find((row) => row.label === "Bugs");
   if (count === 0 || report.byKind.length < 2) return null;
-  const urgent = total(report.byPriority.filter((row) => row.label === "Critical" || row.label === "High").map((row) => row.count));
+  const { bugsFixed } = report.now;
+  const top = report.byKind[0]!;
+  const urgent = total(report.byPriority.filter((row) => row.id === "critical" || row.id === "high").map((row) => row.count));
   const parts = (rows: WrappedReport["byKind"]): Part[] => rows.map((row, index) => ({ label: row.label, value: row.count, text: whole(row.count), tone: SLOTS[index] ?? "other" }));
   return {
     id: "mix",
     name: "The mix",
     kicker: "Kinds of work",
-    hero: whole(bugs?.count ?? 0),
-    unit: "bugs fixed",
-    headline: `${bugs ? `One ticket in ${Math.round(count / Math.max(1, bugs.count))} was a bug.` : "No bugs on record."} ${formatPercent(urgent / count)} of the work was high priority or critical.`,
+    hero: bugsFixed > 0 ? whole(bugsFixed) : formatPercent(top.count / count),
+    unit: bugsFixed > 0 ? (bugsFixed === 1 ? "bug fixed" : "bugs fixed") : top.label.toLowerCase(),
+    headline: `${bugsFixed > 0 ? `One ticket in ${Math.max(1, Math.round(count / bugsFixed))} was a bug.` : "No bugs on record."} ${formatPercent(urgent / count)} of the work was high priority or critical.`,
     facts: [],
     visual: { kind: "splits", splits: [{ title: "By kind", parts: parts(report.byKind) }, { title: "By priority", parts: parts(report.byPriority) }] },
   };
@@ -303,14 +325,14 @@ function epics(report: WrappedReport, say: Masks): Draft | null {
     kicker: "Shipped",
     hero: String(report.epics.length),
     unit: report.epics.length === 1 ? "epic" : "epics",
-    headline: `The biggest was ${say.title(first.workspace, first.ref, first.title)}: ${first.tickets} tickets, ${formatEffortHours(first.agentHours)} of agent time.`,
+    headline: `The biggest was ${say.title(first.workspace, first.ref, first.title)}: ${plural(first.tickets, "ticket")}${first.agentHours > 0 ? `, ${formatEffortHours(first.agentHours)} of agent time` : ""}.`,
     facts: [
       { label: "Tickets inside them", value: whole(total(report.epics.map((epic) => epic.tickets))) },
       ...(change ? [{ label: "Against last year", value: change }] : []),
     ],
     visual: {
       kind: "list",
-      rows: report.epics.slice(0, 5).map((epic) => ({ title: say.title(epic.workspace, epic.ref, epic.title), meta: `${report.edition === "workspace" ? "" : `${say.workspace(epic.workspace)} · `}${formatDay(epic.closedOn)} · ${epic.tickets} tickets`, value: formatEffortHours(epic.agentHours), tone: say.tone(epic.workspace) })),
+      rows: report.epics.slice(0, 5).map((epic) => ({ title: say.title(epic.workspace, epic.ref, epic.title), meta: `${report.edition === "workspace" ? "" : `${say.workspace(epic.workspace)} · `}${formatDay(epic.closedOn)} · ${plural(epic.tickets, "ticket")}`, value: formatEffortHours(epic.agentHours), tone: say.tone(epic.workspace) })),
     },
   };
 }
@@ -323,13 +345,14 @@ function milestones(report: WrappedReport, say: Masks): Draft | null {
     id: "milestones",
     name: "Milestones",
     kicker: "Milestones reached",
-    hero: `${verified} of ${criteria}`,
-    unit: "criteria verified",
-    headline: `${plural(report.milestones.length, "milestone")} reached. ${verified === criteria ? "Every criterion has evidence behind it." : `${plural(criteria - verified, "criterion", "criteria")} closed without a verified mark.`}`,
+    // A milestone need not have criteria: then how many were reached is the figure.
+    hero: criteria > 0 ? `${verified} of ${criteria}` : String(report.milestones.length),
+    unit: criteria > 0 ? "criteria verified" : report.milestones.length === 1 ? "milestone" : "milestones",
+    headline: `${plural(report.milestones.length, "milestone")} reached.${criteria === 0 ? "" : verified === criteria ? " Every criterion was verified this year." : ` ${plural(criteria - verified, "criterion", "criteria")} had no verified mark this year.`}`,
     facts: [],
     visual: {
       kind: "list",
-      rows: [...report.milestones].sort((a, b) => a.reachedOn.localeCompare(b.reachedOn)).map((row) => ({ title: say.title(row.workspace, row.ref, row.title), meta: `${report.edition === "workspace" ? "" : `${say.workspace(row.workspace)} · `}${formatDay(row.reachedOn)}`, value: `${row.verified} of ${row.criteria}`, tone: say.tone(row.workspace), checks: { met: row.verified, of: row.criteria } })),
+      rows: [...report.milestones].sort((a, b) => a.reachedOn.localeCompare(b.reachedOn)).map((row) => ({ title: say.title(row.workspace, row.ref, row.title), meta: `${report.edition === "workspace" ? "" : `${say.workspace(row.workspace)} · `}${formatDay(row.reachedOn)}`, value: row.criteria > 0 ? `${row.verified} of ${row.criteria}` : "", tone: say.tone(row.workspace), ...(row.criteria > 0 ? { checks: { met: row.verified, of: row.criteria } } : {}) })),
     },
   };
 }
@@ -342,7 +365,7 @@ function bursts(report: WrappedReport): Draft | null {
     name: "Bursts",
     kicker: "Biggest burst",
     hero: String(top.done),
-    unit: `tickets in ${top.days} days`,
+    unit: `tickets in ${plural(top.days, "day")}`,
     headline: `${formatDayRange(top.from, top.to)}. The best day finished ${top.best.done}, on ${formatDay(top.best.date)}.`,
     facts: [
       { label: "Agent time in it", value: formatEffortHours(top.agentHours) },
@@ -350,50 +373,57 @@ function bursts(report: WrappedReport): Draft | null {
     ],
     visual: {
       kind: "bars",
-      caption: "Tickets finished in each burst",
-      rows: [...report.bursts].sort((a, b) => b.done - a.done).map((burst, index) => ({ label: formatDayRange(burst.from, burst.to), value: burst.done, text: String(burst.done), detail: `${formatNumber(burst.done / burst.days)} a day`, tone: index === 0 ? "accent" : "other" })),
+      caption: report.bursts.length > MOST_BARS ? `Tickets finished in the ${MOST_BARS} biggest of ${report.bursts.length} bursts` : "Tickets finished in each burst",
+      rows: [...report.bursts].sort((a, b) => b.done - a.done).slice(0, MOST_BARS).map((burst, index) => ({ label: formatDayRange(burst.from, burst.to), value: burst.done, text: String(burst.done), detail: `${formatNumber(burst.done / burst.days)} a day`, tone: index === 0 ? "accent" : "other" })),
     },
+  };
+}
+
+/** A lane for each agent at the year's busiest moment, and how many more there were than lanes. */
+function lanesVisual(peak: NonNullable<WrappedReport["peak"]>, say: Masks): Visual {
+  const names = [...new Set(peak.lanes.map((lane) => lane.workspace))];
+  const more = peak.count - peak.lanes.length;
+  return {
+    kind: "lanes",
+    moment: peak.time,
+    lanes: peak.lanes.map((lane) => ({ tone: say.tone(lane.workspace), from: lane.from, to: lane.to })),
+    legend: [
+      ...names.map((slug): Part => {
+        const own = peak.lanes.filter((lane) => lane.workspace === slug).length;
+        return { label: say.workspace(slug), value: own, text: String(own), tone: say.tone(slug) };
+      }),
+      ...(more > 0 ? [{ label: "Not drawn", value: more, text: String(more), tone: "other" as const }] : []),
+    ],
   };
 }
 
 function peak(report: WrappedReport, say: Masks): Draft | null {
   if (!report.peak) return null;
-  const { lanes, count, date, time } = report.peak;
-  const names = [...new Set(lanes.map((lane) => lane.workspace))];
-  const hours = total(lanes.map((lane) => lane.to - lane.from)) / 60;
+  const { lanes, count, date, time, windowMinutes } = report.peak;
+  const names = new Set(lanes.map((lane) => lane.workspace)).size;
+  const all = lanes.length === count;
   return {
     id: "peak",
     name: "Peak",
     kicker: "Most at once",
     hero: String(count),
     unit: "agents working",
-    headline: `${formatDay(date)}, ${time}${names.length > 1 ? `, in ${names.length} workspaces at the same moment` : ""}.`,
-    facts: [
-      { label: "Agent time round that moment", value: formatEffortHours(hours) },
-    ],
-    visual: {
-      kind: "lanes",
-      moment: time,
-      lanes: lanes.map((lane) => ({ tone: say.tone(lane.workspace), from: lane.from, to: lane.to })),
-      legend: names.map((slug) => {
-        const own = lanes.filter((lane) => lane.workspace === slug).length;
-        return { label: say.workspace(slug), value: own, text: String(own), tone: say.tone(slug) };
-      }),
-    },
+    headline: `${formatDay(date)}, ${time}${names > 1 ? `, in ${all ? "" : "at least "}${names} workspaces at the same moment` : ""}.`,
+    facts: all ? [{ label: `Agent time in the ${formatHours(windowMinutes / 60)} round it`, value: formatEffortHours(total(lanes.map((lane) => lane.to - lane.from)) / 60) }] : [],
+    visual: lanesVisual(report.peak, say),
   };
 }
 
 function record(report: WrappedReport): Draft | null {
-  const { record: paper } = report;
+  const { record: paper, gates } = report;
   if (!paper || paper.comments === 0) return null;
-  const decided = paper.approved + paper.sentBack;
   return {
     id: "record",
     name: "Paper trail",
     kicker: "Written down",
     hero: whole(paper.comments),
-    unit: "comments",
-    headline: `About ${formatNumber(paper.comments / report.now.done)} for every finished ticket, so the reasons are still there to read.`,
+    unit: paper.comments === 1 ? "comment" : "comments",
+    headline: report.now.done > 0 ? `About ${formatNumber(paper.comments / report.now.done)} for every finished ticket, so the reasons are still there to read.` : "So the reasons are still there to read.",
     facts: [],
     visual: {
       kind: "receipt",
@@ -401,10 +431,9 @@ function record(report: WrappedReport): Draft | null {
         { label: "Comments", value: whole(paper.comments) },
         { label: "Documents written", value: whole(paper.documents) },
         { label: "Evidence files attached", value: whole(paper.files) },
-        { label: "Approvals given", value: whole(paper.approved) },
-        { label: "Sent back for changes", value: whole(paper.sentBack) },
+        ...(gates > 0 ? [{ label: "Approval gates decided", value: whole(gates) }] : []),
       ],
-      total: decided === 0 ? null : { label: "Decisions only you could make", value: whole(decided) },
+      total: null,
     },
   };
 }
@@ -412,16 +441,16 @@ function record(report: WrappedReport): Draft | null {
 function extremes(report: WrappedReport, say: Masks): Draft | null {
   const { fastest, marathon } = report;
   if (!fastest || !marathon) return null;
-  const line = (row: typeof fastest) => ({ title: say.title(row.workspace, row.ref, row.title), meta: say.ref(row.workspace, row.ref), value: formatHours(row.hours), tone: say.tone(row.workspace) });
+  const line = (what: string, row: typeof fastest, value: string) => ({ title: say.title(row.workspace, row.ref, row.title), meta: `${what} · ${say.ref(row.workspace, row.ref)}`, value, tone: say.tone(row.workspace) });
   return {
     id: "extremes",
     name: "Extremes",
     kicker: "Fastest and longest",
     hero: formatHours(fastest.hours),
     unit: "start to finish",
-    headline: `The fastest ticket. The longest one took ${formatHours(marathon.hours)} of agent time, ${whole(marathon.hours / fastest.hours)} times as much.`,
+    headline: `The fastest ticket, by the clock. The longest one took ${formatEffortHours(marathon.hours)} of agent time.`,
     facts: [],
-    visual: { kind: "list", rows: [{ ...line(fastest), meta: `Fastest · ${line(fastest).meta}` }, { ...line(marathon), meta: `Longest · ${line(marathon).meta}` }] },
+    visual: { kind: "list", rows: [line("Fastest", fastest, formatHours(fastest.hours)), line("Longest", marathon, formatEffortHours(marathon.hours))] },
   };
 }
 
@@ -443,56 +472,59 @@ function rhythm(report: WrappedReport): Draft | null {
   };
 }
 
-function returns(report: WrappedReport, say: Masks, hide: Hiding): Draft | null {
+/** "2.1–4.9×", the smaller first whichever way it was counted, or the one there is. */
+export function returnRange({ measured, planned }: NonNullable<WrappedReport["returns"]>): string {
+  if (!planned) return formatMultiple(measured.multiple);
+  const [low, high] = [measured.multiple, planned.multiple].sort((a, b) => a - b) as [number, number];
+  const [from, to] = [formatMultiple(low), formatMultiple(high)];
+  return from === to ? to : `${from.replace("×", "")}–${to}`;
+}
+
+function returns(report: WrappedReport, hide: Hiding): Draft | null {
   if (!report.returns) return null;
-  const { low, high, spend, prorated } = report.returns;
+  const { measured, planned, spend, currency, ownTime, prorated } = report.returns;
+  const amount = (label: string, value: number, tone: Tone): Part => ({ label, value, text: amountOf(value, currency), tone });
   return {
     id: "return",
     name: "Return",
     kicker: "Return on spend",
-    hero: `${formatMultiple(low).replace("×", "")}–${formatMultiple(high)}`,
+    hero: returnRange(report.returns),
     unit: "what it cost",
-    headline: `The work was worth ${formatMultiple(low)} the spend by the time agents worked, and ${formatMultiple(high)} by the effort you planned.`,
+    headline: `The work was worth ${formatMultiple(measured.multiple)} the spend by the time agents worked${planned ? `, and ${formatMultiple(planned.multiple)} by the effort you planned` : ""}.`,
     facts: [],
     visual: {
       kind: "range",
-      low,
-      high,
-      money: hide.money ? [] : [
-        { label: "Spent", value: spend, text: say.money(spend), tone: "other" },
-        { label: "Worth, by time worked", value: low * spend, text: say.money(low * spend), tone: "accent" },
-        { label: "Worth, by effort planned", value: high * spend, text: say.money(high * spend), tone: "accent" },
-      ],
+      measured: measured.multiple,
+      planned: planned?.multiple ?? null,
+      money: hide.money ? [] : [amount("Spent", spend, "other"), amount("Worth, by time worked", measured.worth, "accent"), ...(planned ? [amount("Worth, by effort planned", planned.worth, "accent")] : [])],
     },
-    note: prorated ? "Spend is shared between workspaces by agent hours." : null,
+    note: noteOf(ownTime ? "The spend counts your own time beside the AI bill." : null, prorated ? "Spend is shared between workspaces by agent hours." : null, limits(report, "default_cost_model", "no_ai_spend")),
   };
 }
 
-function tokens(report: WrappedReport, say: Masks): Draft | null {
+function tokens(report: WrappedReport, hide: Hiding): Draft | null {
   if (!report.tokens) return null;
   const row = report.tokens;
-  const all = allTokens(row);
-  const detail = (value: number): string => formatPercent(value / all, value / all < 0.01 ? 1 : 0);
+  const line = (label: string, value: number | null) => (value === null ? [] : [{ label, value: formatTokens(value), detail: formatPercent(value / row.total, value / row.total < 0.01 ? 1 : 0) }]);
+  const said = [
+    row.cacheHitRate === null ? null : `${formatPercent(row.cacheHitRate, 1)} of what was read came from cache.`,
+    row.heaviest ? `The heaviest day was ${formatDay(row.heaviest.date)}, with ${formatTokens(row.heaviest.tokens)}.` : null,
+  ];
   return {
     id: "tokens",
     name: "Tokens",
     kicker: "Tokens",
-    hero: formatTokens(all),
+    hero: formatTokens(row.total),
     unit: "tokens",
-    headline: `${formatPercent(cacheHits(row), 1)} of what was read came from cache. The heaviest day was ${formatDay(row.heaviest.date)}, with ${formatTokens(row.heaviest.tokens)}.`,
+    headline: noteOf(...said) ?? "Everything the agents on this computer read and wrote.",
     facts: [],
     visual: {
       kind: "receipt",
-      lines: [
-        { label: "Read from cache", value: formatTokens(row.cacheRead), detail: detail(row.cacheRead) },
-        { label: "Written to cache", value: formatTokens(row.cacheWrite), detail: detail(row.cacheWrite) },
-        { label: "Fresh input", value: formatTokens(row.input), detail: detail(row.input) },
-        { label: "Output", value: formatTokens(row.output), detail: detail(row.output) },
-        { label: "Reasoning", value: formatTokens(row.reasoning), detail: detail(row.reasoning) },
-      ],
-      total: { label: "Recorded cost", value: say.money(row.cost) },
+      lines: [...line("Read from cache", row.cacheRead), ...line("Written to cache", row.cacheWrite), ...line("Fresh input", row.input), ...line("Output", row.output), ...line("Reasoning", row.reasoning)],
+      // Hidden money is left out, not blacked out: a line that says "hidden" says there was one.
+      total: hide.money || !row.cost ? null : { label: "Recorded cost", value: amountOf(row.cost.amount, row.cost.currency) },
     },
-    note: row.since ? `Recorded since ${formatDay(row.since)}.` : null,
+    note: noteOf(row.since ? `Recorded since ${formatDay(row.since)}.` : null, limits(report, "local_usage_partial"), hide.money ? null : limits(report, "local_cost_mixed_currencies", "local_cost_session_snapshot", "local_cost_estimated")),
     local: true,
   };
 }
@@ -500,22 +532,23 @@ function tokens(report: WrappedReport, say: Masks): Draft | null {
 // ---- the AI edition's own
 
 function workWeeks(report: WrappedReport): Draft | null {
-  if (!report.fleet) return null;
-  const weeks = report.now.agentHours / WORK_WEEK;
+  if (!report.fleet || report.now.agentHours === 0) return null;
+  const { workWeeks: weeks, weekHours } = report.equivalents;
   const change = yearOnYear(report, (figures) => figures.agentHours);
+  const { done } = report.now;
   return {
     id: "hours",
     name: "Hours",
     kicker: "Agent time",
-    hero: whole(report.now.agentHours),
+    hero: hoursHero(report.now.agentHours),
     unit: "agent hours",
-    headline: `${whole(weeks)} working weeks, in a year with ${Math.round(report.period.days / 7)}. ${change ? `${change}.` : `${report.year} is the first year on record.`}`,
+    headline: `${weeks < 10 ? formatNumber(weeks) : whole(weeks)} working weeks, in ${plural(Math.max(1, Math.round(report.period.days / 7)), "week")} on the calendar. ${comparedWith(report, change)}`.trim(),
     facts: [
-      { label: "Full-time people, all year", value: formatNumber(weeks / (report.period.days / 7)) },
-      { label: "For each finished ticket", value: formatHours(report.now.agentHours / report.now.done) },
+      { label: report.period.complete ? "Full-time people, all year" : "Full-time people, so far", value: formatNumber(weeks / (report.period.days / 7)) },
+      ...(done > 0 ? [{ label: "For each finished ticket", value: formatHours(report.now.agentHours / done) }] : []),
     ],
     visual: monthsVisual(report, "agentHours"),
-    note: "A working week is 40 hours.",
+    note: noteOf(`A working week is ${weekHours} hours.`, limits(report, "capped_attempts")),
   };
 }
 
@@ -523,6 +556,12 @@ function lanesSplit(report: WrappedReport): Draft | null {
   if (!report.fleet || report.fleet.orchestratorHours === 0) return null;
   const { orchestratorHours, workerHours, harnesses } = report.fleet;
   const all = orchestratorHours + workerHours;
+  const hours = (label: string, value: number, tone: Tone): Part[] => (value >= 0.1 ? [{ label, value, text: formatEffortHours(value), tone }] : []);
+  const byHarness = [
+    ...harnesses.slice(0, SLOTS.length).flatMap((row, index) => hours(row.label, row.agentHours, SLOTS[index]!)),
+    ...hours("Others", total(harnesses.slice(SLOTS.length).map((row) => row.agentHours)), "other"),
+    ...hours("Not logged", all - total(harnesses.map((row) => row.agentHours)), "other"),
+  ];
   return {
     id: "lanes",
     name: "Who did what",
@@ -535,7 +574,7 @@ function lanesSplit(report: WrappedReport): Draft | null {
       kind: "splits",
       splits: [
         { title: "By role", parts: [{ label: "Workers", value: workerHours, text: formatEffortHours(workerHours), tone: "s1" }, { label: "Orchestrators", value: orchestratorHours, text: formatEffortHours(orchestratorHours), tone: "s2" }] },
-        { title: "By harness", parts: harnesses.map((row, index) => ({ label: row.label, value: row.agentHours, text: formatEffortHours(row.agentHours), tone: SLOTS[index] ?? "other" })) },
+        ...(byHarness.length > 0 ? [{ title: "By harness", parts: byHarness }] : []),
       ],
     },
   };
@@ -545,7 +584,7 @@ const modelTone = (id: string): Tone => SLOTS[MODEL_SLOTS.indexOf(id)] ?? "other
 
 function models(report: WrappedReport): Draft | null {
   const top = report.fleet?.models[0];
-  if (!report.fleet || !top) return null;
+  if (!report.fleet || !top || top.agentHours === 0) return null;
   const all = total(report.fleet.models.map((row) => row.agentHours)) + report.fleet.unloggedHours;
   return {
     id: "models",
@@ -553,26 +592,30 @@ function models(report: WrappedReport): Draft | null {
     kicker: "Most used model",
     hero: formatPercent(top.agentHours / all),
     unit: top.label,
-    headline: `${top.label} worked ${formatEffortHours(top.agentHours)} over ${whole(top.attempts)} attempts, and finished ${formatPercent(top.completed / top.attempts)} of them.`,
+    headline: `${top.label} worked ${formatEffortHours(top.agentHours)} over ${plural(top.attempts, "attempt")}, and finished ${formatPercent(top.completed / Math.max(1, top.attempts))} of them.`,
     facts: [],
     visual: {
       kind: "bars",
       caption: "Agent hours, and attempts that finished the job",
       rows: [
-        ...report.fleet.models.map((row) => ({ label: row.label, value: row.agentHours, text: formatEffortHours(row.agentHours), detail: `${formatPercent(row.completed / row.attempts)} finished`, tone: modelTone(row.id) })),
+        ...report.fleet.models.map((row) => ({ label: row.label, value: row.agentHours, text: formatEffortHours(row.agentHours), detail: `${formatPercent(row.completed / Math.max(1, row.attempts))} finished`, tone: modelTone(row.id) })),
         ...(report.fleet.unloggedHours > 0 ? [{ label: "No model logged", value: report.fleet.unloggedHours, text: formatEffortHours(report.fleet.unloggedHours), tone: "other" as const }] : []),
       ],
     },
+    note: noteOf(limits(report, "no_model")),
   };
 }
 
-/** The model family with the most hours in a quarter (0 to 3), or null when nothing ran. */
+type FleetModel = NonNullable<WrappedReport["fleet"]>["models"][number];
+
+/** The model family with the most hours in a quarter (0 to 3), or null when no model was logged. */
 export function leader(report: WrappedReport, quarter: number): { label: string; share: number } | null {
   if (!report.fleet) return null;
   const inQuarter = (months: readonly number[]): number => total(months.slice(quarter * 3, quarter * 3 + 3));
   const all = total(report.fleet.models.map((row) => inQuarter(row.months))) + inQuarter(report.fleet.unloggedMonths);
-  if (all === 0) return null;
-  const top = report.fleet.models.reduce((best, row) => (inQuarter(row.months) > inQuarter(best.months) ? row : best));
+  const top = report.fleet.models.reduce<FleetModel | null>((best, row) => (best === null || inQuarter(row.months) > inQuarter(best.months) ? row : best), null);
+  // Hours that logged no model have no leader.
+  if (top === null || inQuarter(top.months) === 0) return null;
   return { label: top.label, share: inQuarter(top.months) / all };
 }
 
@@ -581,71 +624,80 @@ const family = (label: string): string => label.replace(/^(Claude|GPT) /, "");
 
 function shift(report: WrappedReport): Draft | null {
   const quarters = [0, 1, 2, 3].map((quarter) => leader(report, quarter));
-  const known = quarters.filter((quarter) => quarter !== null);
+  const known = quarters.flatMap((quarter, index) => (quarter ? [{ ...quarter, name: `Q${index + 1}` }] : []));
   if (!report.fleet || known.length < 2) return null;
   const [first, last] = [known[0]!, known[known.length - 1]!];
   const changes = known.filter((quarter, index) => index > 0 && quarter.label !== known[index - 1]!.label).length;
+  const same = first.label === last.label;
   return {
     id: "shift",
     name: "The shift",
     kicker: "Month by month",
-    hero: changes === 0 ? formatPercent(last.share) : family(last.label),
-    unit: changes === 0 ? `${last.label} in Q4` : `took the lead from ${family(first.label)}`,
-    headline: changes === 0 ? `${last.label} led every quarter. Its share went from ${formatPercent(first.share)} to ${formatPercent(last.share)}.` : `${first.label} led the first quarter with ${formatPercent(first.share)} of the hours. ${last.label} led the last with ${formatPercent(last.share)}.`,
+    hero: same ? formatPercent(last.share) : family(last.label),
+    unit: same ? `${last.label} in ${last.name}` : `took the lead from ${family(first.label)}`,
+    headline: same
+      ? `${last.label} led ${changes > 0 ? `${first.name} and ${last.name}` : known.length === 4 ? "every quarter" : `from ${first.name} to ${last.name}`}. Its share went from ${formatPercent(first.share)} to ${formatPercent(last.share)}.`
+      : `${first.label} led ${first.name} with ${formatPercent(first.share)} of the hours. ${last.label} led ${last.name} with ${formatPercent(last.share)}.`,
     facts: quarters.flatMap((quarter, index) => (quarter ? [{ label: `Q${index + 1}`, value: `${family(quarter.label)} ${formatPercent(quarter.share)}` }] : [])),
     visual: {
       kind: "shift",
       months: 12,
       series: [
         ...report.fleet.models.map((row) => ({ label: row.label, tone: modelTone(row.id), months: row.months })),
-        { label: "No model logged", tone: "other" as const, months: report.fleet.unloggedMonths },
+        ...(report.fleet.unloggedHours > 0 ? [{ label: "No model logged", tone: "other" as const, months: report.fleet.unloggedMonths }] : []),
       ],
     },
+    note: noteOf(limits(report, "no_model")),
   };
 }
 
+const OUTCOME_TONES: readonly (readonly [Outcome, Tone])[] = [["completed", "s1"], ["yielded", "s2"], ["interrupted", "s4"], ["failed", "s5"], ["orphaned", "other"]];
+/** Attempts that ended, out of which the share that finished is taken. */
+export const endedAttempts = (fleet: NonNullable<WrappedReport["fleet"]>): number => total(Object.values(fleet.outcomes));
+
 function reliability(report: WrappedReport): Draft | null {
-  if (!report.fleet || report.fleet.attempts === 0) return null;
-  const { outcomes, attempts } = report.fleet;
-  const parts: Part[] = [
-    { label: "Finished the job", value: outcomes.completed, text: whole(outcomes.completed), tone: "s1" },
-    { label: "Handed back", value: outcomes.yielded, text: whole(outcomes.yielded), tone: "s2" },
-    { label: "Interrupted", value: outcomes.interrupted, text: whole(outcomes.interrupted), tone: "s4" },
-    { label: "Failed", value: outcomes.failed, text: whole(outcomes.failed), tone: "s5" },
-  ];
+  if (!report.fleet) return null;
+  const { outcomes, stillRunning } = report.fleet;
+  const ended = endedAttempts(report.fleet);
+  if (ended === 0) return null;
+  const parts = OUTCOME_TONES.flatMap(([id, tone]): Part[] => (outcomes[id] > 0 ? [{ label: OUTCOME_WORDS[id], value: outcomes[id], text: whole(outcomes[id]), tone }] : []));
   return {
     id: "reliability",
     name: "Reliability",
     kicker: "Attempts",
-    hero: formatPercent(outcomes.completed / attempts),
+    hero: formatPercent(outcomes.completed / ended),
     unit: "finished the job",
-    headline: `${whole(attempts)} attempts. ${whole(outcomes.failed)} failed outright, about one in ${Math.round(attempts / Math.max(1, outcomes.failed))}.`,
+    headline: `${plural(ended, "attempt")} ended. ${outcomes.failed === 0 ? "None failed outright." : `${whole(outcomes.failed)} failed outright, about one in ${whole(ended / outcomes.failed)}.`}`,
     facts: [],
     visual: { kind: "splits", splits: [{ title: "How attempts ended", parts }] },
+    note: stillRunning > 0 ? `${plural(stillRunning, "attempt")} had not ended and ${stillRunning === 1 ? "is" : "are"} not counted.` : null,
   };
 }
 
 function autopilot(report: WrappedReport): Draft | null {
   const auto = report.fleet?.autopilot;
   if (!auto || auto.runs === 0) return null;
+  const { done } = report.now;
   return {
     id: "autopilot",
     name: "Autopilot",
     kicker: "Landed on autopilot",
     hero: whole(auto.landed),
-    unit: "tickets",
-    headline: `They came out of ${auto.runs} autopilot runs. You decided ${auto.gatesDecided} gates along the way.`,
+    unit: auto.landed === 1 ? "ticket" : "tickets",
+    headline: `They came out of ${plural(auto.runs, "autopilot run")}. The longest one landed ${plural(auto.longestRunTickets, "ticket")}${auto.longestRunHours ? ` in ${formatEffortHours(auto.longestRunHours)}` : ""}.`,
     facts: [],
     visual: {
       kind: "receipt",
       lines: [
         { label: "Runs", value: whole(auto.runs) },
         { label: "Tickets a run, on average", value: formatNumber(auto.landed / auto.runs) },
-        { label: "Longest run", value: `${auto.longestRunTickets} tickets`, detail: formatEffortHours(auto.longestRunHours) },
-        { label: "Gates you decided", value: whole(auto.gatesDecided) },
+        { label: "Longest run", value: plural(auto.longestRunTickets, "ticket"), ...(auto.longestRunHours ? { detail: formatEffortHours(auto.longestRunHours) } : {}) },
+        ...(report.gates > 0 ? [{ label: "Approval gates decided all year", value: whole(report.gates) }] : []),
       ],
-      total: { label: "Of the year's tickets", value: formatPercent(auto.landed / report.now.done) },
+      // A ticket can land twice: past the year's own count, a share would say nothing.
+      total: auto.landed <= done ? { label: "Of the year's tickets", value: formatPercent(auto.landed / done) } : null,
     },
+    local: true,
   };
 }
 
@@ -658,61 +710,66 @@ function calibration(report: WrappedReport): Draft | null {
     kicker: "Actual over estimate",
     hero: formatMultiple(row.medianRatio),
     unit: "the estimate",
-    headline: `The middle ticket took ${formatPercent(row.medianRatio)} of the time you gave it. ${formatPercent(row.under / row.pairs)} came in at or under their estimate.`,
+    headline: `The middle ticket took ${formatPercent(row.medianRatio)} of the time you gave it. ${formatPercent(row.under / row.pairs)} took less than their estimate.`,
     facts: [],
     visual: { kind: "bars", caption: "Tickets by time taken, against the estimate", rows: row.bins.map((bin, index) => ({ label: bin.label, value: bin.count, text: whole(bin.count), tone: index < 3 ? "accent" : "other" })) },
-    note: `${whole(row.pairs)} tickets with both an estimate and measured time.`,
+    note: `Counted over ${plural(row.pairs, "ticket")} with both an estimate and measured time.`,
   };
 }
 
 function equivalents(report: WrappedReport): Draft | null {
-  if (!report.fleet) return null;
-  const lines = [
-    { label: `${whole(report.now.agentHours)} agent hours`, value: `${whole(report.now.agentHours / WORK_WEEK)} working weeks`, detail: "40 h a week" },
-    { label: `${whole(report.now.agentHours)} agent hours`, value: `${formatNumber(report.now.agentHours / 24)} days`, detail: "end to end, no sleep" },
-    ...(report.tokens ? [{ label: `${formatTokens(report.tokens.output)} output tokens`, value: `${whole(report.tokens.output / NOVEL_TOKENS)} novels`, detail: "90,000 words each" }] : []),
-    ...(report.fastest ? [{ label: "Fastest ticket", value: formatHours(report.fastest.hours) }] : []),
-    ...(report.marathon ? [{ label: "Longest ticket", value: formatHours(report.marathon.hours) }] : []),
-  ];
-  const novels = report.tokens ? report.tokens.output / NOVEL_TOKENS : null;
+  if (!report.fleet || report.now.agentHours === 0) return null;
+  const { workWeeks: weeks, weekHours, novels } = report.equivalents;
+  const hours = `${hoursHero(report.now.agentHours)} agent hours`;
+  const days = report.now.agentHours / 24;
+  const output = report.tokens?.output ?? null;
+  // Less than one novel is not a figure to lead with.
+  const written = novels !== null && novels >= 1 && output !== null ? { novels: hoursHero(novels), output: `${formatTokens(output)} output tokens` } : null;
   return {
     id: "receipt",
     name: "In other words",
     kicker: "In other words",
-    hero: novels === null ? whole(report.now.agentHours / 24) : whole(novels),
-    unit: novels === null ? "days without sleep" : "novels written",
-    headline: novels === null ? "That is what the year's agent hours come to, end to end." : `${formatTokens(report.tokens!.output)} output tokens is about ${whole((report.tokens!.output * 0.75) / 1e6)} million words.`,
+    hero: written ? written.novels : hoursHero(days),
+    unit: written ? "novels written" : "days without sleep",
+    headline: written ? `${written.output}, at ${whole(NOVEL_TOKENS)} for a novel.` : "That is what the year's agent hours come to, end to end.",
     facts: [],
-    visual: { kind: "receipt", lines, total: null },
-    note: "Three quarters of a word a token.",
-    local: novels !== null,
+    visual: {
+      kind: "receipt",
+      lines: [
+        { label: hours, value: `${hoursHero(weeks)} working weeks`, detail: `${weekHours} h a week` },
+        { label: hours, value: `${formatNumber(days)} days`, detail: "end to end, no sleep" },
+        ...(written ? [{ label: written.output, value: `${written.novels} novels`, detail: `${whole(NOVEL_TOKENS)} tokens each` }] : []),
+        ...(report.fastest ? [{ label: "Fastest ticket", value: formatHours(report.fastest.hours) }] : []),
+        ...(report.marathon ? [{ label: "Longest ticket", value: formatEffortHours(report.marathon.hours) }] : []),
+      ],
+      total: null,
+    },
+    local: written !== null,
   };
 }
 
-function archetype(report: WrappedReport): Draft | null {
-  if (!report.fleet) return null;
-  const all = archetypes(report);
-  const mine = all.find((row) => row.met);
+/** The year's type as the server worked it out, with the picture its evidence comes from. */
+function archetype(report: WrappedReport, say: Masks): Draft | null {
+  const mine = report.archetype;
   if (!mine) return null;
   return {
     id: "archetype",
     name: "Your type",
     kicker: "What the figures say you are",
-    hero: mine.name.replace(/^The /, ""),
-    unit: "",
-    headline: `${mine.rule}. Yours: ${mine.yours}.`,
+    hero: mine.title,
+    headline: `${mine.summary} ${mine.evidence}.`,
     facts: [],
-    visual: { kind: "rules", rules: all.map((row) => ({ ...row, met: row === mine })) },
-    note: "The first rule your year meets, in this order. No model decided it.",
+    visual: mine.id === "parallel" && report.peak ? lanesVisual(report.peak, say) : mine.id === "night" ? { kind: "heat", cells: report.rhythm } : monthsVisual(report, mine.id === "builder" ? "agentHours" : "done"),
+    note: "Worked out from the year's own figures. No model decided it.",
   };
 }
 
 export function buildChapters(report: WrappedReport, hide: Hiding): Chapter[] {
   const say = masks(report, hide);
   const drafts: Record<WrappedReport["edition"], () => (Draft | null)[]> = {
-    overall: () => [cover(report, say), volume(report), streak(report), footprint(report, say), epics(report, say), milestones(report, say), bursts(report), peak(report, say), rhythm(report), record(report), returns(report, say, hide), tokens(report, say)],
-    workspace: () => [cover(report, say), shareOfYear(report, say), volume(report), mix(report), epics(report, say), milestones(report, say), streak(report), bursts(report), extremes(report, say), rhythm(report), returns(report, say, hide)],
-    ai: () => [cover(report, say), workWeeks(report), lanesSplit(report), peak(report, say), models(report), shift(report), reliability(report), autopilot(report), calibration(report), tokens(report, say), returns(report, say, hide), equivalents(report), archetype(report)],
+    overall: () => [cover(report, say), volume(report), streak(report), footprint(report, say), epics(report, say), milestones(report, say), bursts(report), peak(report, say), rhythm(report), record(report), returns(report, hide), tokens(report, hide)],
+    workspace: () => [cover(report, say), shareOfYear(report, say), volume(report), mix(report), epics(report, say), milestones(report, say), streak(report), bursts(report), extremes(report, say), rhythm(report), returns(report, hide)],
+    ai: () => [cover(report, say), workWeeks(report), lanesSplit(report), peak(report, say), models(report), shift(report), reliability(report), autopilot(report), calibration(report), tokens(report, hide), returns(report, hide), equivalents(report), archetype(report, say)],
   };
   return drafts[report.edition]().flatMap((draft) => (draft ? [{ note: null, local: false, unit: "", ...draft }] : []));
 }

@@ -1,6 +1,5 @@
 /** The sample years agree with themselves: every chapter reads one report, so its parts have to add up. */
 import { describe, expect, it } from "vitest";
-import { TEASERS } from "@/lib/wrapped-promo";
 import { apportion, SAMPLE_WORKSPACES, SAMPLE_YEARS, wrappedSample } from "./fixtures";
 import type { WrappedAsk } from "./types";
 
@@ -58,11 +57,4 @@ it("gives exercises-api 54% of the 2026 agent hours, and the first year nothing 
   // The current year is compared with as many days of the last one, not with all of it.
   const { before } = wrappedSample({ edition: "overall", year: 2026, workspace: "" });
   expect(before!.done).toBeLessThanOrEqual(wrappedSample({ edition: "overall", year: 2025, workspace: "" }).now.done);
-});
-
-it("holds the discovery cue's figures to the year it opens", () => {
-  for (const teaser of TEASERS) {
-    const report = wrappedSample({ edition: "overall", year: teaser.year, workspace: "" });
-    expect(teaser).toEqual({ year: report.year, complete: report.period.complete, done: report.now.done, streak: report.streak!.days, months: report.months.map((month) => month.done) });
-  }
 });

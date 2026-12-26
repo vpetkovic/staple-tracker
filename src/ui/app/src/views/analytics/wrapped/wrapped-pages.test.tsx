@@ -2,9 +2,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { buildCommands, type PaletteContext } from "@/components/command-palette/commands";
-import { promoYear } from "@/lib/wrapped-promo";
 import { openingLens } from "../AnalyticsView";
-import { readPlace, withPlace } from "./address";
+import { askedPlace, settlePlace, withPlace, type Known } from "./address";
 import { ChapterFace, measure } from "./ChapterFace";
 import { buildChapters, SHOW_ALL } from "./chapters";
 import { SAMPLE_WORKSPACES, SAMPLE_YEARS, wrappedSample } from "./fixtures";
@@ -18,7 +17,8 @@ import type { Pictures } from "./use-pictures";
 
 const report = wrappedSample({ edition: "ai", year: 2026, workspace: "" });
 const chapters = buildChapters(report, SHOW_ALL);
-const known = { years: SAMPLE_YEARS, workspaces: SAMPLE_WORKSPACES };
+const known: Known = { years: SAMPLE_YEARS.map((year) => ({ year, done: 10, complete: year < 2026 })), workspaces: SAMPLE_WORKSPACES, all: true };
+const readPlace = (search: string, over: Partial<Known> = {}, own: { id: `custom-${string}` }[] = [], remembered: string | null = null) => settlePlace(askedPlace(search, own, remembered), { ...known, ...over })!;
 const nothing = () => {};
 const pictures: Pictures = { canShare: false, prepare: nothing, share: nothing, save: nothing, copy: nothing, said: null, copied: false };
 const custom = customSpec(generateRecipe("signal", [], () => 0.5, "custom-t1"));
@@ -74,8 +74,8 @@ describe("a generated theme", () => {
   });
 
   it("is an address in the browser that has it, and the usual theme in one that does not", () => {
-    expect(readPlace("?theme=custom-t1", { ...known, own: [{ id: "custom-t1" }] }).theme).toBe("custom-t1");
-    expect(readPlace("?theme=custom-t1", known, "print").theme).toBe("print");
+    expect(readPlace("?theme=custom-t1", {}, [{ id: "custom-t1" }]).theme).toBe("custom-t1");
+    expect(readPlace("?theme=custom-t1", {}, [], "print").theme).toBe("print");
   });
 });
 
@@ -131,13 +131,32 @@ it("draws a poster as one named image, coloured only by the theme's roles", () =
 
 describe("the address", () => {
   it("opens on what it names, and on the newest year of everything when it names nothing it knows", () => {
-    expect(readPlace("?edition=workspace&workspace=staple&year=2025&theme=print&show=wall", known)).toEqual({ edition: "workspace", workspace: "staple", year: 2025, theme: "print", show: "wall" });
-    expect(readPlace("?edition=else&year=1999&theme=neon&show=x&workspace=gone", known)).toEqual({ edition: "overall", workspace: "exercises-api", year: 2026, theme: "obsidian", show: "story" });
-    expect(readPlace("", known, "signal").theme).toBe("signal");
+    expect(readPlace("?edition=workspace&workspace=staple&year=2025&theme=print&show=wall")).toEqual({ edition: "workspace", workspace: "staple", year: 2025, theme: "print", show: "wall" });
+    expect(readPlace("?edition=else&year=1999&theme=neon&show=x&workspace=gone")).toEqual({ edition: "overall", workspace: "exercises-api", year: 2026, theme: "obsidian", show: "story" });
+    expect(readPlace("", {}, [], "signal").theme).toBe("signal");
+  });
+
+  it("has no edition for every workspace on a page for one, and opens on that workspace", () => {
+    const one = { workspaces: [{ slug: "staple", prefix: "STA" }], all: false };
+    expect(readPlace("", one)).toMatchObject({ edition: "workspace", workspace: "staple" });
+    expect(readPlace("?edition=overall&year=2025", one)).toMatchObject({ edition: "workspace", workspace: "staple", year: 2025 });
+    expect(readPlace("?edition=ai", one).edition).toBe("ai");
+  });
+
+  it("falls back to every workspace when the one it names is gone", () => {
+    expect(readPlace("?edition=workspace&workspace=gone").edition).toBe("overall");
+  });
+
+  it("opens on the newest year with something finished, and nowhere with no year at all", () => {
+    const years = [{ year: 2027, done: 0, complete: false }, { year: 2026, done: 40, complete: true }];
+    expect(readPlace("", { years }).year).toBe(2026);
+    expect(readPlace("?year=2027", { years }).year).toBe(2027);
+    expect(readPlace("", { years: [{ year: 2027, done: 0, complete: false }] }).year).toBe(2027);
+    expect(settlePlace(askedPlace("?year=2026"), { ...known, years: [] })).toBeNull();
   });
 
   it("is written while the lens is open and leaves nothing behind", () => {
-    const place = readPlace("?edition=workspace&workspace=staple&theme=swiss", known);
+    const place = readPlace("?edition=workspace&workspace=staple&theme=swiss");
     const open = withPlace("http://x/?view=analytics&lens=wrapped&period=30d&wrappedPromo=2026", place);
     expect(open).toBe("http://x/?view=analytics&lens=wrapped&wrappedPromo=2026&edition=workspace&year=2026&theme=swiss&show=story&workspace=staple");
     expect(withPlace(open, null)).toBe("http://x/?view=analytics&lens=wrapped&wrappedPromo=2026&workspace=staple");
@@ -156,9 +175,10 @@ describe("finding it", () => {
     expect(buildCommands({ ...context, hiddenViews: new Set(["analytics"]) } as PaletteContext).some((command) => command.id === "wrapped")).toBe(false);
   });
 
-  it("shows the year-end cue only for a year it knows, and only when asked", () => {
-    expect(promoYear("")).toBeNull();
-    expect(promoYear("?wrappedPromo=2026")).toBe(2026);
-    expect(promoYear("?wrappedPromo=1999")).toBeNull();
+  it("names the cue's year while the cue shows", () => {
+    const context = { view: "tree", ws: "", hub: false, workspaces: [], selection: null, assignees: [], assignee: "", filters: undefined } as unknown as PaletteContext;
+    const wrapped = (over: Partial<PaletteContext>) => buildCommands({ ...context, ...over }).filter((command) => command.action.type === "wrapped").map((command) => [command.label, command.action]);
+    expect(wrapped({})).toEqual([["Go to Wrapped", { type: "wrapped" }]]);
+    expect(wrapped({ wrappedYear: 2026 })).toEqual([["Go to Wrapped", { type: "wrapped" }], ["Open 2026 Wrapped", { type: "wrapped", year: 2026 }]]);
   });
 });

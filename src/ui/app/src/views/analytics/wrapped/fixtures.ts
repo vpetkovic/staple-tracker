@@ -1,5 +1,6 @@
 /**
- * SAMPLE YEARS, for judging the design before the server can answer.
+ * SAMPLE YEARS, for the tests of everything that draws. The app reads the server (`use-wrapped.ts`)
+ * and never imports this file, so no invented figure ships with it.
  *
  * The inputs are a few authored tables: tickets a month for four workspaces, their epics and
  * milestones, the model mix. Everything else is derived from them (days, streaks, shares, bursts,
@@ -8,7 +9,7 @@
  *
  * Every title here is invented. `wrappedSample` returns the shape the pages read (`types.ts`).
  */
-import type { Burst, EpicHighlight, FleetYear, LocalTokens, MilestoneHighlight, PeakMoment, TicketExtreme, WrappedAsk, WrappedReport, YearFigures } from "./types";
+import type { Archetype, Burst, EpicHighlight, FleetYear, LocalTokens, MilestoneHighlight, PeakMoment, TicketExtreme, WrappedAsk, WrappedReport, YearFigures } from "./types";
 
 /** The day the sample's current year has reached. */
 export const SAMPLE_TODAY = "2026-12-26";
@@ -167,41 +168,43 @@ const MODEL_MIX: Readonly<Record<number, Readonly<Record<string, readonly number
   2026: {
     "Claude Opus": [0.24, 0.26, 0.29, 0.33, 0.38, 0.41, 0.4, 0.42, 0.44, 0.43, 0.41, 0.42],
     "Claude Sonnet": [0.43, 0.41, 0.38, 0.33, 0.27, 0.22, 0.19, 0.15, 0.12, 0.1, 0.09, 0.08],
-    "GPT Codex": [0.17, 0.17, 0.18, 0.21, 0.24, 0.27, 0.31, 0.32, 0.29, 0.26, 0.24, 0.22],
+    "Codex (GPT)": [0.17, 0.17, 0.18, 0.21, 0.24, 0.27, 0.31, 0.32, 0.29, 0.26, 0.24, 0.22],
     "Claude Fable": [0, 0, 0, 0, 0, 0, 0, 0.02, 0.08, 0.15, 0.2, 0.23],
     Gemini: [0.06, 0.07, 0.08, 0.07, 0.06, 0.06, 0.06, 0.05, 0.05, 0.05, 0.05, 0.04],
   },
   2025: {
     "Claude Opus": [0, 0, 0, 0, 0.08, 0.12, 0.16, 0.2, 0.22, 0.24, 0.26, 0.25],
     "Claude Sonnet": [0.68, 0.7, 0.71, 0.7, 0.64, 0.6, 0.55, 0.48, 0.45, 0.42, 0.41, 0.43],
-    "GPT Codex": [0, 0, 0, 0, 0, 0.04, 0.09, 0.14, 0.17, 0.18, 0.18, 0.17],
+    "Codex (GPT)": [0, 0, 0, 0, 0, 0.04, 0.09, 0.14, 0.17, 0.18, 0.18, 0.17],
     Gemini: [0, 0, 0.04, 0.05, 0.06, 0.06, 0.05, 0.05, 0.05, 0.06, 0.06, 0.06],
   },
 };
-const COMPLETED: Readonly<Record<string, number>> = { "Claude Opus": 0.91, "Claude Sonnet": 0.84, "GPT Codex": 0.88, "Claude Fable": 0.94, Gemini: 0.79 };
+const COMPLETED: Readonly<Record<string, number>> = { "Claude Opus": 0.91, "Claude Sonnet": 0.84, "Codex (GPT)": 0.88, "Claude Fable": 0.94, Gemini: 0.79 };
 
 const TOKENS: Readonly<Record<number, LocalTokens>> = {
   2026: {
     since: null,
+    total: 64_017_000_000,
+    cacheHitRate: 0.9195,
     input: 2_140_000_000,
     cacheRead: 58_300_000_000,
     cacheWrite: 2_960_000_000,
     output: 486_000_000,
     reasoning: 131_000_000,
-    cost: 11_840,
+    cost: { amount: 11_840, currency: "USD" },
     heaviest: { date: "2026-11-17", tokens: 742_000_000 },
-    months: [1.9, 2.2, 2.7, 3.4, 4.3, 5.1, 5.4, 6.6, 7.9, 8.4, 9.2, 6.9].map((value) => value * 1e9),
   },
   2025: {
     since: "2025-10-14",
+    total: 4_427_000_000,
+    cacheHitRate: 0.8836,
     input: 212_000_000,
     cacheRead: 3_870_000_000,
     cacheWrite: 298_000_000,
     output: 41_000_000,
     reasoning: 6_000_000,
-    cost: 1_190,
+    cost: { amount: 1_190, currency: "USD" },
     heaviest: { date: "2025-11-06", tokens: 118_000_000 },
-    months: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0.78, 2.11, 1.53].map((value) => value * 1e9),
   },
 };
 
@@ -296,7 +299,7 @@ function peakOf(year: number, only: Slug | null): PeakMoment | null {
   const roll = dice(`peak:${year}`);
   const lanes = crew.flatMap(([workspace, count]) => Array.from({ length: count }, () => ({ workspace, from: -Math.round(20 + roll() * 190), to: Math.round(15 + roll() * 170) }))).filter((lane) => only === null || lane.workspace === only);
   if (lanes.length < 2) return null;
-  return { count: lanes.length, date: year === 2026 ? "2026-11-17" : "2025-11-04", time: year === 2026 ? "10:40 pm" : "3:15 pm", lanes };
+  return { count: lanes.length, date: year === 2026 ? "2026-11-17" : "2025-11-04", time: year === 2026 ? "10:40 pm" : "3:15 pm", windowMinutes: 400, lanes };
 }
 
 // ------------------------------------------------------------------ the report
@@ -326,7 +329,7 @@ function fleetOf(year: number, monthHours: readonly number[], hours: number): Fl
   const models = Object.entries(mix).map(([label, shares]) => {
     const months = shares.map((share, month) => Math.round(share * (monthHours[month] ?? 0)));
     const attempts = Math.round(sum(months) * 1.18);
-    return { id: label.toLowerCase().replace(/\s+/g, "-"), label, months, agentHours: sum(months), attempts, completed: Math.round(attempts * (COMPLETED[label] ?? 0.85)) };
+    return { id: label.toLowerCase().replace(/[^a-z]+/g, "-").replace(/-$/, ""), label, months, agentHours: sum(months), attempts, completed: Math.round(attempts * (COMPLETED[label] ?? 0.85)) };
   }).sort((a, b) => b.agentHours - a.agentHours);
   const unloggedMonths = monthHours.map((hours, month) => Math.max(0, Math.round(hours) - sum(models.map((model) => model.months[month] ?? 0))));
   // Months are rounded one by one: what that leaves over goes with the hours that logged no model.
@@ -342,13 +345,15 @@ function fleetOf(year: number, monthHours: readonly number[], hours: number): Fl
     attempts,
     orchestratorHours,
     workerHours: hours - orchestratorHours,
-    outcomes: { completed, yielded, interrupted, failed },
+    outcomes: { completed, yielded, interrupted, failed, orphaned: 0 },
+    stillRunning: 0,
     models,
+    modelFamilies: models.length,
     unloggedHours: sum(unloggedMonths),
     unloggedMonths,
     harnesses: [{ label: "Claude Code", agentHours: claude }, { label: "Codex", agentHours: codex }, { label: "Gemini CLI", agentHours: gemini }, { label: "Cursor", agentHours: cursor }],
     // Autopilot shipped in 2026: there is nothing to say about it for the year before.
-    autopilot: year === 2026 ? { runs: 118, landed: 742, longestRunTickets: 31, longestRunHours: 19.5, gatesDecided: 164 } : null,
+    autopilot: year === 2026 ? { runs: 118, landed: 742, longestRunTickets: 31, longestRunHours: 19.5 } : null,
     calibration: {
       pairs,
       medianRatio: year === 2026 ? 0.42 : 0.71,
@@ -357,6 +362,8 @@ function fleetOf(year: number, monthHours: readonly number[], hours: number): Fl
     },
   };
 }
+
+const CONDUCTOR: Archetype = { id: "parallel", title: "Conductor", summary: "Multiple attempts ran together.", evidence: "14 simultaneous attempts at peak" };
 
 const cache = new Map<string, WrappedReport>();
 
@@ -415,6 +422,7 @@ export function wrappedSample(ask: WrappedAsk): WrappedReport {
 
   const spend = year === 2026 ? 9_640 : 2_280;
   const share = now.agentHours / hub.agentHours;
+  const spent = Math.round(one ? spend * share : spend);
   const range = one ? YEARS[year]![one.slug]!.returns : year === 2026 ? ([2.1, 4.9] as const) : ([1.3, 3] as const);
 
   const report: WrappedReport = {
@@ -424,27 +432,32 @@ export function wrappedSample(ask: WrappedAsk): WrappedReport {
     workspace: one ? { slug: one.slug, prefix: one.prefix } : null,
     hub: SAMPLE_WORKSPACES,
     period: { from, to: lastDay(year), days: days.length, complete: lastDay(year).endsWith("12-31") },
+    activeYears: SAMPLE_YEARS,
     now,
     before,
     months,
     days,
     streak: longestStreak(days, from),
     bestDay: bestOf(days, from),
-    workspaces,
-    share: one ? { hours: share, tickets: now.done / hub.done, rank: workspaces.findIndex((row) => row.slug === one.slug) + 1, of: workspaces.length } : null,
-    byKind: Object.entries(kinds).map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count),
-    byPriority: ["Critical", "High", "Medium", "Low"].map((label, index) => ({ label, count: priorities[index]! })).filter((row) => row.count > 0),
+    workspaces: one ? workspaces.filter((row) => row.slug === one.slug) : workspaces,
+    share: one ? { hours: share, tickets: now.done / hub.done, rank: workspaces.findIndex((row) => row.slug === one.slug) + 1, of: workspaces.length, hubHours: hub.agentHours, hubDone: hub.done } : null,
+    byKind: Object.entries(kinds).map(([label, count]) => ({ id: label.toLowerCase().replace(/s$/, ""), label, count })).sort((a, b) => b.count - a.count),
+    byPriority: ["Critical", "High", "Medium", "Low"].map((label, index) => ({ id: label.toLowerCase(), label, count: priorities[index]! })).filter((row) => row.count > 0),
     epics: mine(EPICS[year]).map(([workspace, ref, title, closedOn, tickets, agentHours]): EpicHighlight => ({ workspace, ref, title, closedOn, tickets, agentHours })).sort((a, b) => b.agentHours - a.agentHours),
     milestones: mine(MILESTONES[year]).map(([workspace, ref, title, reachedOn, criteria, verified]): MilestoneHighlight => ({ workspace, ref, title, reachedOn, criteria, verified })),
     bursts,
     peak: peakOf(year, one?.slug ?? null),
-    record: { comments: Math.round(now.done * 5.4), documents: Math.round(now.done * 1.3), files: Math.round(now.done * 0.42), approved: Math.round(now.done * 0.041), sentBack: Math.round(now.done * 0.009) },
+    record: { comments: Math.round(now.done * 5.4), documents: Math.round(now.done * 1.3), files: Math.round(now.done * 0.42) },
+    gates: Math.round(now.done * 0.05),
     rhythm: rhythmOf(days, from, key),
     fastest,
     marathon,
-    returns: { low: range[0], high: range[1], spend: Math.round(one ? spend * share : spend), prorated: one !== null },
+    returns: { measured: { multiple: range[0], worth: range[0] * spent }, planned: { multiple: range[1], worth: range[1] * spent }, spend: spent, currency: "USD", ownTime: true, prorated: one !== null },
     fleet: one ? null : fleetOf(year, monthHours, now.agentHours),
     tokens: one ? null : (TOKENS[year] ?? null),
+    equivalents: { weekHours: 40, workWeeks: now.agentHours / 40, novels: one ? null : (TOKENS[year]?.output ?? 0) / 100_000 },
+    archetype: ask.edition === "ai" && year === 2026 ? CONDUCTOR : { id: "shipper", title: "Shipper", summary: "You finished tickets this year.", evidence: `${now.done} shipped across ${now.activeDays} shipping days` },
+    limits: [],
   };
   cache.set(key, report);
   return report;

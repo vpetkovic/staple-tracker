@@ -14,7 +14,8 @@
  * Every lens reads the real routes for one query (`period.ts`, `toQuery`): the shell reads
  * `/api/analytics` (`useAnalytics`) for the period picker and the empty state, and the Overview
  * adds `/api/analytics/roi` (`useRoi`) for its Return tile. A new period or workspace keeps the
- * previous figures on screen, dimmed, until the new ones land.
+ * previous figures on screen, dimmed, until the new ones land. Wrapped has reads of its own
+ * (`wrapped/use-wrapped.ts`), asked only while it is open.
  */
 import { CalendarRange, Check, ChevronDown, Layers } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -39,7 +40,8 @@ import { OverviewBoard } from "./OverviewBoard";
 import { answers, isEmptyScope } from "./overview-data";
 import { isRange, toQuery, todayKey, type PeriodAsk, type PeriodPreset } from "./period";
 import { ReturnLens } from "./ReturnLens";
-import { useWrappedPlace, WrappedFilters, WrappedLens } from "./wrapped/WrappedLens";
+import { useWrapped } from "./wrapped/use-wrapped";
+import { WrappedFilters, WrappedLens } from "./wrapped/WrappedLens";
 
 export type Lens = "overview" | "return" | "estimates" | "wrapped";
 
@@ -173,7 +175,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
     return stop;
   }, [lens]);
 
-  const [place, setPlace] = useWrappedPlace(lens === "wrapped", landing);
+  const wrapped = useWrapped(lens === "wrapped", landing, onAuthError);
   const slot = usePhoneHeaderSlot();
   const hubMode = session.mode === "hub";
   const data = report.data;
@@ -181,7 +183,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
 
   const compact = slot !== null;
   const tabs = <DetailTabStrip sheet={compact} compact label="Analytics lens" items={LENSES} active={lens} />;
-  const filters = lens === "wrapped" ? <WrappedFilters place={place} onChange={setPlace} compact={compact} /> : (
+  const filters = lens === "wrapped" ? <WrappedFilters known={wrapped.known} place={wrapped.place} onChange={wrapped.change} compact={compact} /> : (
     <>
       {hub ? <WorkspaceFilter value={ws} onChange={setWs} workspaces={session.workspaces} compact={compact} /> : null}
       {lens === "estimates" ? null : <PeriodPicker value={period} onChange={setPeriod} compact={compact} resolved={data && !stale ? { from: data.period.from, to: data.period.to } : null} />}
@@ -218,9 +220,9 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
             <div className="ml-auto flex min-w-0 items-center gap-2">{filters}</div>
           </div>
         )}
-        <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto transition-opacity", stale && lens !== "estimates" && lens !== "wrapped" && "opacity-60")} aria-busy={stale || report.loading} data-analytics-scroll>
+        <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto transition-opacity", stale && lens !== "estimates" && lens !== "wrapped" && "opacity-60")} aria-busy={lens === "wrapped" ? wrapped.busy : stale || report.loading} data-analytics-scroll>
           {/* The year in review is a stage of its own size: it takes the whole box, edge to edge. */}
-          {lens === "wrapped" ? <WrappedLens place={place} onChange={setPlace} compact={compact} /> : <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">{body}</div>}
+          {lens === "wrapped" ? <WrappedLens wrapped={wrapped} compact={compact} /> : <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">{body}</div>}
         </div>
       </div>
     </Tabs>

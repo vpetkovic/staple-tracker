@@ -3,23 +3,23 @@
  *
  * Which edition and which year are the page's filters, so they sit in the page-name row with the
  * lenses (`WrappedFilters`). How it is shown sits in the strip under them: the Story, the Wall or
- * the pictures to share, the theme, and what is hidden. Everything drawn comes from one report
- * (`use-wrapped.ts`) turned into chapters once (`chapters.ts`).
+ * the pictures to share, the theme, and what is hidden. Everything drawn comes from one report,
+ * read by `use-wrapped.ts` and turned into chapters once (`chapters.ts`).
  */
 import { BellRing, CalendarDays, Check, ChevronDown, CircleDollarSign, Copy, Download, Ellipsis, EyeOff, Share } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { EmptyState, EmptyStateAction, LoadingState, ProblemState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
-import { whenHistoryIsFree, replaceUrl } from "@/lib/back-to-close";
-import type { AnalyticsLanding } from "@/lib/session";
+import { Skeleton } from "@/components/ui/skeleton";
 import { navigateTo, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
-import { dismissPromo, previewPromo, useWrappedPromo } from "@/lib/wrapped-promo";
-import { readPlace, rememberedTheme, rememberTheme, withPlace, type Show, type WrappedPlace } from "./address";
+import { dismissPromo, previewPromo, usePromoSeen, useWrappedPromo } from "@/lib/wrapped-promo";
+import type { Known, Show, WrappedPlace } from "./address";
 import { buildChapters, editionTitle, SHOW_ALL, type Hiding } from "./chapters";
-import { customThemes, themeOf, useCustomThemes } from "./custom-themes";
+import { themeOf, useCustomThemes } from "./custom-themes";
 import { HideSwitches } from "./HideSwitches";
 import { summaryPoster } from "./poster";
 import { PosterWall } from "./PosterWall";
@@ -27,42 +27,20 @@ import { SharePage } from "./SharePage";
 import { StoryDeck } from "./StoryDeck";
 import { ThemeSwitch } from "./ThemeMaker";
 import { usePictures, type Pictures } from "./use-pictures";
-import { useWrapped, useWrappedYears } from "./use-wrapped";
+import type { WrappedReport } from "./types";
+import type { WrappedState } from "./use-wrapped";
 import "./wrapped.css";
-
-/** Where the lens is, kept in the address while it is open (`address.ts`). */
-export function useWrappedPlace(open: boolean, landing: AnalyticsLanding | null): [WrappedPlace, (next: Partial<WrappedPlace>) => void] {
-  const known = useWrappedYears();
-  const [place, setPlace] = useState<WrappedPlace>(() => {
-    const read = readPlace(window.location.search, { ...known, own: customThemes.all() }, rememberedTheme());
-    return landing?.lens === "wrapped" && landing.year ? { ...read, year: landing.year, edition: "overall" } : read;
-  });
-  const landed = useRef(landing?.seq ?? 0);
-  useEffect(() => {
-    if (!landing || landing.seq === landed.current) return;
-    landed.current = landing.seq;
-    if (landing.lens === "wrapped") setPlace((now) => ({ ...now, edition: "overall", year: landing.year ?? known.years[0] ?? now.year }));
-  }, [landing, known.years]);
-  useEffect(() => {
-    whenHistoryIsFree(() => {
-      if (new URL(window.location.href).searchParams.get("view") !== "analytics") return;
-      replaceUrl(withPlace(window.location.href, open ? place : null));
-    });
-  }, [open, place]);
-  const change = useCallback((next: Partial<WrappedPlace>) => {
-    if (next.theme) rememberTheme(next.theme);
-    setPlace((now) => ({ ...now, ...next }));
-  }, []);
-  return [place, change];
-}
 
 const CONTROL = "focus-ring relative inline-flex h-control-md min-h-0 shrink-0 items-center gap-1.5 rounded-md border bg-card px-2.5 text-body font-medium transition-colors hover:bg-surface-hover before:absolute before:-inset-y-1 before:inset-x-0 before:content-[''] pointer-coarse:before:-inset-y-[7px]";
 const COMPACT = "h-[30px] gap-1 px-2";
 
-export function WrappedFilters({ place, onChange, compact }: { place: WrappedPlace; onChange: (next: Partial<WrappedPlace>) => void; compact: boolean }) {
-  const { years, workspaces } = useWrappedYears();
+export function WrappedFilters({ known, place, onChange, compact }: { known: Known | null; place: WrappedPlace | null; onChange: (next: Partial<WrappedPlace>) => void; compact: boolean }) {
+  // The bar keeps its shape while the years are read. With no year there is nothing to choose.
+  if (!known) return <>{[compact ? "w-12" : "w-36", compact ? "w-16" : "w-24"].map((width) => <Skeleton key={width} aria-hidden className={cn("shrink-0 rounded-md", compact ? "h-[30px]" : "h-control-md", width)} data-wrapped-filter-loading="" />)}</>;
+  if (!place) return null;
+  const { years, workspaces, all } = known;
   const edition = place.edition === "workspace" ? `ws:${place.workspace}` : place.edition;
-  const name = place.edition === "workspace" ? place.workspace : place.edition === "ai" ? "Your year in AI" : "All workspaces";
+  const name = editionName(place);
   const short = place.edition === "workspace" ? (workspaces.find((row) => row.slug === place.workspace)?.prefix ?? "") : place.edition === "ai" ? "AI" : "All";
   return (
     <>
@@ -75,10 +53,10 @@ export function WrappedFilters({ place, onChange, compact }: { place: WrappedPla
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-56">
           <DropdownMenuRadioGroup value={edition} onValueChange={(value) => onChange(value.startsWith("ws:") ? { edition: "workspace", workspace: value.slice(3) } : { edition: value as "overall" | "ai" })}>
-            <DropdownMenuRadioItem value="overall" className="text-body">All workspaces</DropdownMenuRadioItem>
+            {all ? <DropdownMenuRadioItem value="overall" className="text-body">All workspaces</DropdownMenuRadioItem> : null}
             <DropdownMenuRadioItem value="ai" className="text-body">Your year in AI</DropdownMenuRadioItem>
             <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-label font-medium text-text-tertiary">One workspace</DropdownMenuLabel>
+            {all ? <DropdownMenuLabel className="text-label font-medium text-text-tertiary">One workspace</DropdownMenuLabel> : null}
             {workspaces.map((row) => <DropdownMenuRadioItem key={row.slug} value={`ws:${row.slug}`} className="text-body">{row.slug}</DropdownMenuRadioItem>)}
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
@@ -93,13 +71,15 @@ export function WrappedFilters({ place, onChange, compact }: { place: WrappedPla
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-32">
           <DropdownMenuRadioGroup value={String(place.year)} onValueChange={(value) => onChange({ year: Number(value) })}>
-            {years.map((year, index) => <DropdownMenuRadioItem key={year} value={String(year)} className="text-body tabular-nums">{year}{index === 0 ? <span className="ml-2 text-muted-foreground">so far</span> : null}</DropdownMenuRadioItem>)}
+            {years.map((row) => <DropdownMenuRadioItem key={row.year} value={String(row.year)} className="text-body tabular-nums">{row.year}{row.complete ? null : <span className="ml-2 text-muted-foreground">so far</span>}</DropdownMenuRadioItem>)}
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
     </>
   );
 }
+
+const editionName = (place: WrappedPlace): string => (place.edition === "workspace" ? place.workspace : place.edition === "ai" ? "Your year in AI" : "All workspaces");
 
 /** A toolbar button that is its icon until there is room for its words. */
 const FOLDED = "max-[1500px]:w-8 max-[1500px]:px-0";
@@ -111,10 +91,57 @@ const SHOWS: readonly { id: Show; label: string }[] = [
   { id: "share", label: "Share" },
 ];
 
-export function WrappedLens({ place, onChange, compact }: { place: WrappedPlace; onChange: (next: Partial<WrappedPlace>) => void; compact: boolean }) {
-  const report = useWrapped(place);
-  const theme = themeOf(place.theme, useCustomThemes());
+/** Whether the year has a story: something finished, or for the AI edition, agents at work. */
+export const hasStory = (report: WrappedReport): boolean => report.now.done > 0 || (report.edition === "ai" && report.now.agentHours > 0);
+
+/**
+ * The lens in each of its states: reading, could not be read, nothing to say, and the year itself.
+ * What is hidden is kept here, over all of them, so a year with nothing in it does not bring the
+ * names back.
+ */
+export function WrappedLens({ wrapped, compact }: { wrapped: WrappedState; compact: boolean }) {
+  const { known, place, report, stale, error, change, retry } = wrapped;
   const [hide, setHide] = useState<Hiding>(SHOW_ALL);
+  usePromoSeen(place?.year ?? null);
+  if (error) return <Page><ProblemState title="The year in review could not be loaded" message={error.message} action={<EmptyStateAction onClick={retry}>Try again</EmptyStateAction>} /></Page>;
+  if (known && !place) {
+    return (
+      <Page>
+        <EmptyState icon={CalendarDays} title="Nothing to wrap up yet">Your year in review fills in as tickets are finished. Finish one and the year starts here.</EmptyState>
+      </Page>
+    );
+  }
+  if (!place || !report) return <Page><LoadingState label="Loading the year in review" rows={8} className="-mx-page" /></Page>;
+  return (
+    <div className={cn("h-full transition-opacity", stale && "opacity-60")} data-stale={stale ? "" : undefined}>
+      {hasStory(report) ? <WrappedYear report={report} place={place} onChange={change} compact={compact} hide={hide} onHide={setHide} /> : <Page><NothingFinished report={report} known={known} onChange={change} /></Page>}
+    </div>
+  );
+}
+
+const Page = ({ children }: { children: ReactNode }) => <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">{children}</div>;
+
+/** A year this edition finished nothing in, and the nearest one that has something to show. */
+function NothingFinished({ report, known, onChange }: { report: WrappedReport; known: Known | null; onChange: (next: Partial<WrappedPlace>) => void }) {
+  const where = report.workspace ? ` in ${report.workspace.slug}` : "";
+  const other = report.now.agentHours > 0 ? null : (known?.years.find((row) => row.year !== report.year && row.done > 0 && report.activeYears.includes(row.year)) ?? null);
+  return (
+    <EmptyState
+      icon={CalendarDays}
+      title="Nothing to wrap up yet"
+      action={
+        report.now.agentHours > 0 ? <EmptyStateAction onClick={() => onChange({ edition: "ai" })}>See your year in AI</EmptyStateAction>
+        : other ? <EmptyStateAction onClick={() => onChange({ year: other.year })}>See {other.year}</EmptyStateAction>
+        : undefined
+      }
+    >
+      {`No ticket was finished${where} in ${report.year}${report.period.complete ? "" : " so far"}.`}
+    </EmptyState>
+  );
+}
+
+function WrappedYear({ report, place, onChange, compact, hide, onHide: setHide }: { report: WrappedReport; place: WrappedPlace; onChange: (next: Partial<WrappedPlace>) => void; compact: boolean; hide: Hiding; onHide: (next: Hiding) => void }) {
+  const theme = themeOf(place.theme, useCustomThemes());
   const chapters = useMemo(() => buildChapters(report, hide), [report, hide]);
   const fonts = useFontsReady();
   // `fonts` is not read by the poster: a new value means its lines have to be measured again.

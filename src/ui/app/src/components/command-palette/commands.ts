@@ -57,8 +57,8 @@ export type CommandAction =
   | { type: "page"; page: PalettePage }
   /** Go to a view; `lens` opens Features (the `plan` view) on that lens (unified workflow). */
   | { type: "view"; view: ViewName; lens?: "ideas" | "horizons" | "timeline" }
-  /** The year in review, the Wrapped lens of Analytics. */
-  | { type: "wrapped" }
+  /** The year in review, the Wrapped lens of Analytics: at `year`, or the newest one. */
+  | { type: "wrapped"; year?: number }
   | { type: "workspace"; ws: string }
   | { type: "assignee"; assignee: string }
   /**
@@ -292,6 +292,8 @@ export interface PaletteContext {
    * "Locate …" each, and the count on "Manage workspaces". Absent is none.
    */
   needsAttention?: readonly { slug: string }[];
+  /** The year the year-end cue is about, while it shows (`lib/wrapped-promo.ts`). */
+  wrappedYear?: number;
 }
 
 /**
@@ -483,6 +485,9 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
   // A lens of Analytics with no view of its own, so the loops above do not list it.
   if (!context.hiddenViews?.has("analytics")) {
     commands.push({ id: "wrapped", group: "view", label: "Go to Wrapped", hint: "year in review", keywords: "view switch wrapped year in review recap annual analytics summary poster", action: { type: "wrapped" } });
+    // While the year-end cue shows (lib/wrapped-promo.ts), its year by name: in January that is not the newest one.
+    const year = context.wrappedYear;
+    if (year) commands.push({ id: "wrapped-year", group: "view", label: `Open ${year} Wrapped`, hint: "year in review", keywords: `view switch wrapped year in review recap annual ${year}`, action: { type: "wrapped", year } });
   }
 
   /*

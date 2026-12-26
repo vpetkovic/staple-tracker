@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { archetypes, buildChapters, busiestHour, formatTokens, hourName, leader, SHOW_ALL, THIS_COMPUTER, toMarkdown, yearOnYear } from "./chapters";
+import { amountOf, buildChapters, busiestHour, formatTokens, hourName, leader, letters, masks, SHOW_ALL, THIS_COMPUTER, toMarkdown, yearOnYear } from "./chapters";
 import { SAMPLE_WORKSPACES, wrappedSample } from "./fixtures";
 import { chapterCard, posterFacts, summaryPoster } from "./poster";
 import { THEMES } from "./themes";
+import { captionOf } from "./share";
 import type { WrappedAsk, WrappedReport } from "./types";
 
 const ask = (edition: WrappedAsk["edition"], year = 2026, workspace = ""): WrappedReport => wrappedSample({ edition, year, workspace });
@@ -28,7 +29,7 @@ describe("the chapters of an edition", () => {
 
   it("marks what only this computer knows, and nothing else", () => {
     const local = buildChapters(ask("ai"), SHOW_ALL).filter((chapter) => chapter.local).map((chapter) => chapter.id);
-    expect(local).toEqual(["tokens", "receipt"]);
+    expect(local).toEqual(["autopilot", "tokens", "receipt"]);
     expect(toMarkdown(ask("ai"), buildChapters(ask("ai"), SHOW_ALL), SHOW_ALL)).toContain(THIS_COMPUTER);
   });
 });
@@ -48,14 +49,36 @@ describe("the figures it says", () => {
     expect(shift(2025).headline).toContain("Claude Sonnet led every quarter.");
   });
 
-  it("gives the type whose rule the year meets first, with the figures that met it", () => {
-    const all = archetypes(ask("ai"));
-    expect(all.filter((row) => row.met).map((row) => row.name)).toEqual(["The Conductor", "The Steady Hand"]);
-    expect(all[0]!.yours).toBe("14 at once, 19% directing");
-    expect(archetypes(ask("ai", 2025)).find((row) => row.met)?.name).toBe("The Steady Hand");
-    // The page marks one as the year's.
-    const visual = buildChapters(ask("ai"), SHOW_ALL).at(-1)!.visual;
-    expect(visual.kind === "rules" && visual.rules.filter((rule) => rule.met).map((rule) => rule.name)).toEqual(["The Conductor"]);
+  it("gives the type the server worked out, with the picture its evidence comes from", () => {
+    const typed = (id: string) => {
+      const report = { ...ask("ai"), archetype: { id, title: "Night owl", summary: "Most of it shipped at night.", evidence: "51 of 90 shipped at night" } };
+      return buildChapters(report, SHOW_ALL).at(-1)!;
+    };
+    expect(typed("night")).toMatchObject({ id: "archetype", hero: "Night owl", headline: "Most of it shipped at night. 51 of 90 shipped at night.", visual: { kind: "heat" } });
+    expect(typed("parallel").visual.kind).toBe("lanes");
+    // A type this page has not heard of is still said, over the year's months.
+    expect(typed("something-new").visual.kind).toBe("columns");
+    expect(ids({ ...ask("ai"), archetype: null })).not.toContain("archetype");
+  });
+
+  it("counts novels as the server did, at 100,000 tokens each", () => {
+    const receipt = (over: Partial<WrappedReport>) => buildChapters({ ...ask("ai"), ...over }, SHOW_ALL).find((chapter) => chapter.id === "receipt")!;
+    expect(receipt({})).toMatchObject({ hero: "4,860", unit: "novels written", headline: "486M output tokens, at 100,000 for a novel.", local: true });
+    // Whatever the server counted is what is said: the page does not divide again.
+    expect(receipt({ equivalents: { weekHours: 40, workWeeks: 96, novels: 12.4 } }).hero).toBe("12");
+    expect(receipt({ equivalents: { weekHours: 40, workWeeks: 96, novels: 0.3 } })).toMatchObject({ unit: "days without sleep", local: false });
+  });
+
+  it("does not call a year the first when the one before it is on record with nothing finished", () => {
+    const volume = buildChapters({ ...ask("overall"), before: { done: 0, epicsDone: 0, bugsFixed: 0, agentHours: 3 } }, SHOW_ALL)[1]!;
+    expect(volume.headline).toBe("November was the biggest month, with 429.");
+  });
+
+  it("says a return whichever way round the two counts come, and with only one of them", () => {
+    const base = ask("overall").returns!;
+    const back = (returns: WrappedReport["returns"]) => buildChapters({ ...ask("overall"), returns }, SHOW_ALL).find((chapter) => chapter.id === "return")!;
+    expect(back({ ...base, measured: { multiple: 5, worth: 50 }, planned: { multiple: 2, worth: 20 } }).hero).toBe("2–5×");
+    expect(back({ ...base, planned: null })).toMatchObject({ hero: "2.1×", headline: "The work was worth 2.1× the spend by the time agents worked.", visual: { measured: 2.1, planned: null } });
   });
 
   it("says hours, tokens and the busiest hour as a person does", () => {
@@ -86,6 +109,36 @@ describe("hiding names and money", () => {
     }
   });
 
+  it("leaves out every amount and its currency, not just dollars, and says nothing was hidden", () => {
+    for (const code of ["USD", "EUR", "GBP", "CHF", "CAD", "JPY", "SEK"]) {
+      const sign = amountOf(0, code).replace(/[\d\s]/g, "");
+      const live = (edition: WrappedAsk["edition"]): WrappedReport => {
+        const report = ask(edition);
+        return {
+          ...report,
+          returns: { ...report.returns!, currency: code },
+          tokens: { ...report.tokens!, cost: { amount: 11_840, currency: code } },
+          limits: [{ code: "local_cost_mixed_currencies", sentence: "Costs were recorded in 2 currencies, so they are not added up." }, { code: "local_cost_estimated", sentence: "Part of the recorded cost is an estimate, not a bill." }],
+        };
+      };
+      for (const report of [live("overall"), live("ai")]) {
+        const say = (hide: typeof SHOW_ALL): string => {
+          const chapters = buildChapters(report, hide);
+          const scenes = THEMES.flatMap((theme) => [summaryPoster(report, theme, hide), ...chapters.map((chapter, index) => chapterCard(report, chapter, index, theme, hide))]);
+          // The theme is the poster's own colours: only what it writes can carry an amount.
+          const written = scenes.flatMap((scene) => [scene.title, ...scene.marks.flatMap((mark) => (mark.t === "text" ? [mark.text] : []))]);
+          return JSON.stringify([chapters, toMarkdown(report, chapters, hide), written, [null, ...chapters].map((chapter) => captionOf(report, chapter, hide))]);
+        };
+        expect(say(SHOW_ALL), code).toContain(amountOf(11_840, code));
+        const hidden = say({ names: false, money: true });
+        expect(hidden, code).not.toContain(sign);
+        expect(hidden, code).not.toMatch(/Recorded cost|recorded cost|Spent|11\.8K|hidden|currenc/);
+        // The return is a multiple: it stays.
+        expect(hidden).toContain("2.1–4.9×");
+      }
+    }
+  });
+
   it("keeps the ticket's number and one letter a workspace, whatever the edition", () => {
     const epic = (report: WrappedReport) => buildChapters(report, HIDE).find((chapter) => chapter.id === "epics")!;
     expect(epic(ask("overall")).headline).toContain("A-301");
@@ -93,6 +146,26 @@ describe("hiding names and money", () => {
     expect(posterFacts(ask("workspace", 2026, "staple"), HIDE).title).toBe("Workspace B");
     // The multiple says nothing about the amount, so it stays.
     expect(buildChapters(ask("overall"), HIDE).find((chapter) => chapter.id === "return")!.hero).toBe("2.1–4.9×");
+  });
+});
+
+describe("letters for names", () => {
+  it("go past Z as a sheet's columns do, one name for each workspace", () => {
+    expect([0, 25, 26, 27, 51, 52, 701, 702].map(letters)).toEqual(["A", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"]);
+    const hub = Array.from({ length: 60 }, (_, index) => ({ slug: `ws-${index}`, prefix: `W${index}` }));
+    const say = masks({ hub }, HIDE);
+    expect(new Set(hub.map((row) => say.workspace(row.slug))).size).toBe(60);
+    expect(say.workspace("ws-26")).toBe("Workspace AA");
+    expect(say.ref("ws-59", "W59-412")).toBe("BH-412");
+  });
+
+  it("never pass a workspace nobody listed off as the first one", () => {
+    const say = masks({ hub: [{ slug: "staple", prefix: "STA" }] }, HIDE);
+    expect(say.workspace("secret")).toBe("Another workspace");
+    expect(say.title("secret", "SEC-9", "Buy the company")).toBe("?-9");
+    // An identifier with no number in it says nothing of itself.
+    expect(say.ref("staple", "acquisition")).toBe("A-?");
+    expect(say.tone("secret")).toBe("other");
   });
 });
 

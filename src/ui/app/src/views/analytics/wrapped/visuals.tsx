@@ -11,7 +11,6 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { formatDay, formatEffortHours, formatPercent } from "@/components/analytics/format";
 import { Heatmap } from "@/components/analytics/Heatmap";
 import { ReturnRange } from "@/components/analytics/ReturnRange";
-import { cn } from "@/lib/utils";
 import { hourName, type Part, type Tone, type Visual } from "./chapters";
 
 type Of<K extends Visual["kind"]> = Extract<Visual, { kind: K }>;
@@ -33,11 +32,10 @@ export function VisualView({ visual, label, compact = false }: { visual: Visual;
       return (
         <div className="w-return">
           {visual.money.length > 0 ? <Bars visual={{ kind: "bars", caption: "What went in, and what came out", rows: visual.money }} label="Spend and value" /> : null}
-          <ReturnRange className="w-range" low={{ value: visual.low, label: "by measured agent time" }} high={{ value: visual.high, label: "by planned effort" }} />
+          <ReturnRange className="w-range" low={{ value: visual.measured, label: "by measured agent time" }} high={visual.planned === null ? null : { value: visual.planned, label: "by planned effort" }} />
         </div>
       );
     case "receipt": return <Receipt visual={visual} />;
-    case "rules": return <Rules visual={visual} />;
   }
 }
 
@@ -151,7 +149,8 @@ function Splits({ visual }: { visual: Of<"splits"> }) {
 function Shift({ visual, label }: { visual: Of<"shift">; label: string }) {
   const { active, setActive, keys } = useSlots(visual.months);
   const totals = Array.from({ length: visual.months }, (_, month) => visual.series.reduce((sum, row) => sum + (row.months[month] ?? 0), 0));
-  const month = active ?? visual.months - 1;
+  // At rest it says the last month anything ran: a year that is not over ends in empty ones.
+  const month = active ?? Math.max(0, ...totals.map((all, index) => (all > 0 ? index : 0)));
   const ranked = [...visual.series].sort((a, b) => (b.months[month] ?? 0) - (a.months[month] ?? 0)).filter((row) => (row.months[month] ?? 0) > 0);
   return (
     <div className="w-shift" data-chart="wrapped-shift">
@@ -248,7 +247,7 @@ function List({ visual, label, limit }: { visual: Of<"list">; label: string; lim
 function Lanes({ visual, label }: { visual: Of<"lanes">; label: string }) {
   const start = Math.min(...visual.lanes.map((lane) => lane.from));
   const end = Math.max(...visual.lanes.map((lane) => lane.to));
-  const place = (minute: number): number => ((minute - start) / (end - start)) * 100;
+  const place = (minute: number): number => ((minute - start) / (end - start || 1)) * 100;
   return (
     <div className="w-lanes" data-chart="wrapped-lanes">
       <div role="img" aria-label={`${label}: ${visual.lanes.length} agents, each a bar from start to stop, all of them crossing ${visual.moment}.`} className="w-lanes-plot">
@@ -296,19 +295,5 @@ function Receipt({ visual }: { visual: Of<"receipt"> }) {
         </div>
       ) : null}
     </dl>
-  );
-}
-
-function Rules({ visual }: { visual: Of<"rules"> }) {
-  return (
-    <ul role="list" className="w-rules">
-      {visual.rules.map((rule) => (
-        <li key={rule.name} className={cn(rule.met && "w-rule-met")}>
-          <strong>{rule.name}{rule.met ? <span className="w-rule-tag"><Check aria-hidden strokeWidth={3} />Yours</span> : null}</strong>
-          <span>{rule.rule}</span>
-          <span className="w-rule-yours">You: {rule.yours}</span>
-        </li>
-      ))}
-    </ul>
   );
 }

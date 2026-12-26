@@ -76,6 +76,7 @@ import { useWorkspaceAttention } from "@/components/nav/nav-shared";
 import type { IssueStatus } from "@/lib/types";
 import { useResource } from "@/lib/useStaple";
 import { cn } from "@/lib/utils";
+import { useWrappedPromo } from "@/lib/wrapped-promo";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { namesIdeaNumber } from "@/lib/plan-types";
 import {
@@ -124,6 +125,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   const session = useSession();
   const hiddenViews = useLabs().hiddenViews;
   const unified = useUnifiedWorkflow();
+  const wrappedYear = useWrappedPromo()?.year;
   const [query, setQuery] = useState("");
   const [page, setPage] = useState<PalettePage | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -199,6 +201,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           rows,
           savedFilters,
           needsAttention: workspaceAttention.rows,
+          wrappedYear,
         }),
         recents,
         selected !== null,
@@ -221,6 +224,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
       session.version,
       savedFilters,
       workspaceAttention.rows,
+      wrappedYear,
     ],
   );
 
@@ -385,7 +389,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           close();
           return;
         case "wrapped":
-          session.openWrapped?.();
+          session.openWrapped?.(next.year);
           close();
           return;
         case "projectDialog":

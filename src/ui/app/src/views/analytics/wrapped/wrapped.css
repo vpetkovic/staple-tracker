@@ -249,14 +249,6 @@
 .w-receipt-total { border-top: 2px solid var(--w-ink); padding-top: 12px; font-weight: var(--w-strong); }
 .w-receipt-total dt::after { visibility: hidden; }
 
-.w-rules { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; }
-.w-rules li { display: flex; flex-direction: column; border-left: 3px solid var(--w-rule); padding: 8px 0 8px 16px; font-size: 13px; line-height: 19px; color: var(--w-soft); }
-.w-rules strong { display: flex; align-items: center; gap: 10px; font-size: 16px; line-height: 22px; font-weight: var(--w-strong); color: var(--w-ink); }
-.w-rules .w-rule-met { border-left-color: var(--w-accent); }
-.w-rule-tag { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; background: var(--w-accent); color: var(--w-bg); padding: 1px 8px 1px 6px; font-size: 12px; line-height: 16px; font-weight: 600; letter-spacing: 0; }
-.w-rule-tag svg { width: 11px; height: 11px; }
-.w-rule-yours { color: var(--w-ink); font-variant-numeric: tabular-nums; }
-
 /* ── The Story's stage ──────────────────────────────────────────────────── */
 
 .w-stage { position: relative; isolation: isolate; container: stage / size; display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; background: var(--w-bg); outline: none; touch-action: pan-y; }
@@ -288,9 +280,8 @@
 .w-slide .w-bars { display: flex; flex: 1; max-height: 560px; flex-direction: column; }
 .w-slide .w-bars ul { flex: 1; justify-content: space-evenly; }
 .w-slide .w-bars-track { height: clamp(8px, 3cqb, 24px); margin-top: clamp(4px, 1cqb, 8px); }
-.w-slide :is(.w-bars-label, .w-bars-value, .w-list-title, .w-list-value, .w-rules strong) { font-size: clamp(15px, 1.5cqi, 19px); line-height: 1.35; }
+.w-slide :is(.w-bars-label, .w-bars-value, .w-list-title, .w-list-value) { font-size: clamp(15px, 1.5cqi, 19px); line-height: 1.35; }
 .w-slide .w-receipt { flex: 1; max-height: 460px; justify-content: space-evenly; font-size: clamp(15px, 1.5cqi, 19px); line-height: 1.4; }
-.w-slide .w-rules { flex: 1; max-height: 460px; justify-content: space-evenly; }
 .w-slide .w-splits:has(> :only-child) { flex: 1; max-height: 340px; }
 .w-slide .w-splits > :only-child { display: flex; flex: 1; flex-direction: column; }
 .w-slide .w-splits > :only-child .w-split-bar { flex: 1; height: auto; }
@@ -331,6 +322,8 @@
 .w-tile { position: relative; container: tile / inline-size; display: flex; min-width: 0; grid-column: span var(--w-span); }
 .w-tile .w-face { --w-lead-width: calc(100cqi - 44px); --w-hero-box: clamp(64px, 17cqi, 96px); flex: 1; gap: 22px; padding: 20px 22px 22px; }
 .w-tile .w-hero { margin-top: 8px; }
+/* With no unit between them, a "pm" hangs into the sentence. */
+.w-tile .w-hero + .w-headline { margin-top: calc(var(--w-hero-box) * 0.15); }
 .w-tile .w-unit { margin-top: 14px; }
 .w-tile .w-headline { margin-top: 4px; font-size: 15px; line-height: 22px; }
 .w-tile .w-facts { margin-top: 16px; }
@@ -484,7 +477,6 @@
   .w-slide [data-chapter="shift"] .w-facts > div { padding-right: 4px; }
   .w-slide [data-chapter="shift"] .w-facts dd { font-size: 12px; letter-spacing: -0.03em; white-space: nowrap; }
   .w-slide .w-shift .w-readout { min-height: 40px; }
-  .w-slide .w-rules li { padding-block: 5px; }
   [data-wrapped-theme="swiss"] .w-slide .w-kicker { border-top: 0; padding-top: 0; }
   [data-wrapped-theme="swiss"] .w-slide .w-figure { padding: 14px; }
   .w-slide .w-figure { flex: 1; min-height: 190px; justify-content: flex-start; }
@@ -530,11 +522,9 @@
   .w-finale-actions .w-finale-wall { display: none; }
 }
 
-/* Most phones, with the shell's own bars on: one pair of facts, and the first line of each rule. */
+/* Most phones, with the shell's own bars on: one pair of facts. */
 @container stage (max-width: 640px) and (max-height: 700px) {
   .w-slide .w-face:not([data-chapter="cover"], [data-chapter="shift"]) .w-facts > div:nth-child(n + 3) { display: none; }
-  .w-slide .w-rules li > span:not(.w-rule-yours) { display: none; }
-  .w-slide .w-rules { gap: 8px; }
   .w-slide .w-shift > .w-caption { display: none; }
   .w-slide .w-shift .w-readout { min-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   [data-wrapped-theme="signal"] .w-slide .w-face { --w-hero-box: 74px; }
@@ -575,7 +565,6 @@
   .w-slide .w-receipt small { display: none; }
   .w-slide .w-receipt-total { padding-top: 5px; }
   .w-slide .w-list li { padding-block: 5px; }
-  .w-slide .w-rules li { padding-block: 2px; }
   .w-slide .w-calendar-grid { gap: 2px; }
   [data-wrapped-theme="signal"] .w-slide .w-face { --w-hero-box: 52px; }
   [data-wrapped-theme="signal"] .w-slide .w-face .w-lead { gap: 4px; padding: 8px 16px 9px; }

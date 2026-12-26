@@ -8,7 +8,7 @@
  * one chapter on one sheet. Type is never under 28 units, which is about 10px on a phone.
  */
 import { formatDay, formatDayRange, formatEffortHours, formatHours, formatMultiple, formatPercent } from "@/components/analytics/format";
-import { allTokens, colophon, editionTitle, formatTokens, masks, THIS_COMPUTER, yearOnYear, type Chapter, type Hiding, type Tone, type Visual } from "./chapters";
+import { colophon, editionTitle, endedAttempts, formatTokens, masks, returnRange, THIS_COMPUTER, yearOnYear, type Chapter, type Hiding, type Tone, type Visual } from "./chapters";
 import type { ThemeSpec } from "./themes";
 import type { WrappedReport } from "./types";
 
@@ -131,18 +131,18 @@ export function posterFacts(report: WrappedReport, hide: Hiding): PosterFacts {
   const ai = report.edition === "ai" && fleet !== null;
   const criteria = report.milestones.reduce((sum, row) => sum + row.criteria, 0);
   const verified = report.milestones.reduce((sum, row) => sum + row.verified, 0);
-  const back = returns ? { label: "Return on spend", value: `${formatMultiple(returns.low).replace("×", "")}–${formatMultiple(returns.high)}` } : null;
+  const back = returns ? { label: "Return on spend", value: returnRange(returns) } : null;
   const hours = { label: "Agent hours", value: Math.round(report.now.agentHours).toLocaleString("en-US") };
   const shipped = { label: "Epics shipped", value: String(report.now.epicsDone) };
-  const run = streak ? { label: "Longest streak", value: `${streak.days} days` } : null;
+  const run = streak ? { label: "Longest streak", value: `${streak.days} ${streak.days === 1 ? "day" : "days"}` } : null;
   const at = peak ? { label: "Agents at once", value: String(peak.count) } : null;
   const best = report.bestDay ? { label: `Best day, ${formatDay(report.bestDay.date)}`, value: String(report.bestDay.done) } : null;
   const candidates =
     ai && fleet
       ? [
           at,
-          { label: "Attempts finished", value: formatPercent(fleet.outcomes.completed / fleet.attempts) },
-          tokens ? { label: "Tokens, this computer", value: formatTokens(allTokens(tokens)) } : null,
+          endedAttempts(fleet) > 0 ? { label: "Attempts finished", value: formatPercent(fleet.outcomes.completed / endedAttempts(fleet)) } : null,
+          tokens ? { label: "Tokens, this computer", value: formatTokens(tokens.total) } : null,
           fleet.autopilot ? { label: "Landed on autopilot", value: fleet.autopilot.landed.toLocaleString("en-US") } : null,
           fleet.calibration ? { label: "Of the estimate", value: formatMultiple(fleet.calibration.medianRatio) } : null,
           back,
@@ -162,7 +162,7 @@ export function posterFacts(report: WrappedReport, hide: Hiding): PosterFacts {
     months: report.months.map((point) => (ai ? point.agentHours : point.done)),
     monthsLabel: ai ? "Agent hours by month" : "Tickets by month",
     topLabel: ai ? "Models by hours" : "Biggest epics",
-    top: ai && fleet ? fleet.models.slice(0, 3).map((row, index) => ({ label: row.label, value: formatEffortHours(row.agentHours), tone: (["s1", "s2", "s3"] as const)[index]! })) : report.epics.slice(0, 3).map((row) => ({ label: say.title(row.workspace, row.ref, row.title), value: `${row.tickets} tickets`, tone: say.tone(row.workspace) })),
+    top: ai && fleet ? fleet.models.slice(0, 3).map((row, index) => ({ label: row.label, value: formatEffortHours(row.agentHours), tone: (["s1", "s2", "s3"] as const)[index]! })) : report.epics.slice(0, 3).map((row) => ({ label: say.title(row.workspace, row.ref, row.title), value: `${row.tickets} ${row.tickets === 1 ? "ticket" : "tickets"}`, tone: say.tone(row.workspace) })),
   };
 }
 
@@ -508,7 +508,7 @@ function drawVisual(sheet: Sheet, visual: Visual, box: Box) {
     case "lanes": {
       const start = Math.min(...visual.lanes.map((lane) => lane.from));
       const end = Math.max(...visual.lanes.map((lane) => lane.to));
-      const place = (minute: number): number => box.x + ((minute - start) / (end - start)) * box.w;
+      const place = (minute: number): number => box.x + ((minute - start) / (end - start || 1)) * box.w;
       const height = box.h - 116;
       const step = height / visual.lanes.length;
       visual.lanes.forEach((lane, index) => sheet.rect(place(lane.from), box.y + 34 + index * step, place(lane.to) - place(lane.from), Math.min(step - 6, 34), lane.tone, { r: mono ? 0 : 8 }));
@@ -536,15 +536,27 @@ function drawVisual(sheet: Sheet, visual: Visual, box: Box) {
         drawVisual(sheet, { kind: "bars", caption: "", rows: visual.money }, { ...box, h: 260 });
         box = { ...box, y: box.y + 270 };
       }
-      const max = visual.high * 1.12;
+      const ends = [visual.measured, ...(visual.planned === null ? [] : [visual.planned])].sort((a, b) => a - b);
+      const [low, high] = [ends[0]!, ends[ends.length - 1]!];
+      // Break-even stays on the sheet when the work did not reach it.
+      const max = Math.max(high, 1) * 1.12;
       const at = (multiple: number): number => box.x + (multiple / max) * box.w;
       const y = box.y + 66;
       sheet.rect(box.x, y, box.w, 34, "track", { r: mono ? 0 : 17 });
-      sheet.rect(at(visual.low), y, at(visual.high) - at(visual.low), 34, "accent", { r: mono ? 0 : 17 });
+      sheet.rect(Math.min(at(low), right - 12), y, Math.max(12, at(high) - at(low)), 34, "accent", { r: mono ? 0 : 17 });
       sheet.line(at(1), y - 16, at(1), y + 50, "ink", 4);
       sheet.text(at(1), y + 88, "1× break-even", small, "ink", { anchor: at(1) < box.x + 120 ? "start" : "middle" });
-      sheet.text(at(visual.low), y - 20, formatMultiple(visual.low), { ...value, size: 38 }, "ink", { anchor: "middle" });
-      sheet.text(at(visual.high), y - 20, formatMultiple(visual.high), { ...value, size: 38 }, "ink", { anchor: "end" });
+      const figure: Type = { ...value, size: 38 };
+      const near = (x: number): "start" | "middle" | "end" => (x < box.x + 60 ? "start" : x > right - 60 ? "end" : "middle");
+      // Two figures too close to stand side by side are said once, over the middle.
+      if (ends.length === 1 || at(high) - at(low) < 130) {
+        const x = (at(low) + at(high)) / 2;
+        const [from, to] = [formatMultiple(low), formatMultiple(high)];
+        sheet.text(x, y - 20, from === to ? to : `${from.replace("×", "")}–${to}`, figure, "ink", { anchor: near(x) });
+      } else {
+        sheet.text(at(low), y - 20, formatMultiple(low), figure, "ink", { anchor: near(at(low)) });
+        sheet.text(at(high), y - 20, formatMultiple(high), figure, "ink", { anchor: "end" });
+      }
       return;
     }
     case "receipt": {
@@ -559,17 +571,6 @@ function drawVisual(sheet: Sheet, visual: Visual, box: Box) {
         sheet.text(right, y, line.value, b, "ink", { anchor: "end" });
         const [from, to] = [box.x + widthOf(line.label, a) + 18, right - widthOf(line.value, b) - 18];
         if (!strong && to > from) sheet.line(from, y - 6, to, y - 6, "ink", 3, { dash: [3, 9], alpha: 0.45 });
-      });
-      return;
-    }
-    case "rules": {
-      const step = box.h / visual.rules.length;
-      visual.rules.forEach((rule, index) => {
-        const y = box.y + index * step;
-        if (rule.met) sheet.rect(box.x, y + 8, 8, step - 26, "accent");
-        sheet.text(box.x + 32, y + 40, rule.name, { ...label, weight: 700 }, "ink", { alpha: rule.met ? 1 : 0.7 });
-        sheet.text(right, y + 40, rule.met ? "Yours" : "", value, "accent", { anchor: "end" });
-        sheet.text(box.x + 32, y + 82, `You: ${rule.yours}`, small, "soft");
       });
       return;
     }
