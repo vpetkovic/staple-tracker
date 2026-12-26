@@ -143,6 +143,7 @@ describe("a ticket's outcome", () => {
     expect(failureReasonText("session exited 137")).toBe("the agent session ended with an error (exit 137)");
     expect(failureReasonText("timed out: 30m")).toBe("the agent session ran out of time");
     expect(failureReasonText("no_review: no review comment")).toBe("it finished without a review");
+    expect(failureReasonText("past_flow: APP-1 is in_review by a status bot wrote past its flow")).toBe("it was handed on past its flow");
     expect(failureReasonText("touched_main_line: moved master")).toBe("the session changed master or main");
     expect(failureReasonText("stopped_by_human: vp")).toBe("the run was stopped while it was being worked");
     expect(failureReasonText("ABC-1 left opus's hands unfinished: todo.")).toBe("ABC-1 left opus's hands unfinished: todo.");

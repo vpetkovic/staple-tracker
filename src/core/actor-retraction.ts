@@ -434,7 +434,7 @@ export class ActorRetractionStore {
 
   /**
    * Everything these records hold, whoever wrote it: the records as they stand, their comments, the
-   * head of each document and their files. What the counts and lists of a preview say of them follows
+   * head of each document, their files, the marks on their criteria and the reviews recorded on them. What the counts and lists of a preview say of them follows
    * from this and the window, so the fingerprint names this and not those.
    */
   private contents(ids: readonly string[]): unknown[] {
@@ -445,6 +445,8 @@ export class ActorRetractionStore {
       this.store.stmt(`SELECT id FROM comments WHERE issue_id ${on} AND deleted_at IS NULL ORDER BY id`).all(list),
       this.store.stmt(`SELECT issue_id, key, current_revision FROM documents WHERE issue_id ${on} ORDER BY issue_id, key`).all(list),
       this.store.stmt(`SELECT id FROM attachments WHERE issue_id ${on} ORDER BY id`).all(list),
+      this.store.stmt(`SELECT milestone_id, position, verdict, marked_at FROM milestone_criterion_marks WHERE milestone_id ${on} ORDER BY milestone_id, position`).all(list),
+      this.store.stmt(`SELECT id FROM flow_records WHERE issue_id ${on} ORDER BY id`).all(list),
     ];
   }
 

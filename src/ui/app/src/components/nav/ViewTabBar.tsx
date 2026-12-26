@@ -43,6 +43,7 @@ import { projectCaption, viewIcon } from "./nav-model";
 import { AccentDot, AttentionMark, countBadgeClass, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
 import { openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 import { UpdateAnnouncer, UpdateRowContent } from "@/components/update/UpdateRailRow";
+import { WrappedSheetRow } from "@/components/wrapped/WrappedCue";
 import { useUpdateState } from "@/lib/update";
 import { railRow } from "@/lib/update-text";
 import { autopilotTabLabel, inboxTabLabel, liveDotTone, moreIsCurrent, moreSheetViews, tabBadgeText } from "./top-nav-model";
@@ -102,7 +103,8 @@ function Tab({
 
 /**
  * The bar, from what it is given — presentational, so a test renders it to markup. `waiting`
- * is the Inbox badge's total, `live` how many runs are live and `liveTone` their dot's tone.
+ * is the Inbox badge's count in the page's scope, `live` how many runs are live and `liveTone`
+ * their dot's tone.
  */
 export function ViewTabs({
   view,
@@ -413,6 +415,7 @@ function MoreSheetMachine({
     // "This computer" on the computer itself; its name on any other device.
     <SheetSection id="machine" label={machineName(host)}>
       <UpdateSheetRow onCloseThen={onCloseThen} />
+      <WrappedSheetRow className={SHEET_ROW_CLASS} onCloseThen={onCloseThen} />
       {machine.map((entry) => (
         <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} />
       ))}

@@ -78,6 +78,13 @@ const EXCLUDED: Record<string, string> = {
   void_prior: "as voided_at",
   scaffold_generation: "null at create; undoing a scaffold journals it (test/cloud-retraction.test.ts)",
   scaffold_promoted: "null at create; the scaffold that makes the record an epic journals it (test/cloud-retraction.test.ts)",
+  flow_id: "null at create, and left out of a create while null; the write that puts a ticket on a flow journals all seven flow columns (test/cloud-flows.test.ts)",
+  flow_version_id: "as flow_id",
+  flow_stage: "as flow_id",
+  flow_round: "as flow_id",
+  flow_cap_extra: "as flow_id",
+  flow_state_version: "as flow_id",
+  flow_status: "as flow_id",
 };
 
 function armed(): WorkspaceStore {

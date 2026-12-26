@@ -34,6 +34,7 @@ import type { PlanHoldings } from "./plan-store.js";
 import type { WorkspaceStore } from "./store.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import { ticketBranches } from "./ticket-branch.js";
+import { noteRelease } from "./ticket-flow.js";
 import { MAX_TREE_DEPTH, StapleError, holdsLiveOrigin, type PersonDecision } from "./types.js";
 import { isDefined, removalTarget, usableTarget } from "./vocabulary-targets.js";
 import { readRegistered } from "./workspace-tickets.js";
@@ -594,6 +595,7 @@ export class VoidStore {
     const reopens = !holdsLiveOrigin(row.status) && holdsLiveOrigin(to);
     if (reopens) this.releaseTakenOrigin(row, columns, notes);
     this.update(row.id, columns, actor, reopens ? { reopens: true } : {});
+    if (row.checkout_agent !== null && "checkout_agent" in columns) noteRelease(this.store, row, to, actor);
     this.emit("retraction_restored", row.id, actor, { identifier: row.identifier, from: row.status, to, root: root.identifier, rootId: root.id, via: person.via });
     return { id: row.id, identifier: row.identifier, title: row.title, kind: row.kind, from: row.status, to };
   }

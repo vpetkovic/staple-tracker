@@ -442,6 +442,8 @@ export async function startMcpClient(options: {
   agent?: string;
   /** More of the server's environment — `USER`, `STAPLE_DEVICE_ID`. */
   env?: Record<string, string>;
+  /** What the client calls itself (`clientInfo.name`). */
+  clientName?: string;
 }): Promise<McpHarness> {
   const env = cleanEnv({
     STAPLE_HOME: options.home,
@@ -456,7 +458,7 @@ export async function startMcpClient(options: {
     env,
     stderr: "ignore",
   });
-  const client = new Client({ name: "staple-contract", version: "0.0.0" });
+  const client = new Client({ name: options.clientName ?? "staple-contract", version: "0.0.0" });
   await client.connect(transport);
   /**
    * The SDK validates a result's structuredContent against the tool's outputSchema only

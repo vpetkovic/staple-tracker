@@ -29,6 +29,7 @@
  * carrying `{ currentRevision }` while the server order stands untouched.
  */
 import { stapleHome } from "../config/home.js";
+import { flowRow, personStageWords } from "./ticket-flow.js";
 import { queueReviews, SOURCE_REVIEW_ORIGIN_KIND, type SourceReviewMeta } from "./coordination/review-tasks.js";
 import { coordinationGuidanceLines, matchSummary } from "./coordination/brief-lines.js";
 import { activeDeferralFor, detectObservedOverlaps, predictOverlap, type OverlapPair } from "./coordination/overlap.js";
@@ -49,7 +50,7 @@ import { type ListPlace, listPlaces, milestoneProgress, milestoneDateBounds, MIL
 import { isPlanKind, planKindRefusal } from "./plan.js";
 import { WorkspaceStore } from "./store.js";
 import { type BuiltinIssueKind, type ClaimActivity, type Issue, MAX_TREE_DEPTH, StapleError, nowIso } from "./types.js";
-import { hasColumn, standingDocumentSql, visibleSql, voidedSql } from "./visibility.js";
+import { hasColumn, standingSql, visibleSql, voidedSql } from "./visibility.js";
 
 /**
  * The kind an `epicPath` names. `epic` is the SEEDED id (`BUILTIN_KIND_SEED`),
@@ -854,7 +855,7 @@ export class QueueStore {
 
   private tree(): { nodes: ReadonlyMap<string, IssueNode>; voided: ReadonlySet<string> } {
     return this.store.inScope("queue.nodes", () => {
-      const rows = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, ${hasColumn(this.db, "issues", "voided_at") ? "voided_at" : "NULL AS voided_at"}, priority, created_at, origin_kind, origin_id, plan_rank, ${voidedSql(this.db)} AS hidden FROM issues`)
+      const rows = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, checkout_agent, pickup_hold, assignee, ${hasColumn(this.db, "issues", "voided_at") ? "voided_at" : "NULL AS voided_at"}, priority, created_at, origin_kind, origin_id, plan_rank, flow_id, ${voidedSql(this.db)} AS hidden FROM issues`)
         .all() as unknown as Array<IssueNode & { hidden: number }>;
       const above = new Map(rows.filter((row) => row.hidden === 1).map((row) => [row.id, row.parent_id]));
       for (const row of rows) {
@@ -1092,7 +1093,7 @@ export class QueueStore {
     const checkPaths = !milestones || overlapPolicy === "hold";
     const evidence = new Set(checkPaths ? this.store.stmt(`SELECT id FROM issues WHERE paths IS NOT NULL OR branch IS NOT NULL
       UNION SELECT d.issue_id FROM documents d JOIN document_revisions r ON r.issue_id=d.issue_id AND r.key=d.key
-        AND r.revision=d.current_revision WHERE d.key='worklog' AND ${standingDocumentSql(this.db)}
+        AND r.revision=d.current_revision WHERE d.key='worklog' AND ${standingSql(this.db)}
       UNION SELECT issue_id FROM comments WHERE deleted_at IS NULL AND lower(body) LIKE '%branch%'`).all().map(row => row.id) : []);
     const deferredIds = new Set(this.store.stmt("SELECT issue_id FROM overlap_decisions WHERE decision='defer' AND cleared_at IS NULL")
       .all().map(row => row.issue_id));
@@ -1127,6 +1128,7 @@ export class QueueStore {
       }) ? "open_work" : "shipped";
     };
 
+    const waitsOnPerson = (node: IssueNode) => (node.flow_id ? personStageWords(this.store, flowRow(this.store.db, node.id)) : null);
     const rows: EffectiveQueueRow[] = raw.map((row, index) => {
       const node = row.node;
       /**
@@ -1211,6 +1213,11 @@ export class QueueStore {
       } else if (!checkoutStatuses.has(node.status)) {
         eligibility = "unavailable";
         reason = `${node.identifier} is ${node.status}, which cannot be checked out.`;
+        detail = { status: node.status };
+      } else if (waitsOnPerson(node)) {
+        // Its flow has it wait on a person's decision, whatever status it was given since.
+        eligibility = "unavailable";
+        reason = waitsOnPerson(node);
         detail = { status: node.status };
       } else if (opts.pickup) {
         /**
@@ -1932,4 +1939,6 @@ interface IssueNode {
   assignee: string | null;
   /** Set on an open row where two devices disagree: one voided it while the other took or moved it. */
   voided_at: string | null;
+  /** Set while the ticket is on a flow. */
+  flow_id: string | null;
 }

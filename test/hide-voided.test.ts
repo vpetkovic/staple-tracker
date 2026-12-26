@@ -13,6 +13,7 @@ import { attentionList } from "../src/core/attention.js";
 import { catchupReport } from "../src/core/catchup.js";
 import { ticketConnections } from "../src/core/coordination/connections.js";
 import { listGroupedMilestoneRuns } from "../src/core/coordination/milestone-runs.js";
+import { criteriaMarks, markCriterion, ticketCriteriaMarks } from "../src/core/criterion-marks.js";
 import { openDb } from "../src/core/db.js";
 import { Hub } from "../src/core/hub.js";
 import { latestEventSeq, instructionChangesSince } from "../src/core/instructions.js";
@@ -240,6 +241,23 @@ describe("a ticket's context", () => {
     store.db.prepare("UPDATE issues SET created_at = ?, updated_at = ?").run(at, at);
     store.db.prepare("UPDATE events SET created_at = ?").run(at);
     expect(rollup(mistaken)).toBe(rollup(clean));
+  });
+
+  it("rests no criterion of its own on a voided ticket, a document or a file on one", () => {
+    const here = task("Here", { acceptanceCriteria: ["Done", "Written", "Filed"] });
+    const wrong = task("Wrong");
+    store.updateIssue(wrong.id, { status: "done" }, "bot");
+    store.putDocument(wrong.id, "report", "It works", { author: "bot" });
+    const file = store.attachFile(wrong.id, { filename: "proof.txt", bytes: Buffer.from("proof"), author: "bot" }).id;
+    const cites = [wrong.identifier, `${wrong.identifier}:report`, `attachment:${file}`];
+    cites.forEach((evidence, index) => markCriterion(store, here.id, index + 1, { verdict: "met", evidence: [evidence] }, "bot"));
+    expect(ticketCriteriaMarks(store, here.id)).toEqual({ met: 3, total: 3, unmet: [] });
+    voidedElsewhere(wrong.id);
+    expect(ticketCriteriaMarks(store, here.id)).toEqual({ met: 0, total: 3, unmet: [1, 2, 3] });
+    expect(criteriaMarks(store, store.getIssue(here.id))!.criteria.flatMap((criterion) => criterion.evidence.map((item) => item.status))).toEqual([null, null, null]);
+    for (const evidence of cites) {
+      expect(() => markCriterion(store, here.id, 1, { verdict: "met", evidence: [evidence] }, "bot"), evidence).toThrow(/was voided by Ada Person/);
+    }
   });
 
   it("plans around no voided blocker from outside", () => {

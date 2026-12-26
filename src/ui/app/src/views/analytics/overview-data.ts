@@ -229,8 +229,8 @@ function partsOf(counts: Readonly<Record<string, number>>, order: readonly strin
     .map(([id, value]) => ({ id, label: words(id), value }));
 }
 
-export const kindParts = (report: AnalyticsReport): SegmentPart[] => partsOf(report.delivery.byKind, KIND_ORDER, kindWords);
-export const priorityParts = (report: AnalyticsReport): SegmentPart[] => partsOf(report.delivery.byPriority, PRIORITY_ORDER, capital);
+export const kindParts = (report: Pick<AnalyticsReport, "delivery">): SegmentPart[] => partsOf(report.delivery.byKind, KIND_ORDER, kindWords);
+export const priorityParts = (report: Pick<AnalyticsReport, "delivery">): SegmentPart[] => partsOf(report.delivery.byPriority, PRIORITY_ORDER, capital);
 
 // ---------------------------------------------------------------- speed
 
@@ -323,7 +323,7 @@ const count = plural;
 const of = (caveat: Caveat) => (caveat.of !== null && caveat.of > 0 ? ` of ${caveat.of.toLocaleString("en-US")}` : "");
 
 /** The caveat as one plain sentence, for the widget it limits and for the method notes. */
-export function caveatSentence(caveat: Caveat, report: AnalyticsReport): string {
+export function caveatSentence(caveat: Caveat, report: Pick<AnalyticsReport, "definitions" | "scope">): string {
   const cap = report.definitions.attemptCapHours;
   switch (caveat.code) {
     case "no_model":

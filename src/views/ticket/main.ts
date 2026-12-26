@@ -23,12 +23,12 @@
  * proposes: Void calls the app-only `void_from_view`, with the reason as the person leaves it. A
  * voided ticket's card says who voided it and why, and offers Restore (`restore_from_view`).
  *
- * A card read with `retracted` also lists what was retracted on the ticket (`retracted.ts`), each
- * with Restore, the app-only `restore_document`: the person's, like the gate.
- *
  * Comments retracted on the ticket fold under Details: who retracted each, when and why, never
  * its text, since the card's answer reaches the agent. Restore calls the app-only
  * `restore_comment`, recorded under the person, and shows only while the experiment is on.
+ *
+ * A card read with `retracted` also lists the documents retracted on the ticket (`retracted.ts`),
+ * each with Restore, the app-only `restore_document`: the person's too.
  *
  * Under the facts the card lists the ticket's pull requests (`pull-requests.ts`): a parent's
  * with its descendants', a leaf's its own. A row asks the host to open the pull request.
@@ -53,7 +53,7 @@ import {
 } from "../shared/runtime.js";
 import { openInStaple } from "../shared/open-in-staple.js";
 import { pullRequestsSection } from "./pull-requests.js";
-import { retractedSection } from "./retracted.js";
+import { retractedDocumentsSection } from "./retracted.js";
 
 type Mark = "met" | "unmet" | "open";
 
@@ -111,7 +111,7 @@ interface Card {
   pullRequests?: unknown;
   /** Set on a voided record; absent from an older server's card. */
   voided?: { by: string | null; at: string; reason: string | null; root: string; scaffoldUndone?: string | null; restorable: boolean } | null;
-  /** What was retracted here, on a card read with `retracted`. Read defensively (retracted.ts). */
+  /** The documents retracted here, on a card read with `retracted`. Read defensively (retracted.ts). */
   retracted?: unknown;
   /** When the card was read; absent from an older server's card. */
   asOf?: string;
@@ -151,19 +151,18 @@ const APPROVE_TOOL = "approve_gate_from_view";
 const SEND_BACK_TOOL = "request_changes_from_view";
 const VOID_TOOL = "void_from_view";
 const RESTORE_TOOL = "restore_from_view";
-const RESTORE_DOCUMENT_TOOL = "restore_document";
 const RESTORE_COMMENT_TOOL = "restore_comment";
-type GateTool = typeof APPROVE_TOOL | typeof SEND_BACK_TOOL;
-type PersonTool = GateTool | typeof VOID_TOOL | typeof RESTORE_TOOL | typeof RESTORE_DOCUMENT_TOOL | typeof RESTORE_COMMENT_TOOL;
+const RESTORE_DOCUMENT_TOOL = "restore_document";
+type WriteTool = typeof APPROVE_TOOL | typeof SEND_BACK_TOOL | typeof VOID_TOOL | typeof RESTORE_TOOL | typeof RESTORE_COMMENT_TOOL | typeof RESTORE_DOCUMENT_TOOL;
 
-/** What each button is asking the host for, and what it is called when it does not go through. */
-const ASKING: Record<PersonTool, [asking: string, name: string]> = {
-  [APPROVE_TOOL]: ["Asking the host to approve the gate…", "Approve"],
-  [SEND_BACK_TOOL]: ["Asking the host to send it back…", "Request changes"],
-  [VOID_TOOL]: ["Asking the host to void it…", "Void"],
-  [RESTORE_TOOL]: ["Asking the host to restore it…", "Restore"],
-  [RESTORE_DOCUMENT_TOOL]: ["Asking the host to restore the document…", "Restore"],
-  [RESTORE_COMMENT_TOOL]: ["Asking the host to restore the comment…", "Restore"],
+/** What the card says while the host is asked, and what did not go through when it fails. */
+const WRITES: Record<WriteTool, { asking: string; name: string }> = {
+  [APPROVE_TOOL]: { asking: "Asking the host to approve the gate…", name: "Approve" },
+  [SEND_BACK_TOOL]: { asking: "Asking the host to send it back…", name: "Request changes" },
+  [VOID_TOOL]: { asking: "Asking the host to void it…", name: "Void" },
+  [RESTORE_TOOL]: { asking: "Asking the host to restore it…", name: "Restore" },
+  [RESTORE_COMMENT_TOOL]: { asking: "Asking the host to restore the comment…", name: "Restore" },
+  [RESTORE_DOCUMENT_TOOL]: { asking: "Asking the host to restore the document…", name: "Restore" },
 };
 
 /** `from the card`, `from the queue`: where a person decided, as the card says it. */
@@ -174,8 +173,8 @@ function viaWords(via: string | null | undefined): string | null {
 
 /** The person a view's write was recorded under, from the tool's answer: a gate decision's, or a restore's. */
 function decidedBy(result: CallToolResult): string | null {
-  const content = result.structuredContent as { decision?: { by?: unknown }; by?: unknown } | undefined;
-  const by = content?.decision?.by ?? content?.by;
+  const answer = result.structuredContent as { decision?: { by?: unknown }; by?: unknown } | undefined;
+  const by = answer?.decision?.by ?? answer?.by;
   return typeof by === "string" && by !== "" ? by : null;
 }
 
@@ -238,12 +237,26 @@ function rerender(host: ViewHost): void {
   if (lastShown) render(lastShown, host);
 }
 
-async function act(host: ViewHost, card: Card, tool: PersonTool, args: Record<string, unknown>, done: string): Promise<void> {
+/**
+ * A write's answer with the retracted documents the card on screen was read with: only
+ * `show_ticket` and `restore_document` list them, and no other write here changes one. Not when
+ * the answer is another ticket's card. A record restored from a void takes writes again.
+ */
+function keepingRetracted(result: CallToolResult, tool: WriteTool): CallToolResult {
+  const next = read(result);
+  const shown = lastShown;
+  if (next === null || shown === null || next.identifier !== shown.identifier || next.retracted !== undefined || !isRecord(shown.retracted)) return result;
+  const retracted = tool === RESTORE_TOOL ? { ...shown.retracted, restore: true } : shown.retracted;
+  return { ...result, structuredContent: { ...result.structuredContent, ticket: { ...next, retracted } } };
+}
+
+async function act(host: ViewHost, card: Card, tool: WriteTool, args: Record<string, unknown>, done: string): Promise<void> {
   state.busy = true;
-  state.note = ASKING[tool][0];
+  state.note = WRITES[tool].asking;
   state.noteTone = "info";
   rerender(host);
   try {
+    // A comment is named by its own id, not by the ticket it is on.
     const target = tool === RESTORE_COMMENT_TOOL ? {} : { ref: card.identifier };
     const result = await host.callTool(tool, { ...target, ...args, ...wsArgument(host) });
     if (result.isError) {
@@ -270,10 +283,10 @@ async function act(host: ViewHost, card: Card, tool: PersonTool, args: Record<st
       return;
     }
     state.stale = false;
-    host.show(result);
+    host.show(keepingRetracted(result, tool));
   } catch (error) {
     state.busy = false;
-    state.note = `${ASKING[tool][1]} did not go through: ${errorText(error)}`;
+    state.note = `${WRITES[tool].name} did not go through: ${errorText(error)}`;
     state.noteTone = "error";
     rerender(host);
   }
@@ -289,8 +302,8 @@ async function refresh(host: ViewHost, card: Card): Promise<void> {
     const { proposal } = card;
     const result = await host.callTool(proposal ? "void_issue" : "show_ticket", {
       ref: identifier,
+      ...(!proposal && card.retracted ? { retracted: true } : {}),
       ...(proposal ? { reason: state.reason?.trim() || proposal.reason } : {}),
-      ...(card.retracted ? { retracted: true } : {}),
       ...wsArgument(host),
     });
     state.refreshing = false;
@@ -557,7 +570,7 @@ function detailsSection(card: Card, host: ViewHost): HTMLElement | null {
 }
 
 /** Comments retracted on the ticket: folded, each with who, when and why, and Restore for the person. */
-function retractedCommentsSection(card: Card, host: ViewHost): HTMLElement | null {
+function retractedSection(card: Card, host: ViewHost): HTMLElement | null {
   const { total, latest: retracted } = card.comments?.retracted ?? { total: 0, latest: [] };
   if (total === 0) return null;
   const offered = card.actions.restoreComments === true && !state.stale;
@@ -567,7 +580,7 @@ function retractedCommentsSection(card: Card, host: ViewHost): HTMLElement | nul
     summary: [total === 1 ? "Retracted comment" : "Retracted comments", h("span", { class: "view-aside" }, total > retracted.length ? `the newest ${retracted.length} of ${total}` : String(total))],
     body: h(
       "ul",
-      { class: "view-more-body ticket-retracted-comments", "data-retracted": "" },
+      { class: "view-more-body ticket-retracted", "data-retracted": "" },
       ...retracted.map((comment) => {
         const restore = offered
           ? h("button", { class: "view-button", type: "button", "data-action": "restore-comment", "data-focus-key": `restore-${comment.id}`, "aria-label": `Restore ${comment.author}'s comment` }, "Restore")
@@ -581,7 +594,7 @@ function retractedCommentsSection(card: Card, host: ViewHost): HTMLElement | nul
           { "data-comment": comment.id },
           h(
             "div",
-            { class: "ticket-retracted-comment" },
+            { class: "ticket-retracted-text" },
             h("p", {}, `${comment.author}'s comment`, h("span", { class: "view-muted" }, ` · ${when(comment.at, host)}`)),
             h("p", { class: "view-muted" }, `Retracted by ${comment.retractedBy ?? "someone"} · ${when(comment.retractedAt, host)}${comment.reason ? `: ${comment.reason}` : ""}`),
           ),
@@ -647,12 +660,14 @@ function renderCard(card: Card, host: ViewHost): void {
           criteriaSection(card),
           pullRequestsSection(card, (url) => void openLink(host, url)),
           detailsSection(card, host),
-          retractedSection(card.retracted, {
+          retractedSection(card, host),
+          retractedDocumentsSection(card.retracted, {
             when: (iso) => when(iso, host),
             busy: state.busy || state.stale,
+            // Nothing on a voided record is written to until the record itself is restored.
+            offered: !card.voided,
             onRestore: (row) => void act(host, card, RESTORE_DOCUMENT_TOOL, { view: "ticket_card", key: row.key, base_revision: row.revision }, `Restored ${row.key}.`),
           }),
-          retractedCommentsSection(card, host),
         ),
       ),
       state.note || open.note

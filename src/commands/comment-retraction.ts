@@ -68,6 +68,7 @@ export function printRetracted(retracted: RetractedOutput): void {
   }
   console.log(`\nretracted documents:${retracted.documents.length === 0 ? " none" : ""}`);
   for (const doc of retracted.documents) {
-    console.log(`  document ${doc.key}@r${doc.revision}  [${doc.at.slice(0, 16)}] ${doc.by ?? "?"}: ${doc.reason ?? "no reason given"}`);
+    console.log(`  ${doc.key}@r${doc.revision}`);
+    console.log(`    retracted by ${doc.by ?? "?"} ${doc.at.slice(0, 16)}: ${doc.reason ?? "no reason recorded"}`);
   }
 }

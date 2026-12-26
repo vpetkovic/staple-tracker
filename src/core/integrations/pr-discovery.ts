@@ -105,7 +105,9 @@ export async function discoverPullRequests(deps: DiscoveryDependencies, refs?: r
     store.stmt("SELECT id, source FROM issues WHERE source IS NOT NULL").all().flatMap(row =>
       decodeSource(String(row.source))?.definition.kind === "outcome" ? linkedBefore.get(String(row.id)) ?? [] : []);
   const needsRefresh = (pr: LinkedPullRequest) => live(pr) ||
-    (pr.providerId === "github" && pr.state === "merged" && !pr.mergedAt && outcomes.includes(pr));
+    (pr.providerId === "github" && pr.state === "merged" && ((!pr.mergedAt && outcomes.includes(pr))
+      // Asked for by its ticket: the copy may be from before a merged one's checks were read.
+      || (refs !== undefined && (pr.checks === null || pr.checks.state === "pending"))));
   if (working.length === 0 && !outcomes.some(needsRefresh) && !issues.some((issue) => (linkedBefore.get(issue.id) ?? []).some(live)) && !drawnOnParents.some(live)) {
     report.note = refs ? "This ticket has no branch. Record one with staple branch <ref> <branch>." : null;
     return finish();

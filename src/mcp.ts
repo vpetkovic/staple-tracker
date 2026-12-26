@@ -25,14 +25,14 @@ import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } f
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
 import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS } from "./core/coordination/flow-gates.js";
-import { primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
+import { markAnyCriterion, primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
-import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } from "./core/coordination/verify.js";
+import { answerRefs, bulkAnswerSource, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
 import { visibleSql } from "./core/visibility.js";
 import { shownRun } from "./core/run-references.js";
-import { CRITERION_VERDICTS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
+import { CRITERION_VERDICTS, EVIDENCE_KINDS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -80,6 +80,7 @@ import {
   withAttemptResult,
 } from "./mcp-attempts.js";
 import { listConflicts, resolveConflict } from "./core/cloud/conflicts.js";
+import { registerFlowTools } from "./mcp-flows.js";
 import { LAB_KEY_PREFIX, flagStates, labFlag } from "./core/labs-registry.js";
 import { personOnlyRefusal } from "./core/settings-registry.js";
 import { localCloudStatus } from "./core/cloud/status.js";
@@ -104,7 +105,11 @@ import type { CrossBlockerState } from "./core/hub.js";
 import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
 import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
-import { attachHolderSession } from "./core/session-identity.js";
+import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
+import { evaluateStageGates } from "./core/stage-gates.js";
+import { flowDecides, throughFlow } from "./core/flow-guard.js";
+import { recordOutcome, type OutcomeRecorder } from "./core/flow-outcomes.js";
+import { flowRecordsField, recordFlowEvidence, recordFlowEvidenceInput } from "./mcp-flow-records.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
 import { unifiedWorkflowOn } from "./core/unified-workflow.js";
@@ -132,6 +137,7 @@ import type {
   Issue,
   IssueComment,
   RetractedComment,
+  RetractedOutput,
   IssueGate,
   IssueStatus,
   IssueTiming,
@@ -1241,25 +1247,21 @@ const retractedCommentShape = {
   retractionReason: z.string().nullable(),
 };
 type _RetractedCommentShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof retractedCommentShape>>>, Flat<RetractedComment>>>;
-/** The retracted documents of a ticket, as `staple show --retracted` lists them. */
-const retractedShape = {
-  documents: z.array(
-    z.object({
-      key: z.string(),
-      title: z.string().nullable(),
-      revision: z.number().int().describe("The revision that retracted it"),
-      by: z.string().nullable(),
-      at: z.string(),
-      reason: z.string().nullable(),
-      restores: z.number().int().nullable().describe("The revision a restore copies forward"),
-    }),
-  ),
+const retractedDocumentShape = {
+  key: z.string(),
+  title: z.string().nullable(),
+  revision: z.number().int().describe("The revision that retracted it"),
+  by: z.string().nullable(),
+  at: z.string(),
+  reason: z.string().nullable(),
+  restores: z.number().int().nullable().describe("The revision a restore copies forward"),
 };
 /** What `get_task retracted: true` adds, one list per type of retracted output. */
 const retractedOutputShape = {
   comments: z.array(z.object(retractedCommentShape)).describe("The newest retraction first"),
-  ...retractedShape,
+  documents: z.array(z.object(retractedDocumentShape)).describe("By key, without their text"),
 };
+type _RetractedDocumentShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<typeof retractedDocumentShape>>, RetractedOutput["documents"][number]>>;
 
 /** The trimmed row list_tasks returns — enough to choose a task, not the whole issue. */
 const taskSummaryShape = {
@@ -1346,6 +1348,24 @@ const instructionsField = {
     .describe(
       "Instruction documents that apply to this ticket, nearest first: its own, its parents' (nearest first), its milestone's, then the run's. On a key two sources share, the nearest wins (effective). Follow them for as long as you work the ticket.",
     ),
+};
+
+const flowVersionShape = { flowId: z.string(), name: z.string().nullable(), versionId: z.string(), number: z.number().nullable() };
+const flowPlaceShape = z.object({ ...flowVersionShape, stage: z.string(), stageName: z.string().nullable() });
+const flowSourceShape = z.object({ kind: z.string(), ref: z.string().nullable() });
+/** A ticket's place in its flow (`core/ticket-flow.ts`). Absent on a ticket that is on none. */
+const ticketFlowField = {
+  flow: flowPlaceShape.extend({
+    source: flowSourceShape.nullable(),
+    shadowed: z.array(z.object({ ...flowVersionShape, source: flowSourceShape })),
+    round: z.number(), cap: z.number().nullable(), capExtra: z.number(), stateVersion: z.number(),
+  }).optional().describe("Where the ticket is in the flow it is on: the pinned version, its stage and its round of the cap. Absent on a ticket that is on none"),
+  flowChanged: z.object({ from: z.object(flowVersionShape), to: z.object(flowVersionShape), source: flowSourceShape }).optional()
+    .describe("Another flow applies to the ticket now. It stays on `from` until a person moves it"),
+  flowMoved: z.object({ by: z.string(), at: z.string(), from: flowPlaceShape.nullable(), to: flowPlaceShape }).optional()
+    .describe("A person moved the ticket while you held it: work from `to`"),
+  floorChanged: z.object({ stage: z.string(), gates: z.array(z.object({ id: z.string(), label: z.string() })) }).optional()
+    .describe("The workspace asks for these gates at the ticket's stage beside the ones its version has. They hold for it too"),
 };
 
 /** One plan step (design/plan.md, "Plan steps"): derived, never claimed. */
@@ -1491,7 +1511,7 @@ const ticketCardShape = {
   assignee: z.string().nullable(),
   criteria: z
     .array(z.object({ text: z.string(), mark: z.enum(["met", "unmet", "open"]) }))
-    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are met once it is done"),
+    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are its criteria's marks once one was marked, and until then met once it is done"),
   ...gateFields,
   decision: z
     .object({
@@ -1575,9 +1595,9 @@ const ticketCardShape = {
     .nullable()
     .describe("Set on a voided record: a person declared it should never have existed. Do not work on it"),
   retracted: z
-    .object({ ...retractedShape, restore: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on") })
+    .object({ documents: retractedOutputShape.documents, restore: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on") })
     .optional()
-    .describe("The documents retracted on the ticket; only when asked for with retracted. Its comments are under comments.retracted"),
+    .describe("The documents retracted on the ticket; only when asked for with retracted. Its retracted comments are on comments.retracted"),
   asOf: z.string().describe("When the card was read: the snapshot time the card shows as its Refresh control"),
 };
 type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof ticketCardShape>>>, Published<TicketCard>>>;
@@ -1825,6 +1845,45 @@ server.registerTool(
     }),
 );
 
+/** An issue's criteria with their marks (`criterion-marks.ts`): a ticket's `criteriaMarks`, and the criteria half of a milestone's goal. */
+const criteriaMarksShape = {
+  criteria: z.array(
+    z.object({
+      position: z.number().describe("1-based"),
+      text: z.string(),
+      verdict: z.enum(CRITERION_VERDICTS).describe("What the mark is worth now; unknown unless one stands"),
+      marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
+      evidence: z.array(
+        z.object({
+          kind: z.enum(EVIDENCE_KINDS),
+          value: z.string(),
+          ref: z.string().nullable(),
+          document: z.string().nullable(),
+          target: z.string().optional().describe("The attachment id, or <ref>@<revision> for a revision"),
+          status: z.string().nullable(),
+          holds: z.boolean().describe("A ticket while done, a document or file while it exists, anything else always"),
+          problem: z.string().nullable(),
+          lapsed: z.boolean().describe("Does not hold now but did since the mark"),
+        }),
+      ),
+      note: z.string().nullable(),
+      markedBy: z.string().nullable(),
+      markedAt: z.string().nullable(),
+      runId: z.string().nullable(),
+      why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
+      criterionId: z.string().optional().describe("A milestone checkpoint's"),
+      waitingOn: z.array(z.string()).optional().describe("A milestone checkpoint's"),
+      toReverify: z.boolean().optional().describe("A milestone checkpoint's: a source it was judged against moved"),
+    }),
+  ),
+  counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
+  met: z.boolean().describe("Every criterion met"),
+  cleared: z
+    .array(z.object({ criterion: z.string(), verdict: z.enum(CRITERION_VERDICTS), markedBy: z.string(), markedAt: z.string(), reason: z.enum(["removed", "superseded"]) }))
+    .optional()
+    .describe("Marks that count for nothing: judged while another device removed the criterion, or replaced by a later one"),
+};
+
 server.registerTool(
   "get_task",
   {
@@ -1840,11 +1899,12 @@ server.registerTool(
       retracted: z
         .boolean()
         .optional()
-        .describe("Add `retracted`: the comments and documents retracted on this issue, with who, when and why. Somebody took them back as mistaken: never act on them"),
+        .describe("Add `retracted`: what was retracted on this issue, with who, when and why. Somebody took it back as mistaken: never act on it"),
       run_id: z
         .string()
         .optional()
         .describe("A run (full id or 8+ character prefix): its own instructions are added to `instructions`, last. continue_run's take already carries them"),
+      records_before: z.number().int().positive().optional().describe("Read the page of flowRecords before this one: its flowRecords.page.before"),
       ws: wsSchema,
     },
     outputSchema: {
@@ -1879,6 +1939,12 @@ server.registerTool(
         .array(z.object(attachmentMetaShape))
         .describe("Files on this issue. Metadata only; the bytes are a separate call."),
       ...instructionsField,
+      ...ticketFlowField,
+      ...flowRecordsField,
+      criteriaMarks: z
+        .object(criteriaMarksShape)
+        .optional()
+        .describe("The acceptance criteria with their marks (mark_criterion). Absent while none was marked, and on a milestone, whose goal get_milestone carries"),
       crossBlockers: z
         .array(z.object(crossBlockerShape))
         .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),
@@ -1926,13 +1992,14 @@ server.registerTool(
     },
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, include_documents, retracted, run_id, ws }) =>
+  ({ ref, include_documents, retracted, run_id, records_before, ws }) =>
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);
       const context = store.context(ref, {
         includeDocuments: include_documents,
         runId: run_id === undefined ? null : store.runs().get(run_id).id,
+        recordsBefore: records_before,
       });
       return {
         ...context,
@@ -2220,11 +2287,58 @@ server.registerTool(
 server.registerTool(
   "check_flow_gate",
   {
-    description: "Check coordination gate blocks for a ticket or milestone. Defaults to all three blocks.",
+    description:
+      "Check coordination gate blocks for a ticket or milestone. Defaults to all three blocks. For a claimed ticket that is on a flow, without blocks, the answer also carries `stage`: every gate to leave the stage it is in, each met, missing or unverifiable with a message saying what to do, and the facts it was judged from. Only met opens a gate. This reads what is held here: a pull request's saved copy past 10 minutes is unverifiable.",
     inputSchema: { ref: refSchema, blocks: z.array(z.enum(COORDINATION_FLOW_GATE_BLOCKS)).min(1).optional(), ws: wsSchema },
     annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, blocks, ws }) => runAsync(() => checkCoordinationFlowGates(storeFor(ws), ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS)),
+  ({ ref, blocks, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    const checked = await checkCoordinationFlowGates(store, ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS);
+    // What the stage's own coordination gates read was loaded for the ones above.
+    const stage = blocks ? null : evaluateStageGates(store, store.getIssue(ref).id);
+    return { ...checked, ...(stage ? { stage } : {}) };
+  }),
+);
+
+server.registerTool(
+  "record_flow_evidence",
+  {
+    description:
+      "Record a review of a ticket's work, a check that was run on it, or how a review's finding was answered. Anyone may, not only the ticket's holder: a reviewer records its own review. Records are never changed; to answer a finding differently, record it again. Each is stamped with the harness session and program this server runs in, hashed, as its environment reports them. That is a guard against accidental self-review, not proof: a review written by a sub-agent carries its parent's stamp, so it does not count as an independent one, and one with no known session is unverified. Returns the record with its id, which a finding names as review. get_task lists them under flowRecords. This is separate from filing a ticket for a finding (create_task with found_in).",
+    inputSchema: { ref: refSchema, ...recordFlowEvidenceInput, actor: actorSchema, ws: wsSchema },
+    annotations: { title: "Record flow evidence", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, actor, ws, ...input }) =>
+    run(() => recordFlowEvidence(storeFor(ws), ref, input, requireActor(actor), server.server.getClientVersion()?.name)),
+);
+
+/** What this server knows of whoever calls it, for a write that carries an outcome. Never a person's decision. */
+const recorderFor = (store: WorkspaceStore, actor: string): OutcomeRecorder => ({
+  actor, stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }),
+  operations: () => new IntegrationOperations(store, { workspaces: () => { try { return hubWorkspaces(storeFor); } catch { return [{ slug: store.slug, store }]; } } }),
+});
+
+server.registerTool(
+  "record_flow_outcome",
+  {
+    description:
+      "Record what came of the stage a ticket is in on its flow, which is how it leaves that stage. Only the ticket's holder may, at a stage where an agent works, checks or reviews; a stage that waits on a person is a person's, and always refused here. outcome is one the stage has (pass, changes, fail, needs_info, escalate, merged, or the flow's own name for one). An outcome that sends the work on is held to every gate of the stage: while one is not met the call is refused with validation, detail.gates says what to do for each, and the ticket stays where it is. Do that, then record it again. One that sends the work back needs a current worklog alone. Returns the path taken and where the ticket is now: its stage, its round of the cap, its status and whether you still hold it, which you do unless it finished or waits on somebody. check_flow_gate reads the gates without recording anything.",
+    inputSchema: {
+      ref: refSchema,
+      outcome: z.string().describe("The outcome's name in the flow, or its kind"),
+      note: z.string().optional().describe("What the next one on the ticket has to know. Kept with the outcome and as a comment"),
+      state_version: z.number().int().nonnegative().optional().describe("The ticket's flow.stateVersion as you read it. Refused with conflict when it moved since"),
+      actor: actorSchema, ws: wsSchema,
+    },
+    annotations: { title: "Record flow outcome", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, outcome, note, state_version, actor, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    const { issue, outcome: recorded } = await recordOutcome(store, ref, { outcome, note, stateVersion: state_version }, recorderFor(store, requireActor(actor)));
+    notifyHubIfResolved(store, ref, issue.status);
+    return recorded;
+  }),
 );
 
 server.registerTool(
@@ -2241,7 +2355,7 @@ server.registerTool(
   "update_task",
   {
     description:
-      "Patch an issue. Guards: in_progress needs an assignee and zero unresolved blockers; unblock_owner/unblock_action only with status blocked, and together: both non-blank (a missing, null or blank half is refused with validation; the descriptor clears when the ticket leaves blocked); pass expected_status_version for optimistic concurrency. Optional comment lands in the same transaction. When scope changes, edit the ticket rather than recreating it: acceptance_criteria replaces the criteria whole, or remove_criteria (1-based positions) then add_criteria edit them in place (criteriaChange {from, to, changed, marks} says what changed; a milestone criterion's met/unmet mark follows its words, and marks.cleared names any the change removed); parent moves the ticket and its subtree under another parent, or to the top level with null (parentChange {from, to, changed}); a loop, the depth cap, an idea and the tree of a pending gate are refused. The claim holder moving its ticket out of active work (except to a cancelled status) is refused with validation until its worklog is current (checkpoint). After you hand a ticket on for review (in_review), show_ticket shows the person what waits on them.",
+      "Patch an issue. Guards: in_progress needs an assignee and zero unresolved blockers; unblock_owner/unblock_action only with status blocked, and together: both non-blank (a missing, null or blank half is refused with validation; the descriptor clears when the ticket leaves blocked); pass expected_status_version for optimistic concurrency. Optional comment lands in the same transaction. When scope changes, edit the ticket rather than recreating it: acceptance_criteria replaces the criteria whole, or remove_criteria (1-based positions) then add_criteria edit them in place (criteriaChange {from, to, changed, marks} says what changed; a milestone criterion's met/unmet mark follows its words, and marks.cleared names any the change removed); parent moves the ticket and its subtree under another parent, or to the top level with null (parentChange {from, to, changed}); a loop, the depth cap, an idea and the tree of a pending gate are refused. The claim holder moving its ticket out of active work (except to a cancelled status) is refused with validation until its worklog is current (checkpoint). On a ticket that is on a flow, a review, done or cancelled status is recorded as the one outcome that takes the work there (flowOutcome), or refused naming the outcomes there are: use record_flow_outcome. One that waits on a person, or is blocked at its round cap, takes no status from an agent. After you hand a ticket on for review (in_review), show_ticket shows the person what waits on them.",
     inputSchema: {
       ref: refSchema,
       title: z.string().optional(),
@@ -2297,15 +2411,19 @@ server.registerTool(
     try {
       const actor = requireActor(input.actor);
       const store = storeFor(input.ws);
-      assertHandoffStatus(store, input.ref, input.status, actor);
-      if (input.status && store.categoryOf(input.status) === "done") await primeReviewContext(store, input.ref);
-      const { issue: updated, criteriaChange, parentChange } = store.updateIssueResult(
+      const change = {
+        ref: input.ref, status: input.status, unblocks: input.unblock_owner !== undefined || input.unblock_action !== undefined, note: input.comment, behindReason: input.behind_reason,
+      };
+      if (!flowDecides(store, change, { actor })) {
+        assertHandoffStatus(store, input.ref, input.status, actor);
+        if (input.status && store.categoryOf(input.status) === "done") await primeReviewContext(store, input.ref);
+      }
+      const { written: { issue: updated, criteriaChange, parentChange }, outcome } = await throughFlow(store, change, recorderFor(store, actor), (flow) => store.updateIssueResult(
         input.ref,
         {
           title: input.title,
           description: input.description,
           status: input.status,
-          ...await checkCompletion(store, input.ref, input.status, input.behind_reason),
           kind: input.kind,
           parent: input.parent,
           priority: input.priority,
@@ -2321,13 +2439,16 @@ server.registerTool(
           estimatedSeconds: input.estimate_seconds,
           expectedStatusVersion: input.expected_status_version,
           comment: input.comment,
+          ...flow.patch,
         },
         actor,
         attemptOptionsFromInput(input, server.server.getClientVersion()?.name),
-      );
+        flow.internal,
+      ));
       notifyHubIfResolved(store, input.ref, input.status);
       return ok(withAttemptResult(store, {
         ...updated,
+        ...(outcome ? { flowOutcome: outcome } : {}),
         ...(criteriaChange === null ? {} : { criteriaChange }),
         ...(parentChange === null ? {} : { parentChange }),
       }));
@@ -2551,6 +2672,7 @@ server.registerTool(
         stealIfIdleSeconds: steal_if_idle_seconds,
         override, overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt, server.server.getClientVersion()?.name),
+        stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }),
       });
       // A re-claim follows too: another conversation may be resuming the work, and a retry in
       // this one finds the item held and adds nothing.
@@ -4332,35 +4454,7 @@ const milestoneProgressShape = {
 /** The goal check (`milestone-goal.ts`): each criterion's verdict with its evidence, and the pace. */
 const milestoneGoalShape = z
   .object({
-    criteria: z.array(
-      z.object({
-        position: z.number().describe("1-based"),
-        criterionId: z.string().optional(),
-        waitingOn: z.array(z.string()).optional(),
-        text: z.string(),
-        verdict: z.enum(CRITERION_VERDICTS).describe("What the check makes of it now; unknown unless a mark stands"),
-        marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
-        evidence: z.array(
-          z.object({
-            kind: z.enum(["ticket", "document", "text"]),
-            value: z.string(),
-            ref: z.string().nullable(),
-            document: z.string().nullable(),
-            status: z.string().nullable(),
-            holds: z.boolean().describe("Text always; a ticket while done; a document while it exists"),
-            problem: z.string().nullable(),
-            lapsed: z.boolean().describe("Does not hold now but did since the mark (why says no longer holds); false for evidence that never held (does not hold yet)"),
-          }),
-        ),
-        note: z.string().nullable(),
-        markedBy: z.string().nullable(),
-        markedAt: z.string().nullable(),
-        runId: z.string().nullable(),
-        why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
-      }),
-    ),
-    counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
-    met: z.boolean().describe("Every criterion met; true with none"),
+    ...criteriaMarksShape,
     pace: z.object({
       targetDate: z.string().nullable(),
       daysToTarget: z.number().nullable(),
@@ -4605,6 +4699,39 @@ server.registerTool(
         { ...snapshot, verdict, evidence: evidence ?? [], note: note ?? null, followUp: follow_up ?? null, run: run_id ?? null },
         who,
       ));
+    }),
+);
+
+server.registerTool(
+  "mark_criterion",
+  {
+    description:
+      "Judge one acceptance criterion of any issue: verdict met, unmet or unknown, with evidence. The tracker records your verdict and decides at each read what it is still worth: unmarked or reworded since is unknown, and a met criterion whose cited ticket is not done (or cited document or file is gone) reads unknown until it is. met needs at least one piece of evidence. Marking again replaces the mark; a mark follows its words when the criteria are edited (update_task). It replicates to every device; two devices judging the same criterion at once are a preserved conflict (conflict_list / conflict_resolve). On a milestone it is mark_milestone_criterion, which can also file a follow-up. Same payload as `staple criteria <ref> --mark N met --json`.",
+    inputSchema: {
+      ref: refSchema,
+      position: z.number().int().min(1).describe("The criterion's 1-based number in acceptanceCriteria"),
+      verdict: z.enum(CRITERION_VERDICTS),
+      evidence: z
+        .array(z.string())
+        .optional()
+        .describe("Each a ticket (ABC-12, counts while done), a document (ABC-12:plan), a file (attachment:<id>), an https URL (a CI run) or free text"),
+      note: z.string().optional(),
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      identifier: z.string(),
+      acceptanceCriteria: z.array(z.string()),
+      criteriaMarks: z.object(criteriaMarksShape),
+    },
+    annotations: { title: "Mark criterion", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ref, position, verdict, evidence, note, actor, ws }) =>
+    runAsync(async () => {
+      const store = storeFor(ws);
+      const criteriaMarks = await markAnyCriterion(store, ref, position, { verdict, evidence: evidence ?? [], note: note ?? null }, requireActor(actor));
+      const { identifier, acceptanceCriteria } = store.getIssue(ref);
+      return { identifier, acceptanceCriteria: acceptanceCriteria ?? [], criteriaMarks };
     }),
 );
 
@@ -5801,7 +5928,7 @@ server.registerTool(
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store);
-      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null }));
+      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null, stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }) }));
     }),
 );
 
@@ -6166,7 +6293,7 @@ server.registerTool(
       "Show one ticket to the person in the thread: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer, estimate against time spent, and a link to it in the web UI. In a host with MCP Apps it renders as the ticket card, with the decision beside the criteria and the snapshot time as a Refresh button; its Approve and Request changes buttons (shown while a gate is pending) are the person's: the host asks them first and the decision is recorded under their name, not yours, marked as from the card. To decide a gate yourself, call approve_task or request_changes. Any other host gets the same facts as text. Display only. Call it once right after you claim a ticket with the CLI (staple checkout); do not follow checkout_task with it, since that claim already drew this card. Call it when work waits on the person (a ticket you hand on for review, a parent you gate), and when a person asks to see a ticket. Not for reading a ticket yourself: get_task has the full context.",
     inputSchema: {
       ref: refSchema,
-      retracted: z.boolean().optional().describe("true: the card also lists what was retracted on the ticket, with a Restore button for the person"),
+      retracted: z.boolean().optional().describe("true: the card also lists the documents retracted on the ticket, each with a Restore button for the person"),
       ws: wsSchema,
     },
     outputSchema: { ticket: z.object(ticketCardShape) },
@@ -6574,6 +6701,7 @@ registerBudgetTools(server, { run });
 registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
 registerThreadSnapshotTools(server, { storeFor, wsSchema, fail, destinationsShape: openDestinationsShape });
 registerPlanViewActions(server, { storeFor, wsSchema, refSchema, run, runTracked });
+registerFlowTools(server, { storeFor, requireActor, run, wsSchema, actorSchema });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

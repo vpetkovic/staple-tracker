@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { openDb } from "../src/core/db.js";
+import { criteriaMarks, markCriterion } from "../src/core/criterion-marks.js";
 import { Hub } from "../src/core/hub.js";
 import type { PlanPatch } from "../src/core/plan-sections.js";
 import { scaffoldOriginId, scaffoldTaskId } from "../src/core/plan-provenance.js";
@@ -303,6 +304,19 @@ describe("what stays", () => {
     expect(store.getIssue(again).acceptanceCriteria).toEqual(PLAN.acceptance);
   });
 
+  it("takes the marks on the criteria it clears with them, so the next scaffold's are unmarked", () => {
+    const id = shaped();
+    scaffold(id);
+    const { identifier } = store.getIssue(id);
+    markCriterion(store, id, 1, { verdict: "met", evidence: ["Seen in the demo"] }, VP);
+    expect(criteriaMarks(store, store.getIssue(id))?.met).toBe(true);
+    expect(preview(id).removes).toEqual([`${identifier} loses the plan document and acceptance criteria the scaffold wrote, with the marks on them`]);
+    undo(id);
+    scaffold(id);
+    expect(store.getIssue(id).acceptanceCriteria).toEqual(PLAN.acceptance);
+    expect(criteriaMarks(store, store.getIssue(id))).toBeNull();
+  });
+
   it("keeps a plan document a person made an instruction", () => {
     const id = shaped();
     scaffold(id);
@@ -452,6 +466,17 @@ describe("what refuses it", () => {
     // As a merge leaves it: the void, and the status somebody else set meanwhile.
     store.db.prepare("UPDATE issues SET status = 'todo', cancelled_at = NULL WHERE id = ?").run(first!.id);
     expect(problemsOf(id)).toEqual({ [first!.identifier]: "was voided on one device and worked on on another (staple doctor says how to settle it)" });
+  });
+
+  it("names an epic somebody worked through a flow, which an idea has no place in", () => {
+    const id = shaped();
+    scaffold(id);
+    const { identifier } = store.getIssue(id);
+    store.db.prepare("UPDATE issues SET flow_id = 'review-twice' WHERE id = ?").run(id);
+    expect(problemsOf(id)).toEqual({ [identifier]: "was worked through a flow, and an idea follows none" });
+    // One that stays an epic keeps its place.
+    store.db.prepare("UPDATE issues SET scaffold_promoted = NULL WHERE id = ?").run(id);
+    expect(preview(id).blockers).toEqual([]);
   });
 
   it("names a hold on pickup, and an idea number that is not the epic's alone", () => {
