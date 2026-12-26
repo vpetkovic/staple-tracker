@@ -124,8 +124,9 @@ try {
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
   // Agent flows added flow_read and flow_write: 130.
   // Reviews, checks and findings add record_flow_evidence: 131.
-  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 133.
-  assert(tools.tools.length === 133, `tools/list exposes ${tools.tools.length} tools`);
+  // Recording what came of a stage adds record_flow_outcome: 132.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 134.
+  assert(tools.tools.length === 134, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -1028,7 +1029,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 133,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 134,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1082,8 +1083,9 @@ try {
   // Taking a document back adds revert_document, retract_document and restore_document, 116.
   // The two flow tools read and write one workspace's flows, 118.
   // Reviews, checks and findings add record_flow_evidence, 119.
-  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 121.
-  assert(wsTargetable.length === 121, `121 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // Recording what came of a stage adds record_flow_outcome, 120.
+  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 122.
+  assert(wsTargetable.length === 122, `122 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1347,6 +1349,7 @@ try {
         "record_attempt_event",
         // A review, a check or an answer to a finding names who recorded it.
         "record_flow_evidence",
+        "record_flow_outcome",
         "relate",
         "release_task",
         // Removing a file records who removed it. Export writes a path and takes no actor.

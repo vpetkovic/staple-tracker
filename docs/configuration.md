@@ -156,6 +156,7 @@ syncs it sees the same value.
 | `flows.byKind` | a JSON object of task types and flow ids | `{}` | The flow each task type follows, `{"bug":"<flow id>"}`. Removing a task type removes its entry |
 | `flows.floor` | a JSON object of stage kinds and gates | `{}` | The [gates](cli.md#the-gates-of-a-stage) every stage of a kind must have, `{"review":["independent-review"]}`. `worklog-current` is always one at `agent`, `check` and `review` |
 | `flows.unverifiedSessions` | `refuse`, `allow` | `refuse` | Whether an independent review counts when no agent session is known to have written it |
+| `flows.defaultsForNew` | a JSON object of `roundCap`, `escalationOwner`, `merge` and `independence` | `{}` | What a copy of Staple's own [flow](cli.md#leave-a-stage) starts with. A copy of any other flow only takes an escalation owner it lacks |
 | `flows.publishers` | a JSON list of names | `[]` | Who may publish a flow. Empty: every person. An agent never can |
 | `flows.agentProposals` | `true`, `false` | `true` | Whether agents may write flow drafts and proposals |
 | `filters.saved` | a JSON list of `{"name", "address"}` | `[]` | The web UI's [saved filters](web-ui.md#3-tasks-the-whole-tree), saved, renamed and deleted from its command palette. Each address is the query string the page writes for a view, its filters and its search, such as `?view=tasks&status=in_review`, at most 2000 characters, and never carries the workspace, an open ticket or a token. A name is one line of at most 80 characters, used once ignoring case, and a workspace keeps at most 50 |

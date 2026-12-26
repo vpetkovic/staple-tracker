@@ -50,6 +50,8 @@ import { mappingProblem } from "./integrations/mapping-format.js";
 import { DEFAULT_DISCOVERY_PATHS, discoveryPathsProblem } from "./plan-discovery-paths.js";
 import { COST_MODEL_KEYS, DEFAULT_COST_MODEL, costModelPartProblem, type CostModelPart } from "./analytics/cost-model.js";
 import { savedFiltersProblem } from "./saved-filters.js";
+import { isReadable } from "./flows/fields.js";
+import { FLOW_FIELDS, REVIEWER_INDEPENDENCE } from "./flows/registry.js";
 import { STAPLE_DEFAULT_FLOW_ID } from "./flows/staple-default.js";
 import { OPEN_DESTINATIONS, tailnetUrlProblem, type OpenDestinationPreference } from "./ui-destinations.js";
 import { LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labFlagIdFromKey, labFlagKey, labFlagsFor, labsEnvironment, onLabFlagRegistered, type LabFlagDefinition } from "./labs-registry.js";
@@ -270,6 +272,7 @@ export const FLOWS_PUBLISHERS = "flows.publishers";
 export const FLOWS_AGENT_PROPOSALS = "flows.agentProposals";
 export const FLOWS_FLOOR = "flows.floor";
 export const FLOWS_UNVERIFIED_SESSIONS = "flows.unverifiedSessions";
+export const FLOWS_DEFAULTS_FOR_NEW = "flows.defaultsForNew";
 
 const isName = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
 
@@ -285,6 +288,27 @@ function publishersProblem(value: unknown): string | null {
 function floorProblem(value: unknown): string | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((gates) => Array.isArray(gates) && gates.every(isName))
     ? null : "must list the gates each kind of stage has to have";
+}
+
+/** What a new flow starts with (`flows.defaultsForNew`): settings of the flow, and how far apart its reviewers are from the work. */
+export interface NewFlowDefaults {
+  readonly roundCap?: number;
+  readonly escalationOwner?: string;
+  readonly merge?: string;
+  readonly independence?: string;
+}
+
+function newFlowProblem(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return "must be an object of the settings a new flow starts with";
+  const fields = [...FLOW_FIELDS, REVIEWER_INDEPENDENCE];
+  for (const [key, held] of Object.entries(value)) {
+    const field = fields.find((each) => each.key === key);
+    if (!field) return `has no "${key}". It takes ${fields.map((each) => each.key).join(", ")}`;
+    if (!isReadable(field, held) || (field.type === "integer" && ((held as number) < field.min || (held as number) > field.max))) {
+      return `cannot start a flow with ${key} ${JSON.stringify(held)}${field.type === "select" ? `. It is one of ${field.options.map((option) => option.value).join(", ")}` : field.type === "integer" ? `. It is ${field.min} to ${field.max}` : ""}`;
+    }
+  }
+  return null;
 }
 
 export const BROWSER_PREFERENCES = ["auto", "always", "never"] as const;
@@ -584,6 +608,17 @@ const definitions: SettingDefinition[] = [
     sensitivity: "normal",
     personOnly: true,
     ui: { label: "Reviews from an unknown session", description: "Whether an independent review counts when no harness says which session wrote it. Allowed, it is labelled as unverified.", control: "select", order: 21 },
+  },
+  {
+    key: FLOWS_DEFAULTS_FOR_NEW,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "json", validate: newFlowProblem, hint: 'a JSON object, such as {"roundCap":3,"escalationOwner":"sam","merge":"person","independence":"session"}' },
+    default: Object.freeze({}),
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "New flows start with", description: "The round cap, who a ticket waits on there, who merges, and how independent reviewers are, in a copy of Staple's own flow. Any other copy keeps what it copied, and gets only the name it lacks.", control: "text", order: 15 },
   },
   {
     key: FLOWS_PUBLISHERS,

@@ -92,6 +92,7 @@ describe("the registered set", () => {
       "flows.byKind",
       "flows.floor",
       "flows.unverifiedSessions",
+      "flows.defaultsForNew",
       "flows.publishers",
       "flows.agentProposals",
       // The Analytics cost model (STA-575): five parts, edited on the ROI page.
