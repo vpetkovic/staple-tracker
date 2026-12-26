@@ -314,6 +314,8 @@ const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
   "/api/timing/quality": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/calibration": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/analytics": { kind: "silent", why: FIGURES, ask: () => "" },
+  "/api/analytics/wrapped": { kind: "silent", why: FIGURES, ask: () => `year=${new Date().getUTCFullYear()}` },
+  "/api/analytics/wrapped/years": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/analytics/roi": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/analytics/roi/tickets": { kind: "silent", why: "the finished tickets behind a figure: no mistake is finished", ask: () => "roleId=engineer&lens=measured" },
   "/api/usage": { kind: "silent", why: "the tickets agents ran on: a mistake nobody started has none", ask: () => "" },

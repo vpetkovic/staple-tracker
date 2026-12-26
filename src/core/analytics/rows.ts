@@ -22,9 +22,10 @@
  *
  * ## Voided records
  *
- * Left out with everything of theirs: the ticket (no cancelled one either), its attempts, and what
- * was written on it (`visibility.ts`). A hub opens other workspaces' databases without migrating
- * them, and one an older build last opened has no voided record to leave out.
+ * Left out with everything of theirs: the ticket (no cancelled one either), its attempts, its gate,
+ * its landing in a run, and what was written on it (`visibility.ts`). A milestone is never voided.
+ * A hub opens other workspaces' databases without migrating them, and one an older build last
+ * opened has no voided record to leave out.
  */
 import type { DatabaseSync } from "node:sqlite";
 import type { StatusCategory } from "../types.js";
@@ -233,12 +234,12 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
      GROUP BY i.id ORDER BY i.identifier`).all() as Array<Omit<AnalyticsMilestone, "verifiedAt"> & { marks: string }>;
   const runs = db.prepare(`
     SELECT r.id, r.started_at AS startedAt, COALESCE(r.ended_at, MAX(t.recorded_at)) AS endedAt,
-           json_group_array(t.recorded_at) FILTER (WHERE t.outcome = 'done' AND t.recorded_at IS NOT NULL) AS landings
+           json_group_array(t.recorded_at) FILTER (WHERE t.outcome = 'done' AND t.recorded_at IS NOT NULL AND ${standing("t.issue_id")}) AS landings
       FROM runs r LEFT JOIN run_tickets t ON t.run_id = r.id
      GROUP BY r.id ORDER BY r.started_at, r.id`).all() as Array<Omit<AnalyticsRun, "landedAt"> & { landings: string }>;
   const gates = db.prepare(`
     SELECT gate_resolved_at AS resolvedAt, gate_resolved_by AS resolver
-      FROM issues WHERE gate_resolved_at IS NOT NULL ORDER BY gate_resolved_at, id`).all() as Array<{ resolvedAt: string; resolver: string | null }>;
+      FROM issues WHERE gate_resolved_at IS NOT NULL AND ${visibleSql(db)} ORDER BY gate_resolved_at, id`).all() as Array<{ resolvedAt: string; resolver: string | null }>;
   return {
     slug: workspace.slug, prefix: workspace.prefix, issues, attempts, record,
     milestones: milestones.map(({ marks, ...row }) => ({ ...row, verifiedAt: JSON.parse(marks) as string[] })),

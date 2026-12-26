@@ -411,7 +411,11 @@ describe("analytics", () => {
       const { asOf: _asOf, ...rest } = readAnalytics({ kind: "workspace", sources, refs: [] }, { now: new Date().toISOString().slice(0, 10) + "T23:59:59.000Z", tz: "UTC" } as never);
       return rest;
     };
-    worked("Right");
+    const right = worked("Right");
+    store.db.prepare("INSERT INTO runs (id, actor, scope_kind, scope_key, state, started_at, updated_at, ended_at) VALUES ('run', 'bot', 'queue', 'queue', 'ended', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')").run();
+    const landed = (issue: { id: string; identifier: string }, seq: number) =>
+      store.db.prepare("INSERT INTO run_tickets (run_id, seq, issue_id, identifier, taken_at, outcome, recorded_at) VALUES ('run', ?, ?, ?, '2026-12-01T00:00:00.000Z', 'done', '2026-12-01T00:00:00.000Z')").run(seq, issue.id, issue.identifier);
+    landed(right, 1);
     store.updateIssue(task("Decided against").id, { status: "cancelled" }, "agent");
     const clean = { rows: readWorkspaceRows(store.db, ref), report: report() };
     expect(clean.rows.issues.filter((issue) => issue.category === "cancelled")).toHaveLength(1);
@@ -421,6 +425,10 @@ describe("analytics", () => {
     store.putDocument(wrong.id, "report", "misleading", { author: "bot" });
     store.attachFile(wrong.id, { filename: "wrong.txt", bytes: Buffer.from("wrong"), author: "bot" });
     const planned = idea("Wrong idea");
+    // What a year in review reads beside them: the gates a person settled, and what a run landed.
+    store.db.prepare("UPDATE issues SET gate_state = 'approved', gate_resolved_at = '2026-12-01T00:00:00.000Z', gate_resolved_by = ? WHERE id = ?").run(VP, wrong.id);
+    landed(wrong, 2);
+    expect(readWorkspaceRows(store.db, ref)).toMatchObject({ gates: [{ resolver: VP }], runs: [{ landedAt: ["2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z"] }] });
     expect(readWorkspaceRows(store.db, ref).attempts).toHaveLength(2);
     expect(report()).not.toEqual(clean.report);
     voidedElsewhere(wrong.id);
@@ -434,7 +442,7 @@ describe("analytics", () => {
     const before = readWorkspaceRows(store.db, { slug: "test", prefix: "TST" });
     const old = openDb(":memory:");
     // The same rows in the shape they had before a record could be voided.
-    for (const table of ["issues", "workspace_statuses", "attempts", "attempt_transitions", "comments", "documents", "document_revisions", "attachments", "sync_conflicts"]) {
+    for (const table of ["issues", "workspace_statuses", "attempts", "attempt_transitions", "comments", "documents", "document_revisions", "attachments", "sync_conflicts", "milestone_meta", "milestone_criterion_marks", "runs", "run_tickets"]) {
       const columns = (store.db.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as Array<{ name: string }>).map((column) => column.name).filter((name) => !/^void|^retract/.test(name));
       const rows = store.db.prepare(`SELECT ${columns.join(", ")} FROM ${table}`).all() as Array<Record<string, never>>;
       old.exec(`CREATE TABLE ${table} (${columns.join(", ")})`);
