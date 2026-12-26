@@ -1284,6 +1284,11 @@ Workspace
   flow [list|show|versions|diff|moves] ...    the process agents follow on a ticket: every flow,
               one of them, or the one a ticket follows (staple flow --help)
   flow gates <ref>    what a ticket on a flow still needs to leave its stage
+  flow record <ref> <outcome> [-m TEXT] [--person [--allow-round]]
+              what came of the stage it is in, held to its gates; at a stage that
+              waits on a person, their decision
+  flow allow-round <ref> [-m TEXT] --person
+              one more round for a ticket at its flow's cap
   flow duplicate|draft|discard|propose <flow> ...
               write a draft, or propose a version for a person to publish
   flow publish|restore|adopt|dismiss|scope|remove <flow> ... --person
