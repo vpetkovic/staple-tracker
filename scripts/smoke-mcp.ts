@@ -134,7 +134,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 48 &&
+    readOnly.length === 49 &&
       [
         "integration_read",
         "inbox",
@@ -214,7 +214,7 @@ try {
         // Agent flows: every read of them.
         "flow_read",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 48 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 49 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
