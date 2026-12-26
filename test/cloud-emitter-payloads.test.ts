@@ -37,6 +37,9 @@ import { writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { recordVerdict } from "../src/core/source-verdicts.js";
+import {
+  addFlowProposal, addFlowRecord, addFlowVersion, addStageEntry, createFlow, decideFlowProposal, setTicketFlow, updateFlow,
+} from "../src/core/flow-store.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
 import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
@@ -160,6 +163,24 @@ function exerciseTheSeam(store: WorkspaceStore): void {
     kind: "verify",
     number: 1,
     evidence: ["https://ci.example.com/runs/1"],
+  }, actor);
+
+  // Agent flows (protocol 7): each of the five entities, and a ticket's place in its flow.
+  const stored = '{"fields":{},"name":"Build","schema":1,"stages":[]}';
+  const flow = createFlow(store, { scope: { kind: "issue", id: epic.id } }, actor);
+  const version = addFlowVersion(store, { flowId: flow.id, stored, note: "first" }, actor);
+  updateFlow(store, flow.id, { headVersionId: version.versionId }, actor);
+  const proposal = addFlowProposal(store, { flowId: flow.id, baseVersionId: version.versionId, stored, note: null }, actor);
+  decideFlowProposal(store, proposal.id, "dismissed", "Not yet", actor);
+  const place = { flowId: flow.id, versionId: version.versionId, stage: "build", round: 1 };
+  setTicketFlow(store, child.id, { flowId: flow.id, flowVersionId: version.versionId, flowStage: "build", flowRound: 1, flowCapExtra: null }, null, actor);
+  addStageEntry(store, {
+    issueId: child.id, ...place, kind: "enter", outcome: null, toStage: null, stateVersion: 1, session: null, gates: null,
+    conditions: null, evidenceIds: null, reviewIds: null, note: null, detail: null,
+  }, actor);
+  addFlowRecord(store, {
+    issueId: child.id, type: "review", ...place, session: null, provider: null, model: null,
+    data: { reviewer: "security", verdict: "pass", findings: 0, note: null },
   }, actor);
 
   // The vocabularies and settings.

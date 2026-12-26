@@ -61,7 +61,7 @@ These come only from [cloud sync](cloud-sync.md) (`staple cloud …` and
 | 15 | `cursor_invalid` | This machine's sync position belongs to another repository or cannot be read | Run `staple doctor`. A workspace copied from another one needs `staple cloud fork-id` |
 | 16 | `payload_too_large` | A change is bigger than the service accepts | Shorten the description, comment or document the message names |
 | 17 | `schema_ahead` | Another machine wrote data with a newer staple | Upgrade staple on this machine |
-| 18 | `protocol_unsupported` | The service does not support this client protocol or a requested entity needs a newer client | Upgrade the Worker first, then the clients. [Source verdicts require protocol 6](cloud-sync.md#before-you-start) |
+| 18 | `protocol_unsupported` | The service does not support this client protocol or a requested entity needs a newer client | Upgrade the Worker first, then the clients. [Source verdicts require protocol 6 and flows protocol 7](cloud-sync.md#before-you-start) |
 | 19 | `rate_limited` | The service asked you to slow down; `detail.retryAfter` says how long | Try again after that |
 | 20 | `unavailable` | A passing failure on the service | Try again later |
 | 21 | `offline` | The service could not be reached. Local work carries on | Try again when you are online |

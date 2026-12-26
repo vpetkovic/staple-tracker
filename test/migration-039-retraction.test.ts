@@ -22,6 +22,7 @@ import { withFixture } from "./fixtures/schema/support.js";
 
 const ISSUE_COLUMNS = ["voided_at", "voided_by", "void_reason", "void_root", "void_prior", "scaffold_generation", "scaffold_promoted"];
 const before039 = { ...WORKSPACE_TARGET, migrations: WORKSPACE_TARGET.migrations.filter((migration) => migration.version < 39) };
+const at039 = { ...WORKSPACE_TARGET, migrations: WORKSPACE_TARGET.migrations.filter((migration) => migration.version <= 39) };
 
 /** Put a workspace back to the shape version 38 left it in. */
 function unmigrate(db: DatabaseSync): void {
@@ -39,9 +40,9 @@ describe("the walk from 38", () => {
         const read = (table: string) => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
         const held = { issues: read("issues"), comments: read("comments"), document_revisions: read("document_revisions") };
         for (const [table, rows] of Object.entries(held)) expect(rows.length, table).toBeGreaterThan(0);
-        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([39]);
+        expect(describeSchema(db, at039).pending).toEqual([39]);
 
-        runMigrations(db, WORKSPACE_TARGET);
+        runMigrations(db, at039);
         const added = Object.fromEntries(ISSUE_COLUMNS.map((column) => [column, null]));
         expect(read("issues")).toEqual(held.issues.map((row) => ({ ...row, ...added })));
         expect(read("comments")).toEqual(held.comments.map((row) => ({ ...row, retracted_by: null, retraction_reason: null })));
@@ -115,7 +116,7 @@ describe("a sibling workspace an older build last opened", () => {
       expect(rows.issues.map((issue) => issue.title)).toContain("Theirs");
       expect(rows.record?.comments).toHaveLength(1);
       expect(rows.record?.documents.map((document) => document.key)).toEqual(["plan"]);
-      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39] });
+      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39, 40] });
     } finally {
       db.close();
     }
@@ -151,7 +152,7 @@ describe("a sibling workspace an older build last opened", () => {
     expect(() => mine.store.setBlockedBy(last, [blocked], "agent")).toThrow(/cycle/i);
     const db = openReadOnlyDb(sibling);
     try {
-      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39] });
+      expect(describeSchema(db, WORKSPACE_TARGET)).toMatchObject({ current: 38, pending: [39, 40] });
     } finally {
       db.close();
     }

@@ -78,7 +78,7 @@ describe("the attempt vocabulary is protocol 3", () => {
       426,
     );
     expect(body.requiredProtocol).toBe(3);
-    expect(body.max).toBe(6);
+    expect(body.max).toBe(7);
   });
 
   it("refuses a protocol-1 device a page or a fold that holds one, and serves a protocol-3 device", async () => {
