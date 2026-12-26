@@ -11,7 +11,10 @@ import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ATTENTION_KINDS, attentionList, attentionText, dismissAttention, personRule, workspaceAttention } from "../src/core/attention.js";
+import { rememberInstall } from "../src/core/hook-installation.js";
+import { assistStop } from "../src/core/hook-pairing.js";
 import { Hub } from "../src/core/hub.js";
+import { HOOK_PROVIDERS } from "../src/core/run-hook-providers.js";
 import { databaseFile, writeDriver } from "../src/core/run-attachment.js";
 import { initWorkspace, type OpenedWorkspace } from "../src/core/workspace.js";
 import type { WorkspaceStore } from "../src/core/store.js";
@@ -418,6 +421,86 @@ describe("pull requests merged on open tickets", () => {
     const task = store.createIssue({ title: "Merged but open" });
     store.externalLinks().link(task.id, pr(30, "merged"), "eng-1");
     expect(() => dismissAttention(store, task.identifier, "VP")).toThrow(/answers rather than dismisses/);
+  });
+
+  describe("while the ticket is being worked", () => {
+    const mergedRows = (store: WorkspaceStore) => workspaceAttention(store).filter((row) => row.kind === "pr_merged");
+    /** A ticket with one merged pull request, claimed by eng-1 `ms` ago and silent since. */
+    const claimed = (store: WorkspaceStore, ms: number, session?: string) => {
+      const task = store.createIssue({ title: "Several pull requests" });
+      store.externalLinks().link(task.id, pr(40, "merged"), "eng-1");
+      earlier(ms, () => store.checkoutIssue(task.id, "eng-1", undefined, session ? { attempt: { harness: "claude_code", harnessSession: session } } : {}));
+      return task;
+    };
+    /** The session's agent ends a turn `ms` ago, which connects it to the attempt that names it. */
+    const endTurn = (ms: number, session: string) => {
+      const provider = HOOK_PROVIDERS.claude!;
+      const installation = "a".repeat(32);
+      rememberInstall(provider, installation, "assist", "fixture", {});
+      earlier(ms, () => assistStop(provider, installation, { session, cwd: home, continuing: false, subagent: false }, { maxBlocks: 5, maxRepeats: 2 }));
+    };
+
+    it("is not a row while the claim is active, and is one again once the ticket is let go", () => {
+      const { store } = workspace("app");
+      const task = claimed(store, 5 * 60_000);
+      expect(mergedRows(store)).toEqual([]);
+      store.releaseIssue(task.id);
+      expect(mergedRows(store)).toMatchObject([{ ref: task.identifier, detail: "team/repo#40 merged — verify and mark done" }]);
+    });
+
+    it("says the work is still in progress once the claim is silent, at the configured threshold", () => {
+      const { store } = workspace("app");
+      const task = claimed(store, 2 * HOUR);
+      expect(mergedRows(store)).toMatchObject([
+        { ref: task.identifier, detail: "team/repo#40 merged · still in progress, held by eng-1 (silent 2h)", dismissible: false },
+      ]);
+      // The silent claim keeps its own row: the two say different things about one ticket.
+      expect(workspaceAttention(store).filter((row) => row.kind === "claim_silent")).toMatchObject([{ ref: task.identifier, detail: "held by eng-1 · silent 2h" }]);
+      store.setSetting("queue.silentClaimMinutes", 180, "VP");
+      expect(mergedRows(store)).toEqual([]);
+    });
+
+    it("keeps the finished wording on a ticket in review, whoever worked it last", () => {
+      const { store } = workspace("app");
+      const task = claimed(store, 5 * 60_000);
+      store.updateIssue(task.id, { status: "in_review" }, "eng-1");
+      expect(mergedRows(store)).toMatchObject([{ detail: "team/repo#40 merged — verify and mark done" }]);
+    });
+
+    it("is not a row while a live autopilot run works the ticket, even with a silent claim", () => {
+      const { store } = workspace("app");
+      const epic = store.createIssue({ title: "Checkout", kind: "epic" });
+      const task = store.createIssue({ title: "Card form", parent: epic.id });
+      store.externalLinks().link(task.id, pr(41, "merged"), "bot");
+      const run = earlier(2 * HOUR, () => {
+        const started = store.runs().start({ actor: "bot", scope: epic.identifier });
+        store.runs().continue({ actor: "bot" });
+        return started;
+      });
+      expect(store.runs().get(run.id).tickets).toMatchObject([{ issueId: task.id, outcome: null }]);
+      expect(workspaceAttention(store).map((row) => row.kind)).toContain("claim_silent");
+      expect(mergedRows(store)).toEqual([]);
+      // Stopping the run lets the ticket go, so nobody is working it any more.
+      store.runs().stop(run.id, "vp");
+      expect(mergedRows(store)).toMatchObject([{ detail: "team/repo#41 merged — verify and mark done" }]);
+    });
+
+    it("is not a row while its connected session is recent; a session last heard from past the threshold only qualifies it", () => {
+      const { store } = workspace("app");
+      claimed(store, 3 * HOUR, "session-1");
+      endTurn(2 * HOUR, "session-1");
+      expect(mergedRows(store)).toMatchObject([{ detail: "team/repo#40 merged · still in progress, held by eng-1 (silent 3h) · connected session" }]);
+      endTurn(5 * 60_000, "session-1");
+      expect(mergedRows(store)).toEqual([]);
+    });
+
+    it("reads the claims once for both kinds that judge silence", () => {
+      const { store } = workspace("app");
+      claimed(store, 2 * HOUR);
+      const read = vi.spyOn(store, "claimActivityFor");
+      expect(workspaceAttention(store).map((row) => row.kind)).toEqual(["pr_merged", "claim_silent"]);
+      expect(read).toHaveBeenCalledTimes(1);
+    });
   });
 });
 
