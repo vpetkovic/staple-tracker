@@ -1,12 +1,14 @@
 /** Highest workspace protocol this client can speak. */
-export const CLIENT_PROTOCOL = 6;
+export const CLIENT_PROTOCOL = 7;
 
 /**
  * Bump WORKER_FOLD_VERSION when folding changes without a new entity kind.
  * Raise MIN_WORKER_FOLD_VERSION when clients need those semantics to negotiate down.
- * Version 2 folds milestone streamContext and foldFields.
+ * Version 2 folds milestone streamContext and foldFields. Version 3 never lowers a ticket's
+ * flowStateVersion. The minimum stays 2: the only work that needs 3 is a ticket's place in a flow,
+ * which a client holds back from a service below protocol 7 (`checkPendingProtocol`, `sync.ts`).
  */
-export const WORKER_FOLD_VERSION = 2;
+export const WORKER_FOLD_VERSION = 3;
 export const MIN_WORKER_FOLD_VERSION = 2;
 
 /**
@@ -90,6 +92,14 @@ const ENTITIES_BY_PROTOCOL: ReadonlyArray<readonly [number, ReadonlySet<string>]
    * below 6 is refused a page or a fold that holds one.
    */
   [6, new Set(["verdict"])],
+  /**
+   * Agent flows. `flow` and `flowProposal` are keyed by UUID and are created, then updated.
+   * `flowVersion` (keyed `<flow id>/<version id>`), `flowPublication`, `flowStage` and `flowRecord`
+   * (each by UUID) are `create` only and immutable once written. A flow is retired by a field, never deleted,
+   * so a ticket pinned to one of its versions can always read it. A client below 7 is refused a
+   * page or a fold that holds any of them.
+   */
+  [7, new Set(["flow", "flowVersion", "flowPublication", "flowProposal", "flowStage", "flowRecord"])],
 ];
 
 /**

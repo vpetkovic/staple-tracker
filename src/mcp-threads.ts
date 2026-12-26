@@ -38,6 +38,7 @@ import {
 } from "./core/thread-selections.js";
 import { isIdeaNumber } from "./core/idea-numbers.js";
 import { StapleError, errorEnvelope, nowIso } from "./core/types.js";
+import { visibleSql } from "./core/visibility.js";
 
 /** The conversation a call belongs to: a host's identity for it, or a selection's key. */
 export interface ThreadInput {
@@ -423,7 +424,7 @@ function describeItems(store: WorkspaceStore, rows: readonly PageRow[]): ThreadL
     (issueIds.length === 0
       ? []
       : (store.db
-          .prepare("SELECT id, identifier, title, kind, status, plan_idea_number FROM issues WHERE id IN (SELECT value FROM json_each(?))")
+          .prepare(`SELECT id, identifier, title, kind, status, plan_idea_number FROM issues WHERE id IN (SELECT value FROM json_each(?)) AND ${visibleSql(store.db)}`)
           .all(JSON.stringify(issueIds)) as Array<{ id: string; identifier: string; title: string; kind: string; status: string; plan_idea_number: string | null }>)
     ).map((row) => [row.id, row]),
   );
@@ -435,7 +436,7 @@ function describeItems(store: WorkspaceStore, rows: readonly PageRow[]): ThreadL
             `SELECT r.id, r.display_key, r.url,
                     CASE WHEN p.fetched_at IS NOT NULL AND (r.fetched_at IS NULL OR p.fetched_at >= r.fetched_at) THEN p.title ELSE r.title END AS title,
                     (SELECT i.identifier FROM external_links l JOIN issues i ON i.id = l.issue_id
-                      WHERE l.resource_id = r.id ORDER BY l.created_at, l.rowid LIMIT 1) AS ticket
+                      WHERE l.resource_id = r.id AND ${visibleSql(store.db, "i")} ORDER BY l.created_at, l.rowid LIMIT 1) AS ticket
                FROM external_resources r LEFT JOIN external_private_cache p ON p.resource_id = r.id
               WHERE r.kind = 'pull_request' AND r.id IN (SELECT value FROM json_each(?))`,
           )

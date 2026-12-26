@@ -30,6 +30,7 @@ import { readWorkspaceManifest, REPOSITORY_MANIFEST_FILENAME } from "../core/rep
 import { openSqlitePeek } from "../core/sqlite.js";
 import { assertInTestSandbox } from "../core/test-sandbox.js";
 import { StapleError } from "../core/types.js";
+import { visibleSql } from "../core/visibility.js";
 import { describeWorkspaceTarget } from "../core/workspace-target.js";
 import { slugify } from "../core/workspace.js";
 import { planSetup } from "./setup.js";
@@ -129,7 +130,7 @@ function statsOf(dbPath: string): WorkspaceVerdict["stats"] {
     assertInTestSandbox(dbPath, "workspace database");
     const db = openSqlitePeek(dbPath);
     try {
-      const row = db.prepare("SELECT COUNT(*) AS n, MAX(updated_at) AS last FROM issues WHERE kind NOT IN ('idea', 'milestone')").get() as
+      const row = db.prepare(`SELECT COUNT(*) AS n, MAX(updated_at) AS last FROM issues WHERE kind NOT IN ('idea', 'milestone') AND ${visibleSql(db)}`).get() as
         | { n: number; last: string | null }
         | undefined;
       return { tasks: Number(row?.n ?? 0), lastChange: row?.last ?? null };

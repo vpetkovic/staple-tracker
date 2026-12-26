@@ -23,7 +23,7 @@ Common tools by area
 | Area | Tools |
 |---|---|
 | Issues and claims | `inbox`, `list_tasks`, `get_task`, `create_task`, `update_task`, `set_estimate`, `mark_criterion`, `checkout_task`, `release_task`, [`link_tasks`](../docs/cli.md#choose-a-relation), `set_blocked_by`, `record_attempt_event`, `record_flow_evidence` |
-| Comments, documents, events | `add_comment`, `list_comments`, `put_document` (`instructions` flags an instruction document), `get_document`, `events_since` |
+| Comments, documents, events | `add_comment`, `list_comments`, `put_document` (`instructions` flags an instruction document), `get_document`, `events_since`, `revert_document`, `retract_document` and the app-only `restore_document` ([semantics.md](semantics.md#taking-a-document-back)) |
 | Approval gates | `gate_task`, `approve_task`, `request_changes` |
 | Pickup queue | `list_queue`, `next_task`, `enqueue_task`, `dequeue_task`, `move_queue_entry`, `reorder_queue`, `prune_queue` |
 | Milestones | `list_milestones`, `get_milestone`, `create_milestone`, `update_milestone`, `mark_milestone_criterion`, `add_milestone_member`, `remove_milestone_member`, `move_milestone_member`, `reorder_milestone_members` |
@@ -677,6 +677,10 @@ from these, so a decision costs the person one host prompt, not two.
   `gate_changes_requested` (and `gate_child_approved`) event payload carries `via`. The
   comment names the view: "Approved by Mira Lane from the ticket card." for an approval,
   the note followed by "Sent back by Mira Lane from the ticket card." for a send-back.
+- `void_from_view {ref, reason, expect, ws?}` and `restore_from_view {ref, ws?}` follow the
+  same rules, recorded under `humanName` alone (refused while it is unset) with `via:
+  ticket_card`. `void_issue {ref, reason, ws?}` is the agent's half: read-only, it draws the
+  ticket view with the preview, whose `fingerprint` is the `expect` the button sends back.
 - The agent's `approve_task` / `request_changes` are unchanged: the agent's actor, an
   `agent` comment, no `via`.
 - Trust: the server cannot tell a view's call from the model's. The guarantee that an

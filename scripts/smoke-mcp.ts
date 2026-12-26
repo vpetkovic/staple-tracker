@@ -117,9 +117,14 @@ try {
   // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
-  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119, the two flow tools to 121,
-  // record_flow_evidence to 122 and mark_criterion to 123.
-  assert(tools.tools.length === 123, `tools/list exposes ${tools.tools.length} tools`);
+  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
+  // Marking any ticket's criterion added mark_criterion: 120.
+  // Taking back a mistaken comment adds retract_comment and the app-only restore_comment: 122.
+  // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
+  // Agent flows added flow_read and flow_write: 130.
+  // Reviews, checks and findings added record_flow_evidence: 131.
+  assert(tools.tools.length === 131, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -128,7 +133,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 47 &&
+    readOnly.length === 48 &&
       [
         "integration_read",
         "inbox",
@@ -202,10 +207,12 @@ try {
         // Source changes and coordination flow gates are pure reads.
         "source_change",
         "check_flow_gate",
+        // What voiding a mistake would take; only the person's click voids.
+        "void_issue",
         // Agent flows: every read of them.
         "flow_read",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 47 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 48 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1019,7 +1026,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 123,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 131,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1067,9 +1074,13 @@ try {
   // Typed relations and source verification add link_tasks and verify_source, 100.
   // File overlaps adds overlaps and overlap_decide, 102.
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
-  // The two flow tools read and write one workspace's flows, record_flow_evidence writes a ticket's records
-  // and mark_criterion its marks, 111.
-  assert(wsTargetable.length === 111, `111 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // mark_criterion writes one workspace's ticket, 108.
+  // retract_comment and restore_comment take back one workspace's comment, 110.
+  // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
+  // Taking a document back adds revert_document, retract_document and restore_document, 116.
+  // The two flow tools read and write one workspace's flows, 118.
+  // record_flow_evidence writes a ticket's records, 119.
+  assert(wsTargetable.length === 119, `119 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1077,10 +1088,14 @@ try {
     "request_changes_from_view",
     "comment_from_view",
     "edit_from_view",
+    "void_from_view",
+    "restore_from_view",
+    "restore_comment",
     "capture_idea_from_view",
     "ask_question_from_view",
     "answer_question_from_view",
     "set_open_destination_from_view",
+    "restore_document",
   ]) {
     const tool = coldTools.tools.find((t: any) => t.name === name);
     assert(
@@ -1337,6 +1352,10 @@ try {
         "reorder_queue",
         "request_changes",
         "resume_run",
+        // Taking back a comment names who did, and whose it was decides whether it may.
+        "retract_comment",
+        "retract_document",
+        "revert_document",
         // Scaffolding creates an epic's tasks: attributed like any write.
         "scaffold_idea",
         "set_blocked_by",

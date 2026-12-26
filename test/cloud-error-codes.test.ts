@@ -443,10 +443,10 @@ describe("sync: the refusals a sync meets in use", () => {
   it("asks a stale session to renegotiate when a rolling deployment now supports the required version", async () => {
     const s = scenario("rollout");
     const fetchImpl = async () => Response.json({ code: "protocol_unsupported", message: "Verdict requires 6",
-      min: 1, max: 6, requiredProtocol: 6 }, { status: 426 });
+      min: 1, max: CLIENT_PROTOCOL, requiredProtocol: 6 }, { status: 426 });
     await expect(fetchDevices(s.home, s.repositoryId, { fetchImpl, protocol: 5 })).rejects.toMatchObject({
       code: "protocol_unsupported", message: "Your sync service upgraded mid-sync; retry sync to renegotiate.",
-      detail: { staleSession: true, max: 6, requiredProtocol: 6, clientProtocol: 6, serverMessage: "Verdict requires 6" },
+      detail: { staleSession: true, max: CLIENT_PROTOCOL, requiredProtocol: 6, clientProtocol: CLIENT_PROTOCOL, serverMessage: "Verdict requires 6" },
     });
   });
 

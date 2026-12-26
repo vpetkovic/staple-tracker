@@ -13,6 +13,7 @@ import type { FlowSource } from "../core/flow-resolution.js";
 import type { Flow } from "../core/flows/model.js";
 import { parseFlow } from "../core/flows/stored-form.js";
 import { outcomeName, type FlowProblem } from "../core/flows/validate.js";
+import { acknowledgeRenumbers } from "../core/identifier-moves.js";
 import { readInputFile } from "../core/input-file.js";
 import { checkStageGates, type StageEvaluation } from "../core/stage-gates.js";
 import { placeWords as stageWords, versionWords, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "../core/ticket-flow.js";
@@ -89,7 +90,7 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       db: { type: "string" }, ws: { type: "string" }, json: { type: "boolean" }, person: { type: "boolean" }, help: { type: "boolean", short: "h" },
-      all: { type: "boolean" }, stored: { type: "boolean" }, draft: { type: "boolean" }, replace: { type: "boolean" },
+      "ack-renumber": { type: "boolean" }, all: { type: "boolean" }, stored: { type: "boolean" }, draft: { type: "boolean" }, replace: { type: "boolean" },
       put: { type: "string" }, base: { type: "string" }, "base-version": { type: "string" }, note: { type: "string", short: "m" },
       name: { type: "string" }, version: { type: "string" }, proposal: { type: "string" }, scope: { type: "string" },
       move: { type: "string", multiple: true }, "to-version": { type: "string" }, stage: { type: "string" }, flow: { type: "string" },
@@ -103,6 +104,7 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
   if (extra !== undefined || positionals.length > words) throw new StapleError("validation", `staple flow ${command} takes fewer words (staple flow --help).`);
   if (command !== "list" && !named) throw new StapleError("validation", command === "move" || command === "gates" ? `staple flow ${command} needs a ticket.` : `staple flow ${command} needs a flow. \`staple flow list\` prints them.`);
 
+  if (values["ack-renumber"]) acknowledgeRenumbers();
   const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
   const out = <T>(result: T, print: (result: T) => void) => (values.json ? console.log(JSON.stringify(result)) : print(result));
 
@@ -269,7 +271,7 @@ function printVersions({ versions }: Versions): void {
 
 function printResolution(resolution: Resolution): void {
   const { ref, flow, shadowed, ignored } = resolution;
-  if (!flow) return console.log(`${ref} holds work and follows no flow itself.`);
+  if (!flow) return console.log(`${ref} follows no flow itself.`);
   console.log(`${ref} follows ${versionWords(flow)}${flow.source ? ` · ${sourceWords(flow.source)}` : ""}`);
   if ("history" in resolution) for (const line of ticketFlowLines({ ...resolution, flow: { ...resolution.flow, shadowed } })) console.log(`  ${line}`);
   for (const other of shadowed) console.log(`  hides ${other.name} v${other.number} · ${sourceWords(other.source)}`);
