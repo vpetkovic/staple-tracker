@@ -681,6 +681,46 @@ describe("a contested place and the status that goes with it", () => {
   }, 60_000);
 
   for (const order of orders) {
+    it(`keeps a status set on the way when the two devices end at one place (${order[0]} first)`, async () => {
+      // Only A changed the status: there is nothing to ask, and nothing may be lost.
+      const agreed = await race(async (a, b, id) => {
+        outcome(b, id, "build", 2, "in_progress");
+        outcome(a, id, "approval", 1, "in_review");
+        await tick();
+        const held = ticketFlowState(a.db, id)!;
+        a.use();
+        setTicketFlow(a.store, id, { ...held, flowStage: "build", flowRound: 2 }, held.flowStateVersion, "a");
+      });
+      await agreed.land(order);
+      await agreed.expectPair(["build", "in_review"]);
+      const moved = agreed.b.db.prepare("SELECT json_extract(payload, '$.to') AS status, created_at AS at FROM events WHERE kind = 'status_changed' AND issue_id = ? ORDER BY seq DESC LIMIT 1").get(agreed.ticket.id);
+      expect(moved).toMatchObject({ status: "in_review" });
+      fleet!.close();
+
+      // Both did: that is a question, on both, and either answer reaches both.
+      for (const choice of ["in_review", "blocked"]) {
+        const { a, b, ticket, land, expectPair } = await race(async (a, b, id) => {
+          outcome(b, id, "build", 2, "blocked");
+          outcome(a, id, "approval", 1, "in_review");
+          await tick();
+          const held = ticketFlowState(a.db, id)!;
+          a.use();
+          setTicketFlow(a.store, id, { ...held, flowStage: "build", flowRound: 2 }, held.flowStateVersion, "a");
+        });
+        await land(order);
+        for (const machine of [a, b]) {
+          expect(listConflicts(machine.db).map(({ field }) => field).filter((field) => field === "flow" || field === "status"), machine.label).toEqual(["status"]);
+        }
+        a.use();
+        const [open] = listConflicts(a.db).filter(({ field }) => field === "status");
+        resolveConflict(a.db, { id: open!.id, choice: open!.localValue === choice ? "local" : "remote", actor: "sam" });
+        await land(order);
+        await expectPair(["build", choice]);
+        expect(pairOn(b, ticket.id)).toEqual(["build", choice]);
+        fleet!.close();
+      }
+    }, 60_000);
+
     it(`leaves a voided ticket cancelled, whichever place is chosen (${order[0]} first)`, async () => {
       for (const side of ["a", "b"] as const) {
         const { a, b, ticket, land, decide } = await race(async (a, b, id) => {

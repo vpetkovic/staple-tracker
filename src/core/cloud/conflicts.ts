@@ -111,6 +111,7 @@
  * reach for no gain.
  */
 import { isOperationContext, trackedFields } from "./narration.js";
+import { reemitEvents, STATUS_MOVING } from "./reemit.js";
 import { releaseWithheldEvents } from "./withheld-events.js";
 import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
 import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
@@ -925,6 +926,7 @@ function contest(
   const localWrites = localFieldWrites(db, op.entity, op.entityId, baseVersion);
   const bases = trackedFields(op.entity).length ? op.payload.collectionBases : null;
   const observed = new Set<string>();
+  let withheld: WithheldStatus | null = null;
   if (bases && typeof bases === "object") {
     const held = localFieldWrites(db, op.entity, op.entityId, 0);
     for (const key of trackedFields(op.entity)) {
@@ -946,7 +948,10 @@ function contest(
         const earlier = conflictId(op.entity, op.entityId, field, side.opId, previous);
         const removed = db.prepare(`DELETE FROM sync_conflicts WHERE id = ? AND resolved_at IS NULL
           AND remote_device_id = ? AND remote_op_id = ?`).run(earlier, op.deviceId, previous);
-        if (removed.changes) db.prepare("DELETE FROM meta WHERE key = ?").run(entriesKey(earlier));
+        if (removed.changes) {
+          withheld ??= takeWithheldStatus(db, earlier);
+          db.prepare("DELETE FROM meta WHERE key = ?").run(entriesKey(earlier));
+        }
       }
     }
   }
@@ -1015,7 +1020,10 @@ function contest(
     }
   }
 
-  if (localWrites.size === 0) return input;
+  if (localWrites.size === 0) {
+    landWithheldStatus(db, op, withheld, localDeviceId);
+    return input;
+  }
 
   const contested = new Set<string>();
   const detectedAt = nowIso();
@@ -1118,6 +1126,12 @@ function contest(
     }
   }
 
+  if (contested.has(TICKET_FLOW)) {
+    const id = conflictId("issue", op.entityId, TICKET_FLOW, localWrites.get(TICKET_FLOW)?.opId ?? null, op.opId);
+    keepWithheldStatus(db, id, withheldStatusOf(db, op) ?? withheld);
+  } else {
+    landWithheldStatus(db, op, withheld, localDeviceId);
+  }
   if (contested.size === 0) return input;
   /**
    * A withheld move still counts: `flow_state_version` is the highest any move in the log carried,
@@ -1214,7 +1228,7 @@ function entriesFor(
   return picked;
 }
 
-/** Forget the entries, the status owners and the companions of every record that is closed now. */
+/** Forget the entries, the status owners, the companions and the withheld status of every record that is closed now. */
 function forgetClosedEntries(db: DatabaseSync): void {
   db.prepare(
     `DELETE FROM meta WHERE key LIKE 'conflict_entries:%'
@@ -1227,6 +1241,10 @@ function forgetClosedEntries(db: DatabaseSync): void {
   db.prepare(
     `DELETE FROM meta WHERE key LIKE 'conflict_companions:%'
        AND substr(key, 21) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
+  ).run();
+  db.prepare(
+    `DELETE FROM meta WHERE key LIKE 'withheld_status:%'
+       AND substr(key, 17) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
   ).run();
 }
 
@@ -2278,18 +2296,71 @@ function whileVoided(db: DatabaseSync, issueId: string, status: string | null): 
  */
 function statusOfOpenPlace(db: DatabaseSync, op: RemoteOperation): RemoteOperation {
   if (op.entity !== "issue" || op.verb !== "update" || typeof op.payload.status !== "string" || "flowStateVersion" in op.payload) return op;
-  const { changes } = db
+  const records = db
     .prepare(
       `UPDATE sync_conflicts SET remote_value = json_set(remote_value, '$.flowStatus', ?)
-        WHERE entity = 'issue' AND entity_id = ? AND field = ? AND remote_device_id = ? AND resolved_at IS NULL`,
+        WHERE entity = 'issue' AND entity_id = ? AND field = ? AND remote_device_id = ? AND resolved_at IS NULL RETURNING id`,
     )
-    .run(op.payload.status, op.entityId, TICKET_FLOW, op.deviceId);
-  if (Number(changes) === 0) return op;
+    .all(op.payload.status, op.entityId, TICKET_FLOW, op.deviceId) as Array<{ id: string }>;
+  if (records.length === 0) return op;
+  for (const { id } of records) keepWithheldStatus(db, id, withheldStatusOf(db, op));
   const payload = Object.fromEntries(Object.entries(op.payload).filter(([key]) => {
     const named = policy("issue", key);
     return named?.name !== "status" && named?.derivedFrom !== "status";
   }));
   return { ...op, payload };
+}
+
+/**
+ * The last status the other side of a contested place wrote, as the operation that wrote it, less
+ * everything but the status. Kept beside the record, device-local in `meta`
+ * (`withheld_status:<id>`), because the record can go without a decision: the other device moves
+ * on to the place this one holds, and there is nothing left to ask about the place. Its status
+ * was still never written here, and the log's other readers have it.
+ */
+interface WithheldStatus {
+  readonly op: RemoteOperation;
+  /** The write that held the status here when this one was withheld. */
+  readonly over: string | null;
+}
+
+const withheldStatusKey = (conflictId: string): string => `withheld_status:${conflictId}`;
+
+const statusWriter = (db: DatabaseSync, issueId: string): string | null =>
+  (db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = 'issue' AND entity_id = ? AND field = 'status'").get(issueId) as { op_id: string | null } | undefined)
+    ?.op_id ?? null;
+
+function withheldStatusOf(db: DatabaseSync, op: RemoteOperation): WithheldStatus | null {
+  if (typeof op.payload.status !== "string") return null;
+  const payload: Record<string, unknown> = Object.fromEntries(Object.entries(op.payload).filter(([key]) => {
+    const named = policy("issue", key);
+    return named?.name === "status" || named?.derivedFrom === "status";
+  }));
+  const events = Array.isArray(op.payload.originEvents) ? op.payload.originEvents : [];
+  payload.originEvents = events.filter((event) => STATUS_MOVING.has((event as { kind?: string } | null)?.kind ?? ""));
+  return { op: { ...op, payload }, over: statusWriter(db, op.entityId) };
+}
+
+function keepWithheldStatus(db: DatabaseSync, id: string, withheld: WithheldStatus | null): void {
+  if (withheld === null) return;
+  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(withheldStatusKey(id), JSON.stringify(withheld));
+}
+
+function takeWithheldStatus(db: DatabaseSync, id: string): WithheldStatus | null {
+  const row = db.prepare("DELETE FROM meta WHERE key = ? RETURNING value").get(withheldStatusKey(id)) as { value: string } | undefined;
+  return row === undefined ? null : (JSON.parse(row.value) as WithheldStatus);
+}
+
+/**
+ * `op` brought the other side to the place this device holds. The status withheld on the way is
+ * screened now as the write it was: applied, or a question about the status alone. Not when
+ * `op` carries a later one, nor when somebody has set a status here since.
+ */
+function landWithheldStatus(db: DatabaseSync, op: RemoteOperation, withheld: WithheldStatus | null, localDeviceId: string | null): void {
+  if (withheld === null || typeof op.payload.status === "string" || statusWriter(db, op.entityId) !== withheld.over) return;
+  const screened = screenForConflicts(db, withheld.op, localDeviceId);
+  if (screened !== null) applyToDatabase(db, screened);
+  if (localDeviceId !== null) reemitEvents(db, withheld.op, { status: null, exists: true }, localDeviceId);
 }
 
 /**

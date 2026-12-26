@@ -3029,6 +3029,11 @@ by somebody who knew of both moves: on the deciding device with the record open,
 device after both. A voided ticket stays cancelled ([retractions](#retractions)), whichever place
 is chosen.
 
+The record can also go without a decision: the other device moves on and ends at the place this one
+holds. The last status withheld on its way is kept beside the record (`withheld_status:<id>` in
+`meta`) and is then screened as the write it was. It is applied where nobody else changed the
+status, and is a `status` conflict where somebody did, under the id the other device gives it too.
+
 A `status` conflict with no contested place is an ordinary one.
 
 A `flow` conflicts field by field (`scope`, `draft`, `headVersionId`, `protected`, `settings`,
