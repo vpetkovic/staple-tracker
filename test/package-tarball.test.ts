@@ -476,7 +476,8 @@ describe("the installed binary, run from outside this repository", () => {
     // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
     // STA-780 added catch_up (110).
     // Marking any ticket's criterion added mark_criterion (120).
-      expect(tools).toHaveLength(120);
+    // Taking back a mistaken comment added retract_comment and the app-only restore_comment (122).
+      expect(tools).toHaveLength(122);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

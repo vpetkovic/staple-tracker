@@ -192,7 +192,7 @@ the data it created.
 |---|---|---|---|
 | Unified workflow | `unifiedWorkflow` | This computer | Organises the web UI as Tasks, Features and Milestones, with Graph, Roadmap and Timeline as lenses and a page for each feature and milestone ([Tasks, Features and Milestones](unified-workflow.md)). The CLI and MCP are unchanged, except that a person can schedule an epic with no plan on a horizon (`staple idea set <epic> --horizon H --person`) |
 | Cross-workspace coordination | `coordination` | Workspace | Enables [milestone references](milestones.md#reference-work-across-workspaces), streams, checkpoint links, [typed dependencies](epics-and-dependencies.md#choose-a-dependency) and producer agreements, including [revision tracking and verification](milestones.md#track-source-revisions). Web editing also needs Unified workflow. Saved blockers and contracts still govern pickup when editing is off. |
-| Retract mistaken output | `retraction` | Workspace | Will take a mistaken comment, document, ticket or scaffold out of what agents read, with a recorded reason and a way back. The commands and buttons are still being built, so turning it on changes nothing yet. Turning it off keeps existing retractions hidden and protected. |
+| Retract mistaken output | `retraction` | Workspace | Takes a mistaken comment, document, ticket or scaffold out of what agents read, with a recorded reason and a way back. Comments can be [retracted and restored](cli.md#retract-a-mistaken-comment) so far; the rest is still being built. Turning it off keeps existing retractions hidden and protected. |
 
 When an experiment graduates it becomes part of staple for everybody: Labs lists it
 under *No longer experiments*, its switch goes away and a value stored for it is no
