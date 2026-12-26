@@ -349,9 +349,10 @@ describe("tool inventory", () => {
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 125 -> 128.
   // Agent flows added flow_read and flow_write: 128 -> 130.
   // Reviews, checks and findings added record_flow_evidence: 130 -> 131.
-  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 131 -> 133.
-  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 133 -> 135.
-  it("exposes exactly these 135 tools with these annotations and output schemas", async () => {
+  // Recording what came of a stage added record_flow_outcome: 131 -> 132.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 132 -> 134.
+  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 134 -> 136.
+  it("exposes exactly these 136 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -421,6 +422,7 @@ describe("tool inventory", () => {
       { name: "answer_source", annotations: { title: "Answer source review", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "check_flow_gate", annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "record_flow_evidence", annotations: { title: "Record flow evidence", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
+      { name: "record_flow_outcome", annotations: { title: "Record flow outcome", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
       { name: "reconcile_reviews", annotations: { title: "Reconcile source reviews", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       {
         name: "update_task",
@@ -2296,6 +2298,8 @@ describe("tool response shapes (31/31)", () => {
       "source_change", "answer_source", "check_flow_gate", "reconcile_reviews", "relate",
       // Pinned in test/flow-evidence-surfaces.test.ts, against `staple flow review|evidence|finding --json`.
       "record_flow_evidence",
+      // Pinned in test/flow-guard.test.ts, against `staple flow record --json`.
+      "record_flow_outcome",
       "update_task",
       "set_estimate",
       // Pinned in test/ticket-pull-requests-surfaces.test.ts, against `staple branch --json`.

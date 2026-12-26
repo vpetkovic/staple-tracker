@@ -369,6 +369,27 @@ describe("Staple's default flow", () => {
     // An agent is nobody to wait on, so its copy says one is missing.
     expect(write("duplicate", { flow: "staple-default" }, BOT).problems).toMatchObject([{ field: "escalationOwner" }]);
   });
+
+  it("starts it with the workspace's settings for a new flow, and any other copy with the owner it lacks alone", () => {
+    const set = (value: unknown, person: { via: string } | null = { via: "cli" }) => store.setSetting("flows.defaultsForNew", value, "sam", person);
+    set({ roundCap: 5, escalationOwner: "kim", merge: "agent-when-gates-pass", independence: "provider" });
+    const copied = (flow: string, by = SAM) => parseFlow(show(write("duplicate", { flow }, by).flow.id).draft.stored);
+    for (const by of [SAM, BOT]) {
+      const { fields, stages } = copied("staple-default", by);
+      expect(fields).toEqual({ roundCap: 5, escalationOwner: "kim", merge: "agent-when-gates-pass" });
+      expect(stages.find(({ id }) => id === "in-review")).toMatchObject({ fields: { reviewers: [{ id: "reviewer", fields: { name: "Reviewer", independence: "provider" } }] } });
+    }
+    const flow = published();
+    expect(copied(flow.id).fields).toEqual(buildAndReview.fields);
+    const nobodys = write("duplicate", { flow: "staple-default" }).flow;
+    write("draft", { flow: nobodys.id, stored: serializeFlow({ ...buildAndReview, fields: { roundCap: 2, escalationOwner: "", merge: "person" } }), baseRevision: nobodys.revision });
+    expect(copied(nobodys.id).fields).toEqual({ roundCap: 2, escalationOwner: "kim", merge: "person" });
+
+    for (const [value, why] of [[{ roundcap: 5 }, /has no "roundcap"/], [{ roundCap: 0 }, /roundCap 0\. It is 1 to 20/], [{ merge: "bot" }, /merge "bot"\. It is one of person, agent-when-gates-pass/], [[], /must be an object/]] as const) {
+      expect(() => set(value), JSON.stringify(value)).toThrow(why);
+    }
+    expect(() => set({ roundCap: 2 }, null)).toThrow(/Only a person/);
+  });
 });
 
 describe("duplicating any other flow", () => {
