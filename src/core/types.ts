@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 // claim's scope without this file acquiring a dependency on the cloud layer at
 // runtime, and without the cycle `scope.js -> repo-identity.js -> types.js`.
 import type { ClaimLease, ClaimScope } from "./cloud/lease-store.js";
+import type { RetractedDocument } from "./document-retraction.js";
 // Re-exported so a consumer of `ClaimActivity` can name the types of its own
 // fields from the same module it got the interface from, rather than having to
 // know that the scope vocabulary happens to live in the cloud layer.
@@ -1075,6 +1076,8 @@ export interface RetractedCommentNotes {
 export interface RetractedOutput {
   /** The newest retraction first. */
   comments: RetractedComment[];
+  /** By key. Who, when and why, and the revision a restore gives back; the text is in the history. */
+  documents: RetractedDocument[];
 }
 
 export interface IssueDocumentMeta {

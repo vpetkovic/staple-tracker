@@ -121,8 +121,9 @@ try {
   // Marking any ticket's criterion added mark_criterion: 120.
   // Taking back a mistaken comment adds retract_comment and the app-only restore_comment: 122.
   // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
-  // Reviews, checks and findings add record_flow_evidence: 126.
-  assert(tools.tools.length === 126, `tools/list exposes ${tools.tools.length} tools`);
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
+  // Reviews, checks and findings add record_flow_evidence: 129.
+  assert(tools.tools.length === 129, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -1022,7 +1023,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 126,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 129,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1073,8 +1074,9 @@ try {
   // mark_criterion writes one workspace's ticket, 108.
   // retract_comment and restore_comment take back one workspace's comment, 110.
   // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
-  // Reviews, checks and findings add record_flow_evidence, 114.
-  assert(wsTargetable.length === 114, `114 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // Taking a document back adds revert_document, retract_document and restore_document, 116.
+  // Reviews, checks and findings add record_flow_evidence, 117.
+  assert(wsTargetable.length === 117, `117 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1089,6 +1091,7 @@ try {
     "ask_question_from_view",
     "answer_question_from_view",
     "set_open_destination_from_view",
+    "restore_document",
   ]) {
     const tool = coldTools.tools.find((t: any) => t.name === name);
     assert(
@@ -1346,6 +1349,8 @@ try {
         "resume_run",
         // Taking back a comment names who did, and whose it was decides whether it may.
         "retract_comment",
+        "retract_document",
+        "revert_document",
         // Scaffolding creates an epic's tasks: attributed like any write.
         "scaffold_idea",
         "set_blocked_by",

@@ -46,7 +46,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
-import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
+import { readAnalytics, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
 import { withRenumberAcknowledged } from "../core/identifier-moves.js";
@@ -760,6 +760,20 @@ function optionalSeconds(value: unknown, name: string): number | undefined {
     throw new StapleError("validation", `${name} must be a non-negative number of seconds`);
   }
   return seconds;
+}
+
+/** The document revision a page believed current, off a JSON body. Absent and null both leave it unchecked. */
+function optionalBase(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Number.isInteger(Number(value))) throw new StapleError("validation", "baseRevision must be an integer when provided");
+  return Number(value);
+}
+
+/** What is malformed in a document take-back's body, or null: a key is a name, and a reason is text or null for none. */
+function documentBodyProblem(body: Record<string, unknown>): string | null {
+  if (typeof body.key !== "string" || body.key.trim() === "") return "key must name the document.";
+  if (body.reason !== undefined && body.reason !== null && typeof body.reason !== "string") return "reason must be text, or null for none.";
+  return null;
 }
 
 /**
@@ -2186,7 +2200,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       ...(standing ?? {}),
       ...(overlaps.length ? { overlapFiles: [...new Set(overlaps.flatMap((notice) => notice.files as string[]))].sort() } : {}),
       claim: handle.store.claimActivity(context.issue.id),
-      ...(retracted.comments.length ? { retracted } : {}),
+      ...(retracted.comments.length + retracted.documents.length > 0 ? { retracted } : {}),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
       branch,
@@ -6097,6 +6111,45 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
 
+      /** Wrapped's year picker and promo need only the selected scope. The report also prices its share of the hub. */
+      if (url.pathname === "/api/analytics/wrapped/years" || url.pathname === "/api/analytics/wrapped") {
+        const params = url.searchParams;
+        const scope = analyticsScope(params.get("scope"));
+        const { tz, now } = analyticsQuery(params);
+        if (url.pathname === "/api/analytics/wrapped/years") {
+          try {
+            json(res, 200, readWrappedYears(scope, { tz, now }));
+          } catch (error) {
+            if (!(error instanceof StapleError && error.code === "validation")) throw error;
+            deny(res, 400, error.code, error.message);
+          }
+          return;
+        }
+        // Read stored cost-model settings outside the query-validation catch so a corrupt stored setting keeps its 409.
+        const model = costModelFor(scope);
+        const hub = scope.kind === "hub" || !options.hub ? scope : analyticsScope("hub");
+        try {
+          const year = params.get("year") ?? "";
+          if (!/^\d{4}$/.test(year)) throw new StapleError("validation", "year is required as a four-digit calendar year.");
+          const edition = params.get("edition") ?? "overall";
+          if (edition !== "overall" && edition !== "workspace" && edition !== "ai") {
+            throw new StapleError("validation", "edition must be overall, workspace or ai.");
+          }
+          json(res, 200, readWrapped({
+            scope,
+            hub,
+            query: { year: Number(year), edition, tz, now },
+            hubDb: scope.kind === "hub" ? sharedHub().db : undefined,
+            model,
+          }));
+        } catch (error) {
+          // Wrapped returns 400 for malformed queries. The server's default for validation is 409.
+          if (!(error instanceof StapleError && error.code === "validation")) throw error;
+          deny(res, 400, error.code, error.message);
+        }
+        return;
+      }
+
       /**
        * The cost model (`src/core/analytics/home.ts`): one model, saved as four workspace
        * settings in its home workspace, read by every Analytics view. GET reads it, with each
@@ -6650,6 +6703,13 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           const completion = await checkCompletion(handle.store, ref, body.status, (body.behindReason ?? body.reason) as string | undefined);
           return writeRowStatus(handle, ref, body.status, body.comment as string | undefined, actor, undefined, { ...patch, ...completion });
         };
+        if (type === "doc_restore" || type === "doc_retract" || type === "doc_unretract") {
+          const problem = documentBodyProblem(body);
+          if (problem !== null) {
+            deny(res, 400, "validation", problem);
+            return;
+          }
+        }
         let result: unknown;
         if (type === "status") {
           const updated = await statusWrite();
@@ -6702,30 +6762,29 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           result = handle.store.updateIssue(ref, { assignee: (body.assignee as string) || null }, actor);
         } else if (type === "doc_restore") {
           /**
-           * Restore an old revision by writing its body forward as a NEW revision.
+           * Restore an old revision by writing it forward as a NEW revision.
            * History is append-only: the restore itself shows up in the event log and
-           * in the timeline, which is the point.
+           * in the timeline, which is the point. A stale base throws revision_conflict,
+           * which the catch below already maps to 409 / retryable.
            *
-           * store.restoreDocumentRevision() exists but takes no baseRevision, so it
-           * cannot express optimistic concurrency. Composing the two public store
-           * methods does, and a stale base throws revision_conflict, which the catch
-           * below already maps to 409 / retryable.
+           * With a `reason` it is the recorded revert, a write of the `retraction`
+           * experiment; without one it is the plain restore, behind none.
            */
           const key = body.key as string;
           const revision = Number(body.revision);
           if (!Number.isInteger(revision) || revision < 1) {
             throw new StapleError("validation", "doc_restore requires an integer revision >= 1");
           }
-          const base = body.baseRevision;
-          if (base != null && !Number.isInteger(Number(base))) {
-            throw new StapleError("validation", "baseRevision must be an integer when provided");
-          }
-          const old = handle.store.getDocument(ref, key, revision);
-          result = handle.store.putDocument(ref, key, old.body, {
-            baseRevision: base == null ? undefined : Number(base),
-            author: actor,
-            changeSummary: `restore revision ${revision}`,
-          });
+          const baseRevision = optionalBase(body.baseRevision);
+          result = body.reason === undefined
+            ? handle.store.restoreDocumentRevision(ref, key, revision, actor, { baseRevision })
+            : handle.store.revertDocument(ref, key, revision, { reason: body.reason as string | null, baseRevision, person: { via: "ui" } }, actor);
+        } else if (type === "doc_retract" || type === "doc_unretract") {
+          // The page is a person's: either is theirs to do, whoever wrote the document.
+          const options = { reason: body.reason as string | null | undefined, baseRevision: optionalBase(body.baseRevision), person: { via: "ui" } };
+          result = type === "doc_retract"
+            ? handle.store.retractDocument(ref, body.key as string, options, actor)
+            : handle.store.restoreDocument(ref, body.key as string, options, actor);
         } else if (type === "create") {
           /**
            * The first write on this surface that does not start from a ref.

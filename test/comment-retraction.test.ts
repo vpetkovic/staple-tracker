@@ -57,14 +57,14 @@ describe("retract and restore", () => {
     const retracted = store.retractComment(comment.id, { reason: "  wrong cache  " }, "bot");
     expect(retracted).toMatchObject({ id: comment.id, body: comment.body, retractedBy: "bot", retractionReason: "wrong cache", deletedAt: expect.any(String) });
     expect(rowOf(comment.id)).toEqual({ body: comment.body, deleted_at: retracted.deletedAt, retracted_by: "bot", retraction_reason: "wrong cache" });
-    expect(store.retractedOutput(issue.id)).toEqual({ comments: [retracted] });
+    expect(store.retractedOutput(issue.id)).toEqual({ comments: [retracted], documents: [] });
     expect(events("comment_retracted")).toMatchObject([
       { issueId: issue.id, actor: "bot", payload: { identifier: issue.identifier, commentId: comment.id, author: "bot", reason: "wrong cache" } },
     ]);
 
     expect(store.restoreComment(comment.id, PERSON, "Pat Example")).toEqual(comment);
     expect(rowOf(comment.id)).toEqual({ body: comment.body, deleted_at: null, retracted_by: null, retraction_reason: null });
-    expect(store.retractedOutput(issue.id)).toEqual({ comments: [] });
+    expect(store.retractedOutput(issue.id)).toEqual({ comments: [], documents: [] });
     expect(events("retraction_restored")).toMatchObject([{ issueId: issue.id, actor: "Pat Example", payload: { commentId: comment.id, via: "cli" } }]);
   });
 

@@ -4,12 +4,13 @@
  * Everything the metrics compute is a function of these rows, so the metrics module stays
  * pure (no database, no clock) and a hub is a list of these, one per workspace.
  *
- * ## Replicated data only
+ * ## Replicated metrics
  *
- * Every field below is replicated: issue rows and attempt rows, and each attempt's effort is
+ * The shared metrics use replicated fields: issue rows and attempt rows, and each attempt's effort is
  * read by `issueEffort` (`telemetry/effort.ts`), which reads the same rows on every device.
  * Nothing here reads the local event log, so two devices holding the same workspace draw the
- * same Analytics page. That is why cycle time is the replicated first-start-to-done span and
+ * same shared metrics. Wrapped also reads machine-local runs for its separate autopilot section.
+ * That is why cycle time is the replicated first-start-to-done span and
  * not the device-local elapsed partition (`wall`, `design/timing-semantics.md`).
  *
  * ## An attempt's end
@@ -23,6 +24,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { StatusCategory } from "../types.js";
 import { attemptsOfIssue } from "../telemetry/attempt-records.js";
 import { issueEffort } from "../telemetry/effort.js";
+import { standingSql } from "../visibility.js";
 
 export interface AnalyticsIssue {
   readonly id: string;
@@ -74,6 +76,24 @@ export interface RecordRows {
   readonly files: ReadonlyArray<{ readonly createdAt: string; readonly size: number }>;
 }
 
+export interface AnalyticsMilestone {
+  readonly identifier: string;
+  readonly title: string;
+  readonly completedAt: string | null;
+  readonly targetDate: string | null;
+  readonly criteriaTotal: number;
+  /** Timestamps of the current met marks, even for milestones still open. */
+  readonly verifiedAt: readonly string[];
+}
+
+export interface AnalyticsRun {
+  readonly id: string;
+  readonly startedAt: string;
+  /** The last recorded ticket time if the run has no recorded end. */
+  readonly endedAt: string | null;
+  readonly landedAt: readonly string[];
+}
+
 export interface WorkspaceRows {
   readonly slug: string;
   readonly prefix: string;
@@ -81,6 +101,10 @@ export interface WorkspaceRows {
   readonly attempts: readonly AnalyticsAttempt[];
   /** Absent on a fixture that does not need it; read as empty. */
   readonly record?: RecordRows;
+  readonly milestones?: readonly AnalyticsMilestone[];
+  /** Machine-local. Only the Wrapped autopilot section may use these. */
+  readonly runs?: readonly AnalyticsRun[];
+  readonly gates?: readonly { readonly resolvedAt: string; readonly resolver: string | null }[];
 }
 
 interface IssueRow {
@@ -180,10 +204,37 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
       .prepare(
         `SELECT d.key AS key, MIN(r.created_at) AS createdAt
            FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key
+          LEFT JOIN document_revisions h ON h.issue_id = d.issue_id AND h.key = d.key AND h.revision = d.current_revision
+          WHERE ${standingSql(db, "h")}
           GROUP BY d.issue_id, d.key`,
       )
       .all() as Array<{ key: string; createdAt: string }>,
     files: db.prepare("SELECT created_at AS createdAt, size FROM attachments").all() as Array<{ createdAt: string; size: number }>,
   };
-  return { slug: workspace.slug, prefix: workspace.prefix, issues, attempts, record };
+  const milestones = db.prepare(`
+    SELECT i.identifier, i.title, m.target_date AS targetDate,
+           CASE WHEN s.category = 'done' THEN i.completed_at END AS completedAt,
+           MAX(COUNT(c.position), CASE WHEN json_valid(i.acceptance_criteria)
+             THEN json_array_length(i.acceptance_criteria) ELSE 0 END) AS criteriaTotal,
+           json_group_array(c.marked_at) FILTER (WHERE c.verdict = 'met') AS marks
+      FROM issues i
+      LEFT JOIN workspace_statuses s ON s.id = i.status
+      LEFT JOIN milestone_meta m ON m.issue_id = i.id
+      LEFT JOIN milestone_criterion_marks c ON c.milestone_id = i.id
+     WHERE i.kind = 'milestone' AND i.plan_rank IS NULL
+     GROUP BY i.id ORDER BY i.identifier`).all() as Array<Omit<AnalyticsMilestone, "verifiedAt"> & { marks: string }>;
+  const runs = db.prepare(`
+    SELECT r.id, r.started_at AS startedAt, COALESCE(r.ended_at, MAX(t.recorded_at)) AS endedAt,
+           json_group_array(t.recorded_at) FILTER (WHERE t.outcome = 'done' AND t.recorded_at IS NOT NULL) AS landings
+      FROM runs r LEFT JOIN run_tickets t ON t.run_id = r.id
+     GROUP BY r.id ORDER BY r.started_at, r.id`).all() as Array<Omit<AnalyticsRun, "landedAt"> & { landings: string }>;
+  const gates = db.prepare(`
+    SELECT gate_resolved_at AS resolvedAt, gate_resolved_by AS resolver
+      FROM issues WHERE gate_resolved_at IS NOT NULL ORDER BY gate_resolved_at, id`).all() as Array<{ resolvedAt: string; resolver: string | null }>;
+  return {
+    slug: workspace.slug, prefix: workspace.prefix, issues, attempts, record,
+    milestones: milestones.map(({ marks, ...row }) => ({ ...row, verifiedAt: JSON.parse(marks) as string[] })),
+    runs: runs.map(({ landings, ...row }) => ({ ...row, landedAt: JSON.parse(landings) as string[] })),
+    gates,
+  };
 }

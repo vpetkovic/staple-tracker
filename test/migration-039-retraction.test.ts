@@ -131,6 +131,11 @@ describe("a sibling workspace an older build last opened", () => {
       expect(theirs.listIssues().map((issue) => issue.identifier)).toContain(blocker);
       expect(theirs.listIssues({ voided: true })).toEqual([]);
       expect(theirs.context(blocker).blockedBy).toHaveLength(1);
+      // Its documents too: nothing there is retracted, and nothing asks for the column that would say so.
+      expect(theirs.context(blocker, { includeDocuments: true }).documents).toMatchObject([{ key: "plan", body: "a plan" }]);
+      expect(theirs.listIssues({ q: "a plan" }).map((issue) => issue.identifier)).toEqual([blocker]);
+      expect(theirs.listDocumentRevisions(blocker, "plan")).toMatchObject([{ revision: 1, retracted: false }]);
+      expect(theirs.retractedOutput(blocker)).toEqual({ comments: [], documents: [] });
     } finally {
       db.close();
     }
