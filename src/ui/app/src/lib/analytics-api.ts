@@ -1,6 +1,6 @@
 /**
- * The Analytics page's API client: `/api/analytics`, `/api/analytics/cost-model` and
- * `/api/analytics/roi`.
+ * The Analytics page's API client: `/api/analytics`, `/api/analytics/cost-model`,
+ * `/api/analytics/roi` and `/api/analytics/wrapped`.
  *
  * The wire types are not restated here. They are imported, type-only, from the server's
  * contract module (`src/core/analytics/contract.ts`), which has no imports of its own, so
@@ -16,6 +16,9 @@ import type {
   DateKey,
   RoiResponse,
   RoiTicketsResponse,
+  WrappedEdition,
+  WrappedReport,
+  WrappedYearsResponse,
 } from "../../../../core/analytics/contract";
 
 export type * from "../../../../core/analytics/contract";
@@ -55,6 +58,21 @@ export const fetchRoi = (query: AnalyticsQuery = {}): Promise<RoiResponse> =>
 /** The done tickets behind one ROI role row (at most 200), loaded when the row is opened. */
 export const fetchRoiTickets = (roleId: string, query: AnalyticsQuery = {}): Promise<RoiTicketsResponse> =>
   apiRequest<RoiTicketsResponse>(`/api/analytics/roi/tickets${analyticsSearch(query, { roleId })}`);
+
+/** What a year in review is asked for: one edition of one calendar year, over the hub or one workspace. */
+export interface WrappedQuery {
+  readonly year: number;
+  readonly edition: WrappedEdition;
+  readonly scope: string;
+  readonly tz?: string;
+}
+
+/** The calendar years with activity, and the year-end cue when the server says it is its season. */
+export const fetchWrappedYears = (scope: string, tz: string = browserTimeZone(), signal?: AbortSignal): Promise<WrappedYearsResponse> =>
+  apiRequest<WrappedYearsResponse>(`/api/analytics/wrapped/years${queryString({ scope, tz })}`, { signal });
+
+export const fetchWrappedReport = ({ year, edition, scope, tz = browserTimeZone() }: WrappedQuery, signal?: AbortSignal): Promise<WrappedReport> =>
+  apiRequest<WrappedReport>(`/api/analytics/wrapped${queryString({ year: String(year), edition, scope, tz })}`, { signal });
 
 export const fetchCostModel = (scope?: string): Promise<CostModelResponse> => apiRequest<CostModelResponse>(costModelPath(scope));
 
