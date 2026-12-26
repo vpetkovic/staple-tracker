@@ -520,6 +520,18 @@ describe("a scaffold", () => {
     expect(preview().scaffolds.map((item) => item.issueId)).toEqual([id]);
   });
 
+  it("whose epic somebody worked through a flow is in the way, and may be left standing", () => {
+    const id = shaped();
+    at("10:30");
+    scaffold(id);
+    by(BOT, "Junk");
+    store.db.prepare("UPDATE issues SET flow_id = 'a-flow' WHERE id = ?").run(id);
+    const epic = store.getIssue(id).identifier;
+    expect(preview().blockers).toMatchObject([{ identifier: epic, problems: [expect.stringContaining("worked through a flow")], leave: true }]);
+    const window = { ...WINDOW, except: [epic] };
+    expect(preview(window)).toMatchObject({ blockers: [], scaffolds: [], records: [{ title: "Junk" }] });
+  });
+
   it("does not say the plan document stays that the same write takes back", () => {
     const id = shaped();
     at("10:30");
