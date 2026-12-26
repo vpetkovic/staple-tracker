@@ -25,14 +25,14 @@ import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } f
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
 import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS } from "./core/coordination/flow-gates.js";
-import { primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
+import { markAnyCriterion, primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
 import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
 import { visibleSql } from "./core/visibility.js";
 import { shownRun } from "./core/run-references.js";
-import { CRITERION_VERDICTS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
+import { CRITERION_VERDICTS, EVIDENCE_KINDS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -132,6 +132,7 @@ import type {
   Issue,
   IssueComment,
   RetractedComment,
+  RetractedOutput,
   IssueGate,
   IssueStatus,
   IssueTiming,
@@ -1241,25 +1242,21 @@ const retractedCommentShape = {
   retractionReason: z.string().nullable(),
 };
 type _RetractedCommentShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof retractedCommentShape>>>, Flat<RetractedComment>>>;
-/** The retracted documents of a ticket, as `staple show --retracted` lists them. */
-const retractedShape = {
-  documents: z.array(
-    z.object({
-      key: z.string(),
-      title: z.string().nullable(),
-      revision: z.number().int().describe("The revision that retracted it"),
-      by: z.string().nullable(),
-      at: z.string(),
-      reason: z.string().nullable(),
-      restores: z.number().int().nullable().describe("The revision a restore copies forward"),
-    }),
-  ),
+const retractedDocumentShape = {
+  key: z.string(),
+  title: z.string().nullable(),
+  revision: z.number().int().describe("The revision that retracted it"),
+  by: z.string().nullable(),
+  at: z.string(),
+  reason: z.string().nullable(),
+  restores: z.number().int().nullable().describe("The revision a restore copies forward"),
 };
 /** What `get_task retracted: true` adds, one list per type of retracted output. */
 const retractedOutputShape = {
   comments: z.array(z.object(retractedCommentShape)).describe("The newest retraction first"),
-  ...retractedShape,
+  documents: z.array(z.object(retractedDocumentShape)).describe("By key, without their text"),
 };
+type _RetractedDocumentShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<typeof retractedDocumentShape>>, RetractedOutput["documents"][number]>>;
 
 /** The trimmed row list_tasks returns — enough to choose a task, not the whole issue. */
 const taskSummaryShape = {
@@ -1491,7 +1488,7 @@ const ticketCardShape = {
   assignee: z.string().nullable(),
   criteria: z
     .array(z.object({ text: z.string(), mark: z.enum(["met", "unmet", "open"]) }))
-    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are met once it is done"),
+    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are its criteria's marks once one was marked, and until then met once it is done"),
   ...gateFields,
   decision: z
     .object({
@@ -1575,9 +1572,9 @@ const ticketCardShape = {
     .nullable()
     .describe("Set on a voided record: a person declared it should never have existed. Do not work on it"),
   retracted: z
-    .object({ ...retractedShape, restore: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on") })
+    .object({ documents: retractedOutputShape.documents, restore: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on") })
     .optional()
-    .describe("The documents retracted on the ticket; only when asked for with retracted. Its comments are under comments.retracted"),
+    .describe("The documents retracted on the ticket; only when asked for with retracted. Its retracted comments are on comments.retracted"),
   asOf: z.string().describe("When the card was read: the snapshot time the card shows as its Refresh control"),
 };
 type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof ticketCardShape>>>, Published<TicketCard>>>;
@@ -1825,6 +1822,45 @@ server.registerTool(
     }),
 );
 
+/** An issue's criteria with their marks (`criterion-marks.ts`): a ticket's `criteriaMarks`, and the criteria half of a milestone's goal. */
+const criteriaMarksShape = {
+  criteria: z.array(
+    z.object({
+      position: z.number().describe("1-based"),
+      text: z.string(),
+      verdict: z.enum(CRITERION_VERDICTS).describe("What the mark is worth now; unknown unless one stands"),
+      marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
+      evidence: z.array(
+        z.object({
+          kind: z.enum(EVIDENCE_KINDS),
+          value: z.string(),
+          ref: z.string().nullable(),
+          document: z.string().nullable(),
+          target: z.string().optional().describe("The attachment id, or <ref>@<revision> for a revision"),
+          status: z.string().nullable(),
+          holds: z.boolean().describe("A ticket while done, a document or file while it exists, anything else always"),
+          problem: z.string().nullable(),
+          lapsed: z.boolean().describe("Does not hold now but did since the mark"),
+        }),
+      ),
+      note: z.string().nullable(),
+      markedBy: z.string().nullable(),
+      markedAt: z.string().nullable(),
+      runId: z.string().nullable(),
+      why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
+      criterionId: z.string().optional().describe("A milestone checkpoint's"),
+      waitingOn: z.array(z.string()).optional().describe("A milestone checkpoint's"),
+      toReverify: z.boolean().optional().describe("A milestone checkpoint's: a source it was judged against moved"),
+    }),
+  ),
+  counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
+  met: z.boolean().describe("Every criterion met"),
+  cleared: z
+    .array(z.object({ criterion: z.string(), verdict: z.enum(CRITERION_VERDICTS), markedBy: z.string(), markedAt: z.string(), reason: z.enum(["removed", "superseded"]) }))
+    .optional()
+    .describe("Marks that count for nothing: judged while another device removed the criterion, or replaced by a later one"),
+};
+
 server.registerTool(
   "get_task",
   {
@@ -1840,7 +1876,7 @@ server.registerTool(
       retracted: z
         .boolean()
         .optional()
-        .describe("Add `retracted`: the comments and documents retracted on this issue, with who, when and why. Somebody took them back as mistaken: never act on them"),
+        .describe("Add `retracted`: what was retracted on this issue, with who, when and why. Somebody took it back as mistaken: never act on it"),
       run_id: z
         .string()
         .optional()
@@ -1879,6 +1915,10 @@ server.registerTool(
         .array(z.object(attachmentMetaShape))
         .describe("Files on this issue. Metadata only; the bytes are a separate call."),
       ...instructionsField,
+      criteriaMarks: z
+        .object(criteriaMarksShape)
+        .optional()
+        .describe("The acceptance criteria with their marks (mark_criterion). Absent while none was marked, and on a milestone, whose goal get_milestone carries"),
       crossBlockers: z
         .array(z.object(crossBlockerShape))
         .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),
@@ -4332,35 +4372,7 @@ const milestoneProgressShape = {
 /** The goal check (`milestone-goal.ts`): each criterion's verdict with its evidence, and the pace. */
 const milestoneGoalShape = z
   .object({
-    criteria: z.array(
-      z.object({
-        position: z.number().describe("1-based"),
-        criterionId: z.string().optional(),
-        waitingOn: z.array(z.string()).optional(),
-        text: z.string(),
-        verdict: z.enum(CRITERION_VERDICTS).describe("What the check makes of it now; unknown unless a mark stands"),
-        marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
-        evidence: z.array(
-          z.object({
-            kind: z.enum(["ticket", "document", "text"]),
-            value: z.string(),
-            ref: z.string().nullable(),
-            document: z.string().nullable(),
-            status: z.string().nullable(),
-            holds: z.boolean().describe("Text always; a ticket while done; a document while it exists"),
-            problem: z.string().nullable(),
-            lapsed: z.boolean().describe("Does not hold now but did since the mark (why says no longer holds); false for evidence that never held (does not hold yet)"),
-          }),
-        ),
-        note: z.string().nullable(),
-        markedBy: z.string().nullable(),
-        markedAt: z.string().nullable(),
-        runId: z.string().nullable(),
-        why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
-      }),
-    ),
-    counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
-    met: z.boolean().describe("Every criterion met; true with none"),
+    ...criteriaMarksShape,
     pace: z.object({
       targetDate: z.string().nullable(),
       daysToTarget: z.number().nullable(),
@@ -4605,6 +4617,39 @@ server.registerTool(
         { ...snapshot, verdict, evidence: evidence ?? [], note: note ?? null, followUp: follow_up ?? null, run: run_id ?? null },
         who,
       ));
+    }),
+);
+
+server.registerTool(
+  "mark_criterion",
+  {
+    description:
+      "Judge one acceptance criterion of any issue: verdict met, unmet or unknown, with evidence. The tracker records your verdict and decides at each read what it is still worth: unmarked or reworded since is unknown, and a met criterion whose cited ticket is not done (or cited document or file is gone) reads unknown until it is. met needs at least one piece of evidence. Marking again replaces the mark; a mark follows its words when the criteria are edited (update_task). It replicates to every device; two devices judging the same criterion at once are a preserved conflict (conflict_list / conflict_resolve). On a milestone it is mark_milestone_criterion, which can also file a follow-up. Same payload as `staple criteria <ref> --mark N met --json`.",
+    inputSchema: {
+      ref: refSchema,
+      position: z.number().int().min(1).describe("The criterion's 1-based number in acceptanceCriteria"),
+      verdict: z.enum(CRITERION_VERDICTS),
+      evidence: z
+        .array(z.string())
+        .optional()
+        .describe("Each a ticket (ABC-12, counts while done), a document (ABC-12:plan), a file (attachment:<id>), an https URL (a CI run) or free text"),
+      note: z.string().optional(),
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      identifier: z.string(),
+      acceptanceCriteria: z.array(z.string()),
+      criteriaMarks: z.object(criteriaMarksShape),
+    },
+    annotations: { title: "Mark criterion", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ref, position, verdict, evidence, note, actor, ws }) =>
+    runAsync(async () => {
+      const store = storeFor(ws);
+      const criteriaMarks = await markAnyCriterion(store, ref, position, { verdict, evidence: evidence ?? [], note: note ?? null }, requireActor(actor));
+      const { identifier, acceptanceCriteria } = store.getIssue(ref);
+      return { identifier, acceptanceCriteria: acceptanceCriteria ?? [], criteriaMarks };
     }),
 );
 
@@ -6166,7 +6211,7 @@ server.registerTool(
       "Show one ticket to the person in the thread: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer, estimate against time spent, and a link to it in the web UI. In a host with MCP Apps it renders as the ticket card, with the decision beside the criteria and the snapshot time as a Refresh button; its Approve and Request changes buttons (shown while a gate is pending) are the person's: the host asks them first and the decision is recorded under their name, not yours, marked as from the card. To decide a gate yourself, call approve_task or request_changes. Any other host gets the same facts as text. Display only. Call it once right after you claim a ticket with the CLI (staple checkout); do not follow checkout_task with it, since that claim already drew this card. Call it when work waits on the person (a ticket you hand on for review, a parent you gate), and when a person asks to see a ticket. Not for reading a ticket yourself: get_task has the full context.",
     inputSchema: {
       ref: refSchema,
-      retracted: z.boolean().optional().describe("true: the card also lists what was retracted on the ticket, with a Restore button for the person"),
+      retracted: z.boolean().optional().describe("true: the card also lists the documents retracted on the ticket, each with a Restore button for the person"),
       ws: wsSchema,
     },
     outputSchema: { ticket: z.object(ticketCardShape) },

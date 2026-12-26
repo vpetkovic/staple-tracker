@@ -278,21 +278,8 @@
   font-size: 12px;
 }
 
-/* What was retracted (retracted.ts): one row each, its Restore at the end. */
-.ticket-retracted-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ticket-retracted-list li {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
 /* Retracted comments: who, when and why, with Restore at the right. */
-.ticket-retracted-comments {
+.ticket-retracted {
   display: grid;
   gap: 10px;
   margin: 0;
@@ -300,29 +287,18 @@
   list-style: none;
 }
 
-.ticket-retracted-comments li {
+.ticket-retracted li {
   display: flex;
   align-items: flex-start;
   gap: 12px;
 }
 
-.ticket-retracted-what {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.ticket-retracted-line,
-.ticket-retracted-reason {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.ticket-retracted-comment {
+.ticket-retracted-text {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.ticket-retracted-comment p {
+.ticket-retracted-text p {
   margin: 0;
 }

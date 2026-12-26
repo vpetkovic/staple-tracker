@@ -21,7 +21,7 @@ describe("GET /v1/capabilities", () => {
       // backwards-compatible. See `worker/src/limits.ts`. MOVED AGAIN to 3 for the
       // execution attempts (`attempt`, `attemptTransition`), on the same terms.
       // MOVED AGAIN to 4 for typed file attachments (`attachment`).
-      protocol: { min: 1, max: 6 },
+      protocol: { min: 1, max: 7 },
       maxOpBytes: 512 * 1024,
       maxPullLimit: 500,
       defaultPullLimit: 200,
@@ -37,7 +37,7 @@ describe("GET /v1/capabilities", () => {
   it("advertises the fleet routes without moving the protocol range", async () => {
     const body = await jsonOf(await call("/v1/capabilities"));
     expect(body.fleet).toBe(true);
-    expect(body.protocol).toEqual({ min: 1, max: 6 });
+    expect(body.protocol).toEqual({ min: 1, max: 7 });
   });
 
   it("is answerable without a credential", async () => {

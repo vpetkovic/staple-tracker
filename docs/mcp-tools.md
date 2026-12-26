@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 127 tools, grouped the same way as the
+type for the same thing. The server offers 130 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -51,6 +51,7 @@ The loop an agent follows, described in
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |
 | `overlaps` | List shared files, `policy`, `uncheckedBranches` and current `decisions` | `staple overlaps` | no |
 | `overlap_decide` | Record a person's [Defer or Proceed anyway decision](#file-overlaps) | `staple overlap defer`, `staple overlap proceed` | yes |
+| `mark_criterion` | Judge one acceptance criterion of a ticket met, unmet or unknown, with evidence. `get_task` then carries `criteriaMarks`: each criterion with what its mark is worth now, and how many are met. See [Mark each criterion](working-a-ticket.md#mark-each-criterion) | `staple criteria <ref> --mark` | yes |
 | `checkout_task` | Claim a ticket and start it; a milestone or horizon is refused, since it holds work rather than being work | `staple start` | yes |
 | `release_task` | Give a claim back | `staple release` | yes |
 | `set_branch` | Record the branch a ticket is worked on and its base commit (`null` clears). Answers the branch and every linked pull request with its state and checks. The pull requests on that branch are found and linked by `integration_write` `discover` and the web UI's poll | `staple branch` | yes |
@@ -378,8 +379,8 @@ tool list.
 | `restore_from_view` | Restore a voided `ref`, with everything voided with it, as the person; `notes` says what could not come back | Restore on a voided ticket's card | yes |
 | `unscaffold_from_view` | Undo the scaffold of `ref` as the person, for the `reason` they left, if nothing changed since the preview `expect` names | Undo scaffold on the card `unscaffold_idea` draws | yes |
 | `retract_actor_from_view` | Take back everything `target_actor` wrote in the window, all of it or none, as the person, for the `reason` they left, if nothing changed since the preview `expect` names | Take it back on the card `retract_actor` draws | yes |
-| `restore_document` | Bring a retracted document back as it last read, as the person. Labs experiment `retraction` | the card's Restore beside a retracted document (`view`: `ticket_card`), on a card shown with `retracted: true` | yes |
 | `restore_comment` | Bring the retracted comment `comment_id` back as the person | the ticket card's Restore (`view`: `ticket_card`) | yes |
+| `restore_document` | Bring a retracted document back as it last read, as the person. Labs experiment `retraction` | the card's Restore beside a retracted document (`view`: `ticket_card`), on a card shown with `retracted: true` | yes |
 | `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
 A gate decision may name the gate it saw (`expected_gate_state`, and with it
@@ -396,8 +397,9 @@ that is unset, never under `STAPLE_AGENT`. The comment they write is the person'
 type `user`) and names the view, for example "Approved by Mira Lane from the ticket card.",
 and the `gate_approved` or `gate_changes_requested` event carries `via`. `show_ticket` reports
 the decision as `ticket.decision` (`by`, `via`), and its text says "from the ticket card".
-A comment, an edit, a void, an undone scaffold, an actor's work taken back or a restore, of a comment too, has no gate owner to fall back on, so it is refused until
-`humanName` is set; the comment is the person's words as written, and its `comment_added` event, like an edit's
+A comment, an edit, a void, an undone scaffold, an actor's work taken back, a restore or a restored comment has no gate owner to
+fall back on, so it is refused until `humanName` is set; the comment is the person's words as written,
+and its `comment_added` event, like an edit's
 `issue_edited` event, carries `via`. In a host that draws no card, the person restores a document
 with `staple doc <ref> <key> --restore --person`, or on the Documents tab in the web UI.
 

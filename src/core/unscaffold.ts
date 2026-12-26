@@ -21,6 +21,8 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { writtenSummary } from "./cloud/revision-placement.js";
 import { isIdeaNumber } from "./idea-numbers.js";
+import type { CriterionMarkValue } from "./milestone-goal.js";
+import { heldMarks } from "./milestone-marks.js";
 import { IDEA_KIND, displayRef } from "./plan.js";
 import { planLinksOf } from "./plan-links.js";
 import { SCAFFOLD_ORIGIN_KIND, returnsToIdea, scaffoldScope, scaffoldTaskId } from "./plan-provenance.js";
@@ -98,6 +100,8 @@ interface Scaffolded {
   planRevision: number | null;
   /** Its acceptance criteria: the scaffold's and unchanged, somebody else's, or nothing records whose. */
   criteria: "none" | "scaffolded" | "changed" | "unrecorded";
+  /** The marks on its criteria, which go with them. */
+  marks: ReadonlyMap<number, CriterionMarkValue>;
 }
 
 /** What the write that undoes a scaffold takes beside it (`actor-retraction.ts`): it stands in no undo's way, and stays in no preview. */
@@ -246,15 +250,15 @@ export class UnscaffoldStore {
       becomesIdea,
     }));
     const removes = [
-      ...scope.flatMap(({ row, planRevision, criteria }) => {
+      ...scope.flatMap(({ row, planRevision, criteria, marks }) => {
         const written = [planRevision === null ? null : "plan document", criteria === "scaffolded" ? "acceptance criteria" : null].filter((part) => part !== null);
-        return written.length === 0 ? [] : [`${name(row)} loses the ${written.join(" and ")} the scaffold wrote`];
+        return written.length === 0 ? [] : [`${name(row)} loses the ${written.join(" and ")} the scaffold wrote${criteria === "scaffolded" && marks.size > 0 ? ", with the marks on them" : ""}`];
       }),
       ...set.removes,
     ];
     const keeps = scope.flatMap((entry) => this.kept(entry, beside));
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify([set.fingerprint, scope.map(({ row, becomesIdea, planRevision, criteria }) => [row.id, row.identifier, row.status_version, row.scaffold_generation, becomesIdea, planRevision, criteria]), keeps, [...blockers.keys()]]))
+      .update(JSON.stringify([set.fingerprint, scope.map(({ row, becomesIdea, planRevision, criteria, marks }) => [row.id, row.identifier, row.status_version, row.scaffold_generation, becomesIdea, planRevision, criteria, [...marks]]), keeps, [...blockers.keys()]]))
       .digest("hex")
       .slice(0, 16);
     return { scope, set, preview: { root: root!, subIdeas, records: set.records, blockers: [...blockers.values()], removes, keeps, fingerprint } };
@@ -302,6 +306,7 @@ export class UnscaffoldStore {
       becomesIdea: returnsToIdea(row),
       planRevision: this.scaffoldedPlan(row.id),
       criteria: this.criteriaOf(row),
+      marks: heldMarks(this.db, row.id),
     };
   }
 

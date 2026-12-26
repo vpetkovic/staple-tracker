@@ -8,7 +8,7 @@ import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { pathsOverlap } from "./coordination/overlap-paths.js";
 import { producerFact } from "./sources.js";
-import { withHub } from "./hub-read.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { relationScopes } from "./cloud/apply.js";
 import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
@@ -126,6 +126,7 @@ import {
 } from "./labs-registry.js";
 import { assertFlag } from "./labs-gates.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
+import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
 import { rederiveSubtreeDepths, subtreeHeight } from "./tree-depth.js";
@@ -139,8 +140,8 @@ import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRun
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
 import { scaffoldedFromOf, undoneScaffoldOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
-import { isHidden, standingDocumentSql, visibleSql, voidedSql } from "./visibility.js";
 import { ActorRetractionStore } from "./actor-retraction.js";
+import { isHidden, retractedSql, standingSql, visibleSql, voidedSql } from "./visibility.js";
 import { UnscaffoldStore } from "./unscaffold.js";
 import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
@@ -340,7 +341,7 @@ export interface PlanInternal {
   id?: string;
 }
 
-/** What an update did to the criteria, when it named them. Marks are a milestone's (`followCriterionMarks`). */
+/** What an update did to the criteria, when it named them, and to the marks on them (`followCriterionMarks`). */
 export interface CriteriaChange {
   from: string[];
   to: string[];
@@ -396,7 +397,7 @@ export interface SetEstimateResult {
  * case-insensitive (ASCII), which is what the toolbar always did, and the subqueries ride
  * the issue_id primary keys.
  */
-const TEXT_MATCH_SQL = `(
+const textMatchSql = (standing: string): string => `(
     issues.title LIKE ? ESCAPE '\\' OR issues.identifier LIKE ? ESCAPE '\\' OR issues.plan_idea_number LIKE ? ESCAPE '\\'
     OR issues.plan_ticket_number LIKE ? ESCAPE '\\' OR issues.description LIKE ? ESCAPE '\\' OR issues.assignee LIKE ? ESCAPE '\\'
     OR (json_valid(issues.labels) AND EXISTS (SELECT 1 FROM json_each(issues.labels) l WHERE l.value LIKE ? ESCAPE '\\'))
@@ -405,9 +406,9 @@ const TEXT_MATCH_SQL = `(
     OR EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = issues.id AND c.deleted_at IS NULL AND c.body LIKE ? ESCAPE '\\')
     OR EXISTS (SELECT 1 FROM documents d JOIN document_revisions r
                  ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-               WHERE d.issue_id = issues.id AND r.retracted = 0 AND r.body LIKE ? ESCAPE '\\')
+               WHERE d.issue_id = issues.id AND ${standing} AND r.body LIKE ? ESCAPE '\\')
 )`;
-const TEXT_MATCH_PARAMS = TEXT_MATCH_SQL.split("?").length - 1;
+const TEXT_MATCH_PARAMS = textMatchSql("").split("?").length - 1;
 
 export interface IssueFilters {
   status?: IssueStatus[];
@@ -3422,8 +3423,7 @@ export class WorkspaceStore {
    */
   listEvents(since = 0, limit = 200): StapleEvent[] {
     return this.toEvents(this.stmt(`SELECT e.* FROM events e LEFT JOIN issues i ON i.id = e.issue_id
-        WHERE e.seq > ? AND (i.id IS NULL OR e.kind = 'issue_voided' OR ${visibleSql(this.db, "i")}) ORDER BY e.seq LIMIT ?`)
-      .all(since, limit) as unknown as EventRow[]);
+        WHERE e.seq > ? AND (i.id IS NULL OR e.kind = 'issue_voided' OR ${visibleSql(this.db, "i")}) ORDER BY e.seq LIMIT ?`).all(since, limit) as unknown as EventRow[]);
   }
 
   /** The newest `limit` events of one issue after `since`, in the order every device reads its history. */
@@ -6378,8 +6378,8 @@ export class WorkspaceStore {
   }
 
   /**
-   * Carry the marks on an issue's criteria across an edit (only a milestone's criteria carry
-   * marks, `milestone_criterion_marks`), replicated as the milestone fields a mark travels as.
+   * Carry the marks on an issue's criteria across an edit, replicated as the fields a mark travels
+   * as (`criterion-marks.ts`).
    */
   private followMarks(
     row: IssueRow,
@@ -6388,10 +6388,12 @@ export class WorkspaceStore {
   ): CriterionMarkMoves {
     const { moves, fields } = followMarksAcrossEdit(this.db, row.id, edit.from, edit.to, edit.positions);
     if (Object.keys(fields).length > 0) {
-      // A mark's move is a change to the milestone and says when, as `markCriterion` does.
-      const now = this.journal.mutationAt();
-      this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
-      this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      if (row.kind === MILESTONE_KIND) {
+        // A mark's move is a change to the milestone and says when, as `markCriterion` does.
+        const now = this.journal.mutationAt();
+        this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
+        this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      }
       this.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: fields, actor });
     }
     return moves;
@@ -6626,7 +6628,7 @@ export class WorkspaceStore {
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND COALESCE(r.retracted, 0) = 0`,
+          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND ${standingSql(this.db)}`,
       )
       .all(WORKLOG_KEY, ...(issueIds as never[])) as Array<{
       issue_id: string;
@@ -9418,7 +9420,7 @@ export class WorkspaceStore {
     retracted?: true;
   } {
     const row = this.requireRow(ref);
-    const meta = this.stmt(`SELECT d.key, d.current_revision, NULLIF(d.title, '') AS title, COALESCE(r.retracted, 0) AS retracted
+    const meta = this.stmt(`SELECT d.key, d.current_revision, NULLIF(d.title, '') AS title, ${retractedSql(this.db)} AS retracted
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
@@ -9454,7 +9456,7 @@ export class WorkspaceStore {
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.issue_id = ? AND ${standingDocumentSql(this.db)} ORDER BY d.key`)
+          WHERE d.issue_id = ? AND ${standingSql(this.db)} ORDER BY d.key`)
       .all(row.id) as Array<{
       issue_id: string;
       key: string;
@@ -9486,7 +9488,7 @@ export class WorkspaceStore {
   }> {
     const row = this.requireRow(ref);
     return (
-      this.stmt(`SELECT revision, author, change_summary, created_at, retracted FROM document_revisions
+      this.stmt(`SELECT revision, author, change_summary, created_at, ${retractedSql(this.db, "document_revisions")} AS retracted FROM document_revisions
            WHERE issue_id = ? AND key = ? ORDER BY revision DESC`)
         .all(row.id, key.trim().toLowerCase()) as Array<{
         revision: number;
@@ -9919,7 +9921,7 @@ export class WorkspaceStore {
        * for the identifier somebody wrote down finds the issue it meant, beside whichever
        * issue holds that number now.
        */
-      where.push(`(${TEXT_MATCH_SQL} OR id = ?)`);
+      where.push(`(${textMatchSql(standingSql(this.db))} OR id = ?)`);
       // `%`, `_` and `\` in the text are literal: a search for `100%` is not a wildcard.
       const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const match = Array<string>(TEXT_MATCH_PARAMS).fill(like);
@@ -10118,7 +10120,7 @@ export class WorkspaceStore {
    */
   context(
     ref: string,
-    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number } = {},
+    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number; readers?: PeerReaders } = {},
   ): {
     issue: Issue;
     ancestors: Issue[];
@@ -10143,6 +10145,8 @@ export class WorkspaceStore {
     attachments: AttachmentMeta[];
     /** The instructions that reach this issue, nearest first (`instructions`). */
     instructions: ResolvedInstruction[];
+    /** A ticket's criteria with their marks, once one is marked. A milestone's are its goal's. */
+    criteriaMarks?: CriteriaCheck;
   } {
     const row = this.requireRow(ref);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
@@ -10176,8 +10180,11 @@ export class WorkspaceStore {
     const end = Math.min(opts.commentsBefore ?? total, total);
     const before = Math.max(0, end - pageSize);
     const comments = this.listCommentsPage(row.id, { limit: end - before, offset: before }).items;
+    const issue = this.toIssue(row);
+    const marks = row.kind === MILESTONE_KIND ? null : criteriaMarks(this, issue, opts.readers);
     return {
-      issue: this.toIssue(row),
+      issue,
+      ...(marks ? { criteriaMarks: marks } : {}),
       ancestors,
       children,
       blockedBy: this.blockersOf(row.id).map(toRef),
@@ -10433,7 +10440,11 @@ export class WorkspaceStore {
       const row = this.requireRow(issueId);
       const now = this.journal.mutationAt();
       const columns: Record<string, unknown> = { scaffold_generation: (row.scaffold_generation ?? 0) + 1, updated_at: now };
-      if (input.clearAcceptance) columns.acceptance_criteria = null;
+      if (input.clearAcceptance) {
+        columns.acceptance_criteria = null;
+        // And the marks on them: one left behind would read on the same criterion the next scaffold writes.
+        this.followMarks(row, { from: parseCriteria(row.acceptance_criteria), to: [] }, actor);
+      }
       const number = row.plan_idea_number ?? null;
       if (input.toIdea) {
         if (number === null) throw new StapleError("conflict", `${row.identifier} keeps no idea number to go back to.`, { identifier: row.identifier });

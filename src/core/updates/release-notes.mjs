@@ -6,7 +6,7 @@ export const AREAS = [
 ];
 
 /** Where `docsPath` leads. The page reads it from the server and holds no origin of its own. */
-export const DOCS_ORIGIN = "https://vpetkovic.github.io/staple-tracker";
+export const DOCS_ORIGIN = "https://usestaple.app";
 
 export function plain(value, field, limit) {
   if (typeof value !== "string" || !value || [...value].length > limit || /[<>\p{Cc}`]|\[.*\]\s*[(\[]|\*\*|__|~~/u.test(value)) {

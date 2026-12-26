@@ -447,7 +447,8 @@ experiment `retraction`) is one write, a person's, with a reason. In one transac
   revision of the plan's acceptance section, so a plan corrected since does not hide what was copied
   from it. That Scaffold wrote them is said by the change summary of the plan document it wrote in the
   same scaffold (`scaffoldedCriteriaSummary`), which every device holds: a ticket converted into an
-  idea may have had the very criteria its plan repeats. With no such record they stay. Otherwise
+  idea may have had the very criteria its plan repeats. The marks on them go with them, or one would
+  read on the same criterion when the next scaffold writes it. With no such record they stay. Otherwise
   each stays, and the preview says why.
 - **The epic is an idea again only if Scaffold promoted it** (`scaffold_promoted`, set by the
   promotion inside Scaffold and by nothing else). It goes by `plan_idea_number` again, with the kind

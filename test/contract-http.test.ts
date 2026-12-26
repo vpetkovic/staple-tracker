@@ -446,6 +446,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/analytics/cost-model",
       "/api/analytics/roi",
       "/api/analytics/roi/tickets",
+      // Annual Wrapped year-in-review reads (GET-only); `test/analytics-wrapped-http.test.ts`.
+      "/api/analytics/wrapped",
+      "/api/analytics/wrapped/years",
       // The attention list (core/attention.ts): the read, and the one dismissal write.
       "/api/attention",
       "/api/attention/dismiss",

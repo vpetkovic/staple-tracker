@@ -13,9 +13,10 @@
  *     follows the claim-time convention (`Branch pointer: branch feat/x, base 3f2a1bc.`,
  *     docs/working-a-ticket.md), or the shorter `working on branch feat/x (off main 3f2a1bc)`,
  *     read apart by `branchPointer` (core/ticket-branch.ts);
- *   - a criterion's MARK is the milestone goal check's verdict on a milestone, and on any
- *     other ticket "met" once it is done and "open" before (the tracker keeps no tick per
- *     criterion; the web UI's Done when list reads it the same way).
+ *   - a criterion's MARK is the milestone goal check's verdict on a milestone; on any other
+ *     ticket it is the check's verdict once a criterion was marked (`staple criteria --mark`),
+ *     and until then "met" when the ticket is done and "open" before. The web UI's Done when
+ *     list reads it the same way.
  *
  * The card's "Open in Staple" link is the web UI's deep link, `?ws=<slug>&issue=<REF>`, on
  * every destination this machine is told about (core/ui-destinations.ts): `STAPLE_UI_URL` when
@@ -26,6 +27,7 @@
 import { readConfig } from "./config/file.js";
 import { stapleHome } from "./config/home.js";
 import { isIdeaNumber } from "./core/idea-numbers.js";
+import { criteriaMarks } from "./core/criterion-marks.js";
 import { MILESTONE_KIND } from "./core/milestones.js";
 import { IDEA_KIND } from "./core/plan.js";
 import type { RetractedDocument } from "./core/document-retraction.js";
@@ -116,7 +118,7 @@ export interface TicketCard {
     /** Whether the card offers Restore: the retraction experiment is on, and a restore brings it back. */
     restorable: boolean;
   } | null;
-  /** What was retracted on the ticket, and whether the card offers Restore. Absent unless asked for. */
+  /** The documents retracted on the ticket, and whether the card offers Restore: never on a voided record. Absent unless asked for. */
   retracted?: { documents: RetractedDocument[]; restore: boolean };
   /** When this was read: the card's snapshot time, which its Refresh reads again. */
   asOf: string;
@@ -249,15 +251,18 @@ export function ticketCard(
   const category = status?.category ?? issue.status;
   const texts = issue.acceptanceCriteria ?? [];
   let criteria: TicketCard["criteria"] = texts.map((text) => ({ text, mark: category === "done" ? "met" : "open" }));
-  if (issue.kind === MILESTONE_KIND && texts.length > 0) {
+  if (texts.length > 0) {
     try {
-      const goal = store.milestones().get(issue.id).goal;
-      criteria = goal.criteria.map((criterion) => ({
-        text: criterion.text,
-        mark: criterion.verdict === "met" ? "met" : criterion.verdict === "unmet" ? "unmet" : "open",
-      }));
+      // A milestone's criteria are always its goal check; a ticket's are its marks, once it has one.
+      const check = issue.kind === MILESTONE_KIND ? store.milestones().get(issue.id).goal : criteriaMarks(store, issue);
+      if (check) {
+        criteria = check.criteria.map((criterion) => ({
+          text: criterion.text,
+          mark: criterion.verdict === "met" ? "met" : criterion.verdict === "unmet" ? "unmet" : "open",
+        }));
+      }
     } catch {
-      // A milestone whose plan cannot be read still shows its criteria, unmarked.
+      // A check that cannot be read still leaves the criteria, unmarked.
     }
   }
   const gate = store.gate(issue.id);
@@ -299,7 +304,7 @@ export function ticketCard(
     actions: {
       approve: gate?.state === "pending",
       requestChanges: gate?.state === "pending",
-      restoreComments: comments.retracted.total > 0 && store.labFlagState("retraction").effective,
+      restoreComments: comments.retracted.total > 0 && !issue.voided && store.labFlagState("retraction").effective,
     },
     pullRequests: store.externalLinks().pullRequests([issue.id]).get(issue.id) ?? [],
     subtreePullRequests: subtreePullRequests(store, issue.id),
@@ -307,7 +312,7 @@ export function ticketCard(
     comments,
     person: cardPerson(),
     voided: issue.voided ? cardVoid(store, issue, issue.voided) : null,
-    ...(opts.retracted ? { retracted: { documents: store.retractedDocuments(issue.id), restore: store.labFlagState("retraction").effective } } : {}),
+    ...(opts.retracted ? { retracted: { documents: store.retractedDocuments(issue.id), restore: !issue.voided && store.labFlagState("retraction").effective } } : {}),
     asOf: now,
   };
 }
@@ -423,16 +428,18 @@ export function ticketCardText(card: TicketCard): string {
   }
   if (card.retracted) {
     const { documents, restore } = card.retracted;
-    lines.push(documents.length > 0 ? "Retracted:" : "Nothing is retracted here.");
+    lines.push(documents.length > 0 ? "Retracted documents:" : "No document is retracted here.");
     for (const doc of documents) {
-      lines.push(`  document ${doc.key}, by ${doc.by ?? "unsigned"} at ${doc.at.slice(0, 16).replace("T", " ")}: “${oneLine(doc.reason ?? "no reason given", 300)}”`);
+      lines.push(`  ${doc.key}, by ${doc.by ?? "unsigned"} at ${doc.at.slice(0, 16).replace("T", " ")}: “${oneLine(doc.reason ?? "no reason given", 300)}”`);
     }
     // The same decision for a host that draws no card, or draws no button on it.
     if (documents.length > 0) {
       lines.push(
         restore
           ? `The person can restore one that still fits this record with staple doc ${card.identifier} <key> --restore --person, or on the ticket's Documents tab in the web UI.`
-          : "Restoring is off while the retraction experiment is: only a person turns it on (staple labs on retraction --person).",
+          : card.voided
+            ? "Restore the voided record first."
+            : "Restoring is off while the retraction experiment is: only a person turns it on (staple labs on retraction --person).",
       );
     }
   }

@@ -36,7 +36,8 @@ export interface BeforeApply {
   readonly exists: boolean;
 }
 
-const STATUS_MOVING = new Set(["issue_created", "status_changed", "checkout", "claim_stolen", "release", "claim_released_stale"]);
+/** The events that say a status moved. */
+export const STATUS_MOVING = new Set(["issue_created", "status_changed", "checkout", "claim_stolen", "release", "claim_released_stale"]);
 
 /**
  * The events that narrate a mark, `voided_at` or a comment's `deleted_at`, being set or cleared,

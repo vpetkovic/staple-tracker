@@ -46,7 +46,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
-import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
+import { readAnalytics, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
 import { withRenumberAcknowledged } from "../core/identifier-moves.js";
@@ -2131,7 +2131,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    */
   function issueDetail(handle: ReturnType<typeof handleFor>, ref: string): Record<string, unknown> {
     return handle.store.readScope(() => {
-    const context = handle.store.context(ref);
+    const context = handle.store.context(ref, { readers: milestoneReaders() });
     const openByPath = coordinationReaders();
     /**
      * WHAT THIS GATE IS HOLDING — the detail panel's review checklist (Q2, STA-144;
@@ -2171,6 +2171,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
     };
     const externalLinks = handle.store.externalLinks().list(context.issue.id);
+    // For the person only: what an agent reads (`/api/agent-context`) never carries it.
     const retracted = handle.store.retractedOutput(context.issue.id);
     const branch = ticketBranch(handle.store, context.issue.id);
     // Why the branch has no pull request, from the poll's last discovery run; absent when there is
@@ -2201,6 +2202,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       ...(standing ?? {}),
       ...(overlaps.length ? { overlapFiles: [...new Set(overlaps.flatMap((notice) => notice.files as string[]))].sort() } : {}),
       claim: handle.store.claimActivity(context.issue.id),
+      ...(retracted.comments.length + retracted.documents.length > 0 ? { retracted } : {}),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
       branch,
@@ -2217,9 +2219,6 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       attempts: handle.store.attemptSummary(context.issue.id),
       orchestration: handle.store.orchestrationSummary(context.issue.id),
       planSummary: handle.store.planSummary(context.issue.id),
-      // What was retracted here, who by and why, for the person to read and restore; absent when nothing was.
-      // What an agent reads (`/api/agent-context`) never carries it.
-      ...(retracted.comments.length || retracted.documents.length ? { retracted } : {}),
       // A parent's pull requests and every descendant's, for its Pull requests row; absent on a leaf.
       ...subtreePullRequestsField(handle.store, context.issue.id),
       /**
@@ -6024,6 +6023,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const payload = handle.store.readScope(() => {
           const context = handle.store.context(ref, {
             includeDocuments: url.searchParams.get("documents") === "1",
+            readers: milestoneReaders(),
           });
           const openByPath = coordinationReaders();
           // get_task carries `claim` and the timing pair, so this route must too —
@@ -6131,6 +6131,45 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // The person's agent-type rules come from the one cost model, wherever it is saved.
         const rules = costModelFor(scope).model.roleMapping.rules;
         json(res, 200, readAnalytics(scope, analyticsQuery(url.searchParams), rules));
+        return;
+      }
+
+      /** Wrapped's year picker and promo need only the selected scope. The report also prices its share of the hub. */
+      if (url.pathname === "/api/analytics/wrapped/years" || url.pathname === "/api/analytics/wrapped") {
+        const params = url.searchParams;
+        const scope = analyticsScope(params.get("scope"));
+        const { tz, now } = analyticsQuery(params);
+        if (url.pathname === "/api/analytics/wrapped/years") {
+          try {
+            json(res, 200, readWrappedYears(scope, { tz, now }));
+          } catch (error) {
+            if (!(error instanceof StapleError && error.code === "validation")) throw error;
+            deny(res, 400, error.code, error.message);
+          }
+          return;
+        }
+        // Read stored cost-model settings outside the query-validation catch so a corrupt stored setting keeps its 409.
+        const model = costModelFor(scope);
+        const hub = scope.kind === "hub" || !options.hub ? scope : analyticsScope("hub");
+        try {
+          const year = params.get("year") ?? "";
+          if (!/^\d{4}$/.test(year)) throw new StapleError("validation", "year is required as a four-digit calendar year.");
+          const edition = params.get("edition") ?? "overall";
+          if (edition !== "overall" && edition !== "workspace" && edition !== "ai") {
+            throw new StapleError("validation", "edition must be overall, workspace or ai.");
+          }
+          json(res, 200, readWrapped({
+            scope,
+            hub,
+            query: { year: Number(year), edition, tz, now },
+            hubDb: scope.kind === "hub" ? sharedHub().db : undefined,
+            model,
+          }));
+        } catch (error) {
+          // Wrapped returns 400 for malformed queries. The server's default for validation is 409.
+          if (!(error instanceof StapleError && error.code === "validation")) throw error;
+          deny(res, 400, error.code, error.message);
+        }
         return;
       }
 

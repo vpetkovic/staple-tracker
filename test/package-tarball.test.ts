@@ -477,12 +477,13 @@ describe("the installed binary, run from outside this repository", () => {
     // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
     // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
     // STA-780 added catch_up (110).
-      // Voiding a mistake added void_issue, void_from_view and restore_from_view (122).
-    // Taking a document back added revert_document, retract_document and restore_document (125).
-    // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (127).
-    // Taking back a mistaken comment added retract_comment and the app-only restore_comment (129).
-    // Taking an actor's work back added retract_actor and retract_actor_from_view (131).
-      expect(tools).toHaveLength(131);
+    // Marking any ticket's criterion added mark_criterion (120).
+    // Taking back a mistaken comment added retract_comment and the app-only restore_comment (122).
+    // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view (125).
+    // Taking a document back added revert_document, retract_document and restore_document (128).
+    // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (130).
+    // Taking an actor's work back added retract_actor and retract_actor_from_view (132).
+      expect(tools).toHaveLength(132);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

@@ -27,11 +27,12 @@ export function demoReadKey(path: string, body?: {action?: unknown; ref?: unknow
     if (consumers) params.set('for', consumers);
   }
   if (url.pathname === '/api/flow-gates/check') selectors.push('blocks');
+  if (url.pathname === '/api/analytics/wrapped') selectors.push('year', 'edition');
   for (const key of selectors) {
     const value = url.searchParams.get(key);
     if (value !== null) params.set(key, value);
   }
-  if (url.pathname.startsWith('/api/analytics') && url.pathname !== '/api/analytics/cost-model') {
+  if (url.pathname.startsWith('/api/analytics') && url.pathname !== '/api/analytics/cost-model' && !url.pathname.startsWith('/api/analytics/wrapped')) {
     const from = url.searchParams.get('from');
     const to = url.searchParams.get('to');
     const days = from && to ? Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1 : null;

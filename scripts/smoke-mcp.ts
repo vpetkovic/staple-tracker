@@ -117,12 +117,14 @@ try {
   // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
-  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119, voiding a mistake to 122.
-  // Taking a document back added revert_document, retract_document and the app-only restore_document: 125.
-  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 127.
-  // Taking back a mistaken comment added retract_comment and the app-only restore_comment: 129.
-  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 131.
-  assert(tools.tools.length === 131, `tools/list exposes ${tools.tools.length} tools`);
+  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
+  // Marking any ticket's criterion added mark_criterion: 120.
+  // Taking back a mistaken comment adds retract_comment and the app-only restore_comment: 122.
+  // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 130.
+  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 132.
+  assert(tools.tools.length === 132, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -1024,7 +1026,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 131,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 132,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1072,12 +1074,13 @@ try {
   // Typed relations and source verification add link_tasks and verify_source, 100.
   // File overlaps adds overlaps and overlap_decide, 102.
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
-  // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 110.
-  // Taking a document back adds revert_document, retract_document and restore_document, 113.
-  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 115.
-  // retract_comment and restore_comment take back one workspace's comment, 117.
-  // Taking an actor's work back adds retract_actor and retract_actor_from_view, 119.
-  assert(wsTargetable.length === 119, `119 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // mark_criterion writes one workspace's ticket, 108.
+  // retract_comment and restore_comment take back one workspace's comment, 110.
+  // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
+  // Taking a document back adds revert_document, retract_document and restore_document, 116.
+  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 118.
+  // Taking an actor's work back adds retract_actor and retract_actor_from_view, 120.
+  assert(wsTargetable.length === 120, `120 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1326,7 +1329,8 @@ try {
         "integration_read",
         "integration_write",
         "link_tasks",
-        // Goal mode: a criterion's verdict names who judged it.
+        // A criterion's verdict names who judged it, on a milestone and on any other issue.
+        "mark_criterion",
         "mark_milestone_criterion",
         "move_milestone_member",
         "move_queue_entry",
