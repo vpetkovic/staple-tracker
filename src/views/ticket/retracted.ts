@@ -1,5 +1,5 @@
 /**
- * What was retracted on the ticket: each document with who retracted it, when and why, and
+ * The documents retracted on the ticket: each with who retracted it, when and why, and
  * Restore while the experiment is on. Drawn only on a card read with `retracted`. Read
  * defensively, like every list on the card: it may come from another version of the server.
  */
@@ -29,7 +29,7 @@ function rows(retracted: unknown): RetractedRow[] {
   );
 }
 
-export function retractedSection(
+export function retractedDocumentsSection(
   retracted: unknown,
   options: { when: (iso: string) => string; busy: boolean; onRestore: (row: RetractedRow) => void },
 ): HTMLElement | null {
@@ -45,20 +45,20 @@ export function retractedSection(
     restore.addEventListener("click", () => options.onRestore(row));
     return h(
       "li",
-      { "data-retracted": row.key },
+      { "data-retracted-document": row.key },
       h(
         "div",
-        { class: "ticket-retracted-what" },
-        h("p", { class: "ticket-retracted-line" }, h("span", { class: "view-mono" }, row.key), h("span", { class: "view-muted" }, ` · ${row.by ?? "unsigned"} · ${options.when(row.at)}`)),
-        row.reason ? h("p", { class: "ticket-retracted-reason" }, row.reason) : null,
+        { class: "ticket-retracted-text" },
+        h("p", {}, h("span", { class: "view-mono" }, row.key), h("span", { class: "view-muted" }, ` · ${row.by ?? "unsigned"} · ${options.when(row.at)}`)),
+        row.reason ? h("p", {}, row.reason) : null,
       ),
       retracted.restore === true ? restore : null,
     );
   });
   return h(
     "section",
-    { class: "view-group ticket-retracted", "aria-label": "Retracted" },
-    h("h2", { class: "view-group-head" }, "Retracted", h("span", { class: "view-count" }, documents.length === 0 ? "nothing" : String(documents.length))),
-    documents.length > 0 ? h("ul", { class: "ticket-retracted-list" }, ...list) : null,
+    { class: "view-group", "aria-label": "Retracted documents" },
+    h("h2", { class: "view-group-head" }, "Retracted documents", h("span", { class: "view-count" }, documents.length === 0 ? "nothing" : String(documents.length))),
+    documents.length > 0 ? h("ul", { class: "ticket-retracted" }, ...list) : null,
   );
 }

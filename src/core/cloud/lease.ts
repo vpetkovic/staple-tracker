@@ -47,6 +47,7 @@
  * anybody else needs, and journalling one every few seconds would turn the
  * operation log into a heartbeat log for no reader's benefit.
  */
+import { withCachedProtocol } from "./worker-status.js";
 import type { DatabaseSync } from "node:sqlite";
 import { StapleError, type Issue } from "../types.js";
 import type { WorkspaceStore } from "../store.js";
@@ -185,7 +186,7 @@ export async function acquireLease(
       holder,
       ...(options.ttlSeconds === undefined ? {} : { ttlSeconds: options.ttlSeconds }),
     },
-    options,
+    withCachedProtocol(options.home, session.endpoint, options),
   );
   const mirror = mirrorOf(lease);
   recordLocalLease(db, mirror);
@@ -240,7 +241,7 @@ export async function acquireClaim(
       holder,
       ...(options.ttlSeconds === undefined ? {} : { ttlSeconds: options.ttlSeconds }),
     },
-    options,
+    withCachedProtocol(options.home, session.endpoint, options),
   );
   const mirror = mirrorOf(lease);
   recordLocalLease(store.db, mirror);
@@ -294,7 +295,7 @@ export async function acquireClaim(
         entityId,
         fencingToken: mirror.fencingToken,
       },
-      options,
+      withCachedProtocol(options.home, session.endpoint, options),
     ).catch(() => undefined);
     throw error;
   }
@@ -374,7 +375,7 @@ export async function renewLease(
         fencingToken: held.fencingToken,
         ...(options.ttlSeconds === undefined ? {} : { ttlSeconds: options.ttlSeconds }),
       },
-      options,
+      withCachedProtocol(options.home, session.endpoint, options),
     );
     const mirror = mirrorOf(lease);
     recordLocalLease(db, mirror);
@@ -429,7 +430,7 @@ export async function releaseClaim(
         await releaseRemoteLease(
           session.endpoint,
           { repositoryId: session.repositoryId, token: session.token, deviceId: session.deviceId, entityId: gone.id, fencingToken: owed.fencingToken },
-          options,
+          withCachedProtocol(options.home, session.endpoint, options),
         );
         remoteReleased = true;
         settleOwedLeaseRelease(store.db, gone.id);
@@ -473,7 +474,7 @@ export async function releaseClaim(
           entityId,
           fencingToken: held.fencingToken,
         },
-        options,
+        withCachedProtocol(options.home, session.endpoint, options),
       );
       remoteReleased = true;
       forgetLocalLease(store.db, entityId);

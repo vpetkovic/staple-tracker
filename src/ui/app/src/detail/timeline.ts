@@ -39,6 +39,12 @@ export interface TimelineComment {
   authorType: string;
   body: string;
   createdAt: string;
+  /** Its retry key: a comment with one says who wrote it, a gate decision or a caller. */
+  idempotencyKey?: string | null;
+  /** Set on a retracted comment, shown only when the reader asks for them. */
+  deletedAt?: string | null;
+  retractedBy?: string | null;
+  retractionReason?: string | null;
 }
 
 export interface TimelineEvent {
@@ -88,6 +94,12 @@ export interface TimelineEntry {
   body?: string;
   /** Set on comment entries so the UI can distinguish a human from an agent. */
   authorType?: string;
+  /** Set on comment entries: what a retraction names. */
+  commentId?: string;
+  /** True on a comment with a retry key. Without one, a gate decision may have written it. */
+  keyed?: boolean;
+  /** Set on a retracted comment: who took it out, when and why. */
+  retraction?: { by: string | null; at: string; reason: string | null };
   /** Set on status entries so the rail can borrow --status-task-*. */
   status?: string;
   /** The status a status entry moved FROM, when the event recorded it. */
@@ -213,7 +225,8 @@ export function describeEvent(
     case "retraction_restored": {
       const key = asString(payload.key);
       const reason = asString(payload.reason);
-      if (key === null) return { kind: "lifecycle", summary: event.kind.replace(/_/g, " ") };
+      if (event.kind === "retraction_restored" && asString(payload.commentId)) return { kind: "lifecycle", summary: "restored a retracted comment" };
+      if (key === null) return { kind: "lifecycle", summary: event.kind === "retraction_restored" ? "restored what was retracted" : event.kind.replace(/_/g, " ") };
       // Named, so the row is found among the documents as its revision's is.
       const document = typeof payload.revision === "number" ? { document: { key, revision: payload.revision } } : {};
       if (event.kind === "document_retracted") return { kind: "lifecycle", summary: retractedWords(key, reason), ...document };
@@ -230,6 +243,12 @@ export function describeEvent(
       const to = typeof payload.to === "number" ? payload.to : null;
       return { kind: "lifecycle", summary: to === null ? "removed the estimate" : `set the estimate to ${estimateWords(to)}` };
     }
+    case "criterion_marked": {
+      const verdict = asString(payload.verdict);
+      const words = verdict === "met" ? "as met" : verdict === "unmet" ? "as not met" : "as unknown";
+      const criterion = asString(payload.criterion);
+      return { kind: "lifecycle", summary: criterion ? `marked “${criterion}” ${words}` : `marked a criterion ${words}` };
+    }
     case "gate_requested":
       return { kind: "lifecycle", summary: "asked for a review" };
     case "gate_approved":
@@ -240,6 +259,8 @@ export function describeEvent(
       return { kind: "lifecycle", summary: "added it to the queue" };
     case "queue_dequeued":
       return { kind: "lifecycle", summary: "took it off the queue" };
+    case "comment_retracted":
+      return { kind: "lifecycle", summary: "retracted a comment" };
     case "file_attached": {
       const name = asString(payload.filename);
       return { kind: "lifecycle", summary: name ? `attached ${name}` : "attached a file" };
@@ -306,6 +327,9 @@ export function buildTimeline(input: {
       authorType: comment.authorType,
       summary: "commented",
       body: comment.body,
+      commentId: comment.id,
+      ...(comment.idempotencyKey ? { keyed: true } : {}),
+      ...(comment.deletedAt ? { retraction: { by: comment.retractedBy ?? null, at: comment.deletedAt, reason: comment.retractionReason ?? null } } : {}),
       ...(commentMembers.has(comment.id) ? { member: commentMembers.get(comment.id)! } : {}),
       order: 2,
       seq: 0,

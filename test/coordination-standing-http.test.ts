@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { updateConfig } from "../src/config/file.js";
+import { markCriterion } from "../src/core/criterion-marks.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { databaseFile } from "../src/core/run-attachment.js";
 import { readGitRevision } from "../src/core/source-revisions.js";
@@ -252,6 +253,32 @@ it("borrows the open workspaces and batches member reads while peer changes stay
   expect(changed.references[0].title).toBe("Changed in another connection");
   expect(changed.next).toBeNull();
   expect(byIdentifier(changed.coordination.tickets, first)).toMatchObject({ needsAgreement: true });
+});
+
+it("reads a ticket that cites another workspace over the connections the server holds", async () => {
+  const app = env.workspace("app");
+  const lib = env.workspace("lib");
+  const cited = lib.createIssue({ title: "Bindings" });
+  const ticket = app.createIssue({ title: "Client", acceptanceCriteria: ["Bindings published"] });
+  const get = await serve();
+  const paths = [`issue?ws=app&ref=${ticket.id}`, `agent-context?ws=app&ref=${ticket.id}`];
+  const closes = async (path: string) => {
+    await get(path);
+    const close = vi.spyOn(DatabaseSync.prototype, "close");
+    try {
+      return { body: await get(path), closes: close.mock.calls.length };
+    } finally {
+      close.mockRestore();
+    }
+  };
+  const before = [];
+  for (const path of paths) before.push((await closes(path)).closes);
+  markCriterion(app, ticket.id, 1, { verdict: "met", evidence: [cited.identifier] }, "vp");
+  for (const [index, path] of paths.entries()) {
+    const marked = await closes(path);
+    expect(marked.body.criteriaMarks.criteria[0].why, path).toContain(`waits on ${cited.identifier}`);
+    expect(marked.closes, path).toBe(before[index]);
+  }
 });
 
 it("keeps a warm coordinated milestone read under 150 ms p95 for 3 workspaces, 50 members and 5 sources", async () => {

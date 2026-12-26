@@ -47,10 +47,10 @@ pins them.
 What this page promises holds for a fleet inside these three lines, and is not promised
 outside them:
 
-- **The Worker is deployed before any client that needs it** (`worker/README.md`). The
-  workspace client speaks protocol 6 (`CLIENT_PROTOCOL`). The Worker accepts protocols
-  1 to 6 (`PROTOCOL_MIN`, `PROTOCOL_MAX`). If the Worker does not advertise 6, the client
-  stops at the handshake before sending operations. See [Protocol evolution](#protocol-evolution).
+- **Releases deploy and verify the Sync Worker before `npm publish`** (`worker/README.md`).
+  The Worker keeps `PROTOCOL_MIN = 1` and D1 migrations additive. Workspace sync
+  can negotiate below `CLIENT_PROTOCOL` (currently 6) when the Worker folds changes
+  compatibly and every pending operation fits. See [Protocol evolution](#protocol-evolution).
 - **Every device runs a build that understands workspace schema 36.** The rules on this page
   that name an older build describe what the current build does when it meets data one
   wrote, and are kept and tested as they stand; nothing further is promised for a fleet that
@@ -402,7 +402,7 @@ entity's own primary key.
 | `workspace_statuses` | `id` | `label`, `category`, `sort_order`, `is_builtin` (as `isBuiltin` on a create, below) |
 | `workspace_kinds` | `id` | `label`, `sort_order`, `is_builtin` (as `isBuiltin` on a create, below) |
 | `milestone_meta` | `issue_id` | `target_date`, `start_date`, `updated_at` — `members_revision` is derived, see below |
-| `milestone_criterion_marks` | `(milestone_id, position)` | `criterion`, `verdict`, `evidence`, `revisions`, `note`, `marked_by`, `run_id`, `marked_at` — as the milestone's field `criterion<position>` (a JSON object; null clears it), one field per criterion, so concurrent marks of one criterion are a field conflict and of two criteria are not. No new entity and no protocol change: the service folds a milestone's keys one by one, as it always has ([milestones](milestones.md#goal)) |
+| `milestone_criterion_marks` | `(milestone_id, position)` | `criterion`, `verdict`, `evidence`, `revisions`, `note`, `marked_by`, `run_id`, `marked_at` — as the milestone's field `criterion<position>` (a JSON object; null clears it), one field per criterion, so concurrent marks of one criterion are a field conflict and of two criteria are not. No new entity and no protocol change: the service folds a milestone's keys one by one, as it always has ([milestones](milestones.md#goal)). `milestone_id` is the id of the issue whose criterion it is: a ticket's marks travel the same way, as the `milestone` entity under the ticket's id, and write no `milestone_meta` row ([marks on a ticket's criteria](milestones.md#marks-on-a-tickets-criteria)) |
 | `plan_links` | `(idea_id, issue_id)` | `linked_by`, `linked_at` — as the idea's `milestone` entity field `planLink.<issue id>` (`{ linkedBy, linkedAt }`; null unlinks), one field per link, the criterion-mark shape: two devices linking different work to one idea both arrive, and linking and unlinking one issue is a field conflict. No new entity and no protocol change ([plan](plan.md#links-and-breakdown-rows-one-synced-field-each)) |
 | `attempts` | `id` | `issue_id`, `agent`, `role` (workspace migration 014; a create without it is a `worker` attempt), `opened_by`, `resumes_attempt_id`, `started_at`, `device_id`, `claim_scope`, `claim_fencing_token`, `harness`, `provider_binding`, `estimate_at_start`, `idempotency_key`, `provenance`, `missing` on the create; then only the end: `state`, `outcome`, `end_reason`, `end_detection`, `ended_by`, `ended_at`, `ended_at_source`, always all seven together — protocol 3, see [execution telemetry](execution-telemetry.md#where-it-lives-and-what-synchronizes) |
 | `attempt_transitions` | `id` | `attempt_id`, `kind`, `at`, `actor`, `detection`, `reason`, `detail`, `concurrency` — immutable once written, like a document revision; protocol 3 |
@@ -430,6 +430,15 @@ revisions, because a device that joined from a snapshot has no events. `sameRevi
 compare the flag, as it does not compare `instructions`: the service places revisions with the
 same function, so comparing it on the client alone would number them differently.
 
+A comment a gate decision wrote cannot be retracted, since that would leave the decision
+standing without its words, and every device has to know which those are. The gate's columns
+name only the newest decision and its events stay where it was made, so the comment says it
+itself: its `idempotency_key` is `gate-decision:<uuid>`, a prefix no caller may post under. A
+comment from before the key says nothing. The device that decided still refuses it, and so does
+any device for the decision the gate stands on; elsewhere, on a ticket whose gate columns or
+events show it was ever gated, a comment with no key is refused to an agent, and a person is
+warned that the decision stands before it is retracted.
+
 The mark and what describes it are **one unit** (`MARKED_UNITS`, `src/core/cloud/apply.ts`),
 whole wherever they go. An update that touches any of a void's fields carries all of them, nulls
 included, whichever changed: a second void by the same person that sent only its new reason would
@@ -440,6 +449,10 @@ withheld and settled with it there, and is an ordinary field anywhere else. The 
 sides' companions, and the decision writes back the chosen side's on every device. A comment's
 `deleted_at` works the same way. `scaffold_generation` and `scaffold_promoted` are facts of their
 own, and are contested on their own.
+
+The event feed keeps no second copy of a retraction: the `comment_added` row is never changed,
+and every read of the feed blanks the preview of a comment that is retracted at that moment
+(`toEvents`, `src/core/store.ts`), so a restore gives it back.
 
 A restore of a backup taken before the retraction [rewinds](#a-restore-rewinds) it: the epoch's
 row does not name these fields, so each device clears them, a unit at a time. A unit with
@@ -1137,12 +1150,12 @@ schema upgrade without the older device silently deleting the newer one's data.
 
 One versioned prefix, `/v1`. Every repository-scoped route carries the
 `repoId` in the path so authorization can be decided before the body is parsed,
-and every request carries `Authorization: Bearer <token>`,
+and every repository-scoped request carries `Authorization: Bearer <token>`,
 `Staple-Protocol: <n>` and `Staple-Device: <deviceId>`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/v1/capabilities` | Supported protocol `{ min, max }` and the current limits. The only unscoped route. |
+| `GET` | `/v1/capabilities` | Unauthenticated discovery before negotiation. Omit `Staple-Protocol`. Returns the protocol range, fold version and limits. |
 | `POST` | `/v1/repos/{repoId}/connect` | Bind this device, mint a repository-scoped credential |
 | `POST` | `/v1/repos/{repoId}/ops` | Push a batch |
 | `GET` | `/v1/repos/{repoId}/ops` | Pull a page — `?cursor=&limit=` |
@@ -1213,7 +1226,7 @@ attempt half-succeeded.
 **The server advertises its limits and the client sizes batches from them.** Not
 from a constant compiled into the client — the ceilings differ by plan, and a
 client that hardcodes the paid number fails permanently on the free one.
-`/v1/capabilities` returns `{ protocol: {min,max}, maxBatchSize, maxOpBytes,
+`/v1/capabilities` returns `{ protocol: {min,max}, foldVersion, commit?, maxBatchSize, maxOpBytes,
 maxPullLimit, defaultPullLimit, maxSnapshotPageSize, orphanEndReasons }`
 (`capabilities` in `worker/src/limits.ts`).
 
@@ -2936,15 +2949,34 @@ Two related records travel on existing entities.
 
 ## Protocol evolution
 
-Two version numbers, deliberately separate.
+**Discovery** starts with `GET /v1/capabilities`, without credentials or a
+`Staple-Protocol` header. The Worker answers before negotiating a version.
+It advertises `protocol: { min: 1, max: 6 }`, `foldVersion`, limits and optional
+features. Release deployments also advertise their full Git commit.
 
-**`protocol`** is the wire contract — the envelope, the verbs, the routes. It is
-an integer, currently `6`, sent in every envelope and as a request header. The
-server advertises `{ min, max }`, presently `{ min: 1, max: 6 }`. A client outside
-that range is refused with `protocol_unsupported`, carrying the supported range,
-**before any write** — no partial batch, no half-applied page. The server supports
-the current version and the one before it for at least one release cycle, so a
-fleet can upgrade in stages only while every reader understands the data it receives.
+**`protocol`** governs the routes, verbs and envelopes. The client refuses a
+server minimum above `CLIENT_PROTOCOL`. Otherwise it uses
+`min(CLIENT_PROTOCOL, server max)` in the request header and every outgoing
+envelope if the fold is compatible and the entire pending outbox fits. It
+checks the queue again before pushing because seeding or reconciliation can
+add operations. An incompatible session stops with `protocol_unsupported`
+before sending a batch, even if only a later batch needs the newer protocol.
+
+**`foldVersion`** tracks how the Worker reconstructs state from the log. Protocol 6
+Workers already understood milestone `streamContext` and `foldFields` before this
+field existed. A Worker below the client's protocol ceiling must explicitly
+advertise `foldVersion >= 2` to negotiate down. When folding changes without a
+new entity kind, bump `WORKER_FOLD_VERSION` and raise `MIN_WORKER_FOLD_VERSION`
+for clients that depend on the change.
+
+**Release order** keeps `PROTOCOL_MIN = 1` and D1 migrations additive so earlier
+isolates can finish their requests. Before applying migrations, the release job
+checks live capabilities and commit ancestry. It keeps a compatible deployment
+at or ahead of the release and refuses to overwrite an unrelated or newer Worker.
+After deployment it verifies the exact release commit, protocol range, fold version,
+members, fleet and all supported orphan end reasons before `npm publish`. The
+[release gate](../RELEASING.md#sync-worker-release-gate) describes the optional
+skip when deployment credentials are incomplete.
 
 Protocol 2 adds the two hub registry entities and nothing else. `min` stays at 1,
 so at that release the workspace client kept `CLIENT_PROTOCOL` at 1 and only

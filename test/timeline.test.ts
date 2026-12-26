@@ -56,6 +56,13 @@ describe("describeEvent", () => {
     expect(describeEvent(event(1, "comment_added", "2026-09-01T10:00:00Z", { preview: "hi" }))).toBeNull();
   });
 
+  it("says a comment was retracted or restored, never its raw kind", () => {
+    const at = "2026-09-01T10:00:00Z";
+    expect(describeEvent(event(1, "comment_retracted", at, { commentId: "c-1", reason: "wrong" }))?.summary).toBe("retracted a comment");
+    expect(describeEvent(event(2, "retraction_restored", at, { commentId: "c-1" }))?.summary).toBe("restored a retracted comment");
+    expect(describeEvent(event(3, "retraction_restored", at, { key: "plan", revision: 3 }))?.summary).toBe("restored plan");
+  });
+
   it("drops doc_updated — the revision row carries the change summary and the author", () => {
     expect(describeEvent(event(1, "doc_updated", "2026-09-01T10:00:00Z", { key: "plan", revision: 2 }))).toBeNull();
   });
@@ -118,6 +125,9 @@ describe("describeEvent", () => {
     );
     expect(describeEvent(event(1, "estimate_changed", "2026-09-01T10:00:00Z", { to: 5400 }))!.summary).toBe(
       "set the estimate to 1½ hours",
+    );
+    expect(describeEvent(event(1, "criterion_marked", "2026-09-01T10:00:00Z", { criterion: "Tests pass", verdict: "unmet" }))!.summary).toBe(
+      "marked “Tests pass” as not met",
     );
     expect(describeEvent(event(1, "attempt_started", "2026-09-01T10:00:00Z"))!.summary).toBe("began a work session");
     expect(describeEvent(event(1, "gate_requested", "2026-09-01T10:00:00Z"))!.summary).toBe("asked for a review");

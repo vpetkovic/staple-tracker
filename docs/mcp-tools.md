@@ -51,12 +51,14 @@ The loop an agent follows, described in
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |
 | `overlaps` | List shared files, `policy`, `uncheckedBranches` and current `decisions` | `staple overlaps` | no |
 | `overlap_decide` | Record a person's [Defer or Proceed anyway decision](#file-overlaps) | `staple overlap defer`, `staple overlap proceed` | yes |
+| `mark_criterion` | Judge one acceptance criterion of a ticket met, unmet or unknown, with evidence. `get_task` then carries `criteriaMarks`: each criterion with what its mark is worth now, and how many are met. See [Mark each criterion](working-a-ticket.md#mark-each-criterion) | `staple criteria <ref> --mark` | yes |
 | `checkout_task` | Claim a ticket and start it; a milestone or horizon is refused, since it holds work rather than being work | `staple start` | yes |
 | `release_task` | Give a claim back | `staple release` | yes |
 | `set_branch` | Record the branch a ticket is worked on and its base commit (`null` clears). Answers the branch and every linked pull request with its state and checks. The pull requests on that branch are found and linked by `integration_write` `discover` and the web UI's poll | `staple branch` | yes |
 | `checkpoint` | Write a session's handoff in one call: replace the worklog with `done`, `next` and `filesTouched` as `## Done`, `## Next` and `## Files touched`, and set the branch when `branch` is given. An omitted section is written empty; a second call replaces the first | `staple checkpoint` | yes |
 | `add_comment` | Add a comment | `staple comment` | yes |
 | `list_comments` | A ticket's comments, oldest first | `staple show` | no |
+| `retract_comment` | Take back a comment you wrote that is wrong, with a `reason` ([below](#retract-a-comment)) | `staple comment retract` | yes |
 | `put_document` | Store a plan, worklog or other document on a ticket. `instructions: true` makes it an instruction document for everything beneath the ticket | `staple doc --put` | yes |
 | `get_document` | Read a document, latest or by revision | `staple doc` | no |
 | `list_document_revisions` | Revision history of one document on a ticket, newest revision first; `retracted` marks a revision that retracted it | `staple doc --revisions` | no |
@@ -367,6 +369,7 @@ tool list.
 | `request_changes_from_view` | Send the gate on `ref` back with the person's note, as that person | the card's and the thread card's Request changes (`view`: `ticket_card` or `thread`) | yes |
 | `comment_from_view` | Comment on `ref` as the person; `idempotency_key` is required, so a retry replays the first comment | the thread card's Comment (`view`: `thread`) | yes |
 | `edit_from_view` | Change the title or description of `ref` as the person, against the values the card showed (`base`) | the thread card's Edit (`view`: `thread`) | yes |
+| `restore_comment` | Bring the retracted comment `comment_id` back as the person | the ticket card's Restore (`view`: `ticket_card`) | yes |
 | `restore_document` | Bring a retracted document back as it last read, as the person. Labs experiment `retraction` | the card's Restore beside a retracted document (`view`: `ticket_card`), on a card shown with `retracted: true` | yes |
 | `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
@@ -395,6 +398,26 @@ itself, with no `via`.
 The client enforces the visibility, not staple: the server cannot tell a view's call from
 an agent's. A client that ignores `visibility` would let an agent call these tools under the
 person's name ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you)).
+
+## Retract a comment
+
+`retract_comment` and `restore_comment` belong to the
+[Retract mistaken output](configuration.md#labs-experiments) experiment, and refuse with
+`feature_off` while it is off. The rules are the CLI's
+([Retract a mistaken comment](cli.md#retract-a-mistaken-comment)): an agent retracts its own
+comment on a ticket it holds, a comment that records a gate decision is refused, and only a
+person restores one. On a ticket that has been through a gate, a comment posted without an
+`idempotency_key` may record a decision, so an agent is refused that one too. An agent that wants a comment back asks the person to run
+`staple comment restore <comment-id> --person` or press **Restore** in the web UI or on the
+ticket card; a client that does not draw the card gets the same instruction in the card's text.
+
+A retracted comment leaves `get_task`, `list_comments`, `list_tasks` with `q`, the ticket and
+progress cards and `thread_snapshot`. In `events_since` its `comment_added` event stays, with
+`preview: null` and `retracted: true`. `get_task` with `retracted: true` adds `retracted.comments`, each with `retractedBy`,
+`retractionReason` and, in `deletedAt`, when. The ticket card counts them and names the newest five without their text.
+`add_comment` with the `idempotency_key` of a comment retracted since answers with that
+comment, `deletedAt` set: it neither comes back nor is posted again. A key starting
+`gate-decision:` is refused: the prefix is reserved for the comment a gate decision writes.
 
 ## Following work in a conversation
 
