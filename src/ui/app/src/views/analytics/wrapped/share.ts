@@ -48,7 +48,15 @@ export type Handed = "shared" | "closed" | "saved" | "refused";
 export async function shareImage(picture: Blob, caption: Caption, browser: Sharer = here(), save: (blob: Blob, name: string) => void = download): Promise<Handed> {
   const file = typeof File === "undefined" ? null : new File([picture], caption.name, { type: "image/png" });
   const data = file ? { files: [file], title: caption.title, text: caption.text } : null;
-  if (!data || !browser.share || !browser.canShare?.({ files: data.files })) {
+  let supported = false;
+  if (data && browser.share) {
+    try {
+      supported = Boolean(browser.canShare?.({ files: data.files }));
+    } catch {
+      supported = false;
+    }
+  }
+  if (!data || !browser.share || !supported) {
     save(picture, caption.name);
     return "saved";
   }

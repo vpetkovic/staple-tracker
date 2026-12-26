@@ -112,9 +112,11 @@ const NOUNS: Readonly<Record<ThemeBase, { readonly dark: readonly string[]; read
   swiss: { dark: ["Grid", "Ledger", "Standard"], light: ["Grid", "Ledger", "Standard"] },
 };
 export function nameOf(recipe: Pick<ThemeRecipe, "base" | "dark" | "ground" | "accent">, taken: readonly string[] = []): string {
-  const word = HUES.find(([until]) => recipe.accent < until)![1];
+  const accent = wrap(recipe.accent);
+  const ground = wrap(recipe.ground);
+  const word = HUES.find(([until]) => accent < until)![1];
   const nouns = NOUNS[recipe.base][recipe.dark && canBeDark(recipe.base) ? "dark" : "light"];
-  const first = recipe.ground % nouns.length;
+  const first = ground % nouns.length;
   const names = nouns.map((_, index) => `${word} ${nouns[(first + index) % nouns.length]}`);
   const free = names.find((name) => !taken.includes(name));
   if (free) return free;
@@ -155,7 +157,7 @@ export const rerollRecipe = (recipe: ThemeRecipe, taken: readonly string[], roll
 export function customSpec(recipe: ThemeRecipe): ThemeSpec {
   const roles = rolesOf(recipe);
   const { numeral, name } = builtIn(recipe.base);
-  return { id: recipe.id, base: recipe.base, name: recipe.name, about: `${recipe.name}, on ${name}'s layout`, swatch: [roles.bg, recipe.base === "signal" ? roles.b1 : roles.accent], numeral, roles };
+  return { id: recipe.id, base: recipe.base, name: recipe.name, about: `${recipe.name}, on ${name}'s layout`, swatch: [roles.bg, recipe.base === "signal" && recipe.dark ? roles.b1 : roles.accent], numeral, roles };
 }
 
 // ------------------------------------------------------------------ keeping them

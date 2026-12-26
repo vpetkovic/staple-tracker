@@ -88,6 +88,10 @@ describe("making one", () => {
     const theme = customSpec(recipe({ base: "print", dark: false }));
     expect(theme).toMatchObject({ id: "custom-a1", base: "print", numeral: builtIn("print").numeral });
     expect(theme.swatch).toEqual([theme.roles!.bg, theme.roles!.accent]);
+    for (let accent = 0; accent < 360; accent += 30) {
+      const lightSignal = customSpec(recipe({ base: "signal", dark: false, accent, ground: 120 }));
+      expect(contrast(lightSignal.swatch[0], lightSignal.swatch[1])).toBeGreaterThanOrEqual(4.5);
+    }
     expect(themeOf("custom-a1", [recipe()]).name).toBe("Cobalt Nocturne");
     expect(themeOf("custom-gone", [recipe()]).id).toBe("obsidian");
   });

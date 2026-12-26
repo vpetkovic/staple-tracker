@@ -287,7 +287,7 @@ function signalPoster(sheet: Sheet, facts: PosterFacts, stamp: string) {
   facts.months.forEach((value, index) => {
     const step = 952 / 12;
     const height = Math.max(4, (value / max) * 158);
-    sheet.rect(64 + index * step, 952 - height, step - 12, height, value === max ? "b1" : "ink", { r: 10, alpha: value === max ? 1 : 0.28 });
+    sheet.rect(64 + index * step, 952 - height, step - 12, height, value === max ? "accent" : "ink", { r: 10, alpha: value === max ? 1 : 0.28 });
     sheet.text(64 + index * step + (step - 12) / 2, 990, LETTERS[index]!, REG(28, 700), value === max ? "accent" : "soft", { anchor: "middle" });
   });
   sheet.rect(left, 1210, right - left, 108, "b6", { r: 28 });
