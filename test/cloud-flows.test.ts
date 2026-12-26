@@ -721,6 +721,48 @@ describe("a contested place and the status that goes with it", () => {
       }
     }, 60_000);
 
+    it(`keeps the last status set on the way, wherever on the way it was set (${order[0]} first)`, async () => {
+      const move = (machine: Machine, id: string, stage: string, round: number) => {
+        machine.use();
+        const held = ticketFlowState(machine.db, id)!;
+        setTicketFlow(machine.store, id, { ...held, flowStage: stage, flowRound: round }, held.flowStateVersion, machine.label);
+      };
+      const ways: ReadonlyArray<readonly [status: string, walk: (a: Machine, id: string) => void]> = [
+        // Another place in between, with no status of its own.
+        ["in_review", (a, id) => { outcome(a, id, "approval", 1, "in_review"); move(a, id, "finished", 1); move(a, id, "build", 2); }],
+        // A status set between two moves.
+        ["todo", (a, id) => { outcome(a, id, "approval", 1, "in_review"); setStatus(a, id, "todo"); move(a, id, "build", 2); }],
+        // The last move brings its own, and the one before it is over.
+        ["todo", (a, id) => { outcome(a, id, "approval", 1, "in_review"); outcome(a, id, "build", 2, "todo"); }],
+      ];
+      for (const [status, walk] of ways) {
+        const { b, ticket, land, expectPair } = await race(async (a, b, id) => { outcome(b, id, "build", 2, "in_progress"); await tick(); walk(a, id); });
+        await land(order);
+        await expectPair(["build", status]);
+        const landed = b.db.prepare("SELECT json_extract(payload, '$.to') AS status FROM events WHERE kind = 'status_changed' AND issue_id = ? AND json_extract(payload, '$.deviceId') IS NOT NULL ORDER BY seq").all(ticket.id) as Array<{ status: string }>;
+        expect(landed.map((event) => event.status).slice(-1)).toEqual([status]);
+        // A status that was already over is never written, nor asked about.
+        if (status === "todo") expect(landed.map((event) => event.status)).not.toContain("in_review");
+        fleet!.close();
+      }
+    }, 60_000);
+
+    it(`does not bring back a withheld status over one set since (${order[0]} first)`, async () => {
+      const { a, b, ticket, land } = await race(async (a, b, id) => { outcome(b, id, "build", 2, "in_progress"); await tick(); outcome(a, id, "approval", 1, "in_review"); });
+      await land(order);
+      const c = fleet!.machine("c");
+      await c.sync();
+      setStatus(c, ticket.id, "todo");
+      await sync(c, a, b);
+      expect(pairOn(b, ticket.id)).toEqual(["build", "todo"]);
+      a.use();
+      const held = ticketFlowState(a.db, ticket.id)!;
+      setTicketFlow(a.store, ticket.id, { ...held, flowStage: "build", flowRound: 2 }, held.flowStateVersion, "a");
+      await sync(a, b, c);
+      expect([a, b, c].map((machine) => pairOn(machine, ticket.id))).toEqual([["build", "todo"], ["build", "todo"], ["build", "todo"]]);
+      expect(listConflicts(b.db).filter(({ field }) => field === "flow" || field === "status")).toEqual([]);
+    }, 60_000);
+
     it(`leaves a voided ticket cancelled, whichever place is chosen (${order[0]} first)`, async () => {
       for (const side of ["a", "b"] as const) {
         const { a, b, ticket, land, decide } = await race(async (a, b, id) => {

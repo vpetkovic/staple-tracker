@@ -1020,10 +1020,7 @@ function contest(
     }
   }
 
-  if (localWrites.size === 0) {
-    landWithheldStatus(db, op, withheld, localDeviceId);
-    return input;
-  }
+  if (localWrites.size === 0) return input;
 
   const contested = new Set<string>();
   const detectedAt = nowIso();
