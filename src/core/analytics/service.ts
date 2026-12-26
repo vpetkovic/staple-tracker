@@ -6,13 +6,15 @@
 import type { DatabaseSync } from "node:sqlite";
 import { StapleError } from "../types.js";
 import type { AgentTypeRule } from "./agent-type.js";
-import type { AnalyticsReport, AnalyticsWorkspaceRef, Caveat, CostModelResponse, FlowFigureResponse, FlowsReport, RoiResponse, RoiTicketsResponse } from "./contract.js";
+import type { AnalyticsReport, AnalyticsWorkspaceRef, Caveat, CostModelResponse, FlowFigureResponse, FlowsReport, RoiResponse, RoiTicketsResponse, WrappedReport, WrappedYearsResponse } from "./contract.js";
 import { COST_MODEL_PARTS, activeProfile, aiSpendFor, resolveRoles, roi, spendCovers, type CostModel } from "./cost-model.js";
 import type { AgentType } from "./agent-type.js";
 import { readFlowRows } from "./flow-rows.js";
 import { flowFigure } from "./flow-figures.js";
 import { flowsReport, type FlowsQuery } from "./flows.js";
 import { analyticsReport, resolvePeriod, roleTallies, round2, type AnalyticsQuery } from "./metrics.js";
+import { readHubLocalUsage } from "./local-usage.js";
+import { wrappedPeriod, wrappedReport, wrappedYears, type WrappedQuery, type WrappedYearsQuery } from "./wrapped.js";
 import { readWorkspaceRows, type WorkspaceRows } from "./rows.js";
 
 /** One workspace the scope covers, opened. */
@@ -47,6 +49,36 @@ export function readFlowInsights(scope: AnalyticsScope, query: FlowsQuery): Flow
 /** The tickets behind one figure of {@link readFlowInsights}, for the same query. */
 export const readFlowFigure = (scope: AnalyticsScope, query: FlowsQuery, figure: string): FlowFigureResponse => flowFigure(readFlowInsights(scope, query), query, figure);
 
+/** Share one snapshot of each workspace across the scope, hub totals and ROI. */
+function scopedRows(scope: AnalyticsScope, hub: AnalyticsScope) {
+  const hubRows = rowsOf(hub);
+  const wanted = new Set(scope.sources.map((source) => source.slug));
+  const fromHub = hubRows.filter((rows) => wanted.has(rows.slug));
+  const scopeRows = scope === hub ? hubRows : fromHub.length === wanted.size ? fromHub : rowsOf(scope);
+  return { scopeRows, hubRows };
+}
+
+export function readWrappedYears(scope: AnalyticsScope, query: WrappedYearsQuery): WrappedYearsResponse {
+  return wrappedYears(rowsOf(scope), { kind: scope.kind, workspaces: scope.refs }, query);
+}
+
+export function readWrapped(input: {
+  readonly scope: AnalyticsScope;
+  readonly hub: AnalyticsScope;
+  readonly query: WrappedQuery;
+  readonly hubDb?: DatabaseSync | null;
+  readonly model?: CostModelResponse | null;
+}): WrappedReport {
+  const { scope, hub, query, model, hubDb } = input;
+  const { from, to, zone } = wrappedPeriod(query);
+  const { scopeRows, hubRows } = scopedRows(scope, hub);
+  const info = { kind: scope.kind, workspaces: scope.refs };
+  const localUsage = scope.kind === "hub" && hubDb ? readHubLocalUsage(hubDb, { from, to, tz: zone.name }) : null;
+  const rules = model?.model.roleMapping.rules ?? query.rules;
+  const roi = model ? roiFromRows({ model, query: { now: query.now, tz: zone.name, from, to } }, scopeRows, hubRows) : undefined;
+  return wrappedReport(scopeRows, info, { ...query, rules }, { hubRows, hubRefs: hub.refs, localUsage, roi });
+}
+
 /**
  * The ROI read (`RoiResponse`): the scope's value under both lenses against its share of the
  * hub's costs.
@@ -64,14 +96,29 @@ export function readRoi(input: {
   readonly query: Omit<AnalyticsQuery, "rules">;
   readonly model: CostModelResponse;
 }): RoiResponse {
+  const { scopeRows, hubRows } = scopedRows(input.scope, input.hub);
+  const rules = input.model.model.roleMapping.rules;
+  const report = analyticsReport(scopeRows, { kind: input.scope.kind, workspaces: input.scope.refs }, { ...input.query, rules });
+  const priced = roiFromRows(input, scopeRows, hubRows);
+  return {
+    ...priced,
+    asOf: report.asOf,
+    period: report.period,
+    definitions: report.definitions,
+    scope: report.scope,
+    agentTypes: report.agentTypes,
+    caveats: [...report.caveats, ...priced.caveats],
+  };
+}
+
+/** Price either report without computing the standard report a second time for Wrapped. */
+function roiFromRows(
+  input: { readonly model: CostModelResponse; readonly query: AnalyticsQuery },
+  scopeRows: readonly WorkspaceRows[],
+  hubRows: readonly WorkspaceRows[],
+): Pick<RoiResponse, "model" | "measured" | "planned" | "basis" | "fallbacks" | "caveats"> {
   const costModel = input.model.model as CostModel;
   const rules = costModel.roleMapping.rules;
-  const hubRows = rowsOf(input.hub);
-  // The scope's workspaces are read once, as part of the hub, whenever the hub holds them all.
-  const wanted = new Set(input.scope.sources.map((source) => source.slug));
-  const fromHub = hubRows.filter((rows) => wanted.has(rows.slug));
-  const scopeRows = input.scope === input.hub ? hubRows : fromHub.length === wanted.size ? fromHub : rowsOf(input.scope);
-  const report = analyticsReport(scopeRows, { kind: input.scope.kind, workspaces: input.scope.refs }, { ...input.query, rules });
   const resolved = resolvePeriod(scopeRows, input.query);
   const roles = resolveRoles(costModel);
   const roleOf = (type: AgentType): string => costModel.roleMapping.types[type];
@@ -116,7 +163,7 @@ export function readRoi(input: {
   const lens = (name: "measured" | "planned") =>
     roi({ lens: name, byRole: scoped[name], aiEntries, roleShares, sharedShare: share, directorHours: directorHoursHub * share, model: costModel });
   const { fallbacks } = roles;
-  const caveats: Caveat[] = [...report.caveats];
+  const caveats: Caveat[] = [];
   const defaults = COST_MODEL_PARTS.filter((part) => input.model.source[part] === "default").length;
   if (defaults > 0) caveats.push({ code: "default_cost_model", count: defaults, of: COST_MODEL_PARTS.length });
   if (fallbacks.length > 0) caveats.push({ code: "mapping_fallback", count: fallbacks.length, of: null });
@@ -124,10 +171,6 @@ export function readRoi(input: {
   if (input.model.home.others.length > 0) caveats.push({ code: "several_homes", count: input.model.home.others.length + 1, of: null });
   if (!spendCovers(profile.entries, days)) caveats.push({ code: "no_ai_spend", count: 1, of: null });
   return {
-    asOf: input.query.now,
-    period: report.period,
-    definitions: report.definitions,
-    scope: report.scope,
     model: input.model,
     measured: lens("measured"),
     planned: lens("planned"),
@@ -140,7 +183,6 @@ export function readRoi(input: {
       scopeAgentHours: round2(scoped.agentHours),
       hubAgentHours: round2(hub.agentHours),
     },
-    agentTypes: report.agentTypes,
     fallbacks,
     caveats,
   };

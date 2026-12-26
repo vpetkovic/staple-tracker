@@ -37,7 +37,7 @@ surfaces that open on top of any of them.
 | [Queue](#queue) | The pickup order as one dense list: what an agent would take next, the plan with what each queued epic or milestone expands to, the open work after it, and the editor for it; one section per workspace on *All workspaces* | The rail's third row and the third phone tab; "Go to Queue"; `?view=queue` |
 | [Graph](#graph) | Issues as a node graph: epics as containers, dependencies as edges | *Graph* in the rail and in More on a phone; "Go to Graph"; `?view=graph` |
 | [Milestones](#milestones) | Open milestones as an outline in plan order, each section with its progress, goal and work in order; finished ones on a shelf | *Milestones* in the rail and in More; "Go to Milestones"; a row's milestone marker; a milestone's **Show in Milestones**; `?view=milestones&focus=<identifier>` |
-| [Analytics](#analytics) | What agent work delivered and cost across this computer, in four lenses: Overview, Return, Estimates and Flows | *Analytics* at the rail's foot, under *Integrations*, and under *This computer* in More; "Go to Analytics"; `?view=analytics` (with `lens`, `period`, `from`, `to`, `workspace`, `role`, `lens-flow`, `lens-version`) |
+| [Analytics](#analytics) | What agent work delivered and cost across this computer, in five lenses: Overview, Return, Estimates, Flows and Wrapped | *Analytics* at the rail's foot, under *Integrations*, and under *This computer* in More; "Go to Analytics"; `?view=analytics` (with `lens`, `period`, `from`, `to`, `workspace`, `role`, `lens-flow`, `lens-version`) |
 | [Estimates](#estimates) | A lens of Analytics: how long work took against its estimate | The *Estimates* tab of Analytics; "Go to Estimates"; `?view=analytics&lens=estimates` (`?view=estimate-accuracy` lands there) |
 | [Workspaces](#workspaces) | This computer's list of workspaces: what needs attention (missing, absent, unreadable) and what is here, with Add workspace, Find in a folder, Locate and Remove from list; the first-run page when the list is empty | *Workspaces*, first at the rail's foot and under *This computer* in More; the switcher's *Manage workspaces*; "Manage workspaces" in the palette; `?view=workspaces`. All-workspaces page only: a one-workspace page sends it to Tasks |
 | [Usage](#usage) | This computer's provider limits and the pace against each one | *Usage* at the rail's foot and under *This computer* in More; "Go to Usage"; `?view=budget` |
@@ -229,6 +229,19 @@ priority*, *Bugs* (only where `bug` is a configured kind) and *Unassigned*
 (`components/filters/presets.ts`). Each is an ordinary filter, so a quick
 filter and the same filter built in the menu are one thing. *My tasks* asks
 once which assignee is you and remembers it in this browser (`staple:me:v1`).
+
+**Show voided** (`components/voided/VoidedSection.tsx`) sits after *Done*, an icon
+until it is on; the plan's bar has the same control. While it is on, a **Voided**
+section above the list draws what was voided (`/api/issues?voided=1`,
+`/api/plan?voided=1`), each with its badge and who, when, with which record and
+why. A section and not rows among the rest: a voided record has no place in a
+status, a count or an order, and nothing under the section reads its rows. It is
+one answer for the whole page, never saved (`lib/show-voided.ts`), and only a
+read, so no experiment gates it. A phone's header row is full, so there it is the
+last row of the Filter menu, beside Plan's open filter, the last row of Features'
+⋯, or of the list of Features on All workspaces. A row voided on one device while
+another worked on it stays in the list and wears the badge, in Tasks and on every
+lens of the plan alike.
 
 **Mine | All** (`components/members/MineToggle.tsx`) is drawn only when Mine
 would leave something out: the workspace has a member list on this computer
@@ -1164,7 +1177,7 @@ every workspace the hub registers and carries its own workspace filter, so the
 switcher's choice does not narrow it. `MACHINE_VIEWS` holds it beside Usage, and
 `FOOT_VIEWS` puts it under *Integrations*. It has no toolbar.
 
-**The header row.** Four lenses (`DetailTabStrip` inside Radix `Tabs`), then the
+**The header row.** Five lenses (`DetailTabStrip` inside Radix `Tabs`), then the
 workspace filter (hub mode with more than one workspace) and the period (the
 last 7, 30 or 90 days, this year, all time, or a custom range; hidden on the
 Estimates lens, which reads all finished work). On a phone the lenses and both
@@ -1519,7 +1532,7 @@ with Plan and omits Overview. Countable collections show their totals.
 | **Overview** | A digest of the description, criteria, worklog, blockers, code and latest comment, with links to the complete lists. Finished sub-tasks start folded. |
 | **Plan** | Schedule, sources, decisions, sub-ideas, dependencies and research for a plan record. |
 | **Activity** | The composer sits above the timeline. Enter sends and Shift+Enter adds a line. Comments, events and revisions are grouped by day, newest first by default. The order preference persists. Drafts are keyed by workspace and ticket id in session storage, with an in-memory fallback. A successful send clears only the submitted draft. |
-| **Documents** | Read and History use `GET /api/document` and `GET /api/revisions`. Compare two revisions in one column or side by side. Restoring with `doc_restore` requires a current base revision. |
+| **Documents** | Read and History use `GET /api/document` and `GET /api/revisions`. Compare two revisions in one column or side by side. Restoring with `doc_restore` requires a current base revision. While `labs.retraction` is on it carries a `reason` too, which makes it the recorded revert, and `doc_retract` and `doc_unretract` retract a document and restore it. The issue detail's `retracted.documents` lists the retracted ones, whether the experiment is on or off. |
 | **Files** | The grid reserves 16:10 frames and fetches image bytes lazily from `GET /api/file`. The image lightbox and file preview panel trap focus. Escape closes the viewer and restores focus to the original trigger. |
 | **Connections** | Parent, sub-tasks, dependencies, pull requests and issues share one tab. The old *External links* deep link (`external-links`) targets the linked work section. The old *Map* link (`map`) chooses the Map view. Both resolve within Connections. |
 | **Time** | Planned and actual work, forecast and quality of the figures. |

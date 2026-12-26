@@ -130,6 +130,30 @@ describe("what happens to a ticket on a flow", () => {
     }
   }, 60_000);
 
+  for (const first of ["a", "b"] as const) {
+    it(`agrees on the place of a ticket one device started while the other voided it (${first} first)`, async () => {
+      const { server, a, b } = await twoDevices();
+      a.use();
+      a.store.setSetting("labs.retraction", true, "sam", { via: "cli" });
+      const { id } = a.store.createIssue({ title: "Voided while claimed" });
+      await sync(a, b);
+      a.use();
+      a.store.voids().void(id, { reason: "Filed twice" }, "sam", { person: { via: "cli" } });
+      b.use();
+      b.store.checkoutIssue(id, "bot");
+      await sync(...(first === "a" ? [a, b, a, b] : [b, a, b, a]));
+      const fresh = fleet!.machine("joined");
+      await fresh.sync();
+      expect(place(b, id)).toMatchObject({ flowStage: "build", flowStateVersion: 1 });
+      for (const machine of [a, fresh]) {
+        expect(place(machine, id), machine.label).toEqual(place(b, id));
+        expect(stageHistory(machine.db, id), machine.label).toEqual(stageHistory(b.db, id));
+      }
+      expect([...listConflicts(a.db), ...listConflicts(b.db)].filter(({ field }) => field === "flow")).toEqual([]);
+      expect(server.ops.filter(({ entity }) => entity === "flowStage").filter(({ payload }) => (payload as { issueId: string }).issueId === id)).toHaveLength(1);
+    }, 60_000);
+  }
+
   it("agrees on one place when both devices make the first claim", async () => {
     const { a, b } = await twoDevices();
     a.use();

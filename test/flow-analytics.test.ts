@@ -128,10 +128,10 @@ describe("the figures", () => {
     world.publish(buildAndReview);
     const ticket = world.claim("Export the report");
     at(4);
-    world.store.updateIssue(ticket.id, { status: "done" }, "sam", undefined, { person: { via: "cli" } });
+    world.store.updateIssue(ticket.id, { status: "done" }, "sam", undefined, { writer: { person: { via: "cli" } } });
     expect(read(world)).toMatchObject({ finished: { count: 1, pastFlow: 1, medianHours: 4 }, stages: [{ name: "Build", visits: 1, medianHours: 4 }], waiting: [] });
     at(6);
-    world.store.updateIssue(ticket.id, { status: "todo" }, "sam", undefined, { person: { via: "cli" } });
+    world.store.updateIssue(ticket.id, { status: "todo" }, "sam", undefined, { writer: { person: { via: "cli" } } });
     const reopened = read(world, { now: "2026-12-01T17:00:00.000Z" });
     expect(reopened.finished).toMatchObject({ count: 0, medianHours: null, averageRounds: null });
     expect(reopened.waiting).toMatchObject([{ identifier: ticket.identifier, stage: "Build", hours: 2 }]);
@@ -366,7 +366,7 @@ describe("the time agents worked", () => {
     expect(read(world).stages.map(({ name, medianHours, medianAgentHours }) => [name, medianHours, medianAgentHours])).toEqual([["Build", 13, 9.75], ["Checks", 3, 2.25]]);
   });
 
-  it("goes on to the last sign of work, which a comment taken back is not", async () => {
+  it("goes on to the last sign of work, which a deleted comment is not", async () => {
     const world = new World("orchard", "APP");
     world.publish(buildAndReview);
     const ticket = world.claim("Export the report");
@@ -379,6 +379,20 @@ describe("the time agents worked", () => {
     expect(read(world).stages).toMatchObject([{ medianAgentHours: 7.8 }]);
     world.store.db.prepare("UPDATE comments SET deleted_at = created_at WHERE id = ?").run(id);
     expect(read(world).stages).toMatchObject([{ medianAgentHours: 12 }]);
+  });
+
+  it("counts a comment that was retracted, whose work was done all the same", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const ticket = world.claim("Export the report");
+    at(13);
+    world.log(ticket);
+    await world.record(ticket, "done");
+    at(20);
+    const { id } = world.store.addComment(ticket.id, "The export works", "bot");
+    world.store.setSetting("labs.retraction", true, "sam", { via: "cli" });
+    world.store.retractComment(id, { reason: "wrong ticket" }, "bot");
+    expect(read(world).stages).toMatchObject([{ medianAgentHours: 7.8 }]);
   });
 
   it("counts an hour two attempts share once", async () => {
@@ -463,7 +477,7 @@ describe("how a ticket ends and goes on", () => {
     world.publish(buildAndReview);
     const ticket = await straight(world, 0);
     at(9);
-    world.store.updateIssue(ticket.id, { status: "todo" }, "sam", undefined, { person: { via: "cli" } });
+    world.store.updateIssue(ticket.id, { status: "todo" }, "sam", undefined, { writer: { person: { via: "cli" } } });
     expect(read(world)).toMatchObject({ finished: { count: 0 }, waiting: [{ identifier: ticket.identifier, stage: "Checks" }] });
   });
 
@@ -624,14 +638,38 @@ describe("the scope", () => {
     expect(read(world)).toMatchObject({ flows: [{ name: "Build and review" }], finished: { count: 0 } });
   });
 
-  it("leaves out a voided ticket", async () => {
+  it("leaves a voided ticket out of every figure and of what each opens, and shows one somebody claimed meanwhile", async () => {
     const world = new World("orchard", "APP");
     world.publish(buildAndReview);
-    await straight(world, 0);
-    const ticket = await straight(world, 10, "Filed twice");
-    world.store.db.exec("ALTER TABLE issues ADD COLUMN voided_at TEXT");
-    world.store.db.prepare("UPDATE issues SET voided_at = ? WHERE id = ?").run("2026-12-02T00:00:00.000Z", ticket.id);
-    expect(read(world)).toMatchObject({ finished: { count: 1 }, refusals: { outcomes: 3 } });
+    const kept = await straight(world, 0);
+    const [done, open] = [await straight(world, 10, "Filed twice"), world.claim("Filed twice as well")];
+    await world.refused(open, "done");
+    const tickets = (name: string) => readFlowFigure(scopeOf(world), PERIOD, name).tickets;
+    expect([tickets("finished"), tickets("waiting"), tickets("refusals")]).toEqual([[kept.identifier, done.identifier], [open.identifier], [open.identifier]]);
+    // Another device voided them while this one worked: one that somebody holds may still be worked, and is in sight.
+    const voided = world.store.db.prepare("UPDATE issues SET voided_at = ?, status = 'cancelled' WHERE id = ?");
+    for (const { id } of [done, open]) voided.run("2026-12-02T00:00:00.000Z", id);
+    expect(read(world).refusals.tickets).toEqual([open.identifier]);
+    world.store.db.prepare("UPDATE issues SET checkout_agent = NULL WHERE id = ?").run(open.id);
+    expect(read(world)).toMatchObject({
+      finished: { count: 1, tickets: [kept.identifier] }, waiting: [], refusals: { count: 0, outcomes: 3 }, gates: [], stages: [{ name: "Build", visits: 1 }, { name: "Checks", visits: 1 }, { name: "Approval", visits: 1 }],
+    });
+    expect([tickets("finished"), tickets("waiting"), tickets("refusals"), tickets(`stage:orchard:${world.flow}:build`)]).toEqual([[kept.identifier], [], [], [kept.identifier]]);
+  });
+
+  it("offers no flow set on a ticket that was voided, until the ticket is restored", async () => {
+    const world = new World("orchard", "APP");
+    world.publish(buildAndReview);
+    const { id, identifier } = world.store.createIssue({ title: "Filed by mistake" });
+    world.flow = "";
+    world.publish({ ...buildAndReview, name: "For one ticket" }, { scope: identifier });
+    const names = () => read(world).flows.map(({ name }) => name);
+    expect(names()).toEqual(["Build and review", "For one ticket"]);
+    world.store.setSetting("labs.retraction", true, "sam", { via: "cli" });
+    world.store.voids().void(id, { reason: "a mistake" }, "sam", { person: { via: "cli" } });
+    expect(names()).toEqual(["Build and review"]);
+    world.store.voids().restore(id, "sam", { person: { via: "cli" } });
+    expect(names()).toEqual(["Build and review", "For one ticket"]);
   });
 
   it("offers a removed flow while tickets have been on it, and one nobody followed not at all", async () => {
@@ -679,14 +717,17 @@ describe("what it costs", () => {
     }
   }
 
-  it("is the same few statements however many tickets there are, and fewer with no flow", async () => {
+  it("is the same few statements however many tickets there are, and one with no flow", async () => {
     const world = new World("orchard", "APP");
-    expect(statements(() => read(world))).toBe(2);
+    // The first read of a connection also asks which columns its database has.
+    read(world);
+    expect(statements(() => read(world))).toBe(1);
     world.publish(buildAndReview);
     await straight(world, 0);
-    expect(statements(() => read(world))).toBe(7);
+    read(world);
+    expect(statements(() => read(world))).toBe(6);
     for (const start of [24, 48, 72]) await twice(world, start);
-    expect(statements(() => read(world))).toBe(7);
+    expect(statements(() => read(world))).toBe(6);
   });
 });
 

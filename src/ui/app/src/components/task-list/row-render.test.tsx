@@ -1631,3 +1631,10 @@ describe("row cues", () => {
     expect(ghost.cues).toBeNull();
   });
 });
+
+it("badges a task another device voided while it was worked on here, and no other", () => {
+  const voided = { at: "2026-09-01T12:00:00.000Z", by: "Ada Person", reason: "filed twice", root: "x" };
+  const marked = renderRow({ status: "in_progress", voided });
+  expect(marked).toMatch(/title="Voided by Ada Person on 2026-09-01: filed twice"[^>]*data-voided-badge/);
+  expect(renderRow({ status: "in_progress" })).not.toContain("data-voided-badge");
+});

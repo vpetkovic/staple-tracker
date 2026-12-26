@@ -45,7 +45,7 @@ beforeAll(async () => {
     store.checkoutIssue(id, who);
     if (title === "Refund flow") continue;
     finished.push(identifier);
-    store.updateIssue(id, { status: "done", assignee: who }, "maya", undefined, { person: { via: "cli" } });
+    store.updateIssue(id, { status: "done", assignee: who }, "maya", undefined, { writer: { person: { via: "cli" } } });
   }
   const { repository_id: repositoryId } = store.db.prepare("SELECT repository_id FROM sync_state WHERE id = 1").get() as { repository_id: string };
   writeMembersCache(home, {
@@ -78,7 +78,7 @@ function makeMany(store: WorkspaceStore, count: number): void {
   publishFlow(store);
   const { id } = store.createIssue({ title: "Move a crate" });
   store.checkoutIssue(id, "bot");
-  store.updateIssue(id, { status: "done" }, "maya", undefined, { person: { via: "cli" } });
+  store.updateIssue(id, { status: "done" }, "maya", undefined, { writer: { person: { via: "cli" } } });
   const copy = (table: string, where: string, changed: Record<string, string>) => {
     const columns = (store.db.prepare("SELECT name FROM pragma_table_info(?)").all(table) as Array<{ name: string }>).map(({ name }) => name);
     store.db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count - 1})

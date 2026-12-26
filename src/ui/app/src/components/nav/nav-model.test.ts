@@ -52,14 +52,15 @@ describe("the rail's groups", () => {
   });
 
   it("shows each view only the header controls it honours", () => {
-    expect(viewControls("tree")).toEqual({ arrange: true, filter: true, done: true });
+    expect(viewControls("tree")).toEqual({ arrange: true, filter: true, done: true, voided: true });
+    // Voided work is listed above Tasks alone; the plan draws its own control.
     // The graph draws the filtered nodes; it has no rows to group or sort.
     // Finished work on the graph is its own View menu's (show, fade, hide): no second Done.
-    expect(viewControls("graph")).toEqual({ arrange: false, filter: true, done: false });
+    expect(viewControls("graph")).toEqual({ arrange: false, filter: true, done: false, voided: false });
     // Milestones lists finished milestones when Done is on, and filters nothing else.
-    expect(viewControls("milestones")).toEqual({ arrange: false, filter: false, done: true });
+    expect(viewControls("milestones")).toEqual({ arrange: false, filter: false, done: true, voided: false });
     for (const view of ["queue", "calibration", "budget"] as const) {
-      expect(viewControls(view)).toEqual({ arrange: false, filter: false, done: false });
+      expect(viewControls(view)).toEqual({ arrange: false, filter: false, done: false, voided: false });
     }
   });
 

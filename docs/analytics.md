@@ -19,11 +19,11 @@ here. A page opened for one workspace (`staple open --single`, `--db`, `STAPLE_D
 **Analytics** is at the foot of the rail, under *Integrations*. On a phone it is
 in *More*, under *This computer*. `⌘K` then *Go to Analytics* works anywhere.
 
-Beside the page name are four lenses and two filters:
+Beside the page name are five lenses and two filters:
 
 | Control | Does |
 | --- | --- |
-| *Overview*, *Return*, *Estimates*, *Flows* | The four lenses. Each keeps its own scroll position. |
+| *Overview*, *Return*, *Estimates*, *Flows*, *Wrapped* | The five lenses. Each keeps its own scroll position. |
 | The workspace filter | *All workspaces*, or one. Every figure, role and ticket list follows it. |
 | The period | The last 7, 30 or 90 days, this year, all time, or a custom range. *Estimates* always reads all finished work, so it has no period. |
 | The flow | On *Flows* only: all flows, or one, and all its versions or one. |

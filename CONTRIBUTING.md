@@ -183,8 +183,9 @@ GitHub; link any other repository file by its full GitHub URL, since Docusaurus
 publishes a relative link to a non-Markdown file as a site asset. The site's origin
 comes from the `SITE_URL` environment variable and its base path from `BASE_URL`
 (both at the top of `site/docusaurus.config.ts`); the deploy sets them (see below),
-and a local build uses a placeholder origin at the root. To check a build as GitHub
-Pages serves it, build with `BASE_URL=/staple-tracker/`.
+and a local build uses a placeholder origin at the root. To check a build under a
+subpath, as GitHub Pages serves it without a custom domain, build with
+`BASE_URL=/staple-tracker/`.
 
 ### Choosing the landing page
 
@@ -214,17 +215,19 @@ exporter, application sources, dependency files, a Markdown file at the
 repository root or the workflow itself. It never deploys from a pull request or
 a plain push to `master`, so unpolished changes merged for `@nightly` do not
 change the public site early. Publishing a stable GitHub Release deploys the
-site to GitHub Pages, at `https://vpetkovic.github.io/staple-tracker/` (and to
-Cloudflare once its secrets exist), and manual `workflow_dispatch` on `master`
+site to GitHub Pages, at `https://usestaple.app/` (and to
+Cloudflare when that deploy is switched on), and manual `workflow_dispatch` on `master`
 deploys on demand when Pages settings or repository variables change. The sync
 Worker in `worker/` is separate.
 
 GitHub Pages is on with GitHub Actions as its source (Settings, Pages, Build and
 deployment). The Pages job reads the address from those settings, so the build
-gets the right origin and base path without a variable. To serve the site on a
-custom domain, add the domain under Settings, Pages, Custom domain, point a CNAME
-record at `vpetkovic.github.io`, and run the Site workflow again: the next build is
-made for the domain's root.
+gets the right origin and base path without a variable. The custom domain
+`usestaple.app` is set under Settings, Pages, Custom domain. In its DNS, the bare
+domain and `www` are CNAME records to `vpetkovic.github.io`, not proxied, so GitHub
+can issue the certificate. GitHub redirects `www.usestaple.app` and the old
+`https://vpetkovic.github.io/staple-tracker/` links to it. Changing the domain
+needs a new deploy, because the site is built for the address it is served from.
 
 #### The dormant Cloudflare deploy
 
@@ -232,15 +235,17 @@ The `Deploy to Cloudflare` job deploys the same site as the `staple-site` Worker
 which serves `site/build` as static assets (`site/wrangler.jsonc`), at the root of
 its own address.
 
-Until the Cloudflare secrets exist, the deploy job skips with a notice and passes.
-To turn it on:
+The job is off: it is skipped unless the repository variable
+`DEPLOY_SITE_TO_CLOUDFLARE` is `true`. The Cloudflare secrets alone do not switch it
+on, because the sync Worker's release deploy uses them too. To turn it on:
 
 1. Create a Cloudflare API token from the "Edit Cloudflare Workers" template,
    for the account and all zones (it includes Workers Scripts: Edit, which the
    deploy and the workers.dev subdomain lookup use).
 2. Add two repository secrets (Settings, Secrets and variables, Actions):
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-3. Deploy: publish a stable GitHub Release, or run the Site workflow on
+3. Set the repository variable `DEPLOY_SITE_TO_CLOUDFLARE` to `true`.
+4. Deploy: publish a stable GitHub Release, or run the Site workflow on
    `master` from the Actions tab (Run workflow). The first deploy creates the
    Worker at `https://staple-site.<account subdomain>.workers.dev`; the workflow
    looks the subdomain up and builds the site with that URL.

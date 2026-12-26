@@ -130,14 +130,15 @@ rule that matches; the ladder is hard constraints only, and rank is not on it:
 | # | eligibility | when |
 |---|---|---|
 | 1 | `resolved` | category `done` or `cancelled` |
-| 2 | `gated` | `queuedBy` non-null, or category `gated` — named before a blocker, as the inbox does |
-| 3 | `blocked` | a pickup hold, an unresolved local or foreign blocker, an unresolvable foreign blocker, or category `blocked` |
-| 4 | `claimed` | any live claim, including the actor's own ongoing work |
-| 5 | `blocked` | a contract still waiting for agreement |
-| 6 | `unavailable` | status outside the configured checkout set |
-| 7 | `assigned_to_other_member` | pickup with a member list, when assigned to another member |
-| 8 | `blocked` | an active deferral or a predicted overlap held by policy |
-| 9 | `eligible` | a leaf that passed the checks above |
+| 2 | `unavailable` | voided on another device while it was open here, and nobody holds it (`detail.conflict: "voided_conflict"`, [semantics.md](semantics.md#voided-records)) |
+| 3 | `gated` | `queuedBy` non-null, or category `gated` — named before a blocker, as the inbox does |
+| 4 | `blocked` | a pickup hold, an unresolved local or foreign blocker, an unresolvable foreign blocker, or category `blocked` |
+| 5 | `claimed` | any live claim, including the actor's own ongoing work; `detail.conflict` as above when it was voided meanwhile |
+| 6 | `blocked` | a contract still waiting for agreement |
+| 7 | `unavailable` | status outside the configured checkout set |
+| 8 | `assigned_to_other_member` | pickup with a member list, when assigned to another member |
+| 9 | `blocked` | an active deferral or a predicted overlap held by policy |
+| 10 | `eligible` | a leaf that passed the checks above |
 
 Every non-eligible row carries a `reason` sentence and a `detail` object saying
 why (`queuedBy`, the blocker identifiers, the holder and their `idleSeconds`, or

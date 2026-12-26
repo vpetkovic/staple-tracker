@@ -3,7 +3,8 @@
  *
  * Replicated data only, the rule of `rows.ts`: `flow_stage_entries`, `flow_versions`, the ticket's own
  * row and its attempts, never the local event log. A ticket on Staple's own flow has no history, so
- * nothing here has to leave it out.
+ * nothing here has to leave it out. A voided ticket is left out by the one rule there is
+ * (`visibility.ts`), and so out of every figure and of the tickets behind each.
  *
  * A read is the same few statements however many tickets there are. An attempt's end is the one
  * `effectiveEnd` gives every other reading of effort; only the evidence it goes by is fetched for all
@@ -12,10 +13,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { FlowPayload } from "../flow-records.js";
 import type { Flow } from "../flows/model.js";
-import { evaluateIssue, EVIDENCE_TRANSITIONS, type IssueFacts } from "../telemetry/attempt-derive.js";
+import { evaluateIssue, EVIDENCE_TRANSITIONS, workedSql, type IssueFacts } from "../telemetry/attempt-derive.js";
 import { attemptsOfIssues, isWorkerAttempt, type AttemptRecord, type AttemptTransition } from "../telemetry/attempt-records.js";
 import { contribution, effectiveEnd } from "../telemetry/effort.js";
 import { readableFlow } from "../ticket-flow.js";
+import { hasColumn, visibleSql } from "../visibility.js";
 import { ANALYTICS_DEFINITIONS } from "./metrics.js";
 
 /** One attempt: its span in epoch milliseconds, and the hours it counts for in milliseconds, spread evenly over it. */
@@ -81,15 +83,14 @@ const ON_FLOWS = "SELECT issue_id FROM flow_stage_entries";
 
 /** One workspace's flow rows. Empty for a database from before flows, which a hub can hold beside newer ones. */
 export function readFlowRows(db: DatabaseSync, slug: string): FlowRows {
-  const columns = new Set((db.prepare("SELECT name FROM pragma_table_info('issues')").all() as Array<{ name: string }>).map(({ name }) => name));
-  if (!columns.has("flow_id")) return { slug, versions: [], tickets: [] };
+  if (!hasColumn(db, "issues", "flow_id")) return { slug, versions: [], tickets: [] };
   const versions = readVersions(db);
   if (versions.length === 0) return { slug, versions, tickets: [] };
 
   const issues = db.prepare(`SELECT i.id, i.identifier, i.title, s.category, i.started_at, i.completed_at, i.cancelled_at, i.checkout_agent,
       i.flow_id, i.flow_version_id, i.flow_stage, i.flow_round, i.flow_state_version
       FROM issues i LEFT JOIN workspace_statuses s ON s.id = i.status
-      WHERE i.id IN (${ON_FLOWS})${columns.has("voided_at") ? " AND i.voided_at IS NULL" : ""} ORDER BY i.created_at, i.id`).all() as unknown as IssueRow[];
+      WHERE i.id IN (${ON_FLOWS}) AND ${visibleSql(db, "i")} ORDER BY i.created_at, i.id`).all() as unknown as IssueRow[];
   const lines = readLines(db);
   const work = readWork(db, issues);
   return {
@@ -118,18 +119,19 @@ interface IssueRow {
   flow_state_version: number | null;
 }
 
-/** Every version, numbered as `flowVersions` numbers them. */
+/** Every version, numbered as `flowVersions` numbers them. A flow is retired as `isRetired` says it is. */
 function readVersions(db: DatabaseSync): FlowVersionRow[] {
-  const rows = db.prepare(`SELECT v.flow_id, v.version_id, v.stored, f.head_version_id, f.retired_at
+  const rows = db.prepare(`SELECT v.flow_id, v.version_id, v.stored, f.head_version_id,
+      f.retired_at IS NOT NULL OR (json_extract(f.scope, '$.kind') = 'issue' AND NOT EXISTS (SELECT 1 FROM issues WHERE id = json_extract(f.scope, '$.id') AND ${visibleSql(db)})) AS retired
       FROM flow_versions v LEFT JOIN flows f ON f.id = v.flow_id ORDER BY v.flow_id, v.number, v.published_at, v.version_id`)
-    .all() as Array<{ flow_id: string; version_id: string; stored: string; head_version_id: string | null; retired_at: string | null }>;
+    .all() as Array<{ flow_id: string; version_id: string; stored: string; head_version_id: string | null; retired: number | null }>;
   const counted = new Map<string, number>();
   return rows.map((row) => {
     const number = (counted.get(row.flow_id) ?? 0) + 1;
     counted.set(row.flow_id, number);
     return {
       flowId: row.flow_id, versionId: row.version_id, number, flow: readableFlow(row.stored),
-      head: row.version_id === row.head_version_id, retired: row.retired_at !== null,
+      head: row.version_id === row.head_version_id, retired: row.retired === 1,
     };
   });
 }
@@ -158,7 +160,7 @@ function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 /** When the worker attempts on each ticket were at work. An orchestrator's time is not work on the stage. */
 function readWork(db: DatabaseSync, issues: readonly IssueRow[]): Map<string, Work[]> {
   const read = attemptsOfIssues(db, ON_FLOWS);
-  const written = db.prepare(`SELECT issue_id, author, created_at AS at FROM comments WHERE deleted_at IS NULL AND issue_id IN (${ON_FLOWS})
+  const written = db.prepare(`SELECT issue_id, author, created_at AS at FROM comments WHERE ${workedSql(db)} AND issue_id IN (${ON_FLOWS})
       UNION ALL SELECT issue_id, author, created_at FROM document_revisions WHERE issue_id IN (${ON_FLOWS})`).all() as Array<{ issue_id: string; author: string; at: string }>;
   const attempts = new Map<string, AttemptRecord[]>();
   const transitions = new Map<string, AttemptTransition[]>();
