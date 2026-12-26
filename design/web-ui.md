@@ -1492,7 +1492,7 @@ with Plan and omits Overview. Countable collections show their totals.
 | **Overview** | A digest of the description, criteria, worklog, blockers, code and latest comment, with links to the complete lists. Finished sub-tasks start folded. |
 | **Plan** | Schedule, sources, decisions, sub-ideas, dependencies and research for a plan record. |
 | **Activity** | The composer sits above the timeline. Enter sends and Shift+Enter adds a line. Comments, events and revisions are grouped by day, newest first by default. The order preference persists. Drafts are keyed by workspace and ticket id in session storage, with an in-memory fallback. A successful send clears only the submitted draft. |
-| **Documents** | Read and History use `GET /api/document` and `GET /api/revisions`. Compare two revisions in one column or side by side. Restoring with `doc_restore` requires a current base revision. |
+| **Documents** | Read and History use `GET /api/document` and `GET /api/revisions`. Compare two revisions in one column or side by side. Restoring with `doc_restore` requires a current base revision. While `labs.retraction` is on it carries a `reason` too, which makes it the recorded revert, and `doc_retract` and `doc_unretract` retract a document and restore it. The issue detail's `retracted.documents` lists the retracted ones, whether the experiment is on or off. |
 | **Files** | The grid reserves 16:10 frames and fetches image bytes lazily from `GET /api/file`. The image lightbox and file preview panel trap focus. Escape closes the viewer and restores focus to the original trigger. |
 | **Connections** | Parent, sub-tasks, dependencies, pull requests and issues share one tab. The old *External links* deep link (`external-links`) targets the linked work section. The old *Map* link (`map`) chooses the Map view. Both resolve within Connections. |
 | **Time** | Planned and actual work, forecast and quality of the figures. |
@@ -1512,6 +1512,11 @@ says when a mark is cleared); the pace (*On track*, *Behind*, *Overdue*, …) wi
 gate, and whether a goal run or a person asked for it; and the goal run working
 it. *What is in this milestone* lists the members in order, read-only: they are
 edited on the Milestones page. A member a run created says *Created by autopilot*.
+
+A ticket's *Done when* is a plain checklist until one of its criteria is marked
+([marks on a ticket's criteria](milestones.md#marks-on-a-tickets-criteria)). From then on it
+draws the same rows as a milestone's goal (`MarkedCriteria`), headed *n of m met*, on
+Overview and in an epic's goal and acceptance.
 A finished or cancelled milestone keeps the ordinary primary, *Reopen*. See
 [milestones.md](milestones.md#goal) and [runs.md](runs.md#goal-mode).
 `detail/milestone-goal-e2e.test.tsx` pins the goal view against a real goal run, and

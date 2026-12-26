@@ -15,6 +15,7 @@ import { agentName } from "../acp.js";
 import { managedHookOverview, type ManagedHookRow } from "../hook-manager.js";
 import { HOOK_PROVIDERS } from "../run-hook-providers.js";
 import type { WorkspaceStore } from "../store.js";
+import { visibleSql } from "../visibility.js";
 import { readAcpWindow, type AcpUsage } from "./acp-usage.js";
 import { readUsageLedger } from "./usage-ledger.js";
 import { sumCosts, sumTokens, usageTotals, type UsageTotals } from "./usage-totals.js";
@@ -315,7 +316,7 @@ function collectWorkspaceAttempts(workspaces: readonly UsageWorkspaceHandle[], s
           `SELECT a.harness, a.agent, a.started_at, a.ended_at, i.identifier, i.title
              FROM attempts a
              JOIN issues i ON i.id = a.issue_id
-            WHERE a.harness IS NOT NULL
+            WHERE a.harness IS NOT NULL AND ${visibleSql(ws.store.db, "i")}
               AND (a.ended_at IS NULL OR a.started_at >= ? OR a.ended_at >= ?)
             ORDER BY coalesce(a.ended_at, a.started_at) DESC
             LIMIT 200`,

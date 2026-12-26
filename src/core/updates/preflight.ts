@@ -10,6 +10,7 @@ import { relativeEntrypoint, runtimeDir } from "../../install/types.js";
 import { runningBuild } from "../../package/version.js";
 import { readServerRecords } from "../../ui/running-server.js";
 import { listConnections } from "../cloud/connection.js";
+import { readWorkerStatus } from "../cloud/worker-status.js";
 import { readDeviceId } from "../cloud/device.js";
 import { readDriver } from "../run-attachment.js";
 import { hubSchemaState, workspaceSchemaState } from "../schema.js";
@@ -182,10 +183,12 @@ export function computeUpdatePreflight(options: PreflightOptions) {
   } catch { blockers.push("Cannot check disk space for " + runtime); }
 
   const { workerProtocolMin = 0, workerCapabilities = [] } = release.derived ?? {};
-  const workers = listConnections(home).filter(c => !c.removed).map(({ repositoryId, protocol }) => {
+  const cached = readWorkerStatus(home);
+  const workers = listConnections(home).filter(c => !c.removed).map(({ repositoryId, endpoint, protocol }) => {
     const status = options.workerStatus?.[repositoryId];
-    const advertised = status?.protocol ?? protocol;
-    const missing = workerCapabilities.filter(c => !status?.capabilities.includes(c));
+    const advertised = status?.protocol ?? cached[endpoint]?.protocolMax ?? protocol;
+    const names = status?.capabilities ?? cached[endpoint]?.capabilities;
+    const missing = workerCapabilities.filter(c => !names?.includes(c));
     if (advertised < workerProtocolMin) warnings.push(repositoryId + " requires Worker protocol " + workerProtocolMin);
     if (missing.length) warnings.push(repositoryId + " Worker capabilities missing or unconfirmed: " + missing.join(", "));
     return { repositoryId, protocol: advertised, workerProtocolMin, missing };

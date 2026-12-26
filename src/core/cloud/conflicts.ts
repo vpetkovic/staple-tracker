@@ -94,7 +94,9 @@
  * `normalized_title` and `status_version` are derived from `title` and `status`.
  * They are never a conflict in their own right, and they are withheld exactly
  * when their source is withheld — a row holding one device's title under the
- * other device's normalization is a corruption no user could explain.
+ * other device's normalization is a corruption no user could explain. So is one person's void
+ * or retraction under another's name and reason, so what describes `voided_at` and `deleted_at`
+ * is derived from them the same way (`MARKED_UNITS`, `apply.ts`).
  *
  * Document revisions are immutable and events are re-derived. A consumer's
  * typed relations, by contrast, travel together as a replaceable list.
@@ -109,6 +111,8 @@
  * reach for no gain.
  */
 import { isOperationContext, trackedFields } from "./narration.js";
+import { reemitEvents, STATUS_MOVING } from "./reemit.js";
+import { releaseWithheldEvents } from "./withheld-events.js";
 import { blockerFacts, coordinationRows, milestoneCheckpointLinks, milestoneReferences, milestoneStreams, readTypedEdges } from "./coordination.js";
 import { milestoneFields, observedBlockers, reconcileStreams, typedEdges } from "./coordination-fields.js";
 import { trackInstructionMoves } from "../instructions.js";
@@ -132,7 +136,10 @@ import { planBlockerFields, planBlockerId } from "../plan-blockers.js";
 import {
   COMMENT_COLUMNS,
   ISSUE_COLUMNS,
+  MARKED_UNITS,
   PROJECT_COLUMNS,
+  decodeColumn,
+  type MarkedUnit,
   applyToDatabase, relationScopes, validRelationScopes,
   operationToInput,
   splitDocumentKey,
@@ -228,7 +235,29 @@ const DERIVED: Record<string, string> = {
   status_version: "status",
   // Who wrote the status: it means nothing apart from the status it names (migration 017).
   derived_status: "status",
+  /**
+   * What describes a void or a retraction, from the mark that makes it one (`MARKED_UNITS`,
+   * `apply.ts`). `scaffold_generation` and `scaffold_promoted` are not here: each is a fact of
+   * its own, and two devices that set one differently disagree about it.
+   */
+  ...Object.fromEntries(Object.values(MARKED_UNITS).flatMap((unit) => unit!.companions.map(({ column }) => [column, unit!.mark.column]))),
 };
+
+/** The unit a contested field is the mark of, or undefined. */
+function unitMarkedBy(entity: string, field: string): MarkedUnit | undefined {
+  const unit = MARKED_UNITS[entity];
+  return unit?.mark.column === field ? unit : undefined;
+}
+
+/**
+ * Whether a field is withheld because of another that is contested: the one it is derived from,
+ * or the mark whose unit it rides in.
+ */
+function withheldWithAnother(entity: string, named: FieldPolicy, contested: ReadonlySet<string>): boolean {
+  if (named.derivedFrom !== undefined && contested.has(named.derivedFrom)) return true;
+  const unit = MARKED_UNITS[entity];
+  return unit !== undefined && contested.has(unit.mark.column) && unit.riders.some(({ column }) => column === named.name);
+}
 
 /** The whole-plan pseudo-field an ordered collection replicates as. */
 const WHOLE: Record<string, string> = {
@@ -910,6 +939,7 @@ function contest(
   const localWrites = localFieldWrites(db, op.entity, op.entityId, baseVersion);
   const bases = trackedFields(op.entity).length ? op.payload.collectionBases : null;
   const observed = new Set<string>();
+  let withheld: WithheldStatus | null = null;
   if (bases && typeof bases === "object") {
     const held = localFieldWrites(db, op.entity, op.entityId, 0);
     for (const key of trackedFields(op.entity)) {
@@ -931,7 +961,10 @@ function contest(
         const earlier = conflictId(op.entity, op.entityId, field, side.opId, previous);
         const removed = db.prepare(`DELETE FROM sync_conflicts WHERE id = ? AND resolved_at IS NULL
           AND remote_device_id = ? AND remote_op_id = ?`).run(earlier, op.deviceId, previous);
-        if (removed.changes) db.prepare("DELETE FROM meta WHERE key = ?").run(entriesKey(earlier));
+        if (removed.changes) {
+          withheld ??= takeWithheldStatus(db, earlier);
+          db.prepare("DELETE FROM meta WHERE key = ?").run(entriesKey(earlier));
+        }
       }
     }
   }
@@ -1006,12 +1039,14 @@ function contest(
   const detectedAt = nowIso();
   const horizonDerived = op.entity === "issue" && derivedHorizonWrite(db, op.entityId, op.payload);
 
-  // A ticket's flow state first: whether it is contested decides what is asked about its status.
-  const isTicketFlow = (key: string): boolean => op.entity === "issue" && policy("issue", key)?.name === TICKET_FLOW;
-  const carriedFields = Object.entries(op.payload).sort(([one], [other]) => Number(isTicketFlow(other)) - Number(isTicketFlow(one)));
+  // First what decides whether another field is a question of its own: a ticket's place in its
+  // flow, for its status, and a mark, for what rides with it.
+  const markKey = MARKED_UNITS[op.entity]?.mark.key;
+  const decides = (key: string): boolean => key === markKey || (op.entity === "issue" && policy("issue", key)?.name === TICKET_FLOW);
+  const carriedFields = Object.entries(op.payload).sort(([left], [right]) => Number(decides(right)) - Number(decides(left)));
   for (const [key, carried] of carriedFields) {
     const named = policy(op.entity, key);
-    if (!named || named.bookkeeping || named.derivedFrom) continue;
+    if (!named || named.bookkeeping || named.derivedFrom || withheldWithAnother(op.entity, named, contested)) continue;
     /**
      * A status that came with a contested place is part of that place (`flowStatus`): withheld
      * with it, so each device goes on holding the pair it wrote, and asked about once.
@@ -1087,6 +1122,8 @@ function contest(
       detectedAt,
     });
     if (op.entity === "issue" && named.name === "status") keepStatusOwners(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entityId, local.value, carried, op.payload);
+    const unit = unitMarkedBy(op.entity, named.name);
+    if (unit) keepCompanions(db, conflictId(op.entity, op.entityId, named.name, side.opId, op.opId), op.entity, op.entityId, unit, op.payload);
     if (named.name === wholeField || (op.entity === "milestone" && named.name === "refs")) {
       keepEntries(
         db,
@@ -1099,6 +1136,12 @@ function contest(
     }
   }
 
+  if (contested.has(TICKET_FLOW)) {
+    const id = conflictId("issue", op.entityId, TICKET_FLOW, localWrites.get(TICKET_FLOW)?.opId ?? null, op.opId);
+    keepWithheldStatus(db, id, withheldStatusOf(db, op) ?? withheld);
+  } else {
+    landWithheldStatus(db, op, withheld, localDeviceId);
+  }
   if (contested.size === 0) return input;
   /**
    * A withheld move still counts: `flow_state_version` is the highest any move in the log carried,
@@ -1126,7 +1169,7 @@ function contest(
       continue;
     }
     if (contested.has(named.name)) continue;
-    if (named.derivedFrom && contested.has(named.derivedFrom)) continue;
+    if (withheldWithAnother(op.entity, named, contested)) continue;
     kept[key] = value;
     if (!named.bookkeeping) contentful = true;
   }
@@ -1195,7 +1238,7 @@ function entriesFor(
   return picked;
 }
 
-/** Forget the entries, and the status owners, of every record that is closed now. */
+/** Forget the entries, the status owners, the companions and the withheld status of every record that is closed now. */
 function forgetClosedEntries(db: DatabaseSync): void {
   db.prepare(
     `DELETE FROM meta WHERE key LIKE 'conflict_entries:%'
@@ -1204,6 +1247,14 @@ function forgetClosedEntries(db: DatabaseSync): void {
   db.prepare(
     `DELETE FROM meta WHERE key LIKE 'conflict_status_owner:%'
        AND substr(key, 23) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
+  ).run();
+  db.prepare(
+    `DELETE FROM meta WHERE key LIKE 'conflict_companions:%'
+       AND substr(key, 21) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
+  ).run();
+  db.prepare(
+    `DELETE FROM meta WHERE key LIKE 'withheld_status:%'
+       AND substr(key, 17) IN (SELECT id FROM sync_conflicts WHERE resolved_at IS NOT NULL)`,
   ).run();
 }
 
@@ -1274,6 +1325,51 @@ function ownerFor(db: DatabaseSync, conflict: ConflictRecord, chosen: unknown): 
   return null;
 }
 
+/**
+ * What each side of a contested mark says beside it (`MARKED_UNITS`), kept with the record like
+ * a list's entries, device-local in `meta` (`conflict_companions:<id>`): the operation that
+ * carried the other side's is gone by the time somebody decides. A rider the other side did not
+ * send is left out, because there it did not change. Written once, when detected.
+ */
+function companionsKey(conflictId: string): string {
+  return `conflict_companions:${conflictId}`;
+}
+
+type Companions = Record<string, unknown>;
+
+function keepCompanions(db: DatabaseSync, id: string, entity: string, entityId: string, unit: MarkedUnit, payload: Record<string, unknown>): void {
+  const local: Companions = {};
+  const remote: Companions = {};
+  for (const { key, column, encoding } of [...unit.companions, ...unit.riders]) {
+    local[key] = decodeColumn(readField(db, entity, entityId, column).value, encoding);
+    if (key in payload) remote[key] = payload[key];
+  }
+  for (const { key } of unit.companions) remote[key] ??= null;
+  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING").run(companionsKey(id), JSON.stringify({ local, remote }));
+}
+
+/**
+ * What a decision about a mark writes beside it: what the side whose value was chosen says. For
+ * a value neither side wrote, this device's, with nothing left to describe when the mark is
+ * cleared.
+ */
+function companionsFor(db: DatabaseSync, conflict: ConflictRecord, unit: MarkedUnit, chosen: unknown): Companions {
+  const described = Object.fromEntries(unit.companions.map(({ key }) => [key, null]));
+  const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(companionsKey(conflict.id)) as { value: string } | undefined;
+  if (row === undefined) return described;
+  const kept = JSON.parse(row.value) as { local: Companions; remote: Companions };
+  if (sameValue(chosen, conflict.localValue)) return kept.local;
+  if (sameValue(chosen, conflict.remoteValue)) return kept.remote;
+  return chosen === null ? { ...kept.local, ...described } : kept.local;
+}
+
+/** A decision about a mark decided its riders too: no record about one stays open. */
+function settleRiders(db: DatabaseSync, entity: string, entityId: string, field: string, at: string, actor: string | null, companions: Companions): void {
+  for (const { key, column } of unitMarkedBy(entity, field)?.riders ?? []) {
+    if (key in companions) settleOpenFor(db, entity, entityId, column, at, actor, companions[key]);
+  }
+}
+
 // ------------------------------------------- a snapshot re-read on this timeline
 
 /**
@@ -1305,7 +1401,7 @@ export function withoutOpenContests(
   const keeps = (key: string): boolean => {
     const named = policy(input.entity, key);
     if (!named) return true;
-    return !contested.has(named.name) && !(named.derivedFrom !== undefined && contested.has(named.derivedFrom));
+    return !contested.has(named.name) && !withheldWithAnother(input.entity, named, contested);
   };
   const payload = Object.fromEntries(Object.entries(input.payload).filter(([key]) => keeps(key)));
   return { input: { ...input, payload }, keeps };
@@ -1516,8 +1612,15 @@ export function countOpenConflicts(db: DatabaseSync): number {
  * is, and a receiver that treats it as an ordinary update would be right by
  * accident rather than by contract.
  */
-/** The entities whose row records when it last changed (`updated_at`). */
-const STAMPED: ReadonlySet<string> = new Set(["issue", "project", "milestone", "flow", "flowProposal"]);
+/**
+ * Whether a resolution says when the entity last changed (`updated_at`). The `milestone` entity
+ * also carries fields of issues that are not milestones (a ticket's criterion marks, an idea's
+ * links), and those keep no `milestone_meta` row for a time to go in.
+ */
+function stamped(db: DatabaseSync, entity: string, entityId: string): boolean {
+  if (entity !== "milestone") return entity === "issue" || entity === "project" || entity === "flow" || entity === "flowProposal";
+  return db.prepare("SELECT 1 FROM issues WHERE id = ? AND kind = ?").get(entityId, MILESTONE_KIND) !== undefined;
+}
 
 function resolutionVerb(entity: string, field: string): SyncVerb {
   if (WHOLE[entity] === field) return "replace";
@@ -1574,7 +1677,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     // A setting record from before the value was unwrapped holds the envelope; write the value.
     const picked = conflict.entity === "setting" ? settingValueOf(chooseValue(conflict, request)) : chooseValue(conflict, request);
     const ticketFlow = conflict.entity === "issue" && conflict.field === TICKET_FLOW;
-    const flowStatus = ticketFlow ? statusOfSide(db, conflict, request.choice, picked, journal.deviceIdentity()) : null;
+    const flowStatus = ticketFlow ? whileVoided(db, conflict.entityId, statusOfSide(db, conflict, request.choice, picked, journal.deviceIdentity())) : null;
     const chosen = ticketFlow && ticketFlowFrom(picked) !== null ? { ...ticketFlowFrom(picked), flowStatus } : picked;
     if (conflict.entity === "setting") assertPersonOnlyChoice(conflict.entityId, chosen, request.person);
     if (conflict.entity === "flow" || conflict.entity === "flowProposal") assertFlowChoice(conflict, request);
@@ -1690,7 +1793,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
      * decision. Until then each side held its own edit's time; without this they held them for
      * ever, the one column the decision did not name (`test/sync-mutation-convergence.test.ts`).
      */
-    if (STAMPED.has(conflict.entity)) companions.updatedAt = at;
+    if (stamped(db, conflict.entity, conflict.entityId)) companions.updatedAt = at;
     if (conflict.entity === "issue" && status !== null) {
       const row = db.prepare("SELECT status_version FROM issues WHERE id = ?").get(conflict.entityId) as { status_version: number } | undefined;
       if (row !== undefined) companions.statusVersion = row.status_version + 1;
@@ -1703,6 +1806,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
       const versions = [conflict.localValue, conflict.remoteValue, ticketFlowUnit(db, conflict.entityId)].map((side) => ticketFlowFrom(side)?.flowStateVersion ?? 0);
       companions.flowStateVersion = Math.max(...versions) + 1;
     }
+    // A void's or a retraction's author, reason and the rest go with the mark that was chosen.
+    const unit = unitMarkedBy(conflict.entity, conflict.field);
+    if (unit) Object.assign(companions, companionsFor(db, conflict, unit, chosen));
     for (const write of writes) {
       const payload: Record<string, unknown> = { ...resolutionPayload(conflict.entity, conflict.field, write.value), ...companions };
       const roots = instructionMoveRoots(db, conflict.entity, write.entityId, payload);
@@ -1750,7 +1856,9 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
     close(db, conflict.id, at, actor, chosen);
     settleOpenFor(db, conflict.entity, conflict.entityId, conflict.field, at, actor, chosen);
     if (ticketFlow && status !== null) settleOpenFor(db, "issue", conflict.entityId, "status", at, actor, status);
+    settleRiders(db, conflict.entity, conflict.entityId, conflict.field, at, actor, companions);
     forgetClosedEntries(db);
+    releaseWithheldEvents(db);
     const side = request.choice !== "custom" ? request.choice : sameValue(chosen, conflict.localValue) ? "local" : sameValue(chosen, conflict.remoteValue) ? "remote" : null;
     if (resolution !== null) settleAttemptEnds(db, conflict, side, actor);
 
@@ -2038,6 +2146,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
   }
 
   const current = readField(db, entity, targetId, field);
+  const unit = unitMarkedBy(entity, field);
   // A decided place brings the status that goes with it.
   const flowStatus = entity === "issue" && field === TICKET_FLOW && typeof payload.status === "string" ? payload.status : null;
   // What the resolving write carried beside the value rides with the decision (`resolveConflict`),
@@ -2053,6 +2162,7 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     ...(flowStatus !== null ? { status: flowStatus } : {}),
     ...(typeof payload.updatedAt === "string" ? { updatedAt: payload.updatedAt } : {}),
     ...(typeof payload.derivedStatus === "string" || payload.derivedStatus === null ? { derivedStatus: payload.derivedStatus } : {}),
+    ...Object.fromEntries((unit ? [...unit.companions, ...unit.riders] : []).filter(({ key }) => key in payload).map(({ key }) => [key, payload[key]])),
   };
   if (current.present && (!sameValue(current.value, value) || Object.keys(companions).length > 0)) {
     applyToDatabase(db, {
@@ -2073,9 +2183,11 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
    * deciding device could not have named — see {@link settleOpenFor}.
    */
   settleOpenFor(db, entity, targetId, field, at, resolvedBy, value);
+  settleRiders(db, entity, targetId, field, at, resolvedBy, companions);
   if (flowStatus !== null) settleOpenFor(db, "issue", targetId, "status", at, resolvedBy, flowStatus);
   noteFlowDecided(db, entity, targetId, field, at, op.seq);
   forgetClosedEntries(db);
+  releaseWithheldEvents(db);
   return true;
 }
 
@@ -2175,23 +2287,91 @@ function statusOfSide(db: DatabaseSync, conflict: ConflictRecord, choice: Resolu
 }
 
 /**
+ * The status a decision about a ticket's place writes. A voided ticket never belonged here, so no
+ * place in a flow brings it back: it stays in the cancelled status it is in, or the workspace's
+ * first one where this device was not told which.
+ */
+function whileVoided(db: DatabaseSync, issueId: string, status: string | null): string | null {
+  const row = db
+    .prepare(
+      `SELECT s.id FROM issues i JOIN workspace_statuses s ON s.category = 'cancelled'
+        WHERE i.id = ? AND i.voided_at IS NOT NULL ORDER BY s.id = ? DESC, s.id = i.status DESC, s.sort_order LIMIT 1`,
+    )
+    .get(issueId, status) as { id: string } | undefined;
+  return row?.id ?? status;
+}
+
+/**
  * A status the other side of an open record sets after its move is part of the place it holds. It
  * goes into the record, which then says what that side has now, and not into this device's row.
  */
 function statusOfOpenPlace(db: DatabaseSync, op: RemoteOperation): RemoteOperation {
   if (op.entity !== "issue" || op.verb !== "update" || typeof op.payload.status !== "string" || "flowStateVersion" in op.payload) return op;
-  const { changes } = db
+  const records = db
     .prepare(
       `UPDATE sync_conflicts SET remote_value = json_set(remote_value, '$.flowStatus', ?)
-        WHERE entity = 'issue' AND entity_id = ? AND field = ? AND remote_device_id = ? AND resolved_at IS NULL`,
+        WHERE entity = 'issue' AND entity_id = ? AND field = ? AND remote_device_id = ? AND resolved_at IS NULL RETURNING id`,
     )
-    .run(op.payload.status, op.entityId, TICKET_FLOW, op.deviceId);
-  if (Number(changes) === 0) return op;
+    .all(op.payload.status, op.entityId, TICKET_FLOW, op.deviceId) as Array<{ id: string }>;
+  if (records.length === 0) return op;
+  for (const { id } of records) keepWithheldStatus(db, id, withheldStatusOf(db, op));
   const payload = Object.fromEntries(Object.entries(op.payload).filter(([key]) => {
     const named = policy("issue", key);
     return named?.name !== "status" && named?.derivedFrom !== "status";
   }));
   return { ...op, payload };
+}
+
+/**
+ * The last status the other side of a contested place wrote, as the operation that wrote it, less
+ * everything but the status. Kept beside the record, device-local in `meta`
+ * (`withheld_status:<id>`), because the record can go without a decision: the other device moves
+ * on to the place this one holds, and there is nothing left to ask about the place. Its status
+ * was still never written here, and the log's other readers have it.
+ */
+interface WithheldStatus {
+  readonly op: RemoteOperation;
+  /** The write that held the status here when this one was withheld. */
+  readonly over: string | null;
+}
+
+const withheldStatusKey = (conflictId: string): string => `withheld_status:${conflictId}`;
+
+const statusWriter = (db: DatabaseSync, issueId: string): string | null =>
+  (db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = 'issue' AND entity_id = ? AND field = 'status'").get(issueId) as { op_id: string | null } | undefined)
+    ?.op_id ?? null;
+
+function withheldStatusOf(db: DatabaseSync, op: RemoteOperation): WithheldStatus | null {
+  if (typeof op.payload.status !== "string") return null;
+  const payload: Record<string, unknown> = Object.fromEntries(Object.entries(op.payload).filter(([key]) => {
+    const named = policy("issue", key);
+    return named?.name === "status" || named?.derivedFrom === "status";
+  }));
+  const events = Array.isArray(op.payload.originEvents) ? op.payload.originEvents : [];
+  payload.originEvents = events.filter((event) => STATUS_MOVING.has((event as { kind?: string } | null)?.kind ?? ""));
+  return { op: { ...op, payload }, over: statusWriter(db, op.entityId) };
+}
+
+function keepWithheldStatus(db: DatabaseSync, id: string, withheld: WithheldStatus | null): void {
+  if (withheld === null) return;
+  db.prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(withheldStatusKey(id), JSON.stringify(withheld));
+}
+
+function takeWithheldStatus(db: DatabaseSync, id: string): WithheldStatus | null {
+  const row = db.prepare("DELETE FROM meta WHERE key = ? RETURNING value").get(withheldStatusKey(id)) as { value: string } | undefined;
+  return row === undefined ? null : (JSON.parse(row.value) as WithheldStatus);
+}
+
+/**
+ * `op` brought the other side to the place this device holds. The status withheld on the way is
+ * screened now as the write it was: applied, or a question about the status alone. Not when
+ * `op` carries a later one, nor when somebody has set a status here since.
+ */
+function landWithheldStatus(db: DatabaseSync, op: RemoteOperation, withheld: WithheldStatus | null, localDeviceId: string | null): void {
+  if (withheld === null || typeof op.payload.status === "string" || statusWriter(db, op.entityId) !== withheld.over) return;
+  const screened = screenForConflicts(db, withheld.op, localDeviceId);
+  if (screened !== null) applyToDatabase(db, screened);
+  if (localDeviceId !== null) reemitEvents(db, withheld.op, { status: null, exists: true }, localDeviceId);
 }
 
 /**

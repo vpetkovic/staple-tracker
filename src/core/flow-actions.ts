@@ -179,7 +179,7 @@ export interface FlowSummary {
   readonly builtIn: boolean;
   /** It takes no draft, no version and no removal. A copy of it does. */
   readonly protected: boolean;
-  /** Removed, or the ticket it was set on is gone. Its versions stay, for the tickets pinned to them. */
+  /** Removed, or the ticket it was set on is gone or voided. Its versions stay, for the tickets pinned to them. */
   readonly retired: boolean;
   /** Where it is set. Tickets are given it there once it has a published version. */
   readonly appliesTo: readonly FlowPlace[];
@@ -651,7 +651,7 @@ function targetIn(store: WorkspaceStore, named: string): FlowTarget {
     assertKindFollows(store, id);
     return { kind: "kind", id };
   }
-  const issue = store.getIssue(token);
+  const issue = store.writeTarget(token);
   if (issue.kind === IDEA_KIND) throw new StapleError("validation", `${issue.title} is an idea, and no ticket follows a flow through one. Set the flow on the epic it becomes.`, { ref: named });
   return { kind: "issue", id: issue.id };
 }

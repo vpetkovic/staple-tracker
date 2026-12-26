@@ -26,6 +26,7 @@ import { pathTests, stageRole } from "./flows/validate.js";
 import type { WorkspaceStore } from "./store.js";
 import { attemptsOfIssue, laneOf, latestSessionOf, transitionsOf } from "./telemetry/attempt-records.js";
 import { StapleError } from "./types.js";
+import { isHidden } from "./visibility.js";
 
 /** The columns of an issue's row this file reads. */
 export interface FlowRow {
@@ -39,12 +40,21 @@ export interface FlowRow {
   readonly assignee: string | null;
   readonly started_at: string | null;
   readonly flow_id?: string | null;
-  /** A voided ticket's place and history are hidden with it. Absent on a database without the column. */
   readonly voided_at?: string | null;
 }
+/** What a line of history needs of the row. */
+type LineRow = Omit<FlowRow, "priority" | "labels">;
 
-/** On a flow, and shown. Everything here starts with this, so a ticket on none costs no read. */
-export const onFlow = (row: FlowRow): boolean => !!row.flow_id && !row.voided_at;
+/**
+ * On a flow, and shown: a voided ticket's place and history are hidden with it, and one somebody
+ * claimed while another device voided it is in sight (`visibility.ts`). Everything here starts with
+ * this, so a ticket on no flow costs no read.
+ */
+export function onFlow(store: WorkspaceStore, row: LineRow): boolean {
+  if (!row.flow_id) return false;
+  const voided = row.voided_at ? { at: row.voided_at, by: null, reason: null, root: row.id } : undefined;
+  return !isHidden({ kind: row.kind, voided, checkoutAgent: row.checkout_agent }, store.categoryOf(row.status));
+}
 
 export function flowRow(db: DatabaseSync, issueId: string): FlowRow {
   return stmt(db, "SELECT * FROM issues WHERE id = ?").get(issueId) as unknown as FlowRow;
@@ -102,17 +112,17 @@ function firstStage(flow: Flow | null, ticket: TicketFacts): string | null {
 }
 
 /** The claim on a ticket ended with no outcome recorded: `actor` released it, or took it over. With no claim to end, a status was written. */
-export function noteRelease(store: WorkspaceStore, before: FlowRow, to: string, actor: string | null): void {
+export function noteRelease(store: WorkspaceStore, before: LineRow, to: string, actor: string | null): void {
   if (before.checkout_agent === null) return noteStatusWrite(store, before, to, actor);
-  if (onFlow(before)) addLine(store, before.id, "release", actor, before.checkout_agent, { from: before.status, to, holder: before.checkout_agent });
+  if (onFlow(store, before)) addLine(store, before.id, "release", actor, before.checkout_agent, { from: before.status, to, holder: before.checkout_agent });
 }
 
 /**
  * A status written with no outcome behind it. The holder putting its ticket back, or setting it
  * aside, is giving up the claim; anything else is somebody deciding past the flow.
  */
-export function noteStatusWrite(store: WorkspaceStore, before: FlowRow, to: string, actor: string | null): void {
-  if (!onFlow(before)) return;
+export function noteStatusWrite(store: WorkspaceStore, before: LineRow, to: string, actor: string | null): void {
+  if (!onFlow(store, before)) return;
   const toCategory = store.categoryOf(to);
   const holder = before.checkout_agent;
   if (holder !== null && actor === holder && ["ready", "unstarted", "blocked", "gated"].includes(toCategory!)) return noteRelease(store, before, to, actor);
@@ -126,7 +136,7 @@ export function noteClaim(store: WorkspaceStore, before: FlowRow, to: string, ag
 
 /** Call it before a write that can bring a ticket under another flow. What it returns says, after the write, whether it did. */
 export function watchFlow(store: WorkspaceStore, before: FlowRow): () => FlowChanged | null {
-  if (!onFlow(before) || store.isResolvedStatus(before.status)) return () => null;
+  if (!onFlow(store, before) || store.isResolvedStatus(before.status)) return () => null;
   const followed = resolveFlow(store, before.id).flow?.flowId;
   return () => {
     if (store.isResolvedStatus(flowRow(store.db, before.id).status)) return null;
@@ -237,7 +247,7 @@ export interface TicketFlowRead {
 
 /** A ticket's place in its flow and what its holder has to know of it, or null when it is on none. */
 export function readTicketFlow(store: WorkspaceStore, row: FlowRow): TicketFlowRead | null {
-  if (!onFlow(row)) return null;
+  if (!onFlow(store, row)) return null;
   const { db } = store;
   const state = ticketFlowState(db, row.id)!;
   const { flow: follows, shadowed } = resolveFlow(store, row.id);

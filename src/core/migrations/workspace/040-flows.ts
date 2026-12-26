@@ -14,7 +14,7 @@ import type { Migration } from "../types.js";
  * are deciding between two pairs, never between one's stage and the other's status.
  */
 export const migration: Migration = {
-  version: 39,
+  version: 40,
   name: "flows",
   up(db) {
     db.exec(`

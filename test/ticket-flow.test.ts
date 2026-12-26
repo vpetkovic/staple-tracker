@@ -209,6 +209,38 @@ describe("what happens to a ticket outside its flow", () => {
     expect(history(issue).slice(1).map(({ round }) => round)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
   });
 
+  it("hides its place and history while it is voided, and gives them back with it", () => {
+    store.setSetting("labs.retraction", true, "sam", { via: "cli" });
+    // Started by a status alone, so nothing says a claim was ever at work and a person may void it.
+    const mistake = ticket({ title: "A mistake" });
+    store.updateIssue(mistake.id, { status: "in_review" }, "bot");
+    store.updateIssue(mistake.id, { status: "todo" }, "sam");
+    const [place, lines] = [state(mistake), history(mistake)];
+    store.voids().void(mistake.id, { reason: "Filed twice" }, "sam", { person: { via: "cli" } });
+    const hidden = readFlows(store, { action: "resolve", ref: mistake.id });
+    expect([store.context(mistake.id).flow, hidden]).toEqual([undefined, { ref: mistake.identifier, flow: null, shadowed: [], ignored: [] }]);
+    store.voids().restore(mistake.id, "sam", { person: { via: "cli" } });
+    expect([state(mistake), history(mistake)]).toEqual([place, lines]);
+    expect(store.context(mistake.id).flow).toMatchObject({ stage: "build", round: 1 });
+  });
+
+  for (const [how, end] of [
+    ["the holder lets go", () => store.releaseIssue(issue.id, "bot")],
+    ["a person restores it", () => store.voids().restore(issue.id, "sam", { person: { via: "cli" } })],
+  ] as const) {
+    it(`shows a ticket another device voided under its holder, and logs the claim that ends when ${how}`, () => {
+      store.setSetting("labs.retraction", true, "sam", { via: "cli" });
+      // What a sync leaves when the void wins the status and the claim stands.
+      store.db.prepare("UPDATE issues SET status = 'cancelled', cancelled_at = updated_at, voided_at = updated_at, void_root = id, void_prior = ? WHERE id = ?")
+        .run(JSON.stringify({ status: "todo" }), issue.id);
+      expect(store.context(issue.id).flow).toMatchObject({ stage: "build" });
+      end();
+      expect(last()).toMatchObject({ kind: "release", detail: { from: "cancelled", holder: "bot" } });
+      expect(kinds(issue)).toEqual(["enter", "release"]);
+      expect(store.context(issue.id).flow === undefined).toBe(how === "the holder lets go");
+    });
+  }
+
   it("logs no release where nobody held it, and the claim that reopens it", () => {
     store.releaseIssue(issue.id, "bot");
     store.updateIssue(issue.id, { status: "in_progress" }, "sam");
