@@ -37,23 +37,18 @@
 import { StapleError } from "../types.js";
 import { endpointUrl, type CloudEndpoint } from "./endpoint.js";
 import { cloudCodeOf, cloudError, isCloudErrorCode } from "./errors.js";
+import { CLIENT_PROTOCOL, MIN_WORKER_FOLD_VERSION } from "./protocol.js";
+import { rememberWorkerStatus } from "./worker-status.js";
 
-/**
- * The wire protocol this build's workspace leg speaks. Matches `PROTOCOL_MAX` in the Worker.
- *
- * 6 since source verdicts (`verdict`): a new entity kind is not additive
- * (`design/sync.md`, "Protocol evolution"), so the Worker that understands it is
- * deployed first and advertises `{ min: 1, max: 6 }`, and this build is refused by any
- * Worker that has not been — before anything is sent. The hub registry leg still declares 2
- * (`REGISTRY_PROTOCOL`).
- */
-export const CLIENT_PROTOCOL = 6;
+export { CLIENT_PROTOCOL };
 
 /** Bounded so an unreachable endpoint degrades to `offline` instead of hanging. */
 export const DEFAULT_TIMEOUT_MS = 15_000;
 
 export interface Capabilities {
   protocol: { min: number; max: number };
+  readonly foldVersion?: number;
+  readonly commit?: string;
   maxBatchSize: number;
   maxOpBytes: number;
   maxPullLimit: number;
@@ -181,21 +176,7 @@ export interface RequestOptions {
   timeoutMs?: number;
   /** Injected in tests. Defaults to the global `fetch`; there is no other one. */
   fetchImpl?: typeof fetch;
-  /**
-   * The wire protocol to declare, when it is not {@link CLIENT_PROTOCOL}.
-   *
-   * Exists for exactly one caller: the hub registry leg, whose two entity kinds
-   * require protocol 2 (`hub-registry-ops.ts`, `REGISTRY_PROTOCOL`).
-   *
-   * **`CLIENT_PROTOCOL` deliberately did NOT move to 2 with it.** A client that
-   * declared 2 on every request would be refused outright — 426, before any write —
-   * by any Worker that has not yet been redeployed, turning a hub feature into a
-   * total sync outage on every repository on the machine. So the floor stays where
-   * every deployed Worker can meet it, and only the traffic that genuinely needs the
-   * newer vocabulary asks for it. A per-call override is the smallest way to say
-   * that; a module-level mutable default would make it a property of the process
-   * rather than of the request.
-   */
+  /** The negotiated version for this session, or the hub registry's fixed version. */
   protocol?: number;
   /** Injected in tests: how {@link whileFolding} waits between attempts. */
   sleep?: (ms: number) => Promise<void>;
@@ -206,7 +187,8 @@ export interface RequestOptions {
   onFolding?: (foldedSeq: number, cutoffSeq: number | null) => void;
 }
 
-interface Call extends RequestOptions {
+interface Call extends Omit<RequestOptions, "protocol"> {
+  protocol?: number | null;
   endpoint: CloudEndpoint;
   path: string;
   method: string;
@@ -234,9 +216,8 @@ async function request<T>(call: Call): Promise<T> {
   const doFetch = call.fetchImpl ?? globalThis.fetch;
   const url = endpointUrl(call.endpoint, call.path);
 
-  const headers: Record<string, string> = {
-    "Staple-Protocol": String(call.protocol ?? CLIENT_PROTOCOL),
-  };
+  const headers: Record<string, string> = {};
+  if (call.protocol !== null) headers["Staple-Protocol"] = String(call.protocol ?? CLIENT_PROTOCOL);
   if (call.expectedRevision !== undefined) headers["If-Match"] = `"${call.expectedRevision}"`;
   if (call.token) headers.Authorization = `Bearer ${call.token}`;
   if (call.deviceId) headers["Staple-Device"] = call.deviceId;
@@ -374,6 +355,21 @@ async function request<T>(call: Call): Promise<T> {
         { ...detail, serverMessage: message },
       );
     }
+    // A rolling deployment can change the range between discovery and an authenticated request.
+    if (code === "protocol_unsupported") {
+      const requested = call.protocol ?? CLIENT_PROTOCOL;
+      if (typeof body.max === "number" && body.max >= CLIENT_PROTOCOL && requested < CLIENT_PROTOCOL) {
+        throw cloudError(code, "Your sync service upgraded mid-sync; retry sync to renegotiate.",
+          { ...detail, staleSession: true, clientProtocol: CLIENT_PROTOCOL, serverMessage: message });
+      }
+      const clientBehind = (typeof body.min === "number" && body.min > CLIENT_PROTOCOL) ||
+        (typeof body.requiredProtocol === "number" && body.requiredProtocol > CLIENT_PROTOCOL);
+      const workerBehind = typeof body.max === "number" && body.max < requested;
+      if (clientBehind || workerBehind) {
+        const remedy = clientBehind ? "Upgrade Staple on this computer to sync." : "Deploy a newer Worker on your sync service first.";
+        throw cloudError(code, message.replace(/\.?$/, ".") + " " + remedy, { ...detail, clientProtocol: CLIENT_PROTOCOL, serverMessage: message });
+      }
+    }
     throw cloudError(code, message, detail);
   }
 
@@ -395,11 +391,33 @@ async function request<T>(call: Call): Promise<T> {
  * to decorate the preview would resolve DNS for a host the human had not yet
  * agreed to contact.
  */
-export function fetchCapabilities(
+export async function fetchCapabilities(
   endpoint: CloudEndpoint,
-  options: RequestOptions = {},
+  options: RequestOptions & { home?: string } = {},
 ): Promise<Capabilities> {
-  return request<Capabilities>({ ...options, endpoint, path: "/v1/capabilities", method: "GET" });
+  // Older Workers negotiate even on discovery and interpret an absent header as their minimum.
+  const capabilities = await request<Capabilities>({
+    ...options, endpoint, path: "/v1/capabilities", method: "GET", protocol: null,
+  });
+  if (options.home) rememberWorkerStatus(options.home, endpoint.origin, capabilities);
+  return capabilities;
+}
+
+export function sessionProtocol(capabilities: Capabilities): number {
+  const { min, max } = capabilities.protocol;
+  if (CLIENT_PROTOCOL < min) {
+    throw cloudError("protocol_unsupported",
+      `Your sync service requires protocol ${min} or later. Upgrade Staple on this computer to sync.`,
+      { min, max, clientProtocol: CLIENT_PROTOCOL });
+  }
+  // Protocol 6 Workers already folded milestone context before advertising foldVersion.
+  const foldVersion = capabilities.foldVersion ?? 0;
+  if (max < CLIENT_PROTOCOL && foldVersion < MIN_WORKER_FOLD_VERSION) {
+    throw cloudError("protocol_unsupported",
+      "Your sync service's Worker uses older fold semantics than this build. Deploy a newer Worker on your sync service first.",
+      { min, max, requiredFoldVersion: MIN_WORKER_FOLD_VERSION, foldVersion, clientProtocol: CLIENT_PROTOCOL });
+  }
+  return Math.min(CLIENT_PROTOCOL, max);
 }
 
 /**

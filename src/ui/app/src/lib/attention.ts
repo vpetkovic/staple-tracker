@@ -3,16 +3,19 @@
  * and held at the root (App.tsx), like the runs in lib/runs.ts: the rail's count and the
  * Inbox page read the same answer, so they cannot disagree.
  *
- * The read is always every workspace, whichever one the page is on: the rail counts what
- * waits everywhere, and a page narrowed to one workspace still says how much waits elsewhere.
- * The page's own rows are that read narrowed (`scopeAttention`), never a second request. It
- * is cheap: 19ms over five workspaces against 73ms for the issue list on the same hub.
+ * The read is always every workspace, whichever one the page is on: the workspace switcher
+ * counts each workspace's rows, and a page narrowed to one still says how much waits elsewhere.
+ * The page's own rows (`scopeAttention`) and the rail's count (`inboxBadgeForScope`) are that
+ * read narrowed to the chosen workspace, never a second request. It is cheap: 19ms over five
+ * workspaces against 73ms for the issue list on the same hub.
  *
  * Refetched on the fingerprint poll, as every read is.
  */
-import { createContext, useContext, useMemo } from "react";
-import { unseenKeys } from "./inbox-seen";
+import { createContext, use, useContext, useMemo } from "react";
+import { useInboxCleared } from "./inbox-cleared-store";
+import { type InboxSeen, unseenKeys } from "./inbox-seen";
 import { useInboxSeen } from "./inbox-seen-store";
+import { SessionContext, SessionNavContext } from "./session";
 import type { AttentionList } from "./types";
 import type { Resource } from "./useStaple";
 
@@ -48,15 +51,44 @@ export function useAttentionRead(): Resource<AttentionList> {
 }
 
 export interface InboxBadge {
-  /** Rows waiting on a person, in every workspace. */
+  /** Rows waiting on a person in the scope: the chosen workspace, or every one on All workspaces. */
   waiting: number;
   /** Of those, the ones this browser has not seen on the Inbox (lib/inbox-seen.ts). */
   unseen: number;
 }
 
-/** The rail's and the tab bar's Inbox mark: what waits everywhere, and what is new. */
+/**
+ * The badge for workspace `ws` ("" = every workspace) from the root's read: what waits there,
+ * and what of it is new. Rows whose key is in `cleared` count for neither.
+ */
+export function inboxBadgeForScope(
+  list: AttentionList | undefined,
+  ws: string,
+  seen: InboxSeen,
+  cleared?: ReadonlySet<string>,
+): InboxBadge {
+  if (!list) return { waiting: 0, unseen: 0 };
+  const scoped = scopeAttention(list, ws).list.rows;
+  const rows = cleared && cleared.size > 0 ? scoped.filter((row) => !cleared.has(row.key)) : scoped;
+  return { waiting: rows.length, unseen: unseenKeys({ rows }, seen).length };
+}
+
+/**
+ * The page's workspace, "" (every one) outside a session. Read from the session's nav half
+ * where the app provides it, so typing a search does not re-render the rail or the tab bar
+ * (`useSessionNav`, which throws outside a session where this does not).
+ */
+function useScopeWorkspace(): string {
+  const nav = useContext(SessionNavContext);
+  // A symbol is that context's "no provider": a component under a bare SessionContext, or none.
+  return (typeof nav === "symbol" ? use(SessionContext) : nav)?.ws ?? "";
+}
+
+/** The rail's and the tab bar's Inbox mark: what waits in the page's scope, excluding cleared rows, and what is new. */
 export function useInboxBadge(): InboxBadge {
   const { data } = useAttentionRead();
+  const ws = useScopeWorkspace();
   const seen = useInboxSeen();
-  return useMemo(() => ({ waiting: data?.rows.length ?? 0, unseen: data ? unseenKeys(data, seen).length : 0 }), [data, seen]);
+  const cleared = useInboxCleared();
+  return useMemo(() => inboxBadgeForScope(data, ws, seen, cleared), [data, ws, seen, cleared]);
 }
