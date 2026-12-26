@@ -781,8 +781,8 @@ undone. There is no batch record: each piece is restored by its own restore, on 
   the record, which leaving it standing does not change. A surface offers only what clears.
 - **One transaction.** The window is read again inside the write and compared with the preview's
   fingerprint, which covers every item and its inverse; each record that goes or is an idea again as it
-  stands (`updated_at`, `status_version`), with every comment, document head and file on it, whoever wrote
-  them; what blocks, what is left and the changes listed. A difference is `revision_conflict`; an empty fingerprint never passes.
+  stands (`updated_at`, `status_version`), with every comment, document head, file, criterion mark and
+  recorded review on it, whoever wrote them; what blocks, what is left and the changes listed. A difference is `revision_conflict`; an empty fingerprint never passes.
   Order: comments, documents, voids, scaffolds, because an epic that is an idea again takes no document
   write in every state. The hub is another database, so its links are cut after the commit, best effort.
 - **`changes` is this device's event log** and says so in the answer (`CHANGES_DISCLOSURE`): only the kinds
