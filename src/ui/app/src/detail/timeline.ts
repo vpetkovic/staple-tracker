@@ -177,6 +177,12 @@ export function describeEvent(
       };
     }
 
+    // Each names the status it left the record on; the void is what happened to it.
+    case "issue_voided": {
+      const reason = asString(payload.reason);
+      return { kind: "lifecycle", summary: reason ? `voided it: ${reason}` : "voided it" };
+    }
+
     case "issue_created":
       return { kind: "lifecycle", summary: noun === "idea" ? "captured this idea" : "created this task" };
 
@@ -241,6 +247,8 @@ export function describeEvent(
     case "comment_retracted":
       return { kind: "lifecycle", summary: "retracted a comment" };
     case "retraction_restored":
+      // One event for all that comes back: a void's names the status it left the record on.
+      if (payload.to !== undefined) return { kind: "lifecycle", summary: "restored it after a void" };
       return { kind: "lifecycle", summary: asString(payload.commentId) ? "restored a retracted comment" : "restored what was retracted" };
     case "file_attached": {
       const name = asString(payload.filename);

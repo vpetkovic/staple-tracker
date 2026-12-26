@@ -137,7 +137,7 @@ import type {
 } from "./types";
 // Type-only, so the cycle with lib/settings.ts (which imports `getSettings`) is erased.
 import type { SettingExpectOp, SettingOp, WorkspaceSettingsEnvelope } from "./settings";
-import type { LabsReport, LabsWrite } from "./types";
+import type { LabsReport, LabsWrite, VoidPreview } from "./types";
 import type {
   ComputerPolicyAnswer,
   ComputerPolicyInput,
@@ -1236,6 +1236,16 @@ export const getRetractableActions = () => request<{ actions: RetractableActionI
 /** Withdraw a recorded action, e.g. `{ kind: "source_verdict", input: { source, consumer, supersedes, reason } }`. */
 export const retractActionApi = (body: { ws?: string; kind: string; input: Record<string, unknown>; actor?: string }) =>
   postJson<unknown>("/api/retract", body);
+
+/** What voiding a record would take, and every reason it is refused. Writes nothing. */
+export const previewVoid = (body: { ws: string; ref: string }) => postJson<VoidPreview>("/api/void/preview", body);
+
+/** Void a record that should never have existed, with everything under it, as the preview `expect` names showed it. */
+export const voidRecord = (body: { ws: string; ref: string; reason: string; expect: string; actor?: string }) =>
+  postJson<{ warnings: string[] }>("/api/void", body);
+
+/** Bring a voided record back with everything voided with it; `notes` is what could not come back. */
+export const restoreVoided = (body: { ws: string; ref: string; actor?: string }) => postJson<{ notes: string[] }>("/api/void/restore", body);
 
 /** Raise a manual source's revision by hand, with a note (`staple source bump`). */
 export const bumpSource = (target: { ws: string; ref: string; message: string; actor?: string }) =>

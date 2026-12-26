@@ -525,6 +525,20 @@ export interface Issue {
    * Absent on every issue that never was a ticket turned idea.
    */
   ticketNumber?: string;
+  /**
+   * Present only on a voided record: one a person declared should never have existed, with its
+   * whole subtree (`void-store.ts`). Every write to it is refused until a person restores it.
+   */
+  voided?: VoidMark;
+}
+
+/** Who voided a record, when and why, and the record whose void took it along. */
+export interface VoidMark {
+  at: string;
+  by: string | null;
+  reason: string | null;
+  /** The id of the record that was voided: this one, or the one above it that took it along. */
+  root: string;
 }
 
 // ---------- projects (migration 009) ----------

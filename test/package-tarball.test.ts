@@ -477,7 +477,8 @@ describe("the installed binary, run from outside this repository", () => {
     // STA-780 added catch_up (110).
     // Marking any ticket's criterion added mark_criterion (120).
     // Taking back a mistaken comment added retract_comment and the app-only restore_comment (122).
-      expect(tools).toHaveLength(122);
+    // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view (125).
+      expect(tools).toHaveLength(125);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

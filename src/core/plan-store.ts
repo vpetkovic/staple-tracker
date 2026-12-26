@@ -87,7 +87,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import { readLocalLease } from "./cloud/lease-store.js";
-import { allPlanLinks, planLinkField, planLinkPurposeOf, planLinkValue, planLinksOf, writePlanLink, type PlanLinkPurpose } from "./plan-links.js";
+import { allPlanLinks, planLinkField, planLinkPurposeOf, planLinkValue, planLinksOf, writePlanLink, type PlanLinkPurpose, type PlanLinkValue } from "./plan-links.js";
 import { allPlanBlockers, planBlockerField, writePlanBlocker } from "./plan-blockers.js";
 import { planRowsByRecord, planRowField, planRowsOf, planRowValue, writePlanRow, type PlanRowValue } from "./plan-rows.js";
 import {
@@ -123,6 +123,7 @@ import { classifyStep, heldBySubIdeas, orderPlanSteps, planStepOf, type PlanStep
 import { holdsHorizon, horizonAccounting, isUmbrella, ownUnits, unitPercent, unitProgress, units, type HorizonAccounting, type OwnUnits, type RecordCounts, type RecordSize, type ScheduledRecord, type Units } from "./plan-accounting.js";
 import type { MilestoneProgress } from "./milestones.js";
 import type { WorkspaceStore } from "./store.js";
+import { voidedSql } from "./visibility.js";
 import { RESOLVED_CATEGORIES, StapleError, type PersonDecision, type StatusCategory } from "./types.js";
 
 /** Who is writing. A `person` is the distinction; without one the write is an agent's. */
@@ -161,6 +162,16 @@ export interface PlanFilesView {
 
 export interface PlanWriteOptions {
   person?: PersonDecision | null;
+}
+
+/** What the plan holds of one record (`PlanStore.holdingsOf`): part of what a void keeps. */
+export interface PlanHoldings {
+  /** The horizon it is on, by id. */
+  horizon?: string;
+  /** Links with it at either end, of either purpose. */
+  links?: Array<{ idea: string; issue: string; value: PlanLinkValue }>;
+  /** Idea blockers with it at either end: `idea` waits on `blocker`. */
+  blockers?: Array<{ idea: string; blocker: string }>;
 }
 
 export interface HorizonView {
@@ -407,6 +418,8 @@ interface RecordSizeView {
  */
 interface RecordFacts {
   promoted: boolean;
+  /** Voided, and reads as it: it counts as a dropped one does. */
+  voided: boolean;
   ownLinks: string[];
   ownWork: string[];
   ownPresent: string[];
@@ -773,6 +786,8 @@ interface PlanRow {
   plan_idea_number: string | null;
   /** 1 once a write made it more complete while raw (migration 029); `plan_maturity` already reads it (`MATURITY_READ`). */
   plan_explored: number | null;
+  /** When it was voided (`void-store.ts`): its state then offers nothing but a restore, which is no plan action. */
+  voided_at: string | null;
 }
 
 interface HorizonRow extends PlanRow {
@@ -800,7 +815,7 @@ interface WorkRow {
 const RANK_STEP = 1024;
 // `plan_maturity` is read as every surface sees it: a raw record made more complete reads exploring.
 const PLAN_COLUMNS = `id, identifier, title, description, kind, status, parent_id, depth, created_at, updated_at,
-  ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored`;
+  ${MATURITY_READ} AS plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start, plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, plan_idea_number, plan_explored, voided_at`;
 
 /** Column name to the payload field the issue entity carries it as. */
 const FIELD_OF: Record<string, string> = {
@@ -1716,9 +1731,9 @@ export class PlanStore {
     return this.store.stmt("SELECT 1 AS hit FROM queue_entries WHERE issue_id = ?").get(issueId) !== undefined;
   }
 
-  /** Every tracker issue (never an unpromoted idea), read once per view: the work's subtrees come from this. */
+  /** Every tracker issue that stands (never an unpromoted idea, nor a voided one), read once per view: the work's subtrees come from this. */
   private work(): { rows: Map<string, WorkRow>; children: Map<string, string[]> } {
-    const all = this.store.stmt("SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent FROM issues")
+    const all = this.store.stmt(`SELECT id, identifier, title, kind, status, parent_id, started_at, completed_at, cancelled_at, created_at, updated_at, plan_horizon_id, checkout_agent FROM issues WHERE NOT ${voidedSql(this.db)}`)
       .all() as unknown as WorkRow[];
     const rows = new Map<string, WorkRow>();
     const children = new Map<string, string[]>();
@@ -1846,9 +1861,11 @@ export class PlanStore {
       const ownWork = [...(promoted ? [row.id] : []), ...ownLinks];
       const ownPresent = ownWork.filter((id) => work.rows.has(id));
       const own = this.measure(ownPresent, work, categoryOf);
-      const maturity = readMaturity(row.plan_maturity);
+      // A voided record counts as a dropped one does: nowhere. One that is open all the same is shown (`voidedSql`).
+      const voided = row.voided_at !== null && (!promoted || categoryOf(row.status) === "cancelled");
+      const maturity = voided ? "dropped" : readMaturity(row.plan_maturity);
       const horizonId = row.plan_horizon_id !== null && horizonDates.has(row.plan_horizon_id) ? row.plan_horizon_id : null;
-      const stage = deriveStage({
+      const stage = voided ? "dropped" : deriveStage({
         maturity,
         scheduled: horizonId !== null,
         links: ownWork.length,
@@ -1856,7 +1873,7 @@ export class PlanStore {
         missingLinks: ownWork.length - ownPresent.length,
         deliveredOn: row.plan_delivered_on,
       });
-      records.set(row.id, { promoted, ownLinks, ownWork, ownPresent, own, maturity, horizonId, stage, state: ideaState({ stage, maturity }) });
+      records.set(row.id, { promoted, voided, ownLinks, ownWork, ownPresent, own, maturity, horizonId, stage, state: ideaState({ stage, maturity }) });
     }
     const sizes = new Map<string, RecordSizeView>();
     for (const row of rows) {
@@ -2066,7 +2083,7 @@ export class PlanStore {
       seen.add(id);
       const row = byId.get(id);
       if (!row) return out;
-      if (row.kind !== IDEA_KIND) out.add(row.id);
+      if (row.kind !== IDEA_KIND && records.get(id)!.stage !== "dropped") out.add(row.id);
       for (const link of links.get(row.id) ?? []) out.add(link);
       for (const child of childIds.get(id) ?? []) for (const item of rolledWork(child, seen)) out.add(item);
       return out;
@@ -2099,7 +2116,7 @@ export class PlanStore {
     );
     const steps = this.stepsOn(facts, today);
     return rows.map((row) => {
-      const { promoted, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
+      const { promoted, voided, ownLinks, ownWork, maturity, horizonId, stage, state } = records.get(row.id)!;
       const sized = sizes.get(row.id)!;
       const sections = sectionsOf.get(row.id)!;
       const questions = parseQuestions(this.documentBody(row.id, QUESTIONS_KEY));
@@ -2136,7 +2153,11 @@ export class PlanStore {
       const planIncomplete = maturity === "shaped" && (state === "shaped" || scaffolded) ? this.gateOf(row.id, undefined, subIdea) : [];
       const heldBy = facts.held.get(row.id) ?? null;
       const blockedBy = facts.blockers.get(row.id) ?? [];
-      const lifecycle = ideaLifecycle({
+      // A voided record counts as a dropped one, and shows what it was: nobody dropped it, and a restore brings that back.
+      const own = readMaturity(row.plan_maturity);
+      const was: Stage = !voided ? stage : promoted ? "started" : own;
+      const shown = { stage: was, state: voided ? ideaState({ stage: was, maturity: own }) : state };
+      const lifecycle = row.voided_at !== null ? { state: shown.state, actions: [] } : ideaLifecycle({
         state,
         promoted,
         maturity,
@@ -2157,8 +2178,8 @@ export class PlanStore {
         title: row.title,
         description: row.description,
         briefLine: firstLine(this.documentBody(row.id, BRIEF_KEY)),
-        maturity,
-        stage,
+        maturity: own,
+        stage: shown.stage,
         parentId: row.parent_id !== null && byId.has(row.parent_id) ? row.parent_id : null,
         horizonId,
         planned: { start: row.plan_start, target: row.plan_target },
@@ -2290,11 +2311,11 @@ export class PlanStore {
   }
 
   /**
-   * Whether a record has a sub-idea that is not dropped, as the plan lists its records: an umbrella
+   * Whether a record has a sub-idea that is neither dropped nor voided, as the plan lists its records: an umbrella
    * passes the gate's breakdown on its sub-ideas.
    */
   private hasSubIdea(id: string): boolean {
-    const children = this.store.stmt("SELECT kind, status FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND plan_maturity <> 'dropped'")
+    const children = this.store.stmt(`SELECT kind, status FROM issues WHERE parent_id = ? AND plan_maturity IS NOT NULL AND plan_maturity <> 'dropped' AND NOT ${voidedSql(this.db)}`)
       .all(id) as Array<{ kind: string; status: string }>;
     if (children.length === 0) return false;
     const resolved = this.resolvedStatuses();
@@ -2304,6 +2325,10 @@ export class PlanStore {
   /** The breakdown's revision: a digest of its rows, ids and order. */
   private breakdownRevision(id: string): string {
     return digest(planRowsOf(this.db, id).map(({ rank: _rank, ...row }) => row));
+  }
+
+  private isVoided(id: string): boolean {
+    return this.store.stmt("SELECT 1 AS hit FROM issues WHERE id = ? AND voided_at IS NOT NULL").get(id) !== undefined;
   }
 
   private issueExists(id: string): boolean {
@@ -2481,7 +2506,7 @@ export class PlanStore {
    * work rather than do it.
    */
   private sparkingTicket(ref: string): { id: string; identifier: string } {
-    const target = this.store.getIssue(ref.trim());
+    const target = this.store.liveTarget(ref.trim());
     if (target.kind === IDEA_KIND) {
       throw new StapleError("validation", `${ref.trim()} is an idea, not a ticket. An idea is sparked by the ticket whose work turned it up; to make it part of another idea, give that idea as its parent.`);
     }
@@ -2924,8 +2949,14 @@ export class PlanStore {
     if (root.kind === IDEA_KIND || root.plan_maturity !== null) {
       throw new StapleError("validation", `${displayRef(root)} is already part of the plan; only a ticket can be converted into an idea.`, { identifier: root.identifier });
     }
-    const subtree = this.subtreeRows(root.id);
+    const all = this.subtreeRows(root.id);
+    // A voided child stays where it is, voided: it is no part of what the ticket stands for.
+    const voided = new Set(all.filter((row) => row.voided_at !== null && this.store.categoryOf(row.status) === "cancelled").map((row) => row.id));
+    const subtree = all.filter((row) => !voided.has(row.id));
     const reasons = subtree.flatMap((row) => this.conversionProblems(row, row.id === root.id).map((problem) => (row.id === root.id ? problem : `${row.identifier} "${row.title}" under it ${problem}`)));
+    for (const row of subtree) {
+      if (row.parent_id !== null && voided.has(row.parent_id)) reasons.push(`${row.identifier} "${row.title}" sits under a voided ticket (move it out first)`);
+    }
     if (reasons.length > 0) {
       throw new StapleError("validation", `${subject} cannot be converted into an idea: ${reasons.join("; ")}.`, { identifier: root.identifier, reasons });
     }
@@ -3383,7 +3414,7 @@ export class PlanStore {
     for (const task of dependencyOrder(preview.tasks.map((task) => ({ key: task.key, dependsOn: task.blockedBy })))) {
       const planned = byKey.get(task.key)!;
       const id = idOf.get(task.key)!;
-      const blockers = planned.blockedBy.map((key) => idOf.get(key)!).filter((blocker) => this.issueExists(blocker));
+      const blockers = planned.blockedBy.map((key) => idOf.get(key)!).filter((blocker) => this.issueExists(blocker) && !this.isVoided(blocker));
       if (!this.issueExists(id)) {
         this.store.createIssueResult(
           {
@@ -3406,6 +3437,8 @@ export class PlanStore {
         made += 1;
         continue;
       }
+      // One a person voided since is a task that should not exist: neither made again nor written to.
+      if (this.isVoided(id)) continue;
       const held = new Set(this.store.blockersOf(id).map((blocker) => blocker.id));
       const missing = blockers.filter((blocker) => !held.has(blocker));
       if (missing.length > 0) this.store.setBlockedBy(id, [...held, ...missing], actor ?? "staple");
@@ -3466,8 +3499,7 @@ export class PlanStore {
     if (purpose === null) throw new StapleError("validation", notLinked);
     const identifier = (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined)?.identifier ?? issueId;
     this.store.journaled(() => {
-      writePlanLink(this.db, row.id, issueId, null);
-      this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planLinkField(issueId)]: null }, actor: actor ?? null });
+      this.writeLink(row.id, issueId, null, actor);
       insertEvent(this.db, { kind: "idea_unlinked", issueId: row.id, actor, payload: { issue: identifier, ...(purpose === "exploration" ? { purpose } : {}) } });
       this.settleMembership(actor);
     });
@@ -3488,7 +3520,18 @@ export class PlanStore {
     this.assertEnabled();
     const row = this.recordRow(ref);
     this.allowIdea(row, "edit", {});
-    const blocker = this.recordRow(blockerRef, false);
+    const blocker = this.recordRow(this.store.liveTarget(blockerRef).id, false);
+    if ((this.facts().blockers.get(row.id) ?? []).includes(blocker.id)) return this.ideaView(row.id);
+    this.assertBlockable(row, blocker);
+    this.store.journaled(() => {
+      this.writeBlocker(row.id, blocker.id, true, actor);
+      insertEvent(this.db, { kind: "idea_blocked", issueId: row.id, actor, payload: { blocker: blocker.id, title: blocker.title } });
+    });
+    return this.ideaView(row.id);
+  }
+
+  /** Refuse an edge that makes a record wait on itself, on one above or beneath it, or on one that waits on it. */
+  private assertBlockable(row: PlanRow, blocker: PlanRow): void {
     if (blocker.id === row.id) throw new StapleError("cycle", `${displayRef(row)} cannot be blocked by itself.`);
     const facts = this.facts();
     if (relatedRecords(facts.byId, blocker.id, row.id)) {
@@ -3497,7 +3540,6 @@ export class PlanStore {
         `${displayRef(row)} cannot be blocked by ${displayRef(blocker)}: one is above the other in the plan, and a parent's work already holds its sub-ideas'.`,
       );
     }
-    if ((facts.blockers.get(row.id) ?? []).includes(blocker.id)) return this.ideaView(row.id);
     /**
      * A loop: the blocker already waits on this record, or on one above or beneath it. A record
      * waits on what it is blocked by, on what the ideas above it are blocked by (it is held with
@@ -3534,12 +3576,6 @@ export class PlanStore {
       seen.add(at);
       for (const holder of [at, ...above(at), ...beneath(at)]) stack.push(...(facts.blockers.get(holder) ?? []));
     }
-    this.store.journaled(() => {
-      writePlanBlocker(this.db, row.id, blocker.id, true);
-      this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planBlockerField(blocker.id)]: true }, actor: actor ?? null });
-      insertEvent(this.db, { kind: "idea_blocked", issueId: row.id, actor, payload: { blocker: blocker.id, title: blocker.title } });
-    });
-    return this.ideaView(row.id);
   }
 
   /** Remove one edge `block` made. The other record is untouched. */
@@ -3552,8 +3588,7 @@ export class PlanStore {
     const blockerId = held.includes(blockerRef) ? blockerRef : this.row(blockerRef, false).id;
     if (!held.includes(blockerId)) throw new StapleError("validation", `${displayRef(row)} is not blocked by ${blockerRef}.`);
     this.store.journaled(() => {
-      writePlanBlocker(this.db, row.id, blockerId, null);
-      this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planBlockerField(blockerId)]: null }, actor: actor ?? null });
+      this.writeBlocker(row.id, blockerId, null, actor);
       insertEvent(this.db, { kind: "idea_unblocked", issueId: row.id, actor, payload: { blocker: blockerId } });
     });
     return this.ideaView(row.id);
@@ -3564,11 +3599,120 @@ export class PlanStore {
     if (previous === purpose) return;
     const identifier = (this.store.stmt("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string }).identifier;
     const value = planLinkValue(actor ?? "unknown", this.store.journal.mutationAt(), purpose);
-    writePlanLink(this.db, row.id, issueId, value);
-    this.store.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: { [planLinkField(issueId)]: value }, actor: actor ?? null });
+    this.writeLink(row.id, issueId, value, actor);
     // A relink from the other purpose says so: moving work to research can un-start the record.
     insertEvent(this.db, { kind: "idea_linked", issueId: row.id, actor, payload: { issue: identifier, ...(purpose === "exploration" ? { purpose } : {}), ...(previous !== null ? { from: previous } : {}) } });
     if (purpose === "delivery") this.keepBaselines(row.id, actor);
+  }
+
+  // ---------- a voided record leaves the plan (`void-store.ts`) ----------
+
+  /**
+   * What the plan holds of these issues, by issue: the horizon each is on, and every link and idea
+   * blocker with one of them at either end, listed once, on the first of its ends asked about. What
+   * a void keeps, so {@link putBack} can return it. Reads only.
+   */
+  holdingsOf(ids: readonly string[]): Map<string, PlanHoldings> {
+    const out = new Map<string, PlanHoldings>();
+    const asked = new Set(ids);
+    const owner = (first: string, second: string): PlanHoldings => {
+      const id = asked.has(first) ? first : second;
+      let held = out.get(id);
+      if (!held) out.set(id, (held = {}));
+      return held;
+    };
+    const list = JSON.stringify(ids);
+    const among = "IN (SELECT value FROM json_each(?))";
+    for (const row of this.store.stmt(`SELECT id, plan_horizon_id AS horizon FROM issues WHERE id ${among} AND plan_horizon_id IS NOT NULL`).all(list) as Array<{ id: string; horizon: string }>) {
+      owner(row.id, row.id).horizon = row.horizon;
+    }
+    for (const row of this.store.stmt(`SELECT idea_id, issue_id, linked_by, linked_at, purpose FROM plan_links WHERE idea_id ${among} OR issue_id ${among} ORDER BY linked_at, idea_id, issue_id`)
+      .all(list, list) as Array<{ idea_id: string; issue_id: string; linked_by: string; linked_at: string; purpose: PlanLinkPurpose }>) {
+      (owner(row.idea_id, row.issue_id).links ??= []).push({ idea: row.idea_id, issue: row.issue_id, value: planLinkValue(row.linked_by, row.linked_at, row.purpose) });
+    }
+    for (const row of this.store.stmt(`SELECT idea_id AS idea, blocker_id AS blocker FROM plan_blockers WHERE idea_id ${among} OR blocker_id ${among} ORDER BY idea_id, blocker_id`)
+      .all(list, list) as Array<{ idea: string; blocker: string }>) {
+      (owner(row.idea, row.blocker).blockers ??= []).push(row);
+    }
+    return out;
+  }
+
+  /**
+   * Take voided issues out of the plan: off their horizons, and out of every link and idea blocker.
+   * One that names nothing in it may still have held a horizon open, through the record above it.
+   */
+  withdraw(held: ReadonlyMap<string, PlanHoldings>, actor: string | null): void {
+    if (held.size === 0 && !this.store.planningOn()) return;
+    for (const [id, holdings] of held) {
+      if (holdings.horizon) this.place(id, null, actor);
+      for (const link of holdings.links ?? []) this.writeLink(link.idea, link.issue, null, actor);
+      for (const edge of holdings.blockers ?? []) this.writeBlocker(edge.idea, edge.blocker, null, actor);
+    }
+    this.settleMembership(actor);
+  }
+
+  /**
+   * Return what {@link withdraw} took of one issue. Answers what could not go back, each as a
+   * sentence, and what only waits for its other end to be restored: that belongs to the other end now.
+   */
+  putBack(id: string, holdings: PlanHoldings, actor: string | null): { lost: string[]; waiting: Map<string, PlanHoldings> } {
+    const lost: string[] = [];
+    const waiting = new Map<string, PlanHoldings>();
+    const row = (of: string) => this.store.stmt("SELECT id, identifier, title, voided_at FROM issues WHERE id = ?").get(of) as
+      | { id: string; identifier: string; title: string; voided_at: string | null }
+      | undefined;
+    const later = (of: string): PlanHoldings => {
+      let held = waiting.get(of);
+      if (!held) waiting.set(of, (held = {}));
+      return held;
+    };
+    if (holdings.horizon) {
+      if (this.listedHorizon(holdings.horizon)) this.place(id, holdings.horizon, actor);
+      else lost.push("the horizon it was on is gone");
+    }
+    for (const link of holdings.links ?? []) {
+      const other = row(link.idea === id ? link.issue : link.idea);
+      if (!other) lost.push("a record it was linked to in the plan is gone");
+      else if (other.voided_at !== null) (later(other.id).links ??= []).push(link);
+      else if (planLinkPurposeOf(this.db, link.idea, link.issue) === null) this.writeLink(link.idea, link.issue, link.value, actor);
+    }
+    for (const edge of holdings.blockers ?? []) {
+      const other = row(edge.idea === id ? edge.blocker : edge.idea);
+      if (!other) lost.push("an idea it waited on, or that waited on it, is gone");
+      else if (other.voided_at !== null) (later(other.id).blockers ??= []).push(edge);
+      else {
+        try {
+          // The same rules as a new one: the plan may have grown a loop through here meanwhile.
+          this.assertBlockable(this.row(edge.idea, false), this.row(edge.blocker, false));
+          this.writeBlocker(edge.idea, edge.blocker, true, actor);
+        } catch (error) {
+          if (!(error instanceof StapleError)) throw error;
+          lost.push(error.message);
+        }
+      }
+    }
+    return { lost, waiting };
+  }
+
+  /** Rebuild the horizons' members after records came back ({@link settleMembership}). */
+  settle(actor: string | null): void {
+    this.settleMembership(actor);
+  }
+
+  private place(id: string, horizonId: string | null, actor: string | null): void {
+    const now = this.store.journal.mutationAt();
+    this.store.stmt("UPDATE issues SET plan_horizon_id = ?, updated_at = ? WHERE id = ?").run(horizonId, now, id);
+    this.store.journal.record({ entity: "issue", entityId: id, verb: "update", payload: { planHorizonId: horizonId, updatedAt: now }, actor });
+  }
+
+  private writeLink(ideaId: string, issueId: string, value: PlanLinkValue | null, actor: string | null): void {
+    writePlanLink(this.db, ideaId, issueId, value);
+    this.store.journal.record({ entity: "milestone", entityId: ideaId, verb: "update", payload: { [planLinkField(issueId)]: value }, actor });
+  }
+
+  private writeBlocker(ideaId: string, blockerId: string, value: true | null, actor: string | null): void {
+    writePlanBlocker(this.db, ideaId, blockerId, value);
+    this.store.journal.record({ entity: "milestone", entityId: ideaId, verb: "update", payload: { [planBlockerField(blockerId)]: value }, actor });
   }
 
   // ---------- the baseline ----------

@@ -206,7 +206,7 @@ export function writeTicketBranch(
   if (branch === null && input.base) throw new StapleError("validation", "A base commit needs a branch. Pass the branch with it, or clear both.");
   const requested = input.base === undefined || input.base === null ? input.base : checkCommit(input.base);
   return store.journaled(() => {
-    const issue = store.getIssue(ref);
+    const issue = store.liveTarget(ref);
     const row = store.db.prepare("SELECT branch, base_commit FROM issues WHERE id = ?").get(issue.id) as unknown as Omit<BranchRow, "id">;
     const base = branch === null ? null : requested !== undefined ? requested : branch === row.branch ? row.base_commit : null;
     if (branch === row.branch && base === row.base_commit) return { branch: ticketBranch(store, issue.id), changed: false };

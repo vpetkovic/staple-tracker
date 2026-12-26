@@ -38,6 +38,16 @@ export function scaffoldOriginId(ideaId: string, rowId: string): string {
   return `${ideaId}/${rowId}`;
 }
 
+/**
+ * Which scaffold of the idea made a task: 0 for the first, and for every task made before an idea
+ * counted them; `n` when its origin says `#g<n>`. The idea counts how often its scaffold was
+ * undone (`issues.scaffold_generation`), so a task of an earlier one than the idea is at is stale.
+ */
+export function scaffoldGenerationOf(originId: string | null): number {
+  const match = /#g(\d+)$/.exec(originId ?? "");
+  return match ? Number(match[1]) : 0;
+}
+
 /** The sparked idea's origin id, `<ticket id>/<idea id>`. */
 export function sparkedOriginId(ticketId: string, ideaId: string): string {
   return `${ticketId}/${ideaId}`;
