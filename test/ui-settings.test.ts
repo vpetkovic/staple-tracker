@@ -520,6 +520,7 @@ describe("registered settings on /api/settings", () => {
       "plan.discoveryPaths": { key: "plan.discoveryPaths", scope: "workspace", value: ["*.md", "plans/**"], source: "default", version: 1 },
       "filters.saved": { key: "filters.saved", scope: "workspace", value: [], source: "default", version: 1 },
       "labs.coordination": { key: "labs.coordination", scope: "workspace", value: false, source: "default", version: 1 },
+      "labs.retraction": { key: "labs.retraction", scope: "workspace", value: false, source: "default", version: 1 },
     });
     expect(settings.unknownKeys).toEqual([]);
     expect(settings.global.path).toBe(join(home, "config.json"));

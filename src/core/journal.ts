@@ -44,6 +44,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { MARKED_UNITS, decodeColumn } from "./cloud/apply.js";
 import { trackedFields, isOperationContext } from "./cloud/narration.js";
 import { stapleHome } from "../config/home.js";
 import { connectionPath } from "./cloud/connection.js";
@@ -286,7 +287,37 @@ export interface OriginEvent {
   readonly payload: Record<string, unknown>;
 }
 
-/** The event kinds an operation carries for re-emission: status moves, blocker sets and manual source revisions. */
+/**
+ * The events that say something was taken back, or given back (migration 039). Each is carried
+ * by the operation of the thing it names, which its payload identifies ({@link retractionSubject}):
+ *
+ *   - `comment_retracted`: `commentId`;
+ *   - `document_reverted`, `document_retracted`: `key`, and `revision`, the one the event wrote;
+ *   - `issue_voided`, `idea_unscaffolded`: the event's own issue;
+ *   - `retraction_restored`: whichever of the three it gives back.
+ *
+ * They are the audit trail and a consumer's cue to drop what it read. What a restore needs is
+ * in the replicated columns and revisions: a device that joined from a snapshot has no events.
+ */
+export const RETRACTION_EVENT_KINDS = [
+  "comment_retracted",
+  "document_reverted",
+  "document_retracted",
+  "issue_voided",
+  "idea_unscaffolded",
+  "retraction_restored",
+] as const;
+
+/** The scope key of the comment or revision a retraction event names, or null when it is about its issue. */
+function retractionSubject(issueId: string, event: OriginEvent): string | null {
+  if (!(RETRACTION_EVENT_KINDS as readonly string[]).includes(event.kind)) return null;
+  const { commentId, key, revision } = event.payload;
+  if (typeof commentId === "string") return `comment\u0000${commentId}`;
+  if (typeof key === "string" && typeof revision === "number") return `documentRevision\u0000${issueId}/${key}/${revision}`;
+  return null;
+}
+
+/** The event kinds an operation carries for re-emission: status moves, blocker sets, manual source revisions and retractions. */
 export const REEMITTED_EVENT_KINDS: ReadonlySet<string> = new Set([
   "issue_created",
   "status_changed",
@@ -296,6 +327,7 @@ export const REEMITTED_EVENT_KINDS: ReadonlySet<string> = new Set([
   "claim_released_stale",
   "blockers_changed",
   "source_revised",
+  ...RETRACTION_EVENT_KINDS,
 ]);
 
 class JournalScope {
@@ -806,6 +838,7 @@ export class Journal {
     if (!state?.repository_id) return;
     this.mergeRowChanges(scope, changes);
     if (scope.intents.size === 0) return;
+    for (const intent of scope.intents.values()) this.completeMark(intent);
     /**
      * The events this mutation narrated, on the operation that carries the change: an issue's
      * on its `issue` operation, a blocker set's on its `relation` operation when the mutation
@@ -818,6 +851,10 @@ export class Journal {
      * a receiver invents no event for a write the origin deliberately wrote none for. An event
      * on an issue whose own operation this scope did not write (a parent's blocker set, which a
      * child's create carries) rides on the first such operation, naming its issue.
+     *
+     * A comment's or a revision's operation carries the retraction events that name it, and no
+     * key otherwise: a receiver reads its absence as nothing to say, so an ordinary comment or
+     * revision travels exactly as it did before there were retractions.
      */
     const carriers = [...scope.intents.values()].filter((intent) => intent.entity === "issue" || intent.entity === "relation");
     for (const carrier of carriers) carrier.payload.originEvents = [];
@@ -825,6 +862,12 @@ export class Journal {
       const issueIntent = scope.intents.get(`issue\u0000${issueId}`);
       const relationIntent = scope.intents.get(`relation\u0000${issueId}`);
       for (const event of events) {
+        const subject = retractionSubject(issueId, event);
+        const own = subject === null ? undefined : scope.intents.get(subject);
+        if (own) {
+          own.payload.originEvents = [...((own.payload.originEvents as OriginEvent[] | undefined) ?? []), event];
+          continue;
+        }
         const target = (event.kind === "blockers_changed" ? (relationIntent ?? issueIntent) : (issueIntent ?? relationIntent)) ?? carriers[0];
         if (target) (target.payload.originEvents as OriginEvent[]).push(event);
       }
@@ -936,6 +979,30 @@ export class Journal {
           )
           .run(intent.entity, intent.entityId, createdAt, this.deviceId, opId);
       }
+    }
+  }
+
+  /**
+   * An update that touches a retraction's mark or anything that describes it carries the whole
+   * unit (`MARKED_UNITS`, `cloud/apply.ts`), nulls included, whatever of it changed. A rider goes
+   * with it when this mutation wrote it, or when the void before this one did: a ticket that was
+   * cancelled before it was voided keeps that time as a fact of its own, and restating it would
+   * contest a reopening nobody meant to answer.
+   */
+  private completeMark(intent: { entity: string; entityId: string; verb: string; payload: Record<string, unknown> }): void {
+    const unit = MARKED_UNITS[intent.entity];
+    if (unit === undefined || intent.verb === "create" || intent.verb === "delete") return;
+    const own = [unit.mark, ...unit.companions];
+    if (!own.some(({ key }) => key in intent.payload)) return;
+    const table = intent.entity === "issue" ? "issues" : "comments";
+    const row = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(intent.entityId) as Record<string, unknown> | undefined;
+    if (row === undefined) return;
+    const writer = this.db.prepare("SELECT op_id FROM sync_field_writes WHERE entity = ? AND entity_id = ? AND field = ?");
+    const wrote = (key: string) => (writer.get(intent.entity, intent.entityId, key) as { op_id: string | null } | undefined)?.op_id ?? null;
+    const marked = wrote(unit.mark.key);
+    const riders = unit.riders.filter(({ key }) => marked !== null && wrote(key) === marked);
+    for (const { key, column, encoding } of [...own, ...riders]) {
+      if (!(key in intent.payload)) intent.payload[key] = decodeColumn(row[column], encoding);
     }
   }
 

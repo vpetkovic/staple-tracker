@@ -39,7 +39,7 @@ function memory() {
 describe("scheduling storage", () => {
   it("creates a fresh workspace with the partial decision index and validated policy", () => {
     const store = memory();
-    expect(describeSchema(store.db, WORKSPACE_TARGET).current).toBe(38);
+    expect(describeSchema(store.db, WORKSPACE_TARGET).current).toBe(39);
     expect(store.db.prepare("SELECT sql FROM sqlite_master WHERE name='overlap_decisions_issue_idx'").get()?.sql).toContain("WHERE cleared_at IS NULL");
     expect(store.getSetting("queue.overlapPolicy")).toBe("warn");
     expect(() => store.setSetting("queue.overlapPolicy", "refuse")).toThrow(/warn, hold/);
@@ -56,7 +56,7 @@ describe("scheduling storage", () => {
         db.exec(`INSERT INTO runs(id,actor,scope_kind,scope_key,state,started_at,updated_at)
           VALUES ('run','worker','queue','queue','active','now','now')`);
         db.prepare("INSERT INTO run_tickets(run_id,seq,issue_id,identifier,taken_at) VALUES ('run',1,?,?,'now')").run(issue.id!, issue.identifier!);
-        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([37, 38]);
+        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([37, 38, 39]);
         runMigrations(db, WORKSPACE_TARGET);
         expect(db.prepare("SELECT id, identifier, paths FROM issues WHERE id=?").get(issue.id!)).toEqual({ ...issue, paths: null });
         expect(db.prepare("SELECT actor, started_by, scope_milestone_ref FROM runs").get()).toEqual({ actor: "worker", started_by: null, scope_milestone_ref: null });

@@ -23,7 +23,7 @@ afterEach(() => env.close());
 describe("watched paths", () => {
   it("adds nullable scope to fresh databases and preserves v37 edges", () => {
     const store = env.workspace("fds");
-    expect(describeSchema(store.db, WORKSPACE_TARGET).current).toBe(38);
+    expect(describeSchema(store.db, WORKSPACE_TARGET).current).toBe(39);
     expect(store.db.prepare("SELECT scope FROM relations").all()).toEqual([]);
     withFixture(FIXTURES.workspaceV6, path => {
       const db = openDb(path);
@@ -31,7 +31,7 @@ describe("watched paths", () => {
         runMigrations(db, { ...WORKSPACE_TARGET, migrations: WORKSPACE_TARGET.migrations.slice(0, 37) });
         const rows = db.prepare("SELECT * FROM relations ORDER BY id").all();
         expect(rows.length).toBeGreaterThan(0);
-        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([38]);
+        expect(describeSchema(db, WORKSPACE_TARGET).pending).toEqual([38, 39]);
         runMigrations(db, WORKSPACE_TARGET);
         expect(db.prepare("SELECT * FROM relations ORDER BY id").all()).toEqual(rows.map(row => ({ ...row, scope: null })));
       } finally { db.close(); }

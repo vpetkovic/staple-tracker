@@ -34,6 +34,7 @@ import {
   DERIVED_ISSUE_FIELDS,
   ISSUE_FIELDS,
   MILESTONE_FIELDS,
+  SPARSE_COMMENT_FIELDS,
   SPARSE_ISSUE_FIELDS,
   PROJECT_FIELDS,
   decodeColumn,
@@ -55,7 +56,7 @@ export interface CapturedTable {
    * A write that does clear a date declares it in its own payload (`MilestoneStore.update`).
    */
   readonly insertNullsAreDefaults?: boolean;
-  /** The same rule for named fields only: the plan fields, null on every row but an idea or a horizon. */
+  /** The same rule for named fields only: `SPARSE_ISSUE_FIELDS` and `SPARSE_COMMENT_FIELDS`. */
   readonly nullOmittedOnInsert?: ReadonlySet<string>;
 }
 
@@ -64,7 +65,7 @@ const withoutDerived = (fields: Record<string, Column>): Record<string, Column> 
 
 export const CAPTURED_TABLES: readonly CapturedTable[] = [
   { table: "issues", entity: "issue", key: "id", fields: withoutDerived(ISSUE_FIELDS), nullOmittedOnInsert: SPARSE_ISSUE_FIELDS },
-  { table: "comments", entity: "comment", key: "id", fields: COMMENT_FIELDS },
+  { table: "comments", entity: "comment", key: "id", fields: COMMENT_FIELDS, nullOmittedOnInsert: SPARSE_COMMENT_FIELDS },
   { table: "projects", entity: "project", key: "id", fields: PROJECT_FIELDS },
   { table: "milestone_meta", entity: "milestone", key: "issue_id", fields: MILESTONE_FIELDS, insertNullsAreDefaults: true },
 ];
