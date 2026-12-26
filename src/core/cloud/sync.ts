@@ -439,7 +439,12 @@ async function attempt<T>(
 /** Check the whole queue before the first batch, including entities past the batch limit. */
 function checkPendingProtocol(db: DatabaseSync, { protocol: { min, max } }: Capabilities): void {
   if (max >= CLIENT_PROTOCOL) return;
-  const pending = db.prepare("SELECT DISTINCT entity FROM sync_outbox WHERE acknowledged_seq IS NULL").all();
+  // A ticket's place in a flow travels on `issue`, which every protocol has, but means nothing
+  // without the flow entities, and an older fold can take its version back. It counts as theirs.
+  const pending = db.prepare(
+    `SELECT DISTINCT CASE WHEN entity = 'issue' AND json_type(payload, '$.flowStateVersion') IS NOT NULL THEN 'flow' ELSE entity END AS entity
+       FROM sync_outbox WHERE acknowledged_seq IS NULL`,
+  ).all();
   let requiredProtocol = 1;
   let entity: string | undefined;
   for (const row of pending) {
