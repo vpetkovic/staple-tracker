@@ -24,6 +24,7 @@ import { buildBrief } from "../src/core/run-brief.js";
 import { DRIVE_PROVIDERS, PLACEHOLDERS, type DriveEvent, type DriveOptions, type PlaceholderValues, drive, sessionCommand } from "../src/core/run-driver.js";
 import { mainLineGuardGap, mainLineMoves, mainLineSnapshot } from "../src/core/main-line-guard.js";
 import { openWorkspace } from "../src/core/open.js";
+import type { WorkspaceStore } from "../src/core/store.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { REPO_ROOT, bareEnv, removeDir, runCliAtAsync, tempDir } from "./fixtures/characterize-support.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
@@ -76,7 +77,7 @@ function lines(stdout: string): Array<Record<string, unknown>> {
 }
 
 /** A scratch workspace in its own directory, with `titles` as tickets. */
-async function workspace(titles: string[]): Promise<{ dir: string; refs: string[] }> {
+async function workspace(titles: string[], prepare: (store: WorkspaceStore) => void = () => {}): Promise<{ dir: string; refs: string[] }> {
   const dir = tempDir("run-drive-ws");
   cleanup.push(dir);
   const prevHome = process.env.STAPLE_HOME;
@@ -84,6 +85,7 @@ async function workspace(titles: string[]): Promise<{ dir: string; refs: string[
   try {
     const ws = initWorkspace({ dir });
     try {
+      prepare(ws.store);
       const refs = titles.map((title) => ws.store.createIssue({ title }).identifier);
       return { dir, refs };
     } finally {
@@ -261,6 +263,16 @@ describe("run drive outcomes", () => {
     const ended = events.filter((e) => e.event === "session_ended");
     expect(ended[0]).toMatchObject({ outcome: "failed" });
     expect(String(ended[0]!.reason)).toMatch(/^no_review: /);
+  }, 60_000);
+
+  it("a review the session retracted is no review", async () => {
+    const { dir, refs } = await workspace(["takes its review back"], (store) => store.setSetting("labs.retraction", true, "sam", { via: "settings" }));
+    const drove = await cli(dir, ["run", "drive", "--scope", "queue", ...fake("retracted"), "--max-tickets", "1", "--poll", "0.2", "--json"]);
+    expect(drove.status, drove.stderr).toBe(0);
+    const shown = JSON.parse((await cli(dir, ["show", refs[0]!, "--retracted", "--json"])).stdout) as { retracted: { comments: Array<{ body: string }> } };
+    expect(shown.retracted.comments.map((comment) => comment.body)).toContain(`review: reproduced ${refs[0]}.txt; nothing found`);
+    const ended = lines(drove.stdout).find((e) => e.event === "session_ended");
+    expect(String(ended!.reason)).toMatch(/^no_review: /);
   }, 60_000);
 
   it("a reviewed ticket without a current worklog fails instead of counting as handed on", async () => {

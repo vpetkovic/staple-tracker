@@ -48,10 +48,12 @@ import {
   pushOperations,
   putBlob,
   releaseRemoteLease,
+  sessionProtocol,
   type Capabilities,
   type CloudErrorCode,
   type RequestOptions,
 } from "./client.js";
+import { minProtocolFor } from "./protocol.js";
 import { readAutoSyncState, writeAutoSyncState } from "./auto-state.js";
 import { type BlobReport, fetchMissingAttachmentBytes, markUploaded, uploadAttachmentBytes, withoutBlobStore } from "./blob-sync.js";
 import { noteRemoval, readConnection } from "./connection.js";
@@ -434,34 +436,26 @@ async function attempt<T>(
   throw last;
 }
 
-/**
- * The protocol handshake, run before anything is sent or applied.
- *
- * *"A client outside that range is refused with `protocol_unsupported`, carrying
- * the supported range, before any write — no partial batch, no half-applied
- * page."* Capabilities is a read that changes no state on either side, so
- * refusing here satisfies "before any write" in the strongest sense: at the point
- * of refusal, nothing has happened.
- */
-async function negotiate(session: Session, options: SyncOptions): Promise<Capabilities> {
-  const capabilities = await attempt(
-    () => fetchCapabilities(session.endpoint, options),
-    options,
-  );
-  if (
-    CLIENT_PROTOCOL < capabilities.protocol.min ||
-    CLIENT_PROTOCOL > capabilities.protocol.max
-  ) {
-    throw cloudError(
-      "protocol_unsupported",
-      `${session.endpointOrigin} speaks protocol ${capabilities.protocol.min}–` +
-        `${capabilities.protocol.max} and this build speaks ${CLIENT_PROTOCOL}. Nothing was sent ` +
-        `and nothing was changed. Upgrade staple, or connect to a service that supports this ` +
-        `protocol version.`,
-      { min: capabilities.protocol.min, max: capabilities.protocol.max },
-    );
+/** Check the whole queue before the first batch, including entities past the batch limit. */
+function checkPendingProtocol(db: DatabaseSync, { protocol: { min, max } }: Capabilities): void {
+  if (max >= CLIENT_PROTOCOL) return;
+  const pending = db.prepare("SELECT DISTINCT entity FROM sync_outbox WHERE acknowledged_seq IS NULL").all();
+  let requiredProtocol = 1;
+  let entity: string | undefined;
+  for (const row of pending) {
+    const kind = String(row.entity);
+    const required = minProtocolFor(kind) ?? CLIENT_PROTOCOL;
+    if (required > requiredProtocol) {
+      requiredProtocol = required;
+      entity = kind;
+    }
   }
-  return capabilities;
+  if (requiredProtocol > max) {
+    throw cloudError("protocol_unsupported",
+      `Queued ${entity} changes require protocol ${requiredProtocol}, but your sync service supports up to ${max}. ` +
+      "Deploy a newer Worker on your sync service first.",
+      { min, max, requiredProtocol, entity, clientProtocol: CLIENT_PROTOCOL });
+  }
 }
 
 /**
@@ -502,7 +496,7 @@ export async function syncRepository(
   options: SyncOptions,
 ): Promise<SyncReport> {
   try {
-    return await syncRepositoryOnce(db, repositoryId, options);
+    return await syncRepositoryOnce(db, repositoryId, { ...options });
   } catch (error) {
     /**
      * A refusal because this device's member was removed is recorded on the way out, so
@@ -560,7 +554,11 @@ async function syncRepositoryOnce(
   const store = new WorkspaceStore(db, "", "");
   store.plan().upgradeRecords();
 
-  const capabilities = await negotiate(session, options);
+  // Check fold compatibility before any push, even when all queued entity kinds fit.
+  // A seed or reconciliation can add more work, so pushPending checks the queue again.
+  const capabilities = await attempt(() => fetchCapabilities(session.endpoint, options), options);
+  options.protocol = sessionProtocol(capabilities);
+  checkPendingProtocol(db, capabilities);
 
   /**
    * The seed, when this database owes one — before the push, so the push sends it.
@@ -1019,6 +1017,8 @@ async function pushPending(
   withheld: WithheldOperation[],
   transfers: { uploaded: number; deferred: boolean },
 ): Promise<SyncReport["pushed"]> {
+  // A seed or reconciliation can add operations after discovery.
+  checkPendingProtocol(db, capabilities);
   let attempted = 0;
   let applied = 0;
   let duplicate = 0;
@@ -1140,7 +1140,7 @@ async function pushPending(
     // A budgeted run stops before a file it cannot move; it and what is queued behind it wait.
     if (files.deferred) transfers.deferred = true;
     if (files.ops.length === 0) break;
-    const wire = files.ops.map((op) => toWireEnvelope(op));
+    const wire = files.ops.map(op => toWireEnvelope({ ...op, protocol: options.protocol ?? CLIENT_PROTOCOL }));
 
     const response = (await attempt(
       () =>

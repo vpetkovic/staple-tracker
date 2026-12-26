@@ -326,6 +326,20 @@ describe("the rail", () => {
     expect(markup).toMatch(/<div class="[^"]*border-t border-sidebar-border\/70[^"]*"><ul role="list" data-nav-group="machine"/);
   });
 
+  it("counts the chosen workspace's Inbox, every workspace's on All workspaces, nothing at 0", () => {
+    const attention = waiting("aardvark", "aardvark", ...Array.from({ length: 120 }, () => "pinecone"));
+    const inboxRow = (ws: string) => {
+      const markup = inSession(<NavRail mode="full" />, { ...HUB, ws, workspaces: [...HUB.workspaces!, { slug: "idle", prefix: "IDL" }] }, attention);
+      return /<button[^>]*data-nav-item="view:attention"[\s\S]*?<\/button>/.exec(markup)?.[0] ?? "";
+    };
+    expect(inboxRow("aardvark")).toMatch(/data-nav-inbox-count="true"[^>]*>2</);
+    expect(inboxRow("aardvark")).toContain(", 2 waiting</span>");
+    expect(inboxRow("")).toMatch(/data-nav-inbox-count="true"[^>]*>122</);
+    expect(inboxRow("idle")).toContain(">Inbox</span>");
+    expect(inboxRow("idle")).not.toContain("data-nav-inbox-count");
+    expect(inboxRow("idle")).not.toContain("waiting");
+  });
+
   it("lists Plan only while planning is on", () => {
     expect(rail()).toContain('data-nav-item="view:plan"');
     expect(rail({ planningEnabled: false })).not.toContain('data-nav-item="view:plan"');

@@ -13,6 +13,7 @@ import { Hub } from "../src/core/hub.js";
 import { migrateWorkspace } from "../src/core/schema.js";
 import { ExternalLinkStore } from "../src/core/integrations/link-store.js";
 import { WorkspaceStore } from "../src/core/store.js";
+import { markCriterion } from "../src/core/criterion-marks.js";
 import { recordOverlapDecision } from "../src/core/coordination/overlap.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { setTicketBranch } from "../src/core/ticket-branch.js";
@@ -677,6 +678,26 @@ describe("what names it is taken out, kept, and put back", () => {
     expect(restore(wrong.id).notes).toEqual([]);
     expect(members()).toEqual([a.id, wrong.id, b.id]);
     expect(marks()).toEqual(was);
+  });
+
+  it("evidence on a ticket's criteria, and what a voided ticket's own criteria cite stays with it", () => {
+    const [wrong, right] = [task("Wrong", { acceptanceCriteria: ["Written down"] }), task("Right", { acceptanceCriteria: ["Tested", "Documented"] })];
+    store.putDocument(wrong.id, "plan", "x", { author: "agent" });
+    markCriterion(store, wrong.id, 1, { verdict: "met", evidence: [`${wrong.identifier}:plan`] }, "bot");
+    markCriterion(store, right.id, 1, { verdict: "met", evidence: [wrong.identifier] }, "bot");
+    markCriterion(store, right.id, 2, { verdict: "met", evidence: [`${wrong.identifier}:plan`, "a note"] }, "bot");
+    const marks = () => store.db.prepare("SELECT * FROM milestone_criterion_marks ORDER BY milestone_id, position").all();
+    const own = () => marks().filter((mark) => mark.milestone_id === wrong.id);
+    const [was, mine] = [marks(), own()];
+    expect(voided(wrong.id).removes).toEqual([`${wrong.identifier} is no longer evidence for "Tested" on ${right.identifier}`, `${wrong.identifier} is no longer evidence for "Documented" on ${right.identifier}`]);
+    expect(own()).toEqual(mine);
+    expect(marks().filter((mark) => mark.milestone_id === right.id)).toMatchObject([{ position: 2, evidence: '["a note"]' }]);
+    refused(() => markCriterion(store, right.id, 1, { verdict: "met", evidence: [wrong.identifier] }, "bot"));
+    refused(() => markCriterion(store, wrong.id, 1, { verdict: "unmet" }, "bot"));
+    expect(restore(wrong.id).notes).toEqual([]);
+    expect(marks()).toEqual(was);
+    // A ticket's marks have no milestone behind them.
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM milestone_meta WHERE issue_id = ?").get(right.id)).toEqual({ n: 0 });
   });
 
   it("evidence it is no longer the evidence for stays out, and says so", () => {

@@ -215,6 +215,7 @@ export interface FakeServerOptions {
   /** The orphan-end reasons advertised; null plays a Worker that advertises none. */
   orphanEndReasons?: string[] | null;
   protocol?: { min: number; max: number };
+  foldVersion?: number | null;
   /**
    * The repository's vocabulary as PROVISIONED — `repos.vocabulary`, migration 0005.
    * Omitted is `null`, an unclaimed repository whose first push claims it, which is what
@@ -472,6 +473,7 @@ export class FakeSyncServer {
       // Matches `worker/src/limits.ts`. `min` did not move with `max`, which is what
       // keeps every protocol-1 client working.
       protocol: { min: 1, max: 6 },
+      foldVersion: null,
       vocabulary: null,
       enrollmentSecret: null,
       rateLimit: null,
@@ -637,6 +639,7 @@ export class FakeSyncServer {
   private capabilities(): Record<string, unknown> {
     return {
       protocol: this.options.protocol,
+      ...(this.options.foldVersion !== null ? { foldVersion: this.options.foldVersion } : {}),
       maxBatchSize: this.options.maxBatchSize,
       maxOpBytes: this.options.maxOpBytes,
       maxPullLimit: this.options.maxPullLimit,

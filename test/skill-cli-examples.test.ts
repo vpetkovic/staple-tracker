@@ -96,7 +96,7 @@ beforeAll(() => {
   elsewhere = tempDir("skill-examples-elsewhere");
   expect(runCliAt(repo, ["init", "--slug", "skill", "--yes"], { STAPLE_HOME: home, HOME: home }).status).toBe(0);
   // The horizons Now and Next every workspace starts with are SKI-1 and SKI-2, so this is SKI-3.
-  expect(JSON.parse(staple(["new", "First task", "--json"]).stdout).identifier).toBe("SKI-3");
+  expect(JSON.parse(staple(["new", "First task", "--criteria", "Tests pass", "--json"]).stdout).identifier).toBe("SKI-3");
   expect(staple(["idea", "new", "First idea", "--json"]).status).toBe(0);
   // Exercise the manual bump and both verification decisions against a real linked source.
   expect(staple(["config", "set", "humanName", "Mira"]).status).toBe(0);

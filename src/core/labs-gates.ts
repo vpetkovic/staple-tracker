@@ -61,6 +61,8 @@ const gatedBy: Record<GateSurface, Record<string, string>> = {
   mcp: {
     link_tasks: "coordination",
     relate: "coordination",
+    retract_comment: "retraction",
+    restore_comment: "retraction",
     void_issue: "retraction",
     void_from_view: "retraction",
     restore_from_view: "retraction",
