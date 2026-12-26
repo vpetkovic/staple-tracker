@@ -99,6 +99,7 @@ describe("the registered set", () => {
       // The saved filters (opened, saved, renamed and deleted from the command palette).
       "filters.saved",
       "labs.coordination",
+      "labs.retraction",
     ]);
   });
 

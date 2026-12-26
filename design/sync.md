@@ -51,7 +51,7 @@ outside them:
   The Worker keeps `PROTOCOL_MIN = 1` and D1 migrations additive. Workspace sync
   can negotiate below `CLIENT_PROTOCOL` (currently 7) when the Worker folds changes
   compatibly and every pending operation fits. See [Protocol evolution](#protocol-evolution).
-- **Every device runs a build that understands workspace schema 39.** The rules on this page
+- **Every device runs a build that understands workspace schema 40.** The rules on this page
   that name an older build describe what the current build does when it meets data one
   wrote, and are kept and tested as they stand; nothing further is promised for a fleet that
   still runs one.
@@ -393,10 +393,10 @@ entity's own primary key.
 
 | Table | Key | Fields that travel |
 |---|---|---|
-| `issues` | `id` | `identifier`, `title`, `normalized_title`, `description`, `status`, `status_version`, `priority`, `parent_id`, `depth`, `assignee`, `created_by`, `labels`, `acceptance_criteria`, `block_parent_until_done`, `unblock_owner`, `unblock_action`, `origin_kind`, `origin_id`, `idempotency_key`, `estimated_seconds`, `kind`, `project_id`, `source`, `gate_state`, `gate_owner`, `gate_requested_by`, `gate_requested_at`, `gate_resolved_by`, `gate_resolved_at`, `gate_released`, `started_at`, `blocked_transition_at`, `completed_at`, `cancelled_at`, `created_at`, `updated_at`, `derived_status`, and the plan fields `plan_maturity`, `plan_horizon_id`, `plan_start`, `plan_target`, `plan_baseline_start`, `plan_baseline_target`, `plan_rank` (workspace migration 020; left out of a create while null, so a task's create is unchanged; new fields on an existing entity, so no protocol change, see [plan](plan.md#storage-twelve-columns-on-issues-three-tables-no-new-entity)), and a ticket's flow state `flow_id`, `flow_version_id`, `flow_stage`, `flow_round`, `flow_cap_extra`, `flow_state_version`, `flow_status` (workspace migration 039; left out of a create while all are null, otherwise always written together, and conflicting as one field, see [flows](#flows)) |
-| `comments` | `id` | `issue_id`, `author`, `author_type`, `body`, `idempotency_key`, `deleted_at`, `created_at` |
+| `issues` | `id` | `identifier`, `title`, `normalized_title`, `description`, `status`, `status_version`, `priority`, `parent_id`, `depth`, `assignee`, `created_by`, `labels`, `acceptance_criteria`, `block_parent_until_done`, `unblock_owner`, `unblock_action`, `origin_kind`, `origin_id`, `idempotency_key`, `estimated_seconds`, `kind`, `project_id`, `source`, `gate_state`, `gate_owner`, `gate_requested_by`, `gate_requested_at`, `gate_resolved_by`, `gate_resolved_at`, `gate_released`, `started_at`, `blocked_transition_at`, `completed_at`, `cancelled_at`, `created_at`, `updated_at`, `derived_status`, and the plan fields `plan_maturity`, `plan_horizon_id`, `plan_start`, `plan_target`, `plan_baseline_start`, `plan_baseline_target`, `plan_rank` (workspace migration 020; left out of a create while null, so a task's create is unchanged; new fields on an existing entity, so no protocol change, see [plan](plan.md#storage-twelve-columns-on-issues-three-tables-no-new-entity)), and the [retraction](#retractions) fields `voided_at`, `voided_by`, `void_reason`, `void_root`, `void_prior` (JSON), `scaffold_generation`, `scaffold_promoted` (workspace migration 039; left out of a create while null, for the same reason), and a ticket's flow state `flow_id`, `flow_version_id`, `flow_stage`, `flow_round`, `flow_cap_extra`, `flow_state_version`, `flow_status` (workspace migration 040; left out of a create while all are null, otherwise always written together, and conflicting as one field, see [flows](#flows)) |
+| `comments` | `id` | `issue_id`, `author`, `author_type`, `body`, `idempotency_key`, `deleted_at`, `created_at`, and `retracted_by`, `retraction_reason` (workspace migration 039; left out of a create while null, [below](#retractions)) |
 | `documents` | `(issue_id, key)` | `current_revision`, `title`, `updated_at` |
-| `document_revisions` | `(issue_id, key, revision)` | `body`, `author`, `change_summary`, `created_at` — immutable once written, except that its number is where the log places it ([below](#conflicts-are-preserved-never-resolved-silently)) |
+| `document_revisions` | `(issue_id, key, revision)` | `body`, `author`, `change_summary`, `created_at`, `instructions` (workspace migration 019), `retracted` (workspace migration 039; named only when true) — immutable once written, except that its number is where the log places it ([below](#conflicts-are-preserved-never-resolved-silently)) |
 | `relations` | `(blocker_id, blocked_id, type)` | `created_by`, `created_at` — `relations.id` is a local `AUTOINCREMENT` and does **not** travel |
 | `projects` | `id` | `slug`, `name`, `kind`, `source_kind`, `source`, `created_at`, `updated_at` |
 | `workspace_statuses` | `id` | `label`, `category`, `sort_order`, `is_builtin` (as `isBuiltin` on a create, below) |
@@ -424,6 +424,31 @@ an `issue` update of that one field, so a device that hydrates afterwards holds 
 ([semantics](semantics.md#a-parents-status-is-derived-from-its-children)). Two devices that
 backfill one row send one value, which is no conflict. The service stores the field as it
 stores every field, verbatim, with no rule of its own for it.
+
+<a id="retractions"></a>**A retraction is ordinary fields and an ordinary revision** (workspace
+migration 039), so it needs no new entity, no Worker change and no new protocol. A comment is
+retracted by `deleted_at`, the soft-delete mark it always had, and `retracted_by` and
+`retraction_reason` say who and why. A document is retracted while its head revision has
+`retracted` set. A record is voided by `voided_at`, and `voided_by`, `void_reason`, `void_root`
+and `void_prior` describe that void. Everything a restore needs is in these columns and in the
+revisions, because a device that joined from a snapshot has no events. `sameRevision` does not
+compare the flag, as it does not compare `instructions`: the service places revisions with the
+same function, so comparing it on the client alone would number them differently.
+
+The mark and what describes it are **one unit** (`MARKED_UNITS`, `src/core/cloud/apply.ts`),
+whole wherever they go. An update that touches any of a void's fields carries all of them, nulls
+included, whichever changed: a second void by the same person that sent only its new reason would
+land under somebody else's name. A receiver reads a companion that an operation naming the mark
+leaves out as null. Two devices that void one record offline hold one conflict, on `voided_at`,
+and each keeps its own void whole until it is decided. `cancelled_at`, which a void sets too, is
+withheld and settled with it there, and is an ordinary field anywhere else. The record keeps both
+sides' companions, and the decision writes back the chosen side's on every device. A comment's
+`deleted_at` works the same way. `scaffold_generation` and `scaffold_promoted` are facts of their
+own, and are contested on their own.
+
+A restore of a backup taken before the retraction [rewinds](#a-restore-rewinds) it: the epoch's
+row does not name these fields, so each device clears them, a unit at a time. A unit with
+anything still to be sent stays whole.
 
 `meta` is the one table that cannot take a single classification, so it is an
 allowlist and the default is deny. `setting:*` includes keys this build has no
@@ -628,6 +653,20 @@ re-emitted event can hold a higher `seq` than a later local one: every reader th
 history orders by `(created_at, origin_device, origin_seq or seq)` (workspace migration 014),
 which every device that holds the same events computes alike, and the UI's issue feed shows
 them in that order.
+
+**Retraction events are re-emitted too**: `comment_retracted`, `document_reverted`,
+`document_retracted`, `issue_voided`, `idea_unscaffolded` and `retraction_restored`
+(`RETRACTION_EVENT_KINDS`, `src/core/journal.ts`), so a consumer on another device learns to drop
+what it read. Each rides on the operation of the thing its payload names: a comment's on the
+`comment` operation (`commentId`), a document's on the `documentRevision` it wrote (`key`,
+`revision`), a record's on its `issue`. A `comment` or `documentRevision` operation carries
+`originEvents` only when it has such an event, and its absence means nothing to narrate. A
+document's event is about the revision a device holds for the operation: it names the number the
+log placed that revision at, on the device that wrote it too, and `document_retracted` is not
+written where the log took the retraction for an earlier empty text by the same author, which is
+not retracted. An event waits where a conflict withheld what it narrates, the mark or the status
+that moved with it: it is kept beside the record (`src/core/cloud/withheld-events.ts`) and
+written, dated at its origin, if the conflict is decided for its side.
 
 **Every `issue` and `relation` operation says what it narrates**, an empty list included: a
 seed, a heal, a republish after a restore, a vocabulary migration and a settlement narrate
@@ -2904,7 +2943,7 @@ Two related records travel on existing entities.
 ## Flows
 
 A flow is the process an agent follows on a ticket. Five entities carry flows between devices
-(protocol 7, workspace migration 039), and a ticket's place in its flow travels on the ticket.
+(protocol 7, workspace migration 040), and a ticket's place in its flow travels on the ticket.
 A workspace that defines no flow writes none of this: no entity, and no new key in any payload.
 
 | Entity | `entityId` | Verbs | Holds |
@@ -2987,7 +3026,8 @@ goes with it as one decision, closes any open `status` record of the ticket, and
 attempt end those two moves made. Two devices that decide it opposite ways end, everywhere, with
 the pair of the decision later in the log. The one status that outlives the choice is one set since
 by somebody who knew of both moves: on the deciding device with the record open, or on a third
-device after both.
+device after both. A voided ticket stays cancelled ([retractions](#retractions)), whichever place
+is chosen.
 
 A `status` conflict with no contested place is an ordinary one.
 
@@ -3085,7 +3125,7 @@ as a queued flow, although it travels on `issue`: the Worker's `foldVersion` 3 i
 never takes a `flowStateVersion` back, and `MIN_WORKER_FOLD_VERSION` stays 2 because nothing else
 needs it. An older client stops at the
 first page holding any operation of an upgraded device, whether or not it is about a flow: the
-same release adds workspace migration 039, so it is stamped `schema: 39` and refused with
+same release adds workspace migration 040, so it is stamped `schema: 40` and refused with
 `schema_ahead`. A page or a fold that holds a flow entity is refused to it earlier, by the
 service, with `protocol_unsupported` and `requiredProtocol: 7`. Either way it is refused whole and
 unfiltered: its cursor stays before that page, so it reads those operations once it is upgraded.
@@ -3093,9 +3133,9 @@ Upgrade every device that shares the workspace together. The Worker admits `crea
 `update` on a `flow` and a `flowProposal`, and `create` alone on the other three. A backup that
 holds a flow entity records `backups.protocol` 7.
 
-**`schema`** is the workspace migration number, currently 39
-(`WORKSPACE_LATEST_VERSION`). The latest migrations are `037-phase3-scheduling-overlap-runs`,
-`038-phase4-relation-scope` and `039-flows`.
+**`schema`** is the workspace migration number, currently 40
+(`WORKSPACE_LATEST_VERSION`). The latest migrations are `038-phase4-relation-scope`,
+`039-retraction` and `040-flows`.
 A device receiving operations stamped with a schema newer than it understands
 refuses with `schema_ahead` and says which version to upgrade to. It never applies
 part of a page and never guesses at a column it does not have. This mirrors the

@@ -680,6 +680,42 @@ describe("a contested place and the status that goes with it", () => {
     await expectPair(["build", "todo"]);
   }, 60_000);
 
+  for (const order of orders) {
+    it(`leaves a voided ticket cancelled, whichever place is chosen (${order[0]} first)`, async () => {
+      for (const side of ["a", "b"] as const) {
+        const { a, b, ticket, land, decide } = await race(async (a, b, id) => {
+          outcome(a, id, "approval", 1, "in_review");
+          outcome(b, id, "build", 2, "blocked");
+          await tick();
+          // As a void is written: the mark, and the status that goes with it, in one mutation.
+          b.use();
+          b.store.journaled(() => {
+            const at = b.store.journal.mutationAt();
+            b.db.prepare("UPDATE issues SET status = 'cancelled', status_version = status_version + 1, cancelled_at = ?, updated_at = ?, voided_at = ?, voided_by = 'sam', void_reason = 'mistake', void_root = id WHERE id = ?")
+              .run(at, at, at, id);
+          });
+        });
+        await land(order);
+        decide("a", side);
+        await land(order);
+        // Where the void's status was contested, that is a question of its own, and stays one.
+        for (const machine of [a, b]) {
+          machine.use();
+          for (const { id, localValue } of listConflicts(machine.db).filter(({ field }) => field === "status")) {
+            resolveConflict(machine.db, { id, choice: localValue === "cancelled" ? "local" : "remote", actor: "sam" });
+            await land(order);
+          }
+        }
+        const fresh = await expectConverged(a, b);
+        for (const machine of [a, b, fresh]) {
+          expect(pairOn(machine, ticket.id), `${machine.label}, for ${side}`).toEqual([side === "a" ? "approval" : "build", "cancelled"]);
+          expect(machine.db.prepare("SELECT voided_by FROM issues WHERE id = ?").get(ticket.id)).toEqual({ voided_by: "sam" });
+        }
+        fleet!.close();
+      }
+    }, 60_000);
+  }
+
   it("settles the end of the work that those two moves made, and no other end", async () => {
     const { a, b, land, decide } = await race(async (a, b, ticket) => {
       setStatus(b, ticket, "blocked"); // ends the work on its own
