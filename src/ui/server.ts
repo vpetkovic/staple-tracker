@@ -6083,24 +6083,31 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const params = url.searchParams;
         const scope = analyticsScope(params.get("scope"));
         const { tz, now } = analyticsQuery(params);
-        try {
-          if (url.pathname === "/api/analytics/wrapped/years") {
+        if (url.pathname === "/api/analytics/wrapped/years") {
+          try {
             json(res, 200, readWrappedYears(scope, { tz, now }));
-            return;
+          } catch (error) {
+            if (!(error instanceof StapleError && error.code === "validation")) throw error;
+            deny(res, 400, error.code, error.message);
           }
+          return;
+        }
+        // Read stored cost-model settings outside the query-validation catch so a corrupt stored setting keeps its 409.
+        const model = costModelFor(scope);
+        const hub = scope.kind === "hub" || !options.hub ? scope : analyticsScope("hub");
+        try {
           const year = params.get("year") ?? "";
           if (!/^\d{4}$/.test(year)) throw new StapleError("validation", "year is required as a four-digit calendar year.");
           const edition = params.get("edition") ?? "overall";
           if (edition !== "overall" && edition !== "workspace" && edition !== "ai") {
             throw new StapleError("validation", "edition must be overall, workspace or ai.");
           }
-          const hub = scope.kind === "hub" || !options.hub ? scope : analyticsScope("hub");
           json(res, 200, readWrapped({
             scope,
             hub,
             query: { year: Number(year), edition, tz, now },
             hubDb: scope.kind === "hub" ? sharedHub().db : undefined,
-            model: costModelFor(scope),
+            model,
           }));
         } catch (error) {
           // Wrapped returns 400 for malformed queries. The server's default for validation is 409.
