@@ -49,7 +49,8 @@ export interface OwedSettlement {
   /** `status` and `kind`: an issue moved off a status or kind that was removed (`vocabulary-targets.ts`). */
   /** `parentId`: an issue detached from a parent loop two devices' moves made (`breakParentLoop`, `apply.ts`). */
   /** `planIdeaNumber`: a promoted record's kept idea number another record holds; `ticketNumber`: a promotion's number an idea number was written over (`apply.ts`). */
-  readonly field: "identifier" | "slug" | "idempotencyKey" | "originId" | "status" | "kind" | "edges" | "revision" | "parentId" | "planIdeaNumber" | "ticketNumber";
+  /** `scaffoldGeneration`: a lower count of this device's own stands after a higher one in the log (`keepHighestGeneration`, `apply.ts`). */
+  readonly field: "identifier" | "slug" | "idempotencyKey" | "originId" | "status" | "kind" | "edges" | "revision" | "parentId" | "planIdeaNumber" | "ticketNumber" | "scaffoldGeneration";
   /** The value it gave up. */
   readonly from: string;
 }
@@ -351,6 +352,13 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
     const row = db.prepare("SELECT identifier FROM issues WHERE id = ?").get(item.entityId) as { identifier: string } | undefined;
     if (!row || isIdeaNumber(row.identifier) || row.identifier.startsWith("~")) return false;
     record("issue", "update", { identifier: row.identifier });
+    return true;
+  }
+
+  if (item.entity === "issue" && item.field === "scaffoldGeneration") {
+    const row = db.prepare("SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(item.entityId) as { n: number | null } | undefined;
+    if (!row || row.n === null) return false;
+    record("issue", "update", { scaffoldGeneration: row.n });
     return true;
   }
 

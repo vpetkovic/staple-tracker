@@ -125,7 +125,8 @@ try {
   // Agent flows added flow_read and flow_write: 130.
   // Reviews, checks and findings add record_flow_evidence: 131.
   // Recording what came of a stage adds record_flow_outcome: 132.
-  assert(tools.tools.length === 132, `tools/list exposes ${tools.tools.length} tools`);
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 134.
+  assert(tools.tools.length === 134, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -134,7 +135,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 48 &&
+    readOnly.length === 49 &&
       [
         "integration_read",
         "inbox",
@@ -210,10 +211,11 @@ try {
         "check_flow_gate",
         // What voiding a mistake would take; only the person's click voids.
         "void_issue",
+        "unscaffold_idea",
         // Agent flows: every read of them.
         "flow_read",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 48 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 49 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1027,7 +1029,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 132,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 134,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1082,7 +1084,8 @@ try {
   // The two flow tools read and write one workspace's flows, 118.
   // Reviews, checks and findings add record_flow_evidence, 119.
   // Recording what came of a stage adds record_flow_outcome, 120.
-  assert(wsTargetable.length === 120, `120 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 122.
+  assert(wsTargetable.length === 122, `122 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1092,6 +1095,7 @@ try {
     "edit_from_view",
     "void_from_view",
     "restore_from_view",
+    "unscaffold_from_view",
     "restore_comment",
     "capture_idea_from_view",
     "ask_question_from_view",
