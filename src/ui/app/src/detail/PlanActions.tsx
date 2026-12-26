@@ -23,6 +23,7 @@ import { horizonActionItems, planActionItems, planPrimary, type PlanItem } from 
 import { DeliveredMark } from "./ShippedMark";
 import { STATE_WORDS, requestScaffold, scaffoldOnArrival } from "./plan-record";
 import { openDetailTab } from "./tabs/open-tab";
+import { UnscaffoldMenuItem, unscaffoldOffered } from "./UndoScaffold";
 import { VoidMenuItem, voidOffered } from "./VoidRecord";
 
 /** What a plan item does when chosen: its write, or opening the epic the record became. */
@@ -157,7 +158,7 @@ export function PlanOverflow({ detail, idea, controller, triggerClassName }: { d
   const items = planActionItems(workspace, idea);
   const primary = proposedPrimary(idea, items);
   const rest = items.filter((item) => item.id !== primary?.id);
-  if (rest.length === 0 && !voidOffered(session, detail)) return null;
+  if (rest.length === 0 && !voidOffered(session, detail) && !unscaffoldOffered(session, detail)) return null;
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
@@ -171,6 +172,7 @@ export function PlanOverflow({ detail, idea, controller, triggerClassName }: { d
             {item.label}
           </DropdownMenuItem>
         ))}
+        <UnscaffoldMenuItem detail={detail} controller={controller} className="pointer-coarse:min-h-11" />
         <VoidMenuItem detail={detail} controller={controller} className="pointer-coarse:min-h-11" />
       </DropdownMenuContent>
     </DropdownMenu>

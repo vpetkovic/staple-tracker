@@ -47,6 +47,7 @@ import { useIssueActions, type IssueActionsController } from "../use-issue-actio
 import { useQueueAhead } from "../use-queue-ahead";
 import { opensPlan } from "../MilestoneParts";
 import { PlanOverflow, PlanPrimary } from "../PlanActions";
+import { UnscaffoldDialog } from "../UndoScaffold";
 import { VoidDialog, VoidedNotice } from "../VoidRecord";
 import { EmptyValue, PropertyList, PropertyRow } from "../PropertyGrid";
 import { RelativeTime } from "../parts";
@@ -274,6 +275,7 @@ function RecordBody({ detail, kind, page, stale }: { detail: IssueDetail; kind: 
         <VoidedNotice detail={detail} controller={controller} />
       </div>
       <VoidDialog detail={detail} controller={controller} />
+      <UnscaffoldDialog detail={detail} controller={controller} />
       <ActionRefusal controller={controller} className="mx-4 mt-3 md:mx-6" />
       <div className="mx-4 empty:hidden md:mx-6 [&:not(:empty)]:mt-3" data-record-gate="">
         <GateSection detail={detail} controller={controller} requestOpen={requestOpen} onCloseRequest={() => setRequestOpen(false)} />

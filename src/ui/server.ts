@@ -903,10 +903,12 @@ function personActor(body: Record<string, unknown>): string {
   return actor;
 }
 
-/** The record this one was voided with, when it is another's void that took it along. */
-function voidedWith(store: WorkspaceStore, issue: Pick<Issue, "id" | "voided">): { voidedWith?: { id: string; identifier: string; title: string } } {
+/** The record this one was voided with, when it is another's void that took it along, and whether a restore brings it back. */
+function voidedWith(store: WorkspaceStore, issue: Pick<Issue, "id" | "voided">): { voidedWith?: { id: string; identifier: string; title: string }; scaffoldUndone?: string } {
   const root = issue.voided && issue.voided.root !== issue.id ? store.issuesById([issue.voided.root]).get(issue.voided.root) : undefined;
-  return root ? { voidedWith: { id: root.id, identifier: root.identifier, title: root.title } } : {};
+  // The idea to scaffold again, when that and not a restore is the way back.
+  const undone = issue.voided ? store.scaffoldUndone(issue.id) : null;
+  return { ...(root ? { voidedWith: { id: root.id, identifier: root.identifier, title: root.title } } : {}), ...(undone === null ? {} : { scaffoldUndone: undone }) };
 }
 
 /** A required string field of a POST body, refused as `validation` when it is missing. */
@@ -3078,6 +3080,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/void" ||
           url.pathname === "/api/void/preview" ||
           url.pathname === "/api/void/restore" ||
+          /** Undoing a scaffold made by mistake, and what that would take. */
+          url.pathname === "/api/unscaffold" ||
+          url.pathname === "/api/unscaffold/preview" ||
           /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
           url.pathname === "/api/flow/write" ||
           url.pathname === "/api/flow/record" ||
@@ -3342,8 +3347,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
-          // Nor does reading what a void would take.
+          // Nor does reading what a void, or undoing a scaffold, would take.
           url.pathname !== "/api/void/preview" &&
+          url.pathname !== "/api/unscaffold/preview" &&
           // Runtime settings and jobs are local to this machine.
           !url.pathname.startsWith("/api/update/") &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
@@ -7754,6 +7760,22 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             throw new StapleError("validation", "Preview it first, and confirm with the preview's fingerprint (expect).", { field: "expect" });
           }
           return voids.void(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: body.expect }, personActor(body), person);
+        });
+        json(res, 200, result);
+        return;
+      }
+
+      /** Undoing a scaffold (`core/unscaffold.ts`): the epic's Undo scaffold, the page's person. The preview writes nothing. */
+      if (url.pathname === "/api/unscaffold" || url.pathname === "/api/unscaffold/preview") {
+        const body = await readBody(req);
+        const ref = bodyText(body, "ref");
+        const unscaffolds = handleFor(body.ws as string | undefined).store.unscaffolds();
+        const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
+          if (url.pathname === "/api/unscaffold/preview") return unscaffolds.preview(ref);
+          if (typeof body.expect !== "string" || body.expect === "") {
+            throw new StapleError("validation", "Preview it first, and confirm with the preview's fingerprint (expect).", { field: "expect" });
+          }
+          return unscaffolds.unscaffold(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: body.expect }, personActor(body), { person: { via: "ui" } });
         });
         json(res, 200, result);
         return;

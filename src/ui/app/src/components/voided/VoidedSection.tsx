@@ -136,7 +136,8 @@ export function VoidedSection({ what, entries, error }: { what: "ticket" | "idea
 
 function VoidedRow({ entry, onOpen }: { entry: VoidedEntry; onOpen: () => void }) {
   const { voided } = entry;
-  const under = voided.root !== entry.id;
+  // One voided with a scaffold that was undone has no voided record above it in this list.
+  const under = entry.with !== null;
   return (
     <li>
       <button type="button" onClick={onOpen} className={cn("focus-ring-inset flex w-full min-w-0 flex-col gap-0.5 px-page py-1.5 text-left hover:bg-surface-hover", under && "pl-[calc(var(--spacing-page)+1.5rem)]")} data-voided-entry={entry.ref}>
