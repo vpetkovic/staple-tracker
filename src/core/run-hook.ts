@@ -80,7 +80,7 @@ export interface SessionBinding {
   streak: HookStreak;
 }
 
-type StoredBinding = Omit<SessionBinding, "session"> & { sessionRef: string };
+export type StoredBinding = Omit<SessionBinding, "session"> & { sessionRef: string };
 
 export interface HookStreak {
   /** What the last block was about: `<why>:<ref>`; null when the last answer was not a block. */
@@ -163,6 +163,10 @@ function readBindingFile(path: string): BindingFile | null {
   }
 }
 
+function matchesSession(value: BindingFile, provider: string, session: string): value is StoredBinding {
+  return value.provider === provider && "sessionRef" in value && value.sessionRef === bindingRef(provider, session);
+}
+
 /** Different ids can have the same old filename. Check the contents even for cleanup. */
 function legacyBinding(provider: string, session: string) {
   const path = join(sessionsDirectory(), `${safeName(provider)}-${safeName(session)}.json`);
@@ -177,16 +181,21 @@ function removeLegacyBinding(provider: string, session: string): boolean {
   return true;
 }
 
-export function readBinding(provider: string, session: string): SessionBinding | null {
-  const current = readBindingFile(bindingPath(provider, session));
-  if (current && (current.provider !== provider || !("sessionRef" in current) || current.sessionRef !== bindingRef(provider, session))) return null;
-  const binding = current ?? legacyBinding(provider, session)?.value;
-  return binding ? { ...binding, session, streak: binding.streak ?? { ...FRESH_STREAK } } : null;
+/** Project only shared fields so the on-disk and in-memory identities stay separate. */
+function bindingFields({ provider, runId, db, actor, boundAt, streak }: SessionBinding | StoredBinding) {
+  return { provider, runId, db, actor, boundAt, streak: streak ?? { ...FRESH_STREAK } };
 }
 
-function storedBinding(binding: SessionBinding): StoredBinding {
-  const { provider, session, runId, db, actor, boundAt, streak } = binding;
-  return { provider, sessionRef: bindingRef(provider, session), runId, db, actor, boundAt, streak };
+export function readBinding(provider: string, session: string): SessionBinding | null {
+  const current = readBindingFile(bindingPath(provider, session));
+  if (current && !matchesSession(current, provider, session)) return null;
+  const binding = current ?? legacyBinding(provider, session)?.value;
+  return binding ? { ...bindingFields(binding), session } : null;
+}
+
+function storedBinding(binding: SessionBinding | StoredBinding): StoredBinding {
+  const sessionRef = "sessionRef" in binding ? binding.sessionRef : bindingRef(binding.provider, binding.session);
+  return { ...bindingFields(binding), sessionRef };
 }
 
 function writeBinding(binding: SessionBinding): void {
@@ -196,17 +205,33 @@ function writeBinding(binding: SessionBinding): void {
   removeLegacyBinding(provider, session);
 }
 
-function bindingFiles(): Array<{ path: string; value: BindingFile }> {
+interface RunBindingFile {
+  path: string;
+  value: BindingFile;
+  legacyPath?: string;
+}
+
+function bindingFiles(): RunBindingFile[] {
   const dir = sessionsDirectory();
   if (!existsSync(dir)) return [];
-  const files: Array<{ path: string; value: BindingFile }> = [];
+  const files = new Map<string, RunBindingFile>();
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(".json")) continue;
     const path = join(dir, name);
     const value = readBindingFile(path);
-    if (value) files.push({ path, value });
+    if (value) files.set(path, { path, value });
   }
-  return files;
+  // A rebind can be interrupted after the rename. As in readBinding, the new
+  // file owns the session even if the legacy copy still names a different run.
+  for (const [path, { value }] of files) {
+    if (!("session" in value) || "sessionRef" in value || typeof value.session !== "string") continue;
+    const { provider, session } = value;
+    const current = files.get(bindingPath(provider, session));
+    if (!current || !matchesSession(current.value, provider, session)) continue;
+    current.legacyPath = path;
+    files.delete(path);
+  }
+  return [...files.values()];
 }
 
 /** The sessions bound to `runId`, any provider. */
@@ -214,7 +239,7 @@ export function sessionsOfRun(runId: string): StoredBinding[] {
   const sessions: StoredBinding[] = [];
   for (const { value } of bindingFiles()) {
     if (value.runId !== runId || "expiresAt" in value) continue;
-    sessions.push("sessionRef" in value ? value : storedBinding(value));
+    sessions.push(storedBinding(value));
   }
   return sessions;
 }
@@ -251,6 +276,8 @@ export function unbindRun(runId: string): number {
   let removed = 0;
   for (const file of bindingFiles()) {
     if (file.value.runId !== runId) continue;
+    // Remove any shadowed copy first so it cannot become active again.
+    if (file.legacyPath) rmSync(file.legacyPath, { force: true });
     rmSync(file.path, { force: true });
     removed += 1;
   }

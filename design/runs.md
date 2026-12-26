@@ -550,7 +550,9 @@ database and the actor to `<staple home>/run-sessions/<provider>@<sessionRef>.js
 This lets the session move into a worktree where the workspace cannot be found.
 The filename and JSON use the same harness-scoped hash as an attempt. An existing
 binding with a raw session id remains readable. The next binding write replaces
-it and removes the old file. Unbinding removes either format.
+it and removes the old file. If cleanup is interrupted, the new file takes
+precedence and unbinding removes both copies. Use the same updated Staple
+version for binding and running hooks. Older versions cannot see hashed bindings.
 
 The session id is `--session`,
 else the variable the CLI exports to the agent's shell commands (Claude Code:

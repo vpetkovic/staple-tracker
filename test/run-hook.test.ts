@@ -18,8 +18,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { REPO_ROOT, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
+import { readBinding, sessionsOfRun } from "../src/core/run-hook.js";
 import { initWorkspace } from "../src/core/workspace.js";
 import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
@@ -408,6 +409,58 @@ describe("bind and unbind", () => {
     writeLegacyBinding(dir, runId);
     expect(ok(dir, unbind).unbound).toBe(true);
     expect(bindingFiles()).toEqual([]);
+  });
+
+  it("unbinds a legacy session by run without requiring a stop first", () => {
+    const { dir, epic } = workspace(["one"]);
+    const run = ok(dir, ["run", "start", "--scope", epic]);
+    writeLegacyBinding(dir, run.id);
+    expect(ok(dir, ["run", "hook", "unbind", "--run", run.id]).unbound).toBe(1);
+    expect(bindingFiles()).toEqual([]);
+  });
+
+  it("reads either format with the same fields and counts overlapping copies once", ({ onTestFinished }) => {
+    vi.stubEnv("STAPLE_HOME", join(home, ".staple"));
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { dir, epic } = workspace(["one"]);
+    const run = ok(dir, ["run", "start", "--scope", epic]);
+    const legacy = writeLegacyBinding(dir, run.id);
+    const data = JSON.parse(readFileSync(legacy, "utf8"));
+    delete data.streak;
+    writeFileSync(legacy, JSON.stringify(data));
+    const fresh = { key: null, repeats: 0, blocks: 0 };
+    expect(sessionsOfRun(run.id)).toMatchObject([{ streak: fresh }]);
+    expect(readBinding("claude", "old/session")).toEqual({ ...data, streak: fresh });
+    const { file, pending, ...bound } = ok(dir, ["run", "hook", "bind", "--session", "old/session"]);
+    expect(readBinding("claude", "old/session")).toEqual(bound);
+    writeLegacyBinding(dir, run.id);
+    expect(sessionsOfRun(run.id)).toHaveLength(1);
+    expect(ok(dir, ["run", "hook", "unbind", "--run", run.id]).unbound).toBe(1);
+    expect(bindingFiles()).toEqual([]);
+  });
+
+  it("unbinding a new run after an interrupted rebind never reactivates the old run", () => {
+    const old = workspace(["old"]);
+    const previous = ok(old.dir, ["run", "start", "--scope", old.epic]);
+    const { dir, epic } = workspace(["new"]);
+    const runId = startAndBind(dir, epic, "old/session");
+    // The new file landed, but the process stopped before deleting the legacy file.
+    writeLegacyBinding(old.dir, previous.id);
+    ok(old.dir, ["run", "hook", "bind", "--session", "replacement"]);
+    expect(ok(old.dir, ["run", "hook", "unbind", "--run", previous.id]).unbound).toBe(1);
+    expect(ok(dir, ["run", "hook", "unbind", "--run", runId]).unbound).toBe(1);
+    expect(claudeStop(old.dir, { session_id: "old/session" }).answer).toBeNull();
+    expect(bindingFiles()).toEqual([]);
+  });
+
+  it("keeps the legacy binding intact when the replacement cannot be written", () => {
+    const { dir, epic } = workspace(["one"]);
+    const run = ok(dir, ["run", "start", "--scope", epic]);
+    const legacy = writeLegacyBinding(dir, run.id);
+    const original = readFileSync(legacy, "utf8");
+    mkdirSync(join(dirname(legacy), `claude@${sessionRefOf("claude_code", "old/session")}.json`));
+    expect(cli(dir, ["run", "hook", "bind", "--session", "old/session"]).status).not.toBe(0);
+    expect(readFileSync(legacy, "utf8")).toBe(original);
   });
 
   it("refuses an ended run", () => {
