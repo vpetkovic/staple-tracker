@@ -325,7 +325,7 @@ function requireDay(raw: string, name: string): DateKey {
 // ------------------------------------------------------------------ one window's figures
 
 /** An attempt runs in `[from, to)` when its span meets the window; an instant attempt when it starts inside. */
-function runsWithin(attempt: AttemptTiming, from: number, to: number): boolean {
+export function runsWithin(attempt: AttemptTiming, from: number, to: number): boolean {
   if (attempt.endMs === attempt.startMs) return attempt.startMs >= from && attempt.startMs < to;
   return attempt.startMs < to && attempt.endMs > from;
 }
@@ -379,6 +379,7 @@ interface WindowFigures {
   /** Wrapped uses the same attempt population and import exclusion as capacity and speed. */
   readonly running: readonly ScopedAttempt[];
   readonly settled: readonly ScopedIssue[];
+  readonly estimateRatios: readonly number[];
   readonly caveats: Caveat[];
 }
 
@@ -776,6 +777,7 @@ export function computeWindow(scope: Scope, window: Window, zone: Zone): WindowF
     daily,
     running,
     settled,
+    estimateRatios: ratios,
     caveats,
     report: {
       headline,

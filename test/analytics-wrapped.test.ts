@@ -46,6 +46,24 @@ describe("Wrapped calendar", () => {
     expect(wrappedYears([rows([], days)], hub, q).promo).toMatchObject({ year: 2024, activeDays: 5 });
   });
 
+  it("counts shipping days across local month boundaries and only active workspaces in the promo year", () => {
+    const a = rows([...ten, issue("leap", "2024-02-29"), issue("march", "2024-03-01")]);
+    const b = { ...rows([issue("next", "2025-01-01", { completedAt: "2025-01-01T01:00Z" })]), slug: "b" };
+    const notes = { ...rows([]), slug: "notes", record: { comments: ["2024-03-02"], documents: [], files: [] } };
+    const old = { ...rows([issue("old", "2023-12-31")]), slug: "old" };
+    const agents = { ...rows([], [attempt("a", "2024-05-01")]), slug: "agents" };
+    const data = [a, b, notes, old, agents];
+    const local = { ...query, tz: "America/New_York" };
+    const report = wrappedReport(data, hub, local);
+    const promo = wrappedYears(data, hub, local).promo;
+    expect(promo).toMatchObject({ months: [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 10, 1], streak: 2, workspacesActive: 4 });
+    expect(promo?.months).toEqual(report.months.map((m) => m.done));
+    expect(promo?.streak).toBe(report.streaks.longestShippingDays);
+    expect(report.dailyDone).toHaveLength(366);
+    expect(report.dailyDone.slice(58, 62)).toEqual([0, 1, 1, 0]);
+    expect(report.dailyDone.at(-1)).toBe(1);
+  });
+
   it("discovers sparse years, ignores future rows and horizons and splits effort at midnight", () => {
     const data = rows([
       issue("h", "2019-02-01", { kind: "milestone", horizon: true }),
@@ -60,11 +78,12 @@ describe("Wrapped calendar", () => {
 
   it("uses the reader's year across New Year and keeps local runs out of replicated activity", () => {
     const at = { ...query, now: "2025-01-01T03:00:00Z", tz: "America/New_York" };
-    const data = { ...rows(ten), runs: [{ id: "old", startedAt: "2023-03-01T12:00Z", landedAt: [] }] };
+    const data = { ...rows(ten), runs: [{ id: "old", startedAt: "2023-03-01T12:00Z", endedAt: null, landedAt: [] }] };
     expect(wrappedYears([data], hub, at)).toMatchObject({ currentYear: 2024, promo: { year: 2024, state: "live" } });
     const result = wrappedReport([data], hub, at);
     expect(result.availableYears).toEqual([2024]);
     expect(result.comparison.hasPriorActivity).toBe(false);
+    expect(result.months.map((m) => m.previousDone)).toEqual(Array(12).fill(null));
     expect(result.complete).toBe(false);
     expect(() => wrappedReport([data], hub, { ...at, year: 2025 })).toThrow(/year/);
   });
@@ -75,6 +94,7 @@ describe("Wrapped calendar", () => {
       issue("3", "2024-12-31", { kind: "epic", startedAt: "2024-12-31T11:00Z" }),
     ], [attempt("3", "2024-12-31")])], hub, query);
     expect(report.period).toEqual({ from: "2024-01-01", to: "2024-12-31", days: 366, tz: "UTC", inProgress: false });
+    expect(report.months.map((m) => m.previousDone)).toEqual([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
     expect(report.comparison).toEqual({
       previousYear: 2023, from: "2023-01-01", to: "2023-12-31", hasPriorActivity: true,
       deltas: { done: -1, epicsDone: 1, bugsFixed: 0, agentHours: 2, activeDays: 1, medianCycleHours: -1 },
@@ -88,6 +108,10 @@ describe("Wrapped calendar", () => {
       expect(report.complete).toBe(false);
       expect(report.period).toMatchObject({ to: today, inProgress: true });
       expect(report.comparison).toMatchObject({ to: prior, deltas: { done: -1, medianCycleHours: null } });
+      expect(report.dailyDone).toEqual(Array(today === "2024-03-01" ? 61 : 60).fill(0));
+      expect(report.months.map((m) => m.previousDone)).toEqual(
+        Array.from({ length: 12 }, (_, i) => i + 1 === Number(prior.slice(5, 7)) ? 1 : 0),
+      );
       expect(report.months).toHaveLength(12);
       expect(report.months[11]).toMatchObject({ month: "12", done: 0, agentHours: 0, topModel: null });
     },
@@ -110,7 +134,68 @@ describe("Wrapped records and fleet", () => {
       busiestSlot: { weekday: 0, hour: 12, done: 7 }, bestDay: { date: "2024-01-08", done: 6 },
     });
     expect(result.months[0]?.byWorkspace.a).toEqual({ done: 10, agentHours: 4 });
-    expect(result.highlights.archetype.evidence).toContain("10");
+    expect(result.highlights.archetype.evidence).toBe("10 shipped across 5 shipping days");
+  });
+
+  it("inflects the number of attempts and days independently", () => {
+    const date = "2024-01-01";
+    const evidence = (data: WorkspaceRows) => wrappedReport([data], hub, query).highlights.archetype.evidence;
+    expect(evidence(rows([issue("1", date)]))).toBe("1 shipped across 1 shipping day");
+    expect(evidence(rows([], [attempt("1", date)]))).toBe("1 attempt across 1 active day");
+    expect(evidence(rows([], [attempt("1", date), attempt("2", date)]))).toBe("2 attempts across 1 active day");
+  });
+
+  it("bins the same positive uncapped lifetime ratios as estimates, with inclusive lower bounds", () => {
+    const date = "2024-02-01";
+    const effort = [1, 7200, 14400, 28800, 43200, 57600, 86400, 0];
+    const issues = effort.map((_, i) => issue(String(i), date, { estimatedSeconds: 28800 }));
+    const attempts = effort.map((effortSeconds, i) => attempt(String(i), "2023-12-31", { effortSeconds }));
+    issues.push(issue("none", date), issue("zero", date, { estimatedSeconds: 0 }), issue("prior", "2023-12-31", { estimatedSeconds: 1 }));
+    attempts.push(attempt("none", date), attempt("zero", date), attempt("prior", "2023-12-31"));
+    const report = wrappedReport([rows(issues, attempts)], hub, query);
+    expect(report.estimates.pairs.n).toBe(7);
+    expect(report.ai.calibrationBins).toEqual([
+      { label: "<0.25×", count: 1 }, { label: "0.25–0.5×", count: 1 }, { label: "0.5–1×", count: 1 },
+      { label: "1–1.5×", count: 1 }, { label: "1.5–2×", count: 1 }, { label: "2×+", count: 2 },
+    ]);
+  });
+
+  it("shows the first twelve half-open spans at peak and clips them to the report boundary", () => {
+    const date = "2024-01-01";
+    const starts = Array.from({ length: 12 }, (_, i) => attempt(String(i), date, {
+      startedAt: date + "T00:00:30Z", agent: "worker-" + i,
+    }));
+    const data = rows([issue("early", date)], [
+      ...starts, attempt("early", date, { startedAt: "2023-12-31T23:00Z", endAt: date + "T00:01Z" }),
+      attempt("ended", date, { startedAt: date + "T00:00Z", endAt: date + "T00:00:30Z" }),
+    ]);
+    const result = wrappedReport([data], hub, query);
+    expect(result.records.peakConcurrency.count).toBe(13);
+    expect(result.peakMoment).toEqual({ windowStart: "2024-01-01T00:00:00.000Z", windowMinutes: 90.5, peakMinute: 0.5 });
+    expect(result.peakLanes).toHaveLength(12);
+    expect(result.peakLanes[0]).toEqual({ workspace: "a", prefix: "A", agent: "builder", identifier: "A-early", startMinute: 0, endMinute: 1 });
+    for (const lane of result.peakLanes.slice(1)) {
+      expect(lane).toMatchObject({ agent: expect.stringMatching(/^worker-/), startMinute: 0.5, endMinute: 90.5 });
+    }
+  });
+
+  it("clips a sub-minute lane at local New Year without rounding it away", () => {
+    const data = rows([], [attempt("1", "2025-01-01", {
+      startedAt: "2025-01-01T04:59:45Z", endAt: "2025-01-01T05:00:15Z", effortSeconds: 30,
+    })]);
+    const report = wrappedReport([data], hub, { ...query, tz: "America/New_York" });
+    expect(report.peakMoment).toEqual({ windowStart: "2025-01-01T03:29:45.000Z", windowMinutes: 90.25, peakMinute: 90 });
+    expect(report.peakLanes).toMatchObject([{ startMinute: 90, endMinute: 90.25 }]);
+  });
+
+  it("reports elapsed time for the run with the most landings, ignoring longer low-volume runs", () => {
+    const startedAt = "2024-02-01T10:00Z";
+    const runs = [
+      { id: "slow", startedAt, endedAt: "2024-02-02T11:00Z", landedAt: ["2024-02-01T12:00Z"] },
+      { id: "many", startedAt, endedAt: "2024-02-01T11:10Z", landedAt: ["2024-02-01T10:10Z", "2024-02-01T11:00Z"] },
+    ];
+    const result = wrappedReport([{ ...rows([]), runs }], hub, query);
+    expect(result.autopilot).toMatchObject({ longestRunId: "many", longestRunTickets: 2, longestRunHours: 1.17 });
   });
 
   it("excludes imports from fastest and ranks marathon by capped lifetime effort then attempts", () => {
@@ -131,8 +216,27 @@ describe("Wrapped records and fleet", () => {
     const a = rows([issue("1", "2024-01-01")], [attempt("1", "2024-01-01")]);
     const b = { ...a, slug: "b", prefix: "B", attempts: [attempt("1", "2024-02-01", { effortSeconds: 3600 })] };
     const report = wrappedReport([a], workspace, { ...query, edition: "workspace" }, { hubRows: [a, b] });
-    expect(report.shareOfHub).toEqual({ doneShare: 0.5, agentHoursShare: 2 / 3, hubDone: 2, hubAgentHours: 3 });
+    expect(report.shareOfHub).toEqual({ rank: 1, of: 2, doneShare: 0.5, agentHoursShare: 2 / 3, hubDone: 2, hubAgentHours: 3 });
     expect(wrappedReport([a, b], hub, query).shareOfHub).toBeNull();
+  });
+
+  it("keeps the single-workspace share defined even for an empty year", () => {
+    const a = rows([]);
+    expect(wrappedReport([a], workspace, query, { hubRows: [a] }).shareOfHub).toEqual({
+      rank: 1, of: 1, doneShare: null, agentHoursShare: null, hubDone: 0, hubAgentHours: 0,
+    });
+  });
+
+  it("ranks active workspaces by effort, then completions, then slug", () => {
+    const date = "2024-02-01";
+    const a = rows([issue("1", date)], [attempt("1", date)]);
+    const hubRows = [
+      { ...a, slug: "z" }, a, { ...a, slug: "b", issues: [...a.issues, issue("2", date)] },
+      { ...a, slug: "c", issues: [], attempts: [...a.attempts, attempt("2", date)] },
+      { ...rows([issue("old", "2023-02-01")]), slug: "old" },
+      { ...rows([]), slug: "notes", record: { comments: [date], documents: [], files: [] } },
+    ];
+    expect(wrappedReport([a], workspace, query, { hubRows }).shareOfHub).toMatchObject({ rank: 3, of: 5 });
   });
 
   it("splits model hours across months, counts agents and separates worker and orchestrator time", () => {
@@ -147,6 +251,10 @@ describe("Wrapped records and fleet", () => {
     expect(report.ai.modelShift).toContainEqual({ month: "02", model: "second", agentHours: 2, share: 2 / 3 });
     expect(report.months[1]).toMatchObject({ agentHours: 3, topModel: "second", peakConcurrency: 2 });
     expect(report.records.peakConcurrency).toEqual({ count: 2, at: "2024-02-01T00:00:00.000Z" });
+    expect(report.peakMoment).toEqual({ windowStart: "2024-01-31T22:30:00.000Z", windowMinutes: 180, peakMinute: 90 });
+    expect(report.peakLanes).toMatchObject([
+      { agent: "builder", startMinute: 30, endMinute: 150 }, { agent: "lead", startMinute: 90, endMinute: 180 },
+    ]);
     expect(report.highlights.equivalents).toEqual({ workWeeks: 0.1, fteMonths: 0.02, outputTokenNovels: null });
   });
 
@@ -156,6 +264,9 @@ describe("Wrapped records and fleet", () => {
     expect(result.comparison.hasPriorActivity).toBe(false);
     expect(result.records).toMatchObject({ fastestTicket: null, marathonTicket: null, bestMonth: null, busiestSlot: null });
     expect(result.highlights.archetype.id).toBe("empty");
+    expect(result.peakMoment).toBeNull();
+    expect(result.peakLanes).toEqual([]);
+    expect(result.autopilot.longestRunHours).toBeNull();
     expect(result.localUsage).toBeNull();
     expect(result.roi).toBeNull();
     const partial = wrappedReport([rows([], [attempt("1", "2024-01-01", { model: null })])], hub, query);
@@ -200,8 +311,8 @@ describe("Wrapped SQLite readers", () => {
     expect(readWrappedYears(scope, query).years[0]).toMatchObject({ year: 2024, done: 1 });
     const model = readCostModel([], null);
     const result = readWrapped({ scope, hub: scope, query, model });
-    expect(result.milestones).toMatchObject({ completed: 1, criteriaVerified: 1, items: [{ identifier: "A-1", targetDate: "2024-02-01" }] });
-    expect(result.autopilot).toEqual({ runs: 1, ticketsLanded: 1, longestRunTickets: 1, longestRunId: "run" });
+    expect(result.milestones).toMatchObject({ completed: 1, criteriaVerified: 1, items: [{ identifier: "A-1", targetDate: "2024-02-01", criteriaVerified: 1, criteriaTotal: 3 }] });
+    expect(result.autopilot).toEqual({ runs: 1, ticketsLanded: 1, longestRunTickets: 1, longestRunId: "run", longestRunHours: 8784 });
     expect(result.decisions).toEqual({ gatesResolved: 1, byResolver: [{ resolver: "reviewer", count: 1 }] });
     expect(result.roi).toMatchObject({ mode: model.model.scenario.mode, currency: model.model.scenario.currency, measured: { lens: "measured" } });
     expect(result.caveats.some((c) => c.code === "default_cost_model")).toBe(true);
@@ -227,7 +338,7 @@ describe("Wrapped SQLite readers", () => {
     const roi = readRoi({ scope, hub: all, query: { ...query, from: "2024-01-01", to: "2024-12-31" }, model });
     expect(result.roi?.planned).toEqual(roi.planned);
     expect(result.roi?.measured).toEqual(roi.measured);
-    expect(result.shareOfHub).toEqual({ doneShare: 0.5, agentHoursShare: null, hubDone: 2, hubAgentHours: 0 });
+    expect(result.shareOfHub).toEqual({ rank: 1, of: 2, doneShare: 0.5, agentHoursShare: null, hubDone: 2, hubAgentHours: 0 });
     expect(result.caveats).toContainEqual({ code: "hub_incomplete", count: 1, of: 3 });
   });
 
@@ -245,7 +356,7 @@ describe("Wrapped SQLite readers", () => {
     `);
     const usage = readHubLocalUsage(db, window);
     expect(usage).toMatchObject({
-      scope: "this_computer", requestsCount: 2, totalTokens: 100120, inputTokens: 30, outputTokens: 100020,
+      scope: "this_computer", since: "2024-01-01", requestsCount: 2, totalTokens: 100120, inputTokens: 30, outputTokens: 100020,
       cacheReadTokens: 60, cacheWriteTokens: 10, reasoningTokens: 5, cacheHitRate: 0.6, recordedCost: 5, currency: "USD",
       heaviestDay: { date: "2024-12-31", totalTokens: 100000 },
       byHarness: [{ harness: "b", totalTokens: 100000 }, { harness: "a", totalTokens: 120 }],
@@ -254,8 +365,19 @@ describe("Wrapped SQLite readers", () => {
     const scope: AnalyticsScope = { kind: "hub", sources: [], refs: [] };
     const result = readWrapped({ scope, hub: scope, query: { ...query, tz: window.tz, edition: "ai" }, hubDb: db });
     expect(result.localUsage).toEqual(usage);
+    expect(result.caveats).toContainEqual({ code: "local_cost_session_snapshot", count: 1, of: null });
     expect(result.highlights.equivalents.outputTokenNovels).toBe(1);
     expect(wrappedReport([], workspace, { ...query, edition: "workspace" }, { localUsage: usage }).localUsage).toBeNull();
+  });
+
+  it("uses an earlier local session cost even when the same session has later requests", () => {
+    const db = fixture(hubSchema);
+    db.exec(`
+      INSERT INTO usage_session_costs VALUES ('a','s','host','USD','2024-02-01T03:00:00Z',2,'reported');
+      INSERT INTO usage_requests (request_key,harness,session_ref,observed_at,total_tokens,source)
+        VALUES ('1','a','s','2024-02-03T12:00Z',10,'host');
+    `);
+    expect(readHubLocalUsage(db, window)).toMatchObject({ since: "2024-01-31", requestsCount: 1, recordedCost: 2 });
   });
 
   it("reconciles overlapping sources before grouping, preserving unknowns and real zeroes", () => {
@@ -278,7 +400,14 @@ describe("Wrapped SQLite readers", () => {
     db.exec(hubSchema);
     expect(readHubLocalUsage(db, window)).toBeNull();
     db.exec(`INSERT INTO usage_session_costs VALUES
-      ('a','s','host','USD','2024-06-01T00:00:00Z',2,'reported'), ('b','t','host','EUR','2024-06-01T00:00:00Z',3,'reported')`);
-    expect(readHubLocalUsage(db, window)).toMatchObject({ recordedCost: null, currency: null, totalTokens: null, requestsCount: 0 });
+      ('a','s','host','USD','2024-06-01T00:00:00Z',2,'reported'), ('b','t','host','EUR','2024-05-01T00:00:00Z',3,'model_priced')`);
+    expect(readHubLocalUsage(db, window)).toMatchObject({
+      since: "2024-04-30", recordedCost: null, currency: null, totalTokens: null, requestsCount: 0,
+      caveats: expect.arrayContaining([
+        { code: "local_cost_mixed_currencies", count: 2, of: null },
+        { code: "local_cost_session_snapshot", count: 2, of: null },
+        { code: "local_cost_estimated", count: 1, of: null },
+      ]),
+    });
   });
 });

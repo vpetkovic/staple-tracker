@@ -80,6 +80,7 @@ export interface AnalyticsMilestone {
   readonly title: string;
   readonly completedAt: string | null;
   readonly targetDate: string | null;
+  readonly criteriaTotal: number;
   /** Timestamps of the current met marks, even for milestones still open. */
   readonly verifiedAt: readonly string[];
 }
@@ -87,6 +88,8 @@ export interface AnalyticsMilestone {
 export interface AnalyticsRun {
   readonly id: string;
   readonly startedAt: string;
+  /** The last recorded ticket time if the run has no recorded end. */
+  readonly endedAt: string | null;
   readonly landedAt: readonly string[];
 }
 
@@ -208,18 +211,20 @@ export function readWorkspaceRows(db: DatabaseSync, workspace: { slug: string; p
   const milestones = db.prepare(`
     SELECT i.identifier, i.title, m.target_date AS targetDate,
            CASE WHEN s.category = 'done' THEN i.completed_at END AS completedAt,
-           json_group_array(c.marked_at) FILTER (WHERE c.marked_at IS NOT NULL) AS marks
+           MAX(COUNT(c.position), CASE WHEN json_valid(i.acceptance_criteria)
+             THEN json_array_length(i.acceptance_criteria) ELSE 0 END) AS criteriaTotal,
+           json_group_array(c.marked_at) FILTER (WHERE c.verdict = 'met') AS marks
       FROM issues i
       LEFT JOIN workspace_statuses s ON s.id = i.status
       LEFT JOIN milestone_meta m ON m.issue_id = i.id
-      LEFT JOIN milestone_criterion_marks c ON c.milestone_id = i.id AND c.verdict = 'met'
+      LEFT JOIN milestone_criterion_marks c ON c.milestone_id = i.id
      WHERE i.kind = 'milestone' AND i.plan_rank IS NULL
      GROUP BY i.id ORDER BY i.identifier`).all() as Array<Omit<AnalyticsMilestone, "verifiedAt"> & { marks: string }>;
   const runs = db.prepare(`
-    SELECT r.id, r.started_at AS startedAt,
-           json_group_array(t.recorded_at) FILTER (WHERE t.recorded_at IS NOT NULL) AS landings
-      FROM runs r LEFT JOIN run_tickets t ON t.run_id = r.id AND t.outcome = 'done'
-     GROUP BY r.id ORDER BY r.started_at, r.id`).all() as Array<{ id: string; startedAt: string; landings: string }>;
+    SELECT r.id, r.started_at AS startedAt, COALESCE(r.ended_at, MAX(t.recorded_at)) AS endedAt,
+           json_group_array(t.recorded_at) FILTER (WHERE t.outcome = 'done' AND t.recorded_at IS NOT NULL) AS landings
+      FROM runs r LEFT JOIN run_tickets t ON t.run_id = r.id
+     GROUP BY r.id ORDER BY r.started_at, r.id`).all() as Array<Omit<AnalyticsRun, "landedAt"> & { landings: string }>;
   const gates = db.prepare(`
     SELECT gate_resolved_at AS resolvedAt, gate_resolved_by AS resolver
       FROM issues WHERE gate_resolved_at IS NOT NULL ORDER BY gate_resolved_at, id`).all() as Array<{ resolvedAt: string; resolver: string | null }>;

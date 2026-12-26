@@ -6,7 +6,7 @@ import type {
 } from "./contract.js";
 import { eachDate, isDateKey, nextDate, Zone } from "./local-time.js";
 import {
-  ANALYTICS_DEFINITIONS, attemptsFor, attemptTiming, cappedWithin, computeWindow, indexScope, round2, seriesOf, windowOf, type AnalyticsQuery,
+  ANALYTICS_DEFINITIONS, attemptsFor, attemptTiming, cappedWithin, computeWindow, indexScope, round2, runsWithin, seriesOf, windowOf, type AnalyticsQuery,
 } from "./metrics.js";
 import type { WorkspaceRows } from "./rows.js";
 
@@ -49,34 +49,50 @@ export function wrappedPeriod(query: WrappedQuery) {
   };
 }
 
+/** Replicated events other than attempts, shared by year discovery and workspace ranking. */
+function visitActivity(ws: WorkspaceRows, see: (instant: string, shipped?: boolean) => void) {
+  for (const issue of ws.issues) {
+    if (issue.horizon) continue;
+    see(issue.createdAt);
+    if (issue.cancelledAt) see(issue.cancelledAt);
+    if (issue.completedAt) see(issue.completedAt, issue.category === "done" && issue.kind !== "milestone");
+  }
+  ws.record?.comments.forEach((at) => see(at));
+  ws.record?.documents.forEach((doc) => see(doc.createdAt));
+  ws.record?.files.forEach((file) => see(file.createdAt));
+  ws.gates?.forEach((gate) => see(gate.resolvedAt));
+  ws.milestones?.forEach((m) => {
+    if (m.completedAt) see(m.completedAt);
+    m.verifiedAt.forEach((at) => see(at));
+  });
+}
+
 /** Sparse activity index. Do not generate years between unrelated events, or let
  * machine-local usage and autopilot runs change the calendar on another device. */
-function activityOf(rows: readonly WorkspaceRows[], attempts: readonly AttemptTiming[], zone: Zone, today: string) {
+function activityOf(
+  rows: readonly WorkspaceRows[], attempts: readonly (AttemptTiming & { workspace: string })[],
+  zone: Zone, today: string, promoYear: number | null = null,
+) {
   const days = new Set<string>();
   const active = new Set<string>();
   const done = new Map<number, number>();
-  function see(instant: string | null) {
-    if (!instant) return;
-    const day = zone.dateOf(instant);
-    if (day > today) return;
+  const doneByDay = new Map<string, number>();
+  const promoWorkspaces = new Set<string>();
+  function record(day: string, slug: string) {
     days.add(day);
-    return yearOf(day);
+    const year = yearOf(day);
+    if (year === promoYear) promoWorkspaces.add(slug);
+    return year;
   }
   for (const ws of rows) {
-    for (const issue of ws.issues) {
-      if (issue.horizon) continue;
-      see(issue.createdAt);
-      see(issue.cancelledAt);
-      const year = see(issue.completedAt);
-      if (year && issue.category === "done" && issue.kind !== "milestone") done.set(year, (done.get(year) ?? 0) + 1);
-    }
-    ws.record?.comments.forEach(see);
-    ws.record?.documents.forEach((doc) => see(doc.createdAt));
-    ws.record?.files.forEach((file) => see(file.createdAt));
-    ws.gates?.forEach((gate) => see(gate.resolvedAt));
-    ws.milestones?.forEach((m) => {
-      see(m.completedAt);
-      m.verifiedAt.forEach(see);
+    visitActivity(ws, (instant, shipped) => {
+      const day = zone.dateOf(instant);
+      if (day > today) return;
+      const year = record(day, ws.slug);
+      if (shipped) {
+        done.set(year, (done.get(year) ?? 0) + 1);
+        if (year === promoYear) doneByDay.set(day, (doneByDay.get(day) ?? 0) + 1);
+      }
     });
   }
   for (const attempt of attempts) {
@@ -84,11 +100,11 @@ function activityOf(rows: readonly WorkspaceRows[], attempts: readonly AttemptTi
     const last = zone.dateOf(Math.max(attempt.startMs, attempt.endMs - 1));
     for (const day of eachDate(first, last > today ? today : last)) {
       active.add(day);
-      days.add(day);
+      record(day, attempt.workspace);
     }
   }
   const years = [...new Set([...days].map(yearOf))].sort((a, b) => b - a);
-  return { years, days, active, done };
+  return { years, days, active, done, doneByDay, promoWorkspaces };
 }
 
 function secondsIn(attempts: readonly AttemptTiming[], from: number, to: number) {
@@ -99,8 +115,10 @@ export function wrappedYears(rows: readonly WorkspaceRows[], scopeInfo: ScopeInf
   const zone = Zone.of(query.tz);
   const today = zone.dateOf(query.now);
   const currentYear = yearOf(today);
-  const attempts = rows.flatMap((ws) => ws.attempts.map(attemptTiming));
-  const activity = activityOf(rows, attempts, zone, today);
+  const md = today.slice(5);
+  const target = md >= "12-15" ? currentYear : md <= "01-31" ? currentYear - 1 : null;
+  const attempts = rows.flatMap((ws) => ws.attempts.map((a) => ({ ...attemptTiming(a), workspace: ws.slug })));
+  const activity = activityOf(rows, attempts, zone, today, target);
   const years = activity.years.map((year): WrappedYearSummary => {
     const from = start(year);
     const to = end(year, today);
@@ -109,36 +127,52 @@ export function wrappedYears(rows: readonly WorkspaceRows[], scopeInfo: ScopeInf
     const seconds = secondsIn(attempts, zone.startOf(from), zone.startOf(nextDate(to)));
     return { year, complete: year < currentYear, from, to, done, activeDays, agentHours: round2(seconds / 3600), promoEligible: done >= 10 || activeDays >= 5 };
   });
-  const md = today.slice(5);
-  const target = md >= "12-15" ? currentYear : md <= "01-31" ? currentYear - 1 : null;
-  const promo = years.find((row) => row.year === target && row.promoEligible);
-  return {
-    asOf: query.now, scope: scopeInfo, currentYear, years,
-    promo: promo ? { ...promo, state: promo.complete ? "complete" : "live" } : null,
-  };
+  const eligible = years.find((row) => row.year === target && row.promoEligible);
+  let promo: WrappedYearsResponse["promo"] = null;
+  if (eligible) {
+    const days = eachDate(eligible.from, eligible.to);
+    const counts = days.map((day) => activity.doneByDay.get(day) ?? 0);
+    promo = {
+      ...eligible, state: eligible.complete ? "complete" : "live",
+      months: monthlyDone(days, counts),
+      streak: longest(days, counts.map((count) => count > 0)).days,
+      workspacesActive: activity.promoWorkspaces.size,
+    };
+  }
+  return { asOf: query.now, scope: scopeInfo, currentYear, years, promo };
+}
+
+function monthlyDone(days: readonly string[], counts: readonly number[]) {
+  const months = Array<number>(12).fill(0);
+  for (const [i, day] of days.entries()) {
+    const month = Number(day.slice(5, 7)) - 1;
+    months[month] = months[month]! + counts[i]!;
+  }
+  return months;
+}
+
+function longest(days: readonly string[], matches: readonly boolean[]) {
+  let length = 0;
+  let best = 0;
+  let span = null;
+  for (const [i, match] of matches.entries()) {
+    length = match ? length + 1 : 0;
+    if (length > best) {
+      best = length;
+      span = { from: days[i - best + 1]!, to: days[i]! };
+    }
+  }
+  return { days: best, span };
 }
 
 function streaks(window: Window, figures: Figures): WrappedReport["streaks"] {
   const shipping = figures.daily.map((day) => day.done > 0);
   const active = figures.daily.map((day) => day.ranBy.size > 0);
-  function longest(matches: boolean[]) {
-    let length = 0;
-    let best = 0;
-    let span = null;
-    for (const [i, match] of matches.entries()) {
-      length = match ? length + 1 : 0;
-      if (length > best) {
-        best = length;
-        span = { from: window.days[i - best + 1]!, to: window.days[i]! };
-      }
-    }
-    return { days: best, span };
-  }
   const first = shipping.indexOf(true);
   const last = shipping.lastIndexOf(true);
-  const gap = longest(shipping.map((shipped, i) => !shipped && i > first && i < last));
-  const agent = longest(active);
-  const shipped = longest(shipping);
+  const gap = longest(window.days, shipping.map((shipped, i) => !shipped && i > first && i < last));
+  const agent = longest(window.days, active);
+  const shipped = longest(window.days, shipping);
   return {
     longestShippingDays: shipped.days, longestShippingSpan: shipped.span,
     longestActiveAgentDays: agent.days, longestActiveAgentSpan: agent.span,
@@ -148,14 +182,22 @@ function streaks(window: Window, figures: Figures): WrappedReport["streaks"] {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function fleet(window: Window, figures: Figures): Pick<WrappedReport, "months" | "ai"> {
+function calibrationBins(ratios: readonly number[]) {
+  const limits = [0.25, 0.5, 1, 1.5, 2, Infinity];
+  const bins = ["<0.25×", "0.25–0.5×", "0.5–1×", "1–1.5×", "1.5–2×", "2×+"].map((label) => ({ label, count: 0 }));
+  for (const ratio of ratios) bins[limits.findIndex((limit) => ratio < limit)]!.count++;
+  return bins;
+}
+
+function fleet(window: Window, figures: Figures, previous: readonly number[] | null): Pick<WrappedReport, "months" | "ai"> {
   const { capacity } = figures.report;
   const series = seriesOf(window, figures.daily, "month");
   const modelShift: WrappedModelShiftPoint[] = [];
   const months = MONTHS.map((label, index): WrappedMonth => {
     const month = String(index + 1).padStart(2, "0");
     const point = series[index];
-    if (!point) return { month, label, done: 0, created: 0, agentHours: 0, peakConcurrency: 0, byWorkspace: {}, topModel: null };
+    const previousDone = previous?.[index] ?? null;
+    if (!point) return { month, label, previousDone, done: 0, created: 0, agentHours: 0, peakConcurrency: 0, byWorkspace: {}, topModel: null };
     const from = window.edges[window.days.indexOf(point.start)]!;
     const to = window.edges[window.days.indexOf(point.end) + 1]!;
     const models = new Map<string | null, number>();
@@ -169,7 +211,7 @@ function fleet(window: Window, figures: Figures): Pick<WrappedReport, "months" |
     const ranked = [...models].sort(([a, x], [b, y]) => y - x || String(a).localeCompare(String(b)));
     for (const [model, seconds] of ranked) modelShift.push({ month, model, agentHours: round2(seconds / 3600), share: seconds / total });
     const { done, created, agentHours, peakConcurrency, byWorkspace } = point;
-    return { month, label, done, created, agentHours, peakConcurrency, byWorkspace, topModel: ranked.find(([model]) => model !== null)?.[0] ?? null };
+    return { month, label, previousDone, done, created, agentHours, peakConcurrency, byWorkspace, topModel: ranked.find(([model]) => model !== null)?.[0] ?? null };
   });
 
   let workerSeconds = 0;
@@ -187,11 +229,32 @@ function fleet(window: Window, figures: Figures): Pick<WrappedReport, "months" |
     months,
     ai: {
       workerHours: round2(workerSeconds / 3600), orchestrationHours: capacity.orchestrationHours,
-      modelShift, distinctAgents: capacity.agents,
+      modelShift, distinctAgents: capacity.agents, calibrationBins: calibrationBins(figures.estimateRatios),
       topModels: capacity.byModel.filter((m) => m.model !== null).sort((a, b) => b.agentHours - a.agentHours || b.attempts - a.attempts),
       harnesses: [...harnesses].map(([harness, row]) => ({ harness, attempts: row.attempts, agentHours: round2(row.seconds / 3600) }))
         .sort((a, b) => b.agentHours - a.agentHours || b.attempts - a.attempts || a.harness.localeCompare(b.harness)),
     },
+  };
+}
+
+function peakLanes(scope: Scope, window: Window, figures: Figures): Pick<WrappedReport, "peakMoment" | "peakLanes"> {
+  const { at, count } = figures.report.capacity.peakConcurrency;
+  if (at === null || count === 0) return { peakMoment: null, peakLanes: [] };
+  const peak = Date.parse(at);
+  const start = Math.max(window.startMs, peak - 90 * 60_000);
+  const end = Math.min(window.endMs, peak + 90 * 60_000);
+  const minute = (ms: number) => (Math.min(end, Math.max(start, ms)) - start) / 60_000;
+  const lanes = figures.running
+    .filter((a) => a.startMs <= peak && peak < a.endMs)
+    .sort((a, b) => a.startMs - b.startMs || a.workspace.localeCompare(b.workspace) || a.id.localeCompare(b.id))
+    .slice(0, 12)
+    .map((a) => ({
+      workspace: a.workspace, prefix: scope.prefixes.get(a.workspace)!, agent: a.agent, identifier: a.issue?.identifier ?? a.issueId,
+      startMinute: minute(a.startMs), endMinute: minute(a.endMs),
+    }));
+  return {
+    peakMoment: { windowStart: new Date(start).toISOString(), windowMinutes: minute(end), peakMinute: minute(peak) },
+    peakLanes: lanes,
   };
 }
 
@@ -246,13 +309,17 @@ function outcomes(rows: readonly WorkspaceRows[], window: Window, zone: Zone): P
   let ticketsLanded = 0;
   let longestRunTickets = 0;
   let longestRunId: string | null = null;
+  let longestRunHours: number | null = null;
   for (const ws of rows) {
     for (const milestone of ws.milestones ?? []) {
       const verified = milestone.verifiedAt.filter(inside).length;
       criteriaVerified += verified;
       const { completedAt, identifier, targetDate, title } = milestone;
       if (completedAt && inside(completedAt)) {
-        items.push({ workspace: ws.slug, identifier, title, targetDate, completedOn: zone.dateOf(completedAt), criteriaVerified: verified });
+        items.push({
+          workspace: ws.slug, identifier, title, targetDate, completedOn: zone.dateOf(completedAt),
+          criteriaTotal: milestone.criteriaTotal, criteriaVerified: verified,
+        });
       }
     }
     for (const gate of ws.gates ?? []) {
@@ -268,6 +335,8 @@ function outcomes(rows: readonly WorkspaceRows[], window: Window, zone: Zone): P
       if (landed > longestRunTickets) {
         longestRunTickets = landed;
         longestRunId = run.id;
+        const elapsed = run.endedAt ? Date.parse(run.endedAt) - Date.parse(run.startedAt) : NaN;
+        longestRunHours = elapsed >= 0 ? round2(elapsed / 3_600_000) : null;
       }
     }
   }
@@ -276,9 +345,13 @@ function outcomes(rows: readonly WorkspaceRows[], window: Window, zone: Zone): P
     .sort((a, b) => b.count - a.count || a.resolver.localeCompare(b.resolver));
   return {
     milestones: { completed: items.length, criteriaVerified, items },
-    autopilot: { runs, ticketsLanded, longestRunTickets, longestRunId },
+    autopilot: { runs, ticketsLanded, longestRunTickets, longestRunId, longestRunHours },
     decisions: { gatesResolved, byResolver },
   };
+}
+
+function plural(count: number, noun: string) {
+  return count + " " + noun + (count === 1 ? "" : "s");
 }
 
 function archetype(figures: Figures, edition: WrappedEdition): WrappedReport["highlights"]["archetype"] {
@@ -291,23 +364,35 @@ function archetype(figures: Figures, edition: WrappedEdition): WrappedReport["hi
     return { id: "night", title: "Night owl", summary: "At least half of your tickets shipped at night.", evidence: `${rhythm.night} of ${done} shipped between 22:00 and 06:00` };
   }
   if (done > 0) {
-    return { id: "shipper", title: "Shipper", summary: "You finished tickets this year.", evidence: `${done} shipped across ${delivery.daysWithDone} shipping days` };
+    return { id: "shipper", title: "Shipper", summary: "You finished tickets this year.", evidence: `${done} shipped across ${plural(delivery.daysWithDone, "shipping day")}` };
   }
   if (capacity.attempts > 0) {
-    return { id: "builder", title: "Builder", summary: "Agents worked on tickets this year.", evidence: `${capacity.attempts} attempts across ${capacity.activeDays} active days` };
+    return { id: "builder", title: "Builder", summary: "Agents worked on tickets this year.", evidence: `${plural(capacity.attempts, "attempt")} across ${plural(capacity.activeDays, "active day")}` };
   }
   return { id: "empty", title: "No shipping pattern", summary: "There is too little activity to identify a pattern.", evidence: "0 tickets shipped and 0 attempts" };
 }
 
 function shareOfHub(scope: Scope, window: Window, done: number, hubRows: readonly WorkspaceRows[]): WrappedReport["shareOfHub"] {
-  const hubDone = hubRows.flatMap((ws) => ws.issues).filter((i) => {
-    if (i.kind === "milestone" || i.category !== "done" || !i.completedAt) return false;
-    const at = Date.parse(i.completedAt);
-    return at >= window.startMs && at < window.endMs;
-  }).length;
-  const seconds = secondsIn(hubRows.flatMap((ws) => ws.attempts.map(attemptTiming)), window.startMs, window.endMs);
+  const ranked = hubRows.map((ws) => {
+    let active = false;
+    let done = 0;
+    visitActivity(ws, (instant, shipped) => {
+      const at = Date.parse(instant);
+      if (at >= window.startMs && at < window.endMs) {
+        active = true;
+        if (shipped) done++;
+      }
+    });
+    const attempts = ws.attempts.map(attemptTiming);
+    active ||= attempts.some((a) => runsWithin(a, window.startMs, window.endMs));
+    return { slug: ws.slug, done, active, seconds: secondsIn(attempts, window.startMs, window.endMs) };
+  }).filter((ws) => ws.active).sort((a, b) => b.seconds - a.seconds || b.done - a.done || a.slug.localeCompare(b.slug));
+  const hubDone = ranked.reduce((sum, ws) => sum + ws.done, 0);
+  const seconds = ranked.reduce((sum, ws) => sum + ws.seconds, 0);
+  const of = Math.max(1, ranked.length);
+  const index = ranked.findIndex((ws) => ws.slug === scope.slugs[0]);
   return {
-    hubDone, hubAgentHours: round2(seconds / 3600),
+    rank: index < 0 ? of : index + 1, of, hubDone, hubAgentHours: round2(seconds / 3600),
     doneShare: hubDone ? done / hubDone : null,
     agentHoursShare: seconds ? secondsIn(scope.attempts, window.startMs, window.endMs) / seconds : null,
   };
@@ -325,7 +410,9 @@ export function wrappedReport(rows: readonly WorkspaceRows[], scopeInfo: ScopeIn
   const prior = computeWindow(scope, priorWindow, zone);
   const { capacity, headline } = current.report;
   const previous = prior.headline;
-  const { months, ai } = fleet(window, current);
+  const hasPriorActivity = priorWindow.days.some((day) => activity.days.has(day));
+  const previousDone = hasPriorActivity ? monthlyDone(priorWindow.days, prior.daily.map((day) => day.done)) : null;
+  const { months, ai } = fleet(window, current, previousDone);
   const sections = outcomes(rows, window, zone);
   const localUsage = scopeInfo.kind === "hub" ? extras.localUsage ?? null : null;
   const roi = extras.roi;
@@ -345,7 +432,7 @@ export function wrappedReport(rows: readonly WorkspaceRows[], scopeInfo: ScopeIn
     availableYears: activity.years,
     comparison: {
       previousYear: year - 1, from: previousFrom, to: previousTo,
-      hasPriorActivity: priorWindow.days.some((day) => activity.days.has(day)),
+      hasPriorActivity,
       deltas: {
         done: headline.done - previous.done, epicsDone: headline.epicsDone - previous.epicsDone, bugsFixed: headline.bugsFixed - previous.bugsFixed,
         agentHours: round2(headline.agentHours - previous.agentHours), activeDays: capacity.activeDays - prior.report.capacity.activeDays,
@@ -354,6 +441,7 @@ export function wrappedReport(rows: readonly WorkspaceRows[], scopeInfo: ScopeIn
     },
     shareOfHub: scopeInfo.kind === "workspace" && extras.hubRows ? shareOfHub(scope, window, headline.done, extras.hubRows) : null,
     ...current.report, ...sections, months, ai,
+    dailyDone: current.daily.map((day) => day.done), ...peakLanes(scope, window, current),
     streaks: streaks(window, current), records: records(scope, zone, current, months),
     highlights: {
       equivalents: {

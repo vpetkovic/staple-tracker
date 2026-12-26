@@ -38,6 +38,7 @@ export function readHubLocalUsage(
   const zone = Zone.of(window.tz);
   const from = new Date(zone.startOf(window.from)).toISOString();
   const until = new Date(zone.startOf(nextDate(window.to))).toISOString();
+  let earliest = until;
   const snapshots = hubDb.prepare(`
     SELECT harness, session_ref AS sessionRef, source, currency, observed_at AS observedAt,
            cost_amount AS costAmount, cost_provenance AS costProvenance
@@ -45,6 +46,7 @@ export function readHubLocalUsage(
   const sessionCosts = new Map<string, UsageSessionCost[]>();
   const key = (row: UsageRequest | UsageSessionCost) => row.harness + "\0" + row.sessionRef;
   for (const row of snapshots) {
+    if (row.observedAt < earliest) earliest = row.observedAt;
     const costs = sessionCosts.get(key(row)) ?? [];
     costs.push(row);
     sessionCosts.set(key(row), costs);
@@ -83,6 +85,7 @@ export function readHubLocalUsage(
      ORDER BY harness, session_ref, observed_at, request_key`).iterate(from, until);
   let session: UsageRequest[] = [];
   for (const row of requests as unknown as Iterable<UsageRequest>) {
+    if (row.observedAt < earliest) earliest = row.observedAt;
     if (session.length && key(session[0]!) !== key(row)) {
       consume(session);
       session = [];
@@ -106,7 +109,7 @@ export function readHubLocalUsage(
   const input = (counts.inputTokens ?? 0) + (counts.cacheReadTokens ?? 0) + (counts.cacheWriteTokens ?? 0);
   const best = ranked(byDay)[0];
   return {
-    scope: "this_computer", requestsCount, totalTokens: tokens, ...counts,
+    scope: "this_computer", since: zone.dateOf(earliest), requestsCount, totalTokens: tokens, ...counts,
     cacheHitRate: input && counts.cacheReadTokens !== null && counts.inputTokens !== null ? counts.cacheReadTokens / input : null,
     currency, recordedCost: currency === null ? null : prices.reduce((sum, row) => sum + row.amount, 0),
     heaviestDay: best && best[1].totalTokens !== null ? { date: best[0], totalTokens: best[1].totalTokens } : null,
