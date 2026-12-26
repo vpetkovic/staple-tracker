@@ -165,6 +165,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
     { kind: "silent", why: PROCESS, ask: () => ["flow", "show", right.flow, "--json"] },
     { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => ["flow", "show", right.ticket, "--json"] },
   ],
+  "flow gates": { kind: "silent", why: "what one ticket still needs to leave its stage, read from its own records", ask: () => ["flow", "gates", right.ticket, "--json"] },
   "flow versions": { kind: "silent", why: PROCESS, ask: () => ["flow", "versions", right.flow, "--json"] },
   "flow moves": { kind: "silent", why: STARTED, ask: () => ["flow", "moves", right.flow, "--json"] },
   "flow diff": { kind: "silent", why: PROCESS, ask: () => ["flow", "diff", right.flow, "1", "current", "--json"] },
@@ -508,6 +509,8 @@ beforeAll(async () => {
   const horizon = plan.view().horizons[0]!;
   const parent = store.createIssue({ title: "Parent", kind: "epic", estimatedSeconds: 7200 });
   const ticket = store.createIssue({ title: "Right", parent: parent.id, status: "todo", estimatedSeconds: 3600, acceptanceCriteria: ["Works", "Documented"] });
+  // In effect before the claim, so the ticket is on it.
+  const flow = publishedFlow("Right flow", "workspace");
   store.checkoutIssue(ticket.id, CONTRACT_AGENT);
   store.putDocument(ticket.id, "notes", "Notes.", { author: CONTRACT_AGENT });
   store.addComment(ticket.id, "A comment.", CONTRACT_AGENT);
@@ -519,7 +522,6 @@ beforeAll(async () => {
   const toBuild = plan.capture({ title: "Right plan", maturity: "shaped", plan: READY_PLAN }, VP, PERSON);
   const milestone = (store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string; identifier: string } }).milestone;
   store.milestones().addMember(milestone.id, parent.id, {}, CONTRACT_AGENT);
-  const flow = publishedFlow("Right flow", "workspace");
   right = {
     flow,
     parent: parent.identifier,
