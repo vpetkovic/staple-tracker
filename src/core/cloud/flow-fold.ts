@@ -31,6 +31,9 @@ export const FLOW_MUTABLE: Readonly<Record<string, readonly string[]>> = {
   flowProposal: ["decision", "updatedAt"],
 };
 
+/** The entities whose first create stands, whatever a second one says. */
+const FIRST_STANDS: ReadonlySet<string> = new Set(["flowPublication", "flowStage", "flowRecord"]);
+
 /** Where one publication of a version stands among publications of the same text: the least is kept. */
 const publication = (version: Payload): string =>
   JSON.stringify([version.publishedAt, version.number, version.author, version.note]);
@@ -42,13 +45,13 @@ export function publishedEarlier(version: Payload, held: Payload): boolean {
 
 /**
  * What an operation adds to the state folded so far, where flows have a rule for it: nothing, when
- * it is a second create of a stage entry or a record, or a later publication of a version already
- * held; and of an update of a flow or a proposal, only what an update may change.
+ * it is a second create of a publication, a stage entry or a record, or a later publication of a
+ * version already held; and of an update of a flow or a proposal, only what an update may change.
  */
 export function settleFlowPayload(entity: string, verb: string, state: Payload, payload: Record<string, unknown>): Record<string, unknown> {
   if (entity === "issue") return keepFlowVersion(state.flowStateVersion, payload);
   if (verb === "update" && FLOW_MUTABLE[entity]) return Object.fromEntries(Object.entries(payload).filter(([key]) => FLOW_MUTABLE[entity]!.includes(key)));
-  if (entity !== "flowVersion" && entity !== "flowStage" && entity !== "flowRecord") return payload;
+  if (entity !== "flowVersion" && !FIRST_STANDS.has(entity)) return payload;
   if (Object.keys(state).length === 0) return payload;
   return entity === "flowVersion" && publishedEarlier(payload, state) ? payload : {};
 }

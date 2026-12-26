@@ -48,6 +48,17 @@ export function scalarOf(source: string): string | number | boolean | null | und
   return source.startsWith("{") || source.startsWith("[") ? undefined : JSON.parse(source);
 }
 
+/** The same JSON on indented lines, every scalar spelled as it was. To read and to compare, never to store. */
+export function indentedJson(source: string, indent = ""): string {
+  const deeper = `${indent}  `;
+  const members = membersOf(source);
+  const lines = members ? [...members].map(([key, value]) => `${JSON.stringify(key)}: ${indentedJson(value, deeper)}`)
+    : itemsOf(source)?.map((item) => indentedJson(item, deeper));
+  if (!lines) return source;
+  const [open, close] = members ? "{}" : "[]";
+  return lines.length ? `${open}\n${lines.map((line) => deeper + line).join(",\n")}\n${indent}${close}` : `${open}${close}`;
+}
+
 /** The comma-separated parts directly inside an object or array. */
 function segments(source: string): string[] {
   const inner = source.slice(1, -1);

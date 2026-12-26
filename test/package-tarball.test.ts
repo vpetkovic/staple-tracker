@@ -479,7 +479,8 @@ describe("the installed binary, run from outside this repository", () => {
     // Taking back a mistaken comment added retract_comment and the app-only restore_comment (122).
     // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view (125).
     // Taking a document back added revert_document, retract_document and restore_document (128).
-      expect(tools).toHaveLength(128);
+    // Agent flows added flow_read and flow_write (130).
+      expect(tools).toHaveLength(130);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

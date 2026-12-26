@@ -99,7 +99,7 @@ import { migration as m040 } from "./040-flows.js";
  * pin and verification log, one row per create-only `verdict` entity (protocol 6), and one nullable
  * `milestone_criterion_marks` column, the revisions a mark was judged against, riding the mark's `criterion<n>` field.
  * 039 (retraction) follows: columns on `comments`, `document_revisions` and `issues` that ride those entities as fields.
- * 040 (flows) follows: `flows`, `flow_versions`, `flow_proposals`, `flow_stage_entries` and `flow_records`, the five flow
+ * 040 (flows) follows: `flows`, `flow_versions`, `flow_publications`, `flow_proposals`, `flow_stage_entries` and `flow_records`, the six flow
  * entities (protocol 7), and seven nullable `issues` columns, a ticket's place in its flow, that ride the `issue` entity as fields.
  */
 export const WORKSPACE_TARGET: MigrationTarget = {

@@ -187,6 +187,10 @@ describe("the queue policy is the same object on every surface", () => {
       "queue.followUpRunCap = 3  (default)",
       "queue.followUpUrgentAttention = true  (default)",
       "queue.followUpStaleDays = 14  (default)",
+      "flows.default = staple-default  (default)",
+      "flows.byKind = {}  (default)",
+      "flows.publishers = []  (default)",
+      "flows.agentProposals = true  (default)",
       // The Analytics cost model (STA-575) is structured, so each part prints as JSON.
       ...(["roles", "roleMapping", "scenario", "solo", "company"] as const).map((part) => `analytics.${part} = ${JSON.stringify(DEFAULT_COST_MODEL[part])}  (default)`),
       'plan.discoveryPaths = ["*.md","plans/**"]  (default)',

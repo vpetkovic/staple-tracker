@@ -130,7 +130,7 @@ describe("a server started with no workspace in reach", () => {
     await client?.close();
   });
 
-  it("still connects and still lists all 128 tools", async () => {
+  it("still connects and still lists all 130 tools", async () => {
     const { tools } = await client.listTools();
     // The inventory does not shrink when there is nowhere to write: a harness
     // configured before the user ever ran `init` sees the full tool set.
@@ -168,7 +168,8 @@ describe("a server started with no workspace in reach", () => {
     // Taking back a mistaken comment added retract_comment and the app-only restore_comment (122).
     // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view (125).
     // Taking a document back added revert_document, retract_document and restore_document (128).
-    expect(tools).toHaveLength(128);
+    // Agent flows added flow_read and flow_write (130).
+    expect(tools).toHaveLength(130);
   });
 
   it("pins the not_found guidance a read tool returns instead of an empty result", async () => {
