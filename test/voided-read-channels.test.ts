@@ -460,7 +460,7 @@ function valuesOf(answer: string): unknown[] {
  * that is right recorded, which stays its history when the ticket a finding was filed as is voided.
  * Everything else an answer counts, how many it lists included, is one of its figures.
  */
-const NO_FIGURE = /^(seq|.*Seq|cursor|rank|pid|port|size|bytes|.*Version|version|revision|.*Revision|.*Seconds|.*Ms|wall|available.*|changes|changed|unchanged|flowRecords|.*At|asOf|now|events|latest.*|fingerprint|snapshot|.*Id|id)$/;
+const NO_FIGURE = /^(seq|.*Seq|cursor|rank|pid|port|size|bytes|.*Version|version|revision|.*Revision|.*Seconds|.*Ms|wall|available.*|changes|changed|unchanged|flowRecords|reviewIds|.*At|asOf|now|events|latest.*|fingerprint|snapshot|.*Id|id)$/;
 function figures(answer: string): Record<string, number> {
   const out: Record<string, number> = {};
   const walk = (value: unknown, path: string): void => {
