@@ -481,9 +481,11 @@ describe("the installed binary, run from outside this repository", () => {
     // Taking back a mistaken comment added retract_comment and the app-only restore_comment (122).
     // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view (125).
     // Taking a document back added revert_document, retract_document and restore_document (128).
-    // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (130).
-    // Taking an actor's work back added retract_actor and retract_actor_from_view (132).
-      expect(tools).toHaveLength(132);
+    // Agent flows added flow_read and flow_write (130).
+    // Reviews, checks and findings added record_flow_evidence (131).
+    // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (133).
+    // Taking an actor's work back added retract_actor and retract_actor_from_view (135).
+      expect(tools).toHaveLength(135);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

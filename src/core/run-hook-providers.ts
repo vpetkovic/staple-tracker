@@ -44,6 +44,15 @@ export interface HookProvider {
   /** Other names the CLI has exported the same id under. Two that disagree name no session. */
   sessionEnvAliases?: readonly string[];
   /**
+   * The variable documented to hold one id for a root agent and every sub-agent under it, where
+   * {@link sessionEnv} is each one's own. It settles who wrote a record on its own
+   * (`sessionIndependence`). A CLI without one can give an agent and its tools different ids, so
+   * there the program they run under counts too.
+   */
+  rootSessionEnv?: string;
+  /** Other names its program runs under besides `name`: an executable, or the npm package it starts from. */
+  processNames?: readonly string[];
+  /**
    * Set where {@link userRoot} existing does not prove the CLI is installed: the executable
    * that does. Other tools write to `~/.gemini` (Antigravity, shared agent profiles).
    */
@@ -83,6 +92,17 @@ function envValue(env: NodeJS.ProcessEnv, key: string | null): string | null {
 export function sessionIdsFromEnv(provider: Pick<HookProvider, "sessionEnv" | "sessionEnvAliases">, env: NodeJS.ProcessEnv): string[] {
   const names = [provider.sessionEnv, ...(provider.sessionEnvAliases ?? [])];
   return [...new Set(names.map((name) => envValue(env, name)).filter((id): id is string => id !== null))];
+}
+
+/** The same, naming the session a sub-agent and the agent that started it share, where the CLI says which it is. */
+export function rootSessionIdsFromEnv(provider: Pick<HookProvider, "sessionEnv" | "sessionEnvAliases" | "rootSessionEnv">, env: NodeJS.ProcessEnv): string[] {
+  const root = envValue(env, provider.rootSessionEnv ?? null);
+  return root === null ? sessionIdsFromEnv(provider, env) : [root];
+}
+
+/** Whether the session {@link rootSessionIdsFromEnv} reads for a harness is one its sub-agents share. */
+export function sharesSession(harness: string, env: NodeJS.ProcessEnv): boolean {
+  return envValue(env, providerByHarness(harness)?.rootSessionEnv ?? null) !== null;
 }
 
 /** The one session id `env` carries for a provider, or null. */
@@ -201,6 +221,7 @@ const claude: HookProvider = {
   command: "claude-stop",
   event: "Stop",
   sessionEnv: "CLAUDE_CODE_SESSION_ID",
+  processNames: ["claude-code", "claude-agent-sdk"],
   // Claude Code exports its id to hooks as well, so one that differs is another session's.
   assistDelivery: (payload, event, env) =>
     claudeShapedDelivery(payload, event) && [null, event.session].includes(envValue(env, "CLAUDE_CODE_SESSION_ID")),
@@ -235,6 +256,8 @@ const codex: HookProvider = {
   event: "Stop",
   sessionEnv: "CODEX_THREAD_ID",
   sessionEnvAliases: ["CODEX_SESSION_ID"],
+  // The thread id is each thread's own; a root thread and all its descendants share this one.
+  rootSessionEnv: "CODEX_SESSION_ID",
   assistDelivery: claudeShapedDelivery,
   parse: claudeShapedParse("Stop", "CODEX_THREAD_ID", ["CODEX_SESSION_ID"]),
   render: claudeShapedRender(true),
@@ -265,6 +288,7 @@ const gemini: HookProvider = {
   command: "gemini-stop",
   event: "AfterAgent",
   sessionEnv: "GEMINI_SESSION_ID",
+  processNames: ["gemini-cli"],
   executable: "gemini",
   assistDelivery: null,
   parse: claudeShapedParse("AfterAgent", "GEMINI_SESSION_ID"),
@@ -300,6 +324,7 @@ const cursor: HookProvider = {
   command: "cursor-stop",
   event: "stop",
   sessionEnv: null,
+  processNames: ["cursor-agent"],
   assistDelivery: null,
   parse(payload) {
     const name = stringField(payload, "hook_event_name");
@@ -409,6 +434,7 @@ const qwen: HookProvider = {
   command: "qwen-stop",
   event: "Stop",
   sessionEnv: null,
+  processNames: ["qwen-code"],
   assistDelivery: null,
   parse: claudeShapedParse("Stop", null),
   render: claudeShapedRender(false),

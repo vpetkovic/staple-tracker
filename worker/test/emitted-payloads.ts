@@ -245,6 +245,17 @@ export const EMITTED_PAYLOADS: ReadonlyArray<{
     }
   },
   {
+    "entity": "flowPublication",
+    "verb": "create",
+    "payload": {
+      "flowId": "00000000-0000-4000-8000-000000000000",
+      "versionId": "fv_ce5c3fb0054744459ee1e2afef0cd1f0b0769893f3095d9ac573697b70def629",
+      "author": "emitter",
+      "note": "first",
+      "publishedAt": "2026-09-10T00:00:00.000Z"
+    }
+  },
+  {
     "entity": "flowRecord",
     "verb": "create",
     "payload": {

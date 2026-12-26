@@ -107,6 +107,13 @@ describe("refuses", () => {
     expect(problems(without("start"))).toEqual([{ message: "This flow has no start." }]);
   });
 
+  it("a start that leads straight to an end", () => {
+    const outcomes = [path("pass", "finished", { when: [label("skip")] }), path("pass", "build")];
+    expect(problems(withStage("start", { outcomes }))).toEqual([{
+      stage: "start", outcome: 0, field: "to", message: "Pass from Claimed goes to Finished, so a ticket would be finished before anyone worked it. Send it to a stage with work.",
+    }]);
+  });
+
   it("a second start and a second stage with the same id", () => {
     const again: Stage = { ...stageOf("start"), id: "again", outcomes: [path("pass", "build")] };
     expect(problems({ ...buildAndReview, stages: [...buildAndReview.stages, again] })).toContainEqual({ stage: "again", field: "kind", message: "A flow starts in one place." });

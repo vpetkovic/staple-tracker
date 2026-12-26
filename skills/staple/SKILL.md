@@ -300,7 +300,17 @@ consumer. Pass the reviewed revision as `expected` to `answer_source`
 with the consumer `ref`. Choose `verify` with evidence, `follow_up` to
 file linked work or `not_affected` with a reason. Check each bulk result.
 Only a person can withdraw a verdict. Before advancing a gated flow,
-read `check_flow_gate` for blockers and skipped checks.
+read `check_flow_gate` for blockers and skipped checks. On a ticket that is on
+a flow, its `stage` lists every gate to leave the stage: do what the `message`
+of each one that is not `met` says.
+
+Record a review, a check you ran or the answer to a finding with
+`record_flow_evidence` (on the CLI, `staple flow --help`), on any ticket,
+held or not. A reviewer records its own review. The record is stamped with
+the session and program its environment reports, so a review from your own
+sub-agent reads as yours. That guards against accidental self-review. It
+is not proof, so never set a session variable by hand. A finding you file as a ticket still needs `create_task` with
+`found_in`; name that ticket in the finding's `ticket`.
 
 - For a manual source, record an actual change in its workspace with
   `staple source bump <source> -m "Reset tokens now expire after 30 minutes"`.

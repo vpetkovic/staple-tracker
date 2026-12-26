@@ -43,6 +43,16 @@ export const migration: Migration = {
         PRIMARY KEY (flow_id, version_id)
       );
 
+      CREATE TABLE flow_publications (
+        id TEXT PRIMARY KEY,
+        flow_id TEXT NOT NULL,
+        version_id TEXT NOT NULL,
+        author TEXT NOT NULL,
+        note TEXT NOT NULL,
+        published_at TEXT NOT NULL
+      );
+      CREATE INDEX flow_publications_flow_idx ON flow_publications(flow_id, published_at);
+
       CREATE TABLE flow_proposals (
         id TEXT PRIMARY KEY,
         flow_id TEXT NOT NULL,
@@ -63,7 +73,7 @@ export const migration: Migration = {
         version_id TEXT NOT NULL,
         stage TEXT NOT NULL,
         round INTEGER NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('enter', 'outcome', 'refused', 'move', 'override', 'release', 'cap')),
+        kind TEXT NOT NULL CHECK (kind IN ('enter', 'claim', 'outcome', 'refused', 'move', 'override', 'release', 'cap')),
         outcome TEXT,
         to_stage TEXT,
         state_version INTEGER NOT NULL,

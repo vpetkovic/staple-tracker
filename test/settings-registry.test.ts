@@ -88,6 +88,12 @@ describe("the registered set", () => {
       "queue.followUpRunCap",
       "queue.followUpUrgentAttention",
       "queue.followUpStaleDays",
+      "flows.default",
+      "flows.byKind",
+      "flows.floor",
+      "flows.unverifiedSessions",
+      "flows.publishers",
+      "flows.agentProposals",
       // The Analytics cost model (STA-575): five parts, edited on the ROI page.
       "analytics.roles",
       "analytics.roleMapping",
@@ -109,6 +115,7 @@ describe("the registered set", () => {
       "statuses:workspace:statuses",
       "kinds:workspace:kinds",
       "queue:workspace:fields",
+      "flows:workspace:page",
       // Edited on its own page; `settingRegistryView` leaves it out of the Settings screen.
       "analytics:workspace:page",
       "plan:workspace:page",

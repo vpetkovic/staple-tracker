@@ -194,7 +194,9 @@ function RailIcon({ entry }: { entry: TimelineEntry }) {
                       ? ListOrdered
                       : entry.summary.includes("comment")
                         ? MessageSquare
-                        : Sparkles));
+                        : entry.eventKind === "evidence_recorded"
+                          ? ListChecks
+                          : Sparkles));
   return <Icon aria-hidden className={cn("size-3.5", entry.kind === "checkpoint" ? "text-foreground" : "text-text-tertiary")} />;
 }
 

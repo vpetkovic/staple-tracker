@@ -587,6 +587,8 @@ says what "out of what agents read" means.
   named. The whole subtree is asked, a record voided on its own before and the work under it
   included, though that record keeps its own void. One voided on another device and open again
   here is in the way too: it is in sight, and would stay so under a voided parent.
+- **A flow set on it rests.** It reads as retired while the record is voided and is back with it.
+  That is read off the record, so nothing of the flow is taken out or kept ([flows](sync.md#flows)).
 - **Nothing writes to it but a restore.** `requireTarget`, the one door every write goes
   through, refuses a voided record, always. So do the writes that never asked it (a
   branch, an external link, a run over it, an overlap decision, evidence that cites it), and

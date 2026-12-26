@@ -31,6 +31,7 @@ import { planLines } from "./commands/compare.js";
 import type { AttemptOptions } from "./core/telemetry/attempts.js";
 import { checksPhrase, subtreePullRequests, subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch, ticketBranch } from "./core/ticket-branch.js";
+import { versionWords } from "./core/ticket-flow.js";
 import { EXIT_CODES, exitCodeFor } from "./commands/exit-codes.js";
 import { assertFeatureGate, featureGate } from "./core/labs-gates.js";
 import { CLI_COMMAND_TRIGGERS, runCommandTrigger } from "./core/cloud/auto-triggers.js";
@@ -88,7 +89,7 @@ import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
 import { voidedCues, voidedLine } from "./core/void-words.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
-import { attachHolderSession } from "./core/session-identity.js";
+import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
 import { criteriaMarks, criterionLine, type CriteriaCheck } from "./core/criterion-marks.js";
 import type { CriterionVerdict } from "./core/milestone-goal.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
@@ -1258,6 +1259,14 @@ Workspace
               turn an experiment on or off, or back to its default, in its own
               store (a workspace's synced settings, or this computer's
               config.json); a person's decision only, agents read experiments
+  flow [list|show|versions|diff|moves] ...    the process agents follow on a ticket: every flow,
+              one of them, or the one a ticket follows (staple flow --help)
+  flow gates <ref>    what a ticket on a flow still needs to leave its stage
+  flow duplicate|draft|discard|propose <flow> ...
+              write a draft, or propose a version for a person to publish
+  flow publish|restore|adopt|dismiss|scope|remove <flow> ... --person
+  flow move <ref> --to-version V [--stage S] [--flow F] --person
+              what agents follow is a person's to decide
 
 Cloud (optional, off until you turn it on — see staple cloud --help)
   cloud [status] [--refresh]            this machine's relationship to a sync service.
@@ -1321,7 +1330,8 @@ Tasks
               --voided: the voided records instead, with who voided each, when and
               why. Nothing else lists one, --all included; tree, board and inbox
               take it too
-  show <ref> [--comments-before N]      context with the newest 20 comments or an earlier page
+  show <ref> [--comments-before N] [--records-before N]
+              context with the newest 20 comments and flow records, or an earlier page of either
               [--retracted]             and what was retracted on it: who, when and why
   tree [ref] [--voided]                 subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
@@ -1399,6 +1409,18 @@ Flow
               --branch, record the branch too. The holder's moves out of
               active work (but cancel) and release are refused until it is
               current. See staple checkpoint --help
+  flow review <ref> --verdict pass|changes --reviewer <id> --findings N [-m TEXT]
+              record a review of the ticket's work; anyone may, not only its
+              holder. Prints the review's id, which its findings name
+  flow evidence <ref> --command TEXT --exit N --summary TEXT
+              record a check that was run and what it returned
+  flow finding <ref> --review <id> --n K --disposition D [--ticket REF] [-m TEXT]
+              record how finding K of that review was answered. D: fix-here,
+              blocker, follow-up, independent or note-only; the middle three may
+              name the ticket it was filed as. Answered again, it is another
+              record. All three are stamped with what the environment says of
+              the agent session writing them, hashed: a guard against accidental
+              self-review, not proof. staple show lists them
   release <ref> [--agent A] [--if-stale <dur>]
               give a claim back -> todo; --if-stale frees a claim whose holder
               has been silent at least <dur> (any caller)
@@ -1849,7 +1871,7 @@ Exit codes: 0 ok · 1 unknown · 2 validation · 3 not_found · 4 conflict
             22 feature_off (a Labs experiment is off — a person turns it on, detail.enable)`;
 
 /** Commands whose own module answers `--help` / `-h` with a page of its own. */
-const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","catchup","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "forecast", "labs", "queue", "run", "timing"]);
+const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","catchup","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "flow", "forecast", "labs", "queue", "run", "timing"]);
 
 /**
  * `staple <command> --help` for a command with no page of its own: its entries in HELP (every
@@ -2150,18 +2172,24 @@ async function main() {
     case "show": {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, retracted: { type: "boolean" } },
+        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, "records-before": { type: "string" }, retracted: { type: "boolean" } },
       });
       const ref = requireRef(positionals[0], "show");
-      const raw = values["comments-before"];
-      if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
-        throw new StapleError("validation", "--comments-before requires a positive integer");
-      }
+      const before = (flag: "comments-before" | "records-before"): number | undefined => {
+        const raw = values[flag];
+        if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
+          throw new StapleError("validation", `--${flag} requires a positive integer`);
+        }
+        return raw === undefined ? undefined : Number(raw);
+      };
+      const commentsBefore = before("comments-before");
+      const recordsBefore = before("records-before");
       const { store } = getStore(values);
       await primeReviewContext(store, ref);
       const ctx = store.context(ref, {
         runId: instructionRunId(store, ref, values.run),
-        commentsBefore: raw === undefined ? undefined : Number(raw),
+        commentsBefore,
+        recordsBefore,
       });
       const dependencies = store.agentContextCoordination(ctx.issue);
       // Only when asked: what was taken out of the context is not part of it.
@@ -2301,6 +2329,13 @@ async function main() {
         console.log(`path   ${[...ctx.ancestors.map((a) => a.identifier), i.identifier].join(" > ")}`);
       }
       // The branch the work lives on (`staple branch`, `staple checkpoint --branch`), only when one is recorded.
+      // Where the ticket is in its flow, only once it is on one.
+      if (ctx.flow) {
+        const { ticketFlowLines } = await import("./commands/flow.js");
+        const [place, ...notices] = ticketFlowLines({ ...ctx, flow: ctx.flow });
+        console.log(`flow   ${versionWords(ctx.flow)} · ${place}`);
+        for (const notice of notices) console.log(`       ${notice}`);
+      }
       const branch = ticketBranch(store, i.id);
       if (branch) console.log(`branch ${branch.name}${branch.base ? ` · base ${branch.base}` : ""}${branch.source === "comment" ? " (from a comment)" : ""}`);
       // A parent's pull requests and its descendants', each with the tickets it is recorded on.
@@ -2407,6 +2442,14 @@ async function main() {
           console.log(`  ${file.filename}  ${file.mediaType}  ${file.size}  ${file.byteSync}  ${file.sha256}`);
         }
       }
+      if (ctx.flowRecords) {
+        const { recordLines } = await import("./commands/flow-records.js");
+        const lines = recordLines(ctx.flowRecords);
+        const { page } = ctx.flowRecords;
+        console.log(page ? `\nreviews and checks ${page.before + 1}–${page.before + lines.length} of ${page.total}:` : "\nreviews and checks:");
+        if (page?.before) console.log(`  Older ones: rerun with --records-before ${page.before}`);
+        console.log(lines.join("\n"));
+      }
       if (ctx.comments.length) {
         const page = ctx.commentPage;
         console.log(page ? `\ncomments ${page.before + 1}–${page.before + ctx.comments.length} of ${page.total}:` : "\ncomments:");
@@ -2491,6 +2534,7 @@ async function main() {
          */
         overrideReason: values.override === true ? (values.message ?? "") : undefined,
         attempt: attemptOptionsFrom(values),
+        stamp: () => sessionStamp(),
       });
       const instructions = store.instructions(issue.id);
       const nudge = worklogNudge(store, issue.identifier, issue.checkoutAgent);
@@ -2938,6 +2982,12 @@ async function main() {
       const change = parentChange!;
       const said = (identifier: string | null) => identifier ?? "top level";
       console.log(line(issue, change.changed ? `  parent ${said(change.from)} -> ${said(change.to)}` : `  parent ${said(change.to)} (unchanged)`));
+      const { flowChanged, flowChangedBelow = [], flowChangedBelowTotal = 0 } = issue;
+      if (flowChanged || flowChangedBelowTotal) {
+        const { changedLines, changedWords } = await import("./commands/flow.js");
+        if (flowChanged) console.log(`  ${changedWords(flowChanged)}`);
+        for (const line of changedLines(flowChangedBelow, flowChangedBelowTotal)) console.log(`  ${line}`);
+      }
       break;
     }
 
@@ -4225,6 +4275,16 @@ async function main() {
     case "labs": {
       const { runLabsCommand } = await import("./commands/labs.js");
       runLabsCommand(rest);
+      break;
+    }
+
+    /**
+     * `staple flow`: flows, their drafts, versions and proposals (src/commands/flow.ts), and a
+     * ticket's reviews, checks and findings (src/commands/flow-records.ts).
+     */
+    case "flow": {
+      const { runFlowCommand } = await import("./commands/flow.js");
+      await runFlowCommand(rest);
       break;
     }
 
