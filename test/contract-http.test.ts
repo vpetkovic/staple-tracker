@@ -984,6 +984,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
        * `test/phase4-http-api.test.ts` pins both.
        */
       "/api/retract",
+      // Taking back everything one actor wrote, and what that would take: behind the `retraction` experiment (test/actor-retraction-surfaces.test.ts).
+      "/api/retract-actor",
+      "/api/retract-actor/preview",
       "/api/retractable",
       "/api/revisions",
       /**
@@ -1013,6 +1016,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/sources/detect",
       "/api/sources/verify",
       "/api/timing/quality",
+      // Undoing a scaffold and what that would take: behind the `retraction` experiment (test/unscaffold-surfaces.test.ts).
+      "/api/unscaffold",
+      "/api/unscaffold/preview",
       // The updater's request to make way for the selected runtime: this computer only, with the
       // token in the header (test/updates-restart.test.ts).
       "/api/update/restart",
