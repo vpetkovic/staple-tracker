@@ -40,7 +40,7 @@ import { MILESTONE_KIND } from "./milestones.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, type Issue } from "./types.js";
-import { visibleSql } from "./visibility.js";
+import { standingSql, visibleSql } from "./visibility.js";
 
 /** An issue's criteria as a check reads them now: each one's verdict with its evidence. */
 export interface CriteriaCheck {
@@ -95,7 +95,7 @@ export function assertLocalRef(store: WorkspaceStore, ref: string): void {
 function hasDocument(store: WorkspaceStore, issueId: string, key: string): boolean {
   return store.stmt(`SELECT 1 AS hit FROM documents d
        JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-      WHERE d.issue_id = ? AND d.key = ? AND r.retracted = 0`).get(issueId, key.toLowerCase()) !== undefined;
+      WHERE d.issue_id = ? AND d.key = ? AND ${standingSql(store.db)}`).get(issueId, key.toLowerCase()) !== undefined;
 }
 
 /**

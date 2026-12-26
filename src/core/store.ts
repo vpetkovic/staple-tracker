@@ -140,7 +140,7 @@ import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRun
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
 import { scaffoldedFromOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
-import { isHidden, visibleSql, voidedSql } from "./visibility.js";
+import { isHidden, retractedSql, standingSql, visibleSql, voidedSql } from "./visibility.js";
 import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
@@ -395,7 +395,7 @@ export interface SetEstimateResult {
  * case-insensitive (ASCII), which is what the toolbar always did, and the subqueries ride
  * the issue_id primary keys.
  */
-const TEXT_MATCH_SQL = `(
+const textMatchSql = (standing: string): string => `(
     issues.title LIKE ? ESCAPE '\\' OR issues.identifier LIKE ? ESCAPE '\\' OR issues.plan_idea_number LIKE ? ESCAPE '\\'
     OR issues.plan_ticket_number LIKE ? ESCAPE '\\' OR issues.description LIKE ? ESCAPE '\\' OR issues.assignee LIKE ? ESCAPE '\\'
     OR (json_valid(issues.labels) AND EXISTS (SELECT 1 FROM json_each(issues.labels) l WHERE l.value LIKE ? ESCAPE '\\'))
@@ -404,9 +404,9 @@ const TEXT_MATCH_SQL = `(
     OR EXISTS (SELECT 1 FROM comments c WHERE c.issue_id = issues.id AND c.deleted_at IS NULL AND c.body LIKE ? ESCAPE '\\')
     OR EXISTS (SELECT 1 FROM documents d JOIN document_revisions r
                  ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-               WHERE d.issue_id = issues.id AND r.retracted = 0 AND r.body LIKE ? ESCAPE '\\')
+               WHERE d.issue_id = issues.id AND ${standing} AND r.body LIKE ? ESCAPE '\\')
 )`;
-const TEXT_MATCH_PARAMS = TEXT_MATCH_SQL.split("?").length - 1;
+const TEXT_MATCH_PARAMS = textMatchSql("").split("?").length - 1;
 
 export interface IssueFilters {
   status?: IssueStatus[];
@@ -6597,7 +6597,7 @@ export class WorkspaceStore {
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND COALESCE(r.retracted, 0) = 0`,
+          WHERE d.key = ? AND d.issue_id IN (${placeholders}) AND ${standingSql(this.db)}`,
       )
       .all(WORKLOG_KEY, ...(issueIds as never[])) as Array<{
       issue_id: string;
@@ -9377,7 +9377,7 @@ export class WorkspaceStore {
     retracted?: true;
   } {
     const row = this.requireRow(ref);
-    const meta = this.stmt(`SELECT d.key, d.current_revision, NULLIF(d.title, '') AS title, COALESCE(r.retracted, 0) AS retracted
+    const meta = this.stmt(`SELECT d.key, d.current_revision, NULLIF(d.title, '') AS title, ${retractedSql(this.db)} AS retracted
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
@@ -9413,7 +9413,7 @@ export class WorkspaceStore {
            FROM documents d
            LEFT JOIN document_revisions r
              ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.issue_id = ? AND COALESCE(r.retracted, 0) = 0 ORDER BY d.key`)
+          WHERE d.issue_id = ? AND ${standingSql(this.db)} ORDER BY d.key`)
       .all(row.id) as Array<{
       issue_id: string;
       key: string;
@@ -9445,7 +9445,7 @@ export class WorkspaceStore {
   }> {
     const row = this.requireRow(ref);
     return (
-      this.stmt(`SELECT revision, author, change_summary, created_at, retracted FROM document_revisions
+      this.stmt(`SELECT revision, author, change_summary, created_at, ${retractedSql(this.db, "document_revisions")} AS retracted FROM document_revisions
            WHERE issue_id = ? AND key = ? ORDER BY revision DESC`)
         .all(row.id, key.trim().toLowerCase()) as Array<{
         revision: number;
@@ -9855,7 +9855,7 @@ export class WorkspaceStore {
        * for the identifier somebody wrote down finds the issue it meant, beside whichever
        * issue holds that number now.
        */
-      where.push(`(${TEXT_MATCH_SQL} OR id = ?)`);
+      where.push(`(${textMatchSql(standingSql(this.db))} OR id = ?)`);
       // `%`, `_` and `\` in the text are literal: a search for `100%` is not a wildcard.
       const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const match = Array<string>(TEXT_MATCH_PARAMS).fill(like);

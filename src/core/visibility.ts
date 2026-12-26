@@ -76,3 +76,16 @@ export function isHidden(issue: Pick<Issue, "kind" | "voided" | "checkoutAgent">
 function asVoided(alias: string): string {
   return `(${alias}.checkout_agent IS NULL AND (${alias}.kind = 'idea' OR ${alias}.status IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled')))`;
 }
+
+/**
+ * Whether a document revision retracts its document, 1 or 0 (`document-retraction.ts`). Asked of
+ * the head revision; a head that is missing retracts nothing. 0 in a database without the column.
+ */
+export function retractedSql(db: DatabaseSync, alias = "r"): string {
+  return hasColumn(db, "document_revisions", "retracted") ? `COALESCE(${alias}.retracted, 0)` : "0";
+}
+
+/** What {@link visibleSql} is to records, for a document by its head revision: every reader of documents filters on it. */
+export function standingSql(db: DatabaseSync, alias = "r"): string {
+  return `${retractedSql(db, alias)} = 0`;
+}
