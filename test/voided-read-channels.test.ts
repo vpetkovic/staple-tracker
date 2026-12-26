@@ -350,6 +350,7 @@ const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
     { kind: "reads", ask: () => "" },
     { kind: "reads", ask: () => "all=1", counts: REMOVED },
   ],
+  "/api/flow-settings": { kind: "silent", why: "the flows a setting can name, and not what each is set on", ask: () => "" },
   "/api/flow": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}` },
   "/api/flow/resolve": { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => `ref=${right.ticket}` },
   "/api/flow/versions": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}` },

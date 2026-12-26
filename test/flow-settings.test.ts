@@ -68,6 +68,20 @@ describe("what Settings → Flows offers", () => {
     expect(flowSettingChoices(store).flows).toHaveLength(1);
   });
 
+  it("offers no flow set on a ticket that was voided, until the ticket is restored", () => {
+    store.setSetting("labs.retraction", true, "Sam", PERSON);
+    const { id } = store.createIssue({ title: "Export the report" });
+    const own = flow(store, "For one ticket");
+    const { revision } = readFlows(store, { action: "show", flow: own }) as { revision: string };
+    writeFlows(store, { action: "scope", flow: own, scope: id, baseRevision: revision }, SAM);
+    const offered = () => flowSettingChoices(store).flows.map(({ flowId }) => flowId);
+    expect(offered()).toContain(own);
+    store.voids().void(id, { reason: "made by mistake" }, "Sam", { person: PERSON });
+    expect(offered()).not.toContain(own);
+    store.voids().restore(id, "Sam", { person: PERSON });
+    expect(offered()).toContain(own);
+  });
+
   it("lists the gates each kind of stage takes, with the one no stage can be without marked", () => {
     const stages = Object.fromEntries(flowSettingChoices(store).stages.map(({ id, gates }) => [id, gates]));
     // A ticket passes through the start and stays at the end: neither has work to hold.
