@@ -36,7 +36,7 @@ import { StapleError, errorEnvelope, isRetryableErrorCode } from "../src/core/ty
 import { EXIT_CODES } from "../src/commands/exit-codes.js";
 import { CLOUD_ERROR_CODES } from "../src/core/cloud/errors.js";
 import { deleteBackup, listBackups, setBackupConsent } from "../src/core/cloud/backup.js";
-import { acquireRemoteLease, isVocabularyRefusal } from "../src/core/cloud/client.js";
+import { CLIENT_PROTOCOL, acquireRemoteLease, isVocabularyRefusal } from "../src/core/cloud/client.js";
 import { fetchDevices, performConnect } from "../src/core/cloud/connect.js";
 import { writeConnection } from "../src/core/cloud/connection.js";
 import { credentialStoreFor } from "../src/core/cloud/credential-store.js";
@@ -430,12 +430,34 @@ describe("sync: the refusals a sync meets in use", () => {
     expect(await fromCli(s, "cloud", "sync")).toEqual(expectedCli("conflict"));
   });
 
+  it.each(["Needs newer entities", "Needs newer entities."])("punctuates the remedy when requiredProtocol alone exceeds this build: %s", async message => {
+    const s = scenario("newentity");
+    const fetchImpl = async () => Response.json({ code: "protocol_unsupported", message, min: 1,
+      max: CLIENT_PROTOCOL + 1, requiredProtocol: CLIENT_PROTOCOL + 1 }, { status: 426 });
+    await expect(fetchDevices(s.home, s.repositoryId, { fetchImpl })).rejects.toMatchObject({
+      message: "Needs newer entities. Upgrade Staple on this computer to sync.",
+      detail: { serverMessage: message, clientProtocol: CLIENT_PROTOCOL },
+    });
+  });
+
+  it("asks a stale session to renegotiate when a rolling deployment now supports the required version", async () => {
+    const s = scenario("rollout");
+    const fetchImpl = async () => Response.json({ code: "protocol_unsupported", message: "Verdict requires 6",
+      min: 1, max: 6, requiredProtocol: 6 }, { status: 426 });
+    await expect(fetchDevices(s.home, s.repositoryId, { fetchImpl, protocol: 5 })).rejects.toMatchObject({
+      code: "protocol_unsupported", message: "Your sync service upgraded mid-sync; retry sync to renegotiate.",
+      detail: { staleSession: true, max: 6, requiredProtocol: 6, clientProtocol: 6, serverMessage: "Verdict requires 6" },
+    });
+  });
+
   it("a service that no longer speaks this protocol is `protocol_unsupported`, exit 18", async () => {
-    const s = scenario("protocol", { server: { protocol: { min: 2, max: 2 } } });
+    const protocol = { min: CLIENT_PROTOCOL + 1, max: CLIENT_PROTOCOL + 2 };
+    const s = scenario("protocol", { server: { protocol } });
     // Refused by the handshake, before a write: the client's own reading of capabilities.
     const error = await refusal(() => syncOnce(s));
     expect(inProcess(error)).toEqual(expected("protocol_unsupported"));
-    expect(error.detail).toMatchObject({ min: 2, max: 2 });
+    expect(error.detail).toMatchObject(protocol);
+    expect(error.message).toContain("Upgrade Staple");
     expect(await fromCli(s, "cloud", "sync")).toEqual(expectedCli("protocol_unsupported"));
     // And the service's own 426, on a route with no handshake in front of it.
     expect(inProcess(await refusal(() => fetchDevices(s.home, s.repositoryId)))).toEqual(
