@@ -257,7 +257,7 @@ export function flowsReport(
         waiting.push({
           workspace: slug, identifier: ref, title: ticket.title, stage: stage?.name ?? ticket.stage, person: stage?.kind === "person", round: ticket.round,
           atCap: ticket.category === "blocked" && capStanding(ticket.lines, ticket) !== null,
-          since: new Date(since).toISOString(), hours: round2(Math.max(0, now - since) / HOUR),
+          since: new Date(since).toISOString(), waitedHours: round2(Math.max(0, now - since) / HOUR),
         });
       }
     }
@@ -301,7 +301,7 @@ export function flowsReport(
         ...row, visits: elapsed.length, medianHours: hours(elapsed)!, medianAgentHours: row.person ? null : hours(worked), tickets: tickets.refs,
       })),
     skewedVisits,
-    waiting: waiting.sort((a, b) => b.hours - a.hours),
+    waiting: waiting.sort((a, b) => b.waitedHours - a.waitedHours),
     series: seriesOf(window.days, (day) => bucketKey(day, period.bucket), finished.map(({ ref, at }) => ({ ref, day: zone.dateOf(at) }))),
   };
 }

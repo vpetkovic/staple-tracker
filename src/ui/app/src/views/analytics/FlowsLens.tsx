@@ -184,7 +184,7 @@ function Waiting({ report, opens, onOpenTicket }: PartProps) {
                   {ticket.person ? <span className="sr-only">, a person’s stage</span> : null}
                 </span>
               </span>
-              <span className="shrink-0 text-label whitespace-nowrap text-muted-foreground tabular-nums">{formatSpan(ticket.hours)}</span>
+              <span className="shrink-0 text-label whitespace-nowrap text-muted-foreground tabular-nums">{formatSpan(ticket.waitedHours)}</span>
             </button>
           </li>
         ))}

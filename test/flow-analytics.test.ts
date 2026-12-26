@@ -134,7 +134,7 @@ describe("the figures", () => {
     world.store.updateIssue(ticket.id, { status: "todo" }, "sam", undefined, { writer: { person: { via: "cli" } } });
     const reopened = read(world, { now: "2026-12-01T17:00:00.000Z" });
     expect(reopened.finished).toMatchObject({ count: 0, medianHours: null, averageRounds: null });
-    expect(reopened.waiting).toMatchObject([{ identifier: ticket.identifier, stage: "Build", hours: 2 }]);
+    expect(reopened.waiting).toMatchObject([{ identifier: ticket.identifier, stage: "Build", waitedHours: 2 }]);
   });
 
   it("say how long a visit to each stage takes and how much of it an agent worked, a person's stage without", async () => {
@@ -287,8 +287,8 @@ describe("the figures", () => {
     await straight(world, 6);
     const { waiting } = read(world, { from: "2026-12-05", to: "2026-12-07" });
     expect(waiting).toMatchObject([
-      { workspace: "orchard", identifier: early.identifier, title: "Export the report", stage: "Build", person: false, round: 1, atCap: false, since: "2026-12-01T09:00:00.000Z", hours: 144 },
-      { identifier: person.identifier, stage: "Approval", person: true, hours: 139 },
+      { workspace: "orchard", identifier: early.identifier, title: "Export the report", stage: "Build", person: false, round: 1, atCap: false, since: "2026-12-01T09:00:00.000Z", waitedHours: 144 },
+      { identifier: person.identifier, stage: "Approval", person: true, waitedHours: 139 },
     ]);
   });
 });
@@ -324,7 +324,7 @@ it("goes by the ticket's own status and clock where its history is behind them",
   world.publish(buildAndReview);
   const ticket = world.claim("Export the report");
   // The device that claimed it is ahead of the one that reads.
-  expect(read(world, { now: "2026-12-01T08:00:00.000Z" }).waiting).toMatchObject([{ identifier: ticket.identifier, hours: 0 }]);
+  expect(read(world, { now: "2026-12-01T08:00:00.000Z" }).waiting).toMatchObject([{ identifier: ticket.identifier, waitedHours: 0 }]);
   world.store.db.prepare("UPDATE issues SET status = 'done' WHERE id = ?").run(ticket.id);
   expect(read(world).waiting).toEqual([]);
 });

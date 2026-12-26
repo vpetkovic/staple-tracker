@@ -639,7 +639,7 @@ export interface FlowWaitingRow {
   /** It is blocked at the round cap, on a person, wherever it stands. */
   readonly atCap: boolean;
   readonly since: string;
-  readonly hours: number;
+  readonly waitedHours: number;
 }
 
 /** One gate and how often it refused. `gate: null` counts the outcomes no path of the flow took. */
