@@ -123,7 +123,8 @@ try {
   // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
   // Agent flows added flow_read and flow_write: 130.
-  assert(tools.tools.length === 130, `tools/list exposes ${tools.tools.length} tools`);
+  // Reviews, checks and findings add record_flow_evidence: 131.
+  assert(tools.tools.length === 131, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -1025,7 +1026,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 130,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 131,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1078,7 +1079,8 @@ try {
   // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
   // Taking a document back adds revert_document, retract_document and restore_document, 116.
   // The two flow tools read and write one workspace's flows, 118.
-  assert(wsTargetable.length === 118, `118 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // Reviews, checks and findings add record_flow_evidence, 119.
+  assert(wsTargetable.length === 119, `119 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1339,6 +1341,8 @@ try {
         "reconcile_reviews",
         // Execution attempts: a report on an attempt is a write and is attributed like one.
         "record_attempt_event",
+        // A review, a check or an answer to a finding names who recorded it.
+        "record_flow_evidence",
         "relate",
         "release_task",
         // Removing a file records who removed it. Export writes a path and takes no actor.

@@ -1329,7 +1329,8 @@ Tasks
               --voided: the voided records instead, with who voided each, when and
               why. Nothing else lists one, --all included; tree, board and inbox
               take it too
-  show <ref> [--comments-before N]      context with the newest 20 comments or an earlier page
+  show <ref> [--comments-before N] [--records-before N]
+              context with the newest 20 comments and flow records, or an earlier page of either
               [--retracted]             and what was retracted on it: who, when and why
   tree [ref] [--voided]                 subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
@@ -1407,6 +1408,18 @@ Flow
               --branch, record the branch too. The holder's moves out of
               active work (but cancel) and release are refused until it is
               current. See staple checkpoint --help
+  flow review <ref> --verdict pass|changes --reviewer <id> --findings N [-m TEXT]
+              record a review of the ticket's work; anyone may, not only its
+              holder. Prints the review's id, which its findings name
+  flow evidence <ref> --command TEXT --exit N --summary TEXT
+              record a check that was run and what it returned
+  flow finding <ref> --review <id> --n K --disposition D [--ticket REF] [-m TEXT]
+              record how finding K of that review was answered. D: fix-here,
+              blocker, follow-up, independent or note-only; the middle three may
+              name the ticket it was filed as. Answered again, it is another
+              record. All three are stamped with what the environment says of
+              the agent session writing them, hashed: a guard against accidental
+              self-review, not proof. staple show lists them
   release <ref> [--agent A] [--if-stale <dur>]
               give a claim back -> todo; --if-stale frees a claim whose holder
               has been silent at least <dur> (any caller)
@@ -2140,18 +2153,24 @@ async function main() {
     case "show": {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, retracted: { type: "boolean" } },
+        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, "records-before": { type: "string" }, retracted: { type: "boolean" } },
       });
       const ref = requireRef(positionals[0], "show");
-      const raw = values["comments-before"];
-      if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
-        throw new StapleError("validation", "--comments-before requires a positive integer");
-      }
+      const before = (flag: "comments-before" | "records-before"): number | undefined => {
+        const raw = values[flag];
+        if (raw !== undefined && (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw)))) {
+          throw new StapleError("validation", `--${flag} requires a positive integer`);
+        }
+        return raw === undefined ? undefined : Number(raw);
+      };
+      const commentsBefore = before("comments-before");
+      const recordsBefore = before("records-before");
       const { store } = getStore(values);
       await primeReviewContext(store, ref);
       const ctx = store.context(ref, {
         runId: instructionRunId(store, ref, values.run),
-        commentsBefore: raw === undefined ? undefined : Number(raw),
+        commentsBefore,
+        recordsBefore,
       });
       const dependencies = store.agentContextCoordination(ctx.issue);
       // Only when asked: what was taken out of the context is not part of it.
@@ -2403,6 +2422,14 @@ async function main() {
         for (const file of ctx.attachments) {
           console.log(`  ${file.filename}  ${file.mediaType}  ${file.size}  ${file.byteSync}  ${file.sha256}`);
         }
+      }
+      if (ctx.flowRecords) {
+        const { recordLines } = await import("./commands/flow-records.js");
+        const lines = recordLines(ctx.flowRecords);
+        const { page } = ctx.flowRecords;
+        console.log(page ? `\nreviews and checks ${page.before + 1}–${page.before + lines.length} of ${page.total}:` : "\nreviews and checks:");
+        if (page?.before) console.log(`  Older ones: rerun with --records-before ${page.before}`);
+        console.log(lines.join("\n"));
       }
       if (ctx.comments.length) {
         const page = ctx.commentPage;
