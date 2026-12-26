@@ -3017,7 +3017,7 @@ before sending a batch, even if only a later batch needs the newer protocol.
 Workers already understood milestone `streamContext` and `foldFields` before this
 field existed. A Worker below the client's protocol ceiling must explicitly
 advertise `foldVersion >= 2` to negotiate down. When folding changes without a
-new entity kind, bump `WORKER_FOLD_VERSION` and raise `MIN_WORKER_FOLD_VERSION`
+new entity kind, bump `WORKER_FOLD_VERSION` (now 3) and raise `MIN_WORKER_FOLD_VERSION`
 for clients that depend on the change.
 
 **Release order** keeps `PROTOCOL_MIN = 1` and D1 migrations additive so earlier
@@ -3078,9 +3078,12 @@ verdicts out of the log. Upgrade the client before retrying. Even a page
 without verdicts can stop an older client with `schema_ahead`.
 
 Protocol 7 adds the five [flow entities](#flows): `flow`, `flowVersion`, `flowProposal`,
-`flowStage` and `flowRecord`. **Deploy the protocol 7 Worker before any client is upgraded.**
-A client at 7 talking to a Worker still at `{ min: 1, max: 6 }` is refused at the handshake,
-before anything is sent, and says the service is the one to update. An older client stops at the
+`flowStage` and `flowRecord`. **Deploy the protocol 7 Worker before anybody uses flows.** A client
+at 7 talking to a Worker still at 6 negotiates down and goes on syncing, until a flow is queued.
+Then it sends nothing and says the service is the one to update. A ticket's place in a flow counts
+as a queued flow, although it travels on `issue`: the Worker's `foldVersion` 3 is the one that
+never takes a `flowStateVersion` back, and `MIN_WORKER_FOLD_VERSION` stays 2 because nothing else
+needs it. An older client stops at the
 first page holding any operation of an upgraded device, whether or not it is about a flow: the
 same release adds workspace migration 039, so it is stamped `schema: 39` and refused with
 `schema_ahead`. A page or a fold that holds a flow entity is refused to it earlier, by the
