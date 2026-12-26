@@ -550,14 +550,19 @@ function latestSpelling(entity: SnapshotEntity): Record<string, unknown> {
   return state;
 }
 
+/** The milestone fields whose write dates its `milestone_meta` row (`applyMilestone`). */
+const DATES_MILESTONE = new Set(["members", "targetDate", "target_date", "startDate", "start_date"]);
+
 /**
- * A milestone's `updatedAt` as the fold holds it, unless a later write did not carry one — an
- * older build's, which a device reading the tail dates by the write's own time. Then it goes,
- * and `applyMilestone` takes that write's time (`lastWriteAt`) as the tail did.
+ * A milestone's `updatedAt` as the fold holds it, unless a later write of its dates or members did
+ * not carry one — an older build's, which a device reading the tail dates by the write's own time.
+ * Then it goes, and `applyMilestone` takes that write's time (`lastWriteAt`) as the tail did. A
+ * later write of anything else (a mark on a ticket that was a milestone, an idea's link) leaves
+ * the row alone in the tail, so it leaves the time alone here.
  */
 function currentUpdatedAt(entity: SnapshotEntity, payload: Record<string, unknown>): Record<string, unknown> {
   if (entity.entity !== "milestone") return payload;
-  const writes = Object.entries(entity.fieldWrites ?? {});
+  const writes = Object.entries(entity.fieldWrites ?? {}).filter(([field]) => DATES_MILESTONE.has(field));
   const seqOf = (field: string): number | null => {
     const seq = entity.fieldWrites?.[field]?.seq;
     return typeof seq === "number" ? seq : null;
@@ -569,11 +574,11 @@ function currentUpdatedAt(entity: SnapshotEntity, payload: Record<string, unknow
   return rest;
 }
 
-/** The time of the latest write the fold records for an entity: highest seq, else latest time. */
-function lastWriteAt(entity: SnapshotEntity): string | null {
+/** The time of the latest write the fold records for an entity, or for `only` these fields: highest seq, else latest time. */
+function lastWriteAt(entity: SnapshotEntity, only?: ReadonlySet<string>): string | null {
   let best: { seq: number; at: string } | null = null;
-  for (const write of Object.values(entity.fieldWrites ?? {})) {
-    if (typeof write.at !== "string") continue;
+  for (const [field, write] of Object.entries(entity.fieldWrites ?? {})) {
+    if (typeof write.at !== "string" || (only !== undefined && !only.has(field))) continue;
     const seq = typeof write.seq === "number" ? write.seq : -1;
     if (best === null || seq > best.seq || (seq === best.seq && write.at > best.at)) best = { seq, at: write.at };
   }
@@ -609,7 +614,7 @@ export function snapshotToInput(entity: SnapshotEntity, at: string): ApplyInput 
     seq: typeof entity.createdSeq === "number" ? entity.createdSeq : null,
     fieldSeqs,
     atIsCreate: entity.verb !== "delete" && typeof entity.createdAt === "string",
-    lastWriteAt: lastWriteAt(entity),
+    lastWriteAt: (entity.entity === "milestone" ? lastWriteAt(entity, DATES_MILESTONE) : null) ?? lastWriteAt(entity),
   };
 }
 

@@ -112,6 +112,9 @@ describe("describeEvent", () => {
     expect(describeEvent(event(1, "estimate_changed", "2026-09-01T10:00:00Z", { to: 5400 }))!.summary).toBe(
       "set the estimate to 1½ hours",
     );
+    expect(describeEvent(event(1, "criterion_marked", "2026-09-01T10:00:00Z", { criterion: "Tests pass", verdict: "unmet" }))!.summary).toBe(
+      "marked “Tests pass” as not met",
+    );
     expect(describeEvent(event(1, "attempt_started", "2026-09-01T10:00:00Z"))!.summary).toBe("began a work session");
     expect(describeEvent(event(1, "gate_requested", "2026-09-01T10:00:00Z"))!.summary).toBe("asked for a review");
     expect(describeEvent(event(1, "file_attached", "2026-09-01T10:00:00Z", { filename: "before.png" }))!.summary).toBe(
