@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError, nowIso } from "../types.js";
+import { visibleSql } from "../visibility.js";
 import { isExternalStatusCategory, type ExternalItem, type ExternalItemRef, type MergeDetails, type PullRequestChecks, type PullRequestDetails, type ResolvedExternalItem } from "./contracts.js";
 import { externalItemKey } from "./provider.js";
 
@@ -289,7 +290,7 @@ export class ExternalLinkStore {
   link(ref: string, input: ResolvedExternalItem | ExternalItem, actor: string): ExternalLink {
     if (!actor.trim()) throw new StapleError("validation", "An external link needs an actor");
     return this.store.journaled(() => {
-      const issue = this.store.getIssue(ref);
+      const issue = this.store.liveTarget(ref);
       const resource = this.remember(input, actor);
       const timestamp = nowIso();
       const id = externalLinkId(issue.id, resource.id);
@@ -311,7 +312,7 @@ export class ExternalLinkStore {
   unlink(ref: string, resourceId: string, actor: string, remember?: (issueId: string) => void): void {
     if (!actor.trim()) throw new StapleError("validation", "Unlinking needs an actor");
     this.store.journaled(() => {
-      const issue = this.store.getIssue(ref);
+      const issue = this.store.liveTarget(ref);
       const id = externalLinkId(issue.id, resourceId);
       const removed = this.store.stmt("DELETE FROM external_links WHERE id = ?").run(id);
       if (Number(removed.changes) > 0) {
@@ -392,7 +393,7 @@ export class ExternalLinkStore {
   }
 
   associations(resourceId: string) {
-    const ids = (this.store.stmt("SELECT issue_id FROM external_links WHERE resource_id = ? ORDER BY created_at, issue_id").all(resourceId) as Array<{ issue_id: string }>)
+    const ids = (this.store.stmt(`SELECT l.issue_id FROM external_links l JOIN issues i ON i.id = l.issue_id WHERE l.resource_id = ? AND ${visibleSql(this.store.db, "i")} ORDER BY l.created_at, l.issue_id`).all(resourceId) as Array<{ issue_id: string }>)
       .map(row => row.issue_id);
     const issues = this.store.issuesById(ids);
     return ids.map(id => issues.get(id) ?? this.store.getIssue(id));
@@ -402,7 +403,7 @@ export class ExternalLinkStore {
     if (!actor.trim()) throw new StapleError("validation", "PR stack choices need an actor");
     if (!Number.isSafeInteger(input.position) || input.position < 0) throw new StapleError("validation", "PR order must be a non-negative integer");
     return this.store.journaled(() => {
-      const issue = this.store.getIssue(ref);
+      const issue = this.store.liveTarget(ref);
       const links = this.list(issue.id);
       const link = links.find(l => l.resource.id === resourceId);
       if (!link) throw new StapleError("not_found", "Link this pull request to the ticket first");

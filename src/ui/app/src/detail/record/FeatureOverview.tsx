@@ -27,7 +27,8 @@ import { statusCategory } from "@/lib/settings";
 import type { FeatureProcess, IssueRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { dayLabel } from "@/views/plan/plan-model";
-import { DetailCard, SectionHeading } from "../parts";
+import { MarkedCriteria } from "../MilestoneGoal";
+import { DetailCard, SectionHeading, useNow } from "../parts";
 import { offers, planActionItems, type PlanItem } from "../plain-actions";
 import { planRecordOf, usePlanWrite, type PlanWrite } from "../plan-record";
 import { openDetailTab } from "../tabs/open-tab";
@@ -526,6 +527,16 @@ function BreakdownPreview({ record, sections }: { record: IdeaDetailData; sectio
 
 function GoalAndAcceptance({ detail, heading, shipped = false }: { detail: TabProps["detail"]; heading: string; shipped?: boolean }) {
   const { goal, criteria } = goalAndAcceptance(detail);
+  const now = useNow();
+  const marks = detail.criteriaMarks;
+  if (marks) {
+    return (
+      <Block heading={heading} count={`${marks.counts.met} of ${marks.counts.total} met`} id="goal">
+        {goal ? <Markdown text={goal} className="mb-3 text-body text-text-secondary" /> : null}
+        <MarkedCriteria marks={marks} workspace={detail.workspace} openRef={detail.issue.identifier} now={now} />
+      </Block>
+    );
+  }
   if (!goal && criteria.length === 0) return null;
   return (
     <Block heading={heading} count={criteria.length > 0 ? `${criteria.length} ${criteria.length === 1 ? "criterion" : "criteria"}` : null} id="goal">

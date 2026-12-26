@@ -11,7 +11,8 @@
  * The walk to an ancestor and a milestone is the one instruction documents take
  * (`instructions.ts`). Only a published version answers. A place that names a flow without one,
  * which two devices working apart can leave, is passed over and reported as `ignored`. An idea, a milestone and a horizon hold work and are not work, so
- * they follow no flow; a flow set on a milestone is for the tickets in it.
+ * they follow no flow; a flow set on a milestone is for the tickets in it. A voided ticket follows
+ * none either, and a flow set on something voided reaches nobody.
  *
  * Resolving writes nothing, and in a workspace with no flow costs two reads.
  */
@@ -27,6 +28,7 @@ import { IDEA_KIND } from "./plan.js";
 import { FLOWS_BY_KIND, FLOWS_DEFAULT, settingMetaKey } from "./settings-registry.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, type PersonDecision } from "./types.js";
+import { visibleSql } from "./visibility.js";
 
 /** The kinds that hold work and are not work. */
 export const FLOWLESS_KINDS: readonly string[] = [IDEA_KIND, MILESTONE_KIND];
@@ -55,7 +57,7 @@ export interface IgnoredFlow {
   readonly flowId: string;
   readonly name: string | null;
   readonly source: FlowSource;
-  /** `removed`: or its issue is gone. `missing`: this device does not hold it, or not its version in effect. */
+  /** `removed`: or its issue is gone or voided. `missing`: this device does not hold it, or not its version in effect. */
   readonly reason: "removed" | "unpublished" | "missing";
 }
 
@@ -75,9 +77,9 @@ export const BUILT_IN_FLOW: PublishedFlow = {
 
 export function resolveFlow(store: WorkspaceStore, issueId: string): FlowResolution {
   const { db } = store;
-  const issue = stmt(db, "SELECT kind FROM issues WHERE id = ?").get(issueId) as { kind: string } | undefined;
+  const issue = stmt(db, `SELECT kind, ${visibleSql(db)} AS shown FROM issues WHERE id = ?`).get(issueId) as { kind: string; shown: number } | undefined;
   if (!issue) throw new StapleError("not_found", `No issue "${issueId}".`);
-  if (FLOWLESS_KINDS.includes(issue.kind)) return { flow: null, shadowed: [], ignored: [] };
+  if (issue.shown !== 1 || FLOWLESS_KINDS.includes(issue.kind)) return { flow: null, shadowed: [], ignored: [] };
 
   const found: ResolvedFlow[] = [];
   const ignored: IgnoredFlow[] = [];

@@ -36,7 +36,7 @@ import { Markdown } from "@/lib/markdown";
 import { useSession } from "@/lib/session";
 import { openLinkExternal } from "@/lib/shell-events";
 import { isResolvedStatus, statusCategory, statusLabel } from "@/lib/settings";
-import type { CrossBlocker, Issue, IssueComment, IssueDetail, IssueDocumentMeta, IssueRef, StatusCategory } from "@/lib/types";
+import type { CriteriaMarks, CrossBlocker, Issue, IssueComment, IssueDetail, IssueDocumentMeta, IssueRef, StatusCategory } from "@/lib/types";
 import { alsoChangedBy, filesTouched } from "../overlap-files";
 import { useResource } from "@/lib/useStaple";
 import { displayExcerptLine, excerptWorklog, WORKLOG_KEY } from "@/lib/worklog";
@@ -44,9 +44,9 @@ import { ProgressStrip, type ProgressSegment } from "@/views/ProgressStrip";
 import { PROGRESS_COLOR } from "@/views/progress-palette";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { InstructionsSection } from "../InstructionsSection";
-import { MilestoneGoalSection } from "../MilestoneGoal";
+import { MarkedCriteria, MilestoneGoalSection } from "../MilestoneGoal";
 import { MilestoneMembers } from "../MilestoneParts";
-import { DetailEmptyState, DetailQuote, DetailRow, DetailRows, PersonChip, RelativeTime, SectionHeading } from "../parts";
+import { DetailEmptyState, DetailQuote, DetailRow, DetailRows, PersonChip, RelativeTime, SectionHeading, useNow } from "../parts";
 import { cn } from "../parts/cn";
 import { SparkedIdeas } from "../Provenance";
 import { SourceRevisions } from "../SourceCard";
@@ -90,7 +90,18 @@ function Description({ text }: { text: string | null | undefined }) {
 
 // ─────────────────────────────────────────────────────────────── done when
 
-/** The criteria. Read-only: the tracker keeps no tick per criterion, so rings, and checks once the ticket is done. */
+/** Criteria somebody marked: each with its verdict, evidence and who judged it, as on a milestone's goal. */
+function MarkedDoneWhen({ marks, workspace, openRef }: { marks: CriteriaMarks; workspace: string; openRef: string }) {
+  const now = useNow();
+  return (
+    <section aria-label="Acceptance criteria" className={SECTION} data-criteria-marks="">
+      <SectionHeading count={`${marks.counts.met} of ${marks.counts.total} met`}>Done when</SectionHeading>
+      <MarkedCriteria marks={marks} workspace={workspace} openRef={openRef} now={now} />
+    </section>
+  );
+}
+
+/** The criteria while none is marked. Read-only: rings, and checks once the ticket is done. */
 function DoneWhen({ criteria, finished }: { criteria: readonly string[]; finished: boolean }) {
   return (
     <section aria-label="Acceptance criteria" className={SECTION}>
@@ -603,6 +614,8 @@ export function OverviewTab({ detail, workspace, onAuthError, holdScroll, refres
       {/* A milestone's criteria are its goal, and the goal check says where each one stands. */}
       {plan ? (
         <MilestoneGoalSection plan={plan} gate={detail.gate} workspace={workspace} className={SECTION} />
+      ) : detail.criteriaMarks ? (
+        <MarkedDoneWhen marks={detail.criteriaMarks} workspace={workspace} openRef={issue.identifier} />
       ) : (
         <DoneWhen criteria={issue.acceptanceCriteria ?? []} finished={finished} />
       )}

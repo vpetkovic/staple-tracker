@@ -25,12 +25,14 @@ import { findLaunchWorkspace, initWorkspace, normalizePath, resolveWorkspace } f
 import type { OpenedWorkspace } from "./core/workspace.js";
 import { compareWorkspaceGuide } from "./core/guide-check.js";
 import { checkCoordinationFlowGates, COORDINATION_FLOW_GATE_BLOCKS } from "./core/coordination/flow-gates.js";
-import { primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
+import { markAnyCriterion, primeReviewContext, reconcileSourceReviewTasks } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
 import { answerRefs, bulkAnswerSource, checkCompletion, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
-import { CRITERION_VERDICTS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
+import { visibleSql } from "./core/visibility.js";
+import { shownRun } from "./core/run-references.js";
+import { CRITERION_VERDICTS, EVIDENCE_KINDS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -39,6 +41,7 @@ import { stapleHome } from "./config/home.js";
 import { readWorkspaceManifest } from "./core/repo-identity.js";
 import { SurfaceAutoSync } from "./core/cloud/auto-triggers.js";
 import { VIEWS, RESOURCE_MIME_TYPE, linkToolView, readViewHtml, viewToolMeta, viewUri } from "./mcp-views.js";
+import { previewText } from "./core/void-words.js";
 import { ticketCard, ticketCardText, type TicketCard } from "./mcp-ticket-card.js";
 import { subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch } from "./core/ticket-branch.js";
@@ -126,6 +129,7 @@ import type {
   ClaimActivity,
   Issue,
   IssueComment,
+  RetractedComment,
   IssueGate,
   IssueStatus,
   IssueTiming,
@@ -737,6 +741,11 @@ const pickupFeedbackShape = {
   predictionSkipped: z.literal("no_declared_paths_or_branch").optional(),
 };
 
+const voidedShape = z
+  .object({ at: z.string(), by: z.string().nullable(), reason: z.string().nullable(), root: z.string() })
+  .optional()
+  .describe("Present on a voided record: a person declared it should never have existed. Do not work on it or read it as context; every write is refused until a person restores it. root is the id of the record it was voided with");
+
 const issueShape = {
   paths: pathsSchema,
   id: z.string(),
@@ -776,6 +785,7 @@ const issueShape = {
   updatedAt: z.string(),
   ideaNumber: z.string().optional().describe("The permanent idea number, I-<PREFIX>-<n>, on a plan record: an idea's, kept once it is promoted"),
   ticketNumber: z.string().optional().describe("The ticket number an idea kept when a ticket was converted into it (convert_to_idea); the old number still names the idea"),
+  voided: voidedShape,
 };
 
 /** Plan provenance (`core/plan-provenance.ts`). */
@@ -1222,6 +1232,18 @@ type _CommentShapeMatchesInterface = Expect<
   Equals<z.infer<z.ZodObject<typeof commentShape>>, IssueComment>
 >;
 
+const retractedCommentShape = {
+  ...commentShape,
+  deletedAt: z.string().nullable().describe("When it was retracted"),
+  retractedBy: z.string().nullable(),
+  retractionReason: z.string().nullable(),
+};
+type _RetractedCommentShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof retractedCommentShape>>>, Flat<RetractedComment>>>;
+/** What `get_task retracted: true` adds, one list per type of retracted output. */
+const retractedOutputShape = {
+  comments: z.array(z.object(retractedCommentShape)).describe("The newest retraction first"),
+};
+
 /** The trimmed row list_tasks returns — enough to choose a task, not the whole issue. */
 const taskSummaryShape = {
   identifier: z.string(),
@@ -1242,6 +1264,7 @@ const taskSummaryShape = {
   // is the question list_tasks exists to answer, and a queued row is one an
   // agent must not even try.
   ...gateFields,
+  voided: voidedShape,
 };
 
 const issueRefShape = { identifier: issueIdentifierSchema, draft: draftSchema, title: z.string(), status: statusEnum };
@@ -1451,7 +1474,7 @@ const ticketCardShape = {
   assignee: z.string().nullable(),
   criteria: z
     .array(z.object({ text: z.string(), mark: z.enum(["met", "unmet", "open"]) }))
-    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are met once it is done"),
+    .describe("Acceptance criteria. A milestone's marks are its goal check; any other ticket's are its criteria's marks once one was marked, and until then met once it is done"),
   ...gateFields,
   decision: z
     .object({
@@ -1488,7 +1511,11 @@ const ticketCardShape = {
       "The web UI deep link on the preferred destination, <base>?ws=<slug>&issue=<REF>. The base is STAPLE_UI_URL, else the configured UI port on 127.0.0.1 or the tailnet address (config tailnetUrl) as config openDestination picks; null when STAPLE_UI_URL=off or unusable, or when both are configured and the reader chooses",
     ),
   destinations: openDestinationsShape,
-  actions: z.object({ approve: z.boolean(), requestChanges: z.boolean() }),
+  actions: z.object({
+    approve: z.boolean(),
+    requestChanges: z.boolean(),
+    restoreComments: z.boolean().describe("The card offers Restore on each retracted comment: some are, and the retraction experiment is on"),
+  }),
   pullRequests: z.array(linkedPullRequestShape).describe("The ticket's own linked pull requests, newest link last; [] when none"),
   subtreePullRequests: z.array(subtreePullRequestShape).nullable().describe(`${subtreePullRequestsDescription}; null on a ticket with no children`),
   description: z.string().nullable().describe("The ticket's description as stored; null when it has none"),
@@ -1507,12 +1534,28 @@ const ticketCardShape = {
           }),
         )
         .describe("The newest 5 comments, oldest first"),
+      retracted: z
+        .object({
+          total: z.number().int(),
+          latest: z.array(z.object({ id: z.string(), author: z.string(), at: z.string(), retractedBy: z.string().nullable(), retractedAt: z.string(), reason: z.string().nullable() })),
+        })
+        .describe("The comments retracted on the ticket: the count and the newest 5, the newest first, without their text (get_task retracted: true has it all)"),
     })
     .describe("The ticket's comments: the count and the newest few"),
   person: z
     .string()
     .nullable()
     .describe("The person on this machine (config humanName) a click in a view is recorded under; null when unset: a gate decision then falls to the gate's owner, a comment or edit from a view is refused"),
+  voided: z
+    .object({
+      by: z.string().nullable(),
+      at: z.string(),
+      reason: z.string().nullable(),
+      root: z.string().describe("The record to restore: this one, or the one it was voided with"),
+      restorable: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on"),
+    })
+    .nullable()
+    .describe("Set on a voided record: a person declared it should never have existed. Do not work on it"),
   asOf: z.string().describe("When the card was read: the snapshot time the card shows as its Refresh control"),
 };
 type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof ticketCardShape>>>, Published<TicketCard>>>;
@@ -1709,6 +1752,10 @@ server.registerTool(
         .boolean()
         .optional()
         .describe("Shared workspaces: leave out work assigned to ANOTHER member (yours, unassigned and agents' stay). Refused with validation when this machine has no member list"),
+      voided: z
+        .boolean()
+        .optional()
+        .describe("List the voided records instead, whatever their status, ideas included, each with who voided it, when and why: for finding what was taken out by mistake, never for work or context. No other argument lists one, include_resolved included"),
       limit: limitSchema(ISSUE_PAGE_LIMITS),
       cursor: cursorSchema,
       ws: wsSchema,
@@ -1716,18 +1763,18 @@ server.registerTool(
     outputSchema: { items: z.array(z.object(taskSummaryShape)), ...pageTailShape },
     annotations: { title: "List tasks", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ status, kind, assignee, q, include_resolved, mine, limit, cursor, ws }) =>
+  ({ status, kind, assignee, q, include_resolved, mine, voided, limit, cursor, ws }) =>
     run(() => {
       const window = pageWindow(
-        // `mine` joins the cursor key only when set, so an existing cursor stays valid.
-        { t: "list_tasks", ws, status, kind, assignee, q, include_resolved, ...(mine ? { mine } : {}) },
+        // `mine` and `voided` join the cursor key only when set, so an existing cursor stays valid.
+        { t: "list_tasks", ws, status, kind, assignee, q, include_resolved, ...(mine ? { mine } : {}), ...(voided ? { voided } : {}) },
         { limit, cursor },
         ISSUE_PAGE_LIMITS,
       );
       const store = storeFor(ws);
       const excludeAssignees = mine ? store.otherMemberAssignees(requireMineLens(store.members(), "mine")) : undefined;
       const { items, hasMore } = store.listIssuesPage(
-        { status, kind, assignee, q, includeResolved: include_resolved, ...(excludeAssignees ? { excludeAssignees } : {}) },
+        { status, kind, assignee, q, includeResolved: include_resolved, voided, ...(excludeAssignees ? { excludeAssignees } : {}) },
         window,
       );
       // One batched query per fact for the whole page, never one per row.
@@ -1748,12 +1795,52 @@ server.registerTool(
           claim: claims.get(i.id) ?? null,
           gate: gates.get(i.id) ?? null,
           queuedBy: queued.get(i.id) ?? null,
+          ...(i.voided ? { voided: i.voided } : {}),
         })),
         nextCursor: nextCursorFor(window, items.length, hasMore),
         hasMore,
       };
     }),
 );
+
+/** An issue's criteria with their marks (`criterion-marks.ts`): a ticket's `criteriaMarks`, and the criteria half of a milestone's goal. */
+const criteriaMarksShape = {
+  criteria: z.array(
+    z.object({
+      position: z.number().describe("1-based"),
+      text: z.string(),
+      verdict: z.enum(CRITERION_VERDICTS).describe("What the mark is worth now; unknown unless one stands"),
+      marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
+      evidence: z.array(
+        z.object({
+          kind: z.enum(EVIDENCE_KINDS),
+          value: z.string(),
+          ref: z.string().nullable(),
+          document: z.string().nullable(),
+          target: z.string().optional().describe("The attachment id, or <ref>@<revision> for a revision"),
+          status: z.string().nullable(),
+          holds: z.boolean().describe("A ticket while done, a document or file while it exists, anything else always"),
+          problem: z.string().nullable(),
+          lapsed: z.boolean().describe("Does not hold now but did since the mark"),
+        }),
+      ),
+      note: z.string().nullable(),
+      markedBy: z.string().nullable(),
+      markedAt: z.string().nullable(),
+      runId: z.string().nullable(),
+      why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
+      criterionId: z.string().optional().describe("A milestone checkpoint's"),
+      waitingOn: z.array(z.string()).optional().describe("A milestone checkpoint's"),
+      toReverify: z.boolean().optional().describe("A milestone checkpoint's: a source it was judged against moved"),
+    }),
+  ),
+  counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
+  met: z.boolean().describe("Every criterion met"),
+  cleared: z
+    .array(z.object({ criterion: z.string(), verdict: z.enum(CRITERION_VERDICTS), markedBy: z.string(), markedAt: z.string(), reason: z.enum(["removed", "superseded"]) }))
+    .optional()
+    .describe("Marks that count for nothing: judged while another device removed the criterion, or replaced by a later one"),
+};
 
 server.registerTool(
   "get_task",
@@ -1767,6 +1854,10 @@ server.registerTool(
         .boolean()
         .optional()
         .describe("Inline the current body of every document (default false: metadata only)"),
+      retracted: z
+        .boolean()
+        .optional()
+        .describe("Add `retracted`: what was retracted on this issue, with who, when and why. Somebody took it back as mistaken: never act on it"),
       run_id: z
         .string()
         .optional()
@@ -1805,6 +1896,10 @@ server.registerTool(
         .array(z.object(attachmentMetaShape))
         .describe("Files on this issue. Metadata only; the bytes are a separate call."),
       ...instructionsField,
+      criteriaMarks: z
+        .object(criteriaMarksShape)
+        .optional()
+        .describe("The acceptance criteria with their marks (mark_criterion). Absent while none was marked, and on a milestone, whose goal get_milestone carries"),
       crossBlockers: z
         .array(z.object(crossBlockerShape))
         .describe("Hard blockers across workspaces. Unreadable producers still hold the ticket."),
@@ -1848,10 +1943,11 @@ server.registerTool(
         .array(subtreePullRequestShape)
         .optional()
         .describe(`${subtreePullRequestsDescription}. Absent on an issue with no children`),
+      retracted: z.object(retractedOutputShape).optional().describe("With retracted: true only"),
     },
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, include_documents, run_id, ws }) =>
+  ({ ref, include_documents, retracted, run_id, ws }) =>
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);
@@ -1884,6 +1980,7 @@ server.registerTool(
         orchestration: store.orchestrationSummary(context.issue.id),
         planSummary: store.planSummary(context.issue.id),
         ...subtreePullRequestsField(store, context.issue.id),
+        ...(retracted ? { retracted: store.retractedOutput(context.issue.id) } : {}),
       };
     }),
 );
@@ -2814,6 +2911,104 @@ server.registerTool(
 );
 
 /**
+ * Voiding a record that should never have existed, and restoring it (`core/void-store.ts`).
+ *
+ * The agent's half is `void_issue`: it reads what a void would take and draws it on the ticket
+ * card with the reason it proposes. The person's half is the card's own two buttons, app-only like
+ * the gate tools above and recorded under the machine's humanName (refused while it is unset). A
+ * host that draws no views gets the preview as text, naming the command and the page to use.
+ */
+const voidedRecordShape = z.object({
+  id: z.string(),
+  identifier: issueIdentifierSchema,
+  title: z.string(),
+  kind: z.string(),
+  from: z.string().describe("Its status before"),
+  to: z.string().describe("Its status after; the same on an idea and on a ticket already cancelled"),
+});
+const voidRootShape = z.object({ id: z.string(), identifier: issueIdentifierSchema, title: z.string(), kind: z.string() });
+const voidReasonSchema = z.string().describe("Why it should never have existed. Required; the person reads it, and may change it, before they confirm");
+
+server.registerTool(
+  "void_issue",
+  {
+    description:
+      "Propose voiding a ticket, epic or idea that should never have existed (filed, scaffolded or captured by mistake), with everything under it. A void is not a cancel: cancelled work was decided against and stays as context, a voided record is a mistake and leaves what agents read. This call writes NOTHING: it answers what would be taken (`preview.records`, and `preview.removes`: the dependencies, queue entries, memberships and links it holds) and, in `preview.blockers`, every reason it is refused (claimed, started, done, gated, on a branch, linked to an external issue or pull request, in a live run). Only the person voids: a host with MCP Apps draws the ticket card with your reason and a Void button; in any other host tell them to void it in the ticket's detail in the web UI or with the command in the text. Never cancel a mistake as a substitute, and never ask for a void of work that was real.",
+    inputSchema: { ref: refSchema, reason: voidReasonSchema, ws: wsSchema },
+    outputSchema: {
+      reason: z.string(),
+      preview: z.object({
+        root: voidRootShape,
+        records: z.array(voidedRecordShape).describe("The record and everything under it, a parent before its children"),
+        blockers: z.array(z.object({ identifier: issueIdentifierSchema, title: z.string(), problems: z.array(z.string()) })).describe("Why it is refused, by record; [] when the person may void it"),
+        removes: z.array(z.string()).describe("What leaves the rest of the workspace; a restore puts it back"),
+        fingerprint: z.string().describe("Names this preview: the confirmation is refused if anything in it changed since"),
+      }),
+      ticket: z.object(ticketCardShape),
+    },
+    annotations: { title: "Propose a void", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    _meta: viewToolMeta("ticket"),
+  },
+  ({ ref, reason, ws }) => {
+    try {
+      const store = storeFor(ws);
+      if (!reason?.trim()) throw new StapleError("validation", "Say why it should never have existed: a void needs a reason.");
+      const preview = store.voids().preview(ref);
+      const answer = { reason: reason.trim(), preview, ticket: ticketCard(store, preview.root.id) };
+      const confirm = preview.blockers.length > 0 ? "" : `\nYour reason: ${answer.reason}\nThe person confirms it on this card where the host draws one, else in the ticket's detail in the web UI or with that command.`;
+      return { content: [{ type: "text" as const, text: `${previewText(preview)}${confirm}` }], structuredContent: { ...answer } };
+    } catch (error) {
+      return fail(error);
+    }
+  },
+);
+
+const voidDecisionShape = {
+  by: z.string().describe("The person it is recorded under"),
+  records: z.array(voidedRecordShape),
+  notes: z.array(z.string()).describe("What could not be done as asked, each as a sentence; [] when all of it was"),
+  ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it"),
+};
+
+server.registerTool(
+  "void_from_view",
+  {
+    description:
+      "App-only: the Void button on the ticket card void_issue draws. Voids `ref` and everything under it, recorded under the person on this machine (config humanName; refused while unset), never the agent. `expect` is the preview's fingerprint: refused with revision_conflict when anything in it changed since. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: refSchema, reason: voidReasonSchema, expect: z.string().min(1).describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
+    outputSchema: voidDecisionShape,
+    annotations: { title: "Void (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, reason, expect, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { root, records, warnings } = store.voids().void(ref, { reason, expect }, by, { person: { via: "ticket_card" } });
+      return { by, records, notes: warnings, ticket: ticketCard(store, root.id) };
+    }),
+);
+
+server.registerTool(
+  "restore_from_view",
+  {
+    description:
+      "App-only: the Restore button on a voided ticket's card. Brings back `ref` with everything voided with it, recorded under the person on this machine (config humanName; refused while unset), never the agent, and says what could not come back. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: refSchema, ws: wsSchema },
+    outputSchema: voidDecisionShape,
+    annotations: { title: "Restore (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { root, records, notes } = store.voids().restore(ref, by, { person: { via: "ticket_card" } });
+      return { by, records, notes, ticket: ticketCard(store, root.id) };
+    }),
+);
+
+/**
  * A person's comment and edit from the In this thread card. App-only like the gate tools above,
  * and recorded under the machine's humanName (refused while it is unset: there is no gate owner to
  * fall back on), never STAPLE_AGENT. Both are safe to retry: a comment names an idempotency key, so
@@ -2972,7 +3167,7 @@ server.registerTool(
       idempotency_key: z
         .string()
         .optional()
-        .describe("Retry token, unique per issue: a repeat returns the original comment"),
+        .describe("Retry token, unique per issue: a repeat returns the original comment, with deletedAt set when it was retracted since (it stays retracted)"),
       ws: wsSchema,
     },
     outputSchema: { ...commentShape, ...replayedShape, ...worklogField },
@@ -3014,6 +3209,51 @@ server.registerTool(
       const window = pageWindow({ t: "list_comments", ws, ref }, { limit, cursor }, COMMENT_PAGE_LIMITS);
       const { items, hasMore } = storeFor(ws).listCommentsPage(ref, window);
       return { items, nextCursor: nextCursorFor(window, items.length, hasMore), hasMore };
+    }),
+);
+
+server.registerTool(
+  "retract_comment",
+  {
+    description:
+      "Retract a comment you wrote that is wrong: it leaves get_task, search, events_since and the other reads, and the history keeps it with who, when and why. Yours only, on a ticket you hold; any other is a person's to retract. A comment that records a gate approval or a send-back is refused, since retracting it would not undo the decision; so is one on a ticket that has been through a gate, unless it was posted with an idempotency_key, since it may record one. Only a person brings it back (staple comment restore, or the web UI). Comment ids are in get_task and list_comments.",
+    inputSchema: {
+      comment_id: z.string().describe("The comment's id"),
+      reason: z.string().describe("Why it should not be read. Required; kept with the comment"),
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: retractedCommentShape,
+    annotations: { title: "Retract comment", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  ({ comment_id, reason, actor, ws }) => run(() => storeFor(ws).retractComment(comment_id, { reason }, requireActor(actor))),
+);
+
+server.registerTool(
+  "restore_comment",
+  {
+    description:
+      "App-only: Restore on the ticket card. Brings a retracted comment back and records it under the person on this machine (config humanName; refused while unset), never the agent. Hosts hide it from the model: restoring is a person's decision, made with staple comment restore <comment-id> --person, or in the web UI.",
+    inputSchema: {
+      comment_id: z.string().describe("The retracted comment's id"),
+      view: viewSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      comment: z.object(commentShape),
+      by: z.string().describe("The person the restore is recorded under"),
+      via: z.enum(DECISION_VIEW_IDS),
+      ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it"),
+    },
+    annotations: { title: "Restore comment (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ comment_id, view, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const person = personForWrite();
+      const comment = store.restoreComment(comment_id, { person: { via: view } }, person);
+      return { comment, by: person, via: view, ticket: ticketCard(store, comment.issueId) };
     }),
 );
 
@@ -3236,7 +3476,7 @@ server.registerTool(
   "events_since",
   {
     description:
-      "Workspace event log after a cursor (seq). Poll at session start to learn what changed: blockers_resolved and children_complete events tell you which of your issues became workable.",
+      "Workspace event log after a cursor (seq). Poll at session start to learn what changed: blockers_resolved and children_complete events tell you which of your issues became workable. A comment_added event of a comment retracted since has preview null and retracted true.",
     inputSchema: {
       since: z.number().int().optional().describe("Last seq you have seen (default 0)"),
       limit: z.number().int().positive().max(500).optional(),
@@ -3486,7 +3726,7 @@ server.registerTool(
         const hasMore = rows.length > limit;
         return {
           workspaces: hub.list(),
-          crossLinks: hub.listCrossLinks(),
+          crossLinks: hub.shownCrossLinks(),
           crossBlockers: ref ? hub.crossBlockersOf(ref) : undefined,
           hubEvents: {
             items,
@@ -3788,35 +4028,7 @@ const milestoneProgressShape = {
 /** The goal check (`milestone-goal.ts`): each criterion's verdict with its evidence, and the pace. */
 const milestoneGoalShape = z
   .object({
-    criteria: z.array(
-      z.object({
-        position: z.number().describe("1-based"),
-        criterionId: z.string().optional(),
-        waitingOn: z.array(z.string()).optional(),
-        text: z.string(),
-        verdict: z.enum(CRITERION_VERDICTS).describe("What the check makes of it now; unknown unless a mark stands"),
-        marked: z.enum(CRITERION_VERDICTS).nullable().describe("What was marked; differs from verdict when the mark no longer stands"),
-        evidence: z.array(
-          z.object({
-            kind: z.enum(["ticket", "document", "text"]),
-            value: z.string(),
-            ref: z.string().nullable(),
-            document: z.string().nullable(),
-            status: z.string().nullable(),
-            holds: z.boolean().describe("Text always; a ticket while done; a document while it exists"),
-            problem: z.string().nullable(),
-            lapsed: z.boolean().describe("Does not hold now but did since the mark (why says no longer holds); false for evidence that never held (does not hold yet)"),
-          }),
-        ),
-        note: z.string().nullable(),
-        markedBy: z.string().nullable(),
-        markedAt: z.string().nullable(),
-        runId: z.string().nullable(),
-        why: z.string().nullable().describe("Why the verdict is unknown over a mark, or that nothing was marked"),
-      }),
-    ),
-    counts: z.object({ met: z.number(), unmet: z.number(), unknown: z.number(), total: z.number() }),
-    met: z.boolean().describe("Every criterion met; true with none"),
+    ...criteriaMarksShape,
     pace: z.object({
       targetDate: z.string().nullable(),
       daysToTarget: z.number().nullable(),
@@ -4061,6 +4273,39 @@ server.registerTool(
         { ...snapshot, verdict, evidence: evidence ?? [], note: note ?? null, followUp: follow_up ?? null, run: run_id ?? null },
         who,
       ));
+    }),
+);
+
+server.registerTool(
+  "mark_criterion",
+  {
+    description:
+      "Judge one acceptance criterion of any issue: verdict met, unmet or unknown, with evidence. The tracker records your verdict and decides at each read what it is still worth: unmarked or reworded since is unknown, and a met criterion whose cited ticket is not done (or cited document or file is gone) reads unknown until it is. met needs at least one piece of evidence. Marking again replaces the mark; a mark follows its words when the criteria are edited (update_task). It replicates to every device; two devices judging the same criterion at once are a preserved conflict (conflict_list / conflict_resolve). On a milestone it is mark_milestone_criterion, which can also file a follow-up. Same payload as `staple criteria <ref> --mark N met --json`.",
+    inputSchema: {
+      ref: refSchema,
+      position: z.number().int().min(1).describe("The criterion's 1-based number in acceptanceCriteria"),
+      verdict: z.enum(CRITERION_VERDICTS),
+      evidence: z
+        .array(z.string())
+        .optional()
+        .describe("Each a ticket (ABC-12, counts while done), a document (ABC-12:plan), a file (attachment:<id>), an https URL (a CI run) or free text"),
+      note: z.string().optional(),
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      identifier: z.string(),
+      acceptanceCriteria: z.array(z.string()),
+      criteriaMarks: z.object(criteriaMarksShape),
+    },
+    annotations: { title: "Mark criterion", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ref, position, verdict, evidence, note, actor, ws }) =>
+    runAsync(async () => {
+      const store = storeFor(ws);
+      const criteriaMarks = await markAnyCriterion(store, ref, position, { verdict, evidence: evidence ?? [], note: note ?? null }, requireActor(actor));
+      const { identifier, acceptanceCriteria } = store.getIssue(ref);
+      return { identifier, acceptanceCriteria: acceptanceCriteria ?? [], criteriaMarks };
     }),
 );
 
@@ -5149,8 +5394,9 @@ server.registerTool(
   ({ run_id, note, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.stop(run_id ?? runs.liveRunOf(who).id, who, note ?? null);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.stop(run_id ?? runs.liveRunOf(who).id, who, note ?? null));
     }),
 );
 
@@ -5166,8 +5412,9 @@ server.registerTool(
   ({ run_id, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.setState(run_id ?? runs.liveRunOf(who).id, "paused", who);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.setState(run_id ?? runs.liveRunOf(who).id, "paused", who));
     }),
 );
 
@@ -5183,8 +5430,9 @@ server.registerTool(
   ({ run_id, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.setState(run_id ?? runs.liveRunOf(who).id, "active", who);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.setState(run_id ?? runs.liveRunOf(who).id, "active", who));
     }),
 );
 
@@ -5564,7 +5812,7 @@ server.registerTool(
       // Tickets only: the plan's records (ideas, and the horizons every workspace has) are not.
       const tickets = new Map(
         (store.db
-          .prepare("SELECT status, COUNT(*) AS n FROM issues WHERE kind <> 'idea' AND NOT (kind = 'milestone' AND plan_rank IS NOT NULL) GROUP BY status")
+          .prepare(`SELECT status, COUNT(*) AS n FROM issues WHERE kind <> 'idea' AND NOT (kind = 'milestone' AND plan_rank IS NOT NULL) AND ${visibleSql(store.db)} GROUP BY status`)
           .all() as Array<{ status: string; n: number }>).map((row) => [row.status, row.n]),
       );
       const statuses = store.getStatuses().map((status) => ({

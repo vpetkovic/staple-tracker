@@ -286,9 +286,10 @@ export function recordOverlapDecision(store: WorkspaceStore, input: OverlapDecis
   }
   return store.journaled(() => {
     const repositoryId = repositoryOf(store);
-    const issueId = store.getIssue(input.issueId).id;
+    const issueId = store.liveTarget(input.issueId).id;
     const { otherRepositoryId, otherIssueId, otherIdentifier, decision, actor } = input;
     if (repositoryId === otherRepositoryId && issueId === otherIssueId) throw new StapleError("validation", "An overlap needs two distinct tickets.");
+    if (repositoryId === otherRepositoryId) store.liveTarget(otherIssueId);
     const pairKey = pairKeyOf(repositoryId, issueId, otherRepositoryId, otherIssueId, files);
     const at = store.journal.mutationAt();
     store.db.prepare(`INSERT INTO overlap_decisions

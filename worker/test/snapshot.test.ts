@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { REPO, bumpEpoch, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";
+import { DEVICE, REPO, bumpEpoch, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";
 
 let token: string;
 
@@ -184,6 +184,34 @@ describe("GET /v1/repos/{repoId}/snapshot", () => {
     );
     const body = await jsonOf(await call(`/v1/repos/${REPO}/snapshot`, { token }));
     expect(body.entities[0].state).toEqual({ targetDate: "2026-12-24", criterion1: mark("met", "a"), criterion2: mark("met", "b") });
+  });
+
+  /**
+   * A ticket's criteria carry the same marks, under the ticket's own id. Two devices, each judging
+   * one of them over the same version it last saw, fold to the same two marks whichever reaches
+   * the log first.
+   */
+  it("folds two devices' marks on a ticket's criteria to one state in either order", async () => {
+    const other = "device-other";
+    const tokens: Record<string, string> = { [DEVICE]: token, [other]: await seedRepo(REPO, other) };
+    const mark = (criterion: string, verdict: string, markedBy: string) => ({ criterion, verdict, evidence: ["x"], note: null, markedBy, runId: null, markedAt: "2026-10-01T00:00:00.000Z" });
+    const marks: Record<string, Record<string, unknown>> = { [DEVICE]: { criterion1: mark("Tests pass", "met", "a") }, [other]: { criterion2: mark("Docs written", "unmet", "b") } };
+    const seq: Record<string, number> = { [DEVICE]: 0, [other]: 0 };
+    for (const [entityId, order] of [["ticket-1", [DEVICE, other]], ["ticket-2", [other, DEVICE]]] as const) {
+      for (const device of order) {
+        const clientSeq = (seq[device]! += 1);
+        const pushed = await pushOps(
+          [envelope({ opId: `${device}-${clientSeq}`, clientSeq, deviceId: device, baseVersion: 0, entity: "milestone", entityId, verb: "update", payload: marks[device] })],
+          { token: tokens[device], device },
+        );
+        expect(pushed.status).toBe(200);
+      }
+    }
+    const snapshots = await Promise.all([DEVICE, other].map(async (device) => jsonOf(await call(`/v1/repos/${REPO}/snapshot`, { token: tokens[device], device }))));
+    const both = { ...marks[DEVICE], ...marks[other] };
+    for (const body of snapshots) {
+      expect(body.entities.map((entity: { entityId: string; state: unknown }) => [entity.entityId, entity.state])).toEqual([["ticket-1", both], ["ticket-2", both]]);
+    }
   });
 
   /**

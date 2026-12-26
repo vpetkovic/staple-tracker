@@ -57,7 +57,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const BEFORE_FLOWS = { ls: 65, show: 126, inbox: 60, next: 101, get_task: 98, list_tasks: 22 };
+const BEFORE_FLOWS = { ls: 66, show: 127, inbox: 61, next: 102, get_task: 98, list_tasks: 22 };
 
 it("is what it was, in a workspace with no flow", async () => {
   expect(await costs()).toEqual(BEFORE_FLOWS);

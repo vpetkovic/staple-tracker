@@ -169,6 +169,11 @@ its descendants' are never counted twice in one ancestor total. The depth-1
 `childrenEstimatedSeconds` keeps its meaning beside it; the recursive figure is
 `subtreePlan` (see [Estimates vs actuals](cli.md#estimates-vs-actuals)).
 
+A **voided** child is no child ([Voided records](#voided-records)): it is on no rung. A
+parent whose only children were voided is back at rung 0, but it holds a status
+derivation gave it from work that should never have existed, so it returns to the start
+of the workable band, as when its last child moves away. A status a person set stays.
+
 The automatic close does not replace the summary. `children_complete` still
 fires when the last child lands (before the close, so the wake is never
 swallowed), and it is the cue to write what shipped.
@@ -551,6 +556,119 @@ AND gate_requested, in that order"*, *"emits status_changed and gate_approved"*,
 *"emits gate_child_approved on the CHILD, not on the parent"*, *"gate, approve
 and request-changes all keep timing exact"*, *"parked time is not billed as
 active time"*.)
+
+## Voided records
+
+Cancelled means decided against, and stays readable as context. **Voided** means the
+record should never have existed: a person takes it, and everything under it, out of
+what agents read, in one write with a reason, and can put all of it back
+(`src/core/void-store.ts`, workspace migration 039). [What readers show](#what-readers-show)
+says what "out of what agents read" means.
+
+- **One write, one root.** Every row of the subtree gets `voided_at`, `voided_by`,
+  `void_reason` and `void_root`, the id of the record that was named. Work cancelled
+  before goes with it. A record voided on its own before keeps its own void.
+- **Status.** A ticket or an epic moves to the first status of the cancelled category. An
+  idea's status never moves, so a voided idea keeps it. Horizons and milestones are refused.
+- **What it was is on the row.** `void_prior` holds the status, whether derivation owned it,
+  the blocked descriptor, its assignee, and everything elsewhere that named the record: `blocks` edges,
+  its queue entry, milestone memberships and references, criterion evidence that cites it,
+  plan links and idea blockers in both directions, its horizon, and its cross-workspace
+  links. Each is taken out where it was, and kept once. Restoring reads these columns and
+  never `events`, which do not replicate, so any device can restore, one that joined by
+  snapshot included.
+- **Only what nobody acted on.** Refused with `validation`, naming every reason on every
+  record, when anything in the subtree is claimed, leased here, started (`started_at`, or an
+  active or review status), done, behind a pending or sent-back gate, under a stand-in `+`
+  number, on a branch (recorded, or named by a branch-pointer comment), linked to an external
+  issue or pull request, in a live run (its scope, or a ticket it took), or has an open
+  attempt. So is anything with a typed dependency or a source agreement, and anything a
+  ticket or a milestone checkpoint of another workspace on this machine depends on, which is
+  named. The whole subtree is asked, a record voided on its own before and the work under it
+  included, though that record keeps its own void.
+- **A flow set on it rests.** It reads as retired while the record is voided and is back with it.
+  That is read off the record, so nothing of the flow is taken out or kept ([flows](sync.md#flows)).
+- **Nothing writes to it but a restore.** `requireTarget`, the one door every write goes
+  through, refuses a voided record, always. So do the writes that never asked it (a
+  branch, an external link, a run over it, an overlap decision, evidence that cites it), and
+  so does a new link to it from another workspace. The exceptions take a leftover away rather
+  than write to the record: removing its row from a queue or a milestone another device added
+  it to, and giving up a claim or a lease on it, which is also how a run that holds it stops.
+- **Restoring** takes the record that was named, not one beneath it, and brings back every
+  row with that root. Statuses come back, a removed one as where its tickets went; epics
+  re-derive. Everything taken out returns where both ends still stand, and the answer names
+  what could not. An edge whose other end is voided too passes to that record, and comes back
+  with it. Refused: a scaffolded task whose idea is an idea again, or whose scaffold has been
+  undone (`scaffold_generation`). A claim that lost to the void leaves nothing: the claim, its
+  start and its assignee go, and the assignee it had comes back.
+- **What it counts for.** Nothing. A parent whose only children were voided is an individual
+  ticket again: it may be held, and there is nothing under it to gate; converting it into an
+  idea leaves them behind, voided. In the plan a voided idea counts as a dropped one does, for
+  its umbrella, the shaped gate and its horizon's status and progress
+  ([plan.md](plan.md#accounting)).
+- **Its status stays a cancelled one.** Removing or recategorizing the status a void moved it
+  to sends it to the workspace's first cancelled status that remains, whatever
+  `--migrate-to` says of the rest, on every device.
+- **The hub is another database**, so its links are removed and restored after the write,
+  at best effort, and what failed is said.
+- **A person's.** Voiding and restoring need a person (`--person`, the web UI, the ticket
+  card's buttons) and the `retraction` experiment. The refusal of writes, the sync of these
+  columns and `doctor` never depend on the experiment.
+- **Two devices.** Who, why and what it was travel with `voided_at` as one decision
+  ([sync.md](sync.md#retractions)). One device voiding what another claims offline leaves
+  `voided_at` on an open row: that is shown, never hidden (`voidConflictSql`), refuses writes,
+  and is named by `staple doctor` until a person settles it. Nobody is handed it: pickup,
+  strict order and runs step over it as `voided_conflict` ([queue.md](queue.md)), and a run
+  that was working it records it as failed and gives the claim back.
+
+`issue_voided` and `retraction_restored` name the status they left the record on, so its
+timing replays exactly.
+
+### What readers show
+
+One predicate decides it, `visibleSql` in `src/core/visibility.ts`: a row is hidden when
+`voided_at` is set and it reads as voided, that is, nobody holds a claim on it and it is an
+idea or in a status of the cancelled category. Every core reader filters on it inside the query it already makes, so it
+costs no statement of its own, and none writes its own `voided_at IS NULL`.
+
+- **Always on.** It never asks whether the `retraction` experiment is on. Turning that off
+  brings nothing back.
+- **Left out of** lists and searches, the tree, graphs and boards, the inbox, attention, the
+  queue (plan, effective order, scopes) and gate checklists; of what is
+  read with another ticket: its ancestors, children, blockers, dependents, findings and origin,
+  sparked ideas, timing, plan, connections and source users, branch and pull requests; of the instructions a ticket inherits (a
+  voided ancestor is passed over, the one above it still reaches); of milestones (members,
+  progress, pace, references, criterion evidence) and runs (the scope, and the tickets a goal
+  run created, whose place under its cap comes back); of what a run says it took, stopped on or
+  is over (a list leaves the record out, a sentence says "a voided record"); of thread cards, project counts,
+  `show_about`, usage by harness, the poll fingerprint's count, and the check for work an
+  external issue already has.
+- **An open or claimed row is shown.** `voided_at` beside an open status is two devices
+  disagreeing, and somebody may be working on it. It is listed like any other and handed to
+  nobody. A claim shows it whatever its status: where the void won the status, the ticket stays
+  in sight until its holder releases it, or anyone does with `--if-stale`, which leaves the
+  status as it is.
+- **What sits under a voided record is shown.** Filed there on another device, it is not voided
+  itself. The tree, the queue's scopes, runs and a milestone's members put it under the nearest
+  ancestor shown, or at the top. It adds nothing to that ancestor's status, estimates or time.
+- **By its own ref it still reads.** `show`, `get_task`, `/api/issue` and the ticket card answer
+  for a voided record that is named, lead with the void, and offer the restore: hiding it
+  there would leave a person no way back. What they list beside it is filtered as anywhere else.
+- **`--voided` asks for them.** `ls`, `tree`, `board` and `inbox`, and `voided` on `list_tasks`,
+  list the voided records instead of the rest, whatever their status and ideas included, each
+  with who, when, why and with which record. `--all` keeps its meaning, done and cancelled
+  work, and never lists one.
+- **Feeds keep the void.** `events`, `events_since` and `/api/events` leave out what happened to
+  a voided record, all but `issue_voided`, which tells a reader that already took it in to drop
+  it. The rows stay, and a record's own timeline shows them. The hub's feed and its list of
+  links leave out what names one.
+- **Positions count what is shown.** An entry or a member left over from another device has no
+  position, a reorder does not ask for it, and removing it (or pruning the queue) still works.
+- **Older databases.** A sibling workspace opened read-only may predate `voided_at`. The
+  predicate is then true of every row: nothing there is voided.
+
+What counts rows to protect them still counts these: how many tickets hold a status or a kind,
+before one is removed.
 
 ## Revisioned documents
 

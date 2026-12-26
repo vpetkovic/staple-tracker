@@ -345,7 +345,7 @@ describe("read shapes", () => {
       mode: "workspace",
       features: { [WS]: { planning: true } },
       // Every experiment's effective value: the unified workflow, off on a fresh computer (fixtures in labs-surfaces.test.ts).
-      labs: { computer: { unifiedWorkflow: false }, workspaces: { [WS]: { coordination: false } } },
+      labs: { computer: { unifiedWorkflow: false }, workspaces: { [WS]: { coordination: false, retraction: false } } },
       startupWorkspace: "last",
       workspaces: [{ slug: WS, prefix: "CON" }],
       writeOrigins: [origin, origin.replace("127.0.0.1", "localhost")],
@@ -1012,6 +1012,11 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/update/restart",
       // Harness-agnostic machine usage activity, ACP sessions, and optional plan limits.
       "/api/usage",
+      // Voiding a mistake, what that would take, and restoring it: behind the `retraction`
+      // experiment (test/void-surfaces.test.ts).
+      "/api/void",
+      "/api/void/preview",
+      "/api/void/restore",
     ]);
   });
 

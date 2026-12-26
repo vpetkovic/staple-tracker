@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { WorkspaceStore } from "../store.js";
 import { StapleError, type Issue } from "../types.js";
+import { visibleSql } from "../visibility.js";
 import type { ExternalItem, ResolvedExternalItem } from "./contracts.js";
 import { externalResourceId, type ExternalLink } from "./link-store.js";
 import { externalItemKey } from "./provider.js";
@@ -37,14 +38,14 @@ export class ExternalWork {
     if (new URL(url).host !== new URL(`https://${item.ref.host}`).host) throw new StapleError("validation", "Source URL is outside its provider host");
     const associations = this.store.externalLinks().associations(resourceId);
     const candidates = new Map<string, MigrationCandidate>(associations.map(issue => [issue.id,{issue,reasons:["already-linked"]}]));
-    const rows = this.store.db.prepare(`SELECT id, 'scoped-origin' AS reason, NULL AS body FROM issues
+    const rows = this.store.db.prepare(`SELECT c.id, c.reason, c.body FROM (SELECT id, 'scoped-origin' AS reason, NULL AS body FROM issues
         WHERE (origin_kind=? AND origin_id=?) OR (origin_kind='integration' AND substr(origin_id,1,65)=?)
       UNION ALL SELECT id, 'source-url', origin_id FROM issues WHERE origin_kind=? AND instr(lower(origin_id),lower(?))>0
       UNION ALL SELECT id, 'source-url', description FROM issues WHERE instr(lower(description),lower(?))>0
       UNION ALL SELECT r.issue_id, 'source-url', r.body FROM document_revisions r JOIN documents d
         ON d.issue_id=r.issue_id AND d.key=r.key AND d.current_revision=r.revision WHERE instr(lower(r.body),lower(?))>0
       UNION ALL SELECT issue_id, 'source-url', body FROM comments WHERE deleted_at IS NULL AND instr(lower(body),lower(?))>0
-      LIMIT 501`).all(item.ref.providerId, identity, `${resourceId}/`, item.ref.providerId, url, url, url, url) as Array<{id:string;reason:"scoped-origin"|"source-url";body:string|null}>;
+      ) c JOIN issues i ON i.id = c.id WHERE ${visibleSql(this.store.db, "i")} LIMIT 501`).all(item.ref.providerId, identity, `${resourceId}/`, item.ref.providerId, url, url, url, url) as Array<{id:string;reason:"scoped-origin"|"source-url";body:string|null}>;
     for (const row of rows.slice(0,500)) {
       if (row.reason === "source-url" && !containsSourceUrl(row.body ?? "",url)) continue;
       const candidate = candidates.get(row.id) ?? {issue:this.store.getIssue(row.id),reasons:[]};

@@ -1,4 +1,5 @@
 import { referenceCandidate } from "../core/workspace-tickets.js";
+import { visibleSql } from "../core/visibility.js";
 import { milestonePage, milestoneSnapshots, milestoneStandingRequest } from "../core/coordination/milestone-page.js";
 import { issueStandingFields, issueStandingOf, primeIssueStanding } from "../core/coordination/issue-standing.js";
 import { gatherStanding, loadRevisions, primeStanding, readStanding, standingFromMemory, ticketKey, type Standing } from "../core/coordination/standing.js";
@@ -38,8 +39,6 @@ import { ticketBranch } from "../core/ticket-branch.js";
  * loopback Origin or carry the token in the `X-Staple-Token` header (`writeAllowed`),
  * and both read and write routes pin their HTTP method.
  */
-import { EVENT_ORDER, EVENT_ORDER_DESC } from "../core/event-row.js";
-import { withEventMembers } from "../core/cloud/member-lens.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { hostname } from "node:os";
@@ -57,6 +56,7 @@ import {
   StapleError,
   errorEnvelope,
   nowIso,
+  type Issue,
   type IssuePriority,
   type ProjectKind,
   type ProjectSourceKind,
@@ -873,6 +873,12 @@ function personActor(body: Record<string, unknown>): string {
   const actor = named || readConfig(stapleHome()).config.humanName?.trim() || "VP";
   assertNotReservedActor(actor);
   return actor;
+}
+
+/** The record this one was voided with, when it is another's void that took it along. */
+function voidedWith(store: WorkspaceStore, issue: Pick<Issue, "id" | "voided">): { voidedWith?: { id: string; identifier: string; title: string } } {
+  const root = issue.voided && issue.voided.root !== issue.id ? store.issuesById([issue.voided.root]).get(issue.voided.root) : undefined;
+  return root ? { voidedWith: { id: root.id, identifier: root.identifier, title: root.title } } : {};
 }
 
 /** A required string field of a POST body, refused as `validation` when it is missing. */
@@ -1846,7 +1852,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
 
     const events = h.store.stmt("SELECT COALESCE(MAX(seq),0) AS s FROM events").get() as { s: number };
     const issues = h.store
-      .stmt("SELECT COUNT(*) AS c, COALESCE(MAX(updated_at),'') AS u FROM issues")
+      // The count of what a page shows; the newest change of any row, so a void or a restore moves it.
+      .stmt(`SELECT COALESCE(SUM(${visibleSql(h.store.db)}),0) AS c, COALESCE(MAX(updated_at),'') AS u FROM issues`)
       .get() as { c: number; u: string };
     const comments = h.store.stmt("SELECT COUNT(*) AS c FROM comments").get() as { c: number };
     const settings = h.store.stmt("SELECT value FROM meta WHERE key = 'settings_revision'").get() as
@@ -2119,7 +2126,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    */
   function issueDetail(handle: ReturnType<typeof handleFor>, ref: string): Record<string, unknown> {
     return handle.store.readScope(() => {
-    const context = handle.store.context(ref);
+    const context = handle.store.context(ref, { readers: milestoneReaders() });
     const openByPath = coordinationReaders();
     /**
      * WHAT THIS GATE IS HOLDING — the detail panel's review checklist (Q2, STA-144;
@@ -2159,6 +2166,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
     };
     const externalLinks = handle.store.externalLinks().list(context.issue.id);
+    // For the person only: what an agent reads (`/api/agent-context`) never carries it.
+    const retracted = handle.store.retractedOutput(context.issue.id);
     const branch = ticketBranch(handle.store, context.issue.id);
     // Why the branch has no pull request, from the poll's last discovery run; absent when there is
     // nothing to explain. Discovery reads open tickets only, so a finished one is never explained.
@@ -2188,6 +2197,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       ...(standing ?? {}),
       ...(overlaps.length ? { overlapFiles: [...new Set(overlaps.flatMap((notice) => notice.files as string[]))].sort() } : {}),
       claim: handle.store.claimActivity(context.issue.id),
+      ...(retracted.comments.length ? { retracted } : {}),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
       branch,
@@ -2195,6 +2205,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       gate: handle.store.gate(context.issue.id),
       queuedBy: handle.store.queuedBy(context.issue.id),
       childrenQueued,
+      // What a voided record was voided with, by number: `voided.root` is an id. Absent on its own void.
+      ...voidedWith(handle.store, context.issue),
       // Additive: the Analytics tab's whole payload, from the one store
       // method get_task also spreads, so the two cannot drift.
       ...handle.store.detailTiming(context.issue.id),
@@ -3017,6 +3029,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/sources/answer" ||
           /** Withdrawing a recorded decision through the retraction registry. `/api/retractable` is its read. */
           url.pathname === "/api/retract" ||
+          /** Voiding a record that should never have existed, what that would take, and restoring it. */
+          url.pathname === "/api/void" ||
+          url.pathname === "/api/void/preview" ||
+          url.pathname === "/api/void/restore" ||
           /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
           url.pathname === "/api/flow/write" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
@@ -3279,6 +3295,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname !== "/api/overlaps/decide" &&
           // A relation check takes a POST body but never changes the graph.
           url.pathname !== "/api/relations/check" &&
+          // Nor does reading what a void would take.
+          url.pathname !== "/api/void/preview" &&
           // Runtime settings and jobs are local to this machine.
           !url.pathname.startsWith("/api/update/") &&
           // A dismissal is a local event, like the cross_blockers_resolved event it answers.
@@ -5981,6 +5999,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const payload = handle.store.readScope(() => {
           const context = handle.store.context(ref, {
             includeDocuments: url.searchParams.get("documents") === "1",
+            readers: milestoneReaders(),
           });
           const openByPath = coordinationReaders();
           // get_task carries `claim` and the timing pair, so this route must too —
@@ -6268,56 +6287,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const handle = handleFor(url.searchParams.get("ws") ?? undefined);
         const issue = url.searchParams.get("issue");
         if (issue) {
-          /**
-           * Issue-scoped window, for the detail panel's activity timeline.
-           *
-           * Without this the timeline would have to filter the workspace log
-           * client-side, and the unfiltered route caps at 100 events — on a real
-           * workspace that is a few hours, so an issue's first status change falls off
-           * the window and the thread silently starts mid-story.
-           *
-           * store.listEvents() has no issue filter and src/core is not this route's to
-           * change, so the query lives here. Reading handle.store.db directly is
-           * precedent in this file, not a new pattern — fingerprint() does the same —
-           * and the row mapping below mirrors listEvents() field for field so the two
-           * shapes cannot drift.
-           */
-          const id = handle.store.getIssue(issue).id;
-          const since = Number(url.searchParams.get("since") ?? 0);
-          const rows = handle.store.db
-            .prepare(
-              `SELECT * FROM (
-                 SELECT * FROM events WHERE issue_id = ? AND seq > ? ORDER BY ${EVENT_ORDER_DESC} LIMIT ?
-               ) ORDER BY ${EVENT_ORDER}`,
-            )
-            .all(id, since, ISSUE_EVENT_LIMIT) as Array<{
-            seq: number;
-            kind: string;
-            issue_id: string | null;
-            actor: string | null;
-            payload: string;
-            dedup_key: string | null;
-            created_at: string;
-            origin_device?: string | null;
-          }>;
-          json(
-            res,
-            200,
-            // `member` rides along exactly as `listEvents()` adds it: only with a member list.
-            withEventMembers(
-              handle.store.members(),
-              rows.map((row) => ({
-                seq: row.seq,
-                kind: row.kind,
-                issueId: row.issue_id,
-                actor: row.actor,
-                payload: JSON.parse(row.payload) as Record<string, unknown>,
-                dedupKey: row.dedup_key,
-                createdAt: row.created_at,
-              })),
-              rows.map((row) => row.origin_device ?? null),
-            ),
-          );
+          // The detail panel's activity timeline: one issue's window, since the workspace log's
+          // newest 100 lose a ticket's first events within hours.
+          json(res, 200, handle.store.listIssueEvents(issue, { since: Number(url.searchParams.get("since") ?? 0), limit: ISSUE_EVENT_LIMIT }));
           return;
         }
         json(res, 200, handle.store.listEvents(Number(url.searchParams.get("since") ?? 0), 100));
@@ -6717,6 +6689,16 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           result = { ...released, attempt: handle.store.attempts().result() };
         } else if (type === "comment") {
           result = handle.store.addComment(ref, body.body as string, actor, "user");
+        } else if (type === "comment_retract" || type === "comment_restore") {
+          // The page's person, recorded under their configured name unless the page names one.
+          const named = typeof body.actor === "string" ? body.actor.trim() : "";
+          const person = named !== "" && named !== "ui" ? named : (configuredHumanName() ?? "ui");
+          const id = typeof body.commentId === "string" ? body.commentId : "";
+          const reason = typeof body.reason === "string" ? body.reason : "";
+          result =
+            type === "comment_retract"
+              ? handle.store.retractComment(id, { reason, person: { via: "ui" }, acknowledgeGate: body.acknowledgeGate === true }, person)
+              : handle.store.restoreComment(id, { person: { via: "ui" } }, person);
         } else if (type === "estimate") {
           /**
            * The explicit estimate write — `WorkspaceStore.setEstimate`, the same method as
@@ -7598,10 +7580,10 @@ export function startUiServer(options: UiServerOptions): UiHandle {
        * dismiss, scope and remove are refused without it, as on the CLI without `--person`.
        */
       if (url.pathname === "/api/flow/write") {
-        const { ws, actor, person, ...command } = await readBody(req);
+        const { ws, actor, person, acknowledgeRenumber, ...command } = await readBody(req);
         const { store } = handleFor(ws as string | undefined);
         const by = person === true ? { actor: personActor({ actor }), person: { via: "flows" } } : { actor: bodyActor({ actor }) };
-        json(res, 200, writeFlows(store, command, by));
+        json(res, 200, withRenumberAcknowledged(acknowledgeRenumber === true, () => writeFlows(store, command, by)));
         return;
       }
 
@@ -7620,6 +7602,28 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const { store } = handleFor(body.ws as string | undefined);
         if (typeof body.kind !== "string" || !body.kind.trim()) throw new StapleError("validation", "Name what to withdraw.", { field: "kind" });
         const result = await retractAction(store, body.kind.trim(), body.input, bodyActor(body), { via: "ui" });
+        json(res, 200, result);
+        return;
+      }
+
+      /**
+       * Voiding (`core/void-store.ts`): the ticket detail's Void and Restore, each the page's person.
+       * A preview answers what a void would take and every reason it is refused, and writes nothing.
+       */
+      if (url.pathname === "/api/void" || url.pathname === "/api/void/preview" || url.pathname === "/api/void/restore") {
+        const body = await readBody(req);
+        if (typeof body.ref !== "string" || !body.ref.trim()) throw new StapleError("validation", "Name the ticket.", { field: "ref" });
+        const ref = body.ref;
+        const voids = handleFor(body.ws as string | undefined).store.voids();
+        const person = { person: { via: "ui" } };
+        const result = withRenumberAcknowledged(body.acknowledgeRenumber === true, () => {
+          if (url.pathname === "/api/void/preview") return voids.preview(ref);
+          if (url.pathname === "/api/void/restore") return voids.restore(ref, personActor(body), person);
+          if (typeof body.expect !== "string" || body.expect === "") {
+            throw new StapleError("validation", "Preview it first, and confirm with the preview's fingerprint (expect).", { field: "expect" });
+          }
+          return voids.void(ref, { reason: typeof body.reason === "string" ? body.reason : "", expect: body.expect }, personActor(body), person);
+        });
         json(res, 200, result);
         return;
       }

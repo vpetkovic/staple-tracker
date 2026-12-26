@@ -1,5 +1,5 @@
 /**
- * The replicated flow records (`design/sync.md`, "Flows"; workspace migration 039): their types,
+ * The replicated flow records (`design/sync.md`, "Flows"; workspace migration 040): their types,
  * their wire shape, and the one reader and writer of the flow tables. It imports nothing above
  * the database, because the sync appliers need it and sit under the journal that `flow-store.ts`
  * writes through.
@@ -16,6 +16,7 @@ import { stmt } from "./db.js";
 import { FlowFormatError, parseFlow } from "./flows/stored-form.js";
 import { flowVersionId } from "./flows/version-id.js";
 import { StapleError } from "./types.js";
+import { visibleSql } from "./visibility.js";
 
 const id = z.string().min(1).max(512);
 const text = z.string().max(16_384);
@@ -253,11 +254,12 @@ export function readFlow(db: DatabaseSync, flowId: string): FlowView | null {
 }
 
 /**
- * Removed, or the issue it was set on is gone: nothing follows it, points at it or writes to it.
- * The second is read off the issue and never written, so every device that lost it says the same.
+ * Removed, or the issue it was set on is gone or voided: nothing follows it, points at it or writes
+ * to it. The second is read off the issue and never written, so every device says the same, and
+ * restoring a voided issue brings its flow back.
  */
 export function isRetired(db: DatabaseSync, { retiredAt, scope }: Pick<FlowPayload<"flow">, "retiredAt" | "scope">): boolean {
-  return retiredAt !== null || (scope?.kind === "issue" && stmt(db, "SELECT 1 FROM issues WHERE id = ?").get(scope.id) === undefined);
+  return retiredAt !== null || (scope?.kind === "issue" && stmt(db, `SELECT 1 FROM issues WHERE id = ? AND ${visibleSql(db)}`).get(scope.id) === undefined);
 }
 
 /** The name in a stored form; null when there is no text, or it is not a flow, which must not hide the others. */

@@ -141,6 +141,48 @@ export function renumberedRanks(count: number): number[] {
   return Array.from({ length: count }, (_, index) => (index + 1) * MEMBER_RANK_STEP);
 }
 
+/**
+ * Where a row stood in an ordered list (the pickup queue, a milestone's members), and who put it
+ * there: its position, the row just before it, and the next one after it that stayed. A rank would
+ * not do: every device that receives an order numbers it again. Rows taken out together go back in
+ * the order of their positions, each beside the one put back before it.
+ */
+export interface ListPlace {
+  index: number;
+  after: string | null;
+  before: string | null;
+  by: string;
+  at: string;
+  note: string | null;
+}
+
+/** The place of each of `ids` in `rows`, which are in the list's order. */
+export function listPlaces(
+  rows: ReadonlyArray<{ issue_id: string; added_by: string; added_at: string; note: string | null }>,
+  ids: ReadonlySet<string>,
+): Map<string, ListPlace> {
+  const out = new Map<string, ListPlace>();
+  rows.forEach((row, index) => {
+    if (!ids.has(row.issue_id)) return;
+    out.set(row.issue_id, {
+      index,
+      after: rows[index - 1]?.issue_id ?? null,
+      before: rows.slice(index + 1).find((next) => !ids.has(next.issue_id))?.issue_id ?? null,
+      by: row.added_by,
+      at: row.added_at,
+      note: row.note,
+    });
+  });
+  return out;
+}
+
+/** The slot beside a neighbour the row had and the list still holds; null when it holds neither. */
+export function positionBeside(place: ListPlace, held: ReadonlySet<string>): { after: string } | { before: string } | null {
+  if (place.after !== null && held.has(place.after)) return { after: place.after };
+  if (place.before !== null && held.has(place.before)) return { before: place.before };
+  return null;
+}
+
 // ---------- membership rules ----------
 
 /** The kinds a membership check needs to know about an issue. */

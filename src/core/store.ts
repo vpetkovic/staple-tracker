@@ -8,7 +8,7 @@ import { localCloseDecision } from "./coordination/verify.js";
 import { pinAtCheckout } from "./source-verdicts.js";
 import { pathsOverlap } from "./coordination/overlap-paths.js";
 import { producerFact } from "./sources.js";
-import { withHub } from "./hub-read.js";
+import { withHub, type PeerReaders } from "./hub-read.js";
 import { relationScopes } from "./cloud/apply.js";
 import { blockerFacts, readTypedEdges } from "./cloud/coordination.js";
 import { editRelation, type RelationAction } from "./typed-relations.js";
@@ -57,6 +57,9 @@ import {
   INBOX_PICKUP_CATEGORY_ORDER,
   type Issue,
   type IssueComment,
+  type RetractedComment,
+  type RetractedCommentNotes,
+  type RetractedOutput,
   type IssueDocumentMeta,
   type IssueGate,
   type GateDecision,
@@ -124,6 +127,7 @@ import {
 import { assertFlag } from "./labs-gates.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
+import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
 import { followMarksAcrossEdit } from "./milestone-marks.js";
 import { rederiveSubtreeDepths, subtreeHeight } from "./tree-depth.js";
@@ -137,9 +141,11 @@ import { MILESTONE_KIND, MILESTONE_MEMBERSHIP, assertNotReservedActor, isGoalRun
 import { IDEA_KIND, PLAN_KINDS_MISSING_MESSAGE, PLAN_KINDS, assertPlanParent, assertPlanRekind, displayRef, isPlanKind, planKindRefusal, steeringRefusal } from "./plan.js";
 import { PlanStore } from "./plan-store.js";
 import { scaffoldedFromOf, sparkedByOf, sparkedIdeasOf, unsettledAbove, unsettledParentOf, type ScaffoldedFrom, type SparkedBy, type SparkedIdea } from "./plan-provenance.js";
+import { isHidden, visibleSql, voidedSql } from "./visibility.js";
+import { VoidStore } from "./void-store.js";
 import { ExternalLinkStore } from "./integrations/link-store.js";
 import { LISTED_HORIZON } from "./plan-members.js";
-import { fallbackTarget, recordRemovalTarget } from "./vocabulary-targets.js";
+import { fallbackTarget, recordRemovalTarget, voidedTarget } from "./vocabulary-targets.js";
 import { ProjectStore } from "./project-store.js";
 import { QueueStore, pickupFeedback, type EffectiveQueueRow, type PickupFeedback } from "./queue-store.js";
 import { normalizePaths } from "./ticket-paths.js";
@@ -334,7 +340,7 @@ export interface PlanInternal {
   id?: string;
 }
 
-/** What an update did to the criteria, when it named them. Marks are a milestone's (`followCriterionMarks`). */
+/** What an update did to the criteria, when it named them, and to the marks on them (`followCriterionMarks`). */
 export interface CriteriaChange {
   from: string[];
   to: string[];
@@ -422,6 +428,12 @@ export interface IssueFilters {
    * tracked by the work on it, never work to pick up. Where planning is not set up it is a plain milestone.
    */
   excludeHorizons?: boolean;
+  /**
+   * The voided records and nothing else (`--voided`), whatever their status, ideas included:
+   * how a person finds what was taken out, by whom and why. Without it no filter lists one,
+   * `includeResolved` least of all.
+   */
+  voided?: boolean;
 }
 
 /**
@@ -508,6 +520,11 @@ interface IssueRow {
   plan_idea_number?: string | null;
   /** The ticket number a ticket converted into an idea keeps (migration 028); absent on a database from before it. */
   plan_ticket_number?: string | null;
+  /** When it was voided, by whom, why, and with which record (migration 039); absent on a database from before it. */
+  voided_at?: string | null;
+  voided_by?: string | null;
+  void_reason?: string | null;
+  void_root?: string | null;
 }
 
 /** An issue's stored criteria as a list: none stored reads as an empty one. */
@@ -558,6 +575,7 @@ function rowToIssue(row: IssueRow): Issue {
     updatedAt: row.updated_at,
     ...ideaNumberOf(row),
     ...(row.plan_ticket_number ? { ticketNumber: row.plan_ticket_number } : {}),
+    ...(row.voided_at ? { voided: { at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: row.void_root ?? row.id } } : {}),
   };
 }
 
@@ -571,6 +589,17 @@ function ideaNumberOf(row: IssueRow): { ideaNumber?: string } {
   return isIdeaNumber(row.identifier) ? { ideaNumber: row.identifier } : {};
 }
 
+interface EventRow {
+  seq: number;
+  kind: string;
+  issue_id: string | null;
+  actor: string | null;
+  payload: string;
+  dedup_key: string | null;
+  created_at: string;
+  origin_device?: string | null;
+}
+
 interface CommentRow {
   id: string;
   issue_id: string;
@@ -580,6 +609,21 @@ interface CommentRow {
   idempotency_key: string | null;
   deleted_at: string | null;
   created_at: string;
+  retracted_by: string | null;
+  retraction_reason: string | null;
+}
+
+/**
+ * The retry key a gate decision's own comment is written under, `gate-decision:<uuid>`. It says
+ * on every device, a hydrated one included, that the comment records an approval or a send-back,
+ * which retracting it would not undo. The gate's columns name only the newest decision, and the
+ * events that name the earlier ones and the child approvals stay on the device that made them.
+ */
+const GATE_DECISION_KEY = "gate-decision:";
+const gateDecisionKey = (): string => `${GATE_DECISION_KEY}${newId()}`;
+
+function rowToRetractedComment(row: CommentRow): RetractedComment {
+  return { ...rowToComment(row), retractedBy: row.retracted_by, retractionReason: row.retraction_reason };
 }
 
 function rowToComment(row: CommentRow): IssueComment {
@@ -772,6 +816,9 @@ interface GateWalkNode {
   recalledBy: readonly string[] | null;
   startedAt: string | null;
   claimedBy: string | null;
+  /** Voided (`visibility.ts`): walked through, since work may still sit beneath it, and never listed. */
+  hidden: boolean;
+  /** Does it hold any child a reader shows? */
   hasChildren: boolean;
   /** Is any descendant of this row still open? False for a leaf. */
   hasOpenDescendant: boolean;
@@ -842,7 +889,15 @@ const STATUS_MOVING_EVENT_KINDS = [
   "claim_stolen",
   "release",
   "claim_released_stale",
+  "issue_voided",
+  "retraction_restored",
 ] as const;
+
+/**
+ * The events the replay reads, as a condition on `events`. `retraction_restored` also says a
+ * comment or a document came back, and then it names no status and moved none.
+ */
+const STATUS_MOVING_SQL = `kind IN (${STATUS_MOVING_EVENT_KINDS.map((kind) => `'${kind}'`).join(", ")}) AND (kind <> 'retraction_restored' OR json_extract(payload, '$.to') IS NOT NULL)`;
 
 /**
  * The `payload.derived` marker written on each rung of the parent-status
@@ -1935,7 +1990,7 @@ export class WorkspaceStore {
   /** The same open-title check for previews and the transactional create guard. */
   openSibling(title: string, parentId: string | null = null) {
     return this.stmt(`SELECT identifier FROM issues WHERE normalized_title = ?
-      AND status NOT IN ${this.resolvedSql()} AND parent_id IS ?`)
+      AND status NOT IN ${this.resolvedSql()} AND ${visibleSql(this.db)} AND parent_id IS ?`)
       .get(normalizeTitle(title), parentId) as { identifier: string } | undefined;
   }
 
@@ -2143,6 +2198,7 @@ export class WorkspaceStore {
       const before = this.requireStatusRow(id);
       if (before.category === next) return before;
       this.assertCategoryStaysPopulated(before, next);
+      if (before.category === "cancelled") this.keepVoidedCancelled(id, id, actor);
       this.stmt("UPDATE workspace_statuses SET category = ? WHERE id = ?").run(next, id);
       this.bumpSettingsRevision();
       this.emitEvent({
@@ -2279,7 +2335,7 @@ export class WorkspaceStore {
           throw new StapleError("validation", "--migrate-to must name a different status");
         }
         this.requireStatusRow(target);
-        migrated = this.migrateVocabularyRows("status", id, target, actor);
+        migrated = (row.category === "cancelled" ? this.keepVoidedCancelled(id, target, actor) : 0) + this.migrateVocabularyRows("status", id, target, actor);
       }
       /**
        * Every removal names where its issues go, even one nothing here held: another device
@@ -2345,9 +2401,10 @@ export class WorkspaceStore {
     from: string,
     target: string,
     actor: string | null | undefined,
+    where = "1",
   ): number {
     const ids = (
-      this.db.prepare(`SELECT id FROM issues WHERE ${column} = ?`).all(from) as Array<{ id: string }>
+      this.db.prepare(`SELECT id FROM issues WHERE ${column} = ? AND ${where}`).all(from) as Array<{ id: string }>
     ).map((row) => row.id);
     const now = this.journal.mutationAt();
     const update = this.db.prepare(`UPDATE issues SET ${column} = ?, updated_at = ? WHERE id = ?`);
@@ -2362,6 +2419,15 @@ export class WorkspaceStore {
       });
     }
     return ids.length;
+  }
+
+  /**
+   * The voided tickets of a cancelled status that is going away stay in a cancelled one
+   * ({@link voidedTarget}), whatever the rest move to: anywhere else they would read as open, and
+   * a restore reads what they were from the void, never from here.
+   */
+  private keepVoidedCancelled(from: string, target: string, actor: string | null | undefined): number {
+    return this.migrateVocabularyRows("status", from, voidedTarget(this.db, from, target), actor, `voided_at IS NOT NULL AND kind <> '${IDEA_KIND}'`);
   }
 
   addKind(input: { id: string; label?: string; after?: string | null }, actor?: string | null): WorkspaceKind {
@@ -3059,9 +3125,14 @@ export class WorkspaceStore {
    * number means what it resolves to now, with the notice every read of it leaves
    * (`noteIfRenumbered`). Outside the window, with nothing held, that is also what happens
    * without asking.
+   *
+   * A voided record is refused first, whatever the caller, whatever `labs.retraction` says and
+   * whatever its status reads: only a restore writes to it (`voided`, `void-store.ts`), and the
+   * writes that take a leftover row for it off a list somebody ordered.
    */
-  private requireTarget(ref: string): IssueRow {
+  private requireTarget(ref: string, options: { voided?: boolean } = {}): IssueRow {
     const row = this.requireRow(ref);
+    if (options.voided !== true) this.assertNotVoided(row);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
     else if (this.isHorizon(row.id) && !this.planningOn()) {
       // Hidden while planning is not set up, a horizon its plan holds open says why: its ideas are hidden too.
@@ -3118,8 +3189,28 @@ export class WorkspaceStore {
    * The issue a write by another store names — {@link requireTarget}'s refusal included — for
    * the milestone, plan and project stores, whose writes take an issue reference too.
    */
-  writeTarget(ref: string): Issue {
-    return this.toIssue(this.requireTarget(ref));
+  writeTarget(ref: string, options: { voided?: boolean } = {}): Issue {
+    return this.toIssue(this.requireTarget(ref, options));
+  }
+
+  /** Refuse a write to a voided record, saying who voided it, why, and what brings it back. */
+  private assertNotVoided(row: IssueRow): void {
+    if (!row.voided_at) return;
+    const root = row.void_root && row.void_root !== row.id ? this.lookupRow(row.void_root) : undefined;
+    const back = root ?? row;
+    throw new StapleError(
+      "validation",
+      `${row.identifier} "${row.title}" was voided by ${row.voided_by ?? "somebody"} on ${row.voided_at.slice(0, 10)}${root ? ` with ${root.identifier}` : ""}: ${row.void_reason ?? "no reason recorded"}. ` +
+        `It should never have existed, so nothing is written to it. Stop any work on it. Only a person brings it back: staple void restore ${back.identifier} --person.`,
+      { voided: { identifier: row.identifier, at: row.voided_at, by: row.voided_by ?? null, reason: row.void_reason ?? null, root: back.identifier } },
+    );
+  }
+
+  /** The issue a write names that never goes through a renumber guard of its own (a branch, a link): refused when voided. */
+  liveTarget(ref: string): Issue {
+    const row = this.requireRow(ref);
+    this.assertNotVoided(row);
+    return this.toIssue(row);
   }
 
   /**
@@ -3263,6 +3354,11 @@ export class WorkspaceStore {
     return this.toIssue(this.requireRow(ref));
   }
 
+  /** Whether a row already read is one no reader shows ({@link visibleSql}, asked without a query). */
+  private hides(row: IssueRow): boolean {
+    return !!row.voided_at && isHidden(this.toIssue(row), this.categoryOf(row.status));
+  }
+
   /** The issues with these ids, by id, in one read per 500; an id with no issue is absent. */
   issuesById(ids: readonly string[]): Map<string, Issue> {
     const out = new Map<string, Issue>();
@@ -3295,31 +3391,56 @@ export class WorkspaceStore {
     insertEvent(this.db, input);
   }
 
+  /**
+   * The feed. A voided record's events are out of it with the record, all but the void itself:
+   * whoever read about it before is told to drop it. Its own page still reads all of them.
+   */
   listEvents(since = 0, limit = 200): StapleEvent[] {
-    const rows = this.stmt("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?")
-      .all(since, limit) as Array<{
-      seq: number;
-      kind: string;
-      issue_id: string | null;
-      actor: string | null;
-      payload: string;
-      dedup_key: string | null;
-      created_at: string;
-      origin_device?: string | null;
-    }>;
-    return withEventMembers(
-      this.members(),
-      rows.map((row) => ({
-        seq: row.seq,
-        kind: row.kind,
-        issueId: row.issue_id,
-        actor: row.actor,
-        payload: JSON.parse(row.payload) as Record<string, unknown>,
-        dedupKey: row.dedup_key,
-        createdAt: row.created_at,
-      })),
-      rows.map((row) => row.origin_device ?? null),
+    return this.toEvents(this.stmt(`SELECT e.* FROM events e LEFT JOIN issues i ON i.id = e.issue_id
+        WHERE e.seq > ? AND (i.id IS NULL OR e.kind = 'issue_voided' OR ${visibleSql(this.db, "i")}) ORDER BY e.seq LIMIT ?`).all(since, limit) as unknown as EventRow[]);
+  }
+
+  /** The newest `limit` events of one issue after `since`, in the order every device reads its history. */
+  listIssueEvents(ref: string, opts: { since?: number; limit: number }): StapleEvent[] {
+    const rows = this.stmt(`SELECT * FROM (
+         SELECT * FROM events WHERE issue_id = ? AND seq > ? ORDER BY ${EVENT_ORDER_DESC} LIMIT ?
+       ) ORDER BY ${EVENT_ORDER}`)
+      .all(this.requireRow(ref).id, opts.since ?? 0, opts.limit) as unknown as EventRow[];
+    return this.toEvents(rows);
+  }
+
+  /**
+   * Event rows as every feed hands them out: the one place a payload is read for a reader. A
+   * retracted comment's words are blanked here (`preview: null, retracted: true`) and nowhere
+   * stored that way: the row stays the audit trail, and a restore brings them back.
+   */
+  private toEvents(rows: readonly EventRow[]): StapleEvent[] {
+    const events = rows.map((row) => ({
+      seq: row.seq,
+      kind: row.kind,
+      issueId: row.issue_id,
+      actor: row.actor,
+      payload: JSON.parse(row.payload) as Record<string, unknown>,
+      dedupKey: row.dedup_key,
+      createdAt: row.created_at,
+    }));
+    const named = events.flatMap((event) => (event.kind === "comment_added" && typeof event.payload.commentId === "string" ? [event.payload.commentId] : []));
+    const retracted = new Set(
+      named.length === 0
+        ? []
+        : (this.stmt("SELECT id FROM comments WHERE deleted_at IS NOT NULL AND id IN (SELECT value FROM json_each(?))").all(JSON.stringify(named)) as Array<{ id: string }>).map((row) => row.id),
     );
+    for (const event of events) {
+      if (event.kind === "comment_added" && retracted.has(event.payload.commentId as string)) {
+        event.payload = { ...event.payload, preview: null, retracted: true };
+      }
+      // A send-back's event repeats its note, and does not name the comment that holds it.
+      if (event.kind === "gate_changes_requested" && typeof event.payload.comment === "string" && this.stmt(
+        "SELECT 1 FROM comments WHERE issue_id = ? AND created_at = ? AND body = ? AND deleted_at IS NOT NULL LIMIT 1").get(event.issueId, event.createdAt, event.payload.comment)) {
+        event.payload = { ...event.payload, comment: null, retracted: true };
+      }
+    }
+    return withEventMembers(this.members(), events, rows.map((row) => row.origin_device ?? null));
   }
 
   // ---------- creation ----------
@@ -3851,7 +3972,7 @@ export class WorkspaceStore {
   private foundInOf(row: IssueRow): FindingRef | null {
     if ((row.origin_kind !== FINDING_ORIGIN_KIND && row.origin_kind !== SOURCE_REVIEW_ORIGIN_KIND) || !row.origin_id) return null;
     const originId = row.origin_id.slice(0, row.origin_id.indexOf("/"));
-    const origin = this.stmt("SELECT * FROM issues WHERE id = ?").get(originId) as IssueRow | undefined;
+    const origin = this.stmt(`SELECT * FROM issues WHERE id = ? AND ${visibleSql(this.db)}`).get(originId) as IssueRow | undefined;
     if (!origin) return null;
     return {
       identifier: origin.identifier,
@@ -3864,7 +3985,7 @@ export class WorkspaceStore {
   /** The findings filed against `row`, oldest first. */
   private findingsOf(row: IssueRow): FindingRef[] {
     const prefix = `${row.id}/`;
-    const rows = this.stmt("SELECT * FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
+    const rows = this.stmt(`SELECT * FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? AND ${visibleSql(this.db)} ORDER BY created_at, identifier`)
       .all(FINDING_ORIGIN_KIND, prefix.length, prefix) as unknown as IssueRow[];
     const dispositions = this.dispositionOf(row, rows.map((finding) => finding.id));
     return rows.map((finding) => ({
@@ -3877,13 +3998,13 @@ export class WorkspaceStore {
 
   blockersOf(issueId: string): IssueRow[] {
     return this.stmt(`SELECT i.* FROM relations r JOIN issues i ON i.id = r.blocker_id
-         WHERE r.blocked_id = ? AND r.type = 'blocks' ORDER BY i.identifier`)
+         WHERE r.blocked_id = ? AND r.type = 'blocks' AND ${visibleSql(this.db, "i")} ORDER BY i.identifier`)
       .all(issueId) as unknown as IssueRow[];
   }
 
   dependentsOf(issueId: string): IssueRow[] {
     return this.stmt(`SELECT i.* FROM relations r JOIN issues i ON i.id = r.blocked_id
-         WHERE r.blocker_id = ? AND r.type = 'blocks' ORDER BY i.identifier`)
+         WHERE r.blocker_id = ? AND r.type = 'blocks' AND ${visibleSql(this.db, "i")} ORDER BY i.identifier`)
       .all(issueId) as unknown as IssueRow[];
   }
 
@@ -4427,11 +4548,11 @@ export class WorkspaceStore {
     const latest = this.db
       .prepare(
         `SELECT issue_id, actor FROM events
-          WHERE kind IN (${STATUS_MOVING_EVENT_KINDS.map(() => "?").join(",")})
+          WHERE ${STATUS_MOVING_SQL}
             AND issue_id IN (${inputs.map(() => "?").join(",")})
           ORDER BY seq DESC LIMIT 1`,
       )
-      .get(...(STATUS_MOVING_EVENT_KINDS as readonly string[]), ...inputs.map((row) => row.id)) as
+      .get(...inputs.map((row) => row.id)) as
       | { issue_id: string; actor: string | null }
       | undefined;
     if (!latest) return { trigger: inputs[0]!.identifier, actor: null };
@@ -4505,7 +4626,8 @@ export class WorkspaceStore {
 
   /**
    * What a parent's status is derived from: its children, and for a milestone its
-   * members as well. A member is counted once even when it is also a child.
+   * members as well. A member is counted once even when it is also a child. A voided one is
+   * neither: it should never have existed, so it says nothing about the work that should.
    */
   private derivationInputs(ancestor: Pick<IssueRow, "id" | "kind">): string[] {
     return this.derivationInputRows(ancestor).map((row) => row.status);
@@ -4525,12 +4647,12 @@ export class WorkspaceStore {
         ? this.db
             .prepare(
               `SELECT id, identifier, status, title, kind FROM issues
-                WHERE origin_kind <> 'source_review' AND (parent_id = ?
+                WHERE origin_kind <> 'source_review' AND ${visibleSql(this.db)} AND (parent_id = ?
                    OR id IN (SELECT issue_id FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id = ?))
                 ORDER BY created_at`,
             )
             .all(ancestor.id, ancestor.id)
-        : this.stmt("SELECT id, identifier, status, title, kind FROM issues WHERE parent_id = ?")
+        : this.stmt(`SELECT id, identifier, status, title, kind FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)}`)
             .all(ancestor.id);
     const typed = (rows as Array<{ id: string; identifier: string; status: string; title: string; kind: string }>)
       .filter((row) => !isPlanKind(row.kind))
@@ -4582,6 +4704,8 @@ export class WorkspaceStore {
      * refactored away.
      */
     if (ancestor.pickup_hold || this.categoryOf(ancestor.status) === "gated") return false;
+    // Nor is a voided one: nothing under it is its work until a person restores it.
+    if (ancestor.voided_at) return false;
 
     const inputs = this.derivationInputs(ancestor);
     let target = this.isHorizon(ancestor.id) ? this.deriveHorizonStatus(ancestor.id, inputs) : this.deriveStatusFromChildren(inputs);
@@ -4918,7 +5042,7 @@ export class WorkspaceStore {
   }
 
   private readGateWalkIndex(): GateWalkIndex {
-    const rows = this.stmt("SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent FROM issues")
+    const rows = this.stmt(`SELECT id, parent_id, identifier, title, kind, status, gate_state, gate_owner, gate_requested_by, gate_released, gate_recalled_by, started_at, checkout_agent, ${voidedSql(this.db)} AS hidden FROM issues`)
       .all() as Array<{
       id: string;
       parent_id: string | null;
@@ -4933,6 +5057,7 @@ export class WorkspaceStore {
       started_at: string | null;
       checkout_agent: string | null;
       kind: string;
+      hidden: number;
     }>;
     const nodes = new Map<string, GateWalkNode>(
       rows.map((row) => [
@@ -4951,6 +5076,7 @@ export class WorkspaceStore {
           recalledBy: row.gate_recalled_by ? JSON.parse(row.gate_recalled_by) : null,
           startedAt: row.started_at,
           claimedBy: row.checkout_agent,
+          hidden: row.hidden === 1,
           hasChildren: false,
           hasOpenDescendant: false,
         },
@@ -4963,7 +5089,7 @@ export class WorkspaceStore {
       if (!row.parent_id) continue;
       const parent = nodes.get(row.parent_id);
       if (!parent) continue;
-      parent.hasChildren = true;
+      if (row.hidden !== 1) parent.hasChildren = true;
       const siblings = children.get(row.parent_id);
       if (siblings) siblings.push(row.id);
       else children.set(row.parent_id, [row.id]);
@@ -4980,7 +5106,7 @@ export class WorkspaceStore {
      * every inbox and every checkout.
      */
     for (const node of nodes.values()) {
-      if (this.isResolvedStatus(node.status)) continue;
+      if (node.hidden || this.isResolvedStatus(node.status)) continue;
       let cursor = node.parentId;
       const seen = new Set<string>([node.id]);
       let hops = 0;
@@ -5019,7 +5145,7 @@ export class WorkspaceStore {
    * statement about a container.
    */
   private isQueueEligible(node: GateWalkNode): boolean {
-    if (this.isResolvedStatus(node.status)) return false;
+    if (node.hidden || this.isResolvedStatus(node.status)) return false;
     if (node.hasChildren && !node.hasOpenDescendant) return false;
     return true;
   }
@@ -5174,7 +5300,7 @@ export class WorkspaceStore {
         const node = index.nodes.get(id)!;
         if (isActiveGate(node.gateState) && !node.runGate) continue;
         const released = !node.recalledBy?.includes(gate.id) && (node.released || inherited);
-        if (node.hasChildren) {
+        if (node.hasChildren || node.hidden) {
           visit(id, released, depth + 1);
         } else if (released) {
           const state = this.isResolvedStatus(node.status) ? "completed"
@@ -5336,7 +5462,7 @@ export class WorkspaceStore {
        */
       const parkedStatus = this.primaryStatusFor("gated");
       const children = (
-        this.stmt("SELECT id FROM issues WHERE parent_id = ?").all(row.id) as Array<{
+        this.stmt(`SELECT id FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)}`).all(row.id) as Array<{
           id: string;
         }>
       ).length;
@@ -5517,7 +5643,7 @@ export class WorkspaceStore {
         }
         this.clearGateRecalls(row.id, now, selectedIds);
         if (opts.comment) {
-          this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment);
+          this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment, gateDecisionKey());
         }
         // The parent does not move: partial approval is not resolution. Re-read
         // so the caller sees the row as it now stands rather than as it was.
@@ -5622,7 +5748,7 @@ export class WorkspaceStore {
         actor: actor ?? null,
       });
       if (opts.comment) {
-        this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment);
+        this.insertComment(row.id, actor ?? "unknown", commentAuthorType, opts.comment, gateDecisionKey());
       }
       /**
        * An approval that CLOSES the parent is a resolution like any other, so it
@@ -5710,7 +5836,7 @@ export class WorkspaceStore {
         payload: this.movedColumns(updated),
         actor: actor ?? null,
       });
-      this.insertComment(row.id, actor ?? "unknown", opts.person ? "user" : actor ? "agent" : "system", comment);
+      this.insertComment(row.id, actor ?? "unknown", opts.person ? "user" : actor ? "agent" : "system", comment, gateDecisionKey());
       this.recomputeAncestorStatuses(updated, actor ?? null);
       return this.toIssue(updated);
     });
@@ -5925,7 +6051,7 @@ export class WorkspaceStore {
           }
           if (this.isResolvedStatus(statusAfter) || categoryAfter === "gated" ||
               this.isPlanIssue(row.kind) || (patch.kind ?? row.kind) === MILESTONE_KIND ||
-              this.stmt("SELECT 1 FROM issues WHERE parent_id = ? LIMIT 1").get(row.id)) {
+              this.stmt(`SELECT 1 FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} LIMIT 1`).get(row.id)) {
             throw new StapleError("validation", "Only an open individual ticket can be put on hold.");
           }
           const hold = wholeUnblockDescriptor(patch.pickupHold.owner, patch.pickupHold.action);
@@ -6226,8 +6352,8 @@ export class WorkspaceStore {
   }
 
   /**
-   * Carry the marks on an issue's criteria across an edit (only a milestone's criteria carry
-   * marks, `milestone_criterion_marks`), replicated as the milestone fields a mark travels as.
+   * Carry the marks on an issue's criteria across an edit, replicated as the fields a mark travels
+   * as (`criterion-marks.ts`).
    */
   private followMarks(
     row: IssueRow,
@@ -6236,10 +6362,12 @@ export class WorkspaceStore {
   ): CriterionMarkMoves {
     const { moves, fields } = followMarksAcrossEdit(this.db, row.id, edit.from, edit.to, edit.positions);
     if (Object.keys(fields).length > 0) {
-      // A mark's move is a change to the milestone and says when, as `markCriterion` does.
-      const now = this.journal.mutationAt();
-      this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
-      this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      if (row.kind === MILESTONE_KIND) {
+        // A mark's move is a change to the milestone and says when, as `markCriterion` does.
+        const now = this.journal.mutationAt();
+        this.stmt("INSERT OR IGNORE INTO milestone_meta (issue_id, updated_at) VALUES (?, ?)").run(row.id, now);
+        this.stmt("UPDATE milestone_meta SET updated_at = ? WHERE issue_id = ?").run(now, row.id);
+      }
       this.journal.record({ entity: "milestone", entityId: row.id, verb: "update", payload: fields, actor });
     }
     return moves;
@@ -6340,18 +6468,7 @@ export class WorkspaceStore {
    * same patch has already walked that chain.
    */
   private afterMove(row: IssueRow, from: IssueRow | null, walkedNewChain: boolean, actor: string | null): void {
-    if (from !== null) {
-      this.wakeIfChildrenComplete(from.id);
-      /**
-       * A milestone a child leaves reports and never closes, as a membership edit (`rederiveMilestones`).
-       * A parent left with no children at all goes back to the start of the band when it holds a
-       * status derivation gave it (`childless`); a status a person set stays.
-       */
-      this.deriveHolders([from.id], row.identifier, actor, new Set([from.id]), {
-        mayCloseStart: from.kind !== MILESTONE_KIND,
-        childless: true,
-      });
-    }
+    if (from !== null) this.childLeft(from.id, row.identifier, actor);
     if (row.parent_id === null) return;
     // A landed ticket arriving where nothing else is open: the owner hears it before the parent closes.
     if (this.isResolvedStatus(row.status)) this.wakeIfChildrenComplete(row.parent_id);
@@ -6551,6 +6668,9 @@ export class WorkspaceStore {
       case "issue_created":
         return asStatus(payload.status);
       case "status_changed":
+      // Both name the status they left the record on, the one it already had included (an idea's).
+      case "issue_voided":
+      case "retraction_restored":
         return asStatus(payload.to);
       case "checkout":
       case "claim_stolen":
@@ -6877,7 +6997,7 @@ export class WorkspaceStore {
              UNION
              SELECT i.id, closure.depth + 1
                FROM issues i JOIN closure ON i.parent_id = closure.id
-              WHERE closure.depth < ?
+              WHERE closure.depth < ? AND ${visibleSql(this.db, "i")}
            )
            SELECT i.id AS id, i.parent_id AS parent_id, i.status AS status,
                   i.estimated_seconds AS estimated_seconds,
@@ -6911,10 +7031,10 @@ export class WorkspaceStore {
         `SELECT issue_id, kind, payload, created_at
            FROM events
           WHERE issue_id IN (${placeholders})
-            AND kind IN (${STATUS_MOVING_EVENT_KINDS.map(() => "?").join(",")})
+            AND ${STATUS_MOVING_SQL}
           ORDER BY issue_id, kind <> 'issue_created', ${EVENT_ORDER}`,
       )
-      .all(...([...ids, ...STATUS_MOVING_EVENT_KINDS] as never[])) as Array<{
+      .all(...(ids as never[])) as Array<{
       issue_id: string;
       kind: string;
       payload: string;
@@ -7383,9 +7503,9 @@ export class WorkspaceStore {
     const rawEvents = this.db
       .prepare(
         `SELECT kind, payload, created_at FROM events WHERE issue_id = ?
-            AND kind IN (${STATUS_MOVING_EVENT_KINDS.map(() => "?").join(",")}) ORDER BY ${EVENT_ORDER}`,
+            AND ${STATUS_MOVING_SQL} ORDER BY ${EVENT_ORDER}`,
       )
-      .all(issueId, ...(STATUS_MOVING_EVENT_KINDS as readonly string[])) as Array<{ kind: string; payload: string; created_at: string }>;
+      .all(issueId) as Array<{ kind: string; payload: string; created_at: string }>;
     // A blocker's resolved status conflict reads as its decision, as the blocker's own replay reads it.
     const parsed = rawEvents.map((event) => {
       let payload: Record<string, unknown> = {};
@@ -7460,7 +7580,7 @@ export class WorkspaceStore {
     childrenTiming: Record<string, IssueTiming>;
   } {
     const row = this.requireRow(ref);
-    const children = this.stmt("SELECT id, identifier FROM issues WHERE parent_id = ? ORDER BY created_at")
+    const children = this.stmt(`SELECT id, identifier FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} ORDER BY created_at`)
       .all(row.id) as Array<{ id: string; identifier: string }>;
     const all = this.timingFor([row.id, ...children.map((child) => child.id)]);
     const childrenTiming: Record<string, IssueTiming> = {};
@@ -7488,7 +7608,7 @@ export class WorkspaceStore {
    */
   planSummary(ref: string): PlanSummary | null {
     const row = this.requireRow(ref);
-    const hasChildren = this.stmt("SELECT 1 FROM issues WHERE parent_id = ? LIMIT 1").get(row.id);
+    const hasChildren = this.stmt(`SELECT 1 FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} LIMIT 1`).get(row.id);
     return hasChildren ? this.planSummariesFor([row.id]).get(row.id)! : null;
   }
 
@@ -8116,7 +8236,7 @@ export class WorkspaceStore {
              UNION
              SELECT closure.root, i.id, closure.depth + 1
                FROM issues i JOIN closure ON i.parent_id = closure.id
-              WHERE closure.depth < ?
+              WHERE closure.depth < ? AND ${visibleSql(this.db, "i")}
            )
            SELECT DISTINCT closure.root, i.id, i.identifier, i.parent_id, i.estimated_seconds, i.status
              FROM closure JOIN issues i ON i.id = closure.id`)
@@ -8155,7 +8275,7 @@ export class WorkspaceStore {
   private planRelations(subtree: PlanNode[]) {
     const rows = this.stmt(`SELECT r.blocker_id, r.blocked_id, b.identifier AS blocker_identifier, b.status AS blocker_status
       FROM relations r JOIN issues b ON b.id = r.blocker_id
-      WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?))`)
+      WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?)) AND ${visibleSql(this.db, "b")}`)
       .all(JSON.stringify(subtree.map(node => node.id))) as Array<{
         blocker_id: string; blocked_id: string; blocker_identifier: string; blocker_status: string;
       }>;
@@ -8701,12 +8821,20 @@ export class WorkspaceStore {
     const ifIdleSeconds = assertIdleThreshold(opts.ifIdleSeconds, "ifIdleSeconds");
     assertAttemptOptions(opts.attempt);
     return this.journaled(() => {
-      const row = this.requireTarget(ref);
-      if (!this.isActiveStatus(row.status)) {
+      // A voided record too: a release only gives up a claim, and one a run holds must end with the run.
+      const row = this.requireTarget(ref, { voided: true });
+      const active = this.isActiveStatus(row.status);
+      /**
+       * A void that won the status leaves the holder's claim standing, and the record in sight for
+       * it (`visibility.ts`). Giving that claim up is all that is left to do with it, for its holder
+       * or for whoever finds it stale: nobody is working a cancelled ticket, so it has no idle time.
+       */
+      const leftover = !active && !!row.voided_at && row.checkout_agent !== null;
+      if (!active && !leftover) {
         throw new StapleError("conflict", `Cannot release: status is "${row.status}"`);
       }
       const claim = ifIdleSeconds === undefined ? null : this.claimActivityOfRow(row);
-      if (ifIdleSeconds !== undefined) {
+      if (ifIdleSeconds !== undefined && !leftover) {
         // Same guard, same sentence shape as the checkout steal — one formatter,
         // so the two refusals can never drift apart.
         if (!claim || claim.idleSeconds < ifIdleSeconds) {
@@ -8723,7 +8851,7 @@ export class WorkspaceStore {
             },
           );
         }
-      } else if (agent && row.checkout_agent && row.checkout_agent !== agent) {
+      } else if (ifIdleSeconds === undefined && agent && row.checkout_agent && row.checkout_agent !== agent) {
         throw new StapleError(
           "conflict",
           `Cannot release: held by ${row.checkout_agent}, not ${agent}`,
@@ -8732,7 +8860,7 @@ export class WorkspaceStore {
       const updated = this.stmt(`UPDATE issues SET status = ?, status_version = status_version + 1,
              checkout_agent = NULL, checkout_at = NULL, updated_at = ?
            WHERE id = ? RETURNING *`)
-        .get(this.primaryStatusFor("ready"), this.journal.mutationAt(), row.id) as unknown as IssueRow;
+        .get(leftover ? row.status : this.primaryStatusFor("ready"), this.journal.mutationAt(), row.id) as unknown as IssueRow;
       // Dedicated event for the stale path, mirroring claim_stolen: a plain
       // `release` cannot say whose claim was cut short, or how dead it looked.
       this.emitEvent(
@@ -8767,7 +8895,7 @@ export class WorkspaceStore {
         entityId: row.id,
         verb: "update",
         payload: {
-          status: updated.status,
+          ...(leftover ? {} : { status: updated.status }),
           checkoutAgent: null,
           checkoutAt: null,
           previousHolder: claim?.heldBy ?? row.checkout_agent,
@@ -8856,6 +8984,9 @@ export class WorkspaceStore {
    * The key is scoped to the issue (partial unique index), so the same retry
    * token used on two different issues posts to both — which is what a caller
    * retrying two distinct calls means.
+   *
+   * A key whose comment was retracted since replays it as it stands, `deletedAt` set: a late
+   * retry neither brings it back nor posts it again.
    */
   addCommentResult(
     ref: string,
@@ -8866,6 +8997,9 @@ export class WorkspaceStore {
   ): AddCommentResult {
     if (!body?.trim()) throw new StapleError("validation", "Comment body is required");
     const key = opts.idempotencyKey?.trim() || null;
+    if (key?.startsWith(GATE_DECISION_KEY)) {
+      throw new StapleError("validation", `"${key}" is not a usable retry key: the "${GATE_DECISION_KEY}" prefix is reserved for the comment a gate decision writes.`);
+    }
     return this.journaled(() => {
       const row = this.requireTarget(ref);
       if (key) {
@@ -8875,6 +9009,168 @@ export class WorkspaceStore {
       }
       return { comment: this.insertComment(row.id, author, authorType, body, key, opts.person?.via ?? null), replayed: false };
     });
+  }
+
+  private commentRow(id: string): CommentRow {
+    const row = this.stmt("SELECT * FROM comments WHERE id = ?").get(id.trim()) as CommentRow | undefined;
+    if (!row) throw new StapleError("not_found", `No comment ${id.trim() || "(blank id)"} in workspace "${this.slug}". staple show <ref> --json lists a ticket's comments with their ids.`);
+    return row;
+  }
+
+  /**
+   * Whether a comment is the one a gate decision wrote. One written by this build says so in its
+   * key; an older one is told by the gate's own columns (the decision it stands on), or by the
+   * decision's event where this device has it.
+   */
+  private recordsGateDecision(comment: CommentRow, issue: IssueRow): boolean {
+    if (comment.idempotency_key?.startsWith(GATE_DECISION_KEY)) return true;
+    if (issue.gate_resolved_at === comment.created_at && (issue.gate_resolved_by ?? "unknown") === comment.author) return true;
+    return this.stmt(`SELECT 1 FROM events WHERE created_at = ? AND COALESCE(actor, 'unknown') = ?
+        AND ((issue_id = ? AND kind IN ('gate_approved', 'gate_changes_requested'))
+          OR (kind = 'gate_child_approved' AND json_extract(payload, '$.gate') = ?)) LIMIT 1`)
+      .get(comment.created_at, comment.author, issue.id, issue.identifier) !== undefined;
+  }
+
+  /**
+   * Whether the ticket ever stood behind a gate: its gate columns, which sync and are never
+   * cleared, or a gate event here. On one that did, a comment with no key may be a decision's
+   * from before the key, and only the device that decided it could tell.
+   */
+  private hasGateHistory(issue: IssueRow): boolean {
+    return (
+      issue.gate_state !== null ||
+      this.stmt("SELECT 1 FROM events WHERE issue_id = ? AND kind IN ('gate_requested', 'gate_approved', 'gate_changes_requested') LIMIT 1").get(issue.id) !== undefined
+    );
+  }
+
+  /** A retraction or a restore is always somebody's. */
+  private assertRetractionActor(actor: string): void {
+    if (!actor?.trim()) throw new StapleError("validation", "Retracting or restoring a comment needs an actor: who did it is part of the record.");
+    assertNotReservedActor(actor);
+  }
+
+  /**
+   * Take one comment out of what agents read, keeping the row: `deleted_at` hides it from every
+   * content reader, the event feed included (`toEvents`), `retracted_by` and
+   * `retraction_reason` say who and why, and `restoreComment` clears the three. Timing and
+   * liveness keep reading it (`HOLDER_LAST_ACTIVITY`, `replicatedEvidence`): the work happened,
+   * whatever was said about it.
+   *
+   * A person may retract any comment. An agent may retract its own, on the ticket it holds; an
+   * idea cannot be held, so a comment on one is a person's to retract.
+   *
+   * A comment known to record a gate decision is refused for everybody. One that may record one
+   * ({@link hasGateHistory}) is refused for an agent, and for a person until `acknowledgeGate`
+   * says they were warned that the decision stands: the refusal is `conflict` with
+   * `detail.gateHistory`, and its message is the warning.
+   */
+  retractComment(commentId: string, input: { reason: string; person?: PersonDecision; acknowledgeGate?: boolean }, actor: string): RetractedComment {
+    this.assertLabFlag("retraction");
+    const reason = input.reason?.trim();
+    if (!reason) throw new StapleError("validation", "Retracting a comment needs a reason (--reason): say why it should not be read.");
+    this.assertRetractionActor(actor);
+    return this.journaled(() => {
+      const comment = this.commentRow(commentId);
+      const issue = this.requireTarget(comment.issue_id);
+      const detail = { commentId: comment.id, identifier: issue.identifier };
+      if (!input.person) {
+        const refused =
+          comment.author !== actor
+            ? `it was written by ${comment.author}, not ${actor}`
+            : issue.kind === IDEA_KIND
+              ? `${issue.identifier} is an idea, which nobody holds`
+              : issue.checkout_agent !== actor
+                ? `${issue.identifier} is ${issue.checkout_agent ? `held by ${issue.checkout_agent}` : "not checked out"}`
+                : null;
+        if (refused) {
+          throw new StapleError(
+            "validation",
+            `Retraction refused: ${refused}. An agent retracts its own comment on the ticket it holds; anything else is a person's to retract: staple comment retract ${comment.id} --reason "..." --person.`,
+            { ...detail, author: comment.author, heldBy: issue.checkout_agent },
+          );
+        }
+      }
+      if (comment.deleted_at !== null) {
+        throw new StapleError("conflict", `Already retracted${comment.retracted_by ? ` by ${comment.retracted_by}` : ""} at ${comment.deleted_at}. Nothing was written.`, {
+          ...detail,
+          retractedBy: comment.retracted_by,
+          retractedAt: comment.deleted_at,
+        });
+      }
+      if (this.recordsGateDecision(comment, issue)) {
+        throw new StapleError(
+          "validation",
+          `That comment records ${comment.author}'s decision on ${issue.identifier}'s gate. Retracting it would hide the words and leave the decision standing, so it stays; decide the gate again instead (staple gate, approve or request-changes).`,
+          { ...detail, gateDecision: true },
+        );
+      }
+      if (comment.idempotency_key === null && !(input.person && input.acknowledgeGate) && this.hasGateHistory(issue)) {
+        const warning = `${issue.identifier} has been through a gate, and nothing on this comment says whether a gate decision wrote it. Retracting it hides the words; any gate decision it records stands.`;
+        if (input.person) throw new StapleError("conflict", warning, { ...detail, gateHistory: true });
+        throw new StapleError("validation", `Retraction refused: ${warning} That makes it a person's to retract: staple comment retract ${comment.id} --reason "..." --person.`, { ...detail, gateHistory: true });
+      }
+      const at = this.journal.mutationAt();
+      this.stmt("UPDATE comments SET deleted_at = ?, retracted_by = ?, retraction_reason = ? WHERE id = ?").run(at, actor, reason, comment.id);
+      this.emitEvent({
+        kind: "comment_retracted",
+        issueId: issue.id,
+        actor,
+        payload: { identifier: issue.identifier, commentId: comment.id, author: comment.author, reason, ...(input.person ? { via: input.person.via } : {}) },
+      });
+      return rowToRetractedComment({ ...comment, deleted_at: at, retracted_by: actor, retraction_reason: reason });
+    });
+  }
+
+  /**
+   * Give a retracted comment back, as it was. A person's, always. Reads nothing but the row, so
+   * a device that joined from a snapshot, which has no events, restores like any other.
+   */
+  restoreComment(commentId: string, input: { person?: PersonDecision }, actor: string): IssueComment {
+    this.assertLabFlag("retraction");
+    const person = input.person;
+    if (!person) {
+      throw new StapleError("validation", `Restoring a retracted comment is a person's decision: staple comment restore ${commentId.trim() || "<comment-id>"} --person, or Restore in the web UI.`);
+    }
+    this.assertRetractionActor(actor);
+    return this.journaled(() => {
+      const comment = this.commentRow(commentId);
+      const issue = this.requireTarget(comment.issue_id);
+      if (comment.deleted_at === null) {
+        throw new StapleError("conflict", `That comment on ${issue.identifier} is not retracted. Nothing was written.`, { commentId: comment.id, identifier: issue.identifier });
+      }
+      this.stmt("UPDATE comments SET deleted_at = NULL, retracted_by = NULL, retraction_reason = NULL WHERE id = ?").run(comment.id);
+      this.emitEvent({
+        kind: "retraction_restored",
+        issueId: issue.id,
+        actor,
+        payload: { identifier: issue.identifier, commentId: comment.id, author: comment.author, via: person.via },
+      });
+      return rowToComment({ ...comment, deleted_at: null });
+    });
+  }
+
+  /**
+   * What was retracted on `ref`, for a reader who asks for it: never part of `context`, and
+   * readable whatever the experiment says, so what is hidden can always be inspected.
+   */
+  retractedOutput(ref: string): RetractedOutput {
+    const row = this.requireRow(ref);
+    const comments = this.stmt("SELECT * FROM comments WHERE issue_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, rowid DESC")
+      .all(row.id) as unknown as CommentRow[];
+    return { comments: comments.map(rowToRetractedComment) };
+  }
+
+  /**
+   * How many comments were retracted on `ref`, and the newest `limit` of them without their
+   * words, which are not read: for an answer that reaches an agent (the ticket card).
+   */
+  retractedCommentNotes(ref: string, limit: number): RetractedCommentNotes {
+    const row = this.requireRow(ref);
+    const { n } = this.stmt("SELECT COUNT(*) AS n FROM comments WHERE issue_id = ? AND deleted_at IS NOT NULL").get(row.id) as { n: number };
+    const latest = this.stmt(`SELECT id, author, created_at AS at, retracted_by AS retractedBy, deleted_at AS retractedAt, retraction_reason AS reason
+         FROM comments WHERE issue_id = ? AND deleted_at IS NOT NULL ORDER BY deleted_at DESC, rowid DESC LIMIT ?`)
+      .all(row.id, limit) as unknown as RetractedCommentNotes["latest"];
+    return { total: Number(n), latest: latest.map((comment) => ({ ...comment })) };
   }
 
   listComments(ref: string, limit = 100): IssueComment[] {
@@ -8901,7 +9197,7 @@ export class WorkspaceStore {
     return Number(counted.n);
   }
 
-  /** One page of listComments. Comments are append-only, so offsets stay stable. */
+  /** One page of listComments. Comments are appended, so offsets stay stable unless one is retracted or restored between pages. */
   listCommentsPage(
     ref: string,
     page: { limit: number; offset: number },
@@ -9215,6 +9511,7 @@ export class WorkspaceStore {
       const meta = readAttachment(this.db, id);
       if (!meta) throw new StapleError("not_found", `No file ${id}.`);
       const owner = this.stmt("SELECT * FROM issues WHERE id = ?").get(meta.issueId) as unknown as IssueRow | undefined;
+      if (owner) this.assertNotVoided(owner);
       if (owner) this.assertIdeaContentWrite(owner);
       this.stmt("DELETE FROM attachments WHERE id = ?").run(id);
       this.emitEvent({
@@ -9397,9 +9694,10 @@ export class WorkspaceStore {
     if (filters.status && filters.status.length > 0) {
       where.push(`status IN (${filters.status.map(() => "?").join(",")})`);
       params.push(...filters.status);
-    } else if (!filters.includeResolved) {
+    } else if (!filters.includeResolved && !filters.voided) {
       where.push(`status NOT IN ${this.resolvedSql()}`);
     }
+    where.push(filters.voided ? voidedSql(this.db) : visibleSql(this.db));
     if (!this.planningOn()) {
       where.push("kind <> ?");
       params.push(IDEA_KIND);
@@ -9407,7 +9705,7 @@ export class WorkspaceStore {
     if (filters.kind && filters.kind.length > 0) {
       where.push(`kind IN (${filters.kind.map(() => "?").join(",")})`);
       params.push(...filters.kind);
-    } else if (!filters.includePlan) {
+    } else if (!filters.includePlan && !filters.voided) {
       // Ideas and horizons live in the Plan view; a task view lists them only when asked by kind.
       where.push(`kind NOT IN (${[...PLAN_KINDS].map(() => "?").join(",")})`);
       params.push(...PLAN_KINDS);
@@ -9604,7 +9902,8 @@ export class WorkspaceStore {
        */
       const category = this.categoryOf(issue.status);
       if (entry.queuedBy || category === "gated") queued.push(entry);
-      else if (row?.eligibility === "blocked" || issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
+      // `issue.voided` on an open row: a person has to settle it before anyone may take it.
+      else if (issue.voided || row?.eligibility === "blocked" || issue.pickupHold || entry.contractHolds || category === "blocked" || unresolved.length > 0) blocked.push(entry);
       else ready.push(entry);
     }
     // Stable by construction: equal ranks fall back to the index `issuesQuery`
@@ -9637,7 +9936,7 @@ export class WorkspaceStore {
    */
   context(
     ref: string,
-    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number } = {},
+    opts: { includeDocuments?: boolean; runId?: string | null; commentsBefore?: number; readers?: PeerReaders } = {},
   ): {
     issue: Issue;
     ancestors: Issue[];
@@ -9662,6 +9961,8 @@ export class WorkspaceStore {
     attachments: AttachmentMeta[];
     /** The instructions that reach this issue, nearest first (`instructions`). */
     instructions: ResolvedInstruction[];
+    /** A ticket's criteria with their marks, once one is marked. A milestone's are its goal's. */
+    criteriaMarks?: CriteriaCheck;
   } {
     const row = this.requireRow(ref);
     if (row.kind === IDEA_KIND) this.plan().assertEnabled();
@@ -9674,12 +9975,12 @@ export class WorkspaceStore {
         | IssueRow
         | undefined;
       if (!parent) break;
-      if (planningVisible || parent.kind !== IDEA_KIND) ancestors.unshift(this.toIssue(parent));
+      if ((planningVisible || parent.kind !== IDEA_KIND) && !this.hides(parent)) ancestors.unshift(this.toIssue(parent));
       cursor = parent.parent_id;
       hops += 1;
     }
     const children = (
-      this.stmt("SELECT * FROM issues WHERE parent_id = ? ORDER BY created_at")
+      this.stmt(`SELECT * FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} ORDER BY created_at`)
         .all(row.id) as unknown as IssueRow[]
     ).filter(child => planningVisible || child.kind !== IDEA_KIND).map(this.toIssue);
     const toRef = (r: IssueRow) => ({
@@ -9695,8 +9996,11 @@ export class WorkspaceStore {
     const end = Math.min(opts.commentsBefore ?? total, total);
     const before = Math.max(0, end - pageSize);
     const comments = this.listCommentsPage(row.id, { limit: end - before, offset: before }).items;
+    const issue = this.toIssue(row);
+    const marks = row.kind === MILESTONE_KIND ? null : criteriaMarks(this, issue, opts.readers);
     return {
-      issue: this.toIssue(row),
+      issue,
+      ...(marks ? { criteriaMarks: marks } : {}),
       ancestors,
       children,
       blockedBy: this.blockersOf(row.id).map(toRef),
@@ -9718,12 +10022,15 @@ export class WorkspaceStore {
     };
   }
 
-  /** Nested subtree (or all roots when no ref given). */
-  tree(ref?: string): Array<{ issue: Issue; children: unknown[] }> {
-    return this.readScope(() => this.treeInScope(ref));
+  /**
+   * Nested subtree (or all roots when no ref given). With `voided`, the voided records instead,
+   * nested as they were.
+   */
+  tree(ref?: string, options: { voided?: boolean } = {}): Array<{ issue: Issue; children: unknown[] }> {
+    return this.readScope(() => this.treeInScope(ref, options.voided === true));
   }
 
-  private treeInScope(ref: string | undefined): Array<{ issue: Issue; children: unknown[] }> {
+  private treeInScope(ref: string | undefined, voided: boolean): Array<{ issue: Issue; children: unknown[] }> {
     const planningVisible = this.planningOn();
     const target = ref ? this.requireRow(ref) : null;
     if (target?.kind === IDEA_KIND) this.plan().assertEnabled();
@@ -9745,15 +10052,27 @@ export class WorkspaceStore {
              SELECT * FROM issues WHERE id IN (SELECT id FROM sub) ORDER BY created_at, rowid`,
           ).all(target.id, MAX_TREE_DEPTH)
     ) as unknown as IssueRow[];
+    // A record left out of this tree does not take what sits beneath it along: work another device
+    // filed under a voided ticket stands under the nearest ancestor shown, or at the top.
+    const taken = new Map(rows.filter((row) => this.hides(row) === voided).map((row) => [row.id, row]));
+    const parentOf = new Map(rows.map((row) => [row.id, row.parent_id]));
+    const parentShown = (row: IssueRow): string | null => {
+      let parent = row.parent_id;
+      for (let hops = 0; parent !== null && parent !== target?.id && !taken.has(parent) && hops <= MAX_TREE_DEPTH; hops += 1) {
+        parent = parentOf.get(parent) ?? null;
+      }
+      return parent;
+    };
     const childrenOf = new Map<string, IssueRow[]>();
-    for (const row of rows) {
-      if (row.parent_id === null) continue;
-      const siblings = childrenOf.get(row.parent_id);
+    for (const row of taken.values()) {
+      const parent = parentShown(row);
+      if (parent === null) continue;
+      const siblings = childrenOf.get(parent);
       if (siblings) siblings.push(row);
-      else childrenOf.set(row.parent_id, [row]);
+      else childrenOf.set(parent, [row]);
     }
-    // Plan records show only inside a subtree asked for by ref, and only while planning is visible.
-    const shown = (row: IssueRow): boolean => !isPlanKind(row.kind) || (planningVisible && target !== null);
+    // Plan records show only inside a subtree asked for by ref, or among the voided, and only while planning is visible.
+    const shown = (row: IssueRow): boolean => !isPlanKind(row.kind) || (planningVisible && (voided || target !== null));
     const build = (parentId: string, depth: number): Array<{ issue: Issue; children: unknown[] }> => {
       if (depth > MAX_TREE_DEPTH) return [];
       return (childrenOf.get(parentId) ?? [])
@@ -9762,10 +10081,12 @@ export class WorkspaceStore {
     };
     if (target !== null) return [{ issue: this.toIssue(target), children: build(target.id, 1) }];
     // A sub-idea promoted before its parent is top-level work until that parent is promoted too.
-    const ideaIds = new Set(rows.filter((row) => row.kind === IDEA_KIND).map((row) => row.id));
-    return rows
-      .filter((row) => row.parent_id === null || (row.kind !== IDEA_KIND && ideaIds.has(row.parent_id)))
-      .filter((row) => !isPlanKind(row.kind))
+    const atTop = (row: IssueRow): boolean => {
+      const parent = parentShown(row);
+      return parent === null || (!voided && row.kind !== IDEA_KIND && taken.get(parent)?.kind === IDEA_KIND);
+    };
+    return [...taken.values()]
+      .filter((row) => shown(row) && atTop(row))
       .map((row) => ({ issue: this.toIssue(row), children: build(row.id, 1) }));
   }
 
@@ -9775,7 +10096,7 @@ export class WorkspaceStore {
          FROM relations r
          JOIN issues b ON b.id = r.blocker_id
          JOIN issues d ON d.id = r.blocked_id
-         WHERE r.type = 'blocks'`)
+         WHERE r.type = 'blocks' AND ${visibleSql(this.db, "b")} AND ${visibleSql(this.db, "d")}`)
       .all() as Array<{ blocker: string; blocked: string }>;
     return rows;
   }
@@ -9951,6 +10272,54 @@ export class WorkspaceStore {
     if (from === null || this.isResolvedStatus(row.status) || !unsettledAbove(this.db, from.ideaId)) return from;
     const parent = this.plan().ideaView(from.ideaId).heldBy?.parents[0];
     return parent === undefined ? from : { ...from, parentUnsettled: unsettledParentOf(this.db, parent) };
+  }
+
+  private voidStore: VoidStore | null = null;
+
+  /** Voiding a record that should never have existed, and restoring it. Built on first use. */
+  voids(): VoidStore {
+    return (this.voidStore ??= new VoidStore(this, {
+      target: (ref) => this.requireTarget(ref, { voided: true }).id,
+      blockersMoved: (blockedId, finding, actor) => this.blockersMoved(blockedId, finding, actor),
+      assertNoCycle: (blockedId, blockerId) => this.assertNoCycle(blockedId, [blockerId]),
+      childLeft: (parentId, trigger, actor) => this.childLeft(parentId, trigger, actor),
+      rederive: (ids, trigger, actor) => this.deriveHolders(ids, trigger, actor, new Set(ids), { mayCloseStart: true }),
+    }));
+  }
+
+  /**
+   * After edges into `blockedId` were written or removed one by one: its whole set travels as one
+   * operation and one event, as {@link setBlockedBy} says it, and it is woken or released if that
+   * left it with nothing to wait for. `finding`: one of the blockers that moved was a finding.
+   */
+  private blockersMoved(blockedId: string, finding: boolean, actor: string | null): void {
+    this.emitBlockerSet(blockedId, actor);
+    const edges = blockerFacts(this.db, blockedId);
+    // The stored set, whatever a reader shows of it: a receiver replaces its own with this one.
+    const blockedBy = Object.keys(edges);
+    this.journal.record({ entity: "relation", entityId: blockedId, verb: "update", payload: { blockedBy, edges }, actor });
+    const row = this.requireRow(blockedId);
+    if (row.voided_at) return;
+    // Losing its last open finding can release a container that is otherwise complete.
+    if (finding && (row.kind === "epic" || row.kind === MILESTONE_KIND)) {
+      this.deriveHolders([blockedId], row.identifier, actor, new Set([blockedId]), { mayCloseStart: true });
+    }
+    this.maybeEmitBlockersResolved(row);
+  }
+
+  /**
+   * A child left this parent, moved away or voided. A milestone a child leaves reports and never
+   * closes, as a membership edit (`rederiveMilestones`). A parent left with no children at all goes
+   * back to the start of the band when it holds a status derivation gave it (`childless`); a status
+   * a person set stays.
+   */
+  private childLeft(parentId: string, trigger: string, actor: string | null): void {
+    const parent = this.requireRow(parentId);
+    this.wakeIfChildrenComplete(parent.id);
+    this.deriveHolders([parent.id], trigger, actor, new Set([parent.id]), {
+      mayCloseStart: parent.kind !== MILESTONE_KIND,
+      childless: true,
+    });
   }
 
   private planStore: PlanStore | null = null;

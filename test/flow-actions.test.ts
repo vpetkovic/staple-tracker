@@ -481,6 +481,31 @@ describe("a flow that is gone", () => {
   });
 });
 
+describe("a flow set on something voided", () => {
+  const VOID = { person: { via: "cli" } } as const;
+  beforeEach(() => store.setSetting("labs.retraction", true, "sam", { via: "cli" }));
+
+  it("rests while the ticket is voided, and is back when the ticket is", () => {
+    const flow = published();
+    const epic = store.createIssue({ title: "Epic", kind: "epic" });
+    write("scope", { flow: flow.id, scope: epic.identifier });
+    store.voids().void(epic.id, { reason: "Filed twice" }, "sam", VOID);
+    expect(show(flow.id)).toMatchObject({ retired: true, appliesTo: [], published: { number: 1 } });
+    expect(refusal(() => save(flow, named("Still"))).message).toMatch(/went with the ticket/);
+    store.voids().restore(epic.id, "sam", VOID);
+    expect(show(flow.id)).toMatchObject({ retired: false, appliesTo: [{ ref: epic.identifier }] });
+    expect(resolveFlow(store, store.createIssue({ title: "Ticket", parent: epic.id }).id).flow).toMatchObject({ flowId: flow.id, source: { kind: "parent" } });
+  });
+
+  it("cannot be set there", () => {
+    const flow = published();
+    const ticket = store.createIssue({ title: "Mistake" });
+    store.voids().void(ticket.id, { reason: "Filed twice" }, "sam", VOID);
+    expect(refusal(() => write("scope", { flow: flow.id, scope: ticket.identifier })).message).toMatch(/was voided by sam/);
+    expect(show(flow.id).appliesTo).toEqual([]);
+  });
+});
+
 describe("naming a flow", () => {
   it("refuses a name that is not one line, or that already names a ticket or Staple's own", () => {
     const flow = published();
