@@ -184,6 +184,12 @@ export function describeEvent(
       };
     }
 
+    // Each names the status it left the record on; the void is what happened to it.
+    case "issue_voided": {
+      const reason = asString(payload.reason);
+      return { kind: "lifecycle", summary: reason ? `voided it: ${reason}` : "voided it" };
+    }
+
     case "issue_created":
       return { kind: "lifecycle", summary: noun === "idea" ? "captured this idea" : "created this task" };
 
@@ -225,6 +231,8 @@ export function describeEvent(
     case "retraction_restored": {
       const key = asString(payload.key);
       const reason = asString(payload.reason);
+      // One event for all that comes back: a void's names the status it left the record on.
+      if (event.kind === "retraction_restored" && key === null && payload.to !== undefined) return { kind: "lifecycle", summary: "restored it after a void" };
       if (event.kind === "retraction_restored" && asString(payload.commentId)) return { kind: "lifecycle", summary: "restored a retracted comment" };
       if (key === null) return { kind: "lifecycle", summary: event.kind === "retraction_restored" ? "restored what was retracted" : event.kind.replace(/_/g, " ") };
       // Named, so the row is found among the documents as its revision's is.

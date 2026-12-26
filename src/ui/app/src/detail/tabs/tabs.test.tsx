@@ -307,6 +307,14 @@ describe("Documents", () => {
     expect(on).toContain('aria-label="Restore Design notes"');
   });
 
+  it("offers nothing on a voided record, and still lists what was retracted on it", () => {
+    const voided = { at: new Date().toISOString(), by: "VP", reason: "filed twice", root: "id-50" };
+    const html = render(DocumentsTab, { ...withRetracted, issue: { ...withRetracted.issue, voided } }, labs(true));
+    expect(html).toContain('data-retracted-document="design-notes"');
+    expect(html).not.toContain("data-document-retract");
+    expect(html).not.toContain(">Restore<");
+  });
+
   it("keeps the retracted list when nothing else is left", () => {
     const html = render(DocumentsTab, { ...withRetracted, documents: [] }, labs(true));
     expect(html).toContain(">No documents yet<");

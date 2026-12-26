@@ -31,7 +31,7 @@ function rows(retracted: unknown): RetractedRow[] {
 
 export function retractedDocumentsSection(
   retracted: unknown,
-  options: { when: (iso: string) => string; busy: boolean; onRestore: (row: RetractedRow) => void },
+  options: { when: (iso: string) => string; busy: boolean; offered: boolean; onRestore: (row: RetractedRow) => void },
 ): HTMLElement | null {
   if (!isRecord(retracted)) return null;
   const documents = rows(retracted);
@@ -52,7 +52,7 @@ export function retractedDocumentsSection(
         h("p", {}, h("span", { class: "view-mono" }, row.key), h("span", { class: "view-muted" }, ` · ${row.by ?? "unsigned"} · ${options.when(row.at)}`)),
         row.reason ? h("p", {}, row.reason) : null,
       ),
-      retracted.restore === true ? restore : null,
+      retracted.restore === true && options.offered ? restore : null,
     );
   });
   return h(

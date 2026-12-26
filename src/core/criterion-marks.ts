@@ -98,7 +98,7 @@ function hasDocument(store: WorkspaceStore, issueId: string, key: string): boole
 }
 
 /** The issue a ticket or document evidence names, in this workspace; null when there is none. */
-function evidenceIssue(store: WorkspaceStore, ref: string): { id: string; identifier: string; status: string } | null {
+export function evidenceIssue(store: WorkspaceStore, ref: string): { id: string; identifier: string; status: string } | null {
   const parsed = parseIdentifier(ref);
   if (parsed === null || parsed.prefix !== store.prefix) return null;
   return (
@@ -219,9 +219,9 @@ export function citeEvidence(store: WorkspaceStore, given: readonly string[]): {
     const parsed = parseEvidence(value, !!portable);
     if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") continue;
     if (parsed.kind === "attachment") {
-      if (!store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!)) {
-        throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
-      }
+      const file = store.stmt("SELECT issue_id FROM attachments WHERE id = ?").get(parsed.target!) as { issue_id: string } | undefined;
+      if (!file) throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
+      store.liveTarget(file.issue_id);
       continue;
     }
     if (parsed.kind === "ticket" && portable) {
@@ -235,6 +235,8 @@ export function citeEvidence(store: WorkspaceStore, given: readonly string[]): {
     assertLocalRef(store, parsed.ref!);
     const issue = evidenceIssue(store, parsed.ref!);
     if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
+    // A voided ticket, and what is on it, shows nothing.
+    store.liveTarget(issue.id);
     if (parsed.kind === "document" && !hasDocument(store, issue.id, parsed.document!)) {
       throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
     }

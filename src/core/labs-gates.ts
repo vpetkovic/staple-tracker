@@ -66,9 +66,12 @@ const gatedBy: Record<GateSurface, Record<string, string>> = {
     revert_document: "retraction",
     retract_document: "retraction",
     restore_document: "retraction",
+    void_issue: "retraction",
+    void_from_view: "retraction",
+    restore_from_view: "retraction",
   },
-  cli: {},
-  http: {},
+  cli: { void: "retraction" },
+  http: { "/api/void": "retraction", "/api/void/preview": "retraction", "/api/void/restore": "retraction" },
 };
 
 const NAME_PATTERN: Record<GateSurface, RegExp> = {

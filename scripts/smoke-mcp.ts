@@ -120,8 +120,9 @@ try {
   // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
   // Marking any ticket's criterion added mark_criterion: 120.
   // Taking back a mistaken comment adds retract_comment and the app-only restore_comment: 122.
-  // Taking a document back added revert_document, retract_document and the app-only restore_document: 125.
-  assert(tools.tools.length === 125, `tools/list exposes ${tools.tools.length} tools`);
+  // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
+  assert(tools.tools.length === 128, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -130,7 +131,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 46 &&
+    readOnly.length === 47 &&
       [
         "integration_read",
         "inbox",
@@ -204,8 +205,10 @@ try {
         // Source changes and coordination flow gates are pure reads.
         "source_change",
         "check_flow_gate",
+        // What voiding a mistake would take; only the person's click voids.
+        "void_issue",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 46 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 47 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1019,7 +1022,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 125,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 128,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1069,8 +1072,9 @@ try {
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
   // mark_criterion writes one workspace's ticket, 108.
   // retract_comment and restore_comment take back one workspace's comment, 110.
-  // Taking a document back adds revert_document, retract_document and restore_document, 113.
-  assert(wsTargetable.length === 113, `113 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
+  // Taking a document back adds revert_document, retract_document and restore_document, 116.
+  assert(wsTargetable.length === 116, `116 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1078,6 +1082,8 @@ try {
     "request_changes_from_view",
     "comment_from_view",
     "edit_from_view",
+    "void_from_view",
+    "restore_from_view",
     "restore_comment",
     "capture_idea_from_view",
     "ask_question_from_view",

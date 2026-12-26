@@ -67,6 +67,7 @@ import { QUARANTINE_DIVERGENCE_MS, divergedQuarantine, readQuarantine } from "..
 import { recordedRepositoryPrefix } from "../core/cloud/repository-prefix.js";
 import { readMeta, snapshotPathFor } from "../core/open.js";
 import { WorkspaceStore } from "../core/store.js";
+import { hasColumn, voidConflictSql, voidedSql } from "../core/visibility.js";
 import { LAB_ID_PATTERN, LAB_KEY_PREFIX, isActiveLabFlag, labFlag, labsEnvironment, retiredFlag, type LabScope } from "../core/labs-registry.js";
 import { settingKeyFromMetaKey, settingMetaKey } from "../core/settings-registry.js";
 import { StapleError } from "../core/types.js";
@@ -1188,6 +1189,67 @@ function checkSyncQuarantine(dir: string, find: FindWorkspace): CheckResult {
 }
 
 /**
+ * Did two devices disagree about a voided record?
+ *
+ * One voids a ticket offline while another claims it, moves it or files work under it; both writes
+ * land, and nobody told either writer (`voidConflictSql`). Such a record is shown everywhere
+ * rather than hidden, and refuses writes, until a person decides. A report and never a repair:
+ * whether the work or the void was the mistake is the person's to say. Asked whatever the
+ * `retraction` experiment says, as the void itself holds.
+ */
+function checkVoidConflicts(dir: string, find: FindWorkspace): CheckResult {
+  const id = "void-conflicts";
+  const title = "Voided records";
+  let found;
+  try {
+    found = find(dir);
+  } catch {
+    return result(id, title, "skip", "The current workspace does not resolve.", { dir });
+  }
+  if (!found) return result(id, title, "skip", `No staple workspace at or above ${dir}.`, { dir });
+  const db = readOnlyDb(found.dbPath);
+  try {
+    if (!hasColumn(db, "issues", "voided_at")) return result(id, title, "skip", `${found.dbPath} predates voids; nothing in it is voided.`, { dbPath: found.dbPath });
+    const open = db
+      .prepare(
+        `SELECT identifier, title, status, checkout_agent AS checkedOutBy, voided_by AS voidedBy, void_reason AS reason,
+                EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.entity = 'issue' AND c.entity_id = issues.id AND c.field = 'status' AND c.resolved_at IS NULL) AS contested
+           FROM issues WHERE ${voidConflictSql(db)} ORDER BY created_at, rowid`,
+      )
+      .all() as Array<{ identifier: string; title: string; status: string; checkedOutBy: string | null; voidedBy: string | null; reason: string | null; contested: number }>;
+    const beneath = db
+      .prepare(
+        `SELECT i.identifier, i.title, i.status, p.identifier AS parent FROM issues i JOIN issues p ON p.id = i.parent_id
+          WHERE i.voided_at IS NULL AND ${voidedSql(db, "p")} ORDER BY i.created_at, i.rowid`,
+      )
+      .all() as Array<{ identifier: string; title: string; status: string; parent: string }>;
+    const data = { dbPath: found.dbPath, open: open.map((row) => ({ ...row, contested: row.contested === 1 })), beneath };
+    if (open.length + beneath.length === 0) return result(id, title, "pass", "No voided record is open, claimed or above one that is not voided.", data);
+    return result(
+      id,
+      title,
+      "warn",
+      [
+        "Two devices disagreed about a void, so these stay in sight until a person decides:",
+        ...open.map(
+          (row) =>
+            `    ${row.identifier} "${row.title}" was voided by ${row.voidedBy ?? "somebody"} (${row.reason ?? "no reason recorded"}) and is ${row.status}${row.checkedOutBy ? `, checked out by ${row.checkedOutBy}` : ""}. ` +
+            `Keep the work: staple void restore ${row.identifier} --person.${row.contested === 1 ? " Keep the void: settle its status with staple cloud conflicts." : ""}`,
+        ),
+        ...beneath.map(
+          (row) =>
+            `    ${row.identifier} "${row.title}" is ${row.status} under ${row.parent}, which is voided. ` +
+            `Restore ${row.parent}, void ${row.identifier} too, or move it: staple move ${row.identifier} --none.`,
+        ),
+      ].join("\n"),
+      data,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+/**
  * What this process, this computer and this workspace hold for experiments (`labs-registry.ts`)
  * that the running build does not apply: `STAPLE_LABS` overrides and the entries it ignores,
  * `labs` ids in `config.json` and `labs.<id>` rows in the workspace that are from a newer staple,
@@ -1546,6 +1608,7 @@ function diagnose(options: { dir?: string; db?: string; ws?: string }): { report
     guard("queue", "Pickup queue", () => checkQueue(dir, find)),
     guard("repository-prefix", "Repository prefix", () => checkRepositoryPrefix(dir, find)),
     guard("sync-quarantine", "Synchronized entities waiting", () => checkSyncQuarantine(dir, find)),
+    guard("void-conflicts", "Voided records", () => checkVoidConflicts(dir, find)),
     guard("labs", "Experiments", () => checkLabs(dir, find)),
     guard("ui-port", "UI port", checkUiPort),
     guard("runtime", "Installed runtime", checkRuntime),

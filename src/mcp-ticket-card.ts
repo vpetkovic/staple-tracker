@@ -106,7 +106,17 @@ export interface TicketCard {
    * unset: a gate decision then falls to the gate's owner, and a comment or edit is refused.
    */
   person: string | null;
-  /** The documents retracted on the ticket, and whether the card offers Restore. Absent unless asked for. */
+  /** Who voided it, when and why, and with which record; null on a record that is not voided. */
+  voided: {
+    by: string | null;
+    at: string;
+    reason: string | null;
+    /** The record to restore: this one, or the one it was voided with. */
+    root: string;
+    /** Whether the card offers Restore: the retraction experiment is on. */
+    restorable: boolean;
+  } | null;
+  /** The documents retracted on the ticket, and whether the card offers Restore: never on a voided record. Absent unless asked for. */
   retracted?: { documents: RetractedDocument[]; restore: boolean };
   /** When this was read: the card's snapshot time, which its Refresh reads again. */
   asOf: string;
@@ -292,14 +302,23 @@ export function ticketCard(
     actions: {
       approve: gate?.state === "pending",
       requestChanges: gate?.state === "pending",
-      restoreComments: comments.retracted.total > 0 && store.labFlagState("retraction").effective,
+      restoreComments: comments.retracted.total > 0 && !issue.voided && store.labFlagState("retraction").effective,
     },
     pullRequests: store.externalLinks().pullRequests([issue.id]).get(issue.id) ?? [],
     subtreePullRequests: subtreePullRequests(store, issue.id),
     description: issue.description && issue.description.trim() !== "" ? issue.description : null,
     comments,
     person: cardPerson(),
-    ...(opts.retracted ? { retracted: { documents: store.retractedDocuments(issue.id), restore: store.labFlagState("retraction").effective } } : {}),
+    voided: issue.voided
+      ? {
+          by: issue.voided.by,
+          at: issue.voided.at,
+          reason: issue.voided.reason,
+          root: store.issuesById([issue.voided.root]).get(issue.voided.root)?.identifier ?? issue.identifier,
+          restorable: store.labFlagState("retraction").effective,
+        }
+      : null,
+    ...(opts.retracted ? { retracted: { documents: store.retractedDocuments(issue.id), restore: !issue.voided && store.labFlagState("retraction").effective } } : {}),
     asOf: now,
   };
 }
@@ -338,6 +357,13 @@ function oneLine(text: string, max: number): string {
 /** The card as prose: the whole answer for a host without MCP Apps. */
 export function ticketCardText(card: TicketCard): string {
   const lines = [`${card.identifier} ${card.title}`];
+  if (card.voided) {
+    const { by, at, reason, root } = card.voided;
+    lines.push(
+      `VOIDED by ${by ?? "somebody"} on ${at.slice(0, 10)}${root === card.identifier ? "" : ` with ${root}`}: ${reason ?? "no reason recorded"}. ` +
+        `It should never have existed: do not work on it. A person restores it on the card, in the web UI or with staple void restore ${root} --person.`,
+    );
+  }
   lines.push(
     [card.status.label, card.kind.label, `${card.priority} priority`, card.assignee ? `assigned to ${card.assignee}` : "unassigned"].join(" · "),
   );
@@ -410,7 +436,9 @@ export function ticketCardText(card: TicketCard): string {
       lines.push(
         restore
           ? `The person can restore one that still fits this record with staple doc ${card.identifier} <key> --restore --person, or on the ticket's Documents tab in the web UI.`
-          : "Restoring is off while the retraction experiment is: only a person turns it on (staple labs on retraction --person).",
+          : card.voided
+            ? "Restore the voided record first."
+            : "Restoring is off while the retraction experiment is: only a person turns it on (staple labs on retraction --person).",
       );
     }
   }

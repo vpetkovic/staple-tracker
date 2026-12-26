@@ -351,6 +351,12 @@ When approval is pending, **Approve…** in the dock takes you to the review
 checklist. Choose which tasks to release, approve all of them or send the work
 back with a note. See [Approval gates](approval-gates.md).
 
+With the `retraction` [Labs experiment](configuration.md#labs-experiments) on, `⋯`
+also has **Void…**, for a ticket, epic or idea that should never have existed. It shows
+what goes with it and what changes elsewhere, or what stops it, and asks for a reason.
+A voided ticket opens from its link with who voided it, when and why, and **Restore**.
+To drop real work, cancel it instead ([Void a mistake](cli.md#void-a-mistake)).
+
 With the [unified workflow](unified-workflow.md#a-features-or-a-milestones-page)
 on, choose **Open page** (Cmd/Ctrl+Enter) on a feature or milestone. Its page
 opens on Overview and fills the content area with its track, figures and tabs.
