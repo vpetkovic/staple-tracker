@@ -10,6 +10,7 @@ import { FLOW_HELP } from "../src/commands/flow.js";
 import { RESERVED_OUTCOME_NAMES } from "../src/core/flows/registry.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { writeFlows, type FlowActor } from "../src/core/flow-actions.js";
+import { sessionIndependence, stageStamp, type WriterStamp } from "../src/core/flow-evidence.js";
 import { stageHistory } from "../src/core/flow-records.js";
 import type { StageEvaluation } from "../src/core/stage-gates.js";
 import type { WorkspaceStore } from "../src/core/store.js";
@@ -148,6 +149,57 @@ describe("a ticket on a flow", () => {
       expect((await independent(ref)).state).toBe("missing");
       await agent([shell("two", ...reviewing(ref))]);
       expect(await independent(ref)).toMatchObject({ state: "met" });
+    }, 60_000);
+
+    /** Every line the ticket's history has, each with the whole stamp of whoever held the ticket. */
+    function stamped(ref: string): Array<ReturnType<typeof stageHistory>[number]> {
+      const lines = stageHistory(store.db, store.getIssue(ref).id);
+      for (const line of lines) {
+        expect(line, line.kind).toMatchObject({ session: expect.any(String), detail: { process: expect.stringMatching(/^[0-9a-f]{16}$/), sharedSession: false, provider: "anthropic" } });
+      }
+      return lines;
+    }
+    /** A reviewer of its own, apart from every one of `lines` and from all of them. */
+    async function reviewedApart(ref: string, lines: ReturnType<typeof stamped>): Promise<void> {
+      await agent([shell("reviewer", ...reviewing(ref))]);
+      const { reviews } = (await cli("show", ref)).flowRecords as { reviews: WriterStamp[] };
+      for (const line of lines) expect(sessionIndependence(reviews.at(-1)!, [stageStamp(line)]), line.kind).toBe("independent");
+      expect(await independent(ref)).toMatchObject({ state: "met", message: expect.stringMatching(/from another session/) });
+      expect(await independent(ref)).not.toHaveProperty("unverified");
+    }
+
+    it("another agent's, against every line a checkout, a hand-back, a takeover, a move and an outcome leave", async () => {
+      const ref = newRef();
+      const { id } = store.getIssue(ref);
+      const done = ["--done", "built", "--next", "review", "--files", "a.ts"];
+      await agent([shell("one", "checkout", ref), shell("one", "checkpoint", ref, ...done), shell("one", "release", ref)]);
+      await agent([shell("two", "checkout", ref)]);
+      await agent([{ ...shell("three", "checkout", ref, "--steal-if-stale", "0s"), env: env({ CLAUDE_CODE_SESSION_ID: "three", STAPLE_AGENT: "other" }) }]);
+      // A person moves it to a newer version, at the same stage.
+      const flow = (await cli("flow", "show", ref)).flow.flowId as string;
+      const { revision } = await cli("flow", "show", flow);
+      const next = { ...gated(), name: "Build and review again" };
+      const draft = writeFlows(store, { action: "draft", flow, stored: serializeFlow(next), baseRevision: revision }, SAM) as { flow: { revision: string } };
+      writeFlows(store, { action: "publish", flow, note: "Next", baseRevision: draft.flow.revision, moves: [{ ref, stateVersion: 1 }] }, SAM);
+      const program = stageHistory(store.db, id).at(-1)!.detail!.process as string;
+      walkTo(store, id, "security", { source: { env: { CLAUDE_CODE_SESSION_ID: "three" }, process: program }, actor: "other" });
+      const lines = stamped(ref);
+      expect(lines.map(({ kind }) => kind)).toEqual(["enter", "release", "claim", "release", "claim", "move", "outcome"]);
+      expect(new Set(lines.map(({ session }) => session)).size).toBe(3);
+      await reviewedApart(ref, lines);
+    }, 60_000);
+
+    it.each([
+      ["the command", () => [shell("runner", "run", "continue")]],
+      ["the tool", () => [tool("runner", "continue_run", {})]],
+    ])("another agent's, against a ticket a run handed the builder: %s", async (_, take) => {
+      const epic = store.createIssue({ title: "Wave", kind: "epic", allowDuplicate: true });
+      const { identifier: ref } = store.createIssue({ title: "In a run", parent: epic.id, status: "todo", allowDuplicate: true });
+      const { id: run } = store.runs().start({ scope: epic.identifier, actor: "bot" });
+      await agent(take());
+      toReview(ref, { CLAUDE_CODE_SESSION_ID: "runner" });
+      await reviewedApart(ref, stamped(ref));
+      store.runs().stop(run, "sam");
     }, 60_000);
 
     it("not one from the builder's shell after /clear gave it another id than its MCP server has", async () => {
