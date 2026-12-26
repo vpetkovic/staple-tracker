@@ -525,6 +525,20 @@ export interface Issue {
    * Absent on every issue that never was a ticket turned idea.
    */
   ticketNumber?: string;
+  /**
+   * Present only on a voided record: one a person declared should never have existed, with its
+   * whole subtree (`void-store.ts`). Every write to it is refused until a person restores it.
+   */
+  voided?: VoidMark;
+}
+
+/** Who voided a record, when and why, and the record whose void took it along. */
+export interface VoidMark {
+  at: string;
+  by: string | null;
+  reason: string | null;
+  /** The id of the record that was voided: this one, or the one above it that took it along. */
+  root: string;
 }
 
 // ---------- projects (migration 009) ----------
@@ -1040,8 +1054,27 @@ export interface IssueComment {
   body: string;
   /** Retry token, unique per issue: a repeat replays this comment (see store.addCommentResult). */
   idempotencyKey: string | null;
+  /** When it was retracted (`staple comment retract`): set only on a comment a read asked for by naming retracted ones. */
   deletedAt: string | null;
   createdAt: string;
+}
+
+/** A comment taken out of what agents read: who retracted it and why; `deletedAt` says when. */
+export interface RetractedComment extends IssueComment {
+  retractedBy: string | null;
+  retractionReason: string | null;
+}
+
+/** The retractions on one issue without the words taken back: a count, and the newest few. */
+export interface RetractedCommentNotes {
+  total: number;
+  latest: Array<{ id: string; author: string; at: string; retractedBy: string | null; retractedAt: string; reason: string | null }>;
+}
+
+/** What was retracted on one issue, by type: what `show --retracted` lists. */
+export interface RetractedOutput {
+  /** The newest retraction first. */
+  comments: RetractedComment[];
 }
 
 export interface IssueDocumentMeta {

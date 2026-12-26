@@ -328,7 +328,7 @@ adds **Plan** after Overview. An unpromoted idea starts on Plan and skips Overvi
 | --- | --- |
 | **Overview** | Read the description, criteria, latest worklog, blockers, code and latest comment. |
 | **Plan** | Check the schedule, decisions and proposed work where a plan exists. |
-| **Activity** | Write a comment at the top. Events and comments start newest first. Your preferred order is remembered. An unsent comment stays with this ticket for the browser session and clears when sent. |
+| **Activity** | Write a comment at the top. Events and comments start newest first. Your preferred order is remembered. An unsent comment stays with this ticket for the browser session and clears when sent. With the [Retract mistaken output](configuration.md#labs-experiments) experiment on, **Retract** on a comment asks for a reason and takes it out of what agents read; on a task that has been through a review it warns first that a decision the comment may record stands. **Show retracted** lists what was taken back with who, when and why, and **Restore** brings one back. |
 | **Documents** | Read a document, compare revisions or restore a version. |
 | **Files** | Images load as you scroll through the grid. Open an image in the lightbox or a supported file in the preview panel. Tab stays inside the viewer. Escape closes it and returns focus to the file. |
 | **Connections** | Follow parent and child tasks, dependencies, pull requests and issues. Old **External links** and **Map** links still take you to the matching section or map here. |
@@ -350,6 +350,12 @@ appears just above the dock controls.
 When approval is pending, **Approve…** in the dock takes you to the review
 checklist. Choose which tasks to release, approve all of them or send the work
 back with a note. See [Approval gates](approval-gates.md).
+
+With the `retraction` [Labs experiment](configuration.md#labs-experiments) on, `⋯`
+also has **Void…**, for a ticket, epic or idea that should never have existed. It shows
+what goes with it and what changes elsewhere, or what stops it, and asks for a reason.
+A voided ticket opens from its link with who voided it, when and why, and **Restore**.
+To drop real work, cancel it instead ([Void a mistake](cli.md#void-a-mistake)).
 
 With the [unified workflow](unified-workflow.md#a-features-or-a-milestones-page)
 on, choose **Open page** (Cmd/Ctrl+Enter) on a feature or milestone. Its page

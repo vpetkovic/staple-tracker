@@ -23,6 +23,7 @@ import { horizonActionItems, planActionItems, planPrimary, type PlanItem } from 
 import { DeliveredMark } from "./ShippedMark";
 import { STATE_WORDS, requestScaffold, scaffoldOnArrival } from "./plan-record";
 import { openDetailTab } from "./tabs/open-tab";
+import { VoidMenuItem, voidOffered } from "./VoidRecord";
 
 /** What a plan item does when chosen: its write, or opening the epic the record became. */
 function useChoose(workspace: string, controller: IssueActionsController, epicRef: string | null, ideaId: string) {
@@ -148,13 +149,15 @@ function proposedPrimary(idea: IdeaData, items: readonly PlanItem[], acceptLabel
 }
 
 /** Every other one-click action the idea's state offers, in ⋯. Absent when there are none. */
-export function PlanOverflow({ workspace, idea, controller, triggerClassName }: { workspace: string; idea: IdeaData; controller: IssueActionsController; triggerClassName?: string }) {
+export function PlanOverflow({ detail, idea, controller, triggerClassName }: { detail: IssueDetail; idea: IdeaData; controller: IssueActionsController; triggerClassName?: string }) {
+  const { workspace } = detail;
+  const session = useSession();
   const [open, setOpen] = useState(false);
   const choose = useChoose(workspace, controller, idea.identifier, idea.id);
   const items = planActionItems(workspace, idea);
   const primary = proposedPrimary(idea, items);
   const rest = items.filter((item) => item.id !== primary?.id);
-  if (rest.length === 0) return null;
+  if (rest.length === 0 && !voidOffered(session, detail)) return null;
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
@@ -168,6 +171,7 @@ export function PlanOverflow({ workspace, idea, controller, triggerClassName }: 
             {item.label}
           </DropdownMenuItem>
         ))}
+        <VoidMenuItem detail={detail} controller={controller} className="pointer-coarse:min-h-11" />
       </DropdownMenuContent>
     </DropdownMenu>
   );

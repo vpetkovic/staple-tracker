@@ -531,8 +531,10 @@ of:
   transition** (`attempt_ended`, `attempt_interrupted`): the ledger stamps those
   with `nowIso()` when the end is written (`end` in
   `src/core/telemetry/attempts.ts`), which can be days after the work stopped;
-- the `created_at` of every comment on the issue by `A.agent` that is not deleted,
-  after `A.startedAt`;
+- the `created_at` of every comment on the issue by `A.agent`, after `A.startedAt`,
+  unless it was deleted. A **retracted** comment (`deleted_at` and `retracted_by` both
+  set) still counts: somebody took its words back, not the work it shows was going on,
+  so a retraction never changes an attempt's work or its quality;
 - the `created_at` of every document revision on the issue by `A.agent`, after
   `A.startedAt`.
 
@@ -1993,7 +1995,7 @@ in the expectation or a defect; the second is the point of the run.
    device that read the tail holds only the deleted row, which the clamps skipped: the
    writer read `activeSeconds` 1500, the tail 600. The clamps count a comment
    whether or not it was later deleted. (Effort's replicated evidence still skips
-   deleted comments, as [Work](#work) says.)
+   deleted comments, and counts retracted ones, as [Work](#work) says.)
 6. **An orphan resumed on a device that was not its opener linked to nothing**
    (`29-resumed-orphan`). The resume rule read the issue after the resuming mutation had
    moved it back into `active`, where the orphan (`left_active`) reads revived, so no
