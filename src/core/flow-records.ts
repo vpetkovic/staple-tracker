@@ -1,5 +1,5 @@
 /**
- * The replicated flow records (`design/sync.md`, "Flows"; workspace migration 039): their types,
+ * The replicated flow records (`design/sync.md`, "Flows"; workspace migration 040): their types,
  * their wire shape, and the one reader and writer of the five flow tables. It imports nothing above
  * the database, because the sync appliers need it and sit under the journal that `flow-store.ts`
  * writes through.

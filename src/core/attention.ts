@@ -60,14 +60,16 @@ import { stapleHome } from "../config/home.js";
 import { listConflicts } from "./cloud/conflicts.js";
 import { currentMembers } from "./cloud/members-cache.js";
 import { insertEvent } from "./event-log.js";
+import { taskSession } from "./hook-pairing.js";
 import { Hub } from "./hub.js";
+import { criterionMarkPosition } from "./milestone-goal.js";
 import { isGoalRunGate } from "./milestones.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
-import { runName } from "./run-references.js";
+import { runSubject } from "./run-references.js";
 import { LIVE_RUN_STATES } from "./run-store.js";
 import type { Run, RunStopReason } from "./run-store.js";
 import type { WorkspaceStore } from "./store.js";
-import { type Issue, StapleError, formatAgo, nowIso } from "./types.js";
+import { type ClaimActivity, type Issue, StapleError, formatAgo, nowIso } from "./types.js";
 
 /** The setting that says how long a claim's holder may stay silent before the list shows it. */
 export const SILENT_CLAIM_SETTING = "queue.silentClaimMinutes";
@@ -288,6 +290,42 @@ function readPendingGates(context: AttentionContext): PendingGate[] {
 /** Every run of the workspace, read once for both run kinds. */
 const allRuns = (context: AttentionContext): Run[] => once(context, "runs", () => context.store.runs().list({ all: true }));
 
+/** Each ticket a live run holds or works now, and that run's id. */
+const liveRunTickets = (context: AttentionContext): Map<string, string> => once(context, "liveRunTickets", () => {
+  const live = new Map<string, string>();
+  for (const run of allRuns(context)) if (LIVE_RUN_STATES.includes(run.state)) {
+    for (const ticket of run.tickets) if (!ticket.outcome) live.set(ticket.issueId, run.id);
+  }
+  return live;
+});
+
+/** The claim on every active ticket an agent holds, by issue id, read once for both kinds that judge its silence. */
+const activeClaims = (context: AttentionContext): Map<string, ClaimActivity> => once(context, "activeClaims", () =>
+  context.store.claimActivityFor(
+    context.issues.filter((issue) => issue.checkoutAgent && context.store.categoryOf(issue.status) === "active").map((issue) => issue.id),
+  ));
+
+const silentThresholdSeconds = (context: AttentionContext): number => Number(context.store.getSetting(SILENT_CLAIM_SETTING)) * 60;
+
+/**
+ * What the `pr_merged` row of an open ticket says, or null while work on it is still live: a
+ * live run works it, or its claim or connected session was active within the silent-claim
+ * threshold. A pull request merged along the way is progress then, not finished work nobody closed.
+ */
+function mergedDetail(context: AttentionContext, issue: Issue, keys: string): string | null {
+  const claim = activeClaims(context).get(issue.id);
+  if (!claim) return `${keys} merged — verify and mark done`;
+  const threshold = silentThresholdSeconds(context);
+  if (claim.idleSeconds < threshold || liveRunTickets(context).has(issue.id)) return null;
+  // Read last, and only for a silent claim: it opens the session files. A session stays
+  // `connected` for weeks after its last turn, so the state alone is not evidence of work.
+  const session = taskSession(context.store, issue.id);
+  const connected = session?.state === "connected";
+  const recent = [session?.seen, session?.usage?.observedAt].some((at) => at && secondsBetween(at, context.now) < threshold);
+  if (connected && recent) return null;
+  return `${keys} merged · still in progress, held by ${claim.heldBy} (silent ${formatAgo(claim.idleSeconds)})${connected ? " · connected session" : ""}`;
+}
+
 /** Every linked pull request in the workspace, read once for both pull-request kinds. */
 const allPullRequests = (context: AttentionContext) => once(context, "pullRequests", () => context.store.externalLinks().pullRequests());
 
@@ -460,6 +498,8 @@ export const ATTENTION_KINDS = [
      * An open ticket whose linked pull request merged and that has no open or draft pull request
      * still in flight. A merged pull request never finishes the ticket on its own; this surfaces
      * it so a person can verify what landed and mark the ticket done (or file follow-up work).
+     * A ticket someone is still working is left out, and one whose holder went silent says so
+     * (`mergedDetail`).
      */
     kind: "pr_merged",
     label: "Pull requests merged on open tickets",
@@ -472,6 +512,8 @@ export const ATTENTION_KINDS = [
         const merged = linked.filter((pr) => pr.state === "merged");
         if (merged.length === 0) continue;
         if (linked.some((pr) => pr.state === "open" || pr.state === "draft")) continue;
+        const detail = mergedDetail(context, issue, merged.map((pr) => pr.key).join(", "));
+        if (detail === null) continue;
         const since = merged
           .map((pr) => pr.fetchedAt ?? pr.linkedAt)
           .sort()
@@ -480,7 +522,7 @@ export const ATTENTION_KINDS = [
           id: issue.identifier,
           ref: issue.identifier,
           title: issue.title,
-          detail: `${merged.map((pr) => pr.key).join(", ")} merged — verify and mark done`,
+          detail,
           since,
           action: { verb: "open", label: "Open", command: `staple show ${issue.identifier} ${ws(context)}` },
         });
@@ -554,11 +596,14 @@ export const ATTENTION_KINDS = [
           (other) => other.id !== run.id && other.actor === run.actor && scopeKey(other) === scopeKey(run) && other.startedAt >= run.endedAt!,
         );
         if (superseded || context.dismissed.has(`run_stopped/${run.id}`)) continue;
+        const { title, ref, voided } = runSubject(context.store, run);
+        // Whatever it stopped on went with the record it was over: nothing is left to look at.
+        if (voided) continue;
         rows.push({
           id: run.id,
           runId: run.id,
-          ref: "identifier" in run.scope ? run.scope.identifier : null,
-          title: runName(context.store, run),
+          ref,
+          title,
           detail: remaining ? `Completed with ${remaining} parked follow-up${remaining === 1 ? "" : "s"} still open` : `stopped: ${REASON_WORDS[run.stop.reason] ?? run.stop.reason} · run by ${run.actor}`,
           since: run.endedAt,
           action: { verb: "inspect", label: "Inspect", command: `staple run status ${run.id} ${ws(context)}` },
@@ -585,12 +630,14 @@ export const ATTENTION_KINDS = [
         .flatMap((run) => {
           const driver = readDriver(dbFile, run.id);
           if (driver?.alive !== false) return [];
+          // Over a voided record too: it is still live, and somebody has to stop it.
+          const { title, ref } = runSubject(context.store, run);
           return [
             {
               id: run.id,
               runId: run.id,
-              ref: "identifier" in run.scope ? run.scope.identifier : null,
-              title: runName(context.store, run),
+              ref,
+              title,
               detail: `its ${driver.agent} driver stopped responding; it takes nothing until a driver attaches or it is stopped · run by ${run.actor}`,
               since: driver.heartbeatAt || run.updatedAt,
               action: { verb: "inspect" as const, label: "Inspect", command: `staple run status ${run.id} ${ws(context)}` },
@@ -604,12 +651,10 @@ export const ATTENTION_KINDS = [
     label: "Silent claims",
     dismissible: false,
     collect: (context) => {
-      const minutes = Number(context.store.getSetting(SILENT_CLAIM_SETTING));
-      const threshold = minutes * 60;
-      const active = context.issues.filter((issue) => issue.checkoutAgent && context.store.categoryOf(issue.status) === "active");
-      const claims = context.store.claimActivityFor(active.map((issue) => issue.id));
+      const threshold = silentThresholdSeconds(context);
+      const claims = activeClaims(context);
       const rows: RowDraft[] = [];
-      for (const issue of active) {
+      for (const issue of context.issues) {
         const claim = claims.get(issue.id);
         if (!claim || claim.idleSeconds < threshold) continue;
         rows.push({
@@ -638,7 +683,9 @@ export const ATTENTION_KINDS = [
     collect: (context) => {
       const conflicts = listConflicts(context.store.db);
       // Only the issues a conflict names, and no read at all without a conflict.
-      const issueIds = [...new Set(conflicts.filter((conflict) => conflict.entity === "issue").map((conflict) => conflict.entityId))];
+      // A criterion's mark travels under its issue's id too (`criterion-marks.ts`).
+      const onIssue = (conflict: { entity: string; field: string }) => conflict.entity === "issue" || (conflict.entity === "milestone" && criterionMarkPosition(conflict.field) !== null);
+      const issueIds = [...new Set(conflicts.filter(onIssue).map((conflict) => conflict.entityId))];
       const identifiers = new Map<string, { identifier: string; title: string }>();
       for (let at = 0; at < issueIds.length; at += 500) {
         const chunk = issueIds.slice(at, at + 500);
@@ -648,7 +695,7 @@ export const ATTENTION_KINDS = [
         for (const row of rows) identifiers.set(row.id, row);
       }
       return conflicts.map((conflict) => {
-        const issue = conflict.entity === "issue" ? identifiers.get(conflict.entityId) : undefined;
+        const issue = onIssue(conflict) ? identifiers.get(conflict.entityId) : undefined;
         return {
           id: conflict.id,
           conflictId: conflict.id,
@@ -836,10 +883,7 @@ function overlapRows(context: AttentionContext): RowDraft[] {
       for (const row of rows) times.set(row.id, row.checkout_at);
     }, { home });
   });
-  const live = new Map<string, string>();
-  for (const run of allRuns(context)) if (LIVE_RUN_STATES.includes(run.state)) {
-    for (const ticket of run.tickets) if (!ticket.outcome) live.set(ticket.issueId, run.id);
-  }
+  const live = liveRunTickets(context);
   const order = (ticket: OverlapTicket) => [times.get(ticket.issueId) ?? "", ticket.identifier, ticket.issueId].join("/");
   return pairs.map(({ issue, other, files, pairKey }) => {
     const [first, second] = order(issue) < order(other) ? [issue, other] : [other, issue];

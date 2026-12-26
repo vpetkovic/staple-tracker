@@ -23,7 +23,7 @@ import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { findWorkspaceDb, resolveWorkspace } from "./core/workspace.js";
 import { type NormalizedArgv, normalizeArgv } from "./cli-global-flags.js";
-import { assertNotReservedActor } from "./core/milestones.js";
+import { MILESTONE_KIND, assertNotReservedActor } from "./core/milestones.js";
 import { renderInstructions } from "./core/instructions.js";
 import { ATTEMPT_END_OPTIONS, ATTEMPT_OPEN_OPTIONS, attemptOptionsFrom, withAttempt } from "./commands/attempt.js";
 import { attemptLine } from "./commands/attempts.js";
@@ -76,7 +76,7 @@ import {
   type StapleEvent,
 } from "./core/types.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates, type CoordinationFlowGateBlock } from "./core/coordination/flow-gates.js";
-import { reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
+import { markAnyCriterion, reconcileSourceReviewTasks, primeReviewContext } from "./core/coordination/review-tasks.js";
 import { readSourceChange } from "./core/coordination/source-change.js";
 import { retractAction } from "./core/coordination/retract.js";
 import { answerRefs, checkCompletion } from "./core/coordination/verify.js";
@@ -86,8 +86,11 @@ import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
 import { readConnection } from "./core/cloud/connection.js";
 import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
+import { voidedCues, voidedLine } from "./core/void-words.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
 import { attachHolderSession } from "./core/session-identity.js";
+import { criteriaMarks, criterionLine, type CriteriaCheck } from "./core/criterion-marks.js";
+import type { CriterionVerdict } from "./core/milestone-goal.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 
 /**
@@ -487,6 +490,17 @@ function criteriaVerbEdit(values: { set?: string; add?: string[]; rm?: string[];
   });
   if (removeCriteria !== undefined && removeCriteria.length === 0) throw new StapleError("validation", "staple criteria --rm needs a position.");
   return { ...(add.length > 0 ? { addCriteria: add } : {}), ...(removeCriteria === undefined ? {} : { removeCriteria }) };
+}
+
+const CRITERIA_USAGE =
+  'staple criteria <ref> [--set "a;b" | --clear | --rm 2,3 --add "c" | --mark N met|unmet|unknown [--evidence E]... [-m note]]';
+
+/** Marked criteria as `staple criteria` and `staple show` print them, and any mark that counts for nothing. */
+function marksLines(marks: CriteriaCheck): string[] {
+  return [
+    ...marks.criteria.map((criterion) => criterionLine(criterion) + (criterion.note ? `  - ${criterion.note}` : "")),
+    ...(marks.cleared ?? []).map((mark) => `  cleared: ${mark.markedBy}'s ${mark.verdict} mark on "${mark.criterion}" (${mark.reason === "removed" ? "the criterion was removed" : "a later mark replaced it"})`),
+  ];
 }
 
 /** Criteria numbered as `staple criteria --rm` names them. */
@@ -1260,12 +1274,16 @@ Tasks
               [--kind K]                epic|task|bug|chore|spike (default task),
               or whatever "staple kinds ls" shows for this workspace
               [--estimate <dur>]        record the plan-time estimate AT PLAN TIME
-  ls [--status s1,s2] [--kind k1,k2] [--assignee A] [-q text] [--all] [--mine]
+  ls [--status s1,s2] [--kind k1,k2] [--assignee A] [-q text] [--all] [--mine] [--voided]
               --mine: in a shared workspace, leave out work assigned to another
-              member (yours, unassigned and agents' stay) and say how much it hid
+              member (yours, unassigned and agents' stay) and say how much it hid;
+              --voided: the voided records instead, with who voided each, when and
+              why. Nothing else lists one, --all included; tree, board and inbox
+              take it too
   show <ref> [--comments-before N] [--records-before N]
               context with the newest 20 comments and flow records, or an earlier page of either
-  tree [ref]                            subtask tree
+              [--retracted]             and what was retracted on it: who, when and why
+  tree [ref] [--voided]                 subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
               of each named issue, side by side, with no tree dump: every planned
               unit once (own estimate over descendants), unplanned units named,
@@ -1291,8 +1309,9 @@ Tasks
               this machine, pace, exhaustion, the work's burn and the
               probability it leaves less than the reserve at the reset;
               staple forecast --help
-  board                                 terminal kanban
-  inbox [--assignee A] [--hub] [--mine] ready vs queued vs blocked (pickup order);
+  board [--voided]                      terminal kanban
+  inbox [--assignee A] [--hub] [--mine] [--voided]
+              ready vs queued vs blocked (pickup order);
               QUEUED is work a HUMAN has to release (see Approval gates below) and
               checkout of it is refused; BLOCKED is work waiting on other WORK;
               --hub = all workspaces; --mine as for ls
@@ -1381,13 +1400,28 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               edit the acceptance criteria instead of recreating the ticket: --set
               replaces them, --rm removes by position (as listed now), then --add
               appends (repeatable; ";" splits). No flag lists them numbered. A
-              milestone criterion's mark follows its words; one removed is cleared,
-              and the output says so
+              criterion's mark follows its words; one removed is cleared, and the
+              output says so
+  criteria <ref> --mark N met|unmet|unknown [--evidence E]... [-m note] [--agent A]
+              judge criterion N, as listed. met needs evidence: a ticket (it counts
+              while done), <ref>:<document key>, attachment:<id>, an https URL or
+              text; repeat --evidence for more. show and get_task then carry what
+              each mark is still worth. On a milestone it is milestone criterion
   move <ref> --parent REF | --none [--agent A]
               move a ticket and everything under it to another parent, or to the
               top level; a loop, the depth cap, an idea and the tree of a pending
               gate are refused. Both parents re-derive their status; a child made
               to block its parent until done now blocks the new one
+  void <ref> [--reason R --person [--expect FINGERPRINT]]
+              take a ticket, epic or idea that should never have existed, and
+              everything under it, out of what agents read (a mistake; cancel is
+              for work decided against). Without --person: what it would take and
+              what refuses it, nothing written, exit 2. Refused while anything in
+              it is claimed, started, done, gated, on a branch or linked to an
+              external issue or pull request. Labs experiment "retraction"
+  void restore <ref> --person
+              bring it back as it was, with everything voided with it, saying what
+              could not come back
   wait <ref> [--timeout S] [--interval MS]
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
@@ -1418,6 +1452,10 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
                                         sync a dependency in the consumer workspace
                                         [--check | --remove | --replace <old-type>]
   comment <ref> <text> [--author A]
+  comment retract <comment-id> --reason R [--person]
+              hide a mistaken comment from what agents read, keeping it in the history:
+              your own, on a ticket you hold; any comment with --person
+  comment restore <comment-id> --person  bring a retracted comment back
 
 Approval gates
   gate check <ref> [--blocks sources-current,verified-current,checkpoints-met]
@@ -1995,6 +2033,7 @@ async function main() {
           q: { type: "string", short: "q" },
           all: { type: "boolean" },
           mine: { type: "boolean" },
+          voided: { type: "boolean" },
         },
       });
       const { store } = getStore(values);
@@ -2009,6 +2048,7 @@ async function main() {
         assignee: values.assignee,
         q: values.q,
         includeResolved: values.all,
+        voided: values.voided,
       });
       const { mine: issues, hidden } = mineLens ? splitMine(mineLens, listed) : { mine: listed, hidden: [] };
       // One batched query per fact for the whole list, never one per row.
@@ -2032,7 +2072,8 @@ async function main() {
       }
       const shared = sharedLineOf(store);
       if (shared !== null) console.log(shared);
-      if (issues.length === 0) console.log("(no issues)");
+      if (issues.length === 0) console.log(values.voided ? "(nothing is voided)" : "(no issues)");
+      const cues = voidedCues(store, issues);
       for (const issue of issues) {
         const claim = claims.get(issue.id);
         console.log(
@@ -2040,7 +2081,7 @@ async function main() {
             issue,
             (claim
               ? ` · held ${formatAgo(claim.heldSeconds)} · silent ${formatAgo(claim.idleSeconds)}`
-              : "") + gateCue(gates.get(issue.id) ?? null, queued.get(issue.id) ?? null),
+              : "") + gateCue(gates.get(issue.id) ?? null, queued.get(issue.id) ?? null) + (cues.get(issue.id) ?? ""),
           ),
         );
       }
@@ -2051,7 +2092,7 @@ async function main() {
     case "show": {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, "records-before": { type: "string" } },
+        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, "records-before": { type: "string" }, retracted: { type: "boolean" } },
       });
       const ref = requireRef(positionals[0], "show");
       const before = (flag: "comments-before" | "records-before"): number | undefined => {
@@ -2071,6 +2112,8 @@ async function main() {
         recordsBefore,
       });
       const dependencies = store.agentContextCoordination(ctx.issue);
+      // Only when asked: what was taken out of the context is not part of it.
+      const retracted = values.retracted ? store.retractedOutput(ctx.issue.id) : null;
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -2107,6 +2150,7 @@ async function main() {
           planSummary: store.planSummary(ctx.issue.id),
           // A parent's pull requests and every descendant's, as get_task carries them; absent on a leaf.
           ...subtreePullRequestsField(store, ctx.issue.id),
+          ...(retracted ? { retracted } : {}),
         });
         break;
       }
@@ -2122,6 +2166,8 @@ async function main() {
         // And a converted idea's kept ticket number beside its idea number.
         (i.ticketNumber !== undefined ? ` · was ${i.ticketNumber}` : "");
       console.log(`${kindGlyph(i.kind)} ${i.identifier}${kept} · ${i.title}`);
+      const voided = voidedLine(store, i);
+      if (voided !== null) console.log(voided);
       if (i.paths?.length) console.log("paths " + i.paths.join(", "));
       // `kind` is unconditional here — unlike `line()`, which suppresses the
       // default. This is the detail surface: "it is a task" is a fact somebody
@@ -2216,8 +2262,9 @@ async function main() {
       }
       if (i.description) console.log(`\n${i.description}`);
       if (i.acceptanceCriteria?.length) {
-        console.log("\nacceptance criteria:");
-        for (const c of i.acceptanceCriteria) console.log(`  - ${c}`);
+        const marks = ctx.criteriaMarks;
+        console.log(`\nacceptance criteria:${marks ? ` ${marks.counts.met}/${marks.counts.total} met` : ""}`);
+        for (const text of marks ? marksLines(marks) : i.acceptanceCriteria.map((c) => `  - ${c}`)) console.log(text);
       }
       if (ctx.instructions.length > 0) {
         console.log("\ninstructions (follow these while you work it):");
@@ -2320,9 +2367,15 @@ async function main() {
         const page = ctx.commentPage;
         console.log(page ? `\ncomments ${page.before + 1}–${page.before + ctx.comments.length} of ${page.total}:` : "\ncomments:");
         if (page?.before) console.log(`  Older comments: rerun with --comments-before ${page.before}`);
+        // The id is what `staple comment retract` takes, so it is worth its width only while that works.
+        const ids = store.labFlagState("retraction").effective;
         for (const c of ctx.comments) {
-          console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType}): ${c.body}`);
+          console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType})${ids ? ` ${c.id}` : ""}: ${c.body}`);
         }
+      }
+      if (retracted) {
+        const { printRetracted } = await import("./commands/comment-retraction.js");
+        printRetracted(retracted);
       }
       break;
     }
@@ -2760,22 +2813,46 @@ async function main() {
           add: { type: "string", multiple: true },
           rm: { type: "string", multiple: true },
           clear: { type: "boolean" },
+          mark: { type: "string", multiple: true },
+          evidence: { type: "string", multiple: true },
+          note: { type: "string", short: "m" },
         },
       });
       const ref = requireRef(positionals[0], "criteria");
-      if (positionals.length > 1) {
-        throw new StapleError("validation", `usage: staple criteria <ref> [--set "a;b" | --clear | --rm 2,3 --add "c"] (unexpected argument "${positionals[1]}")`);
+      const marking = values.mark !== undefined;
+      if (positionals.length > (marking ? 2 : 1)) {
+        throw new StapleError("validation", `usage: ${CRITERIA_USAGE} (unexpected argument "${positionals[marking ? 2 : 1]}")`);
+      }
+      const edit = criteriaVerbEdit(values);
+      if (!marking && (values.evidence !== undefined || values.note !== undefined)) {
+        throw new StapleError("validation", `--evidence and --note go with a mark; usage: ${CRITERIA_USAGE}`);
       }
       const { store } = getStore(values);
-      const edit = criteriaVerbEdit(values);
+      let marks: CriteriaCheck | null = null;
+      if (marking) {
+        if (edit !== null) throw new StapleError("validation", "Mark a criterion or edit the list, not both in one call: an edit renumbers it.");
+        if (values.mark!.length > 1) throw new StapleError("validation", `One mark at a time; usage: ${CRITERIA_USAGE}`);
+        const position = values.mark![0]!.trim();
+        const verdict = positionals[1];
+        if (!/^\d+$/.test(position) || verdict === undefined) {
+          throw new StapleError("validation", `--mark takes the criterion's number and a verdict, as in --mark 2 met; usage: ${CRITERIA_USAGE}`);
+        }
+        marks = await markAnyCriterion(store, ref, Number(position), { verdict: verdict as CriterionVerdict, evidence: values.evidence ?? [], note: values.note ?? null }, agentName(values.agent));
+      }
       if (edit === null) {
-        // No edit: the list as it stands, numbered as --rm names it.
+        // The list as it stands, numbered as --rm and --mark name it, with the marks once there are any.
         const issue = store.getIssue(ref);
+        if (!marking) {
+          // A milestone's marks weigh its checkpoints, as `milestone show` does.
+          if (issue.kind === MILESTONE_KIND) await primeReviewContext(store);
+          marks = criteriaMarks(store, issue);
+        }
         if (values.json) {
-          outJson({ identifier: issue.identifier, acceptanceCriteria: issue.acceptanceCriteria ?? [] });
+          outJson({ identifier: issue.identifier, acceptanceCriteria: issue.acceptanceCriteria ?? [], ...(marks ? { criteriaMarks: marks } : {}) });
           break;
         }
-        console.log(criteriaLines(issue.acceptanceCriteria ?? []).join("\n") || `${issue.identifier} has no acceptance criteria.`);
+        if (marks) for (const text of marksLines(marks)) console.log(text);
+        else console.log(criteriaLines(issue.acceptanceCriteria ?? []).join("\n") || `${issue.identifier} has no acceptance criteria.`);
         break;
       }
       const { issue, criteriaChange } = store.updateIssueResult(ref, edit, agentName(values.agent));
@@ -2817,6 +2894,12 @@ async function main() {
       const change = parentChange!;
       const said = (identifier: string | null) => identifier ?? "top level";
       console.log(line(issue, change.changed ? `  parent ${said(change.from)} -> ${said(change.to)}` : `  parent ${said(change.to)} (unchanged)`));
+      break;
+    }
+
+    case "void": {
+      const { runVoidCommand } = await import("./commands/void.js");
+      runVoidCommand(rest);
       break;
     }
 
@@ -3171,9 +3254,17 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, author: { type: "string" } },
+        options: { ...common, author: { type: "string" }, reason: { type: "string" }, person: { type: "boolean" } },
       });
       const [rawRef, ...body] = positionals;
+      if (rawRef === "retract" || rawRef === "restore") {
+        const { runCommentRetraction } = await import("./commands/comment-retraction.js");
+        runCommentRetraction(rawRef, body, values, agentName(values.author), () => getStore(values).store);
+        break;
+      }
+      if (values.reason !== undefined || values.person) {
+        throw new StapleError("validation", "--reason and --person go with staple comment retract or staple comment restore.");
+      }
       const ref = requireRef(rawRef, "comment");
       const { store } = getStore(values);
       const comment = store.addComment(ref, body.join(" "), agentName(values.author), "user");
@@ -3189,26 +3280,30 @@ async function main() {
     }
 
     case "tree": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, voided: { type: "boolean" } } });
       const { store } = getStore(values);
+      const tree = store.tree(positionals[0], { voided: values.voided });
       if (values.json) {
-        outJson(store.tree(positionals[0]));
+        outJson(tree);
         break;
       }
+      const flat = (nodes: ReturnType<WorkspaceStore["tree"]>): Issue[] => nodes.flatMap((node) => [node.issue, ...flat(node.children as never)]);
+      const cues = voidedCues(store, flat(tree));
       const print = (nodes: ReturnType<WorkspaceStore["tree"]>, indent: string) => {
         for (const node of nodes) {
-          console.log(`${indent}${kindLine(node.issue)}`);
+          console.log(`${indent}${kindLine(node.issue, cues.get(node.issue.id) ?? "")}`);
           print(node.children as never, `${indent}  `);
         }
       };
-      print(store.tree(positionals[0]), "");
+      print(tree, "");
+      if (values.voided && cues.size === 0) console.log("(nothing is voided)");
       break;
     }
 
     case "board": {
-      const { values } = parseArgs({ args: rest, options: common });
+      const { values } = parseArgs({ args: rest, options: { ...common, voided: { type: "boolean" } } });
       const { store } = getStore(values);
-      const issues = store.listIssues({ includeResolved: true });
+      const issues = store.listIssues({ includeResolved: true, voided: values.voided });
       // Columns are the CONFIGURED statuses in configured order (STA-140). For a
       // default workspace that is the ISSUE_STATUSES order this used to hardcode.
       const columns = store.getStatuses();
@@ -3221,14 +3316,17 @@ async function main() {
         );
         break;
       }
+      const cues = voidedCues(store, issues);
+      if (values.voided && issues.length === 0) console.log("(nothing is voided)");
       for (const { id: status, category } of columns) {
         const column = issues.filter((i) => i.status === status);
+        if (column.length === 0 && values.voided) continue;
         // An empty RESOLVED column is noise on a terminal board; every other
         // empty column is information ("nothing is in review").
         if (column.length === 0 && (category === "done" || category === "cancelled")) continue;
         console.log(`\n${statusGlyph(status)} ${status.toUpperCase()} (${column.length})`);
         for (const issue of column.slice(0, 15)) {
-          console.log(`   ${issue.identifier.padEnd(9)} ${issue.title}${issue.assignee ? ` @${issue.assignee}` : ""}`);
+          console.log(`   ${issue.identifier.padEnd(9)} ${issue.title}${issue.assignee ? ` @${issue.assignee}` : ""}${cues.get(issue.id) ?? ""}`);
         }
         if (column.length > 15) console.log(`   … ${column.length - 15} more`);
       }
@@ -3238,8 +3336,11 @@ async function main() {
     case "inbox": {
       const { values } = parseArgs({
         args: rest,
-        options: { ...common, assignee: { type: "string" }, hub: { type: "boolean" }, mine: { type: "boolean" } },
+        options: { ...common, assignee: { type: "string" }, hub: { type: "boolean" }, mine: { type: "boolean" }, voided: { type: "boolean" } },
       });
+      if (values.hub && values.voided) {
+        throw new StapleError("validation", "--voided reads one workspace; it does not combine with --hub.");
+      }
       if (values.hub && values.mine) {
         throw new StapleError("validation", "--mine reads one workspace's member list; it does not combine with --hub.");
       }
@@ -3262,6 +3363,20 @@ async function main() {
       }
       const { store } = getStore(values);
       const mineLens = values.mine === true ? requireMineLens(store.members()) : null;
+      // Nothing voided is ever ready, queued or blocked: this is what would have been in here.
+      if (values.voided) {
+        const listed = store.listIssues({ voided: true, assignee: values.assignee });
+        const issues = mineLens ? splitMine(mineLens, listed).mine : listed;
+        if (values.json) {
+          outJson({ voided: issues });
+          break;
+        }
+        const cues = voidedCues(store, issues);
+        console.log("VOIDED (nobody works on these):");
+        for (const issue of issues) console.log(`  ${line(issue, cues.get(issue.id) ?? "")}`);
+        if (issues.length === 0) console.log("  (nothing is voided)");
+        break;
+      }
       const full = store.inbox(values.assignee);
       // `--mine` partitions each bucket the same way; the counts of what it left out are
       // said once, after the list, so nobody mistakes a filtered inbox for an empty one.
@@ -3735,10 +3850,10 @@ async function main() {
           }
         } else if (sub === "links") {
           if (jsonMode) {
-            outJson(hub.listCrossLinks());
+            outJson(hub.shownCrossLinks());
             break;
           }
-          for (const link of hub.listCrossLinks()) {
+          for (const link of hub.shownCrossLinks()) {
             console.log(`${link.blockerIdentifier} blocks ${link.blockedIdentifier}  (${link.blockerWs} → ${link.blockedWs})`);
           }
         } else if (sub === "events") {

@@ -10,6 +10,7 @@ import type { TicketCitation } from "./milestone-goal.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, type Issue } from "./types.js";
+import { visibleSql } from "./visibility.js";
 import { foreignTicket, readRegistered } from "./workspace-tickets.js";
 
 type Link = ReturnType<typeof milestoneCheckpointLinks>[number];
@@ -62,7 +63,7 @@ export function checkpointTicket(store: WorkspaceStore, ref: string, change: "li
  * fall back to a saved number when another ticket may have taken it. */
 function readFact(db: DatabaseSync, workspace: string, ticket: TicketCitation, since?: string) {
   const row = stmt(db, `SELECT i.identifier, i.title, i.status, s.category FROM issues i
-    LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ?`).get(ticket.issueId) as
+    LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id = ? AND ${visibleSql(db, "i")}`).get(ticket.issueId) as
     { identifier: string; title: string; status: string; category: string } | undefined;
   const done = row?.category === "done";
   const lapsed = !!since && !done && (!row || !!stmt(db, `SELECT 1 FROM events e

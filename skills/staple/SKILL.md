@@ -136,7 +136,10 @@ An idea's maturity is raw, exploring or shaped (or dropped):
    ... --next ... --files ... [--branch <name>]`) replaces it in one call and can
    record the branch with it. Use `base_revision` when replacing another document;
    re-read and merge after `revision_conflict`.
-5. Verify the outcome and record concrete evidence, including pending checks.
+5. Verify the outcome and record concrete evidence, including pending checks. To show
+   which acceptance criteria hold, mark each one met with a ticket, `ref:document`, URL or
+   text that shows it, or unmet with a note: `mark_criterion` (CLI `staple criteria <ref>
+   --mark 1 met --evidence "CI passed"`).
    Attach screenshots and logs as files, not base64 in documents. Use the project's
    review status while a PR awaits merge. Mark done only when its completion rules
    are met; tracking work never grants permission to commit, merge or deploy it.

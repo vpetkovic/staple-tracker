@@ -475,9 +475,11 @@ describe("the installed binary, run from outside this repository", () => {
     // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
     // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
     // STA-780 added catch_up (110).
-    // Typed relations, source changes, answers, flow gates and review reconciliation reach 119,
-    // and reviews, checks and findings add record_flow_evidence (120).
-      expect(tools).toHaveLength(120);
+    // Marking any ticket's criterion added mark_criterion (120).
+    // Taking back a mistaken comment added retract_comment and the app-only restore_comment (122).
+    // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view (125).
+    // Reviews, checks and findings added record_flow_evidence (126).
+      expect(tools).toHaveLength(126);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

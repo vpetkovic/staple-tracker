@@ -51,6 +51,7 @@ export async function runAutomaticLocalUpdate(options: AutomaticOptions) {
   const local = { ...options, release, allowChannelSwitch };
   const plan = computeUpdatePreflight(local);
   if (plan.blockers.length) return null;
+  if (mode === "auto_idle" && plan.workers.some(w => w.missing.length || w.protocol < w.workerProtocolMin)) return null;
   const downloadOnly = mode === "download_then_ask" || !plan.isHostIdle;
   if (downloadOnly && prepared) return null;
   if (!downloadOnly && options.detached) {

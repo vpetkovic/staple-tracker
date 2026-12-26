@@ -11,7 +11,7 @@ import { issue } from "@/components/task-list/fixtures";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import type { IssueAttachment, IssueComment, IssueDetail, IssueTiming } from "@/lib/types";
 import { buildTimeline, foldTimelineRuns } from "../timeline";
-import { ActivityTab, RunRow, clockList } from "./ActivityTab";
+import { ActivityTab, CommentRow, RunRow, clockList } from "./ActivityTab";
 import { FilesTab, filesSummary, formatClock } from "./FilesTab";
 import type { TabProps } from "./registry";
 
@@ -42,9 +42,10 @@ function detail(over: Partial<IssueDetail> = {}): IssueDetail {
 
 const session = { open: () => {}, mode: "hub", version: 0, workspaces: [{ slug: "staple", prefix: "STA" }] } as unknown as StapleSession;
 
-function render(Tab: (props: TabProps) => React.ReactNode, d: IssueDetail): string {
+function render(Tab: (props: TabProps) => React.ReactNode, d: IssueDetail, labs?: Record<string, boolean>): string {
+  const labbed = labs ? ({ ...session, labs: { computer: {}, workspaces: { staple: labs } } } as unknown as StapleSession) : session;
   return renderToStaticMarkup(
-    <SessionContext.Provider value={session}>
+    <SessionContext.Provider value={labbed}>
       <Tab detail={d} workspace="staple" onAuthError={() => {}} refresh={() => {}} />
     </SessionContext.Provider>,
   );
@@ -105,6 +106,33 @@ describe("Activity", () => {
     expect(html).toContain("Showing the latest 3 of 9 comments");
     // At the end of the timeline, not above it.
     expect(html.indexOf("data-activity-older")).toBeGreaterThan(html.lastIndexOf("data-timeline-kind"));
+  });
+
+  it("offers Retract on a comment only while the experiment is on, and Show retracted whenever something was", () => {
+    const retracted = { comments: [{ ...comment("c2", "wrong"), deletedAt: new Date().toISOString(), retractedBy: "VP", retractionReason: "a guess" }] };
+    const off = render(ActivityTab, detail({ comments: [comment("c1", "hi")], retracted }), { retraction: false });
+    expect(off).not.toContain("data-comment-retract");
+    const on = render(ActivityTab, detail({ comments: [comment("c1", "hi")], retracted }), { retraction: true });
+    expect(reaches(on.match(/<button[^>]*data-comment-retract[^>]*>/)?.[0] ?? "")).toBe(true);
+    for (const html of [off, on]) {
+      expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*data-activity-retracted[^>]*>Show retracted/);
+      expect(html).not.toContain(">wrong<");
+    }
+    expect(render(ActivityTab, detail({ comments: [comment("c1", "hi")] }), { retraction: true })).not.toContain("Show retracted");
+  });
+
+  it("draws a retracted comment struck through, with who, when and why, and Restore only when offered", () => {
+    const [entry] = buildTimeline({
+      comments: [{ ...comment("c2", "the cache is safe"), deletedAt: "2026-12-20T16:30:00Z", retractedBy: "Mira Lane", retractionReason: "wrong cache" }],
+      events: [],
+      revisions: [],
+    });
+    const row = (action?: () => void) => renderToStaticMarkup(<CommentRow entry={entry!} today={false} now={new Date("2026-12-21T12:00:00Z")} action={action} />);
+    expect(row()).toContain("line-through");
+    expect(row().replace(/<[^>]+>/g, "")).toMatch(/retracted.*the cache is safe.*Retracted by Mira Lane .*: wrong cache$/);
+    expect(row()).not.toContain("data-comment-restore");
+    expect(row(() => {})).toContain("data-comment-restore");
+    expect(row(() => {})).not.toContain("data-comment-retract");
   });
 
   it("folds a run of checkpoints into one line with its times", () => {

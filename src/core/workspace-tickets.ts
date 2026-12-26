@@ -7,6 +7,7 @@ import { resolveDeviceId } from "./journal.js";
 import { guardedFormerHolders, renumbersAcknowledged } from "./identifier-moves.js";
 import { readStoredRepositoryId, readWorkspaceManifest } from "./repo-identity.js";
 import { StapleError } from "./types.js";
+import { hasColumn, visibleSql } from "./visibility.js";
 
 type Registration = { slug: string; path: string; repositoryId: string };
 type Ticket = { id: string; identifier: string; kind: string; title: string; status: string };
@@ -48,6 +49,10 @@ export function foreignTicket(prefix: string, ref: string, change: "add" | "remo
     if (!renumbersAcknowledged() && guardedFormerHolders(db, [identifier], issue.id, resolveDeviceId()).length) {
       throw new StapleError("conflict", `${identifier} has changed hands in ${row.slug}. Verify the current ticket and retry with --ack-renumber (MCP or HTTP: acknowledgeRenumber).`);
     }
+    // Nothing new names a voided ticket, here or in its own workspace; what names it already may let it go.
+    if ((change === "add" || change === "link") && hasColumn(db, "issues", "voided_at") && db.prepare("SELECT 1 FROM issues WHERE id = ? AND voided_at IS NOT NULL").get(issue.id)) {
+      throw new StapleError("validation", `${identifier} was voided in ${row.slug}: it should never have existed, so nothing new names it.`, { voided: { identifier } });
+    }
     return { repositoryId: row.repositoryId, issueId: issue.id, identifier, kind: issue.kind };
   }));
   if (!target) {
@@ -69,7 +74,7 @@ export function referenceCandidate(store: { db: DatabaseSync; prefix: string; sl
   if (!prefix) return null;
   function lookup(db: DatabaseSync, row: Pick<Registration, "repositoryId" | "slug">) {
     const issue = db.prepare(`SELECT id, identifier, kind, title, status, updated_at AS updatedAt
-      FROM issues WHERE identifier = ? AND kind NOT IN ('milestone', 'idea')`).get(identifier) as
+      FROM issues WHERE identifier = ? AND kind NOT IN ('milestone', 'idea') AND ${visibleSql(db)}`).get(identifier) as
       (Ticket & { updatedAt: string }) | undefined;
     return issue ? { repositoryId: row.repositoryId, workspace: row.slug, issue } : null;
   }
