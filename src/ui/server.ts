@@ -3061,14 +3061,14 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           url.pathname === "/api/void" ||
           url.pathname === "/api/void/preview" ||
           url.pathname === "/api/void/restore" ||
-          /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
-          url.pathname === "/api/flow/write" ||
           /** Undoing a scaffold made by mistake, and what that would take. */
           url.pathname === "/api/unscaffold" ||
           url.pathname === "/api/unscaffold/preview" ||
           /** Taking back everything one actor wrote in a time window, and what that would take. */
           url.pathname === "/api/retract-actor" ||
           url.pathname === "/api/retract-actor/preview" ||
+          /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
+          url.pathname === "/api/flow/write" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||

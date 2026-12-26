@@ -468,6 +468,17 @@ describe("what refuses it", () => {
     expect(problemsOf(id)).toEqual({ [first!.identifier]: "was voided on one device and worked on on another (staple doctor says how to settle it)" });
   });
 
+  it("names an epic somebody worked through a flow, which an idea has no place in", () => {
+    const id = shaped();
+    scaffold(id);
+    const { identifier } = store.getIssue(id);
+    store.db.prepare("UPDATE issues SET flow_id = 'review-twice' WHERE id = ?").run(id);
+    expect(problemsOf(id)).toEqual({ [identifier]: "was worked through a flow, and an idea follows none" });
+    // One that stays an epic keeps its place.
+    store.db.prepare("UPDATE issues SET scaffold_promoted = NULL WHERE id = ?").run(id);
+    expect(preview(id).blockers).toEqual([]);
+  });
+
   it("names a hold on pickup, and an idea number that is not the epic's alone", () => {
     const id = shaped();
     scaffold(id);

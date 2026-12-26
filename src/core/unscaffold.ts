@@ -85,6 +85,7 @@ interface Row {
   origin_id: string | null;
   acceptance_criteria: string | null;
   pickup_hold: string | null;
+  flow_id: string | null;
   voided_at: string | null;
   plan_maturity: string | null;
   plan_idea_number: string | null;
@@ -346,6 +347,8 @@ export class UnscaffoldStore {
     if (adoptedBy.length > 0) problems.push(`is linked to ${adoptedBy.join(", ")} (unlink it first)`);
     const parent = row.parent_id === null ? null : this.row(row.parent_id);
     if (parent !== null && parent.kind !== IDEA_KIND && parent.plan_maturity === null) problems.push(`is under ${parent.identifier}, which is not part of the plan (move it out first)`);
+    // Only a start by hand puts a ticket on a flow (`ticket-flow.ts`), and nothing takes it off.
+    if (row.flow_id !== null) problems.push("was worked through a flow, and an idea follows none");
     if (row.pickup_hold !== null) problems.push("is held from pickup (settle the hold first)");
     const number = row.plan_idea_number!;
     if (number.includes("+") || this.store.stmt("SELECT 1 AS hit FROM issues WHERE identifier = ?").get(number) !== undefined) problems.push(`has an idea number another device's idea holds too, ${number} (sync first)`);

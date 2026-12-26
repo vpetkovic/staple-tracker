@@ -477,8 +477,8 @@ whatever was undone before. A scaffold that would leave no task standing is refu
 
 *What refuses it*, each named by record: a void guard on any of those tasks; anything under the
 epic or under a task that no scaffold in scope made; a delivery link of the epic; and, on an epic
-that would become an idea, what an idea cannot have: a claim, a gate, a branch, a run, a typed
-dependency, another idea's link to it, a parent outside the plan, a hold on pickup, or an idea
+that would become an idea, what an idea cannot have: a claim, a gate, a branch, a run, a place in a
+flow, a typed dependency, another idea's link to it, a parent outside the plan, a hold on pickup, or an idea
 number that is contested. Its queue entry, `blocks` edges and milestone memberships are taken out
 and listed. What derivation reports on the epic is asked of the tasks under it, not of the epic.
 
