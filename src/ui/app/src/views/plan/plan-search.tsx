@@ -3,7 +3,7 @@
  * a wide toolbar, a button that opens it on a narrower one, its own row on a phone.
  */
 import { Search, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -13,8 +13,11 @@ import { cn } from "@/lib/utils";
  * line over, its close button inside it, instead of a row of its own under the line. `"header"`
  * (a phone's title row): the button at every width, and an open field takes the whole title row
  * over, as Tasks' search does, until it is closed or emptied.
+ *
+ * `beside` (without `overlay`): a 38px control a phone's bar has no room for, at the end of the
+ * open field's own row under 620px of the page. Not drawn above that, nor while the field is closed.
  */
-export function PlanSearch({ text, onText, label = "Filter the plan", overlay = false }: { text: string; onText: (text: string) => void; label?: string; overlay?: boolean | "header" }) {
+export function PlanSearch({ text, onText, label = "Filter the plan", overlay = false, beside }: { text: string; onText: (text: string) => void; label?: string; overlay?: boolean | "header"; beside?: ReactNode }) {
   const [opened, setOpened] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -96,7 +99,7 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
   }
   return (
     <>
-      <div className={cn("relative w-[200px] shrink-0", open ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:order-last @max-[620px]/plan:w-full" : "@max-[1100px]/plan:hidden")}>
+      <div className={cn("relative w-[200px] shrink-0", open ? "@max-[1100px]/plan:w-[180px] @max-[620px]/plan:order-last @max-[620px]/plan:w-full" : "@max-[1100px]/plan:hidden", open && beside && "@max-[620px]/plan:w-[calc(100%-46px)]")}>
         <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-text-tertiary" />
         <Input
           ref={input}
@@ -110,6 +113,7 @@ export function PlanSearch({ text, onText, label = "Filter the plan", overlay = 
           }}
         />
       </div>
+      {open && beside ? <span className="hidden @max-[620px]/plan:order-last @max-[620px]/plan:block">{beside}</span> : null}
       <Button variant="outline" size="icon" className="relative hidden size-8 @max-[1100px]/plan:inline-flex @max-[620px]/plan:min-h-0 @max-[620px]/plan:before:absolute @max-[620px]/plan:before:-inset-[5px] @max-[620px]/plan:before:content-['']" aria-label={open ? "Close the filter" : label} aria-expanded={open} onClick={toggle} data-plan-search-toggle>
         {open ? <X aria-hidden /> : <Search aria-hidden />}
       </Button>

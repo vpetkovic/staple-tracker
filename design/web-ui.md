@@ -230,6 +230,19 @@ priority*, *Bugs* (only where `bug` is a configured kind) and *Unassigned*
 filter and the same filter built in the menu are one thing. *My tasks* asks
 once which assignee is you and remembers it in this browser (`staple:me:v1`).
 
+**Show voided** (`components/voided/VoidedSection.tsx`) sits after *Done*, an icon
+until it is on; the plan's bar has the same control. While it is on, a **Voided**
+section above the list draws what was voided (`/api/issues?voided=1`,
+`/api/plan?voided=1`), each with its badge and who, when, with which record and
+why. A section and not rows among the rest: a voided record has no place in a
+status, a count or an order, and nothing under the section reads its rows. It is
+one answer for the whole page, never saved (`lib/show-voided.ts`), and only a
+read, so no experiment gates it. A phone's header row is full, so there it is the
+last row of the Filter menu, beside Plan's open filter, the last row of Features'
+⋯, or of the list of Features on All workspaces. A row voided on one device while
+another worked on it stays in the list and wears the badge, in Tasks and on every
+lens of the plan alike.
+
 **Mine | All** (`components/members/MineToggle.tsx`) is drawn only when Mine
 would leave something out: the workspace has a member list on this computer
 and, at the current Done setting with every other filter ignored, a task is
@@ -1492,7 +1505,7 @@ with Plan and omits Overview. Countable collections show their totals.
 | **Overview** | A digest of the description, criteria, worklog, blockers, code and latest comment, with links to the complete lists. Finished sub-tasks start folded. |
 | **Plan** | Schedule, sources, decisions, sub-ideas, dependencies and research for a plan record. |
 | **Activity** | The composer sits above the timeline. Enter sends and Shift+Enter adds a line. Comments, events and revisions are grouped by day, newest first by default. The order preference persists. Drafts are keyed by workspace and ticket id in session storage, with an in-memory fallback. A successful send clears only the submitted draft. |
-| **Documents** | Read and History use `GET /api/document` and `GET /api/revisions`. Compare two revisions in one column or side by side. Restoring with `doc_restore` requires a current base revision. |
+| **Documents** | Read and History use `GET /api/document` and `GET /api/revisions`. Compare two revisions in one column or side by side. Restoring with `doc_restore` requires a current base revision. While `labs.retraction` is on it carries a `reason` too, which makes it the recorded revert, and `doc_retract` and `doc_unretract` retract a document and restore it. The issue detail's `retracted.documents` lists the retracted ones, whether the experiment is on or off. |
 | **Files** | The grid reserves 16:10 frames and fetches image bytes lazily from `GET /api/file`. The image lightbox and file preview panel trap focus. Escape closes the viewer and restores focus to the original trigger. |
 | **Connections** | Parent, sub-tasks, dependencies, pull requests and issues share one tab. The old *External links* deep link (`external-links`) targets the linked work section. The old *Map* link (`map`) chooses the Map view. Both resolve within Connections. |
 | **Time** | Planned and actual work, forecast and quality of the figures. |

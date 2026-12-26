@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { action, approveGate, recallGate, planWrite, requestGate, requestGateChanges } from "@/lib/api";
+import { action, approveGate, recallGate, planWrite, requestGate, requestGateChanges, restoreVoided, unscaffold, voidRecord } from "@/lib/api";
 import { isStaleClaim } from "@/lib/claim";
 import { isActiveGate } from "@/lib/derived-queued";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
@@ -173,11 +173,57 @@ export function useIssueActions(refresh: () => void | Promise<void>, extras: Con
     [controller, refresh],
   );
 
+  /**
+   * A void, its restore or an undone scaffold, on the same latch as every other write. A refusal of
+   * what a dialog asked is answered to that dialog, which is still open; what could not be done as
+   * asked is the panel's one notice.
+   */
+  const [dialog, setDialog] = useState<"void" | "unscaffold" | null>(null);
+  const send = useCallback(
+    async (write: (actor: { actor?: string }) => Promise<string[]>): Promise<Refusal | null> => {
+      if (inFlight.current) return null;
+      inFlight.current = true;
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const said = await write(namesRef.current.person ? { actor: namesRef.current.person } : {});
+        setDialog(null);
+        await refresh();
+        if (said.length > 0) setFeedback({ kind: "notice", message: `${said.join(". ")}.` });
+        return null;
+      } catch (error) {
+        return describeRefusal(error);
+      } finally {
+        inFlight.current = false;
+        setBusy(false);
+      }
+    },
+    [refresh],
+  );
+  const applyVoid = useCallback(
+    (body: { ws: string; ref: string; reason: string; expect: string }) => send(async (actor) => (await voidRecord({ ...body, ...actor })).warnings),
+    [send],
+  );
+  const applyUnscaffold = useCallback(
+    (body: { ws: string; ref: string; reason: string; expect: string }) => send(async (actor) => (await unscaffold({ ...body, ...actor })).warnings),
+    [send],
+  );
+  const restore = useCallback(
+    async (body: { ws: string; ref: string }) => {
+      const refusal = await send(async (actor) => (await restoreVoided({ ...body, ...actor })).notes);
+      if (refusal) setFeedback({ kind: "refused", refusal });
+    },
+    [send],
+  );
+
   const report = useCallback((refusal: Refusal | null) => setFeedback(refusal ? { kind: "refused", refusal } : null), []);
 
   return {
     busy, pending: busy, feedback, names, extras, run, report, dismiss: () => setFeedback(null),
     closingBehind, cancelClosingBehind: () => setClosingBehind(null),
+    voiding: dialog === "void", askVoid: () => setDialog("void"), applyVoid, restore,
+    undoingScaffold: dialog === "unscaffold", askUnscaffold: () => setDialog("unscaffold"), applyUnscaffold,
+    closeDialog: () => setDialog(null),
   };
 }
 

@@ -29,6 +29,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { readLocalLease } from "./cloud/lease-store.js";
+import { isIdeaNumber } from "./idea-numbers.js";
 import { nowIso } from "./types.js";
 
 export interface IdentifierMove {
@@ -157,6 +158,12 @@ export function moveIdentifier(db: DatabaseSync, issueId: string, to: string, at
   const row = db.prepare("SELECT identifier FROM issues WHERE id = ?").get(issueId) as { identifier: string } | undefined;
   if (!row || row.identifier === to) return null;
   db.prepare("UPDATE issues SET identifier = ? WHERE id = ?").run(to, issueId);
+  /**
+   * An idea that was an epic once keeps its idea number beside the identifier that is it
+   * (`undoScaffold`, `store.ts`): one number, so they move as one. Not onto a stand-in, which
+   * whoever settles it replaces.
+   */
+  if (isIdeaNumber(to) && !to.includes("+") && isIdeaNumber(row.identifier)) db.prepare("UPDATE issues SET plan_idea_number = ? WHERE id = ? AND plan_idea_number IS NOT NULL").run(to, issueId);
   const move = { issueId, from: row.identifier, to, at };
   recordIdentifierMove(db, move);
   return move;

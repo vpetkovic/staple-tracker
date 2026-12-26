@@ -8,13 +8,14 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { stapleHome } from "../config/home.js";
 import { StatementCache, openDb, openReadOnlyDb, tx } from "./db.js";
 import { migrateHub } from "./schema.js";
-import { derivePrefixBase, parseIdentifier, prefixSuffixForAttempt } from "./ids.js";
+import { derivePrefixBase, parseIdentifier, prefixSuffixForAttempt, ticketPrefix } from "./ids.js";
 import { formatIdeaNumber, parseIdeaNumber } from "./idea-numbers.js";
 import { openWorkspace } from "./open.js";
 import type { WorkspaceStore } from "./store.js";
 import { readWorkspaceManifest } from "./repo-identity.js";
 import { assertInTestSandbox } from "./test-sandbox.js";
 import { StapleError, nowIso } from "./types.js";
+import { voidedSql } from "./visibility.js";
 import { crossLinkEntityId, type CrossLinkIdentity } from "./cloud/cross-link-key.js";
 import { assertNoHubCycle } from "./hub-cross-blockers.js";
 import { forgetWorkspaceSelections } from "./thread-selections.js";
@@ -1407,6 +1408,44 @@ export class Hub {
   }
 
   /**
+   * The cross links a person or an agent reads: all but those with a voided end. A void takes its
+   * links out of the hub of the machine it is made on, and another machine's hub keeps its own.
+   * {@link listCrossLinks} is what is stored, which is what the published registry compares.
+   */
+  shownCrossLinks(): CrossLink[] {
+    const links = this.listCrossLinks();
+    const voided = this.voidedAmong(links.flatMap((link) => [link.blockerIdentifier, link.blockedIdentifier]));
+    return voided.size === 0 ? links : links.filter((link) => !voided.has(link.blockerIdentifier) && !voided.has(link.blockedIdentifier));
+  }
+
+  /**
+   * Which of these numbers name a voided ticket in the workspace that holds it: one read-only open
+   * per workspace, however many it holds. One that cannot be read here hides nothing.
+   */
+  private voidedAmong(identifiers: readonly string[]): Set<string> {
+    const byPrefix = new Map<string, Set<string>>();
+    for (const identifier of identifiers) {
+      const prefix = ticketPrefix(identifier);
+      if (prefix) byPrefix.set(prefix, (byPrefix.get(prefix) ?? new Set()).add(identifier));
+    }
+    const voided = new Set<string>();
+    for (const [prefix, named] of byPrefix) {
+      const entry = this.get(prefix);
+      const db = entry?.available ? openReadOnly(entry.path) : null;
+      if (db === null) continue;
+      try {
+        const rows = db.prepare(`SELECT identifier FROM issues WHERE identifier IN (SELECT value FROM json_each(?)) AND ${voidedSql(db)}`).all(JSON.stringify([...named])) as Array<{ identifier: string }>;
+        for (const row of rows) voided.add(row.identifier);
+      } catch {
+        // Not a database this build reads: nothing in it is known to be voided.
+      } finally {
+        db.close();
+      }
+    }
+    return voided;
+  }
+
+  /**
    * Cross-workspace readiness for one issue. A blocker whose workspace file is
    * missing on this machine reports unresolvable => treat as blocked (the
    * graceful-degradation rule from the evaluation).
@@ -1546,20 +1585,32 @@ export class Hub {
     }
   }
 
+  /**
+   * The hub's feed. An event about a voided ticket is out of it, and so is a voided ticket among
+   * the blockers another event names. A page is filled past what was left out, so a full one still
+   * says there may be more.
+   */
   listHubEvents(since = 0, limit = 200): Array<{
     seq: number;
     kind: string;
     payload: Record<string, unknown>;
     createdAt: string;
   }> {
-    const rows = this.stmt("SELECT * FROM hub_events WHERE seq > ? ORDER BY seq LIMIT ?")
-      .all(since, limit) as Array<{ seq: number; kind: string; payload: string; created_at: string }>;
-    return rows.map((r) => ({
-      seq: r.seq,
-      kind: r.kind,
-      payload: JSON.parse(r.payload) as Record<string, unknown>,
-      createdAt: r.created_at,
-    }));
+    const read = this.stmt("SELECT * FROM hub_events WHERE seq > ? ORDER BY seq LIMIT ?");
+    const out: ReturnType<Hub["listHubEvents"]> = [];
+    for (let after = since, more = true; more && out.length < limit; ) {
+      const rows = read.all(after, limit) as Array<{ seq: number; kind: string; payload: string; created_at: string }>;
+      const events = rows.map((r) => ({ ...r, payload: JSON.parse(r.payload) as { identifier?: string; blockers?: string[] } }));
+      const voided = this.voidedAmong(events.flatMap(({ payload }) => [payload.identifier ?? "", ...(payload.blockers ?? [])]));
+      for (const { seq, kind, payload, created_at: createdAt } of events) {
+        const blockers = payload.blockers?.filter((ref) => !voided.has(ref));
+        if (voided.has(payload.identifier ?? "") || (blockers?.length === 0 && payload.blockers!.length > 0)) continue;
+        out.push({ seq, kind, payload: blockers ? { ...payload, blockers } : payload, createdAt });
+      }
+      after = rows.at(-1)?.seq ?? after;
+      more = rows.length === limit;
+    }
+    return out.slice(0, limit);
   }
 
   // ---------- holistic views ----------
@@ -1614,6 +1665,7 @@ export class Hub {
       parent: string | null;
     }> = [];
     const edges: Array<{ from: string; to: string; cross: boolean }> = [];
+    const read = new Set<string>();
     for (const entry of this.list()) {
       if (!entry.available) continue;
       // A store the caller already holds is read and left open; any other is opened for this read.
@@ -1621,6 +1673,7 @@ export class Hub {
       const store = held ?? openWorkspace(entry.path).store;
       try {
         const issues = store.listGraphNodes({ includeResolved: true });
+        read.add(entry.slug);
         // parent is the parent's IDENTIFIER (like every other id in this payload),
         // mapped from the rows already in hand — same contract as the single-
         // workspace graph route, so epic clusters work in hub mode too. Parents
@@ -1647,7 +1700,11 @@ export class Hub {
         if (held === undefined) store.db.close();
       }
     }
+    // A workspace read here holds every ticket its nodes name: an end that is not one of them is voided or gone.
+    const drawn = new Set(nodes.map((node) => node.id));
     for (const link of this.listCrossLinks()) {
+      if (read.has(link.blockerWs) && !drawn.has(link.blockerIdentifier)) continue;
+      if (read.has(link.blockedWs) && !drawn.has(link.blockedIdentifier)) continue;
       edges.push({ from: link.blockerIdentifier, to: link.blockedIdentifier, cross: true });
     }
     return { nodes, edges };

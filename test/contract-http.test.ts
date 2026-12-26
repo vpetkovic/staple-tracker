@@ -345,7 +345,7 @@ describe("read shapes", () => {
       mode: "workspace",
       features: { [WS]: { planning: true } },
       // Every experiment's effective value: the unified workflow, off on a fresh computer (fixtures in labs-surfaces.test.ts).
-      labs: { computer: { unifiedWorkflow: false }, workspaces: { [WS]: { coordination: false } } },
+      labs: { computer: { unifiedWorkflow: false }, workspaces: { [WS]: { coordination: false, retraction: false } } },
       startupWorkspace: "last",
       workspaces: [{ slug: WS, prefix: "CON" }],
       writeOrigins: [origin, origin.replace("127.0.0.1", "localhost")],
@@ -446,6 +446,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/analytics/cost-model",
       "/api/analytics/roi",
       "/api/analytics/roi/tickets",
+      // Annual Wrapped year-in-review reads (GET-only); `test/analytics-wrapped-http.test.ts`.
+      "/api/analytics/wrapped",
+      "/api/analytics/wrapped/years",
       // The attention list (core/attention.ts): the read, and the one dismissal write.
       "/api/attention",
       "/api/attention/dismiss",
@@ -981,6 +984,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
        * `test/phase4-http-api.test.ts` pins both.
        */
       "/api/retract",
+      // Taking back everything one actor wrote, and what that would take: behind the `retraction` experiment (test/actor-retraction-surfaces.test.ts).
+      "/api/retract-actor",
+      "/api/retract-actor/preview",
       "/api/retractable",
       "/api/revisions",
       /**
@@ -1010,11 +1016,19 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/sources/detect",
       "/api/sources/verify",
       "/api/timing/quality",
+      // Undoing a scaffold and what that would take: behind the `retraction` experiment (test/unscaffold-surfaces.test.ts).
+      "/api/unscaffold",
+      "/api/unscaffold/preview",
       // The updater's request to make way for the selected runtime: this computer only, with the
       // token in the header (test/updates-restart.test.ts).
       "/api/update/restart",
       // Harness-agnostic machine usage activity, ACP sessions, and optional plan limits.
       "/api/usage",
+      // Voiding a mistake, what that would take, and restoring it: behind the `retraction`
+      // experiment (test/void-surfaces.test.ts).
+      "/api/void",
+      "/api/void/preview",
+      "/api/void/restore",
     ]);
   });
 

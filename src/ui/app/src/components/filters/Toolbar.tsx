@@ -1,7 +1,7 @@
 /**
  * The desk's toolbar — ONE row under the top bar that holds everything that decides what the
  * list shows and how: which tasks (Filter, the quick filters, the filters that are on, search)
- * and how they are laid out (Group, Sort, whether finished work shows).
+ * and how they are laid out (Group, Sort, whether finished work and what was voided show).
  *
  * ── LEFT: WHICH TASKS. RIGHT: HOW THEY LOOK. ──────────────────────────────────────────
  *
@@ -32,6 +32,7 @@ import { ROOMY_QUERY, useMediaQuery } from "@/lib/use-media";
 import { useSession } from "@/lib/session";
 import { useViewControls } from "@/lib/labs";
 import { cn } from "@/lib/utils";
+import { VoidedToggle } from "@/components/voided/VoidedSection";
 import { FilterChips } from "./FilterChips";
 import { FilterMenu } from "./FilterMenu";
 import { HeaderButton } from "./HeaderButton";
@@ -140,6 +141,7 @@ export function Toolbar() {
         ) : null}
 
         {controls.done ? <DoneToggle compact={compact} /> : null}
+        {controls.voided ? <VoidedToggle compact={compact} /> : null}
 
         {!controls.filter ? null : searchShown ? (
           <div className="relative ml-1">

@@ -201,6 +201,7 @@ describe("the queue policy is the same object on every surface", () => {
       'plan.discoveryPaths = ["*.md","plans/**"]  (default)',
       "filters.saved = []  (default)",
       "labs.coordination = false  (default)",
+      "labs.retraction = false  (default)",
     ]);
   });
 });

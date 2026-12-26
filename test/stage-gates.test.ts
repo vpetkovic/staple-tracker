@@ -280,8 +280,10 @@ describe("a review", () => {
     go("security");
     const { id } = store.addComment(ticket.id, "review: looks right", "critic", "agent");
     const decided = judged();
-    store.db.prepare("UPDATE comments SET deleted_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+    store.setSetting("labs.retraction", true, "sam", { via: "cli" });
+    store.retractComment(id, { reason: "wrong ticket", person: { via: "cli" } }, "sam");
     expect(gate("review-recorded").state).toBe("missing");
+    expect(judged().reviewIds).toEqual([]);
     expect(judgeAgain(decided).find((each) => each.gate === "review-recorded")).toMatchObject({ state: "met" });
   });
 });
@@ -903,6 +905,45 @@ describe("the snapshot", () => {
       expect(judgeAgain(each)).toEqual(each.gates.map(({ facts: _, floor: _f, ...verdict }) => verdict));
     }
     expect(stored.map(({ gates }) => gates.map(({ state }) => state)).flat()).toEqual(expect.arrayContaining(["met", "missing"]));
+  });
+});
+
+describe("what was taken back", () => {
+  const person = { via: "cli" };
+  beforeEach(() => {
+    store.setSetting("labs.retraction", true, "sam", person);
+    publish(gated());
+    claimed();
+  });
+
+  it("is not there: a document that was retracted opens no gate, and one restored does", () => {
+    store.putDocument(ticket.id, "plan", "1. Export", { author: "bot" });
+    checkpoint();
+    const states = () => ["plan-present", "worklog-current"].map((id) => gate(id).state);
+    expect(states()).toEqual(["met", "met"]);
+    for (const key of ["plan", "worklog"]) store.retractDocument(ticket.id, key, { reason: "wrong ticket", person }, "sam");
+    expect(states()).toEqual(["missing", "missing"]);
+    store.restoreDocument(ticket.id, "plan", { person }, "sam");
+    expect(states()).toEqual(["met", "missing"]);
+  });
+
+  it("answers no finding: a blocker that was voided blocks nothing", () => {
+    const { id } = review(claude("critic"), { findings: 1 });
+    const filed = store.createIssue({ title: "Quote the names", foundIn: ticket.id });
+    store.setBlockedBy(ticket.id, [filed.id], "bot");
+    recordFinding(store, ticket.id, { review: id, number: 1, disposition: "blocker", ticket: filed.identifier }, "bot", claude("builder"));
+    expect(gate("findings-classified").state).toBe("met");
+    store.voids().void(filed.id, { reason: "filed twice" }, "sam", { person });
+    expect(gate("findings-classified")).toMatchObject({ state: "missing", facts: { reviews: [{ answers: [{ ticket: null, blocks: false }] }] } });
+  });
+
+  it("is asked nothing: a voided ticket has no gates, and one still held is in sight and has", async () => {
+    const mark = (holder: string | null) => store.db.prepare("UPDATE issues SET voided_at = '2026-12-01T00:00:00.000Z', voided_by = 'sam', status = 'cancelled', checkout_agent = ? WHERE id = ?").run(holder, ticket.id);
+    mark("bot");
+    expect(judged()).not.toBeNull();
+    mark(null);
+    expect(judged()).toBeNull();
+    expect(await checkStageGates(store, ticket.id)).toBeNull();
   });
 });
 

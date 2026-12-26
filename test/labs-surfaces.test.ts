@@ -99,7 +99,7 @@ describe("staple labs", () => {
     expect(report.workspaces).toHaveLength(1);
     const ws = report.workspaces[0];
     expect(ws).toMatchObject({ slug: WS, members: { shared: false, names: [], count: 0, devices: null } });
-    expect(ws.flags.map((flag: { id: string }) => flag.id)).toEqual(["coordination", FLOWS_FLAG, ESCALATE_FLAG, WS_RESTART_FLAG]);
+    expect(ws.flags.map((flag: { id: string }) => flag.id)).toEqual(["coordination", "retraction", FLOWS_FLAG, ESCALATE_FLAG, WS_RESTART_FLAG]);
     expect(flagIn(ws.flags, FLOWS_FLAG)).toEqual({
       id: FLOWS_FLAG,
       scope: "workspace",
@@ -384,7 +384,7 @@ describe("the bootstrap and show_about", () => {
       expect(boot.body.features).toEqual({ [WS]: { planning: true } });
       expect(boot.body.labs).toEqual({
         computer: { unifiedWorkflow: false, [RESTART_FLAG]: false, [COMPUTER_DEPENDENT]: false },
-        workspaces: { [WS]: { coordination: false, [FLOWS_FLAG]: true, [ESCALATE_FLAG]: false, [WS_RESTART_FLAG]: false, [GRADUATED_FLAG]: true } },
+        workspaces: { [WS]: { coordination: false, retraction: false, [FLOWS_FLAG]: true, [ESCALATE_FLAG]: false, [WS_RESTART_FLAG]: false, [GRADUATED_FLAG]: true } },
       });
     } finally {
       await http("/api/labs", { op: "reset", id: FLOWS_FLAG, ws: WS, actor: PERSON });
@@ -402,12 +402,13 @@ describe("the bootstrap and show_about", () => {
         { id: RESTART_FLAG, scope: "computer", stage: "experimental", title: "Fixture restart", effective: false, source: "default", stored: null },
         { id: COMPUTER_DEPENDENT, scope: "computer", stage: "experimental", title: "Fixture computer dependent", effective: false, source: "default", stored: null, lockedBy: "requires" },
         { id: "coordination", scope: "workspace", stage: "experimental", title: "Cross-workspace coordination", effective: false, source: "default", stored: null, ws: WS },
+        { id: "retraction", scope: "workspace", stage: "experimental", title: "Retract mistaken output", effective: false, source: "default", stored: null, ws: WS },
         { id: FLOWS_FLAG, scope: "workspace", stage: "experimental", title: "Fixture flows", effective: true, source: "workspace", stored: true, ws: WS },
         { id: ESCALATE_FLAG, scope: "workspace", stage: "beta", title: "Fixture escalate", effective: false, source: "default", stored: null, ws: WS },
         { id: WS_RESTART_FLAG, scope: "workspace", stage: "experimental", title: "Fixture workspace restart", effective: false, source: "default", stored: null, ws: WS },
       ]);
       const text = JSON.stringify(about.content);
-      expect(text).toContain(`Labs: unifiedWorkflow off (this computer), ${RESTART_FLAG} off (this computer), ${COMPUTER_DEPENDENT} off (this computer), coordination off (${WS}), ${FLOWS_FLAG} on (${WS}), ${ESCALATE_FLAG} off (${WS}), ${WS_RESTART_FLAG} off (${WS}). Only a person turns these on or off.`);
+      expect(text).toContain(`Labs: unifiedWorkflow off (this computer), ${RESTART_FLAG} off (this computer), ${COMPUTER_DEPENDENT} off (this computer), coordination off (${WS}), retraction off (${WS}), ${FLOWS_FLAG} on (${WS}), ${ESCALATE_FLAG} off (${WS}), ${WS_RESTART_FLAG} off (${WS}). Only a person turns these on or off.`);
       // An agent still cannot switch one.
       expect((await mcp.call("set_setting", { ws: WS, key: `labs.${FLOWS_FLAG}`, value: false })).isError).toBe(true);
     } finally {

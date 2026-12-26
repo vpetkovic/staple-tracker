@@ -152,7 +152,7 @@ export function MapTab({ detail, workspace, onAuthError }: TabProps) {
 
   const scope: GraphScope = { kind: detail.issue.kind === "milestone" ? "milestone" : "feature", root };
   const title = resource.data?.scope.title ?? detail.issue.title;
-  const relateSlot = labEnabled(session.labs, "coordination", workspace) ? (
+  const relateSlot = labEnabled(session.labs, "coordination", workspace) && !detail.issue.voided ? (
     <Button variant="outline" size="sm" className="relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']" onClick={() => openRelate({ workspace: detail.workspace, ref: detail.issue.id })}><Plus aria-hidden />Relate</Button>
   ) : undefined;
   const lanesSlot = laned && laned.lanes.length > 0 ? (

@@ -7,6 +7,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { stmt } from "./db.js";
 import { flowRecords, flowRecordsPage, type FINDING_DISPOSITIONS, type FlowPayload, type REVIEW_VERDICTS, type WithId } from "./flow-records.js";
+import { visibleSql } from "./visibility.js";
 import type { WriterStamp } from "./flows/independence.js";
 
 export { sessionIndependence, type WriterStamp } from "./flows/independence.js";
@@ -48,7 +49,7 @@ export interface FindingRecord extends Written {
   reviewId: string | null;
   number: number | null;
   disposition: FlowFindingDisposition | null;
-  /** The ticket it was filed as, by its identifier now. */
+  /** The ticket it was filed as, by its identifier now; null when none was, or it was voided since. */
   ticket: string | null;
   note: string | null;
 }
@@ -84,7 +85,7 @@ export function ticketRecords(db: DatabaseSync, issueId: string, before?: number
 export function flowReviewRecords(db: DatabaseSync, issueId: string, since = ""): TicketRecords {
   const stored = flowRecords(db, issueId).filter(({ at }) => at >= since);
   const { reviews, evidence, findings } = sorted(stored, viewsOf(db, stored));
-  // A retracted comment is a deleted one.
+  // `deleted_at` is what a retraction sets (`comments`, migration 039) and a restore clears.
   const comments = stmt(db, "SELECT id, author, body, created_at AS at FROM comments WHERE issue_id = ? AND deleted_at IS NULL AND created_at >= ?")
     .all(issueId, since) as unknown as Comment[];
   for (const comment of comments) {
@@ -146,16 +147,19 @@ function sorted(stored: readonly StoredRecord[], views: readonly TicketRecord[])
   return { reviews: of("review"), evidence: of("evidence"), findings: of("finding") };
 }
 
-/** Stored records as they read: their content beside who wrote it, and each filed ticket by its number now. */
+/**
+ * Stored records as they read: their content beside who wrote it, and each filed ticket by its
+ * number now. One that was voided is named nowhere but by its own ref (`visibility.ts`).
+ */
 export function viewsOf(db: DatabaseSync, stored: ReadonlyArray<WithId<StoredRecord>>): TicketRecord[] {
   const filed = [...new Set(stored.flatMap((each) => (each.type === "finding" && each.data.ticket !== null ? [each.data.ticket] : [])))];
   const numbers = new Map(
-    filed.length === 0 ? [] : (stmt(db, "SELECT id, identifier FROM issues WHERE id IN (SELECT value FROM json_each(?))")
-      .all(JSON.stringify(filed)) as Array<{ id: string; identifier: string }>).map(({ id, identifier }) => [id, identifier]),
+    filed.length === 0 ? [] : (stmt(db, `SELECT id, CASE WHEN ${visibleSql(db)} THEN identifier END AS identifier FROM issues WHERE id IN (SELECT value FROM json_each(?))`)
+      .all(JSON.stringify(filed)) as Array<{ id: string; identifier: string | null }>).map(({ id, identifier }) => [id, identifier]),
   );
   return stored.map(({ issueId: _, type, data, ...written }) => {
     const base = { source: "record" as const, sharedSession: false, process: null, ...written, ...data };
     // A ticket this device does not hold yet still says it was filed.
-    return type === "finding" && "ticket" in base && base.ticket !== null ? { ...base, ticket: numbers.get(base.ticket) ?? base.ticket } : base;
+    return type === "finding" && "ticket" in base && base.ticket !== null ? { ...base, ticket: numbers.has(base.ticket) ? numbers.get(base.ticket) : base.ticket } : base;
   }) as TicketRecord[];
 }

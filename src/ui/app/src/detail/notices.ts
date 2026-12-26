@@ -14,6 +14,7 @@ export type NoticeOptions = Partial<Pick<IssueActionsController, "feedback" | "n
 export type DetailNotice =
   | { kind: "gate"; tone: "review"; gate: IssueDetail["gate"]; queue: IssueDetail["childrenQueued"]; releases: IssueDetail["gateReleases"]; requestOpen: boolean }
   | { kind: "refusal"; tone: "blocked"; feedback: Feedback }
+  | { kind: "voided"; tone: "blocked" }
   | { kind: "hold"; tone: "blocked"; hold: NonNullable<Issue["pickupHold"]> }
   | { kind: "unblock"; tone: "blocked"; owner: Issue["unblockOwner"]; action: Issue["unblockAction"] }
   | { kind: "derived-blocked"; tone: "blocked"; children: Issue[] }
@@ -27,6 +28,7 @@ export function noticesFor(detail: IssueDetail, options: NoticeOptions = {}): De
   const { issue, gate, children, childrenQueued, gateReleases, agentSession } = detail;
   const { feedback, requestOpen = false, autopilot = null } = options;
 
+  if (issue.voided) notices.push({ kind: "voided", tone: "blocked" });
   if (isActiveGate(gate) || (requestOpen && children.length > 0)) {
     notices.push({ kind: "gate", tone: "review", gate, queue: childrenQueued, releases: gateReleases, requestOpen });
   }
