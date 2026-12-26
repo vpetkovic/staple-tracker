@@ -333,6 +333,13 @@ describe("a milestone's kind", () => {
 });
 
 describe("a refusal, said plainly", () => {
+  it.each([
+    "The service is behind. Deploy a newer Worker on your sync service first.",
+    "The service requires a newer protocol. Upgrade Staple on this computer to sync.",
+  ])("preserves the protocol remedy: %s", message => {
+    expect(plainRefusal(message, "protocol_unsupported")).toBe(message);
+  });
+
   it("words every refusal code, including the strict queue's", () => {
     expect(plainRefusal("STA-294 is later in the queue than STA-28, which is ready. Take STA-28, or ask a human to reorder or override.", "out_of_order")).toBe("STA-28 is next in the queue. Take that first, or change the queue's order.");
     for (const code of ["out_of_order", "gated", "revision_conflict", "cycle", "duplicate", "auth", "forbidden", "revoked", "rate_limited", "unavailable", "offline", "payload_too_large", "epoch_changed", "cursor_invalid", "schema_ahead", "protocol_unsupported"]) {

@@ -54,6 +54,7 @@ import { completeSnapshot, recordReconciledEpoch } from "./sync-state.js";
 import { attemptPayload, noteAttemptsSeededHere, readAttempt, readTransition, transitionPayload } from "../telemetry/attempt-records.js";
 import type { SnapshotEntity } from "./wire.js";
 import { listVerdicts, verdictPayload } from "../source-verdict-records.js";
+import { FLOW_ENTITIES, countFlowRows, flowAuthor, flowRows } from "../flow-records.js";
 import { criterionMarkPosition } from "../milestone-goal.js";
 import { criterionMarkFields } from "../milestone-marks.js";
 import { planLinkFields, planLinkIssue } from "../plan-links.js";
@@ -204,6 +205,11 @@ const NOUNS: Record<string, [string, string]> = {
   externalResource: ["external resource", "external resources"],
   externalLink: ["external link", "external links"],
   verdict: ["source verdict", "source verdicts"],
+  flow: ["flow", "flows"],
+  flowVersion: ["flow version", "flow versions"],
+  flowProposal: ["flow proposal", "flow proposals"],
+  flowStage: ["stage entry", "stage entries"],
+  flowRecord: ["flow record", "flow records"],
 };
 
 function counted(n: number, entity: string): string {
@@ -304,7 +310,8 @@ export function workspaceHoldings(db: DatabaseSync): { total: number; summary: s
     documentRevision: count("SELECT COUNT(*) AS n FROM document_revisions"),
     relation: count(`SELECT COUNT(*) AS n FROM (${relationOwners})`),
     project: count("SELECT COUNT(*) AS n FROM projects"),
-    milestone: count(`SELECT COUNT(DISTINCT id) AS n FROM (SELECT issue_id AS id FROM milestone_meta UNION ALL ${coordinationMilestones})`),
+    // Everything the seed sends as this entity (`inventory`): a ticket's marks and an idea's links too.
+    milestone: count(`SELECT COUNT(*) AS n FROM (${milestoneOwners})`),
     queue: count("SELECT CASE WHEN EXISTS (SELECT 1 FROM queue_entries) THEN 1 ELSE 0 END AS n"),
     attempt: count("SELECT COUNT(*) AS n FROM attempts"),
     attemptTransition: count("SELECT COUNT(*) AS n FROM attempt_transitions"),
@@ -312,6 +319,7 @@ export function workspaceHoldings(db: DatabaseSync): { total: number; summary: s
     externalLink: count("SELECT COUNT(*) AS n FROM external_links"),
     attachment: count("SELECT COUNT(*) AS n FROM attachments"),
     verdict: count("SELECT COUNT(*) AS n FROM source_verdicts"),
+    ...Object.fromEntries(FLOW_ENTITIES.map((entity) => [entity, countFlowRows(db, entity)])),
   };
   const total = Object.values(byEntity).reduce((sum, n) => sum + n, 0);
   return { total, summary: breakdown(byEntity) };
@@ -357,6 +365,10 @@ function isComplete(entity: SnapshotEntity): boolean {
       return typeof state.issueId === "string" && typeof state.filename === "string";
     case "verdict":
       return typeof state.consumerIssueId === "string";
+    case "flow":
+      return typeof state.createdAt === "string";
+    case "flowProposal":
+      return typeof state.flowId === "string";
     default:
       return true;
   }
@@ -785,6 +797,15 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
     });
   }
 
+  // Flows, each entity after what it names, and every row as it stands.
+  for (const entity of FLOW_ENTITIES) {
+    for (const { entityId, payload } of flowRows(db, entity)) {
+      const { actor, at } = flowAuthor(payload);
+      const label = "issueId" in payload ? `${entity} on ${identifierOf(db, payload.issueId)}` : `${entity} ${entityId}`;
+      out.push({ entity, entityId, label, payload, actor, at });
+    }
+  }
+
   for (const row of db.prepare("SELECT * FROM external_resources ORDER BY id").all() as unknown as ResourceRow[]) {
     out.push({ entity: "externalResource", entityId: row.id, label: row.display_key, payload: resourcePayload(row), actor: null, at: row.updated_at });
   }
@@ -800,25 +821,27 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
   const milestones = db.prepare(`${milestoneOwners} ORDER BY id`).all() as Array<{ id: string }>;
   for (const { id: milestoneId } of milestones) {
     /**
-     * An idea holds links and breakdown rows and nothing else of this entity: it is seeded as
-     * those fields alone, so a receiver writes no membership or metadata row for it.
+     * An idea holds links and breakdown rows and nothing else of this entity, and a ticket only the
+     * marks on its criteria: each is seeded as those fields alone, so a receiver writes no
+     * membership or metadata row for it.
      */
     const coordination = milestoneCoordination(db, milestoneId);
     const holdsMilestoneRows =
       db
-        .prepare(
-          "SELECT 1 FROM milestone_meta WHERE issue_id = ? UNION SELECT 1 FROM milestone_members WHERE milestone_id = ? UNION SELECT 1 FROM milestone_criterion_marks WHERE milestone_id = ?",
-        )
-        .get(milestoneId, milestoneId, milestoneId) !== undefined;
+        .prepare("SELECT 1 FROM milestone_meta WHERE issue_id = ? UNION SELECT 1 FROM milestone_members WHERE milestone_id = ?")
+        .get(milestoneId, milestoneId) !== undefined;
+    // One field each (`criterion<n>`), as a mark is journaled.
+    const marks = criterionMarkFields(db, milestoneId);
     if (!holdsMilestoneRows) {
       const links = planLinkFields(db, milestoneId);
+      const judged = Object.values(marks);
       out.push({
         entity: "milestone",
         entityId: milestoneId,
         label: identifierOf(db, milestoneId),
-        payload: { ...coordination, ...links, ...planRowFields(db, milestoneId), ...planBlockerFields(db, milestoneId) },
-        actor: Object.values(links).at(-1)?.linkedBy ?? null,
-        at: latest(Object.values(links).map((link) => link.linkedAt), now),
+        payload: { ...coordination, ...marks, ...links, ...planRowFields(db, milestoneId), ...planBlockerFields(db, milestoneId) },
+        actor: Object.values(links).at(-1)?.linkedBy ?? judged.at(-1)?.markedBy ?? null,
+        at: latest([...Object.values(links).map((link) => link.linkedAt), ...judged.map((mark) => mark.markedAt)], now),
       });
       continue;
     }
@@ -839,8 +862,7 @@ function inventory(db: DatabaseSync, now: string, skipped: SeedSkipped[]): Local
       // When it last changed, as this device holds it (`applyMilestone`).
       payload.updatedAt = meta.updated_at;
     }
-    // Its criterion marks, one field each (`criterion<n>`), as a mark is journaled.
-    Object.assign(payload, criterionMarkFields(db, milestoneId));
+    Object.assign(payload, marks);
     Object.assign(payload, planLinkFields(db, milestoneId));
     Object.assign(payload, planRowFields(db, milestoneId));
     Object.assign(payload, planBlockerFields(db, milestoneId));

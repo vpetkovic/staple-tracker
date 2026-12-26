@@ -13,6 +13,7 @@ import { ExternalWork } from "../src/core/integrations/external-work.js";
 import { WorkspaceStore } from "../src/core/store.js";
 import { StapleError } from "../src/core/types.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { ticketCard, ticketCardText } from "../src/mcp-ticket-card.js";
 import { READY_PLAN } from "./fixtures/plan-ready.js";
 
 const PERSON = { person: { via: "test" } } as const;
@@ -303,6 +304,33 @@ describe("the experiment", () => {
     }
     expect(store.listDocuments(ref).map((doc) => doc.key)).toEqual(["plan"]);
     expect(store.retractedDocuments(ref)).toHaveLength(1);
+  });
+});
+
+describe("a voided record", () => {
+  it("takes none of them until it is restored, and still lists what was retracted on it", () => {
+    const ref = ticket();
+    put(ref, "notes", "one", "vp");
+    put(ref, "notes", "two", "vp");
+    put(ref, "log", "gone", "vp");
+    store.retractDocument(ref, "log", { reason: "r", ...PERSON }, "vp");
+    store.voids().void(ref, { reason: "filed twice" }, "vp", PERSON);
+    for (const write of [
+      () => store.revertDocument(ref, "notes", 1, { reason: "r", ...PERSON }, "vp"),
+      () => store.retractDocument(ref, "notes", { reason: "r", ...PERSON }, "vp"),
+      () => store.restoreDocument(ref, "log", PERSON, "vp"),
+      () => store.restoreDocumentRevision(ref, "notes", 1, "vp"),
+    ]) {
+      expect(refusal(write).message).toMatch(/was voided by vp/);
+    }
+    expect(store.listDocumentRevisions(ref, "notes")).toHaveLength(2);
+    // Voiding is its own record: it is not one of the things retracted ON the ticket.
+    expect(store.retractedOutput(ref)).toMatchObject({ comments: [], documents: [{ key: "log" }] });
+    const card = ticketCard(store, ref, null, undefined, { retracted: true });
+    expect(card.retracted).toMatchObject({ restore: false, documents: [{ key: "log" }] });
+    expect(ticketCardText(card)).toContain("Restore the voided record first.");
+    store.voids().restore(ref, "vp", PERSON);
+    expect(store.restoreDocument(ref, "log", PERSON, "vp").restoredFrom).toBe(1);
   });
 });
 

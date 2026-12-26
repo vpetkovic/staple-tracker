@@ -123,7 +123,7 @@ import { classifyStep, heldBySubIdeas, orderPlanSteps, planStepOf, type PlanStep
 import { holdsHorizon, horizonAccounting, isUmbrella, ownUnits, unitPercent, unitProgress, units, type HorizonAccounting, type OwnUnits, type RecordCounts, type RecordSize, type ScheduledRecord, type Units } from "./plan-accounting.js";
 import type { MilestoneProgress } from "./milestones.js";
 import type { WorkspaceStore } from "./store.js";
-import { visibleSql, voidedSql } from "./visibility.js";
+import { standingSql, visibleSql, voidedSql } from "./visibility.js";
 import { RESOLVED_CATEGORIES, StapleError, type PersonDecision, type StatusCategory, type VoidMark } from "./types.js";
 
 /** Who is writing. A `person` is the distinction; without one the write is an agent's. */
@@ -2029,7 +2029,7 @@ export class PlanStore {
     const out = new Map<string, string>();
     for (const row of this.store.stmt(`SELECT d.issue_id, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND r.retracted = 0 AND trim(r.body) <> ''`)
+          WHERE d.key = ? AND ${standingSql(this.db)} AND trim(r.body) <> ''`)
       .all(CLASSIFY_KEY) as Array<{ issue_id: string; body: string }>) {
       out.set(row.issue_id, row.body.trim());
     }
@@ -2041,7 +2041,7 @@ export class PlanStore {
     const out = new Map<string, ShapeProposal>();
     for (const row of this.store.stmt(`SELECT d.issue_id, r.body, r.author, r.created_at FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key = ? AND r.retracted = 0 AND trim(r.body) <> ''`)
+          WHERE d.key = ? AND ${standingSql(this.db)} AND trim(r.body) <> ''`)
       .all(SHAPE_PROPOSAL_KEY) as Array<{ issue_id: string; body: string; author: string | null; created_at: string }>) {
       out.set(row.issue_id, { by: row.author, at: row.created_at, note: row.body.trim() === PROPOSAL_DEFAULT_NOTE ? null : row.body.trim() });
     }
@@ -2071,7 +2071,7 @@ export class PlanStore {
       .prepare(
         `SELECT d.issue_id, d.key, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-          WHERE d.key IN (${keys.map(() => "?").join(", ")}) AND r.retracted = 0 AND d.issue_id IN (SELECT id FROM issues WHERE plan_maturity IS NOT NULL)`,
+          WHERE d.key IN (${keys.map(() => "?").join(", ")}) AND ${standingSql(this.db)} AND d.issue_id IN (SELECT id FROM issues WHERE plan_maturity IS NOT NULL)`,
       )
       .all(...keys) as Array<{ issue_id: string; key: string; body: string }>) {
       const docs = heads.get(row.issue_id) ?? new Map<string, string>();
@@ -2537,7 +2537,7 @@ export class PlanStore {
    */
   private documentBody(id: string, key: string): string | null {
     this.headBody ??= this.store.stmt(`SELECT r.body FROM documents d JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-        WHERE d.issue_id = ? AND d.key = ? AND r.retracted = 0`);
+        WHERE d.issue_id = ? AND d.key = ? AND ${standingSql(this.db)}`);
     const row = this.headBody.get(id, key) as { body: string } | undefined;
     return row === undefined ? null : row.body;
   }
@@ -3231,7 +3231,7 @@ export class PlanStore {
     const rows = this.store.stmt(`SELECT i.id, i.identifier, i.plan_idea_number, i.title, r.body FROM documents d
            JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
            JOIN issues i ON i.id = d.issue_id
-          WHERE d.key = ? AND r.retracted = 0 AND trim(r.body) <> '' AND ${visibleSql(this.db, "i")}
+          WHERE d.key = ? AND ${standingSql(this.db)} AND trim(r.body) <> '' AND ${visibleSql(this.db, "i")}
           ORDER BY r.created_at, i.id`)
       .all(IMPORT_SOURCE_KEY) as Array<{ id: string; identifier: string | null; plan_idea_number: string | null; title: string; body: string }>;
     const out: ImportSource[] = [];

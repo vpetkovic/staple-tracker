@@ -25,6 +25,7 @@ import { sameRevision, writtenSummary } from "./cloud/revision-placement.js";
 import { stmt } from "./db.js";
 import { IDEA_KIND } from "./plan.js";
 import { StapleError, type PersonDecision } from "./types.js";
+import { retractedSql, standingSql } from "./visibility.js";
 
 export interface TakeBackOptions {
   /** Why. Required to revert and to retract; it is the new revision's change summary. */
@@ -78,7 +79,7 @@ interface Revision {
 
 /** Every revision of one document, newest first, without its text. */
 function historyOf(db: DatabaseSync, issueId: string, key: string): Revision[] {
-  return stmt(db, "SELECT revision, author, instructions, retracted FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision DESC")
+  return stmt(db, `SELECT revision, author, instructions, ${retractedSql(db, "document_revisions")} AS retracted FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision DESC`)
     .all(issueId, key) as unknown as Revision[];
 }
 
@@ -233,10 +234,10 @@ export function restoreDraft(db: DatabaseSync, row: DocumentTarget, key: string,
 /** The documents of one ticket that are retracted now: who, when, why, and what a restore gives back. */
 export function retractedDocumentsOf(db: DatabaseSync, issueId: string): RetractedDocument[] {
   const rows = stmt(db, `SELECT d.key, NULLIF(d.title, '') AS title, d.current_revision AS revision, r.author AS "by", r.created_at AS at, r.change_summary AS reason,
-             (SELECT MAX(p.revision) FROM document_revisions p WHERE p.issue_id = d.issue_id AND p.key = d.key AND p.retracted = 0) AS restores
+             (SELECT MAX(p.revision) FROM document_revisions p WHERE p.issue_id = d.issue_id AND p.key = d.key AND ${standingSql(db, "p")}) AS restores
         FROM documents d
         JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-       WHERE d.issue_id = ? AND r.retracted = 1
+       WHERE d.issue_id = ? AND ${retractedSql(db)} = 1
        ORDER BY d.key`).all(issueId) as unknown as RetractedDocument[];
   // A retraction the log renumbered says so in its summary; the reason is what was written.
   return rows.map((row) => ({ ...row, reason: writtenSummary(row.reason) }));

@@ -138,10 +138,23 @@ describe("staple doc", () => {
     expect(plain.documents).toEqual([]);
     expect(plain).not.toHaveProperty("retracted");
     expect((await json("show", ref, "--retracted")).retracted).toEqual({
+      comments: [],
       documents: [{ key: "notes", title: null, revision: 3, by: AGENT, at: expect.any(String), reason: "not needed", restores: 2 }],
     });
     expect((await cli("show", ref)).stdout).not.toMatch(/retracted|not needed/);
-    expect((await cli("show", ref, "--retracted")).stdout).toMatch(/\nretracted:\n {2}document notes@r3 {2}\[.*\] agent-a: not needed\n/);
+    // One listing: a comment retracted on the ticket is beside it, on every surface that asks.
+    labs(true);
+    const comment = store((s) => {
+      const { id } = s.addComment(ref, "also wrong", AGENT, "agent");
+      return s.retractComment(id, { reason: "misleading" }, AGENT);
+    });
+    labs(false);
+    const both = store((s) => s.retractedOutput(ref));
+    expect(both).toMatchObject({ comments: [{ id: comment.id }], documents: [{ key: "notes" }] });
+    expect((await json("show", ref, "--retracted")).retracted).toEqual(both);
+    expect((await tool("get_task", { ref, retracted: true })).retracted).toEqual(both);
+    expect((await http(`/api/issue?ref=${ref}`)).body.retracted).toEqual(both);
+    expect((await cli("show", ref, "--retracted")).stdout).toMatch(/\nretracted comments:\n.*also wrong\n.*: misleading\n\nretracted documents:\n {2}notes@r3\n {4}retracted by agent-a .*: not needed\n/);
   }, 60_000);
 
   it("refuses all three with feature_off (exit 22) while the experiment is off, before anything else", async () => {
@@ -184,7 +197,7 @@ describe("MCP", () => {
     const card = await shown({ ref, retracted: true });
     expect(card.structuredContent.ticket.retracted).toMatchObject({ restore: true, documents: [{ key: "notes", revision: 3 }] });
     // The whole decision in text, for a host that draws no card.
-    expect(card.content[0]!.text).toContain(`document notes, by ${AGENT} at `);
+    expect(card.content[0]!.text).toContain(`Retracted documents:\n  notes, by ${AGENT} at `);
     expect(card.content[0]!.text).toContain(`staple doc ${ref} <key> --restore --person`);
     expect((await shown({ ref })).structuredContent.ticket).not.toHaveProperty("retracted");
 

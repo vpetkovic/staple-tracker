@@ -48,12 +48,17 @@ spent and the estimate.
   Request changes asks for a note, which becomes a comment on the ticket
   ([Approval gates](approval-gates.md)). Once decided, the card says who and
   where: **Gate approved** by Mira Lane · from the card.
+- **Retracted comments** folds away the comments taken back on the ticket: who
+  retracted each, when and why, without its text. While the
+  [Retract mistaken output](configuration.md#labs-experiments) experiment is on,
+  **Restore** brings one back, as you.
 - **Open in Staple** opens the ticket in the [web UI](web-ui.md), at
   `<base>?ws=<workspace>&issue=<REF>`, on the destination
   [Open in Staple](#open-in-staple) picks.
 - The branch is the newest branch pointer comment on the ticket (`Branch pointer:
   branch feat/x, base 3f2a1bc.`, see [How an agent works a ticket](working-a-ticket.md)).
-  The criteria show as met once the ticket is done; a milestone's show its goal
+  The criteria show their marks once one was [marked](working-a-ticket.md#mark-each-criterion),
+  and until then as met once the ticket is done; a milestone's show its goal
   check.
 
 `checkout_task` draws the same card, so a ticket an agent claims over MCP shows up
@@ -168,7 +173,7 @@ to Staple as it always does; nothing in the conversation authenticates.
 
 The buttons on the card, the queue and the In this thread card do not call the
 tools an agent uses. They call tools only a view can call, `approve_gate_from_view`,
-`request_changes_from_view`, `comment_from_view` and `edit_from_view`, which record
+`request_changes_from_view`, `comment_from_view`, `edit_from_view` and `restore_comment`, which record
 the write under the person on this machine:
 
 1. the name you set with `staple config set humanName "Mira Lane"`

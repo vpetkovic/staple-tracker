@@ -40,7 +40,7 @@ export const VIEWS: readonly ViewDefinition[] = [
     name: "ticket",
     title: "Ticket card",
     description:
-      "One ticket: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer and estimate against elapsed. Approve and Request changes while a gate is pending (app-only tools, recorded under the person, not the agent); Open in Staple.",
+      "One ticket: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer and estimate against elapsed. Approve and Request changes while a gate is pending, and Restore on a retracted comment (app-only tools, recorded under the person, not the agent); Open in Staple.",
   },
   {
     name: "progress",

@@ -290,7 +290,7 @@ describe("Documents", () => {
   const labs = (retraction: boolean) => ({ labs: { computer: {}, workspaces: { staple: { retraction }, alpha: { retraction: true } } } }) as Partial<StapleSession>;
   const withRetracted = detail({
     documents: [{ issueId: "id-50", key: "plan", currentRevision: 3, title: null, updatedAt: new Date().toISOString(), instructions: false }],
-    retracted: { documents: [{ key: "design-notes", title: null, revision: 2, by: "VP", at: new Date().toISOString(), reason: "Written on the wrong ticket", restores: 1 }] },
+    retracted: { comments: [], documents: [{ key: "design-notes", title: null, revision: 2, by: "VP", at: new Date().toISOString(), reason: "Written on the wrong ticket", restores: 1 }] },
   });
 
   it("offers Retract and Restore only while this workspace's experiment is on, and lists what is retracted either way", () => {
@@ -305,6 +305,14 @@ describe("Documents", () => {
     expect(off).not.toContain(">Restore<");
     expect(on).toContain('aria-label="Retract Plan"');
     expect(on).toContain('aria-label="Restore Design notes"');
+  });
+
+  it("offers nothing on a voided record, and still lists what was retracted on it", () => {
+    const voided = { at: new Date().toISOString(), by: "VP", reason: "filed twice", root: "id-50" };
+    const html = render(DocumentsTab, { ...withRetracted, issue: { ...withRetracted.issue, voided } }, labs(true));
+    expect(html).toContain('data-retracted-document="design-notes"');
+    expect(html).not.toContain("data-document-retract");
+    expect(html).not.toContain(">Restore<");
   });
 
   it("keeps the retracted list when nothing else is left", () => {
