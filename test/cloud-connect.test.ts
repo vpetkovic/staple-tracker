@@ -11,6 +11,7 @@
  * The one thing a fake buys that a real server could not: it can assert the
  * ORDER of requests, and that there were none at all before a given moment.
  */
+import { CLIENT_PROTOCOL } from "../src/core/cloud/protocol.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -105,6 +106,7 @@ function fakeServer(routes: Record<string, () => { status: number; body: unknown
 
 const CAPABILITIES = {
   protocol: { min: 1, max: 1 },
+  foldVersion: 2,
   maxBatchSize: 25,
   maxOpBytes: 524288,
   maxPullLimit: 500,
@@ -191,8 +193,30 @@ describe("connect shows before it asks, and nothing precedes consent", () => {
       "GET /v1/capabilities",
       `POST /v1/repos/${REPO_ID}/connect`,
     ]);
+    expect(server.calls.map(c => c.headers["staple-protocol"])).toEqual([undefined, "1"]);
     // And capabilities carried no credential — it is the one unscoped route.
     expect(server.calls[0]!.headers.authorization).toBeUndefined();
+  });
+
+  it("requires a client upgrade before enrolling on a newer service", async () => {
+    const server = fakeServer({
+      "GET /v1/capabilities": () => ({ status: 200, body: { ...CAPABILITIES, protocol: { min: CLIENT_PROTOCOL + 1, max: CLIENT_PROTOCOL + 2 } } }),
+    });
+    await expect(connect(server)).rejects.toMatchObject({ code: "protocol_unsupported", message: expect.stringContaining("Upgrade Staple") });
+    expect(server.calls).toHaveLength(1);
+  });
+
+  it.each([
+    { min: 1, max: CLIENT_PROTOCOL - 1, remedy: "Deploy a newer Worker" },
+    { min: CLIENT_PROTOCOL + 1, max: CLIENT_PROTOCOL + 2, remedy: "Upgrade Staple" },
+  ])("explains a changed service range of $min–$max after discovery", async ({ min, max, remedy }) => {
+    const server = fakeServer({
+      "GET /v1/capabilities": () => ({ status: 200, body: { ...CAPABILITIES, protocol: { min: 1, max: CLIENT_PROTOCOL } } }),
+      [`POST /v1/repos/${REPO_ID}/connect`]: () => ({
+        status: 426, body: { code: "protocol_unsupported", message: "Protocol out of range.", min, max },
+      }),
+    });
+    await expect(connect(server)).rejects.toMatchObject({ code: "protocol_unsupported", message: expect.stringContaining(remedy) });
   });
 
   it("presents the ENROLLMENT credential on connect, in the Authorization header only", async () => {

@@ -96,7 +96,7 @@
  * `store.journaled()`, because an event must be written inside a transaction.
  */
 import { FOLLOW_UP_RUN_CAP_MAX, FOLLOW_UP_RUN_POLICIES, FOLLOW_UPS_SCOPE, isFollowUpsScope, planDrain, type FollowUpRunPolicy, type FollowUpParkReason } from "./follow-ups.js";
-import type { EffectiveQueueRow } from "./queue-store.js";
+import { VOIDED_CONFLICT, type EffectiveQueueRow } from "./queue-store.js";
 import { earliestWait, type PlanStep } from "./plan-steps.js";
 import { type InstructionChange, type ResolvedInstruction, type RunInstruction, instructionChangesSince, instructionSourceIds, latestEventSeq, normalizeRunInstructions, parseRunInstructions, resolveInstructions } from "./instructions.js";
 import type { DatabaseSync } from "node:sqlite";
@@ -116,11 +116,14 @@ import { GOAL_CHILD_CAP_DEFAULT, type GoalCounts, RUN_ORIGIN_KIND } from "./mile
 import { MILESTONE_KIND, goalRunGateRequester, isGoalRunGate } from "./milestones.js";
 import { RUN_MODES, isRunMode } from "./plan-lifecycle-table.js";
 import { databaseFile, type DriverAttachment, readDriver } from "./run-attachment.js";
+import type { SessionStamp } from "./session-identity.js";
 import { flowRow, personFirst } from "./ticket-flow.js";
 import type { WorkspaceStore } from "./store.js";
 import { normalizeInstant, parseRelativeSeconds } from "./telemetry/formats.js";
 import { readBudget, type BudgetView } from "./telemetry/read-budget.js";
 import { type Issue, MAX_TREE_DEPTH, RESOLVED_CATEGORIES, RESOLVED_STATUSES, StapleError, nowIso } from "./types.js";
+import { visibleSql } from "./visibility.js";
+import { shownStatuses } from "./run-references.js";
 
 export const RUN_STATES = ["active", "paused", "stopped", "completed"] as const;
 export type RunState = (typeof RUN_STATES)[number];
@@ -780,6 +783,8 @@ export interface ContinueInput {
   /** The previous ticket's outcome, when the caller knows it. */
   outcome?: RunTicketOutcome;
   reason?: string | null;
+  /** What the program asking says of its session, when the ticket it takes is for itself. A driver takes it for a session it has yet to start. */
+  stamp?: () => SessionStamp;
 }
 
 /** Reads this machine's budget; injected by tests, `readBudget` over the staple home otherwise. */
@@ -838,6 +843,24 @@ export class RunStore {
   }
 
   /**
+   * The live runs that hold any of these issues, by issue, each named as a person reads it: a run
+   * whose scope is one of them, or holds it, or that took it. A run over the whole queue holds what
+   * it took and nothing else: every ticket is in its scope.
+   */
+  liveRunsHolding(ids: ReadonlySet<string>): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const run of this.list({ live: true })) {
+      const taken = new Set(run.tickets.map((ticket) => ticket.issueId));
+      const inside = this.scopeContains(run);
+      const scopeId = run.scope.kind === "issue" || run.scope.kind === "milestone" ? run.scope.issueId : null;
+      for (const id of ids) {
+        if (!out.has(id) && (taken.has(id) || scopeId === id || inside?.(id) === true)) out.set(id, `${run.id.slice(0, 8)} (${scopeLabel(run.scope)})`);
+      }
+    }
+    return out;
+  }
+
+  /**
    * The run a command without a run id means: the actor's one live run. None is
    * `not_found`; more than one (different scopes) is refused naming them.
    */
@@ -856,15 +879,16 @@ export class RunStore {
    * The run, the facts at this instant and what the stop rules make of them: what `run
    * status` answers. Writes nothing, so a stop rule that trips here does not end the run;
    * the caller that acts on the decision does (`finish`). An ended run reads no facts and
-   * answers the reason it ended with.
+   * answers the reason it ended with. What it names that is voided is left out
+   * (`run-references.ts`), after the rules have read all of it.
    */
   status(ref: string, now = nowIso()): RunStatus {
-    return this.statusOf(this.get(ref), now);
+    return shownStatuses(this.store, [this.statusOf(this.get(ref), now)])[0]!;
   }
 
   /** {@link status} for every run {@link list} returns. */
   statuses(options: { actor?: string | null; all?: boolean } = {}, now = nowIso()): RunStatus[] {
-    return this.list(options).map((run) => this.statusOf(run, now));
+    return shownStatuses(this.store, this.list(options).map((run) => this.statusOf(run, now)));
   }
 
   private statusOf(run: Run, now: string): RunStatus {
@@ -950,7 +974,7 @@ export class RunStore {
     const current = run.tickets.find(ticket => ticket.outcome === null);
     const retained: RunPick[] = [];
     if (current && run.followUps?.drained.includes(current.issueId)) {
-      const claim = this.store.stmt("SELECT identifier, status FROM issues WHERE id = ? AND checkout_agent = ?")
+      const claim = this.store.stmt("SELECT identifier, status FROM issues WHERE id = ? AND checkout_agent = ? AND voided_at IS NULL")
         .get(current.issueId, run.actor) as { identifier: string; status: string } | undefined;
       if (claim && this.store.isActiveStatus(claim.status)) retained.push({ issueId: current.issueId, identifier: claim.identifier, held: true });
     }
@@ -1003,6 +1027,11 @@ export class RunStore {
     for (const row of effective.rows) {
       if (row.issueId === rootId || row.eligibility === "resolved") continue;
       if (rootId === null && membership !== null && !membership.contains(row.issueId)) continue;
+      // One a person voided while it was open is nobody's to take nor to carry on with: a person settles it.
+      if (row.detail?.conflict === VOIDED_CONFLICT) {
+        waiting.push({ issueId: row.issueId, identifier: row.identifier, eligibility: VOIDED_CONFLICT, reason: row.reason });
+        continue;
+      }
       const held = row.eligibility === "claimed" && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId);
       // A deferred ticket, or one an overlap holds, is never a fresh take: it waits on the other ticket.
       const hold = row.eligibility === "eligible" ? startHold(row.issueId) : null;
@@ -1020,7 +1049,7 @@ export class RunStore {
       const { policy, cap, drained } = run.followUps;
       const candidates = membership.followUps.map(row => ({
         ...row.followUp!, issueId: row.issueId, identifier: row.identifier,
-        held: row.eligibility === "claimed" && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId)
+        held: row.eligibility === "claimed" && row.detail?.conflict !== VOIDED_CONFLICT && row.detail?.heldBy === run.actor && !elsewhere.has(row.issueId)
           && (drained.includes(row.issueId) || current?.issueId === row.issueId),
         eligible: row.eligibility === "eligible",
       }));
@@ -1425,7 +1454,7 @@ export class RunStore {
         ...(criterion === null ? {} : { acceptanceCriteria: [criterion.text] }),
         originKind: RUN_ORIGIN_KIND,
         // `(origin_kind, origin_id)` is unique, so each ticket is the run's id and its number.
-        originId: `${row.id}/${created + 1}`,
+        originId: `${row.id}/${this.lastChildNumber(row.id) + 1}`,
       });
       this.store.milestones().addMember(milestone.id, issue.id, { note: `created by goal run ${row.id}` }, row.actor);
       this.emit("run_goal_child_created", row.actor, { runId: row.id, actor: row.actor, milestone: milestone.identifier, identifier: issue.identifier, purpose, criterion: criterion?.position ?? null });
@@ -1433,14 +1462,22 @@ export class RunStore {
     });
   }
 
+  /** The tickets the run created that stand. A voided one is not listed, and gives its place under the cap back. */
   private childrenOf(runId: string): RunGoal["children"] {
-    return (this.store.stmt("SELECT identifier, title, status, labels FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
+    return (this.store.stmt(`SELECT identifier, title, status, labels FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? AND ${visibleSql(this.db)} ORDER BY created_at, identifier`)
       .all(RUN_ORIGIN_KIND, runId.length + 1, `${runId}/`) as Array<{ identifier: string; title: string; status: string; labels: string }>).map(goalChild);
+  }
+
+  /** The highest number a ticket of the run's was given, a voided one's too: a restore brings its number back. */
+  private lastChildNumber(runId: string): number {
+    const { n } = this.store.stmt("SELECT COALESCE(MAX(CAST(substr(origin_id, ?) AS INTEGER)), 0) AS n FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ?")
+      .get(runId.length + 2, RUN_ORIGIN_KIND, runId.length + 1, `${runId}/`) as { n: number };
+    return n;
   }
 
   /** Every run's goal children, keyed by run id, in one read (`list`). */
   private childrenByRun(): Map<string, RunGoal["children"]> {
-    const rows = this.store.stmt("SELECT origin_id, identifier, title, status, labels FROM issues WHERE origin_kind = ? ORDER BY created_at, identifier")
+    const rows = this.store.stmt(`SELECT origin_id, identifier, title, status, labels FROM issues WHERE origin_kind = ? AND ${visibleSql(this.db)} ORDER BY created_at, identifier`)
       .all(RUN_ORIGIN_KIND) as Array<{ origin_id: string | null; identifier: string; title: string; status: string; labels: string }>;
     const out = new Map<string, RunGoal["children"]>();
     for (const row of rows) {
@@ -1795,7 +1832,7 @@ export class RunStore {
         }
         let issue;
         try {
-          issue = this.store.checkoutIssue(pick.issueId, run.actor);
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { stamp: input.stamp });
         } catch (error) {
           if (!(error instanceof StapleError) || error.code !== "out_of_order") throw error;
           if (run.override === null) {
@@ -1817,7 +1854,7 @@ export class RunStore {
             };
           }
           // The refused checkout wrote nothing (its savepoint rolled back): take it again, on the record.
-          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override });
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override, stamp: input.stamp });
           why = `${why} It steps over the plan by this run's override: ${run.override}`;
         }
         /**
@@ -1856,6 +1893,8 @@ export class RunStore {
    *    ticket the actor still holds is refused: move it first (review or done).
    *  - Nothing stated and the actor still holds it, in an active status: not finished.
    *    Nothing is recorded and the ticket is returned to be resumed.
+   *  - The actor still holds it and a person voided it meanwhile: failed and released, whatever
+   *    the caller said but `failed`.
    *  - Else the actor's attempt that ended on it after the take: `completed` is done,
    *    `failed` is failed.
    *  - Else the ticket's status: done, review or gated means the work was handed on
@@ -1871,8 +1910,8 @@ export class RunStore {
     const ticket = this.store.stmt("SELECT * FROM run_tickets WHERE run_id = ? AND outcome IS NULL ORDER BY seq DESC LIMIT 1")
       .get(row.id) as unknown as TicketRow | undefined;
     if (!ticket) return { recorded: null, resume: null };
-    const issue = this.store.stmt("SELECT id, identifier, status, checkout_agent FROM issues WHERE id = ?").get(ticket.issue_id) as
-      | { id: string; identifier: string; status: string; checkout_agent: string | null }
+    const issue = this.store.stmt("SELECT id, identifier, status, checkout_agent, voided_at, voided_by FROM issues WHERE id = ?").get(ticket.issue_id) as
+      | { id: string; identifier: string; status: string; checkout_agent: string | null; voided_at: string | null; voided_by: string | null }
       | undefined;
     const ref = issue?.identifier ?? ticket.identifier;
     const stillHeld = issue !== undefined && issue.checkout_agent === row.actor && this.store.isActiveStatus(issue.status);
@@ -1881,6 +1920,14 @@ export class RunStore {
       this.writeOutcome(row, ticket, outcome, reason, attemptId);
       return { recorded: { ref, outcome, reason, source }, resume: null };
     };
+
+    // Voided while the actor worked it: every write to it is refused, so there is nothing to resume
+    // or to hand on. The claim is given back, and what it was is on the record.
+    if (stillHeld && issue!.voided_at !== null && stated !== "failed") {
+      const why = `${ref} was voided${issue!.voided_by ? ` by ${issue!.voided_by}` : ""} while ${row.actor} worked it`;
+      this.store.releaseIssue(issue!.id, row.actor, { attempt: { outcome: "failed", reason: why } });
+      return record("failed", why, "status");
+    }
 
     if (stated !== undefined) {
       if (stillHeld && stated === "done") {
@@ -1938,7 +1985,7 @@ export class RunStore {
       if (row.state !== "active") {
         throw new StapleError("conflict", `Run ${row.id} is ${row.state}; it takes no tickets.`, { runId: row.id, state: row.state });
       }
-      const issue = this.store.getIssue(issueRef);
+      const issue = this.store.liveTarget(issueRef);
       const scopeId = row.scope_kind === "follow_ups" ? FOLLOW_UPS_SCOPE : row.scope_issue_id;
       const contains = row.scope_kind === "milestone-ref" ? this.scopeContains(this.toRun(row)) : null;
       const work = scopeId ? this.store.queue().scopeMembership(scopeId) : null;
@@ -2177,13 +2224,14 @@ export class RunStore {
     if (text.toLowerCase() === "queue") return { kind: "queue" };
     const foreign = this.foreignMilestoneScope(text);
     if (foreign !== null) return foreign;
-    const issue = this.store.getIssue(text.replace(new RegExp(`^${escapeRegExp(this.store.slug)}:`), ""));
+    const issue = this.store.liveTarget(text.replace(new RegExp(`^${escapeRegExp(this.store.slug)}:`), ""));
     if (this.store.isResolvedStatus(issue.status)) {
       throw new StapleError("validation", `${issue.identifier} is ${issue.status}; a run over it would have nothing to do.`, { identifier: issue.identifier, status: issue.status });
     }
     if (issue.kind === MILESTONE_KIND) return { kind: "milestone", issueId: issue.id, identifier: issue.identifier };
-    const child = this.store.stmt("SELECT 1 AS hit FROM issues WHERE parent_id = ? LIMIT 1").get(issue.id);
-    if (!child) {
+    const child = this.store.stmt(`SELECT 1 AS hit FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} LIMIT 1`).get(issue.id);
+    // One beneath a voided child of it is work of its own scope too (`QueueStore.holdsWork`).
+    if (!child && !this.store.queue().holdsWork(issue.id)) {
       throw new StapleError(
         "validation",
         `${issue.identifier} has no children, so there is nothing to run over; check it out instead (staple checkout ${issue.identifier}).`,

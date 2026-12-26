@@ -70,14 +70,18 @@ function useSavedTick(): number {
 
 const keyOf = (query: AnalyticsQuery): string => JSON.stringify([query.scope ?? "", query.from ?? "", query.to ?? "", query.tz ?? "", query.bucket ?? ""]);
 
-/** One Analytics read: refetched on its own key at once, on live data at most every `LIVE_INTERVAL_MS`, and after a save. */
-function useLiveRead<T>(fetcher: () => Promise<T>, key: string, onAuthError: (error: AuthError) => void): Resource<T> {
+/**
+ * One Analytics read: refetched on its own key at once, on live data at most every
+ * `LIVE_INTERVAL_MS`, and after a save. An answer to an earlier key is kept until the new one lands;
+ * with `keyed` it is not handed out as the new key's, and neither is its error. `wait` asks nothing yet.
+ */
+export function useLiveRead<T>(fetcher: (signal?: AbortSignal) => Promise<T>, key: string, onAuthError: (error: AuthError) => void, { keyed = false, wait = false }: { keyed?: boolean; wait?: boolean } = {}): Resource<T> {
   const version = useThrottled(useSession().version);
   const tick = useSavedTick();
   // `key` names everything `fetcher` reads.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const load = useCallback(fetcher, [key]);
-  return useResource(load, [key, version, tick], onAuthError);
+  return useResource(load, [key, version, tick], onAuthError, keyed ? key : undefined, wait);
 }
 
 export function useAnalytics(query: AnalyticsQuery, onAuthError: (error: AuthError) => void): Resource<AnalyticsReport> {

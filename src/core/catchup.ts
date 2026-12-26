@@ -35,6 +35,7 @@ import {
   type Issue,
   type StatusCategory,
 } from "./types.js";
+import { standingSql, visibleSql } from "./visibility.js";
 import { WORKLOG_BEHIND_SECONDS, type WorklogState } from "./worklog-standing.js";
 
 const PLAN_KEY = "plan";
@@ -395,7 +396,7 @@ function readDocs(store: WorkspaceStore, issueIds: readonly string[]): Map<strin
            FROM documents d
            JOIN document_revisions v
              ON v.issue_id = d.issue_id AND v.key = d.key AND v.revision = d.current_revision
-          WHERE d.key IN (?, ?) AND d.issue_id IN (${chunk.map(() => "?").join(",")})`,
+          WHERE ${standingSql(store.db, "v")} AND d.key IN (?, ?) AND d.issue_id IN (${chunk.map(() => "?").join(",")})`,
       )
       .all(WORKLOG_KEY, PLAN_KEY, ...chunk) as Array<{
       issue_id: string;
@@ -429,7 +430,7 @@ function readParentIdentifiers(store: WorkspaceStore, issues: readonly Issue[]):
   for (let at = 0; at < parentIds.length; at += 500) {
     const chunk = parentIds.slice(at, at + 500);
     const rows = store.db
-      .prepare(`SELECT id, identifier FROM issues WHERE id IN (${chunk.map(() => "?").join(",")})`)
+      .prepare(`SELECT id, identifier FROM issues WHERE id IN (${chunk.map(() => "?").join(",")}) AND ${visibleSql(store.db)}`)
       .all(...chunk) as Array<{ id: string; identifier: string }>;
     for (const row of rows) map.set(row.id, row.identifier);
   }

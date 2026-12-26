@@ -10,6 +10,7 @@ import type { TicketCitation } from "./milestone-goal.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, type Issue } from "./types.js";
+import { visibleSql } from "./visibility.js";
 import { foreignTicket, readRegistered } from "./workspace-tickets.js";
 
 type Link = ReturnType<typeof milestoneCheckpointLinks>[number];
@@ -67,7 +68,7 @@ type Fact = { workspace: string | null; identifier: string; title: string | null
 function readFacts(db: DatabaseSync, workspace: string, requests: readonly FactRequest[]): Fact[] {
   const ids = (from: readonly FactRequest[]) => JSON.stringify([...new Set(from.map(({ ticket }) => ticket.issueId))]);
   const rows = new Map((stmt(db, `SELECT i.id, i.identifier, i.title, i.status, s.category FROM issues i
-    LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id IN (SELECT value FROM json_each(?))`).all(ids(requests)) as
+    LEFT JOIN workspace_statuses s ON s.id = i.status WHERE i.id IN (SELECT value FROM json_each(?)) AND ${visibleSql(db, "i")}`).all(ids(requests)) as
     Array<{ id: string; identifier: string; title: string; status: string; category: string }>).map(row => [row.id, row]));
   const open = requests.filter(({ ticket, since }) => since && rows.has(ticket.issueId) && rows.get(ticket.issueId)!.category !== "done");
   const left = new Map(open.length === 0 ? [] : (stmt(db, `SELECT e.issue_id AS id, MAX(e.created_at) AS at FROM events e

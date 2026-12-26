@@ -16,17 +16,18 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
                  blocked_transition_at, completed_at, cancelled_at, checkout_agent, checkout_at, created_at, updated_at,
                  derived_status, plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start,
                  plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, source, paths,
+                 voided_at, voided_by, void_reason, void_root, void_prior, scaffold_generation, scaffold_promoted,
                  flow_id, flow_version_id, flow_stage, flow_round, flow_cap_extra, flow_state_version, flow_status
             FROM issues ORDER BY id`,
   },
   comments: {
     key: ["id"],
-    sql: "SELECT id, issue_id, author, author_type, body, idempotency_key, deleted_at, created_at FROM comments ORDER BY id",
+    sql: "SELECT id, issue_id, author, author_type, body, idempotency_key, deleted_at, retracted_by, retraction_reason, created_at FROM comments ORDER BY id",
   },
   documents: { key: ["issue_id", "key"], sql: "SELECT issue_id, key, current_revision, title, updated_at FROM documents ORDER BY issue_id, key" },
   document_revisions: {
     key: ["issue_id", "key", "revision"],
-    sql: "SELECT issue_id, key, revision, body, author, change_summary, created_at FROM document_revisions ORDER BY issue_id, key, revision",
+    sql: "SELECT issue_id, key, revision, body, author, change_summary, created_at, instructions, retracted FROM document_revisions ORDER BY issue_id, key, revision",
   },
   relations: {
     key: ["blocker_id", "blocked_id", "type"],

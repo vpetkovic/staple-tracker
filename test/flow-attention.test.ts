@@ -293,6 +293,19 @@ describe("a ticket that reached a person's stage", () => {
     expect(row()).toMatchObject({ key: `test/stage_reached/${ticket.id}@${ticketFlowState(store.db, ticket.id)!.flowStateVersion}`, detail: "reached Approval" });
   });
 
+  it("is gone with a ticket that is voided, and so is a proposal for a flow set on one", async () => {
+    store.setSetting("labs.retraction", true, "sam", { via: "cli" });
+    publish(bare);
+    const ticket = await atApproval();
+    const holder = store.createIssue({ title: "Holder", kind: "epic" });
+    const own = publish({ ...bare, name: "Its own" }, holder.id);
+    write("propose", { flow: own, stored: serializeFlow({ ...bare, name: "Next" }), note: "Why" }, { actor: "claude" });
+    expect(rows().map(({ kind }) => kind)).toEqual(["stage_reached", "flow_proposal"]);
+    for (const { id } of [ticket, holder]) store.voids().void(id, { reason: "by mistake" }, "sam", { person: { via: "cli" } });
+    expect(rows()).toEqual([]);
+    await expect(decideAtStage(store, ticket.id, "approve", undefined, SAM)).rejects.toThrow(/was voided by sam/);
+  });
+
   it("is listed by its status where this device cannot read the version", async () => {
     publish(bare);
     const ticket = await atApproval();

@@ -77,7 +77,7 @@ export const UNREAD_STAGE = "stage";
 
 export function evaluateStageGates(store: WorkspaceStore, issueId: string, options: EvaluateOptions = {}): StageEvaluation | null {
   const row = flowRow(store.db, issueId) as StageRow;
-  return onFlow(row) ? judgeStage(store, row, stageReads(store, [row]), options) : null;
+  return onFlow(store, row) ? judgeStage(store, row, stageReads(store, [row]), options) : null;
 }
 
 /** {@link evaluateStageGates} of one of the tickets on a flow that `reads` is of. */
@@ -189,7 +189,7 @@ export const judgeAgain = ({ gates, ...about }: GateAbout & Pick<StageEvaluation
 export async function checkStageGates(store: WorkspaceStore, issueId: string, options: EvaluateOptions & { readonly operations?: Pick<IntegrationOperations, "discover"> } = {}): Promise<StageEvaluation | null> {
   const { operations, ...rest } = options;
   const row = flowRow(store.db, issueId) as StageRow;
-  if (!onFlow(row)) return null;
+  if (!onFlow(store, row)) return null;
   const stage = stageIn(stageReads(store, [row]), row.flow_id, row.flow_version_id, row.flow_stage);
   const asked = stage ? [...stage.gates.map(({ kind }) => kind), ...floorGates(store, stage)] : [];
   if (asked.some((kind) => (COORDINATION_FLOW_GATE_BLOCKS as readonly string[]).includes(kind))) await loadCoordinationFlowGates(store, issueId);

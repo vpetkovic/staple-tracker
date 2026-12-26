@@ -17,13 +17,16 @@
  * while you were reading it, the store answers revision_conflict and this tab says so instead of
  * quietly overwriting the agent.
  *
+ * While the `retraction` experiment is on, Restore becomes Revert, which asks why, and a document
+ * can be retracted: ./DocumentRetraction.tsx, which also lists the retracted ones under the rest.
+ *
  * A document an agent wrote as base64 evidence reads as the file it holds, or as a flag when the
  * bytes do not match what it claims: ./EvidenceDocument.tsx.
  *
  * Diffing lives in ../diff.ts (pure) and ../DocumentDiff.tsx (presentation); selection, fetches
  * and writes in ./use-documents-tab.ts. This file is markup.
  */
-import { Check, Copy, FileText, History, RotateCcw, ScrollText } from "lucide-react";
+import { Check, Copy, FileText, FileX2, History, RotateCcw, ScrollText } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Markdown } from "@/lib/markdown";
@@ -31,19 +34,15 @@ import type { DocumentRevision } from "@/lib/types";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
 import { DocumentDiff } from "../DocumentDiff";
 import { DetailEmptyState, DetailNotice, PersonChip, RelativeTime, cn } from "../parts";
-import { hasNoNumber, planRecordOf } from "../plan-record";
+import { contentLocked, hasNoNumber, planRecordOf } from "../plan-record";
+import { RetractedDocuments, TakeBackDialog, useCanTakeBack, type TakeBack } from "./DocumentRetraction";
+import { documentName, personKind } from "./document-names";
 import { Dot } from "./Dot";
 import { EvidenceDocument, evidencePartnerKey } from "./EvidenceDocument";
 import type { TabProps } from "./registry";
 import { useDocument, useDocumentsTab } from "./use-documents-tab";
 import "./tabs.css";
 import "./documents-plan.css";
-
-/** `plan` -> `Plan`, `design-notes` -> `Design notes`: a key as a name. */
-const documentName = (key: string, title?: string | null) =>
-  title?.trim() || (key.charAt(0).toUpperCase() + key.slice(1)).replace(/[-_]+/g, " ");
-
-const personKind = (name: string) => (/[-_]/.test(name) ? "agent" : "human");
 
 /** Under a finger a small control is reached at 44px by an invisible area; it is drawn at desk size. */
 const REACH = "relative pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2 pointer-coarse:before:content-['']";
@@ -148,6 +147,30 @@ function DocumentChip({ name, revision, instructions, selected, onSelect }: { na
 }
 
 export function DocumentsTab(props: TabProps) {
+  const { detail, workspace, refresh } = props;
+  const canTakeBack = useCanTakeBack(workspace) && !contentLocked(detail);
+  const [restoring, setRestoring] = useState<TakeBack | null>(null);
+  return (
+    <>
+      <StandingDocuments {...props} canTakeBack={canTakeBack} />
+      <RetractedDocuments documents={detail.retracted?.documents ?? []} canRestore={canTakeBack} onRestore={setRestoring} />
+      {restoring ? (
+        <TakeBackDialog
+          take={restoring}
+          workspace={workspace}
+          issueId={detail.issue.id}
+          onClose={() => setRestoring(null)}
+          onDone={() => {
+            setRestoring(null);
+            refresh();
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function StandingDocuments({ canTakeBack, ...props }: TabProps & { canTakeBack: boolean }) {
   const view = useDocumentsTab(props);
   if (!view.key) {
     const cliRef = hasNoNumber(props.detail.issue)
@@ -166,10 +189,10 @@ export function DocumentsTab(props: TabProps) {
     );
   }
 
-  return <DocumentView key={`${props.workspace}:${props.detail.issue.id}:${view.key}`} tab={props} docKey={view.key} view={view} />;
+  return <DocumentView key={`${props.workspace}:${props.detail.issue.id}:${view.key}`} tab={props} docKey={view.key} view={view} canTakeBack={canTakeBack} />;
 }
 
-function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: string; view: ReturnType<typeof useDocumentsTab> }) {
+function DocumentView({ tab, docKey: key, view, canTakeBack }: { tab: TabProps; docKey: string; view: ReturnType<typeof useDocumentsTab>; canTakeBack: boolean }) {
   const { detail, workspace, holdScroll } = tab;
   const { mode, selectKey } = view;
   // A switch of mode or document may make the tab shorter: hold the reader's place first.
@@ -179,8 +202,9 @@ function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: strin
   };
   const {
     ref, locked, reading, setReading, range, setRange, arming, busy, writeError, meta, currentRevision,
-    revisions, body, from, to, diff, openDiff, restore, readRevision, defaultFrom,
+    revisions, body, from, to, diff, openDiff, restore, readRevision, defaultFrom, reread,
   } = useDocument(tab, key, setMode);
+  const [taking, setTaking] = useState<TakeBack | null>(null);
 
   const name = meta ? documentName(meta.key, meta.title) : documentName(key);
   const latestAuthor = revisions.data?.find((rev) => rev.revision === currentRevision)?.author ?? null;
@@ -188,6 +212,8 @@ function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: strin
   const keys = detail.documents.map((doc) => doc.key);
   const partnerKey = evidencePartnerKey(key, keys);
   const partnerMeta = partnerKey ? detail.documents.find((doc) => doc.key === partnerKey) : undefined;
+  const revert = (revision: number) => setTaking({ verb: "revert", key, name, base: currentRevision, revision });
+  const readRow = reading === null ? undefined : revisions.data?.find((rev) => rev.revision === reading);
 
   return (
     <div className="@container/docs w-full min-w-0" data-documents-tab="">
@@ -268,9 +294,36 @@ function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: strin
               },
             ]}
           />
-          <CopyButton text={body.data?.body} />
+          <span className="inline-flex shrink-0 items-center">
+            <CopyButton text={body.data?.body} />
+            {canTakeBack && meta ? (
+              <button
+                type="button"
+                aria-label={`Retract ${name}`}
+                title="Retract the document"
+                onClick={() => setTaking({ verb: "retract", key, name, base: currentRevision, instructions: meta.instructions })}
+                className={cn("focus-ring inline-flex size-8 shrink-0 items-center justify-center rounded-md text-text-secondary hover:bg-surface-hover hover:text-foreground", REACH)}
+                data-document-retract=""
+              >
+                <FileX2 aria-hidden className="size-4" />
+              </button>
+            ) : null}
+          </span>
         </div>
       </header>
+
+      {taking ? (
+        <TakeBackDialog
+          take={taking}
+          workspace={workspace}
+          issueId={detail.issue.id}
+          onClose={() => setTaking(null)}
+          onDone={() => {
+            setTaking(null);
+            reread();
+          }}
+        />
+      ) : null}
 
       {writeError ? <DetailNotice tone="blocked" role="alert" title={writeError} className="mt-4" /> : null}
 
@@ -287,7 +340,12 @@ function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: strin
                   <Button size="sm" variant="ghost" onClick={() => setReading(null)}>
                     Back to latest
                   </Button>
-                  {locked ? null : (
+                  {locked || readRow?.retracted ? null : canTakeBack ? (
+                    <Button size="sm" variant="outline" onClick={() => revert(reading)}>
+                      <RotateCcw aria-hidden className="size-3.5" />
+                      Revert to this revision
+                    </Button>
+                  ) : (
                     <Button size="sm" variant={arming === reading ? "default" : "outline"} disabled={busy} onClick={() => void restore(reading)}>
                       <RotateCcw aria-hidden className="size-3.5" />
                       {arming === reading ? "Confirm restore" : "Restore this version"}
@@ -317,7 +375,9 @@ function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: strin
               ) : body.data.body.trim() ? (
                 <Markdown text={body.data.body} className="staple-detail-prose staple-document-prose max-w-readable" />
               ) : (
-                <p className="m-0 max-w-readable text-reading text-text-secondary">This revision is empty.</p>
+                <p className="m-0 max-w-readable text-reading text-text-secondary">
+                  {readRow?.retracted ? "This revision retracted the document." : "This revision is empty."}
+                </p>
               )}
             </article>
           ) : null}
@@ -347,8 +407,9 @@ function DocumentView({ tab, docKey: key, view }: { tab: TabProps; docKey: strin
                       readRevision(rev.revision);
                     }}
                     onDiff={() => openDiff(rev.revision)}
-                    onRestore={() => void restore(rev.revision)}
+                    onRestore={() => (canTakeBack ? revert(rev.revision) : void restore(rev.revision))}
                     canRestore={!locked}
+                    reverts={canTakeBack}
                   />
                 ))}
               </ul>
@@ -451,9 +512,10 @@ function ComparePickers({
 
 /**
  * One revision: a mark when it is one of the two compared, its number (which reads it), who wrote
- * it and when, what it changed, then Compare with the one before and Restore.
+ * it and when, what it changed, then Compare with the one before and Restore. One that retracted
+ * the document says so, and holds no text to go back to.
  */
-function RevisionRow({
+export function RevisionRow({
   rev,
   current,
   compared,
@@ -463,6 +525,7 @@ function RevisionRow({
   restoring,
   busy,
   canRestore,
+  reverts = false,
 }: {
   rev: DocumentRevision;
   current: boolean;
@@ -473,6 +536,8 @@ function RevisionRow({
   restoring: boolean;
   busy: boolean;
   canRestore: boolean;
+  /** Going back asks for a reason: the button says Revert. */
+  reverts?: boolean;
 }) {
   return (
     <li
@@ -494,6 +559,7 @@ function RevisionRow({
           Revision {rev.revision}
         </button>
         {current ? <span className="text-body text-text-secondary">current</span> : null}
+        {rev.retracted ? <span className="inline-flex h-5 items-center rounded-full bg-surface-sunken px-2 text-caption text-text-secondary">Retracted</span> : null}
         <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-2.5 gap-y-1">
           <span className="flex min-w-0 items-center gap-2 text-label text-text-secondary @max-[30rem]/docs:hidden">
             {rev.author ? <PersonChip name={rev.author} kind={personKind(rev.author)} /> : <span>Unknown author</span>}
@@ -506,7 +572,7 @@ function RevisionRow({
               Compare with previous
             </Button>
           ) : null}
-          {current || !canRestore ? null : (
+          {current || !canRestore || rev.retracted ? null : (
             <Button
               size="sm"
               variant={restoring ? "default" : "ghost"}
@@ -514,7 +580,7 @@ function RevisionRow({
               className={cn("h-7 px-2 text-label", !restoring && "text-foreground")}
               onClick={onRestore}
             >
-              {restoring ? "Confirm restore" : "Restore"}
+              {reverts ? "Revert" : restoring ? "Confirm restore" : "Restore"}
             </Button>
           )}
         </span>

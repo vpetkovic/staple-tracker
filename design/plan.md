@@ -330,7 +330,8 @@ where a list belongs, an unknown section, a row without a key or a title) is ref
 before anything is written. A raw document write on a plan record (`put_document`, `staple doc
 put`, a restore) is held to the same shapes: the breakdown is not a document and is refused there,
 and a list section or the questions checklist must read as the list it holds, so a body can never
-read back as fewer items than it was given.
+read back as fewer items than it was given. A section whose document is
+[retracted](semantics.md#taking-a-document-back) is an empty section.
 
 **The gate** (`shapedGate`). An idea is shaped only with a goal; a task breakdown of at least one
 row, every row titled, no two rows on one key, no row depending on a key the breakdown does not
@@ -857,7 +858,10 @@ work is started (null before, as before). It displays progress; it never changes
 that is scheduled on no horizon: a record is carried by the horizon it is scheduled on, else by its
 nearest scheduled ancestor's, unless that ancestor is dropped. A sub-idea scheduled on another
 horizon is carried there alone, with everything beneath it that is scheduled on none. Dropped
-records are carried nowhere. A carried sub-idea's tickets count where they are members, like
+records are carried nowhere. A **voided** record counts as a dropped one does in all of this, and
+no plan read lists it unless asked (`PlanStore.view`, `voided`;
+[semantics.md](semantics.md#what-readers-show)). It claims no work either: an epic it still links
+is a feature on its own horizon. A carried sub-idea's tickets count where they are members, like
 anyone's; its planned rows and its hold count on the horizon that carries it.
 
 **A horizon's units** (`horizonAccounting`) are the ticket leaves under its members

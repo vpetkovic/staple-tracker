@@ -6,6 +6,7 @@
  *   recorded    the same, with the review recorded by `staple flow review` in place of a comment
  *   done        the same, then close the ticket
  *   unreviewed  write <ref>.txt and move the ticket to in_review with NO review comment
+ *   retracted   review it, then retract that review comment before handing the ticket on
  *   uncheckpointed  review it, then hand it on with NO worklog, under another name
  *   fail    exit 3
  *   idle    exit 0 and touch nothing (the ticket stays held)
@@ -56,13 +57,17 @@ if (mode === "mainline-handed-on") {
   staple("status", ref, "in_review");
 }
 
-if (["review", "recorded", "done", "unreviewed", "uncheckpointed", "background", "mainline"].includes(mode)) {
+if (["review", "recorded", "done", "unreviewed", "uncheckpointed", "retracted", "background", "mainline"].includes(mode)) {
   writeFileSync(`${ref}.txt`, `${ref}\n`);
   if (mode !== "unreviewed") {
     const reviewed = mode === "recorded"
       ? staple("flow", "review", ref, "--verdict", "pass", "--reviewer", "skeptic", "--findings", "0")
       : staple("comment", ref, `review: reproduced ${ref}.txt; nothing found`);
     if (reviewed.status !== 0) process.stderr.write(reviewed.stderr);
+    if (mode === "retracted") {
+      const retracted = staple("comment", "retract", JSON.parse(reviewed.stdout).id, "--reason", "reviewed the wrong file");
+      if (retracted.status !== 0) process.stderr.write(retracted.stderr);
+    }
   }
   if (mode !== "uncheckpointed") {
     writeFileSync(`${ref}-worklog.md`, "## Done\n- Implemented and reviewed.\n## Next\n- Await review.\n## Files touched\n- Result file.\n");

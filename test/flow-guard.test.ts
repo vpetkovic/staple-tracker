@@ -384,6 +384,9 @@ describe("recording by name", () => {
     const history = await said("flow", "show", ref);
     expect(history).toMatch(/ outcome · done · build -> approval · round 1 · bot\n/);
     expect(history).toMatch(/ cap · send_back · approval · round 2 · sam · And again\n/);
+    for (const verb of ["record", "allow-round"]) expect(await said("flow", verb, "-h")).toMatch(/^staple flow record <ref> <outcome>[^]*\nstaple flow allow-round <ref>/);
+    expect(await said("flow", "--help")).toContain("staple flow record <ref> <outcome>");
+    expect((await cli("bot", "flow", "nothing")).refused!.message).toMatch(/move, record, allow-round, review, evidence, finding/);
     expect((await cli("bot", "flow", "record", ref)).refused!.message).toMatch(/needs a ticket and an outcome/);
     expect((await cli("bot", "flow", "allow-round", ref, "extra", "--person")).refused!.message).toMatch(/takes fewer words/);
   }, 90_000);

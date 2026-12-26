@@ -30,6 +30,7 @@ import { repairHubRegistration } from "../core/hub-repair.js";
 import { locateAbsent } from "../core/cloud/hub-registry.js";
 import { readWorkspaceManifest } from "../core/repo-identity.js";
 import { StapleError } from "../core/types.js";
+import { visibleSql } from "../core/visibility.js";
 import type { WorkspaceStore } from "../core/store.js";
 import { DiscoverJobs, registryViewOf } from "../onboarding/discover-jobs.js";
 import { runSetup } from "../onboarding/setup.js";
@@ -461,7 +462,7 @@ export function inventoryRow(
   if (opened !== null && "store" in opened) {
     try {
       const row = opened.store.db
-        .prepare("SELECT COUNT(*) AS tasks, SUM(CASE WHEN completed_at IS NULL AND cancelled_at IS NULL THEN 1 ELSE 0 END) AS open, MAX(updated_at) AS last FROM issues WHERE kind NOT IN ('idea', 'milestone')")
+        .prepare(`SELECT COUNT(*) AS tasks, SUM(CASE WHEN completed_at IS NULL AND cancelled_at IS NULL THEN 1 ELSE 0 END) AS open, MAX(updated_at) AS last FROM issues WHERE kind NOT IN ('idea', 'milestone') AND ${visibleSql(opened.store.db)}`)
         .get() as { tasks: number; open: number | null; last: string | null };
       counts = { tasks: Number(row.tasks), open: Number(row.open ?? 0), last: row.last };
     } catch {
