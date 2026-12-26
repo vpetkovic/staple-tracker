@@ -488,7 +488,7 @@ export class VoidStore {
       );
     }
     for (const row of rows) {
-      const from = scaffoldedFromOf(this.db, row);
+      const from = scaffoldedFromOf(this.db, row, { voided: true });
       if (from === null) continue;
       const { scaffold_generation: now } = this.store.stmt("SELECT scaffold_generation FROM issues WHERE id = ?").get(from.ideaId) as { scaffold_generation: number | null };
       if (scaffoldGenerationOf(row.origin_id) === (now ?? 0)) continue;

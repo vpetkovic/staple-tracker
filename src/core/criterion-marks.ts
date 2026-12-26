@@ -40,6 +40,7 @@ import { MILESTONE_KIND } from "./milestones.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, type Issue } from "./types.js";
+import { visibleSql } from "./visibility.js";
 
 /** An issue's criteria as a check reads them now: each one's verdict with its evidence. */
 export interface CriteriaCheck {
@@ -90,12 +91,16 @@ export function assertLocalRef(store: WorkspaceStore, ref: string): void {
   }
 }
 
-/** The issue a ticket or document evidence names, in this workspace; null when there is none. */
-export function evidenceIssue(store: WorkspaceStore, ref: string): { id: string; identifier: string; status: string } | null {
+/**
+ * The issue a ticket or document evidence names, in this workspace; null when there is none. A
+ * voided one is none, except to the restore that puts it back and to a mark being made, which says
+ * why it is refused: both ask for it with `voided`.
+ */
+export function evidenceIssue(store: WorkspaceStore, ref: string, options: { voided?: boolean } = {}): { id: string; identifier: string; status: string } | null {
   const parsed = parseIdentifier(ref);
   if (parsed === null || parsed.prefix !== store.prefix) return null;
   return (
-    (store.stmt("SELECT id, identifier, status FROM issues WHERE identifier = ?").get(ref) as
+    (store.stmt(`SELECT id, identifier, status FROM issues WHERE identifier = ?${options.voided ? "" : ` AND ${visibleSql(store.db)}`}`).get(ref) as
       | { id: string; identifier: string; status: string }
       | undefined) ?? null
   );
@@ -120,7 +125,7 @@ function evidenceItem(
   }
   if (parsed.kind === "attachment") {
     // A mark cites only a file that exists, so a cited file that is gone was there and has lapsed.
-    const exists = store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!);
+    const exists = store.stmt(`SELECT 1 AS hit FROM attachments a JOIN issues i ON i.id = a.issue_id WHERE a.id = ? AND ${visibleSql(store.db, "i")}`).get(parsed.target!);
     return exists
       ? { ...parsed, status: null, holds: true, problem: null, lapsed: false }
       : { ...parsed, status: null, holds: false, problem: `attachment ${parsed.target} is gone`, lapsed: true };
@@ -227,7 +232,7 @@ export function citeEvidence(store: WorkspaceStore, given: readonly string[]): {
       continue;
     }
     assertLocalRef(store, parsed.ref!);
-    const issue = evidenceIssue(store, parsed.ref!);
+    const issue = evidenceIssue(store, parsed.ref!, { voided: true });
     if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
     // A voided ticket, and what is on it, shows nothing.
     store.liveTarget(issue.id);
