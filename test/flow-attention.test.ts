@@ -301,8 +301,15 @@ describe("a ticket that reached a person's stage", () => {
     const own = publish({ ...bare, name: "Its own" }, holder.id);
     write("propose", { flow: own, stored: serializeFlow({ ...bare, name: "Next" }), note: "Why" }, { actor: "claude" });
     expect(rows().map(({ kind }) => kind)).toEqual(["stage_reached", "flow_proposal"]);
-    for (const { id } of [ticket, holder]) store.voids().void(id, { reason: "by mistake" }, "sam", { person: { via: "cli" } });
+    store.voids().void(holder.id, { reason: "by mistake" }, "sam", { person: { via: "cli" } });
+    expect(rows().map(({ kind }) => kind)).toEqual(["stage_reached"]);
+    // Work that has begun is only ever voided by a device that did not know of it.
+    const arrives = (status: string) => store.db.prepare("UPDATE issues SET voided_at = ?, voided_by = 'sam', void_reason = 'by mistake', status = ? WHERE id = ?").run(new Date().toISOString(), status, ticket.id);
+    arrives("cancelled");
     expect(rows()).toEqual([]);
+    // Its status here won: the two disagree, so it is in sight, and nothing is written to it before a person settles that.
+    arrives("in_review");
+    expect(row().kind).toBe("stage_reached");
     await expect(decideAtStage(store, ticket.id, "approve", undefined, SAM)).rejects.toThrow(/was voided by sam/);
   });
 
