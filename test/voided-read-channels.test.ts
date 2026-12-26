@@ -32,6 +32,7 @@ import { updateConfig } from "../src/config/file.js";
 import { markCriterion } from "../src/core/criterion-marks.js";
 import { openDb } from "../src/core/db.js";
 import { writeFlows } from "../src/core/flow-actions.js";
+import { recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
 import { Hub } from "../src/core/hub.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
@@ -177,7 +178,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
     ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss", "comment retract|restore"),
     ...verbs("milestone new|set|criterion|add|rm|mv|reorder", "milestone checkpoint add|rm|relink", "milestone stream add|mv|rm", "queue add|rm|mv|reorder|prune", "horizon new|set|mv|rm"),
     ...verbs("idea new|task|import|propose|promote|convert|adopt|unlink|block|unblock|ask|resolve|defer|decide|reset-baseline", "idea files import|ignore|unignore", "idea task add|set|rm"),
-    ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt", "flow duplicate|draft|discard|propose|publish|restore|adopt|dismiss|scope|remove|move"),
+    ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt", "flow duplicate|draft|discard|propose|publish|restore|adopt|dismiss|scope|remove|move|review|evidence|finding"),
   ],
   "a void's preview, which names what it would take": ["void"],
   "a file's bytes, by its id": ["file get"],
@@ -222,7 +223,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
 };
 /** Command modules with no verb of their own, and what they compare that looks like one. */
 const VERBLESS: Record<string, readonly string[]> = Object.fromEntries(
-  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "forecast", "guide", "open", "timing", "discover"].map((name) => [`${name}.ts`, []]),
+  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "flow-records", "forecast", "guide", "open", "timing", "discover"].map((name) => [`${name}.ts`, []]),
 );
 Object.assign(VERBLESS, { "add.ts": ["adopt", "blocked", "create", "migrate", "open", "resume"], "bare.ts": ["blocked", "create"], "init.ts": ["blocked"], "run-drive.ts": ["attached", "stop", "take", "wait"] });
 
@@ -289,7 +290,7 @@ const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
     ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "retract_comment", "mark_criterion", "put_document", "revert_document", "retract_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
     ...["link_tasks", "relate", "cross_link", "cross_unlink", "verify_source", "answer_source", "reconcile_reviews", "overlap_decide", "dismiss_attention", "conflict_resolve"],
     ...["create_milestone", "update_milestone", "mark_milestone_criterion", "add_milestone_member", "remove_milestone_member", "move_milestone_member", "reorder_milestone_members", "enqueue_task", "dequeue_task", "move_queue_entry", "reorder_queue", "prune_queue"],
-    ...["capture_idea", "import_idea", "update_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline", "flow_write", "start_run", "stop_run", "pause_run", "resume_run", "continue_run", "follow_items", "unfollow_items", "mark_thread_read"],
+    ...["capture_idea", "import_idea", "update_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline", "flow_write", "record_flow_evidence", "start_run", "stop_run", "pause_run", "resume_run", "continue_run", "follow_items", "unfollow_items", "mark_thread_read"],
     ...["update_statuses", "update_kinds", "set_setting", "init", "hub_unregister", "hub_prune", "configure_integration", "integration_write", "record_budget_sample", "forget_budget_samples"],
   ],
   "a card's button, for the person alone": [
@@ -454,10 +455,11 @@ function valuesOf(answer: string): unknown[] {
 }
 /**
  * What moves on its own: clocks, versions, places in the log, this process and this disk, and what
- * changed since a conversation last looked, which is the log again. Everything else an answer
- * counts, how many it lists included, is one of its figures.
+ * changed since a conversation last looked, which is the log again; and what a review of the work
+ * that is right recorded, which stays its history when the ticket a finding was filed as is voided.
+ * Everything else an answer counts, how many it lists included, is one of its figures.
  */
-const NO_FIGURE = /^(seq|.*Seq|cursor|rank|pid|port|size|bytes|.*Version|version|revision|.*Revision|.*Seconds|.*Ms|wall|available.*|changes|changed|unchanged|.*At|asOf|now|events|latest.*|fingerprint|snapshot|.*Id|id)$/;
+const NO_FIGURE = /^(seq|.*Seq|cursor|rank|pid|port|size|bytes|.*Version|version|revision|.*Revision|.*Seconds|.*Ms|wall|available.*|changes|changed|unchanged|flowRecords|.*At|asOf|now|events|latest.*|fingerprint|snapshot|.*Id|id)$/;
 function figures(answer: string): Record<string, number> {
   const out: Record<string, number> = {};
   const walk = (value: unknown, path: string): void => {
@@ -579,6 +581,8 @@ function makeMistakes(): void {
   store.putDocument(ticket.id, "notes", `${MARK} notes`, { author: CONTRACT_AGENT });
   store.attachFile(ticket.id, { filename: "wrong.txt", bytes: Buffer.from(MARK), author: CONTRACT_AGENT });
   store.setBlockedBy(id(right.ticket), [ticket.id, child.id], CONTRACT_AGENT);
+  const review = recordReview(store, id(right.ticket), { reviewer: "a reviewer", verdict: "changes", findings: 1 }, CONTRACT_AGENT);
+  recordFinding(store, id(right.ticket), { review: review.id, number: 1, disposition: "independent", ticket: finding.ref }, CONTRACT_AGENT);
   markCriterion(store, id(right.ticket), 1, { verdict: "met", evidence: [`${ticket.ref}:notes`] }, CONTRACT_AGENT);
   publishedFlow("A flow for one ticket", ticket.ref);
   plan.block(id(right.idea), idea.id, CONTRACT_AGENT);
