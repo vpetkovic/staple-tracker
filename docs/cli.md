@@ -113,7 +113,7 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple update <ref> --paths p1,p2` | Replace the list for [overlap checks](#file-overlaps). Pass `--paths ""` to clear it. |
 | `staple new <title> --found-in R [--blocks [S]]` | File a review finding. `--found-in R` records the ticket it was found in: `staple show` lists it under that ticket's findings and names R as its found-in ticket. `--blocks` also makes it a blocker of R, in the same write; `--blocks S` blocks S instead (an identifier such as `APP-1`), which must be R's parent, an ancestor or its milestone. A finding is a blocker while it blocks one of those, and a follow-up otherwise. Blocking a finished ticket is refused, naming the open parent or milestone to block instead. |
 | `staple ls` | List open tickets. `--status s1,s2`, `--kind k`, `--assignee A`, `-q text`; `--all` includes finished ones. `--voided` lists the [voided](#void-a-mistake) ones instead. |
-| `staple show <ref> [--comments-before N] [--retracted]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). `--retracted` also lists the [comments](#retract-a-mistaken-comment) and [documents](#take-a-document-back) retracted on the ticket, with who, when and why (`retracted.comments` and `retracted.documents` in `--json`); it works whether or not the experiment is on. |
+| `staple show <ref> [--comments-before N] [--records-before N] [--retracted]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). `--retracted` also lists the [comments](#retract-a-mistaken-comment) and [documents](#take-a-document-back) retracted on the ticket, with who, when and why (`retracted.comments` and `retracted.documents` in `--json`); it works whether or not the experiment is on. |
 | `staple tree [ref]` | Tickets as a tree under their epics. `--voided` shows the voided ones instead. |
 | `staple board` | A kanban board in the terminal. `--voided` as for `tree`. |
 | `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. `--voided` lists what was voided instead. |
@@ -131,6 +131,9 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple void restore <ref> --person` | Bring a voided record back as it was, with everything voided with it, and say what could not come back. |
 | `staple branch <ref> [<name>] [--base <sha>]` | The branch a ticket is worked on, its base commit and every pull request linked to it, each with its state (draft, open, merged or closed) and checks. With `<name>` it records the branch; record it at checkout. A changed branch drops the old base unless `--base` comes with it; `--clear` forgets the field. While the field is empty, an existing `Branch pointer: ... branch <name>, base <sha>` comment answers. `--discover` looks for the pull requests whose head is the branch in the GitHub repositories mapped to the workspace, through the local `gh`, and links them; the web UI's poll does the same every two minutes. A merged pull request never finishes the ticket: the output suggests `staple done` instead. See [Provider integrations](integrations.md#pull-requests-for-a-tickets-branch). |
 | `staple checkpoint <ref> [--done T] [--next T] [--files T] [--branch NAME]` | The handoff in one call. It replaces the ticket's worklog with one new revision whose whole body is `## Done`, `## Next` and `## Files touched`, in that order, and with `--branch` records the branch as `staple branch <ref> <name>` does, in the same write. A second checkpoint replaces the first; the earlier one stays in `staple doc <ref> worklog --revisions`. An omitted section is written as its heading with nothing under it, so a thin handoff shows; write "none" for a section with nothing to report. One section may be `-` to read it from stdin. A blank `--branch` is refused (exit 2). |
+| `staple flow review <ref> --verdict pass\|changes --reviewer <id> --findings N [-m text]` | Record a review of the ticket's work. Anyone may, not only its holder. It prints the review's id, which the answers to its findings name. See [Reviews, checks and findings](#reviews-checks-and-findings). |
+| `staple flow evidence <ref> --command <text> --exit N --summary <text>` | Record a check that was run and what it returned. |
+| `staple flow finding <ref> --review <id> --n K --disposition <answer> [--ticket <ref>] [-m text]` | Record how finding `K` of that review was answered: `fix-here`, `blocker`, `follow-up`, `independent` or `note-only`. The middle three may name the ticket it was filed as. |
 | `staple comment <ref> <text>` | Add a comment. |
 | `staple comment retract <comment-id> --reason <text> [--person]` | [Retract a mistaken comment](#retract-a-mistaken-comment) (experiment). |
 | `staple comment restore <comment-id> --person` | Bring a retracted comment back (experiment). |
@@ -159,6 +162,56 @@ Taking over from an agent that died:
 staple start APP-3 --steal-if-stale 30m        # take over a silent claim
 staple release APP-3 --if-stale 2h             # or just free it
 ```
+
+### Reviews, checks and findings
+
+```bash
+staple flow evidence APP-12 --command "npm test" --exit 0 --summary "214 passed"
+staple flow review APP-12 --verdict changes --reviewer security --findings 1 -m "The export drops rows"
+staple flow finding APP-12 --review 5b1f0c9e --n 1 --disposition fix-here -m "Fixed in 3f2a1bc"
+```
+
+A finding names its review by id, or by the first 8 characters or more. `--n` counts that review's
+findings from 1. `--ticket` names the ticket made for the finding, never the ticket it was found in.
+A record is never changed: to answer a finding differently, record it again. Each text holds up to
+4,000 characters; attach longer output as a file.
+
+`staple show <ref>` lists the newest 20 records, under `flowRecords` with `--json`. When there are
+older ones, `flowRecords.page` holds the total and how many come before; pass that number to
+`--records-before` for the previous page. A ticket without any shows nothing. Records sync like
+comments do.
+
+Each record is stamped with who wrote it, as far as its environment says:
+
+- `session`: the agent session, from the variable Claude Code, Codex, Gemini CLI or Antigravity sets
+  for the commands it runs, with its `provider` and `model` where they are known. For Codex it is the
+  session a thread shares with its sub-agents.
+- `process`: the agent program the command or MCP server runs under. It stays the same when the
+  session id changes, as it does after `/clear` in Claude Code. It is not read on Windows, where
+  no review counts as independent for want of it.
+
+Both are hashed, and both are null where nothing is found. A sub-agent shares its parent's session
+and program, so its review carries the same stamp as the work and is no independent review.
+
+Two writers are the same when either part matches, and apart only when both parts are known and
+differ. Codex is the exception, because one Codex program can serve several threads and gives each
+root thread a session its sub-agents share (`sharedSession`). Between two such sessions the session
+alone decides, so two root threads in one program are apart.
+
+The stamp is what the agent's own environment reports. It catches an agent taking its own review for
+someone else's by accident. It is not proof of who wrote a record: anyone who can set a variable can
+change it.
+
+Codex starts MCP servers without its session variables, so a record made through its MCP server has
+no `session`, and a review recorded that way cannot count as independent. Record it from Codex's
+shell with `staple flow review`, which has them. `env_vars = ["CODEX_SESSION_ID"]` under
+`[mcp_servers.staple]` in Codex's configuration forwards the variable only where Codex itself was
+started with it.
+
+A `review: ...` comment still counts as a review for [autopilot runs](runs.md), and so does a
+recorded one. A [retracted](#retract-a-mistaken-comment) comment does not. Records on a
+[voided](#void-a-mistake) ticket leave the event feed with it, no more can be added, and a finding
+filed as a ticket that was voided since no longer names it.
 
 ### Retract a mistaken comment
 

@@ -51,6 +51,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameS
 import { join, sep } from "node:path";
 import { stapleHome } from "../config/home.js";
 import { writeFileAtomic } from "../config/atomic.js";
+import { reviewedSince } from "./flow-evidence.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import type { ContinueAnswer, Run, RunStore } from "./run-store.js";
 import { shellQuote } from "./run-driver.js";
@@ -430,7 +431,7 @@ export function decideStop(input: {
       }
       const category = store.categoryOf(issue.status);
       const handedOn = category === "done" || category === "review" || category === "gated";
-      if (handedOn && !reviewedSince(store, issue.id, current.takenAt)) {
+      if (handedOn && !reviewedSince(store.db, issue.id, current.takenAt)) {
         return block("no_review", ref, noReviewReason({ ref, status: issue.status, as }));
       }
       if (handedOn && !checkpointedSince(store, issue.id, current.takenAt)) {
@@ -491,17 +492,6 @@ function currentIssue(store: WorkspaceStore, issueId: string): ReturnType<Worksp
   } catch {
     return null;
   }
-}
-
-/**
- * A `review: ...` comment on the issue since `since`, by anyone: a separate reviewer may
- * post it. The same test `run drive` applies to a finished session (design/runs.md).
- */
-export function reviewedSince(store: WorkspaceStore, issueId: string, since: string): boolean {
-  const bodies = store.db
-    .prepare("SELECT body FROM comments WHERE issue_id = ? AND deleted_at IS NULL AND created_at >= ?")
-    .all(issueId, since) as Array<{ body: string }>;
-  return bodies.some((comment) => /^\s*review:/i.test(comment.body));
 }
 
 // ---------------------------------------------------------------- what the agent is told

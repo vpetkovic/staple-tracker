@@ -267,6 +267,12 @@ export function describeEvent(
       return { kind: "lifecycle", summary: "added it to the queue" };
     case "queue_dequeued":
       return { kind: "lifecycle", summary: "took it off the queue" };
+    case "review_recorded":
+      return { kind: "lifecycle", summary: payload.verdict === "pass" ? "recorded a review: pass" : "recorded a review: changes needed" };
+    case "evidence_recorded":
+      return { kind: "lifecycle", summary: payload.exitCode === 0 ? "recorded a check that passed" : `recorded a check that failed (exit ${String(payload.exitCode)})` };
+    case "finding_recorded":
+      return { kind: "lifecycle", summary: `answered finding ${String(payload.number)} of a review: ${String(payload.disposition).replace("-", " ")}` };
     case "comment_retracted":
       return { kind: "lifecycle", summary: "retracted a comment" };
     case "file_attached": {
@@ -495,6 +501,9 @@ function runSummary(entries: TimelineEntry[]): string {
   return `${first.summary} × ${entries.length}`;
 }
 
+/** A recorded review, check or answer says what it came to, so only two that came to the same fold. */
+const sameOutcome = (one: TimelineEntry, other: TimelineEntry): boolean => !one.eventKind?.endsWith("_recorded") || one.summary === other.summary;
+
 /** Fold one day at a time. A comment always breaks a run, even from the same person. */
 export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun[] {
   const groups: TimelineEntry[][] = [];
@@ -503,7 +512,7 @@ export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun
     const previous = group?.[0];
     if (
       group && previous && entry.kind !== "comment" &&
-      previous.kind === entry.kind && previous.eventKind === entry.eventKind &&
+      previous.kind === entry.kind && previous.eventKind === entry.eventKind && sameOutcome(previous, entry) &&
       previous.actor === entry.actor && previous.member?.memberId === entry.member?.memberId
     ) {
       group.push(entry);
