@@ -112,6 +112,7 @@ import {
 } from "./top-nav-model";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { UpdateAnnouncer, UpdateRailRow } from "@/components/update/UpdateRailRow";
+import { WrappedRailRow } from "@/components/wrapped/WrappedCue";
 import { useUpdating } from "@/lib/update";
 import { isRecordPageOf, openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 
@@ -370,6 +371,7 @@ function FullRail({ reads }: { reads: RailReads }) {
       <div className="shrink-0 border-t border-sidebar-border/70 px-3 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col gap-px">
           <UpdateRailRow />
+          <WrappedRailRow />
           {zoneItems("machine", scope).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
           ))}
@@ -959,6 +961,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       <div className="flex shrink-0 justify-center border-t border-sidebar-border/70 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
           <UpdateRailRow narrow />
+          <WrappedRailRow narrow />
           {zoneItems("machine", scope).map(viewRow)}
           <IconRow
             icon={Plug}
