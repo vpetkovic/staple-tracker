@@ -73,3 +73,24 @@ it("is what it was, for a ticket that follows one", async () => {
   store.db.close();
   expect(await costs()).toEqual(BEFORE_FLOWS);
 }, 60_000);
+
+it("reads a ticket's place in its flow with the ticket once it is on one, and never in a list", async () => {
+  const { store } = resolveWorkspace({ ws: WS });
+  store.checkoutIssue(store.getIssue(ticket).id, "agent-x");
+  store.db.close();
+  // The first read after a claim also catches up on it.
+  await costs();
+  const onFlow = await costs();
+  const plain = await alsoClaimed();
+  const lists = ({ ls, inbox, list_tasks }: typeof onFlow) => ({ ls, inbox, list_tasks });
+  expect(lists(onFlow)).toEqual(lists(plain));
+  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 17, get_task: 17 });
+}, 90_000);
+
+/** The same workspace and the same claim, with the ticket taken off its flow. */
+async function alsoClaimed() {
+  const { store } = resolveWorkspace({ ws: WS });
+  store.db.prepare("UPDATE issues SET flow_id = NULL").run();
+  store.db.close();
+  return costs();
+}

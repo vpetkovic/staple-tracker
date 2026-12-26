@@ -121,7 +121,8 @@ function targetProblems(stage: StageBlock, outcome: OutcomeBlock, flow: Flow): F
   if (outcome.to === null) return [{ field: "to", message: `${from} has no target. Drag it to a stage, or choose one.` }];
   const target = flow.stages.find((other) => other.id === outcome.to);
   if (!target) return [{ field: "to", message: `${from} goes to ${outcome.to}, which is not a stage of this flow.` }];
-  return stageRole(target) === "entry" ? [{ field: "to", message: `${from} goes to ${target.name}, which only a claim enters.` }] : [];
+  if (stageRole(target) === "entry") return [{ field: "to", message: `${from} goes to ${target.name}, which only a claim enters.` }];
+  return stageRole(stage) === "entry" && stageRole(target) === "exit" ? [{ field: "to", message: `${from} goes to ${target.name}, so a ticket would be finished before anyone worked it. Send it to a stage with work.` }] : [];
 }
 
 function outcomeProblems(stage: Stage, outcome: OutcomeBlock, index: number, context: FlowContext): FieldProblem[] {
@@ -153,7 +154,7 @@ function outcomeProblems(stage: Stage, outcome: OutcomeBlock, index: number, con
 }
 
 /** The outcome's conditions as tests; one that cannot be judged when they cannot be read. */
-function pathTests(outcome: OutcomeBlock): PathTests {
+export function pathTests(outcome: OutcomeBlock): PathTests {
   const when = outcome.unknown ? null : fieldValue(TAKEN_WHEN, outcome.fields);
   return hasFieldType(TAKEN_WHEN, when) ? (when as readonly ConditionBlock[]).map(conditionTest) : [null];
 }
@@ -239,7 +240,7 @@ function valueProblems(descriptor: FieldDescriptor, value: FieldValue, context: 
 
 // ------------------------------------------------------------------------- paths
 
-function stageRole(stage: StageBlock): StageDefinition["role"] {
+export function stageRole(stage: StageBlock): StageDefinition["role"] {
   return stage.unknown ? undefined : flowBlock("stage", stage.kind)?.role;
 }
 
