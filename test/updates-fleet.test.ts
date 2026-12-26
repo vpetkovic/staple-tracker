@@ -1,3 +1,5 @@
+import { readWorkerStatus } from "../src/core/cloud/worker-status.js";
+import { WORKER_FOLD_VERSION } from "../src/core/cloud/protocol.js";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
@@ -35,7 +37,7 @@ const initial = {
 async function fixture(followHub = true) {
   const worker = {
     fleet: true, protocol: { min: 1, max: 6 }, offline: false, revoked: false, unclaimed: false,
-    probes: [] as number[], reports: [] as string[],
+    probes: [] as (string | undefined)[], protocols: [] as number[], reports: [] as string[],
     policy: { ...initial } as FleetPolicy | null,
     runtime: null as Record<string, unknown> | null,
     calls: [] as string[], headers: [] as string[],
@@ -44,15 +46,16 @@ async function fixture(followHub = true) {
     const json = (body: unknown, status = 200) => res.writeHead(status).end(JSON.stringify(body));
     if (worker.offline) return req.socket.destroy();
     if (req.url === "/v1/capabilities") {
-      const protocol = Number(req.headers["staple-protocol"]);
-      worker.probes.push(protocol);
+      worker.probes.push(req.headers["staple-protocol"]?.toString());
+      const protocol = Number(req.headers["staple-protocol"] ?? 1);
       if (protocol < worker.protocol.min || protocol > worker.protocol.max) return json({ code: "protocol_unsupported" }, 426);
-      return json({ protocol: worker.protocol, ...(worker.fleet && { fleet: true }) });
+      return json({ protocol: worker.protocol, foldVersion: WORKER_FOLD_VERSION, ...(worker.fleet && { fleet: true }) });
     }
     if (req.headers.authorization !== "Bearer test-token" || req.headers["staple-device"] !== "self") return json({ code: "auth" }, 401);
     if (worker.revoked) return json({ code: "revoked" }, 403);
     if (worker.unclaimed) return json({ code: "conflict", requestVocabulary: "hub", message: "not configured as a hub" }, 409);
     const path = req.url?.replace("/v1/repos/" + id, "");
+    worker.protocols.push(Number(req.headers["staple-protocol"]));
     worker.calls.push(req.method + " " + path);
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -127,13 +130,23 @@ it("keeps a failed withdrawal pending until the next fleet contact", async () =>
   expect(ctx.worker.runtime).toBeNull();
 });
 
-it.each([1, 2])("probes a protocol-5 Worker at protocol 1 and handles a refused probe (min %i)", async min => {
+it.each([1, 2])("probes a protocol-5 Worker without a protocol header and handles a refused probe (min %i)", async min => {
   const ctx = await fixture();
   ctx.worker.fleet = false;
   ctx.worker.protocol = { min, max: 5 };
   expect(await syncFleet(ctx)).toEqual({ supported: false, reason: "worker_lacks_fleet" });
-  expect(ctx.worker.probes).toEqual([1]);
+  expect(ctx.worker.probes).toEqual([undefined]);
   expect(ctx.worker.calls).toEqual([]);
+});
+
+it("caches fleet discovery by origin and negotiates every authenticated request", async () => {
+  const { home, worker, server } = await fixture();
+  worker.protocol.max = 5;
+  expect(await syncFleet({ home, current })).toMatchObject({ supported: true });
+  expect(worker.protocols).toEqual([5, 5]);
+  expect(readWorkerStatus(home)[new URL(server.loopbackRegistry).origin]).toMatchObject({
+    protocolMax: 5, foldVersion: WORKER_FOLD_VERSION, capabilities: ["fleet"],
+  });
 });
 
 it("handles old Workers, offline recovery, and revocation without acting on stale policy", async () => {

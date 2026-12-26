@@ -46,6 +46,7 @@ const ENROLLMENT = "enrollment-secret";
 const MINTED_TOKEN = "stpl_minted_device_token";
 const CAPABILITIES = {
   protocol: { min: 1, max: 1 },
+  foldVersion: 2,
   maxBatchSize: 500,
   maxOpBytes: 65_536,
   maxPullLimit: 1000,

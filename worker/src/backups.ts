@@ -75,7 +75,7 @@ import { type Session, sha256 } from "./auth.js";
 import { deleteRepositoryBlobs } from "./blobs.js";
 import { entityKey } from "./cursor.js";
 import type { Env } from "./env.js";
-import { protocolForEntities } from "./envelope.js";
+import { minProtocolFor, protocolForEntities } from "./envelope.js";
 import { SyncError, json } from "./errors.js";
 import { type BackupEntity, forBackup, materializedVerb } from "./fold.js";
 import {
@@ -727,10 +727,20 @@ async function beginRestore(
    * costs nothing and the remedy — upgrade, then restore — is in the response.
    */
   if (source.protocol > protocol) {
+    // Only on refusal, name the offending kind without loading an inline backup into memory.
+    const kinds = await env.DB.prepare(
+      `SELECT DISTINCT CASE WHEN b.content = 'fold' THEN e.key ELSE json_extract(e.value, '$.entity') END AS entity
+         FROM backups b, json_each(b.state, CASE WHEN b.content = 'fold' THEN '$.kinds' ELSE '$.entities' END) e
+        WHERE b.repo_id = ?1 AND b.backup_id = ?2`,
+    ).bind(session.repoId, backupId).all<{ entity: string }>();
+    const offending = kinds.results.find(row => minProtocolFor(row.entity) === source.protocol);
     throw new SyncError(
       "protocol_unsupported",
       "this backup contains operations this request's protocol cannot read; upgrade before restoring it",
-      { min: PROTOCOL_MIN, max: PROTOCOL_MAX, requiredProtocol: source.protocol },
+      {
+        min: PROTOCOL_MIN, max: PROTOCOL_MAX, requiredProtocol: source.protocol,
+        ...(offending && { entity: offending.entity }),
+      },
     );
   }
 
