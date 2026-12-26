@@ -7,7 +7,7 @@ import { resolveDeviceId } from "./journal.js";
 import { guardedFormerHolders, renumbersAcknowledged } from "./identifier-moves.js";
 import { readStoredRepositoryId, readWorkspaceManifest } from "./repo-identity.js";
 import { StapleError } from "./types.js";
-import { hasColumn } from "./visibility.js";
+import { hasColumn, visibleSql } from "./visibility.js";
 
 type Registration = { slug: string; path: string; repositoryId: string };
 type Ticket = { id: string; identifier: string; kind: string; title: string; status: string };
@@ -74,7 +74,7 @@ export function referenceCandidate(store: { db: DatabaseSync; prefix: string; sl
   if (!prefix) return null;
   function lookup(db: DatabaseSync, row: Pick<Registration, "repositoryId" | "slug">) {
     const issue = db.prepare(`SELECT id, identifier, kind, title, status, updated_at AS updatedAt
-      FROM issues WHERE identifier = ? AND kind NOT IN ('milestone', 'idea')`).get(identifier) as
+      FROM issues WHERE identifier = ? AND kind NOT IN ('milestone', 'idea') AND ${visibleSql(db)}`).get(identifier) as
       (Ticket & { updatedAt: string }) | undefined;
     return issue ? { repositoryId: row.repositoryId, workspace: row.slug, issue } : null;
   }

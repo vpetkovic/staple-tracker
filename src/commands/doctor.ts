@@ -1213,17 +1213,18 @@ function checkVoidConflicts(dir: string, find: FindWorkspace): CheckResult {
     const open = db
       .prepare(
         `SELECT identifier, title, status, checkout_agent AS checkedOutBy, voided_by AS voidedBy, void_reason AS reason,
-                EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.entity = 'issue' AND c.entity_id = issues.id AND c.field = 'status' AND c.resolved_at IS NULL) AS contested
+                EXISTS (SELECT 1 FROM sync_conflicts c WHERE c.entity = 'issue' AND c.entity_id = issues.id AND c.field = 'status' AND c.resolved_at IS NULL) AS contested,
+                status IN (SELECT id FROM workspace_statuses WHERE category = 'cancelled') AS settled
            FROM issues WHERE ${voidConflictSql(db)} ORDER BY created_at, rowid`,
       )
-      .all() as Array<{ identifier: string; title: string; status: string; checkedOutBy: string | null; voidedBy: string | null; reason: string | null; contested: number }>;
+      .all() as Array<{ identifier: string; title: string; status: string; checkedOutBy: string | null; voidedBy: string | null; reason: string | null; contested: number; settled: number }>;
     const beneath = db
       .prepare(
         `SELECT i.identifier, i.title, i.status, p.identifier AS parent FROM issues i JOIN issues p ON p.id = i.parent_id
           WHERE i.voided_at IS NULL AND ${voidedSql(db, "p")} ORDER BY i.created_at, i.rowid`,
       )
       .all() as Array<{ identifier: string; title: string; status: string; parent: string }>;
-    const data = { dbPath: found.dbPath, open: open.map((row) => ({ ...row, contested: row.contested === 1 })), beneath };
+    const data = { dbPath: found.dbPath, open: open.map(({ settled: _settled, ...row }) => ({ ...row, contested: row.contested === 1 })), beneath };
     if (open.length + beneath.length === 0) return result(id, title, "pass", "No voided record is open, claimed or above one that is not voided.", data);
     return result(
       id,
@@ -1234,7 +1235,7 @@ function checkVoidConflicts(dir: string, find: FindWorkspace): CheckResult {
         ...open.map(
           (row) =>
             `    ${row.identifier} "${row.title}" was voided by ${row.voidedBy ?? "somebody"} (${row.reason ?? "no reason recorded"}) and is ${row.status}${row.checkedOutBy ? `, checked out by ${row.checkedOutBy}` : ""}. ` +
-            `Keep the work: staple void restore ${row.identifier} --person.${row.contested === 1 ? " Keep the void: settle its status with staple cloud conflicts." : ""}`,
+            `Keep the work: staple void restore ${row.identifier} --person.${row.contested === 1 ? " Keep the void: settle its status with staple cloud conflicts." : row.settled === 1 ? ` Keep the void: staple release ${row.identifier} --if-stale 1m.` : ""}`,
         ),
         ...beneath.map(
           (row) =>

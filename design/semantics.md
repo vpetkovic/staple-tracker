@@ -562,7 +562,8 @@ active time"*.)
 Cancelled means decided against, and stays readable as context. **Voided** means the
 record should never have existed: a person takes it, and everything under it, out of
 what agents read, in one write with a reason, and can put all of it back
-(`src/core/void-store.ts`, workspace migration 039).
+(`src/core/void-store.ts`, workspace migration 039). [What readers show](#what-readers-show)
+says what "out of what agents read" means.
 
 - **One write, one root.** Every row of the subtree gets `voided_at`, `voided_by`,
   `void_reason` and `void_root`, the id of the record that was named. Work cancelled
@@ -620,6 +621,52 @@ what agents read, in one write with a reason, and can put all of it back
 
 `issue_voided` and `retraction_restored` name the status they left the record on, so its
 timing replays exactly.
+
+### What readers show
+
+One predicate decides it, `visibleSql` in `src/core/visibility.ts`: a row is hidden when
+`voided_at` is set and it reads as voided, that is, nobody holds a claim on it and it is an
+idea or in a status of the cancelled category. Every core reader filters on it inside the query it already makes, so it
+costs no statement of its own, and none writes its own `voided_at IS NULL`.
+
+- **Always on.** It never asks whether the `retraction` experiment is on. Turning that off
+  brings nothing back.
+- **Left out of** lists and searches, the tree, graphs and boards, the inbox, attention, the
+  queue (plan, effective order, scopes) and gate checklists; of what is
+  read with another ticket: its ancestors, children, blockers, dependents, findings and origin,
+  sparked ideas, timing, plan, connections and source users, branch and pull requests; of the instructions a ticket inherits (a
+  voided ancestor is passed over, the one above it still reaches); of milestones (members,
+  progress, pace, references, criterion evidence) and runs (the scope, and the tickets a goal
+  run created, whose place under its cap comes back); of what a run says it took, stopped on or
+  is over (a list leaves the record out, a sentence says "a voided record"); of thread cards, project counts,
+  `show_about`, usage by harness, the poll fingerprint's count, and the check for work an
+  external issue already has.
+- **An open or claimed row is shown.** `voided_at` beside an open status is two devices
+  disagreeing, and somebody may be working on it. It is listed like any other and handed to
+  nobody. A claim shows it whatever its status: where the void won the status, the ticket stays
+  in sight until its holder releases it, or anyone does with `--if-stale`, which leaves the
+  status as it is.
+- **What sits under a voided record is shown.** Filed there on another device, it is not voided
+  itself. The tree, the queue's scopes, runs and a milestone's members put it under the nearest
+  ancestor shown, or at the top. It adds nothing to that ancestor's status, estimates or time.
+- **By its own ref it still reads.** `show`, `get_task`, `/api/issue` and the ticket card answer
+  for a voided record that is named, lead with the void, and offer the restore: hiding it
+  there would leave a person no way back. What they list beside it is filtered as anywhere else.
+- **`--voided` asks for them.** `ls`, `tree`, `board` and `inbox`, and `voided` on `list_tasks`,
+  list the voided records instead of the rest, whatever their status and ideas included, each
+  with who, when, why and with which record. `--all` keeps its meaning, done and cancelled
+  work, and never lists one.
+- **Feeds keep the void.** `events`, `events_since` and `/api/events` leave out what happened to
+  a voided record, all but `issue_voided`, which tells a reader that already took it in to drop
+  it. The rows stay, and a record's own timeline shows them. The hub's feed and its list of
+  links leave out what names one.
+- **Positions count what is shown.** An entry or a member left over from another device has no
+  position, a reorder does not ask for it, and removing it (or pruning the queue) still works.
+- **Older databases.** A sibling workspace opened read-only may predate `voided_at`. The
+  predicate is then true of every row: nothing there is voided.
+
+What counts rows to protect them still counts these: how many tickets hold a status or a kind,
+before one is removed.
 
 ## Revisioned documents
 
