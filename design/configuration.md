@@ -76,6 +76,7 @@ These are every registered setting today (`SETTING_DEFINITIONS`):
 | `flows.byKind` | workspace | a map of task type to flow id | `{}` | Person: `staple flow scope <flow> kind:<type> --person` |
 | `flows.floor` | workspace | a map of stage kind to gate ids | `{}` | Person: `staple settings set flows.floor <map> --person` |
 | `flows.unverifiedSessions` | workspace | `refuse`, `allow` | `refuse` | Person: `staple settings set flows.unverifiedSessions <value> --person` |
+| `flows.defaultsForNew` | workspace | a map of `roundCap`, `escalationOwner`, `merge`, `independence` | `{}` | Person: `staple settings set flows.defaultsForNew <map> --person` |
 | `flows.publishers` | workspace | a JSON list of names, empty for every person | `[]` | Person: `staple settings set flows.publishers <list> --person` |
 | `flows.agentProposals` | workspace | boolean | `true` | Person: `staple settings set flows.agentProposals <value> --person` |
 | `analytics.roles`, `analytics.roleMapping`, `analytics.scenario`, `analytics.solo`, `analytics.company` | workspace | the parts of the Analytics cost model, as JSON | the built-in cost model | the Analytics ROI page |

@@ -191,6 +191,7 @@ describe("the queue policy is the same object on every surface", () => {
       "flows.byKind = {}  (default)",
       "flows.floor = {}  (default)",
       "flows.unverifiedSessions = refuse  (default)",
+      "flows.defaultsForNew = {}  (default)",
       "flows.publishers = []  (default)",
       "flows.agentProposals = true  (default)",
       // The Analytics cost model (STA-575) is structured, so each part prints as JSON.

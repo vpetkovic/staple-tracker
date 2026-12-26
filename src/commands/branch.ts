@@ -72,15 +72,7 @@ export async function runBranchCommand(rest: string[]): Promise<void> {
   }
   let discovery: BranchAnswer["discovery"] = null;
   if (values.discover) {
-    const opened = new Map<string, WorkspaceStore>();
-    const workspaces = () => {
-      try {
-        return hubWorkspaces((slug) => opened.get(slug) ?? opened.set(slug, slug === store.slug ? store : resolveWorkspace({ ws: slug }).store).get(slug)!);
-      } catch {
-        return [{ slug: store.slug, store }];
-      }
-    };
-    const { linked, refreshed, failures, note } = await new IntegrationOperations(store, { workspaces }).discover({ ref, actor });
+    const { linked, refreshed, failures, note } = await integrationsOf(store).discover({ ref, actor });
     discovery = { linked, refreshed, failures, note };
   }
   const issue = store.getIssue(ref);
@@ -93,6 +85,19 @@ export async function runBranchCommand(rest: string[]): Promise<void> {
   };
   if (values.json) return console.log(JSON.stringify(answer));
   console.log(branchText(answer, store.categoryOf(issue.status)));
+}
+
+/** The integrations of a store a command opened, with every workspace of the hub in reach. */
+export function integrationsOf(store: WorkspaceStore): IntegrationOperations {
+  const opened = new Map([[store.slug, store]]);
+  const workspaces = () => {
+    try {
+      return hubWorkspaces((slug) => opened.get(slug) ?? opened.set(slug, resolveWorkspace({ ws: slug }).store).get(slug)!);
+    } catch {
+      return [{ slug: store.slug, store }];
+    }
+  };
+  return new IntegrationOperations(store, { workspaces });
 }
 
 /** The answer as the terminal prints it. */

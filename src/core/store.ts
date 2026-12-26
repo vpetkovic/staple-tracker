@@ -132,7 +132,7 @@ import { assertFloor } from "./flow-floor.js";
 import { assertFlowPointers, writeFlowsByKind } from "./flow-resolution.js";
 import type { GateFloor } from "./flows/validate.js";
 import type { SessionStamp } from "./session-identity.js";
-import { flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type TicketFlowRead } from "./ticket-flow.js";
+import { capBlock, capWords, flowDecidesRefusal, flowsBelow, noteClaim, noteReclaim, noteRelease, noteStatusWrite, onFlow, personStageWords, readTicketFlow, watchFlow, watchFlows, watchStart, type FlowChanged, type FlowChangedTicket, type StatusWriter, type TicketFlowRead } from "./ticket-flow.js";
 import { MilestoneStore, assertRekindAllowed } from "./milestone-store.js";
 import { criteriaMarks, type CriteriaCheck } from "./criterion-marks.js";
 import type { CriterionMarkMoves } from "./milestone-goal.js";
@@ -347,6 +347,8 @@ export interface PlanInternal {
   id?: string;
   /** The status an outcome of the ticket's flow leads to: the outcome writes its own line of history. */
   flowOutcome?: boolean;
+  /** Whose status write this is, for the ticket's history on its flow (`flow-guard.ts`). */
+  writer?: StatusWriter;
 }
 
 /** What an update did to the criteria, when it named them, and to the marks on them (`followCriterionMarks`). */
@@ -4723,6 +4725,8 @@ export class WorkspaceStore {
     if (ancestor.pickup_hold || this.categoryOf(ancestor.status) === "gated") return false;
     // Nor is a voided one: nothing under it is its work until a person restores it.
     if (ancestor.voided_at) return false;
+    // A ticket on a flow finishes, and goes on, by its own outcomes (`flow-outcomes.ts`).
+    if (onFlow(this, ancestor)) return false;
 
     const inputs = this.derivationInputs(ancestor);
     let target = this.isHorizon(ancestor.id) ? this.deriveHorizonStatus(ancestor.id, inputs) : this.deriveStatusFromChildren(inputs);
@@ -5461,6 +5465,7 @@ export class WorkspaceStore {
     return this.journaled(() => {
       const row = this.requireTarget(ref);
       if (this.isPlanIssue(row.kind)) throw planKindRefusal(row, "gated");
+      if (onFlow(this, row)) throw flowDecidesRefusal(row);
       if (this.isResolvedStatus(row.status)) {
         throw new StapleError(
           "conflict",
@@ -5571,7 +5576,6 @@ export class WorkspaceStore {
       });
       // Parked by a gate: the claim is cleared, which ends a checked-out parent's attempt.
       this.attempts().statusMoved(row, this.factsOf(row), this.categoryOf(row.status), "gated", actor ?? null);
-      noteStatusWrite(this, row, parkedStatus, actor ?? null);
       if (opts.comment) {
         this.insertComment(row.id, actor ?? "unknown", actor ? "agent" : "system", opts.comment);
       }
@@ -5625,6 +5629,7 @@ export class WorkspaceStore {
       const row = this.requireTarget(ref);
       assertExpectedGate(row, opts.expectGateState, opts.expectGateRequestedAt);
       if (!isActiveGate(row.gate_state)) {
+        if (onFlow(this, row)) throw flowDecidesRefusal(row);
         throw new StapleError(
           "conflict",
           row.gate_state === "approved"
@@ -5680,7 +5685,8 @@ export class WorkspaceStore {
           .run(now, ...(descendants as never[]));
       }
 
-      const derived = this.deriveStatusFromChildren(this.derivationInputs(row));
+      // One gated before it was put on a flow opens to be worked: its children do not finish it.
+      const derived = onFlow(this, row) ? null : this.deriveStatusFromChildren(this.derivationInputs(row));
       /**
        * WHERE AN APPROVED PARENT LANDS.
        *
@@ -5812,6 +5818,7 @@ export class WorkspaceStore {
       const row = this.requireTarget(ref);
       assertExpectedGate(row, opts.expectGateState, opts.expectGateRequestedAt);
       if (!isActiveGate(row.gate_state)) {
+        if (onFlow(this, row)) throw flowDecidesRefusal(row);
         throw new StapleError(
           "conflict",
           `${row.identifier} has no gate awaiting a decision. Park it first with \`staple gate ${row.identifier} --owner <who>\`.`,
@@ -6282,7 +6289,7 @@ export class WorkspaceStore {
           payload: { identifier: row.identifier, from: row.status, to: patch.status },
         });
         this.attempts().statusMoved(updated, this.factsOf(row), categoryBefore, categoryAfter, actor ?? null, attempt);
-        if (!start!(row.id, actor ?? null) && !internal.flowOutcome) noteStatusWrite(this, row, patch.status!, actor ?? null);
+        if (!start!(row.id, actor ?? null) && !internal.flowOutcome) noteStatusWrite(this, row, patch.status!, actor ?? null, internal.writer);
         // Work started by a status move pins its sources as a checkout does (`source-verdicts.ts`).
         if (categoryAfter === "active" && categoryBefore !== "active") {
           pinAtCheckout(this, row.id, actor ?? updated.assignee ?? "staple", now);
@@ -8478,6 +8485,10 @@ export class WorkspaceStore {
         const { overlapWarnings } = overlapFeedback(this, issue.id);
         return { ...issue, ...pickupFeedback(issue.identifier, coordination?.speculative, overlapWarnings ?? [], undefined, reviewBrief(this, issue)) };
       }
+      const capped = capBlock(this, row);
+      if (capped) throw new StapleError("gated", `${capWords(row.identifier, capped)}. Pick a different task.`, { currentStatus: row.status, waitsOn: capped.waitsOn });
+      const waits = personStageWords(this, row);
+      if (waits) throw new StapleError("gated", `${waits} Pick a different task.`, { currentStatus: row.status });
       /**
        * A milestone is a container, a plan's horizon included: the queue expands it to its open
        * work and never hands it out, so a claim on one is a claim on nothing. After the re-claim

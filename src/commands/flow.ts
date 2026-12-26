@@ -21,6 +21,7 @@ import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
 import { readStdinToEnd } from "../onboarding/prompts.js";
+import { FLOW_OUTCOME_HELP, FLOW_OUTCOME_VERBS, isFlowOutcomeVerb, runFlowOutcomeCommand } from "./flow-outcome.js";
 import { FLOW_RECORD_HELP, FLOW_RECORD_VERBS, isFlowRecordVerb, runFlowRecordCommand } from "./flow-records.js";
 import { writer } from "./plan.js";
 
@@ -75,6 +76,9 @@ staple flow move <ref[@N]> --to-version V [--stage S] [--flow F]
 
   --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.
 
+On a ticket that is on a flow:
+${FLOW_OUTCOME_HELP}
+
 On any ticket, whether or not it follows a flow:
 ${FLOW_RECORD_HELP}`;
 
@@ -85,6 +89,7 @@ const SECOND: Partial<Record<Subcommand, "version" | "proposal" | "scope">> = { 
 
 export async function runFlowCommand(rest: string[]): Promise<void> {
   const [first = "", ...args] = rest;
+  if (isFlowOutcomeVerb(first)) return runFlowOutcomeCommand(first, args);
   if (isFlowRecordVerb(first)) return runFlowRecordCommand(first, args);
   const { values, positionals } = parseArgs({
     args: rest,
@@ -100,7 +105,7 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
   const [sub = "list", named, second, third, extra] = positionals;
   if (values.help || sub === "help") return console.log(FLOW_HELP);
   const command = SUBCOMMANDS.find((name) => name === sub);
-  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${[...SUBCOMMANDS, ...FLOW_RECORD_VERBS].join(", ")} (staple flow --help)`);
+  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${[...SUBCOMMANDS, ...FLOW_OUTCOME_VERBS, ...FLOW_RECORD_VERBS].join(", ")} (staple flow --help)`);
   const words = command === "list" ? 1 : command === "diff" ? 4 : SECOND[command] ? 3 : 2;
   if (extra !== undefined || positionals.length > words) throw new StapleError("validation", `staple flow ${command} takes fewer words (staple flow --help).`);
   if (command !== "list" && !named) throw new StapleError("validation", command === "move" || command === "gates" ? `staple flow ${command} needs a ticket.` : `staple flow ${command} needs a flow. \`staple flow list\` prints them.`);
@@ -282,8 +287,8 @@ function printResolution(resolution: Resolution): void {
   if (flow.stored !== null && flow.name !== null) printStages(flow.stored);
   if (!("history" in resolution)) return;
   console.log("  history:");
-  for (const { at, kind, stage, toStage, round, actor } of resolution.history) {
-    console.log(`    ${at.slice(0, 16).replace("T", " ")}  ${kind} · ${stage}${toStage && toStage !== stage ? ` -> ${toStage}` : ""} · round ${round} · ${actor}`);
+  for (const { at, kind, outcome, stage, toStage, round, actor, note } of resolution.history) {
+    console.log(`    ${at.slice(0, 16).replace("T", " ")}  ${kind}${outcome ? ` · ${outcome}` : ""} · ${stage}${toStage && toStage !== stage ? ` -> ${toStage}` : ""} · round ${round} · ${actor}${note ? ` · ${note.replace(/\s+/g, " ")}` : ""}`);
   }
 }
 

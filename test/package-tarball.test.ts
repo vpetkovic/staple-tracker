@@ -481,7 +481,8 @@ describe("the installed binary, run from outside this repository", () => {
     // Taking a document back added revert_document, retract_document and restore_document (128).
     // Agent flows added flow_read and flow_write (130).
     // Reviews, checks and findings added record_flow_evidence (131).
-      expect(tools).toHaveLength(131);
+    // Recording what came of a stage added record_flow_outcome (132).
+      expect(tools).toHaveLength(132);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

@@ -31,6 +31,9 @@
  *   exit 0, still held       failed: the session ended without handing the ticket on
  *   exit 0, no review        failed, `no_review`: the brief's review comment is missing
  *   exit 0, no checkpoint    failed, `no_worklog`: no complete worklog from this session
+ *   exit 0, on a flow        the two above are not asked: the flow's gates were, as the
+ *                            outcome that handed it on was recorded (`flow-guard.ts`). One
+ *                            handed on by a status past its flow is failed, `past_flow`
  *   exit 0, handed on        nothing stated: the tracker reads the ended attempt or the
  *                            status (review or done is done) and records it
  *   master or main moved     failed, `touched_main_line: …`, and the run is stopped
@@ -73,6 +76,7 @@ import { closeSync, existsSync, openSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { reviewedSince } from "./flow-evidence.js";
+import { flowSettles } from "./flow-guard.js";
 import { mainLineGuardGap, mainLineMoves, mainLineSnapshot } from "./main-line-guard.js";
 import { acquireDriverLock, clearDriver, ensureRunDirectory, groupAlive, readDriver, writeDriver, type DriverRecord } from "./run-attachment.js";
 import { buildBrief, type DriveFinish } from "./run-brief.js";
@@ -494,9 +498,12 @@ function outcomeOf(
     return { outcome: "failed", reason: `session exited ${result.exitCode ?? `on ${result.signal ?? "a signal"}`}` };
   }
   const issue = store.getIssue(ref);
+  const flow = flowSettles(store, issue.id, actor, sessionStartedAt);
   if (issue.checkoutAgent === actor && store.isActiveStatus(issue.status)) {
-    return { outcome: "failed", reason: `session exited 0 but left ${ref} ${issue.status} and still held` };
+    return { outcome: "failed", reason: `session exited 0 but left ${ref} ${issue.status} and still held${flow === null ? "" : `. Its flow goes on by an outcome: ${flow.record.trim().replaceAll(/\n\s*/g, "; ")}`}` };
   }
+  // Handed on by an outcome of its flow, whose gates asked for the review and the worklog it wants.
+  if (flow !== null) return flow.past === null ? {} : { outcome: "failed", reason: `past_flow: ${flow.past}` };
   /**
    * The brief's review step is checked before the checkpoint: a session that
    * handed its ticket on without recording its review (`review: ...`) did not finish the
