@@ -6,7 +6,7 @@
  * the pictures to share, the theme, and what is hidden. Everything drawn comes from one report,
  * read by `use-wrapped.ts` and turned into chapters once (`chapters.ts`).
  */
-import { BellRing, CalendarDays, Check, ChevronDown, CircleDollarSign, Copy, Download, Ellipsis, EyeOff, Share } from "lucide-react";
+import { CalendarDays, Check, ChevronDown, CircleDollarSign, Copy, Download, Ellipsis, EyeOff, Share } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { EmptyState, EmptyStateAction, LoadingState, ProblemState } from "@/components/plain/States";
 import { Button } from "@/components/ui/button";
@@ -14,9 +14,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadio
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SEGMENT, SEGMENT_IDLE, SEGMENT_PRESSED, SEGMENT_TRACK } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
-import { navigateTo, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
-import { dismissPromo, previewPromo, usePromoSeen, useWrappedPromo } from "@/lib/wrapped-promo";
+import { usePromoSeen } from "@/lib/wrapped-promo";
 import type { Known, Show, WrappedPlace } from "./address";
 import { buildChapters, editionTitle, SHOW_ALL, type Hiding } from "./chapters";
 import { themeOf, useCustomThemes } from "./custom-themes";
@@ -82,8 +81,8 @@ export function WrappedFilters({ known, place, onChange, compact }: { known: Kno
 const editionName = (place: WrappedPlace): string => (place.edition === "workspace" ? place.workspace : place.edition === "ai" ? "Your year in AI" : "All workspaces");
 
 /** A toolbar button that is its icon until there is room for its words. */
-const FOLDED = "max-[1500px]:w-8 max-[1500px]:px-0";
-const FOLDED_WORDS = "max-[1500px]:sr-only";
+const FOLDED = "max-[1600px]:w-8 max-[1600px]:px-0";
+const FOLDED_WORDS = "max-[1600px]:sr-only";
 
 const SHOWS: readonly { id: Show; label: string }[] = [
   { id: "story", label: "Story" },
@@ -157,7 +156,7 @@ function WrappedYear({ report, place, onChange, compact, hide, onHide: setHide }
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" data-wrapped={place.show}>
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b px-gutter max-md:justify-between" data-wrapped-toolbar>
+      <div className="flex h-11 shrink-0 items-center gap-2 overflow-x-clip border-b px-gutter max-md:justify-between" data-wrapped-toolbar>
         <div role="group" aria-label="How to see it" className={SEGMENT_TRACK}>
           {SHOWS.map((show) => (
             <button key={show.id} type="button" aria-pressed={place.show === show.id} data-wrapped-show={show.id} onClick={() => onChange({ show: show.id })} className={cn(SEGMENT, "cursor-pointer", place.show === show.id ? SEGMENT_PRESSED : SEGMENT_IDLE)}>
@@ -168,8 +167,10 @@ function WrappedYear({ report, place, onChange, compact, hide, onHide: setHide }
         <ThemeSwitch value={theme} onChange={(id) => onChange({ theme: id })} compact={compact} poster={poster} />
         <div className="flex shrink-0 items-center gap-1 md:ml-auto">
           <span role="status" className="sr-only">{pictures.said ?? ""}</span>
-          {report.sample ? <span className="px-1 text-label whitespace-nowrap text-muted-foreground max-[1500px]:hidden" title="These figures are invented, to judge the design.">Sample figures</span> : null}
-          {compact ? null : (
+          {report.sample ? <span className="px-1 text-label whitespace-nowrap text-muted-foreground max-[1600px]:hidden" title="These figures are invented, to judge the design.">Sample figures</span> : null}
+          {compact ? (
+            <MoreMenu hide={hide} onHide={setHide} pictures={pictures} sample={report.sample} />
+          ) : (
             <>
               <Button variant="ghost" size="sm" aria-pressed={hide.names} title="Workspaces become letters, titles become ticket numbers" className={cn(FOLDED, hide.names && "bg-surface-active")} onClick={() => setHide({ ...hide, names: !hide.names })} data-wrapped-redact="">
                 <EyeOff aria-hidden />
@@ -184,7 +185,6 @@ function WrappedYear({ report, place, onChange, compact, hide, onHide: setHide }
               <Button variant="ghost" size="icon" aria-label="Save the poster as a PNG" title="Save the poster as a PNG" onClick={() => pictures.save("poster")} data-wrapped-save=""><Download aria-hidden /></Button>
             </>
           )}
-          <MoreMenu year={report.year} compact={compact} hide={hide} onHide={setHide} pictures={pictures} sample={report.sample} />
         </div>
       </div>
       {place.show === "story" ? (
@@ -204,41 +204,22 @@ function WrappedYear({ report, place, onChange, compact, hide, onHide: setHide }
   );
 }
 
-/** The year-end cue, and on a phone everything the strip has no room for. */
-function MoreMenu({ year, compact, hide, onHide, pictures, sample }: { year: number; compact: boolean; hide: Hiding; onHide: (next: Hiding) => void; pictures: Pictures; sample: boolean }) {
-  const session = useSession();
-  const promo = useWrappedPromo();
+/** On a phone, everything the strip has no room for. */
+function MoreMenu({ hide, onHide, pictures, sample }: { hide: Hiding; onHide: (next: Hiding) => void; pictures: Pictures; sample: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        {compact ? (
-          <button type="button" aria-label="More" className="focus-ring relative inline-flex size-8 min-h-0 items-center justify-center rounded-md hover:bg-surface-hover before:absolute before:-inset-1.5 before:content-['']" data-wrapped-more=""><Ellipsis aria-hidden className="size-[18px]" /></button>
-        ) : (
-          <Button variant="ghost" size="sm" className={FOLDED} title="Preview the year-end cue in the Inbox and the rail" onClick={() => promo ?? previewPromo(year)} data-wrapped-cue="">
-            <BellRing aria-hidden />
-            <span className={FOLDED_WORDS}>Year-end cue</span>
-          </Button>
-        )}
+        <button type="button" aria-label="More" className="focus-ring relative inline-flex size-8 min-h-0 items-center justify-center rounded-md hover:bg-surface-hover before:absolute before:-inset-1.5 before:content-['']" data-wrapped-more=""><Ellipsis aria-hidden className="size-[18px]" /></button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80 p-3">
-        {compact ? (
-          <div className="mb-3 border-b pb-3">
-            <div className="grid grid-cols-2 gap-2">
-              {pictures.canShare ? <Button size="sm" className="w-press col-span-2" onPointerDown={() => pictures.prepare("poster")} onClick={() => pictures.share("poster")} data-wrapped-share=""><Share aria-hidden />Share the poster</Button> : null}
-              <Button size="sm" variant={pictures.canShare ? "outline" : "default"} className="w-press" onClick={() => pictures.save("poster")}><Download aria-hidden />Save PNG</Button>
-              <Button size="sm" variant="outline" className="w-press" onClick={pictures.copy}><Copy aria-hidden />{pictures.copied ? "Copied" : "Copy Markdown"}</Button>
-            </div>
-            <div className="mt-2"><HideSwitches hide={hide} onHide={onHide} /></div>
-            {sample ? <p className="m-0 text-label text-muted-foreground">Sample figures, invented to judge the design.</p> : null}
-          </div>
-        ) : null}
-        <p className="m-0 flex items-center gap-1.5 text-body font-medium"><BellRing aria-hidden className="size-4 text-text-tertiary" />Year-end cue</p>
-        <p className="mt-1 mb-3 text-label text-muted-foreground">{promo ? `Showing for ${promo.year}: a card in the Inbox and a row ${compact ? "in More" : "at the foot of the rail"}.` : "Mentions the year in review in the Inbox and on the rail, at the end of the year."}</p>
-        <div className="flex gap-2">
-          <Button size="sm" className="w-press" onClick={() => { previewPromo(year); setOpen(false); navigateTo(session, "attention"); }} data-wrapped-cue-open="">{promo ? "See it in the Inbox" : "Preview in the Inbox"}</Button>
-          {promo ? <Button size="sm" variant="outline" className="w-press" onClick={dismissPromo}>Turn off</Button> : null}
+        <div className="grid grid-cols-2 gap-2">
+          {pictures.canShare ? <Button size="sm" className="w-press col-span-2" onPointerDown={() => pictures.prepare("poster")} onClick={() => pictures.share("poster")} data-wrapped-share=""><Share aria-hidden />Share the poster</Button> : null}
+          <Button size="sm" variant={pictures.canShare ? "outline" : "default"} className="w-press" onClick={() => pictures.save("poster")}><Download aria-hidden />Save PNG</Button>
+          <Button size="sm" variant="outline" className="w-press" onClick={pictures.copy}><Copy aria-hidden />{pictures.copied ? "Copied" : "Copy Markdown"}</Button>
         </div>
+        <div className="mt-2"><HideSwitches hide={hide} onHide={onHide} /></div>
+        {sample ? <p className="mt-2 mb-0 text-label text-muted-foreground">Sample figures, invented to judge the design.</p> : null}
       </PopoverContent>
     </Popover>
   );

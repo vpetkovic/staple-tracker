@@ -70,7 +70,7 @@ function ThemeMaker({ value, recipe, full, onChange, compact, poster }: { value:
         {compact ? (
           <button type="button" aria-label="Make a theme" className="focus-ring relative inline-flex size-8 min-h-0 shrink-0 items-center justify-center rounded-md hover:bg-surface-hover before:absolute before:-inset-1.5 before:content-['']" data-wrapped-make=""><Palette aria-hidden className="size-[18px]" /></button>
         ) : (
-          <Button variant="ghost" size="sm" className="shrink-0 px-2 max-[1500px]:w-8 max-[1500px]:px-0" title="Make a theme" aria-label="Make a theme" data-wrapped-make=""><Palette aria-hidden /><span className="max-[1500px]:sr-only">Make a theme</span></Button>
+          <Button variant="ghost" size="sm" className="shrink-0 px-2 max-[1600px]:w-8 max-[1600px]:px-0" title="Make a theme" aria-label="Make a theme" data-wrapped-make=""><Palette aria-hidden /><span className="max-[1600px]:sr-only">Make a theme</span></Button>
         )}
       </PopoverTrigger>
       <PopoverContent align={compact ? "end" : "start"} collisionPadding={8} className="w-[21rem] max-w-[calc(100vw-1rem)] p-3" data-wrapped-maker={recipe ? "edit" : "new"}>
