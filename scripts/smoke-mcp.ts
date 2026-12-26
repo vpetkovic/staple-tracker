@@ -122,8 +122,9 @@ try {
   // Taking back a mistaken comment adds retract_comment and the app-only restore_comment: 122.
   // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
-  // Reviews, checks and findings add record_flow_evidence: 129.
-  assert(tools.tools.length === 129, `tools/list exposes ${tools.tools.length} tools`);
+  // Agent flows added flow_read and flow_write: 130.
+  // Reviews, checks and findings add record_flow_evidence: 131.
+  assert(tools.tools.length === 131, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -132,7 +133,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 47 &&
+    readOnly.length === 48 &&
       [
         "integration_read",
         "inbox",
@@ -208,8 +209,10 @@ try {
         "check_flow_gate",
         // What voiding a mistake would take; only the person's click voids.
         "void_issue",
+        // Agent flows: every read of them.
+        "flow_read",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 47 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 48 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1023,7 +1026,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 129,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 131,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1075,8 +1078,9 @@ try {
   // retract_comment and restore_comment take back one workspace's comment, 110.
   // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
   // Taking a document back adds revert_document, retract_document and restore_document, 116.
-  // Reviews, checks and findings add record_flow_evidence, 117.
-  assert(wsTargetable.length === 117, `117 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // The two flow tools read and write one workspace's flows, 118.
+  // Reviews, checks and findings add record_flow_evidence, 119.
+  assert(wsTargetable.length === 119, `119 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1316,6 +1320,7 @@ try {
         // Dismissing a row on the attention list records an attention_dismissed event with actor.
         "dismiss_attention",
         "enqueue_task",
+        "flow_write",
         "gate_task",
         // Importing an idea from a file names who imported it, on the idea and its attached file.
         "import_idea",

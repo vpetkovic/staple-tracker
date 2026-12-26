@@ -4,7 +4,7 @@ import { foldLog } from "../src/fold.js";
 import { FLOW_FOLDED, FLOW_OPS, FLOW_TICKET } from "./flow-fixture.js";
 import { REPO, call, envelope, expectError, jsonOf, pushOps, seedRepo } from "./helpers.js";
 
-const ENTITIES = ["flow", "flowVersion", "flowProposal", "flowStage", "flowRecord"] as const;
+const ENTITIES = ["flow", "flowVersion", "flowPublication", "flowProposal", "flowStage", "flowRecord"] as const;
 
 let token: string;
 beforeEach(async () => { token = await seedRepo(); });

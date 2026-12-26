@@ -77,8 +77,7 @@ describe("staple flow", () => {
   it("refuses with exit 2 what is missing or wrong, 3 what does not exist, and writes nothing", async () => {
     const ref = await newRef("Refusals");
     const refused: Array<[string[], number, RegExp]> = [
-      [["flow"], 2, /needs a subcommand/],
-      [["flow", "approve", ref], 2, /Unknown subcommand "approve"/],
+      [["flow", "approve", ref], 2, /Unknown flow subcommand "approve".*publish.*review, evidence, finding/],
       [["flow", "review"], 2, /needs an issue reference/],
       [["flow", "review", ref, "--verdict", "pass"], 2, /needs --reviewer, --findings/],
       [["flow", "review", ref, "--verdict", "fine", "--reviewer", "x", "--findings", "0"], 2, /one of pass, changes/],
@@ -103,10 +102,12 @@ describe("staple flow", () => {
   });
 
   it("is in staple flow --help and staple help", async () => {
-    for (const args of [["flow", "--help"], ["help"]]) {
+    for (const args of [["flow", "--help"], ["flow", "review", "--help"], ["help"]]) {
       const { stdout } = await run(args);
       for (const verb of ["review", "evidence", "finding"]) expect(stdout).toContain(`flow ${verb} <ref>`);
     }
+    // One command: these verbs beside the ones that keep the flows themselves.
+    expect((await cli(["flow", "list"])).flows).toBeInstanceOf(Array);
   });
 });
 

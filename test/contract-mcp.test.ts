@@ -347,8 +347,9 @@ describe("tool inventory", () => {
   // Taking back a mistaken comment added retract_comment and the app-only restore_comment: 120 -> 122.
   // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view: 122 -> 125.
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 125 -> 128.
-  // Reviews, checks and findings added record_flow_evidence: 128 -> 129.
-  it("exposes exactly these 129 tools with these annotations and output schemas", async () => {
+  // Agent flows added flow_read and flow_write: 128 -> 130.
+  // Reviews, checks and findings added record_flow_evidence: 130 -> 131.
+  it("exposes exactly these 131 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -1360,6 +1361,8 @@ describe("tool inventory", () => {
         annotations: { title: "Answer a question (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
         hasOutputSchema: false,
       },
+      { name: "flow_read", annotations: { title: "Read flows", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "flow_write", annotations: { title: "Change flows", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
     ]);
   });
 
@@ -1441,6 +1444,8 @@ describe("tool inventory", () => {
       "thread_snapshot",
       // MCP Apps: the In this thread card reads the same page as thread_snapshot.
       "show_thread",
+      // Agent flows: every read of them.
+      "flow_read",
     ]);
   });
 
@@ -2396,6 +2401,9 @@ describe("tool response shapes (31/31)", () => {
       // `Equals<>` proof that the zod schema cannot drift from the type. No tool
       // was added: the count above is 46 before and after.
       "cloud_status",
+      // Agent flows are pinned in test/flow-surfaces.test.ts, against the CLI and HTTP projections.
+      "flow_read",
+      "flow_write",
       // The conflict lane's two are pinned in test/conflict-surfaces.test.ts,
       // against the CLI and HTTP projections of the same record — including that
       // no surface will resolve without an explicit choice.

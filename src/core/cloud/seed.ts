@@ -207,6 +207,7 @@ const NOUNS: Record<string, [string, string]> = {
   verdict: ["source verdict", "source verdicts"],
   flow: ["flow", "flows"],
   flowVersion: ["flow version", "flow versions"],
+  flowPublication: ["flow publication", "flow publications"],
   flowProposal: ["flow proposal", "flow proposals"],
   flowStage: ["stage entry", "stage entries"],
   flowRecord: ["flow record", "flow records"],

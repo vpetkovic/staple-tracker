@@ -1258,6 +1258,12 @@ Workspace
               turn an experiment on or off, or back to its default, in its own
               store (a workspace's synced settings, or this computer's
               config.json); a person's decision only, agents read experiments
+  flow [list|show|versions|diff] ...    the process agents follow on a ticket: every flow,
+              one of them, or the one a ticket follows (staple flow --help)
+  flow duplicate|draft|discard|propose <flow> ...
+              write a draft, or propose a version for a person to publish
+  flow publish|restore|adopt|dismiss|scope|remove <flow> ... --person
+              what agents follow is a person's to decide
 
 Cloud (optional, off until you turn it on — see staple cloud --help)
   cloud [status] [--refresh]            this machine's relationship to a sync service.
@@ -1842,7 +1848,7 @@ Exit codes: 0 ok · 1 unknown · 2 validation · 3 not_found · 4 conflict
             22 feature_off (a Labs experiment is off — a person turns it on, detail.enable)`;
 
 /** Commands whose own module answers `--help` / `-h` with a page of its own. */
-const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","catchup","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "forecast", "labs", "queue", "run", "timing"]);
+const OWN_HELP: ReadonlySet<string> = new Set(["integrations","branch","catchup","checkpoint","attempt", "attempts", "budget", "calibrate", "cloud", "compare", "flow", "forecast", "labs", "queue", "run", "timing"]);
 
 /**
  * `staple <command> --help` for a command with no page of its own: its entries in HELP (every
@@ -3636,14 +3642,6 @@ async function main() {
       return runIntegrationsCommand(rest);
     }
 
-    /** `staple flow` — a ticket's reviews, checks and findings (src/commands/flow-records.ts). */
-    case "flow": {
-      const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
-      const [verb = "", ...args] = rest;
-      if (isFlowRecordVerb(verb)) return runFlowRecordCommand(verb, args);
-      throw new StapleError("validation", `${verb === "" || verb.startsWith("-") ? "staple flow needs a subcommand" : `Unknown subcommand "${verb}"`}. Use: review, evidence, finding. See staple flow --help.`);
-    }
-
     case "branch": {
       const { runBranchCommand, branchText } = await import("./commands/branch.js");
       if (asksForHelp(rest)) return runBranchCommand(rest);
@@ -4234,6 +4232,13 @@ async function main() {
     case "labs": {
       const { runLabsCommand } = await import("./commands/labs.js");
       runLabsCommand(rest);
+      break;
+    }
+
+    /** `staple flow`: flows, their drafts, versions and proposals (src/commands/flow.ts). */
+    case "flow": {
+      const { runFlowCommand } = await import("./commands/flow.js");
+      runFlowCommand(rest);
       break;
     }
 

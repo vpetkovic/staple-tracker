@@ -55,12 +55,13 @@ function refusal(call: () => unknown): StapleError {
 }
 
 describe("the registry", () => {
-  it("reserves every generated Labs setting and the five follow-up settings for people", () => {
+  it("reserves every generated Labs setting, the follow-up settings and the flow settings for people", () => {
     const labs = SETTING_DEFINITIONS.filter((definition) => definition.key.startsWith("labs."));
     expect(labs.map((definition) => definition.key)).toEqual(expect.arrayContaining([KEY, BASE, DEPENDENT]));
     for (const definition of labs) expect(definition.personOnly, definition.key).toBe(true);
     expect(SETTING_DEFINITIONS.filter((definition) => definition.personOnly && !definition.key.startsWith("labs.")).map((d) => d.key)).toEqual([
       "queue.followUps", "queue.followUpRuns", "queue.followUpRunCap", "queue.followUpUrgentAttention", "queue.followUpStaleDays",
+      "flows.default", "flows.byKind", "flows.publishers", "flows.agentProposals",
     ]);
   });
 
