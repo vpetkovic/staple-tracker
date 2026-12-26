@@ -189,6 +189,8 @@ describe("the queue policy is the same object on every surface", () => {
       "queue.followUpStaleDays = 14  (default)",
       "flows.default = staple-default  (default)",
       "flows.byKind = {}  (default)",
+      "flows.floor = {}  (default)",
+      "flows.unverifiedSessions = refuse  (default)",
       "flows.publishers = []  (default)",
       "flows.agentProposals = true  (default)",
       // The Analytics cost model (STA-575) is structured, so each part prints as JSON.

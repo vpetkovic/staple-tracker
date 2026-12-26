@@ -24,6 +24,7 @@ import { type InstructionChange, type RunInstruction, renderInstructions, runIns
 import { type ContinueAnswer, type Run, type RunGoalReport, type RunStatus, RUN_TICKET_OUTCOMES, type RunTicketOutcome, scopeLabel } from "../core/run-store.js";
 import { shownRun } from "../core/run-references.js";
 import { resolveWorkspace } from "../core/workspace.js";
+import { sessionStamp } from "../core/session-identity.js";
 import { StapleError } from "../core/types.js";
 
 const USAGE = "Use: start, status, stop, pause, resume, continue, drive, hook (staple run --help)";
@@ -341,6 +342,7 @@ export function runRunCommand(rest: string[]): void {
       run: values.run ?? null,
       outcome: outcome as RunTicketOutcome | undefined,
       reason: values.reason ?? null,
+      stamp: () => sessionStamp(),
     });
     if (values.json) return console.log(JSON.stringify(answer));
     return printAnswer(answer);

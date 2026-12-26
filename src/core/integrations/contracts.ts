@@ -83,8 +83,10 @@ export interface PullRequestDetails {
   headSha: string;
   /** When the pull request was opened; null when the provider did not say. */
   createdAt?: string | null;
-  /** Null for a merged or closed pull request, for a head commit with no checks, and when the checks could not be read. */
+  /** Null for a pull request closed without merging, for a head commit with no checks, and when the checks could not be read. */
   checks: PullRequestChecks | null;
+  /** Why `checks` is null, when they were asked for: the head has none, or this connection may not read them. */
+  noChecks?: "none" | "unreadable";
 }
 
 export interface ExternalContainer {

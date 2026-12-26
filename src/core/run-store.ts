@@ -116,6 +116,7 @@ import { GOAL_CHILD_CAP_DEFAULT, type GoalCounts, RUN_ORIGIN_KIND } from "./mile
 import { MILESTONE_KIND, goalRunGateRequester, isGoalRunGate } from "./milestones.js";
 import { RUN_MODES, isRunMode } from "./plan-lifecycle-table.js";
 import { databaseFile, type DriverAttachment, readDriver } from "./run-attachment.js";
+import type { SessionStamp } from "./session-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { normalizeInstant, parseRelativeSeconds } from "./telemetry/formats.js";
 import { readBudget, type BudgetView } from "./telemetry/read-budget.js";
@@ -781,6 +782,8 @@ export interface ContinueInput {
   /** The previous ticket's outcome, when the caller knows it. */
   outcome?: RunTicketOutcome;
   reason?: string | null;
+  /** What the program asking says of its session, when the ticket it takes is for itself. A driver takes it for a session it has yet to start. */
+  stamp?: () => SessionStamp;
 }
 
 /** Reads this machine's budget; injected by tests, `readBudget` over the staple home otherwise. */
@@ -1822,7 +1825,7 @@ export class RunStore {
         }
         let issue;
         try {
-          issue = this.store.checkoutIssue(pick.issueId, run.actor);
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { stamp: input.stamp });
         } catch (error) {
           if (!(error instanceof StapleError) || error.code !== "out_of_order") throw error;
           if (run.override === null) {
@@ -1844,7 +1847,7 @@ export class RunStore {
             };
           }
           // The refused checkout wrote nothing (its savepoint rolled back): take it again, on the record.
-          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override });
+          issue = this.store.checkoutIssue(pick.issueId, run.actor, undefined, { overrideReason: run.override, stamp: input.stamp });
           why = `${why} It steps over the plan by this run's override: ${run.override}`;
         }
         if (this.writeTaken(row, issue.id, issue.identifier) && drain) {

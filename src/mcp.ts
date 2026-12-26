@@ -102,7 +102,8 @@ import type { CrossBlockerState } from "./core/hub.js";
 import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
 import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
-import { attachHolderSession } from "./core/session-identity.js";
+import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
+import { evaluateStageGates } from "./core/stage-gates.js";
 import { flowRecordsField, recordFlowEvidence, recordFlowEvidenceInput } from "./mcp-flow-records.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
@@ -1358,6 +1359,8 @@ const ticketFlowField = {
     .describe("Another flow applies to the ticket now. It stays on `from` until a person moves it"),
   flowMoved: z.object({ by: z.string(), at: z.string(), from: flowPlaceShape.nullable(), to: flowPlaceShape }).optional()
     .describe("A person moved the ticket while you held it: work from `to`"),
+  floorChanged: z.object({ stage: z.string(), gates: z.array(z.object({ id: z.string(), label: z.string() })) }).optional()
+    .describe("The workspace asks for these gates at the ticket's stage beside the ones its version has. They hold for it too"),
 };
 
 /** One plan step (design/plan.md, "Plan steps"): derived, never claimed. */
@@ -1930,8 +1933,8 @@ server.registerTool(
         .array(z.object(attachmentMetaShape))
         .describe("Files on this issue. Metadata only; the bytes are a separate call."),
       ...instructionsField,
-      ...flowRecordsField,
       ...ticketFlowField,
+      ...flowRecordsField,
       criteriaMarks: z
         .object(criteriaMarksShape)
         .optional()
@@ -2278,11 +2281,18 @@ server.registerTool(
 server.registerTool(
   "check_flow_gate",
   {
-    description: "Check coordination gate blocks for a ticket or milestone. Defaults to all three blocks.",
+    description:
+      "Check coordination gate blocks for a ticket or milestone. Defaults to all three blocks. For a claimed ticket that is on a flow, without blocks, the answer also carries `stage`: every gate to leave the stage it is in, each met, missing or unverifiable with a message saying what to do, and the facts it was judged from. Only met opens a gate. This reads what is held here: a pull request's saved copy past 10 minutes is unverifiable.",
     inputSchema: { ref: refSchema, blocks: z.array(z.enum(COORDINATION_FLOW_GATE_BLOCKS)).min(1).optional(), ws: wsSchema },
     annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, blocks, ws }) => runAsync(() => checkCoordinationFlowGates(storeFor(ws), ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS)),
+  ({ ref, blocks, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    const checked = await checkCoordinationFlowGates(store, ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS);
+    // What the stage's own coordination gates read was loaded for the ones above.
+    const stage = blocks ? null : evaluateStageGates(store, store.getIssue(ref).id);
+    return { ...checked, ...(stage ? { stage } : {}) };
+  }),
 );
 
 server.registerTool(
@@ -2621,6 +2631,7 @@ server.registerTool(
         stealIfIdleSeconds: steal_if_idle_seconds,
         override, overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt, server.server.getClientVersion()?.name),
+        stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }),
       });
       // A re-claim follows too: another conversation may be resuming the work, and a retry in
       // this one finds the item held and adds nothing.
@@ -5639,7 +5650,7 @@ server.registerTool(
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store);
-      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null }));
+      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null, stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }) }));
     }),
 );
 

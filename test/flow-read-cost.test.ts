@@ -87,7 +87,7 @@ it("reads a ticket's place in its flow with the ticket once it is on one, and ne
   const plain = await alsoClaimed();
   const lists = ({ ls, inbox, list_tasks }: typeof onFlow) => ({ ls, inbox, list_tasks });
   expect(lists(onFlow)).toEqual(lists(plain));
-  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 17, get_task: 17 });
+  expect({ show: onFlow.show - plain.show, get_task: onFlow.get_task - plain.get_task }).toEqual({ show: 15, get_task: 15 });
 }, 90_000);
 
 /** The same workspace and the same claim, with the ticket taken off its flow. */
