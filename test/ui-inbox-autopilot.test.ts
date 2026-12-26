@@ -243,7 +243,9 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
         await route.continue({ url: url.toString() });
       });
       await page.getByRole("button", { name: "Stop all workers" }).click();
-      await button("Stop all").waitFor({ state: "detached" });
+      // Stopped, the group moves under Earlier, and what was open in it closes: open its history once it is there.
+      // Its buttons going away says less: the dialog that asks hides them too.
+      await page.getByRole("region", { name: "Earlier" }).getByRole("heading", { name: epic.title }).waitFor();
       expect([replacement, peer].map(({ id }) => tracker.get(id).state)).toEqual(["stopped", "stopped"]);
       expect(tracker.get(runs.peer).state).toBe("active");
       await group.locator("summary").click();
