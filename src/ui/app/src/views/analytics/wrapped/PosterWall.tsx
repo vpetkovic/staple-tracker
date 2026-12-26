@@ -1,11 +1,12 @@
 /** THE WALL: every chapter at once, in rows that always fill the width, however many chapters the year has. */
-import { Download } from "lucide-react";
+import { Download, Share } from "lucide-react";
 import type { CSSProperties } from "react";
 import { formatDayRange } from "@/components/analytics/format";
 import { ChapterFace } from "./ChapterFace";
 import { colophon, type Chapter } from "./chapters";
-import type { WrappedTheme } from "./themes";
+import { wear, type ThemeSpec } from "./themes";
 import type { WrappedReport } from "./types";
+import type { Pictures } from "./use-pictures";
 
 /** Pictures that need room take the wide side of a row. */
 const WIDE = new Set(["columns", "calendar", "heat", "shift", "lanes"]);
@@ -34,15 +35,17 @@ export function tileSpans(chapters: readonly Pick<Chapter, "visual">[]): number[
   return spans;
 }
 
-export function PosterWall({ report, chapters, theme, onSave }: { report: WrappedReport; chapters: readonly Chapter[]; theme: WrappedTheme; onSave: (index: number) => void }) {
+export function PosterWall({ report, chapters, theme, pictures, phone = false }: { report: WrappedReport; chapters: readonly Chapter[]; theme: ThemeSpec; pictures: Pictures; phone?: boolean }) {
   const spans = tileSpans(chapters);
+  // On a phone the picture is on its way to another app; at a desk it is on its way to a folder.
+  const share = phone && pictures.canShare;
   return (
-    <div className="w-wall" data-wrapped-theme={theme}>
+    <div className="w-wall" {...wear(theme)}>
       <div className="w-wall-grid">
         {chapters.map((chapter, index) => (
           <article key={chapter.id} aria-label={chapter.name} className={index === 0 ? "w-tile w-tile-cover" : "w-tile"} data-last-odd={index === chapters.length - 1 && index % 2 === 1 ? "" : undefined} data-tone={(index % 6) + 1} style={{ "--w-span": spans[index] } as CSSProperties}>
             <ChapterFace chapter={chapter} index={index} compact />
-            <button type="button" className="w-key w-tile-save focus-ring" aria-label={`Save “${chapter.name}” as a picture`} title="Save as a picture" onClick={() => onSave(index)}><Download aria-hidden /></button>
+            <button type="button" className="w-key w-tile-save focus-ring" aria-label={share ? `Share “${chapter.name}”` : `Save “${chapter.name}” as a picture`} title={share ? "Share" : "Save as a picture"} onPointerDown={share ? () => pictures.prepare(index) : undefined} onClick={() => (share ? pictures.share : pictures.save)(index)}>{share ? <Share aria-hidden /> : <Download aria-hidden />}</button>
           </article>
         ))}
         <footer className="w-wall-foot">

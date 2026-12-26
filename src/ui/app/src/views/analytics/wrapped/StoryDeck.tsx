@@ -6,29 +6,25 @@
  * The keys work wherever the focus is on this page, except inside something that uses them itself
  * (a chart, the tabs, a menu, a field).
  */
-import { ArrowLeft, ArrowRight, Copy, Download, LayoutGrid, Maximize2, Pause, Play, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { ArrowLeft, ArrowRight, Copy, Download, LayoutGrid, Maximize2, Pause, Play, Share, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useBackToClose } from "@/lib/back-to-close";
 import { ChapterFace } from "./ChapterFace";
 import type { Chapter } from "./chapters";
 import { PosterSvg } from "./PosterSvg";
 import type { Scene } from "./poster";
-import type { WrappedTheme } from "./themes";
+import { wear, type ThemeSpec } from "./themes";
+import type { Pictures } from "./use-pictures";
 
 const BEAT_MS = 6500;
 const SWIPE = 44;
 
-export interface StoryActions {
-  readonly onSave: (index: number | "poster") => void;
-  readonly onCopy: () => void;
+interface StoryProps {
+  readonly pictures: Pictures;
   readonly onWall: () => void;
-  readonly copied: boolean;
-}
-
-interface StoryProps extends StoryActions {
   readonly chapters: readonly Chapter[];
-  readonly theme: WrappedTheme;
+  readonly theme: ThemeSpec;
   readonly poster: Scene;
   readonly at: number;
   readonly onTurn: (next: number) => void;
@@ -63,8 +59,7 @@ export function StoryDeck(props: StoryProps) {
             event.preventDefault();
             if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
           }}
-          data-wrapped-theme={props.theme}
-          style={{ background: "var(--w-bg)" }}
+          {...wear(props.theme, { background: "var(--w-bg)" })}
           className="top-0 left-0 flex h-dvh w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none border-0 p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-none sm:max-w-none md:top-0 md:translate-y-0"
         >
           <DialogTitle className="sr-only">{props.title}</DialogTitle>
@@ -75,7 +70,7 @@ export function StoryDeck(props: StoryProps) {
   );
 }
 
-function Stage({ chapters, theme, poster, at, onTurn, title, onSave, onCopy, onWall, copied, full, hidden, onFull }: StoryProps & { full: boolean; hidden: boolean; onFull: () => void }) {
+function Stage({ chapters, theme, poster, at, onTurn, title, pictures, onWall, full, hidden, onFull }: StoryProps & { full: boolean; hidden: boolean; onFull: () => void }) {
   const pages = chapters.length + 1;
   const page = Math.min(at, pages - 1);
   const chapter = chapters[page];
@@ -130,10 +125,9 @@ function Stage({ chapters, theme, poster, at, onTurn, title, onSave, onCopy, onW
     <section
       aria-roledescription="carousel"
       aria-label={title}
-      data-wrapped-theme={theme}
+      {...wear(theme, { "--w-beat": `${BEAT_MS}ms` })}
       data-story-page={page}
       className="w-stage"
-      style={{ "--w-beat": `${BEAT_MS}ms` } as CSSProperties}
       onTouchStart={(event) => {
         const point = event.touches[0];
         touch.current = event.touches.length === 1 && point ? { x: point.clientX, y: point.clientY } : null;
@@ -167,22 +161,26 @@ function Stage({ chapters, theme, poster, at, onTurn, title, onSave, onCopy, onW
               <h2>The year on one sheet.</h2>
               <p>Save it as a picture, or copy the figures as Markdown. Both are made on this computer and go nowhere on their own.</p>
               <div className="w-finale-actions">
-                <button type="button" className="w-key w-key-solid focus-ring" onClick={() => onSave("poster")}><Download aria-hidden />Save PNG</button>
-                <button type="button" className="w-key focus-ring" onClick={onCopy}><Copy aria-hidden />{copied ? "Copied" : "Copy Markdown"}</button>
-                {full ? null : <button type="button" className="w-key focus-ring" onClick={onWall}><LayoutGrid aria-hidden />See it all</button>}
+                {pictures.canShare ? <button type="button" className="w-key w-key-solid focus-ring" onPointerDown={() => pictures.prepare("poster")} onClick={() => pictures.share("poster")}><Share aria-hidden />Share</button> : null}
+                <button type="button" className={pictures.canShare ? "w-key focus-ring" : "w-key w-key-solid focus-ring"} onClick={() => pictures.save("poster")}><Download aria-hidden />Save PNG</button>
+                <button type="button" className="w-key w-finale-copy focus-ring" onClick={pictures.copy}><Copy aria-hidden />{pictures.copied ? "Copied" : "Copy Markdown"}</button>
+                {full ? null : <button type="button" className="w-key w-finale-wall focus-ring" onClick={onWall}><LayoutGrid aria-hidden />See it all</button>}
               </div>
             </div>
           </div>
         )}
       </div>
       <p className="sr-only" aria-live={playing ? "off" : "polite"}>{chapter ? `${chapter.kicker}: ${chapter.hero} ${chapter.unit}. ${chapter.headline}` : poster.title}</p>
+      {/* What a press did. In the full screen this is the page's only voice; on the page the lens says it. */}
+      {full ? <p role="status" className="w-said" data-shown={pictures.said ? "" : undefined}>{pictures.said ?? ""}</p> : null}
       <div className="w-controls">
         <button type="button" className="w-key focus-ring" aria-label="Previous chapter" disabled={page === 0} onClick={() => { setPlaying(false); turn(page - 1); }}><ArrowLeft aria-hidden /></button>
         <button type="button" className="w-key focus-ring" aria-label="Next chapter" disabled={last} onClick={() => { setPlaying(false); turn(page + 1); }}><ArrowRight aria-hidden /></button>
         <button type="button" className="w-key focus-ring" aria-label={playing ? "Pause" : "Play"} onClick={() => { if (last) turn(0); setPlaying(!playing); }}>{playing ? <Pause aria-hidden /> : <Play aria-hidden />}</button>
         <span className="w-controls-name"><strong>{page + 1}</strong> of {pages} · {name}</span>
         <span className="ml-auto flex items-center gap-1">
-          {chapter ? <button type="button" className="w-key focus-ring" aria-label={`Save “${name}” as a picture`} title="Save this chapter as a picture" onClick={() => onSave(page)}><Download aria-hidden /></button> : null}
+          {chapter && pictures.canShare ? <button type="button" className="w-key focus-ring" aria-label={`Share “${name}”`} title="Share this chapter" onPointerDown={() => pictures.prepare(page)} onClick={() => pictures.share(page)} data-story-share=""><Share aria-hidden /></button> : null}
+          {chapter ? <button type="button" className="w-key focus-ring" aria-label={`Save “${name}” as a picture`} title="Save this chapter as a picture" onClick={() => pictures.save(page)}><Download aria-hidden /></button> : null}
           <button type="button" className="w-key focus-ring" aria-label={full ? "Leave full screen" : "Full screen"} title={full ? "Leave full screen" : "Full screen"} onClick={onFull}>{full ? <X aria-hidden /> : <Maximize2 aria-hidden />}</button>
         </span>
       </div>

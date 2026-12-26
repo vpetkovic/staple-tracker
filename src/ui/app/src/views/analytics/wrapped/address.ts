@@ -3,8 +3,9 @@
  * workspace, `workspace`. They are written while the lens is open and taken away when it closes, so
  * they never ride along on another lens. The theme is also remembered by this browser.
  */
-import type { WrappedTheme } from "./themes";
-import { THEMES } from "./themes";
+import { WRAPPED_PARAMS } from "@/lib/session-url";
+import type { ThemeRecipe } from "./custom-themes";
+import { THEMES, type ThemeId } from "./themes";
 import type { Edition } from "./types";
 
 export type Show = "story" | "wall" | "share";
@@ -13,15 +14,16 @@ export interface WrappedPlace {
   readonly edition: Edition;
   readonly year: number;
   readonly workspace: string;
-  readonly theme: WrappedTheme;
+  readonly theme: ThemeId;
   readonly show: Show;
 }
 
 const THEME_KEY = "staple:wrapped-theme";
-const isTheme = (value: string | null): value is WrappedTheme => THEMES.some((theme) => theme.id === value);
 
-export function readPlace(search: string, known: { years: readonly number[]; workspaces: readonly { slug: string }[] }, remembered: string | null = null): WrappedPlace {
+export function readPlace(search: string, known: { years: readonly number[]; workspaces: readonly { slug: string }[]; own?: readonly Pick<ThemeRecipe, "id">[] }, remembered: string | null = null): WrappedPlace {
   const params = new URLSearchParams(search);
+  // A generated theme lives in the browser that made it: a link that names one opens in the usual theme elsewhere.
+  const isTheme = (value: string | null): value is ThemeId => [...THEMES, ...(known.own ?? [])].some((theme) => theme.id === value);
   const year = Number(params.get("year"));
   const edition = params.get("edition");
   const workspace = params.get("workspace") ?? "";
@@ -36,15 +38,14 @@ export function readPlace(search: string, known: { years: readonly number[]; wor
   };
 }
 
-const OWN = ["edition", "year", "theme", "show"] as const;
 
 export function withPlace(href: string, place: WrappedPlace | null): string {
   const url = new URL(href);
-  for (const key of OWN) url.searchParams.delete(key);
+  for (const key of WRAPPED_PARAMS) url.searchParams.delete(key);
   if (place) {
     // The period is the other lenses' filter: this one is a whole year.
     for (const key of ["period", "from", "to"]) url.searchParams.delete(key);
-    for (const key of OWN) url.searchParams.set(key, String(place[key]));
+    for (const key of WRAPPED_PARAMS) url.searchParams.set(key, String(place[key]));
     if (place.edition === "workspace") url.searchParams.set("workspace", place.workspace);
     else url.searchParams.delete("workspace");
   }
@@ -58,7 +59,7 @@ export function rememberedTheme(): string | null {
     return null;
   }
 }
-export function rememberTheme(theme: WrappedTheme): void {
+export function rememberTheme(theme: ThemeId): void {
   try {
     window.localStorage.setItem(THEME_KEY, theme);
   } catch {

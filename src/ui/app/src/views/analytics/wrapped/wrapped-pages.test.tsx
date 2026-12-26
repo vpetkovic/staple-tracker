@@ -12,12 +12,16 @@ import { PosterSvg } from "./PosterSvg";
 import { PosterWall, tileSpans } from "./PosterWall";
 import { summaryPoster } from "./poster";
 import { StoryDeck, turnKey } from "./StoryDeck";
-import { THEMES } from "./themes";
+import { generateRecipe, customSpec } from "./custom-themes";
+import { builtIn, THEMES } from "./themes";
+import type { Pictures } from "./use-pictures";
 
 const report = wrappedSample({ edition: "ai", year: 2026, workspace: "" });
 const chapters = buildChapters(report, SHOW_ALL);
 const known = { years: SAMPLE_YEARS, workspaces: SAMPLE_WORKSPACES };
 const nothing = () => {};
+const pictures: Pictures = { canShare: false, prepare: nothing, share: nothing, save: nothing, copy: nothing, said: null, copied: false };
+const custom = customSpec(generateRecipe("signal", [], () => 0.5, "custom-t1"));
 
 describe("the Story", () => {
   it("turns with the arrows, jumps with Home and End, and stops at both ends", () => {
@@ -28,7 +32,7 @@ describe("the Story", () => {
     expect(turnKey("a", 6, 14)).toBeNull();
   });
 
-  const deck = (at: number) => renderToStaticMarkup(<StoryDeck chapters={chapters} theme="signal" poster={summaryPoster(report, "signal", SHOW_ALL)} title="Your year in AI, 2026 in review" at={at} onTurn={nothing} onSave={nothing} onCopy={nothing} onWall={nothing} copied={false} />);
+  const deck = (at: number, over: Partial<Pictures> = {}, theme = builtIn("signal")) => renderToStaticMarkup(<StoryDeck chapters={chapters} theme={theme} poster={summaryPoster(report, theme, SHOW_ALL)} title="Your year in AI, 2026 in review" at={at} onTurn={nothing} pictures={{ ...pictures, ...over }} onWall={nothing} />);
 
   it("draws one chapter at a time, names its place, and has a step for each chapter and the poster", () => {
     const html = deck(4);
@@ -44,6 +48,34 @@ describe("the Story", () => {
     expect(html).toContain('data-poster="finale"');
     expect(html).toContain("Save PNG");
     expect(html).not.toContain("data-chapter=");
+  });
+
+  it("offers Share on every page where the browser has a share sheet, and Save on every page either way", () => {
+    for (const at of [3, 99]) {
+      expect(deck(at)).not.toMatch(/lucide-share/);
+      expect(deck(at, { canShare: true })).toMatch(/lucide-share/);
+      for (const canShare of [false, true]) expect(deck(at, { canShare })).toMatch(/lucide-download/);
+    }
+    expect(deck(3, { canShare: true })).toContain('aria-label="Share “Peak”"');
+  });
+});
+
+describe("a generated theme", () => {
+  it("wears its layout and brings every colour with it, in the Story, on the Wall and on a poster", () => {
+    const pages = [
+      renderToStaticMarkup(<StoryDeck chapters={chapters} theme={custom} poster={summaryPoster(report, custom, SHOW_ALL)} title="t" at={1} onTurn={nothing} pictures={pictures} onWall={nothing} />),
+      renderToStaticMarkup(<PosterWall report={report} chapters={chapters} theme={custom} pictures={pictures} />),
+      renderToStaticMarkup(<PosterSvg scene={summaryPoster(report, custom, SHOW_ALL)} id="t" />),
+    ];
+    for (const html of pages) {
+      expect(html).toContain('data-wrapped-theme="signal" data-wrapped-custom=""');
+      for (const [role, colour] of Object.entries(custom.roles!)) expect(html).toContain(`--w-${role}:${colour}`);
+    }
+  });
+
+  it("is an address in the browser that has it, and the usual theme in one that does not", () => {
+    expect(readPlace("?theme=custom-t1", { ...known, own: [{ id: "custom-t1" }] }).theme).toBe("custom-t1");
+    expect(readPlace("?theme=custom-t1", known, "print").theme).toBe("print");
   });
 });
 
@@ -76,15 +108,22 @@ describe("the Wall", () => {
 
   it("draws every chapter in every theme", () => {
     for (const theme of THEMES) {
-      const html = renderToStaticMarkup(<PosterWall report={report} chapters={chapters} theme={theme.id} onSave={nothing} />);
+      const html = renderToStaticMarkup(<PosterWall report={report} chapters={chapters} theme={theme} pictures={pictures} />);
       expect(html.match(/<article/g)).toHaveLength(chapters.length);
       expect(html).toContain(`data-wrapped-theme="${theme.id}"`);
+      expect(html).not.toContain("data-wrapped-custom");
     }
+  });
+
+  it("hands a tile to the share sheet on a phone, and to a file at a desk", () => {
+    const wall = (phone: boolean, canShare: boolean) => renderToStaticMarkup(<PosterWall report={report} chapters={chapters} theme={builtIn("print")} pictures={{ ...pictures, canShare }} phone={phone} />);
+    expect(wall(true, true)).toContain('aria-label="Share “Models”"');
+    for (const html of [wall(false, true), wall(true, false)]) expect(html).toContain('aria-label="Save “Models” as a picture"');
   });
 });
 
 it("draws a poster as one named image, coloured only by the theme's roles", () => {
-  const html = renderToStaticMarkup(<PosterSvg scene={summaryPoster(report, "print", SHOW_ALL)} id="t" />);
+  const html = renderToStaticMarkup(<PosterSvg scene={summaryPoster(report, builtIn("print"), SHOW_ALL)} id="t" />);
   expect(html).toContain('role="img"');
   expect(html).toContain("3,832 agent hours");
   expect(html).not.toMatch(/#[0-9a-f]{6}/i);

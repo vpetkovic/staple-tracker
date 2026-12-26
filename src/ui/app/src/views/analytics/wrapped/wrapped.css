@@ -102,7 +102,7 @@
   color: var(--w-ink);
 }
 /* The shared widgets, dressed by the tokens they already read. */
-[data-wrapped-theme]:not([data-wrapped-theme="swiss"]) {
+[data-wrapped-theme]:is(:not([data-wrapped-theme="swiss"]), [data-wrapped-custom]) {
   --card: var(--w-bg);
   --background: var(--w-bg);
   --foreground: var(--w-ink);
@@ -117,6 +117,12 @@
   --viz-marker: var(--w-ink);
   --plain-risk-bg: var(--w-panel);
   --plain-risk-border: var(--w-faint);
+}
+
+/* A generated theme on the app's own layout: the app's surfaces give way to its own. */
+[data-wrapped-theme="swiss"][data-wrapped-custom] {
+  --card: var(--w-panel);
+  --surface-canvas: color-mix(in oklab, var(--w-ink) 3%, var(--w-bg));
 }
 
 /* ── The figure's voice, by theme ───────────────────────────────────────── */
@@ -302,6 +308,10 @@
 .w-key-solid { background: var(--w-ink); color: var(--w-bg); }
 .w-key-solid:hover:not(:disabled) { background: color-mix(in oklab, var(--w-ink) 86%, var(--w-bg)); }
 
+/* What a press did, over the controls for a moment. */
+.w-said { position: absolute; border: 1px solid color-mix(in oklab, currentColor 30%, transparent); right: 24px; bottom: 58px; z-index: 2; margin: 0; max-width: calc(100% - 48px); border-radius: 8px; background: var(--w-ink, var(--foreground)); color: var(--w-bg, var(--background)); padding: 7px 12px; font-size: 13px; line-height: 18px; font-weight: 500; opacity: 0; pointer-events: none; }
+.w-said[data-shown] { opacity: 1; }
+
 /* The last page of the Story: the poster beside what to do with it. */
 .w-finale { display: grid; height: 100%; grid-template-columns: auto minmax(0, 24rem); align-items: center; justify-content: center; gap: clamp(28px, 6cqi, 88px); padding: clamp(14px, 3cqb, 32px) clamp(24px, 5cqi, 80px); }
 .w-finale .w-poster { width: min(calc((100cqb - 130px) * 0.8), 46cqi); }
@@ -339,6 +349,16 @@
 .w-tile-cover .w-figure { padding-top: 30px; }
 .w-wall-foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; border-top: 1px solid var(--w-rule); padding-top: 14px; font-size: 13px; line-height: 20px; color: var(--w-soft); }
 .w-wall-foot strong { font-weight: 600; letter-spacing: 0.06em; color: var(--w-ink); }
+
+/* ── Making a theme ─────────────────────────────────────────────────────── */
+
+.w-hue { appearance: none; flex: 1; min-width: 0; min-height: 0; height: 12px; margin: 10px 0; border-radius: 999px; box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.12); cursor: pointer; touch-action: pan-y; }
+.w-hue::-webkit-slider-thumb { appearance: none; width: 22px; height: 22px; border: 2px solid var(--card); border-radius: 50%; background: var(--foreground); box-shadow: 0 0 0 1px var(--border-strong, var(--border)), 0 1px 3px rgb(0 0 0 / 0.3); }
+.w-hue::-moz-range-thumb { width: 18px; height: 18px; border: 2px solid var(--card); border-radius: 50%; background: var(--foreground); box-shadow: 0 0 0 1px var(--border-strong, var(--border)), 0 1px 3px rgb(0 0 0 / 0.3); }
+
+@media (pointer: coarse) {
+  .w-hue { height: 28px; margin: 8px 0; }
+}
 
 /* ── The share page ─────────────────────────────────────────────────────── */
 
@@ -507,7 +527,7 @@
   .w-finale-words h2 { font-size: 22px; }
   .w-finale-words p { display: none; }
   .w-finale-actions { justify-content: center; }
-  .w-finale-actions .w-key:nth-child(3) { display: none; }
+  .w-finale-actions .w-finale-wall { display: none; }
 }
 
 /* Most phones, with the shell's own bars on: one pair of facts, and the first line of each rule. */
@@ -598,7 +618,8 @@
   .w-progress button > span { forced-color-adjust: none; background: Highlight; }
   .w-hero > span { text-shadow: none !important; }
   .w-key { border-color: ButtonText; }
-  .w-poster { forced-color-adjust: none; }
+  .w-poster, .w-hue { forced-color-adjust: none; }
+  .w-said { border-color: CanvasText; }
   .w-tile, [data-wrapped-theme="signal"] :is(.w-lead, .w-figure) { border: 1px solid CanvasText; }
   .w-column[data-on], .w-shift-month[data-on] { outline: 2px solid Highlight; }
   .w-lanes-now { border-color: CanvasText; }

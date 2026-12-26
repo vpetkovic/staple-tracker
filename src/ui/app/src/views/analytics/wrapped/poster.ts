@@ -9,7 +9,7 @@
  */
 import { formatDay, formatDayRange, formatEffortHours, formatHours, formatMultiple, formatPercent } from "@/components/analytics/format";
 import { allTokens, colophon, editionTitle, formatTokens, masks, THIS_COMPUTER, yearOnYear, type Chapter, type Hiding, type Tone, type Visual } from "./chapters";
-import { themeSpec, type WrappedTheme } from "./themes";
+import type { ThemeSpec } from "./themes";
 import type { WrappedReport } from "./types";
 
 export const SHEET = { w: 1080, h: 1350 } as const;
@@ -25,7 +25,7 @@ export type Mark =
   | { readonly t: "text"; readonly x: number; readonly y: number; readonly text: string; readonly size: number; readonly weight: number; readonly fill: Ink; readonly mono?: boolean; readonly anchor?: "start" | "middle" | "end"; readonly tracking?: number; readonly alpha?: number; readonly multiply?: boolean };
 
 export interface Scene {
-  readonly theme: WrappedTheme;
+  readonly theme: ThemeSpec;
   /** What it says, for a reader who cannot see it and for the file's name. */
   readonly title: string;
   readonly marks: readonly Mark[];
@@ -72,7 +72,10 @@ function wrap(text: string, type: Type, width: number, lines: number): string[] 
 /** A sheet being drawn. Text goes down by its baseline. */
 class Sheet {
   readonly marks: Mark[] = [];
-  constructor(readonly theme: WrappedTheme) {}
+  constructor(readonly theme: ThemeSpec) {}
+  get base() {
+    return this.theme.base;
+  }
   rect(x: number, y: number, w: number, h: number, fill: Ink, more: { r?: number; alpha?: number; multiply?: boolean } = {}) {
     if (w > 0 && h > 0) this.marks.push({ t: "rect", x, y, w, h, fill, ...more });
   }
@@ -91,12 +94,12 @@ class Sheet {
   }
   /** The big figure, as large as the width allows. Answers the size it came out at. */
   numeral(x: number, top: number, text: string, width: number, size: number, fill: Ink): number {
-    const { weight, tracking, mono } = themeSpec(this.theme).numeral;
+    const { weight, tracking, mono } = this.theme.numeral;
     const fitted = fit(text, { size, weight, tracking, mono }, width);
     const y = top + fitted * 0.72;
     // Two inks, slightly out of register: the second plate goes down first.
-    if (this.theme === "print") this.text(x + fitted * 0.028, y + fitted * 0.022, text, { size: fitted, weight, tracking, mono }, "accent", { multiply: true });
-    this.text(x, y, text, { size: fitted, weight, tracking, mono }, fill, { multiply: this.theme === "print" });
+    if (this.base === "print") this.text(x + fitted * 0.028, y + fitted * 0.022, text, { size: fitted, weight, tracking, mono }, "accent", { multiply: true });
+    this.text(x, y, text, { size: fitted, weight, tracking, mono }, fill, { multiply: this.base === "print" });
     return fitted;
   }
   scene(title: string): Scene {
@@ -334,10 +337,10 @@ function swissPoster(sheet: Sheet, facts: PosterFacts, stamp: string) {
   sheet.text(left, 1294, stamp, { size: 28, weight: 600, tracking: 0.06 }, "ink");
 }
 
-export function summaryPoster(report: WrappedReport, theme: WrappedTheme, hide: Hiding): Scene {
+export function summaryPoster(report: WrappedReport, theme: ThemeSpec, hide: Hiding): Scene {
   const sheet = new Sheet(theme);
   const facts = posterFacts(report, hide);
-  const draw = { obsidian: obsidianPoster, print: printPoster, signal: signalPoster, swiss: swissPoster }[theme];
+  const draw = { obsidian: obsidianPoster, print: printPoster, signal: signalPoster, swiss: swissPoster }[theme.base];
   draw(sheet, facts, colophon(report.year));
   return sheet.scene(`${facts.title}, ${report.year} in review: ${facts.hero} ${facts.unit}. ${facts.stats.map((stat) => `${stat.label}: ${stat.value}`).join(". ")}.`);
 }
@@ -349,40 +352,41 @@ interface Box { x: number; y: number; w: number; h: number }
 /** Signal turns through its blocks, chapter by chapter. The same order as `[data-tone]` in the stylesheet. */
 export const signalTone = (index: number): 1 | 2 | 3 | 4 | 5 | 6 => ((index % 6) + 1) as 1 | 2 | 3 | 4 | 5 | 6;
 
-export function chapterCard(report: WrappedReport, chapter: Chapter, index: number, theme: WrappedTheme, hide: Hiding): Scene {
+export function chapterCard(report: WrappedReport, chapter: Chapter, index: number, theme: ThemeSpec, hide: Hiding): Scene {
   const sheet = new Sheet(theme);
+  const { base } = theme;
   const stamp = colophon(report.year);
   const title = editionTitle(report, hide);
-  const signal = theme === "signal";
-  const mono = theme === "print";
+  const signal = base === "signal";
+  const mono = base === "print";
   const on: Ink = signal ? `on${signalTone(index)}` : "ink";
   const quiet: Ink = signal ? on : "soft";
-  const [left, right] = signal ? [76, 1004] : theme === "print" ? [84, 996] : [72, 1008];
-  if (theme === "obsidian") sheet.glow(930, 90, 820, "glow", 0.55);
-  if (theme === "print") {
+  const [left, right] = signal ? [76, 1004] : base === "print" ? [84, 996] : [72, 1008];
+  if (base === "obsidian") sheet.glow(930, 90, 820, "glow", 0.55);
+  if (base === "print") {
     sheet.circle(846, 332, 186, "accent", { multiply: true });
     sheet.circle(684, 424, 84, "ink2", { multiply: true });
     cropMarks(sheet);
   }
   if (signal) sheet.rect(32, 32, 1016, 640, `b${signalTone(index)}`, { r: 36 });
-  if (theme === "swiss") sheet.rect(left, 64, right - left, 8, "ink");
+  if (base === "swiss") sheet.rect(left, 64, right - left, 8, "ink");
   sheet.text(left, 130, chapter.kicker, mono ? MONO(34, 700) : REG(36, signal ? 700 : 500), on, { max: 560 });
-  sheet.text(right, 130, title, mono ? MONO(30, 500) : REG(30, signal ? 600 : 400), theme === "print" ? "ink" : quiet, { anchor: "end", max: 380 });
-  if (theme === "obsidian") sheet.line(left, 160, right, 160, "rule");
+  sheet.text(right, 130, title, mono ? MONO(30, 500) : REG(30, signal ? 600 : 400), base === "print" ? "ink" : quiet, { anchor: "end", max: 380 });
+  if (base === "obsidian") sheet.line(left, 160, right, 160, "rule");
   sheet.numeral(left - 6, 210, chapter.hero, right - left, 300, on);
   // The words stay put however wide the figure was, so a row of cards lines up.
   const foot = 210 + 216 - (chapter.unit ? 0 : 44);
-  if (chapter.unit) sheet.text(left, foot + 86, chapter.unit, REG(48, signal ? 800 : theme === "obsidian" ? 400 : 600), theme === "print" ? "ink" : on);
+  if (chapter.unit) sheet.text(left, foot + 86, chapter.unit, REG(48, signal ? 800 : base === "obsidian" ? 400 : 600), base === "print" ? "ink" : on);
   const body = REG(34, signal ? 600 : 400);
   wrap(chapter.headline, body, right - left, 3).forEach((line, row) => sheet.text(left, foot + 144 + row * 44, line, body, quiet));
   const frame: Box = { x: left, y: 706, w: right - left, h: 500 };
   if (signal) sheet.rect(32, 688, 1016, 520, "panel", { r: 36 });
-  else sheet.line(left, 684, right, 684, theme === "print" ? "ink" : "rule", theme === "print" ? 3 : 2);
+  else sheet.line(left, 684, right, 684, base === "print" ? "ink" : "rule", base === "print" ? 3 : 2);
   const inner: Box = signal ? { x: 76, y: 728, w: 928, h: 440 } : { ...frame, y: 722, h: 470 };
   drawVisual(sheet, chapter.visual, inner);
   if (signal) sheet.rect(32, 1224, 1016, 94, "b6", { r: 28 });
-  else sheet.line(left, 1240, right, 1240, theme === "print" ? "ink" : "rule", theme === "print" ? 3 : 2);
-  const [y, stampInk]: [number, Ink] = signal ? [1283, "on6"] : [1294, theme === "obsidian" ? "soft" : "ink"];
+  else sheet.line(left, 1240, right, 1240, base === "print" ? "ink" : "rule", base === "print" ? 3 : 2);
+  const [y, stampInk]: [number, Ink] = signal ? [1283, "on6"] : [1294, base === "obsidian" ? "soft" : "ink"];
   sheet.text(left, y, stamp, mono ? MONO(28, 600, 0.02) : { size: 28, weight: signal ? 800 : 500, tracking: 0.06 }, stampInk);
   const small = chapter.local ? THIS_COMPUTER : null;
   if (small) sheet.text(right, y, small, mono ? MONO(28, 600, -0.03) : REG(28, 500), stampInk, { anchor: "end" });
@@ -390,7 +394,7 @@ export function chapterCard(report: WrappedReport, chapter: Chapter, index: numb
 }
 
 function drawVisual(sheet: Sheet, visual: Visual, box: Box) {
-  const mono = sheet.theme === "print";
+  const mono = sheet.base === "print";
   const label: Type = mono ? MONO(30, 500, -0.03) : REG(32, 500);
   const value: Type = mono ? MONO(30, 700) : REG(32, 600);
   const small: Type = mono ? MONO(28, 400, -0.03) : REG(28);

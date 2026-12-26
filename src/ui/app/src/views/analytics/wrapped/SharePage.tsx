@@ -1,15 +1,16 @@
 /** SHARING: the poster and a card for each chapter, as they will be saved. Pick one; what is hidden is hidden in all of them. */
-import { Copy, Download } from "lucide-react";
+import { Copy, Download, Share } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { Chapter, Hiding } from "./chapters";
+import { HideSwitches } from "./HideSwitches";
 import { PosterSvg } from "./PosterSvg";
 import { chapterCard, summaryPoster } from "./poster";
-import type { WrappedTheme } from "./themes";
+import type { ThemeSpec } from "./themes";
 import type { WrappedReport } from "./types";
-import { HideSwitches } from "./HideSwitches";
+import type { Pictures, Which } from "./use-pictures";
 
-export function SharePage({ report, chapters, theme, hide, onHide, onSave, onCopy, copied }: { report: WrappedReport; chapters: readonly Chapter[]; theme: WrappedTheme; hide: Hiding; onHide: (next: Hiding) => void; onSave: (index: number | "poster") => void; onCopy: () => void; copied: boolean }) {
+export function SharePage({ report, chapters, theme, hide, onHide, pictures }: { report: WrappedReport; chapters: readonly Chapter[]; theme: ThemeSpec; hide: Hiding; onHide: (next: Hiding) => void; pictures: Pictures }) {
   const sheets = useMemo(
     () => [{ id: "poster", name: "Poster", scene: summaryPoster(report, theme, hide) }, ...chapters.slice(1).map((chapter, index) => ({ id: chapter.id, name: chapter.name, scene: chapterCard(report, chapter, index + 1, theme, hide) }))],
     [report, chapters, theme, hide],
@@ -17,6 +18,7 @@ export function SharePage({ report, chapters, theme, hide, onHide, onSave, onCop
   const [picked, setPicked] = useState("poster");
   const index = Math.max(0, sheets.findIndex((sheet) => sheet.id === picked));
   const sheet = sheets[index]!;
+  const which: Which = index === 0 ? "poster" : index;
   return (
     <div className="w-share">
       <div className="w-share-grid">
@@ -24,11 +26,13 @@ export function SharePage({ report, chapters, theme, hide, onHide, onSave, onCop
         <div className="flex min-w-0 flex-col gap-5">
           <div className="flex flex-col gap-3">
             <h2 className="m-0 text-heading font-semibold max-md:sr-only">{sheet.name}</h2>
-            <div className="flex flex-wrap gap-2">
-              <Button className="w-press" onClick={() => onSave(index === 0 ? "poster" : index)}><Download aria-hidden />Save PNG</Button>
-              <Button variant="outline" className="w-press" onClick={onCopy}><Copy aria-hidden />{copied ? "Copied" : "Copy Markdown"}</Button>
+            <div className="flex flex-wrap gap-2 max-md:[&>button]:flex-1">
+              {pictures.canShare ? <Button className="w-press" onPointerDown={() => pictures.prepare(which)} onClick={() => pictures.share(which)} data-wrapped-share-picture=""><Share aria-hidden />Share</Button> : null}
+              <Button variant={pictures.canShare ? "outline" : "default"} className="w-press" onClick={() => pictures.save(which)}><Download aria-hidden />Save PNG</Button>
+              <Button variant="outline" className="w-press" onClick={pictures.copy}><Copy aria-hidden />{pictures.copied ? "Copied" : "Copy Markdown"}</Button>
             </div>
-            <p className="m-0 text-label text-muted-foreground">2160 × 2700 pixels, made on this computer.</p>
+            {/* The toolbar says it aloud; here it is only seen, beside the button that was pressed. */}
+            <p className="m-0 text-label text-muted-foreground">{pictures.said ? <span aria-hidden>{pictures.said}</span> : "2160 × 2700 pixels, made on this computer."}</p>
           </div>
           <HideSwitches hide={hide} onHide={onHide} />
           <section aria-label="Pictures" className="min-w-0">

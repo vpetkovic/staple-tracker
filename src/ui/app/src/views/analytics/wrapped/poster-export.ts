@@ -6,14 +6,17 @@
  * looks. Nothing leaves the computer.
  */
 import { FONT, SHEET, type Scene } from "./poster";
+import { themeVars, type ThemeSpec } from "./themes";
 
 const SCALE = 2;
 
-/** What `--w-<role>` is in this theme, on this page now, as a colour a canvas takes. */
-function palette(theme: string) {
+/** What `--w-<role>` is in this theme, on this page now, as a colour a canvas takes. A generated theme brings its values along. */
+export function palette(theme: ThemeSpec) {
   const probe = document.createElement("span");
   probe.style.display = "none";
-  probe.setAttribute("data-wrapped-theme", theme);
+  probe.setAttribute("data-wrapped-theme", theme.base);
+  if (theme.roles) probe.setAttribute("data-wrapped-custom", "");
+  for (const [name, value] of Object.entries(themeVars(theme))) probe.style.setProperty(name, value);
   document.body.append(probe);
   const known = new Map<string, string>();
   return {
@@ -30,15 +33,7 @@ function palette(theme: string) {
   };
 }
 
-export async function posterPng(scene: Scene): Promise<Blob> {
-  // A weight that is not on the page yet is not in the canvas either.
-  await Promise.all([...new Set(scene.marks.flatMap((mark) => (mark.t === "text" ? [`${mark.weight} 40px ${mark.mono ? FONT.mono : FONT.sans}`] : [])))].map((font) => document.fonts.load(font)));
-  const canvas = document.createElement("canvas");
-  canvas.width = SHEET.w * SCALE;
-  canvas.height = SHEET.h * SCALE;
-  const paint = canvas.getContext("2d");
-  if (!paint) throw new Error("This browser cannot draw the picture.");
-  const { ink, done } = palette(scene.theme);
+function paintScene(paint: CanvasRenderingContext2D, scene: Scene, ink: (role: string) => string): void {
   paint.scale(SCALE, SCALE);
   paint.fillStyle = ink("bg");
   paint.fillRect(0, 0, SHEET.w, SHEET.h);
@@ -88,7 +83,36 @@ export async function posterPng(scene: Scene): Promise<Blob> {
     }
     paint.restore();
   }
-  done();
+}
+
+const FONT_WAIT_MS = 400;
+
+/**
+ * A weight that is not on the page yet is not in the canvas either. Nearly always they all are, and
+ * then this waits for nothing: the share sheet has to open while the browser still counts the press
+ * that asked for it. A font that is slow to come is not worth losing that for.
+ */
+export async function fontsFor(scene: Scene, fonts: Pick<FontFaceSet, "check" | "load"> | undefined = typeof document === "undefined" ? undefined : document.fonts): Promise<void> {
+  if (!fonts) return;
+  const wanted = [...new Set(scene.marks.flatMap((mark) => (mark.t === "text" ? [`${mark.weight} 40px ${mark.mono ? FONT.mono : FONT.sans}`] : [])))];
+  const missing = wanted.filter((font) => !fonts.check(font));
+  if (missing.length === 0) return;
+  await Promise.race([Promise.allSettled(missing.map((font) => fonts.load(font))), new Promise((resolve) => setTimeout(resolve, FONT_WAIT_MS))]);
+}
+
+export async function posterPng(scene: Scene): Promise<Blob> {
+  await fontsFor(scene);
+  const canvas = document.createElement("canvas");
+  canvas.width = SHEET.w * SCALE;
+  canvas.height = SHEET.h * SCALE;
+  const paint = canvas.getContext("2d");
+  if (!paint) throw new Error("This browser cannot draw the picture.");
+  const { ink, done } = palette(scene.theme);
+  try {
+    paintScene(paint, scene, ink);
+  } finally {
+    done();
+  }
   return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("This browser could not save the picture."))), "image/png"));
 }
 

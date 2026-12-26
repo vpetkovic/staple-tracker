@@ -75,7 +75,7 @@ describe("hiding names and money", () => {
   it("leaves no workspace, prefix, title or amount anywhere it can be taken from", () => {
     for (const report of editions) {
       const chapters = buildChapters(report, HIDE);
-      const sheets = THEMES.flatMap((theme) => [summaryPoster(report, theme.id, HIDE), ...chapters.map((chapter, index) => chapterCard(report, chapter, index, theme.id, HIDE))]);
+      const sheets = THEMES.flatMap((theme) => [summaryPoster(report, theme, HIDE), ...chapters.map((chapter, index) => chapterCard(report, chapter, index, theme, HIDE))]);
       const everything = JSON.stringify([chapters, toMarkdown(report, chapters, HIDE), sheets]).replaceAll(/STAPLE · \d{4} YEAR IN REVIEW/g, "");
       for (const { slug, prefix } of SAMPLE_WORKSPACES) {
         expect(everything).not.toContain(slug);
@@ -101,7 +101,7 @@ describe("a poster", () => {
     for (const report of [ask("overall"), ask("ai"), ask("workspace", 2025, "workshop-docs")]) {
       const chapters = buildChapters(report, SHOW_ALL);
       for (const theme of THEMES) {
-        for (const scene of [summaryPoster(report, theme.id, SHOW_ALL), ...chapters.map((chapter, index) => chapterCard(report, chapter, index, theme.id, SHOW_ALL))]) {
+        for (const scene of [summaryPoster(report, theme, SHOW_ALL), ...chapters.map((chapter, index) => chapterCard(report, chapter, index, theme, SHOW_ALL))]) {
           for (const mark of scene.marks) {
             if (mark.t === "rect") {
               expect(mark.x).toBeGreaterThanOrEqual(0);
@@ -119,6 +119,6 @@ describe("a poster", () => {
   });
 
   it("carries the stamp in every theme", () => {
-    for (const theme of THEMES) expect(summaryPoster(ask("overall"), theme.id, SHOW_ALL).marks.some((mark) => mark.t === "text" && mark.text === "STAPLE · 2026 YEAR IN REVIEW")).toBe(true);
+    for (const theme of THEMES) expect(summaryPoster(ask("overall"), theme, SHOW_ALL).marks.some((mark) => mark.t === "text" && mark.text === "STAPLE · 2026 YEAR IN REVIEW")).toBe(true);
   });
 });

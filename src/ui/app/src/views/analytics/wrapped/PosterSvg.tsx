@@ -1,6 +1,7 @@
 /** A poster on the page: `poster.ts`'s marks as SVG, coloured by the theme it sits in. */
 import { memo } from "react";
 import { cn } from "@/lib/utils";
+import { wear } from "./themes";
 import { FONT, SHEET, type Mark, type Scene } from "./poster";
 
 const ink = (name: string): string => `var(--w-${name})`;
@@ -33,7 +34,7 @@ function Shape({ mark, id }: { mark: Mark; id: string }) {
 /** `id` tells one poster's gradient from another's on the same page. */
 export const PosterSvg = memo(function PosterSvg({ scene, id, className, decorative = false }: { scene: Scene; id: string; className?: string; decorative?: boolean }) {
   return (
-    <svg viewBox={`0 0 ${SHEET.w} ${SHEET.h}`} data-wrapped-theme={scene.theme} data-poster={id} className={cn("w-poster", className)} {...(decorative ? { "aria-hidden": true } : { role: "img", "aria-label": scene.title })}>
+    <svg viewBox={`0 0 ${SHEET.w} ${SHEET.h}`} {...wear(scene.theme)} data-poster={id} className={cn("w-poster", className)} {...(decorative ? { "aria-hidden": true } : { role: "img", "aria-label": scene.title })}>
       <rect width={SHEET.w} height={SHEET.h} style={{ fill: ink("bg") }} />
       {scene.marks.map((mark, index) => <Shape key={index} mark={mark} id={`w-glow-${id}-${index}`} />)}
     </svg>

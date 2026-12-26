@@ -6,7 +6,7 @@
  * the pictures to share, the theme, and what is hidden. Everything drawn comes from one report
  * (`use-wrapped.ts`) turned into chapters once (`chapters.ts`).
  */
-import { BellRing, CalendarDays, Check, ChevronDown, Copy, Download, Ellipsis, EyeOff, Sparkles } from "lucide-react";
+import { BellRing, CalendarDays, Check, ChevronDown, CircleDollarSign, Copy, Download, Ellipsis, EyeOff, Share } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -18,14 +18,15 @@ import { navigateTo, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { dismissPromo, previewPromo, useWrappedPromo } from "@/lib/wrapped-promo";
 import { readPlace, rememberedTheme, rememberTheme, withPlace, type Show, type WrappedPlace } from "./address";
-import { buildChapters, editionTitle, masks, SHOW_ALL, toMarkdown, type Hiding } from "./chapters";
+import { buildChapters, editionTitle, SHOW_ALL, type Hiding } from "./chapters";
+import { customThemes, themeOf, useCustomThemes } from "./custom-themes";
 import { HideSwitches } from "./HideSwitches";
-import { chapterCard, summaryPoster } from "./poster";
-import { copyText, download, posterPng } from "./poster-export";
+import { summaryPoster } from "./poster";
 import { PosterWall } from "./PosterWall";
 import { SharePage } from "./SharePage";
 import { StoryDeck } from "./StoryDeck";
-import { THEMES, type WrappedTheme } from "./themes";
+import { ThemeSwitch } from "./ThemeMaker";
+import { usePictures, type Pictures } from "./use-pictures";
 import { useWrapped, useWrappedYears } from "./use-wrapped";
 import "./wrapped.css";
 
@@ -33,7 +34,7 @@ import "./wrapped.css";
 export function useWrappedPlace(open: boolean, landing: AnalyticsLanding | null): [WrappedPlace, (next: Partial<WrappedPlace>) => void] {
   const known = useWrappedYears();
   const [place, setPlace] = useState<WrappedPlace>(() => {
-    const read = readPlace(window.location.search, known, rememberedTheme());
+    const read = readPlace(window.location.search, { ...known, own: customThemes.all() }, rememberedTheme());
     return landing?.lens === "wrapped" && landing.year ? { ...read, year: landing.year, edition: "overall" } : read;
   });
   const landed = useRef(landing?.seq ?? 0);
@@ -100,6 +101,10 @@ export function WrappedFilters({ place, onChange, compact }: { place: WrappedPla
   );
 }
 
+/** A toolbar button that is its icon until there is room for its words. */
+const FOLDED = "max-[1500px]:w-8 max-[1500px]:px-0";
+const FOLDED_WORDS = "max-[1500px]:sr-only";
+
 const SHOWS: readonly { id: Show; label: string }[] = [
   { id: "story", label: "Story" },
   { id: "wall", label: "Wall" },
@@ -108,52 +113,23 @@ const SHOWS: readonly { id: Show; label: string }[] = [
 
 export function WrappedLens({ place, onChange, compact }: { place: WrappedPlace; onChange: (next: Partial<WrappedPlace>) => void; compact: boolean }) {
   const report = useWrapped(place);
+  const theme = themeOf(place.theme, useCustomThemes());
   const [hide, setHide] = useState<Hiding>(SHOW_ALL);
   const chapters = useMemo(() => buildChapters(report, hide), [report, hide]);
   const fonts = useFontsReady();
   // `fonts` is not read by the poster: a new value means its lines have to be measured again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const poster = useMemo(() => summaryPoster(report, place.theme, hide), [report, place.theme, hide, fonts]);
+  const poster = useMemo(() => summaryPoster(report, theme, hide), [report, theme, hide, fonts]);
 
   // Another edition or year starts its story from the cover; another theme keeps the page, to compare.
   const story = `${report.edition}:${report.year}:${report.workspace?.slug ?? ""}`;
   const [turned, setTurned] = useState({ story, at: 0 });
   const at = turned.story === story ? turned.at : 0;
 
-  const [said, setSaid] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (said === null) return;
-    const timer = window.setTimeout(() => {
-      setSaid(null);
-      setCopied(false);
-    }, 2600);
-    return () => window.clearTimeout(timer);
-  }, [said]);
-
-  const save = (which: number | "poster") => {
-    const chapter = which === "poster" || which === 0 ? null : (chapters[which] ?? null);
-    const scene = chapter ? chapterCard(report, chapter, which as number, place.theme, hide) : poster;
-    const about = report.edition === "workspace" ? masks(report, hide).workspace(report.workspace!.slug).toLowerCase().replace(/\s+/g, "-") : report.edition;
-    void posterPng(scene).then(
-      (blob) => {
-        download(blob, `staple-${report.year}-${about}${chapter ? `-${chapter.id}` : ""}.png`);
-        setSaid("Picture saved");
-      },
-      (error: Error) => setSaid(error.message),
-    );
-  };
-  const copy = () =>
-    void copyText(toMarkdown(report, chapters, hide)).then(
-      () => {
-        setCopied(true);
-        setSaid("Markdown copied");
-      },
-      (error: Error) => setSaid(error.message),
-    );
+  const pictures = usePictures({ report, chapters, theme, hide, poster });
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-wrapped={place.show}>
+    <div className="relative flex h-full min-h-0 flex-col" data-wrapped={place.show}>
       <div className="flex h-11 shrink-0 items-center gap-2 border-b px-gutter max-md:justify-between" data-wrapped-toolbar>
         <div role="group" aria-label="How to see it" className={SEGMENT_TRACK}>
           {SHOWS.map((show) => (
@@ -162,67 +138,47 @@ export function WrappedLens({ place, onChange, compact }: { place: WrappedPlace;
             </button>
           ))}
         </div>
-        <ThemeSwitch value={place.theme} onChange={(theme) => onChange({ theme })} compact={compact} />
-        <div className="flex items-center gap-1 md:ml-auto">
-          <span role="status" className={cn("text-label text-muted-foreground max-md:sr-only", said === null && "sr-only")}>{said ?? ""}</span>
-          {report.sample && said === null ? <span className="px-1 text-label whitespace-nowrap text-muted-foreground max-xl:hidden" title="These figures are invented, to judge the design.">Sample figures</span> : null}
+        <ThemeSwitch value={theme} onChange={(id) => onChange({ theme: id })} compact={compact} poster={poster} />
+        <div className="flex shrink-0 items-center gap-1 md:ml-auto">
+          <span role="status" className="sr-only">{pictures.said ?? ""}</span>
+          {report.sample ? <span className="px-1 text-label whitespace-nowrap text-muted-foreground max-xl:hidden" title="These figures are invented, to judge the design.">Sample figures</span> : null}
           {compact ? null : (
             <>
-              <Button variant="ghost" size="sm" aria-pressed={hide.names} title="Workspaces become letters, titles become ticket numbers" className={cn("max-xl:w-8 max-xl:px-0", hide.names && "bg-surface-active")} onClick={() => setHide({ ...hide, names: !hide.names })} data-wrapped-redact="">
+              <Button variant="ghost" size="sm" aria-pressed={hide.names} title="Workspaces become letters, titles become ticket numbers" className={cn(FOLDED, hide.names && "bg-surface-active")} onClick={() => setHide({ ...hide, names: !hide.names })} data-wrapped-redact="">
                 <EyeOff aria-hidden />
-                <span className="max-xl:sr-only">Hide names</span>
+                <span className={FOLDED_WORDS}>Hide names</span>
               </Button>
-              <Button variant="ghost" size="icon" aria-label="Copy Markdown" title="Copy Markdown" onClick={copy} data-wrapped-copy="">{copied ? <Check aria-hidden /> : <Copy aria-hidden />}</Button>
-              <Button variant="ghost" size="icon" aria-label="Save the poster as a PNG" title="Save the poster as a PNG" onClick={() => save("poster")} data-wrapped-save=""><Download aria-hidden /></Button>
+              <Button variant="ghost" size="sm" aria-pressed={hide.money} title="Spend and cost are left out; the return stays" className={cn(FOLDED, hide.money && "bg-surface-active")} onClick={() => setHide({ ...hide, money: !hide.money })} data-wrapped-hide-money="">
+                <CircleDollarSign aria-hidden />
+                <span className={FOLDED_WORDS}>Hide money</span>
+              </Button>
+              {pictures.canShare ? <Button variant="ghost" size="icon" aria-label="Share the poster" title="Share the poster" onPointerDown={() => pictures.prepare("poster")} onClick={() => pictures.share("poster")} data-wrapped-share=""><Share aria-hidden /></Button> : null}
+              <Button variant="ghost" size="icon" aria-label="Copy Markdown" title="Copy Markdown" onClick={pictures.copy} data-wrapped-copy="">{pictures.copied ? <Check aria-hidden /> : <Copy aria-hidden />}</Button>
+              <Button variant="ghost" size="icon" aria-label="Save the poster as a PNG" title="Save the poster as a PNG" onClick={() => pictures.save("poster")} data-wrapped-save=""><Download aria-hidden /></Button>
             </>
           )}
-          <MoreMenu year={report.year} compact={compact} hide={hide} onHide={setHide} onCopy={copy} onSave={() => save("poster")} sample={report.sample} />
+          <MoreMenu year={report.year} compact={compact} hide={hide} onHide={setHide} pictures={pictures} sample={report.sample} />
         </div>
       </div>
       {place.show === "story" ? (
-        <StoryDeck chapters={chapters} theme={place.theme} poster={poster} title={`${editionTitle(report, hide)}, ${report.year} in review`} at={at} onTurn={(next) => setTurned({ story, at: next })} onSave={save} onCopy={copy} copied={copied} onWall={() => onChange({ show: "wall" })} />
+        <StoryDeck chapters={chapters} theme={theme} poster={poster} title={`${editionTitle(report, hide)}, ${report.year} in review`} at={at} onTurn={(next) => setTurned({ story, at: next })} pictures={pictures} onWall={() => onChange({ show: "wall" })} />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto" key={place.show} tabIndex={-1}>
           {place.show === "wall" ? (
-            <PosterWall report={report} chapters={chapters} theme={place.theme} onSave={save} />
+            <PosterWall report={report} chapters={chapters} theme={theme} pictures={pictures} phone={compact} />
           ) : (
-            <SharePage key={`${story}:${fonts}`} report={report} chapters={chapters} theme={place.theme} hide={hide} onHide={setHide} onSave={save} onCopy={copy} copied={copied} />
+            <SharePage key={`${story}:${fonts}`} report={report} chapters={chapters} theme={theme} hide={hide} onHide={setHide} pictures={pictures} />
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-function ThemeSwitch({ value, onChange, compact }: { value: WrappedTheme; onChange: (theme: WrappedTheme) => void; compact: boolean }) {
-  return (
-    <div role="group" aria-label="Theme" className="flex items-center gap-0.5" data-wrapped-themes>
-      {THEMES.map((theme) => {
-        const on = theme.id === value;
-        return (
-          <button
-            key={theme.id}
-            type="button"
-            aria-pressed={on}
-            aria-label={`${theme.name} theme`}
-            title={theme.about}
-            data-wrapped-theme-choice={theme.id}
-            onClick={() => onChange(theme.id)}
-            className={cn("focus-ring relative inline-flex h-7 min-h-0 min-w-7 items-center justify-center gap-1.5 rounded-md text-label font-medium transition-colors before:absolute before:-inset-y-2 before:inset-x-0 before:content-['']", compact ? "px-0" : "xl:px-2", on ? "text-foreground" : "text-text-secondary hover:bg-surface-hover hover:text-foreground", on && !compact && "xl:bg-surface-active")}
-          >
-            <span aria-hidden className={cn("relative grid size-[18px] place-items-center rounded-full border border-border-strong forced-color-adjust-none", on && "ring-2 ring-foreground ring-offset-2 ring-offset-background", on && !compact && "xl:ring-0 xl:ring-offset-0")} style={{ background: theme.swatch[0] }}>
-              <span className="size-2 rounded-full" style={{ background: theme.swatch[1] }} />
-            </span>
-            <span className={compact ? "sr-only" : "max-xl:sr-only"}>{theme.name}</span>
-          </button>
-        );
-      })}
+      {/* For the eye: the toolbar's status says it aloud, and the share page has it beside its buttons. */}
+      {place.show === "share" ? null : <p aria-hidden className="w-said" data-shown={pictures.said ? "" : undefined}>{pictures.said ?? ""}</p>}
     </div>
   );
 }
 
 /** The year-end cue, and on a phone everything the strip has no room for. */
-function MoreMenu({ year, compact, hide, onHide, onCopy, onSave, sample }: { year: number; compact: boolean; hide: Hiding; onHide: (next: Hiding) => void; onCopy: () => void; onSave: () => void; sample: boolean }) {
+function MoreMenu({ year, compact, hide, onHide, pictures, sample }: { year: number; compact: boolean; hide: Hiding; onHide: (next: Hiding) => void; pictures: Pictures; sample: boolean }) {
   const session = useSession();
   const promo = useWrappedPromo();
   const [open, setOpen] = useState(false);
@@ -232,9 +188,9 @@ function MoreMenu({ year, compact, hide, onHide, onCopy, onSave, sample }: { yea
         {compact ? (
           <button type="button" aria-label="More" className="focus-ring relative inline-flex size-8 min-h-0 items-center justify-center rounded-md hover:bg-surface-hover before:absolute before:-inset-1.5 before:content-['']" data-wrapped-more=""><Ellipsis aria-hidden className="size-[18px]" /></button>
         ) : (
-          <Button variant="ghost" size="sm" className="max-xl:w-8 max-xl:px-0" title="Preview the year-end cue in the Inbox and the rail" onClick={() => promo ?? previewPromo(year)} data-wrapped-cue="">
+          <Button variant="ghost" size="sm" className={FOLDED} title="Preview the year-end cue in the Inbox and the rail" onClick={() => promo ?? previewPromo(year)} data-wrapped-cue="">
             <BellRing aria-hidden />
-            <span className="max-xl:sr-only">Year-end cue</span>
+            <span className={FOLDED_WORDS}>Year-end cue</span>
           </Button>
         )}
       </PopoverTrigger>
@@ -242,14 +198,15 @@ function MoreMenu({ year, compact, hide, onHide, onCopy, onSave, sample }: { yea
         {compact ? (
           <div className="mb-3 border-b pb-3">
             <div className="grid grid-cols-2 gap-2">
-              <Button size="sm" className="w-press" onClick={onSave}><Download aria-hidden />Save PNG</Button>
-              <Button size="sm" variant="outline" className="w-press" onClick={onCopy}><Copy aria-hidden />Copy Markdown</Button>
+              {pictures.canShare ? <Button size="sm" className="w-press col-span-2" onPointerDown={() => pictures.prepare("poster")} onClick={() => pictures.share("poster")} data-wrapped-share=""><Share aria-hidden />Share the poster</Button> : null}
+              <Button size="sm" variant={pictures.canShare ? "outline" : "default"} className="w-press" onClick={() => pictures.save("poster")}><Download aria-hidden />Save PNG</Button>
+              <Button size="sm" variant="outline" className="w-press" onClick={pictures.copy}><Copy aria-hidden />{pictures.copied ? "Copied" : "Copy Markdown"}</Button>
             </div>
             <div className="mt-2"><HideSwitches hide={hide} onHide={onHide} /></div>
             {sample ? <p className="m-0 text-label text-muted-foreground">Sample figures, invented to judge the design.</p> : null}
           </div>
         ) : null}
-        <p className="m-0 flex items-center gap-1.5 text-body font-medium"><Sparkles aria-hidden className="size-4 text-text-tertiary" />Year-end cue</p>
+        <p className="m-0 flex items-center gap-1.5 text-body font-medium"><BellRing aria-hidden className="size-4 text-text-tertiary" />Year-end cue</p>
         <p className="mt-1 mb-3 text-label text-muted-foreground">{promo ? `Showing for ${promo.year}: a card in the Inbox and a row ${compact ? "in More" : "at the foot of the rail"}.` : "Mentions the year in review in the Inbox and on the rail, at the end of the year."}</p>
         <div className="flex gap-2">
           <Button size="sm" className="w-press" onClick={() => { previewPromo(year); setOpen(false); navigateTo(session, "attention"); }} data-wrapped-cue-open="">{promo ? "See it in the Inbox" : "Preview in the Inbox"}</Button>
