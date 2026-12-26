@@ -28,7 +28,7 @@ export function previewText(preview: VoidPreview): string {
 }
 
 /** What `--voided` prints after each row, by issue: when it was voided, by whom, with which record and why. One read for a list. */
-export function voidedCues(store: WorkspaceStore, issues: readonly Issue[]): Map<string, string> {
+export function voidedCues(store: WorkspaceStore, issues: ReadonlyArray<Pick<Issue, "id" | "voided">>): Map<string, string> {
   const voided = issues.flatMap((issue) => (issue.voided ? [{ id: issue.id, ...issue.voided }] : []));
   const roots = store.issuesById([...new Set(voided.filter((mark) => mark.root !== mark.id).map((mark) => mark.root))]);
   return new Map(
@@ -40,7 +40,7 @@ export function voidedCues(store: WorkspaceStore, issues: readonly Issue[]): Map
 }
 
 /** The line a voided record's detail leads with, or null when it is not voided. */
-export function voidedLine(store: WorkspaceStore, issue: Issue): string | null {
+export function voidedLine(store: WorkspaceStore, issue: Pick<Issue, "id" | "identifier" | "voided">): string | null {
   if (!issue.voided) return null;
   const { at, by, reason, root } = issue.voided;
   const above = root === issue.id ? undefined : store.issuesById([root]).get(root);

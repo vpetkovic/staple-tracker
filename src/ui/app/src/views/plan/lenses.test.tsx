@@ -543,3 +543,24 @@ describe("the Timeline lens", () => {
     expect(html).toContain('data-plan-undated-idea="e"');
   });
 });
+
+it("badges a record voided on another device while it was worked on, on every lens, and no other", () => {
+  const voided = { at: "2026-11-05T10:00:00.000Z", by: "Ada Person", reason: "made twice", root: "wrong" };
+  const thinking = { state: "exploring", stage: "exploring", maturity: "exploring" } as const;
+  const started = { state: "started", stage: "started", maturity: "shaped", horizonId: "now", promoted: true, identifier: "LAR-9", planned: { start: "2026-11-01", target: "2026-11-20" } } as const;
+  const props = { write: async () => true, onOpen: () => {}, selected: null };
+  const badges = (html: string) => html.match(/data-voided-badge/g)?.length ?? 0;
+  for (const mark of [{ voided }, {}]) {
+    const lenses = [
+      <IdeasBoard key="raw" plan={plan([idea("wrong", mark)])} {...props} />,
+      <IdeasBoard key="exploring" plan={plan([idea("wrong", { ...thinking, ...mark })])} {...props} />,
+      <HorizonsBoard key="horizons" plan={plan([idea("wrong", { ...started, ...mark }), idea("right", started)], [horizon("now")])} {...props} />,
+      <PlanTimeline key="timeline" plan={plan([idea("wrong", { ...started, ...mark }), idea("right", started)], [horizon("now")])} {...props} />,
+    ];
+    for (const lens of lenses) {
+      const html = renderToStaticMarkup(lens);
+      expect(badges(html), String(lens.key)).toBe("voided" in mark ? 1 : 0);
+      if ("voided" in mark) expect(html).toContain("Voided by Ada Person on 2026-11-05: made twice");
+    }
+  }
+});
