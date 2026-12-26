@@ -395,6 +395,8 @@ describe("a ticket's context", () => {
 
   it("costs one read more than it did, two with filed findings, however many there are; a list costs none", () => {
     const reading = () => statements(() => store.context(ticket.id));
+    // The first read of a connection also asks once which columns it has (`hasColumn`).
+    reading();
     const without = reading();
     expect(without.filter((sql) => sql.includes("flow_records"))).toHaveLength(1);
     const { id } = review({ findings: 9 });
