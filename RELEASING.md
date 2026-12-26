@@ -115,7 +115,7 @@ npm's name-similarity rule does not block it (no `staplecli` exists).
    ```bash
    d=$(mktemp -d) && cd "$d"
    printf '{"name":"staple-cli","version":"0.0.0","description":"Placeholder. Install the latest version.","license":"MIT","repository":{"type":"git","url":"git+https://github.com/vpetkovic/staple-tracker.git"}}\n' > package.json
-   printf '# staple-cli\n\nPlaceholder that claims the name. See https://vpetkovic.github.io/staple-tracker/\n' > README.md
+   printf '# staple-cli\n\nPlaceholder that claims the name. See https://usestaple.app/\n' > README.md
    npm login && npm publish --access public    # asks for your 2FA code
    ```
 
