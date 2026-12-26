@@ -78,6 +78,7 @@ import {
   withAttemptResult,
 } from "./mcp-attempts.js";
 import { listConflicts, resolveConflict } from "./core/cloud/conflicts.js";
+import { registerFlowTools } from "./mcp-flows.js";
 import { LAB_KEY_PREFIX, flagStates, labFlag } from "./core/labs-registry.js";
 import { personOnlyRefusal } from "./core/settings-registry.js";
 import { localCloudStatus } from "./core/cloud/status.js";
@@ -102,7 +103,9 @@ import type { CrossBlockerState } from "./core/hub.js";
 import { requireMineLens } from "./core/cloud/member-lens.js";
 import { CONTINUE_STOP_REASONS, RUN_STATES, RUN_STOP_REASONS, RUN_TICKET_OUTCOMES, RUN_WAIT_REASONS } from "./core/run-store.js";
 import { COORDINATION_GUIDANCE, INSTRUCTION_SOURCE_KINDS, type InstructionChange, type ResolvedInstruction } from "./core/instructions.js";
-import { attachHolderSession } from "./core/session-identity.js";
+import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
+import { evaluateStageGates } from "./core/stage-gates.js";
+import { flowRecordsField, recordFlowEvidence, recordFlowEvidenceInput } from "./mcp-flow-records.js";
 import { assertHandoffStatus, assertHandoffWorklog, worklogNudge } from "./core/worklog-standing.js";
 import { assertFeatureGate, featureGate, labsNotice, surfaceFlagSources } from "./core/labs-gates.js";
 import { unifiedWorkflowOn } from "./core/unified-workflow.js";
@@ -1343,6 +1346,24 @@ const instructionsField = {
     ),
 };
 
+const flowVersionShape = { flowId: z.string(), name: z.string().nullable(), versionId: z.string(), number: z.number().nullable() };
+const flowPlaceShape = z.object({ ...flowVersionShape, stage: z.string(), stageName: z.string().nullable() });
+const flowSourceShape = z.object({ kind: z.string(), ref: z.string().nullable() });
+/** A ticket's place in its flow (`core/ticket-flow.ts`). Absent on a ticket that is on none. */
+const ticketFlowField = {
+  flow: flowPlaceShape.extend({
+    source: flowSourceShape.nullable(),
+    shadowed: z.array(z.object({ ...flowVersionShape, source: flowSourceShape })),
+    round: z.number(), cap: z.number().nullable(), capExtra: z.number(), stateVersion: z.number(),
+  }).optional().describe("Where the ticket is in the flow it is on: the pinned version, its stage and its round of the cap. Absent on a ticket that is on none"),
+  flowChanged: z.object({ from: z.object(flowVersionShape), to: z.object(flowVersionShape), source: flowSourceShape }).optional()
+    .describe("Another flow applies to the ticket now. It stays on `from` until a person moves it"),
+  flowMoved: z.object({ by: z.string(), at: z.string(), from: flowPlaceShape.nullable(), to: flowPlaceShape }).optional()
+    .describe("A person moved the ticket while you held it: work from `to`"),
+  floorChanged: z.object({ stage: z.string(), gates: z.array(z.object({ id: z.string(), label: z.string() })) }).optional()
+    .describe("The workspace asks for these gates at the ticket's stage beside the ones its version has. They hold for it too"),
+};
+
 /** One plan step (design/plan.md, "Plan steps"): derived, never claimed. */
 const planStepShape = {
   ideaId: z.string(),
@@ -1879,6 +1900,7 @@ server.registerTool(
         .string()
         .optional()
         .describe("A run (full id or 8+ character prefix): its own instructions are added to `instructions`, last. continue_run's take already carries them"),
+      records_before: z.number().int().positive().optional().describe("Read the page of flowRecords before this one: its flowRecords.page.before"),
       ws: wsSchema,
     },
     outputSchema: {
@@ -1913,6 +1935,8 @@ server.registerTool(
         .array(z.object(attachmentMetaShape))
         .describe("Files on this issue. Metadata only; the bytes are a separate call."),
       ...instructionsField,
+      ...ticketFlowField,
+      ...flowRecordsField,
       criteriaMarks: z
         .object(criteriaMarksShape)
         .optional()
@@ -1964,13 +1988,14 @@ server.registerTool(
     },
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, include_documents, retracted, run_id, ws }) =>
+  ({ ref, include_documents, retracted, run_id, records_before, ws }) =>
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);
       const context = store.context(ref, {
         includeDocuments: include_documents,
         runId: run_id === undefined ? null : store.runs().get(run_id).id,
+        recordsBefore: records_before,
       });
       return {
         ...context,
@@ -2258,11 +2283,30 @@ server.registerTool(
 server.registerTool(
   "check_flow_gate",
   {
-    description: "Check coordination gate blocks for a ticket or milestone. Defaults to all three blocks.",
+    description:
+      "Check coordination gate blocks for a ticket or milestone. Defaults to all three blocks. For a claimed ticket that is on a flow, without blocks, the answer also carries `stage`: every gate to leave the stage it is in, each met, missing or unverifiable with a message saying what to do, and the facts it was judged from. Only met opens a gate. This reads what is held here: a pull request's saved copy past 10 minutes is unverifiable.",
     inputSchema: { ref: refSchema, blocks: z.array(z.enum(COORDINATION_FLOW_GATE_BLOCKS)).min(1).optional(), ws: wsSchema },
     annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, blocks, ws }) => runAsync(() => checkCoordinationFlowGates(storeFor(ws), ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS)),
+  ({ ref, blocks, ws }) => runAsync(async () => {
+    const store = storeFor(ws);
+    const checked = await checkCoordinationFlowGates(store, ref, blocks ?? COORDINATION_FLOW_GATE_BLOCKS);
+    // What the stage's own coordination gates read was loaded for the ones above.
+    const stage = blocks ? null : evaluateStageGates(store, store.getIssue(ref).id);
+    return { ...checked, ...(stage ? { stage } : {}) };
+  }),
+);
+
+server.registerTool(
+  "record_flow_evidence",
+  {
+    description:
+      "Record a review of a ticket's work, a check that was run on it, or how a review's finding was answered. Anyone may, not only the ticket's holder: a reviewer records its own review. Records are never changed; to answer a finding differently, record it again. Each is stamped with the harness session and program this server runs in, hashed, as its environment reports them. That is a guard against accidental self-review, not proof: a review written by a sub-agent carries its parent's stamp, so it does not count as an independent one, and one with no known session is unverified. Returns the record with its id, which a finding names as review. get_task lists them under flowRecords. This is separate from filing a ticket for a finding (create_task with found_in).",
+    inputSchema: { ref: refSchema, ...recordFlowEvidenceInput, actor: actorSchema, ws: wsSchema },
+    annotations: { title: "Record flow evidence", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, actor, ws, ...input }) =>
+    run(() => recordFlowEvidence(storeFor(ws), ref, input, requireActor(actor), server.server.getClientVersion()?.name)),
 );
 
 server.registerTool(
@@ -2589,6 +2633,7 @@ server.registerTool(
         stealIfIdleSeconds: steal_if_idle_seconds,
         override, overrideReason: override_reason,
         attempt: attemptOptionsFromInput(attempt, server.server.getClientVersion()?.name),
+        stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }),
       });
       // A re-claim follows too: another conversation may be resuming the work, and a retry in
       // this one finds the item held and adds nothing.
@@ -5689,7 +5734,7 @@ server.registerTool(
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store);
-      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null }));
+      return goalPayload(store.runs().continue({ actor: run_id === undefined ? requireActor(actor) : (actor?.trim() || null), run: run_id ?? null, outcome, reason: reason ?? null, stamp: () => sessionStamp({ clientName: server.server.getClientVersion()?.name }) }));
     }),
 );
 
@@ -6462,6 +6507,7 @@ registerBudgetTools(server, { run });
 registerTelemetryReadTools(server, { run, storeFor, wsSchema, refSchema });
 registerThreadSnapshotTools(server, { storeFor, wsSchema, fail, destinationsShape: openDestinationsShape });
 registerPlanViewActions(server, { storeFor, wsSchema, refSchema, run, runTracked });
+registerFlowTools(server, { storeFor, requireActor, run, wsSchema, actorSchema });
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

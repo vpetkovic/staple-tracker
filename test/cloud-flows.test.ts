@@ -1,5 +1,5 @@
 /**
- * Agent flows across devices (`design/sync.md`, "Flows"; protocol 7): the five entities and a
+ * Agent flows across devices (`design/sync.md`, "Flows"; protocol 7): the six entities and a
  * ticket's place in its flow, through the client applier, the service's fold and the tail fold.
  */
 import { randomUUID } from "node:crypto";
@@ -8,17 +8,21 @@ import { applyToDatabase, operationToInput } from "../src/core/cloud/apply.js";
 import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { countQuarantined, readQuarantine } from "../src/core/cloud/quarantine.js";
+import { minProtocolFor } from "../src/core/cloud/protocol.js";
 import { foldOperations } from "../src/core/cloud/tail-fold.js";
 import type { RemoteOperation, SnapshotEntity } from "../src/core/cloud/wire.js";
 import {
   FLOW_ENTITIES, flowProposals, flowRecords, flowRows, flowVersions, listFlows, readFlow, readFlowRow, stageHistory, ticketFlowState, ticketFlowUnit,
 } from "../src/core/flow-records.js";
 import {
-  addFlowProposal, addFlowRecord, addFlowVersion, addStageEntry, createFlow, decideFlowProposal, setTicketFlow, updateFlow,
+  addFlowProposal, addFlowPublication, addFlowRecord, addFlowVersion, addStageEntry, createFlow, decideFlowProposal, setTicketFlow, updateFlow,
 } from "../src/core/flow-store.js";
+import { recordEvidence, recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
+import { flowReviewRecords } from "../src/core/flow-evidence.js";
 import type { Flow } from "../src/core/flows/model.js";
 import { serializeFlow } from "../src/core/flows/stored-form.js";
 import { flowVersionId } from "../src/core/flows/version-id.js";
+import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { FLOW_FOLDED, FLOW_OPS, FLOW_TICKET } from "../worker/test/flow-fixture.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { differences, stateOf } from "./fixtures/synchronized-state.js";
@@ -60,6 +64,7 @@ function publish(machine: Machine, flowId: string, stored: string, actor: string
   machine.use();
   return machine.store.journaled(() => {
     const version = addFlowVersion(machine.store, { flowId, stored, note: `published by ${actor}` }, actor);
+    addFlowPublication(machine.store, { flowId, versionId: version.versionId, note: `published by ${actor}` }, actor);
     updateFlow(machine.store, flowId, { headVersionId: version.versionId, draft: null }, actor);
     return version;
   });
@@ -96,7 +101,7 @@ function outcome(machine: Machine, ticketId: string, stage: string, round: numbe
     const held = ticketFlowState(machine.db, ticketId)!;
     if (kind === "outcome") {
       setTicketFlow(machine.store, ticketId, { ...held, flowStage: stage, flowRound: round }, held.flowStateVersion, machine.label);
-      machine.store.updateIssue(ticketId, { status }, machine.label);
+      machine.store.updateIssue(ticketId, { status }, machine.label, undefined, { flowOutcome: true });
     }
     return addStageEntry(machine.store, {
       issueId: ticketId, flowId: held.flowId!, versionId: held.flowVersionId!, stage: held.flowStage!, round: held.flowRound!, kind,
@@ -127,7 +132,7 @@ describe("flow entities across devices", () => {
     it(`hold the same rows whichever device's operations land first (${first})`, async () => {
       const { repo, server, a, b, ticket, flow, version } = await twoDevices();
       a.use();
-      updateFlow(a.store, flow.id, { draft: { stored: named("Build, check, review"), baseVersionId: version.versionId, author: "sam", savedAt: "2026-12-01T10:00:00.000Z" } }, "sam");
+      updateFlow(a.store, flow.id, { draft: { stored: named("Build, check, review"), baseVersionId: version.versionId, author: "sam", person: true, savedAt: "2026-12-01T10:00:00.000Z" } }, "sam");
       const review = addFlowRecord(a.store, {
         issueId: ticket.id, type: "review", flowId: flow.id, versionId: version.versionId, stage: "security", round: 1,
         session: "codex:77", provider: "openai", model: null, data: { reviewer: "security", verdict: "changes", findings: 1, note: null },
@@ -144,7 +149,7 @@ describe("flow entities across devices", () => {
         issueId: ticket.id, type: "finding", flowId: flow.id, versionId: version.versionId, stage: "security", round: 1, session: null, provider: null, model: null,
         data: { reviewId: review.id, number: 1, disposition: "follow-up", ticket: "APP-12", note: null },
       }, "bot-b");
-      const broken = createFlow(b.store, { draft: { stored: "not a flow", baseVersionId: null, author: "blake", savedAt: "2026-12-01T10:00:00.000Z" } }, "blake");
+      const broken = createFlow(b.store, { draft: { stored: "not a flow", baseVersionId: null, author: "blake", person: true, savedAt: "2026-12-01T10:00:00.000Z" } }, "blake");
       const second = createFlow(b.store, { settings: { colour: "blue" }, protected: true }, "blake");
 
       await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
@@ -352,7 +357,7 @@ describe("two devices publishing one flow offline", () => {
     }
     b.use();
     const [conflict] = listConflicts(b.db);
-    resolveConflict(b.db, { id: conflict!.id, choice: "remote", actor: "sam" });
+    resolveConflict(b.db, { id: conflict!.id, choice: "remote", actor: "sam", person: { via: "cli" } });
     await sync(b, a, b);
     const fresh = await expectConverged(a, b);
     expect(readFlow(fresh.db, flow.id)).toMatchObject({ headVersionId: fromA.versionId, name: "From A" });
@@ -659,11 +664,11 @@ describe("a contested place and the status that goes with it", () => {
     // A decides for B, from its record of the two; B, without having heard, for C, from its own.
     a.use();
     resolveConflict(a.db, { id: openOn(a, "build").id, choice: "remote", actor: "sam" });
-    resolveConflict(a.db, { id: settingsOn(a, "b").id, choice: "remote", actor: "sam" });
+    resolveConflict(a.db, { id: settingsOn(a, "b").id, choice: "remote", actor: "sam", person: { via: "cli" } });
     await tick();
     b.use();
     resolveConflict(b.db, { id: openOn(b, "checks").id, choice: "remote", actor: "sam" });
-    resolveConflict(b.db, { id: settingsOn(b, "c").id, choice: "remote", actor: "sam" });
+    resolveConflict(b.db, { id: settingsOn(b, "c").id, choice: "remote", actor: "sam", person: { via: "cli" } });
     await sync(a, c, b, a, c, b);
     await expectPair(["checks", "todo"]);
     expect(pairOn(c, ticket.id)).toEqual(["checks", "todo"]);
@@ -812,6 +817,48 @@ describe("a contested place and the status that goes with it", () => {
   }, 60_000);
 });
 
+describe("reviews, checks and findings recorded on two devices", () => {
+  for (const first of ["a", "b"] as const) {
+    it(`read alike everywhere, a device that joins later included, whichever is sent first (${first})`, async () => {
+      const { repo, server, a, b, ticket, flow, version } = await twoDevices();
+      const filed = a.store.createIssue({ title: "Rows are dropped" });
+      await sync(a, b);
+      a.use();
+      const review = recordReview(a.store, ticket.id, { verdict: "changes", reviewer: "security", findings: 1 }, "reviewer", { env: { CODEX_THREAD_ID: "one" }, process: "program" });
+      await sync(...(first === "a" ? [a, b] : []));
+      b.use();
+      recordEvidence(b.store, ticket.id, { command: "npm test", exitCode: 1, summary: "1 failed" }, "bot-b", { env: { CLAUDE_CODE_SESSION_ID: "two" } });
+      if (first === "a") recordFinding(b.store, ticket.id, { review: review.id, number: 1, disposition: "follow-up", ticket: filed.identifier }, "bot-b", { env: {} });
+      a.use();
+      recordFinding(a.store, ticket.id, { review: review.id, number: 1, disposition: "fix-here", note: "Decided on the other device" }, "bot-a", { env: {} });
+      await sync(...(first === "a" ? [a, b, a] : [b, a, b]));
+      const fresh = await expectConverged(a, b);
+
+      const here = flowReviewRecords(a.db, ticket.id);
+      expect(here.reviews).toMatchObject([{ id: review.id, session: sessionRefOf("codex", "one"), process: "program", provider: "openai", flowId: flow.id, versionId: version.versionId, stage: "build", round: 1 }]);
+      expect(here.evidence).toMatchObject([{ actor: "bot-b", session: sessionRefOf("claude_code", "two"), exitCode: 1 }]);
+      expect(here.findings.map(({ disposition, ticket: ref }) => [disposition, ref]).sort()).toEqual(
+        first === "a" ? [["fix-here", null], ["follow-up", filed.identifier]] : [["fix-here", null]],
+      );
+      // Each is on every timeline once, dated by the record.
+      const told = (machine: Machine) => machine.db.prepare("SELECT kind, actor, created_at, origin_device, payload FROM events WHERE kind LIKE '%_recorded' ORDER BY created_at, dedup_key").all();
+      expect(told(a)).toHaveLength(first === "a" ? 4 : 3);
+      const wrote = { reviewer: a, "bot-a": a, "bot-b": b };
+      for (const { actor, origin_device } of told(a) as Array<{ actor: keyof typeof wrote; origin_device: string }>) expect(origin_device, actor).toBe(wrote[actor].deviceId);
+      for (const machine of [b, fresh]) {
+        expect(flowReviewRecords(machine.db, ticket.id)).toEqual(here);
+        // A snapshot does not say which device wrote what it folds.
+        expect(told(machine)).toEqual(told(a).map((event) => (machine === fresh ? { ...event, origin_device: null } : event)));
+      }
+      const records = (entities: readonly SnapshotEntity[]) =>
+        entities.filter(({ entity }) => entity === "flowRecord").map(({ entityId, state }) => ({ id: entityId, ...state })).sort(byId);
+      const tail = records(foldOperations(server.ops.map((op) => ({ ...op, serverTs: 0 }) as unknown as RemoteOperation)));
+      expect(tail).toEqual(records(await snapshotOf(server, repo, `token-${a.deviceId}`)));
+      expect(tail).toEqual(flowRecords(a.db, ticket.id).sort(byId));
+    }, 60_000);
+  }
+});
+
 describe("a workspace with no flow", () => {
   it("sends nothing it did not send before", async () => {
     const repo = randomUUID();
@@ -849,7 +896,7 @@ describe("joining and restoring", () => {
     addFlowProposal(a.store, { flowId: flow.id, baseVersionId: version.versionId, stored: named("Next"), note: null }, "bot");
     addFlowRecord(a.store, { issueId: ticket.id, type: "evidence", flowId: null, versionId: null, stage: null, round: null, session: null, provider: null, model: null, data: { command: "npm test", exitCode: 1, summary: null } }, "bot");
     const report = await a.sync();
-    expect(report.seed!.uploadedByEntity).toMatchObject({ flow: 1, flowVersion: 1, flowProposal: 1, flowStage: 1, flowRecord: 1 });
+    expect(report.seed!.uploadedByEntity).toMatchObject({ flow: 1, flowVersion: 1, flowPublication: 1, flowProposal: 1, flowStage: 1, flowRecord: 1 });
     const fresh = await expectConverged(a);
     expect(ticketFlowState(fresh.db, ticket.id)).toMatchObject({ flowStage: "checks", flowStateVersion: 2 });
   }, 60_000);
@@ -927,7 +974,7 @@ describe("joining and restoring", () => {
     const later = a.store.createIssue({ title: "After the backup" });
     await sync(a, b);
     b.use();
-    updateFlow(b.store, flow.id, { draft: { stored: named("Draft"), baseVersionId: second.versionId, author: "blake", savedAt: "2026-12-01T10:00:00.000Z" } }, "blake");
+    updateFlow(b.store, flow.id, { draft: { stored: named("Draft"), baseVersionId: second.versionId, author: "blake", person: true, savedAt: "2026-12-01T10:00:00.000Z" } }, "blake");
     createFlow(b.store, { scope: { kind: "issue", id: later.id } }, "blake");
     a.use();
     await restoreFromBackup(a.db, a.home, repo, backup.backupId, { fetchImpl: server.fetch });
@@ -976,6 +1023,10 @@ describe("joining and restoring", () => {
 });
 
 describe("an older protocol", () => {
+  it("admits none of the flow entities, by the one table the client and the service share", () => {
+    for (const entity of FLOW_ENTITIES) expect(minProtocolFor(entity), entity).toBe(7);
+  });
+
   const read = (server: FakeSyncServer, repo: string, token: string, path: string, protocol: number) =>
     server.fetch(`${ENDPOINT}/v1/repos/${repo}${path}`, { headers: { authorization: `Bearer ${token}`, "staple-protocol": String(protocol) } });
 

@@ -122,8 +122,10 @@ try {
   // Taking back a mistaken comment adds retract_comment and the app-only restore_comment: 122.
   // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
-  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 130.
-  assert(tools.tools.length === 130, `tools/list exposes ${tools.tools.length} tools`);
+  // Agent flows added flow_read and flow_write: 130.
+  // Reviews, checks and findings add record_flow_evidence: 131.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 133.
+  assert(tools.tools.length === 133, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -209,6 +211,8 @@ try {
         // What voiding a mistake would take; only the person's click voids.
         "void_issue",
         "unscaffold_idea",
+        // Agent flows: every read of them.
+        "flow_read",
       ].every((n) => readOnly.includes(n)),
     `exactly the 48 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
@@ -1024,7 +1028,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 130,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 133,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1076,8 +1080,10 @@ try {
   // retract_comment and restore_comment take back one workspace's comment, 110.
   // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
   // Taking a document back adds revert_document, retract_document and restore_document, 116.
-  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 118.
-  assert(wsTargetable.length === 118, `118 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // The two flow tools read and write one workspace's flows, 118.
+  // Reviews, checks and findings add record_flow_evidence, 119.
+  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 121.
+  assert(wsTargetable.length === 121, `121 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1318,6 +1324,7 @@ try {
         // Dismissing a row on the attention list records an attention_dismissed event with actor.
         "dismiss_attention",
         "enqueue_task",
+        "flow_write",
         "gate_task",
         // Importing an idea from a file names who imported it, on the idea and its attached file.
         "import_idea",
@@ -1338,6 +1345,8 @@ try {
         "reconcile_reviews",
         // Execution attempts: a report on an attempt is a write and is attributed like one.
         "record_attempt_event",
+        // A review, a check or an answer to a finding names who recorded it.
+        "record_flow_evidence",
         "relate",
         "release_task",
         // Removing a file records who removed it. Export writes a path and takes no actor.

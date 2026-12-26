@@ -124,7 +124,7 @@ const ACCOUNT_REF = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const ONE_LINE = /^[^\r\n]*$/;
 
 /** The provider a harness spends from, when nothing more specific says. */
-const HARNESS_PROVIDER = new Map([["claude_code", "anthropic"], ["codex", "openai"]]);
+export const HARNESS_PROVIDER: ReadonlyMap<string, string> = new Map([["claude_code", "anthropic"], ["codex", "openai"]]);
 /** This machine's telemetry config, or the default when it cannot be read. */
 function telemetryConfig(): TelemetryConfig {
   try {

@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 130 tools, grouped the same way as the
+type for the same thing. The server offers 133 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -40,14 +40,15 @@ The loop an agent follows, described in
 | `dismiss_attention` | Take a dismissible row (`unblocked`, `run_stopped` or `overlap`) off the attention list without acting on it, recording an `attention_dismissed` event. Non-dismissible rows (gates, reviews, blockers, pull request rows, silent claims, incoming external issues and sync conflicts) are refused | `staple attention dismiss` | yes |
 | `catch_up` | Read-only, zero-network catch-up briefing for one ticket, an epic/parent with its open descendants, or the whole workspace: linked PR states (merged, closed, failing checks), local git drift and overlapping files against the default branch, silent claims, worklog standing, unresolved blockers, open `blocks` dependents, signals, and triage posture | `staple catchup` | no |
 | `list_tasks` | List tickets by status, kind, assignee or text; `voided` lists the [voided](cli.md#void-a-mistake) ones instead, which nothing else does | `staple ls` | no |
-| `get_task` | One ticket with claim, time, gate, blockers, attempts and file metadata. Completed tasks without sub-tasks include [predictions at checkout](budget-and-estimates.md#2-compare-with-what-it-took) in `predictionsAtStart`. `foundIn` names the ticket a finding was filed from, and `findings` lists what was found in this one; each carries `disposition`, `blocker` or `follow-up`. With planning on, `scaffoldedFrom` names the idea (`ideaNumber`) and breakdown row (`rowKey`, null once the row was removed) a scaffolded ticket came from, `sparkedBy` the ticket that sparked an idea or the epic it became, and `sparked` the ideas this ticket's work sparked; null and `[]` while planning is off. `scaffoldedFrom.parentUnsettled` flags an open ticket whose idea has an idea above it that went back to exploring or was dropped since it was scaffolded (the ticket stays; null otherwise). On a parent, `subtreePullRequests` lists the pull requests of the parent and all its descendants, each once with `own` and the `tickets` it is linked on (each with `childId`, the parent's direct child it sits under) | `staple show` | no |
+| `get_task` | One ticket with claim, time, gate, blockers, attempts and file metadata. Completed tasks without sub-tasks include [predictions at checkout](budget-and-estimates.md#2-compare-with-what-it-took) in `predictionsAtStart`. `foundIn` names the ticket a finding was filed from, and `findings` lists what was found in this one; each carries `disposition`, `blocker` or `follow-up`. With planning on, `scaffoldedFrom` names the idea (`ideaNumber`) and breakdown row (`rowKey`, null once the row was removed) a scaffolded ticket came from, `sparkedBy` the ticket that sparked an idea or the epic it became, and `sparked` the ideas this ticket's work sparked; null and `[]` while planning is off. `scaffoldedFrom.parentUnsettled` flags an open ticket whose idea has an idea above it that went back to exploring or was dropped since it was scaffolded (the ticket stays; null otherwise). On a parent, `subtreePullRequests` lists the pull requests of the parent and all its descendants, each once with `own` and the `tickets` it is linked on (each with `childId`, the parent's direct child it sits under). On a ticket that is on [a flow](cli.md#agent-flows), `flow` is its pinned version, stage and round, `flowChanged` names another flow that applies to it now, and `flowMoved` tells the one who held it that a person moved it; all three are absent otherwise | `staple show` | no |
 | `create_task` | File a ticket, with parent, blockers and estimate. For a review finding, `found_in` names the ticket it was found in, and `blocks` (`true`, or a parent, ancestor or milestone of that ticket) blocks it in the same write. With planning on, its description routes a brainstorm or a new, unplanned capability found while working a ticket to `capture_idea` instead ([Idea or ticket](plan.md#idea-or-ticket)) | `staple new --found-in` | yes |
 | `update_task` | Change status or fields. For `status: "done"` while behind a source, supply `behind_reason`. `acceptance_criteria` replaces the criteria, `remove_criteria` (1-based positions) and `add_criteria` edit them in place (answers `criteriaChange`, naming any mark it cleared); `parent` moves the ticket and its subtree, null to the top level (answers `parentChange`); `unblock_owner` and `unblock_action` go together with a blocked status, both non-blank; a missing, null or blank half is refused, and the descriptor clears when the ticket leaves blocked | `staple status`, `staple done`, `staple criteria`, `staple move` | yes |
 | `relate` | Set a relation with watched `scope` or edit it with `action: "scope"` | `staple relate`, `staple relate scope` | except `check` |
 | `source_change` | Compare a source for one or several consumers | `staple source change` | no |
 | `answer_source` | Verify, file a follow-up or explain why a change has no effect | `staple verify` | yes |
+| `record_flow_evidence` | Record a [review, a check or the answer to a finding](cli.md#reviews-checks-and-findings) (`type`: `review`, `evidence`, `finding`), stamped with the session and program this server runs in, as its environment reports them. `get_task` lists the newest 20 under `flowRecords`; `records_before` reads an earlier page | `staple flow review`, `staple flow evidence`, `staple flow finding` | yes |
 | `reconcile_reviews` | Refresh [source review tasks](queue.md#source-review-tasks) in the consumer workspace | `staple source reconcile` | yes |
-| `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates) | `staple gate check` | no |
+| `check_flow_gate` | Check a ticket or milestone against [coordination blocks](milestones.md#coordination-flow-gates). For a claimed ticket on a flow, without `blocks`, also `stage`: [each gate of its stage](cli.md#the-gates-of-a-stage), met, missing or unverifiable, with what to do | `staple gate check`, `staple flow gates` | no |
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |
 | `overlaps` | List shared files, `policy`, `uncheckedBranches` and current `decisions` | `staple overlaps` | no |
 | `overlap_decide` | Record a person's [Defer or Proceed anyway decision](#file-overlaps) | `staple overlap defer`, `staple overlap proceed` | yes |
@@ -241,7 +242,7 @@ the `speculative` contracts it had when taken.
 |---|---|---|---|
 | `cloud_status` | Whether this machine syncs this repository, from local files | `staple cloud` | no |
 | `conflict_list` | Fields two machines set differently | `staple cloud conflicts` | no |
-| `conflict_resolve` | Settle one conflict | `staple cloud resolve` | yes |
+| `conflict_resolve` | Settle one conflict. One on a flow is a person's | `staple cloud resolve` | yes |
 
 Connecting, disconnecting, automatic sync, backups, revoking and purging have no
 tool. They are a person's decisions.
@@ -277,6 +278,15 @@ Turning budget capture on is a person's decision and has no tool
 ([Budget and estimates](budget-and-estimates.md)). Neither has reporting a request's
 tokens and cost, which is the CLI's
 [`budget ingest --source host-usage`](budget-and-estimates.md#usage-reported-by-a-host).
+
+## Agent flows
+
+| Tool | What it does | CLI | Writes |
+|---|---|---|---|
+| `flow_read` | The flows of a workspace. `action`: `list`, `show`, `resolve` (the flow a ticket follows and, once claimed, its stage, round and history), `versions`, `version`, `compare`, `moves` (the active tickets a publish could move) | `staple flow list`, `show`, `versions`, `diff`, `moves` | no |
+| `flow_write` | `propose` a version with a note, `duplicate` a flow, `draft` or `discard` a draft nobody else holds. `publish`, `restore`, `adopt`, `dismiss`, `scope`, `remove` and `move` are a person's and always refused here. Each ticket in `moves` names the `stateVersion` it was read at | `staple flow propose` (and the rest) | yes |
+
+What a flow is and which one a ticket follows: [Agent flows](cli.md#agent-flows).
 
 ## Setup and settings
 

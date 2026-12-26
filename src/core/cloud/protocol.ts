@@ -94,12 +94,12 @@ const ENTITIES_BY_PROTOCOL: ReadonlyArray<readonly [number, ReadonlySet<string>]
   [6, new Set(["verdict"])],
   /**
    * Agent flows. `flow` and `flowProposal` are keyed by UUID and are created, then updated.
-   * `flowVersion` (keyed `<flow id>/<version id>`), `flowStage` and `flowRecord` (each by UUID)
-   * are `create` only and immutable once written. A flow is retired by a field, never deleted,
+   * `flowVersion` (keyed `<flow id>/<version id>`), `flowPublication`, `flowStage` and `flowRecord`
+   * (each by UUID) are `create` only and immutable once written. A flow is retired by a field, never deleted,
    * so a ticket pinned to one of its versions can always read it. A client below 7 is refused a
-   * page or a fold that holds any of the five.
+   * page or a fold that holds any of them.
    */
-  [7, new Set(["flow", "flowVersion", "flowProposal", "flowStage", "flowRecord"])],
+  [7, new Set(["flow", "flowVersion", "flowPublication", "flowProposal", "flowStage", "flowRecord"])],
 ];
 
 /**

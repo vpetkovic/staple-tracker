@@ -28,6 +28,8 @@ import { spawn } from "node:child_process";
 
 export interface SpawnAsyncOptions {
   cwd?: string;
+  /** What the child is called, in place of its executable. */
+  argv0?: string;
   env?: NodeJS.ProcessEnv;
   encoding?: "utf8";
   input?: string;
@@ -50,7 +52,7 @@ export function spawnAsync(
   options: SpawnAsyncOptions = {},
 ): Promise<SpawnAsyncResult> {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: "pipe" });
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env, stdio: "pipe", ...(options.argv0 === undefined ? {} : { argv0: options.argv0 }) });
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
     let error: NodeJS.ErrnoException | undefined;
