@@ -62,8 +62,8 @@ function problem(flags: readonly LabFlagDefinition[], retired: readonly RetiredF
 }
 
 describe("the shipped registry", () => {
-  it("ships the unified workflow and coordination and no retired ids, and is consistent at load", () => {
-    expect(LAB_FLAGS.map((flag) => flag.id)).toEqual(["unifiedWorkflow", "coordination"]);
+  it("ships the unified workflow, coordination and retraction and no retired ids, and is consistent at load", () => {
+    expect(LAB_FLAGS.map((flag) => flag.id)).toEqual(["unifiedWorkflow", "coordination", "retraction"]);
     expect(RETIRED_FLAGS).toEqual([]);
     expect(() => assertLabRegistryConsistent()).not.toThrow();
     expect(() => assertSettingRegistryConsistent()).not.toThrow();

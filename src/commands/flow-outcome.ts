@@ -19,6 +19,16 @@ const USAGE = {
   "allow-round": "staple flow allow-round <ref> [-m TEXT] --person",
 } as const;
 export type FlowOutcomeVerb = keyof typeof USAGE;
+export const FLOW_OUTCOME_VERBS = Object.keys(USAGE);
+export const FLOW_OUTCOME_HELP = `${USAGE.record}
+  What came of the stage it is in: pass, changes, fail or another outcome the stage has.
+  Its holder records it, once every gate is met; a refusal says what each one that is not
+  still wants. At a stage that waits on you, --person records your decision: pass, or
+  send_back with a note, which --allow-round gives the round it takes at the cap. staple
+  done and staple status are the outcome that leads there, or are refused; with --person
+  they are your own decision, past the flow.
+${USAGE["allow-round"]}
+  One more round for a ticket at its flow's cap. One the cap blocked goes on with it.`;
 export const isFlowOutcomeVerb = (verb: string): verb is FlowOutcomeVerb => Object.hasOwn(USAGE, verb);
 
 /** What this process knows of whoever runs it, for a write that carries an outcome. */
@@ -28,10 +38,11 @@ export async function runFlowOutcomeCommand(verb: FlowOutcomeVerb, rest: string[
   const { values, positionals } = parseArgs({
     args: rest, allowPositionals: true,
     options: {
-      db: { type: "string" }, ws: { type: "string" }, agent: { type: "string" }, json: { type: "boolean" }, person: { type: "boolean" }, "allow-round": { type: "boolean" }, "ack-renumber": { type: "boolean" },
+      db: { type: "string" }, ws: { type: "string" }, agent: { type: "string" }, json: { type: "boolean" }, person: { type: "boolean" }, "allow-round": { type: "boolean" }, "ack-renumber": { type: "boolean" }, help: { type: "boolean", short: "h" },
       message: { type: "string", short: "m" },
     },
   });
+  if (values.help) return console.log(FLOW_OUTCOME_HELP);
   const [ref, outcome, ...extra] = positionals;
   const needed = verb === "record" ? [ref, outcome] : [ref];
   if (needed.some((word) => !word?.trim())) throw new StapleError("validation", `staple flow ${verb} needs ${verb === "record" ? "a ticket and an outcome" : "a ticket"}: ${USAGE[verb]}`);

@@ -79,7 +79,7 @@ function refusal(store: WorkspaceStore, row: FlowRow & { readonly derived_status
   if (row.voided_at) return "was voided";
   if (FLOWLESS_KINDS.includes(row.kind)) return "holds work and follows no flow itself";
   if (store.isResolvedStatus(row.status)) return `is ${row.status}, and a finished ticket keeps the version it was finished under`;
-  if (onFlow(row)) return null;
+  if (onFlow(store, row)) return null;
   if (!everStarted(store, row)) return "has not been started. It gets the version in effect when it is";
   // A parent whose status its children give it: nobody works it.
   return row.checkout_agent === null && row.derived_status === row.status ? "is only worked through the tickets in it" : null;

@@ -12,7 +12,7 @@ import { resolveWorkspace } from "../core/workspace.js";
 
 const string = { type: "string" } as const;
 const boolean = { type: "boolean" } as const;
-const COMMON = { db: string, ws: string, agent: string, json: boolean, "ack-renumber": boolean };
+const COMMON = { db: string, ws: string, agent: string, json: boolean, "ack-renumber": boolean, help: { type: "boolean", short: "h" } } as const;
 const MESSAGE = { type: "string", short: "m" } as const;
 
 /** The verb's own flags: `required` ones are there, whatever the type says. */
@@ -48,11 +48,24 @@ const VERBS: Readonly<Record<string, Verb>> = {
   },
 };
 
+export const FLOW_RECORD_VERBS = Object.keys(VERBS);
+export const FLOW_RECORD_HELP = `${VERBS.review!.usage}
+  Record a review of the ticket's work. Anyone may, not only its holder. Prints the
+  review's id, which its findings name.
+${VERBS.evidence!.usage}
+  Record a check that was run and what it returned.
+${VERBS.finding!.usage}
+  Record how finding K of that review was answered. blocker, follow-up and independent
+  may name the ticket it was filed as. Answered again, it is another record.
+  Each is stamped with what the environment says of the session writing it, hashed: a
+  guard against accidental self-review, not proof. staple show <ref> lists them.`;
+
 export const isFlowRecordVerb = (verb: string): boolean => Object.hasOwn(VERBS, verb);
 
 export function runFlowRecordCommand(verb: string, rest: string[]): void {
   const { usage, required, options, write } = VERBS[verb]!;
   const { values, positionals } = parseArgs({ args: joinedExit(rest), allowPositionals: true, options: { ...COMMON, ...options } });
+  if (values.help) return console.log(FLOW_RECORD_HELP);
   const flags = values as Flags;
   const [ref, ...extra] = positionals;
   if (!ref?.trim()) throw new StapleError("validation", `staple flow ${verb} needs an issue reference: ${usage}`);

@@ -35,7 +35,7 @@ import type { IntegrationOperations } from "./integrations/operations.js";
 import type { SessionStamp } from "./session-identity.js";
 import { checkStageGates, evaluateStageGates, type GateResult, type StageEvaluation } from "./stage-gates.js";
 import type { PlanInternal, UpdateIssueInput, WorkspaceStore } from "./store.js";
-import { askedAtEntry, assertPlaceRead, capBlock, capWords, decisionWords, factsOf, flowRow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
+import { askedAtEntry, assertPlaceRead, capBlock, capWords, decisionWords, stampDetail, factsOf, flowRow, readTicketFlow, readableFlow, type CapBlock, type FlowRow, type TicketFlow } from "./ticket-flow.js";
 import { StapleError, type Issue, type StatusCategory } from "./types.js";
 
 export interface OutcomeInput {
@@ -245,6 +245,8 @@ interface Plan {
 
 /** Where an outcome leads, from what the ticket is now. Throws what is wrong with the call itself. */
 function planOutcome(store: WorkspaceStore, issueId: string, { outcome, note, stateVersion, allowRound: allow }: OutcomeInput, by: FlowActor): Plan {
+  // Refused like every other write to it when it was voided, here or on another device.
+  store.writeTarget(issueId);
   assertPlaceRead(store, issueId, { stateVersion });
   const place = outcomePlace(store, issueId)!;
   const { row, at, flow, stage } = place;
@@ -337,12 +339,11 @@ function refusalFor({ place: { row, stage }, name, refused }: Plan, { round }: S
 /** The members of a line that are the same for one that lands and one that does not. */
 function lineOf({ place, name, tried }: Plan, evaluation: StageEvaluation, by: OutcomeRecorder, stamp: SessionStamp | undefined, note: string | null) {
   const { gates, reviewIds, evidenceIds, ticket, removedLabels } = evaluation;
-  const { process, sharedSession, provider } = stamp ?? {};
   return {
     issueId: place.row.id, flowId: place.at.flowId, versionId: place.at.versionId, stage: place.stage.id, round: place.at.round, outcome: name, session: stamp?.session ?? null,
     gates: gates as unknown as Record<string, unknown>[], conditions: tried as unknown as Record<string, unknown>[], reviewIds: [...reviewIds], evidenceIds: [...evidenceIds], note,
     detail: {
-      ...(stamp ? { process, sharedSession, provider } : {}), ...(by.person ? { person: by.person.via } : {}),
+      ...(stamp ? stampDetail(stamp) : {}), ...(by.person ? { person: by.person.via } : {}),
       // What the conditions were asked of, and the labels it lost on the way to being asked.
       ticket, ...(removedLabels ? { removedLabels } : {}),
     } as Record<string, unknown>,
