@@ -286,6 +286,13 @@ export interface RecordSection {
 }
 
 export type CaveatCode =
+  | "no_activity"
+  | "hub_incomplete"
+  | "autopilot_this_computer"
+  | "local_usage_partial"
+  | "local_cost_mixed_currencies"
+  | "local_cost_session_snapshot"
+  | "local_cost_estimated"
   | "no_model"
   | "reconstructed"
   | "open_attempts"
@@ -588,4 +595,153 @@ export interface RoiTicketsResponse {
   readonly tickets: readonly RoiTicket[];
   /** Measured hours priced at this role on tickets NOT done in the period (still open, or done outside it). */
   readonly otherAgentHours: number;
+}
+
+// ------------------------------------------------------------------ Wrapped
+
+export type WrappedEdition = "overall" | "workspace" | "ai";
+
+export interface WrappedYearSummary {
+  readonly year: number;
+  readonly complete: boolean;
+  readonly from: DateKey;
+  readonly to: DateKey;
+  readonly done: number;
+  readonly activeDays: number;
+  readonly agentHours: number;
+  /** Meets the activity floor. The promo itself also requires the seasonal window. */
+  readonly promoEligible: boolean;
+}
+
+export interface WrappedPromoSummary extends WrappedYearSummary {
+  readonly state: "live" | "complete";
+}
+
+export interface WrappedYearsResponse {
+  readonly asOf: string;
+  readonly scope: AnalyticsReport["scope"];
+  readonly currentYear: number;
+  /** Active calendar years, newest first. */
+  readonly years: readonly WrappedYearSummary[];
+  readonly promo: WrappedPromoSummary | null;
+}
+
+export interface WrappedMonth extends Omit<SeriesPoint, "start" | "end"> {
+  /** Two digits, 01 through 12. */
+  readonly month: string;
+  readonly label: string;
+  /** Most capped hours among identified models. */
+  readonly topModel: string | null;
+}
+
+export interface WrappedModelShiftPoint {
+  readonly month: string;
+  readonly model: string | null;
+  readonly agentHours: number;
+  /** Fraction of all capped hours that month, including unattributed hours. */
+  readonly share: number;
+}
+
+export interface WrappedMilestoneRow {
+  readonly workspace: string;
+  readonly identifier: string;
+  readonly title: string;
+  readonly completedOn: DateKey;
+  readonly targetDate: DateKey | null;
+  readonly criteriaVerified: number;
+}
+
+interface WrappedTicket {
+  readonly workspace: string;
+  readonly identifier: string;
+  readonly title: string;
+  readonly completedOn: DateKey;
+}
+
+interface WrappedSpan {
+  readonly from: DateKey;
+  readonly to: DateKey;
+}
+
+interface WrappedUsageGroup {
+  readonly totalTokens: number | null;
+  readonly requestsCount: number;
+}
+
+/** Hub ledger measurements on this computer only. Never attributed to one workspace. */
+export interface WrappedLocalUsage extends WrappedUsageGroup {
+  readonly scope: "this_computer";
+  readonly inputTokens: number | null;
+  readonly cacheReadTokens: number | null;
+  readonly cacheWriteTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly reasoningTokens: number | null;
+  /** Cache reads divided by all input (fresh, cached and written). */
+  readonly cacheHitRate: number | null;
+  /** No currency conversion. Includes session snapshots observed in the window. */
+  readonly recordedCost: number | null;
+  readonly currency: string | null;
+  readonly heaviestDay: { readonly date: DateKey; readonly totalTokens: number } | null;
+  readonly byHarness: readonly (WrappedUsageGroup & { readonly harness: string })[];
+  readonly byModel: readonly (WrappedUsageGroup & { readonly model: string | null })[];
+  readonly caveats: readonly Caveat[];
+}
+
+export interface WrappedReport extends Omit<AnalyticsReport, "period" | "previous" | "series"> {
+  readonly year: number;
+  readonly edition: WrappedEdition;
+  readonly complete: boolean;
+  readonly period: WrappedSpan & { readonly tz: string; readonly days: number; readonly inProgress: boolean };
+  readonly availableYears: readonly number[];
+  readonly comparison: WrappedSpan & {
+    readonly previousYear: number;
+    readonly hasPriorActivity: boolean;
+    /** Current minus previous in the displayed units. A missing cycle sample has no delta. */
+    readonly deltas: Pick<AnalyticsHeadline, "done" | "epicsDone" | "bugsFixed" | "agentHours" | "medianCycleHours"> & { readonly activeDays: number };
+  };
+  readonly shareOfHub: {
+    readonly doneShare: number | null;
+    readonly agentHoursShare: number | null;
+    readonly hubDone: number;
+    readonly hubAgentHours: number;
+  } | null;
+  readonly months: readonly WrappedMonth[];
+  readonly streaks: {
+    readonly longestShippingDays: number;
+    readonly longestShippingSpan: WrappedSpan | null;
+    readonly longestActiveAgentDays: number;
+    readonly longestActiveAgentSpan: WrappedSpan | null;
+    /** Whole days strictly between two shipping days. */
+    readonly quietestGapDays: number;
+    readonly quietestGapSpan: WrappedSpan | null;
+  };
+  readonly records: {
+    readonly bestMonth: WrappedMonth | null;
+    readonly quietestActiveMonth: WrappedMonth | null;
+    readonly bestDay: DeliverySection["bestDay"];
+    readonly biggestBurst: SprintRow | null;
+    readonly fastestTicket: (WrappedTicket & { readonly cycleHours: number }) | null;
+    readonly marathonTicket: (WrappedTicket & { readonly agentHours: number; readonly attempts: number }) | null;
+    readonly peakConcurrency: CapacitySection["peakConcurrency"];
+    readonly busiestSlot: { readonly weekday: number; readonly hour: number; readonly done: number } | null;
+  };
+  readonly milestones: { readonly completed: number; readonly criteriaVerified: number; readonly items: readonly WrappedMilestoneRow[] };
+  /** This computer only. Runs started here or with at least one recorded landing in the period. */
+  readonly autopilot: { readonly runs: number; readonly ticketsLanded: number; readonly longestRunTickets: number; readonly longestRunId: string | null };
+  readonly decisions: { readonly gatesResolved: number; readonly byResolver: readonly { readonly resolver: string; readonly count: number }[] };
+  readonly ai: {
+    readonly workerHours: number;
+    readonly orchestrationHours: number;
+    readonly modelShift: readonly WrappedModelShiftPoint[];
+    readonly topModels: readonly ModelRow[];
+    readonly harnesses: readonly { readonly harness: string; readonly attempts: number; readonly agentHours: number }[];
+    readonly distinctAgents: number;
+  };
+  readonly highlights: {
+    /** One FTE month is 52/12 work weeks. One novel represents 100,000 local output tokens. */
+    readonly equivalents: { readonly workWeeks: number; readonly fteMonths: number; readonly outputTokenNovels: number | null };
+    readonly archetype: { readonly id: string; readonly title: string; readonly summary: string; readonly evidence: string };
+  };
+  readonly localUsage: WrappedLocalUsage | null;
+  readonly roi: (Pick<RoiResponse, "measured" | "planned"> & Pick<CostModelValue["scenario"], "currency" | "mode">) | null;
 }

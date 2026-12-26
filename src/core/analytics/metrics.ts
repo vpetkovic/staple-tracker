@@ -127,13 +127,25 @@ interface ScopedIssue extends AnalyticsIssue {
   readonly prefix: string;
 }
 
-interface ScopedAttempt extends AnalyticsAttempt {
-  readonly workspace: string;
-  readonly issue: ScopedIssue | undefined;
+interface AttemptTiming {
   readonly startMs: number;
   readonly endMs: number;
   /** Effort with the per-attempt cap applied. */
   readonly cappedSeconds: number;
+}
+
+export function attemptTiming(attempt: AnalyticsAttempt): AttemptTiming {
+  const startMs = ms(attempt.startedAt);
+  return {
+    startMs,
+    endMs: Math.max(ms(attempt.endAt), startMs),
+    cappedSeconds: Math.min(attempt.effortSeconds, ANALYTICS_DEFINITIONS.attemptCapHours * 3600),
+  };
+}
+
+interface ScopedAttempt extends AnalyticsAttempt, AttemptTiming {
+  readonly workspace: string;
+  readonly issue: ScopedIssue | undefined;
   readonly type: AgentType;
   /** A role a person's rule named for this attempt, or null (priced by its type's mapping). */
   readonly roleId: string | null;
@@ -160,8 +172,7 @@ function isWork(issue: AnalyticsIssue): boolean {
   return issue.kind !== "milestone";
 }
 
-function indexScope(workspaces: readonly WorkspaceRows[], rules: readonly AgentTypeRule[]): Scope {
-  const cap = ANALYTICS_DEFINITIONS.attemptCapHours * 3600;
+export function indexScope(workspaces: readonly WorkspaceRows[], rules: readonly AgentTypeRule[]): Scope {
   const issues: ScopedIssue[] = [];
   const byKey = new Map<string, ScopedIssue>();
   const attempts: ScopedAttempt[] = [];
@@ -188,9 +199,7 @@ function indexScope(workspaces: readonly WorkspaceRows[], rules: readonly AgentT
         ...attempt,
         workspace: workspace.slug,
         issue,
-        startMs: ms(attempt.startedAt),
-        endMs: Math.max(ms(attempt.endAt), ms(attempt.startedAt)),
-        cappedSeconds: Math.min(attempt.effortSeconds, cap),
+        ...attemptTiming(attempt),
         type,
         roleId,
         reason,
@@ -228,7 +237,7 @@ function indexScope(workspaces: readonly WorkspaceRows[], rules: readonly AgentT
 }
 
 /** An issue's own attempts. */
-function attemptsFor(scope: Pick<Scope, "attemptsOf">, issue: ScopedIssue): readonly ScopedAttempt[] {
+export function attemptsFor(scope: Pick<Scope, "attemptsOf">, issue: ScopedIssue): readonly ScopedAttempt[] {
   return scope.attemptsOf.get(keyOf(issue.workspace, issue.id)) ?? [];
 }
 
@@ -269,7 +278,7 @@ interface Window {
   readonly endMs: number;
 }
 
-function windowOf(zone: Zone, from: DateKey, to: DateKey): Window {
+export function windowOf(zone: Zone, from: DateKey, to: DateKey): Window {
   const days = eachDate(from, to);
   const edges = [...days.map((day) => zone.startOf(day)), zone.startOf(nextDate(to))];
   return { from, to, days, edges, startMs: edges[0]!, endMs: edges[edges.length - 1]! };
@@ -316,13 +325,13 @@ function requireDay(raw: string, name: string): DateKey {
 // ------------------------------------------------------------------ one window's figures
 
 /** An attempt runs in `[from, to)` when its span meets the window; an instant attempt when it starts inside. */
-function runsWithin(attempt: ScopedAttempt, from: number, to: number): boolean {
+function runsWithin(attempt: AttemptTiming, from: number, to: number): boolean {
   if (attempt.endMs === attempt.startMs) return attempt.startMs >= from && attempt.startMs < to;
   return attempt.startMs < to && attempt.endMs > from;
 }
 
 /** The share of `attempt`'s span inside `[from, to)`: its effort is spread evenly over the span. */
-function fractionWithin(attempt: ScopedAttempt, from: number, to: number): number {
+function fractionWithin(attempt: AttemptTiming, from: number, to: number): number {
   const span = attempt.endMs - attempt.startMs;
   if (span <= 0) return runsWithin(attempt, from, to) ? 1 : 0;
   const overlap = Math.min(attempt.endMs, to) - Math.max(attempt.startMs, from);
@@ -330,7 +339,7 @@ function fractionWithin(attempt: ScopedAttempt, from: number, to: number): numbe
 }
 
 /** Capped effort of `attempt` that falls inside `[from, to)`. */
-function cappedWithin(attempt: ScopedAttempt, from: number, to: number): number {
+export function cappedWithin(attempt: AttemptTiming, from: number, to: number): number {
   return attempt.cappedSeconds * fractionWithin(attempt, from, to);
 }
 
@@ -367,6 +376,9 @@ interface WindowFigures {
   readonly report: Omit<AnalyticsReport, "asOf" | "scope" | "period" | "definitions" | "previous" | "series" | "caveats">;
   readonly headline: AnalyticsHeadline;
   readonly daily: readonly DayFigures[];
+  /** Wrapped uses the same attempt population and import exclusion as capacity and speed. */
+  readonly running: readonly ScopedAttempt[];
+  readonly settled: readonly ScopedIssue[];
   readonly caveats: Caveat[];
 }
 
@@ -376,7 +388,7 @@ function isImported(scope: Scope, issue: ScopedIssue): boolean {
   return ms(issue.completedAt) - ms(issue.createdAt) <= ANALYTICS_DEFINITIONS.importWindowSeconds * 1000;
 }
 
-function computeWindow(scope: Scope, window: Window, zone: Zone): WindowFigures {
+export function computeWindow(scope: Scope, window: Window, zone: Zone): WindowFigures {
   const daily: DayFigures[] = window.days.map(() => ({ done: 0, created: 0, seconds: 0, peak: 0, byWorkspace: new Map(), ranBy: new Set() }));
   const dayWorkspace = (day: DayFigures, slug: string): { done: number; seconds: number } => upsert(day.byWorkspace, slug, () => ({ done: 0, seconds: 0 }));
 
@@ -762,6 +774,8 @@ function computeWindow(scope: Scope, window: Window, zone: Zone): WindowFigures 
   return {
     headline,
     daily,
+    running,
+    settled,
     caveats,
     report: {
       headline,
@@ -852,7 +866,7 @@ function ticketPricing(scope: Pick<Scope, "attemptsOf" | "rules">, issue: Scoped
   return deriveAgentType({ agent: "", role: "worker", workspace: issue.prefix, kind: issue.kind, labels: issue.labels, title: issue.title }, scope.rules);
 }
 
-function seriesOf(window: Window, daily: readonly DayFigures[], bucket: Bucket): SeriesPoint[] {
+export function seriesOf(window: Window, daily: readonly DayFigures[], bucket: Bucket): SeriesPoint[] {
   const keyFor = (day: DateKey): string => {
     if (bucket === "day") return day;
     if (bucket === "month") return day.slice(0, 7);
