@@ -268,6 +268,8 @@ export const FLOWS_DEFAULT = "flows.default";
 export const FLOWS_BY_KIND = "flows.byKind";
 export const FLOWS_PUBLISHERS = "flows.publishers";
 export const FLOWS_AGENT_PROPOSALS = "flows.agentProposals";
+export const FLOWS_FLOOR = "flows.floor";
+export const FLOWS_UNVERIFIED_SESSIONS = "flows.unverifiedSessions";
 
 const isName = (value: unknown): boolean => typeof value === "string" && value.trim() !== "";
 
@@ -277,6 +279,12 @@ function flowsByKindProblem(value: unknown): string | null {
 
 function publishersProblem(value: unknown): string | null {
   return Array.isArray(value) && value.every(isName) ? null : "must be a list of names";
+}
+
+/** The shape alone: a newer Staple may ask for a gate this one does not know, and must still be read here. What may be asked for is judged as it is written (`flow-floor.ts`). */
+function floorProblem(value: unknown): string | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((gates) => Array.isArray(gates) && gates.every(isName))
+    ? null : "must list the gates each kind of stage has to have";
 }
 
 export const BROWSER_PREFERENCES = ["auto", "always", "never"] as const;
@@ -554,6 +562,28 @@ const definitions: SettingDefinition[] = [
     sensitivity: "normal",
     personOnly: true,
     ui: { label: "By task type", description: `The flow each task type follows, by id. A type left out follows the workspace default.`, control: "text", order: 11 },
+  },
+  {
+    key: FLOWS_FLOOR,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "json", validate: floorProblem, hint: 'a JSON object of stage kinds and gates, such as {"review":["independent-review"]}' },
+    default: Object.freeze({}),
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "Gate floor", description: "The gates every stage of a kind must have, in every flow. A version without them cannot be published, and a ticket is held to them whatever its version says. Worklog current is always one.", control: "text", order: 20 },
+  },
+  {
+    key: FLOWS_UNVERIFIED_SESSIONS,
+    category: "flows",
+    scope: "workspace",
+    schema: { type: "enum", values: ["refuse", "allow"] },
+    default: "refuse",
+    version: 1,
+    sensitivity: "normal",
+    personOnly: true,
+    ui: { label: "Reviews from an unknown session", description: "Whether an independent review counts when no harness says which session wrote it. Allowed, it is labelled as unverified.", control: "select", order: 21 },
   },
   {
     key: FLOWS_PUBLISHERS,

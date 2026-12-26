@@ -90,6 +90,8 @@ describe("the registered set", () => {
       "queue.followUpStaleDays",
       "flows.default",
       "flows.byKind",
+      "flows.floor",
+      "flows.unverifiedSessions",
       "flows.publishers",
       "flows.agentProposals",
       // The Analytics cost model (STA-575): five parts, edited on the ROI page.

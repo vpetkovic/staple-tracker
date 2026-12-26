@@ -73,7 +73,7 @@ export const migration: Migration = {
         version_id TEXT NOT NULL,
         stage TEXT NOT NULL,
         round INTEGER NOT NULL,
-        kind TEXT NOT NULL CHECK (kind IN ('enter', 'outcome', 'refused', 'move', 'override', 'release', 'cap')),
+        kind TEXT NOT NULL CHECK (kind IN ('enter', 'claim', 'outcome', 'refused', 'move', 'override', 'release', 'cap')),
         outcome TEXT,
         to_stage TEXT,
         state_version INTEGER NOT NULL,
