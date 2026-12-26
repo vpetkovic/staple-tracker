@@ -78,6 +78,7 @@ const ALL = [...TICKETS, ...IDEAS] as const;
 const OWN = "about the record asked for alone";
 const FIGURES = "figures, naming none of what they count";
 const PROCESS = "a flow's own stages and versions";
+const STARTED = "tickets somebody started: one that was is not voided";
 /** A flow set on a ticket is no flow once the ticket is voided, and is listed among the removed ones: tickets may be pinned to it. */
 const REMOVED = "the flow set on a mistake is one more removed flow";
 
@@ -164,6 +165,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
     { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => ["flow", "show", right.ticket, "--json"] },
   ],
   "flow versions": { kind: "silent", why: PROCESS, ask: () => ["flow", "versions", right.flow, "--json"] },
+  "flow moves": { kind: "silent", why: STARTED, ask: () => ["flow", "moves", right.flow, "--json"] },
   "flow diff": { kind: "silent", why: PROCESS, ask: () => ["flow", "diff", right.flow, "1", "current", "--json"] },
   "file ls": { kind: "silent", why: OWN, ask: () => ["file", "ls", right.ticket, "--json"] },
   doctor: { kind: "silent", why: "the health of this machine and the workspace's disagreements", ask: () => ["doctor", "--json"] },
@@ -175,7 +177,7 @@ const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
     ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss", "comment retract|restore"),
     ...verbs("milestone new|set|criterion|add|rm|mv|reorder", "milestone checkpoint add|rm|relink", "milestone stream add|mv|rm", "queue add|rm|mv|reorder|prune", "horizon new|set|mv|rm"),
     ...verbs("idea new|task|import|propose|promote|convert|adopt|unlink|block|unblock|ask|resolve|defer|decide|reset-baseline", "idea files import|ignore|unignore", "idea task add|set|rm"),
-    ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt", "flow duplicate|draft|discard|propose|publish|restore|adopt|dismiss|scope|remove"),
+    ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt", "flow duplicate|draft|discard|propose|publish|restore|adopt|dismiss|scope|remove|move"),
   ],
   "a void's preview, which names what it would take": ["void"],
   "a file's bytes, by its id": ["file get"],
@@ -276,6 +278,7 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
     { kind: "silent", why: PROCESS, ask: () => ({ action: "show", flow: right.flow }) },
     { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => ({ action: "resolve", ref: right.ticket }) },
     { kind: "silent", why: PROCESS, ask: () => ({ action: "versions", flow: right.flow }) },
+    { kind: "silent", why: STARTED, ask: () => ({ action: "moves", flow: right.flow }) },
     { kind: "silent", why: PROCESS, ask: () => ({ action: "version", flow: right.flow, version: "1" }) },
     { kind: "silent", why: PROCESS, ask: () => ({ action: "compare", flow: right.flow, from: "1", to: "current" }) },
   ],
@@ -347,6 +350,7 @@ const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
   "/api/flow": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}` },
   "/api/flow/resolve": { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => `ref=${right.ticket}` },
   "/api/flow/versions": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}` },
+  "/api/flow/moves": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
   "/api/flow/version": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&version=1` },
   "/api/flow/compare": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&from=1&to=current` },
   "/api/timing/quality": { kind: "silent", why: FIGURES, ask: () => "" },
