@@ -204,6 +204,37 @@ export function ownRevisionOf(own: readonly OwnRevision[], row: { body: unknown;
 }
 
 /**
+ * How far into the log this device has read: the highest seq it applied, or the cutoff of a
+ * snapshot it took, which can stand above every seq the snapshot names. Nothing while a
+ * bootstrap is under way: until it is done the device holds none of the log for certain.
+ */
+function readThrough(db: DatabaseSync): number {
+  const state = db.prepare("SELECT cursor FROM sync_state WHERE id = 1").get() as { cursor: string | null } | undefined;
+  if (!state?.cursor) return 0;
+  // A snapshot's ledger ids start `<ledger>:<cutoff>:` (`snapshotOpId`, `hydrate.ts`); an operation's has no colon.
+  const read = db
+    .prepare(
+      `SELECT COALESCE(MAX(seq), 0) AS seq,
+              COALESCE(MAX(CASE WHEN instr(op_id, ':') > 0 THEN CAST(substr(op_id, instr(op_id, ':') + 1) AS INTEGER) END), 0) AS cutoff
+         FROM sync_applied`,
+    )
+    .get() as { seq: number; cutoff: number };
+  return Math.max(read.seq, read.cutoff);
+}
+
+/**
+ * The revisions of one document this device wrote whose place in the log it does not know: not
+ * sent, or sent and not read back. Until it has read past one, a revision another device sent
+ * first can take its number, and it moves up (`placeOwnAgain`, `apply.ts`).
+ */
+export function unplacedRevisions(db: DatabaseSync, issueId: string, key: string): OwnRevision[] {
+  const own = ownRevisions(db, issueId, key);
+  if (own.length === 0) return own;
+  const through = readThrough(db);
+  return own.filter((mine) => mine.seq > through);
+}
+
+/**
  * True when the local holder of a value made the LATER claim and so must yield it.
  *
  * `incoming` is where the arriving claim sits in the log; null for a local apply (a

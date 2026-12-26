@@ -40,7 +40,7 @@ import { MILESTONE_KIND } from "./milestones.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, type Issue } from "./types.js";
-import { visibleSql } from "./visibility.js";
+import { standingSql, visibleSql } from "./visibility.js";
 
 /** An issue's criteria as a check reads them now: each one's verdict with its evidence. */
 export interface CriteriaCheck {
@@ -89,6 +89,13 @@ export function assertLocalRef(store: WorkspaceStore, ref: string): void {
       { identifier: ref.trim().toUpperCase(), prefix, workspace: store.slug },
     );
   }
+}
+
+/** Whether an issue has this document standing: one that is retracted is evidence of nothing. */
+function hasDocument(store: WorkspaceStore, issueId: string, key: string): boolean {
+  return store.stmt(`SELECT 1 AS hit FROM documents d
+       JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
+      WHERE d.issue_id = ? AND d.key = ? AND ${standingSql(store.db)}`).get(issueId, key.toLowerCase()) !== undefined;
 }
 
 /**
@@ -148,8 +155,7 @@ function evidenceItem(
   // A mark cites only what exists, so a cited issue that is gone was there and has lapsed.
   if (issue === null) return { ...parsed, status: null, holds: false, problem: `${parsed.ref} is not an issue in this workspace`, lapsed: true };
   if (parsed.kind === "document") {
-    const exists = store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
-      .get(issue.id, parsed.document!.toLowerCase());
+    const exists = hasDocument(store, issue.id, parsed.document!);
     return exists
       ? { ...parsed, ref: issue.identifier, status: issue.status, holds: true, problem: null, lapsed: false }
       : { ...parsed, ref: issue.identifier, status: issue.status, holds: false, problem: `${issue.identifier} has no document "${parsed.document}"`, lapsed: true };
@@ -236,7 +242,7 @@ export function citeEvidence(store: WorkspaceStore, given: readonly string[]): {
     if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
     // A voided ticket, and what is on it, shows nothing.
     store.liveTarget(issue.id);
-    if (parsed.kind === "document" && !store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
+    if (parsed.kind === "document" && !hasDocument(store, issue.id, parsed.document!)) {
       throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
     }
   }
