@@ -1512,6 +1512,11 @@ says when a mark is cleared); the pace (*On track*, *Behind*, *Overdue*, …) wi
 gate, and whether a goal run or a person asked for it; and the goal run working
 it. *What is in this milestone* lists the members in order, read-only: they are
 edited on the Milestones page. A member a run created says *Created by autopilot*.
+
+A ticket's *Done when* is a plain checklist until one of its criteria is marked
+([marks on a ticket's criteria](milestones.md#marks-on-a-tickets-criteria)). From then on it
+draws the same rows as a milestone's goal (`MarkedCriteria`), headed *n of m met*, on
+Overview and in an epic's goal and acceptance.
 A finished or cancelled milestone keeps the ordinary primary, *Reopen*. See
 [milestones.md](milestones.md#goal) and [runs.md](runs.md#goal-mode).
 `detail/milestone-goal-e2e.test.tsx` pins the goal view against a real goal run, and

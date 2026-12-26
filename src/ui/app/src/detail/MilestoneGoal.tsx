@@ -14,7 +14,7 @@
  *
  * Every word comes from lib/goal-text.ts over `milestonePlan.goal`; nothing is judged here.
  */
-import { CircleCheck, CircleHelp, CircleX, FileText, ShieldCheck } from "lucide-react";
+import { CircleCheck, CircleHelp, CircleX, ExternalLink, FileText, ShieldCheck } from "lucide-react";
 import { RunStatePill } from "@/components/autopilot/RunParts";
 import {
   CRITERION_TONE,
@@ -33,7 +33,7 @@ import { endedStateText, isLiveRun, liveStateText, tickets } from "@/lib/run-tex
 import { useRuns } from "@/lib/runs";
 import { useOptionalSession, useSession } from "@/lib/session";
 import { statusLabel } from "@/lib/settings";
-import type { ClearedCriterionMark, CriterionVerdict, EvidenceItem, GoalCriterion, IssueGate, MilestoneView, RunEntry } from "@/lib/types";
+import type { ClearedCriterionMark, CriteriaMarks, CriterionVerdict, EvidenceItem, GoalCriterion, IssueGate, MilestoneView, RunEntry } from "@/lib/types";
 import { SectionHeading, cn, useNow } from "./parts";
 import { openDetailTab, openTabOnArrival } from "./tabs/open-tab";
 
@@ -58,9 +58,25 @@ export function openEvidence(item: Pick<EvidenceItem, "kind" | "ref" | "document
   open(item.ref);
 }
 
-/** One piece of evidence: a ticket or a document as a link, text as a quote. */
+/** One piece of evidence: a ticket or a document as a link, a URL as one that leaves the app, text as a quote. */
 function Evidence({ item, workspace, openRef }: { item: EvidenceItem; workspace: string; openRef: string }) {
   const session = useSession();
+  if (item.kind === "url") {
+    return (
+      <li data-evidence="url" className="min-w-0">
+        <a
+          href={item.value}
+          target="_blank"
+          rel="noreferrer"
+          title={item.value}
+          className="focus-ring inline-flex min-h-6 max-w-full items-center gap-1 rounded-md bg-surface-sunken px-1.5 text-label text-foreground hover:bg-surface-hover pointer-coarse:min-h-10"
+        >
+          <ExternalLink aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
+          <span className="truncate font-medium">{item.value.replace(/^https?:\/\//i, "")}</span>
+        </a>
+      </li>
+    );
+  }
   if (item.kind === "text" || item.ref === null) {
     return (
       <li data-evidence="text" className="min-w-0 text-label text-text-secondary wrap-anywhere">
@@ -151,6 +167,25 @@ export function ClearedMarks({ cleared, className }: { cleared?: readonly Cleare
   );
 }
 
+/**
+ * Criteria with their marks, then the marks that count for nothing: a milestone's goal here, and a
+ * ticket's own criteria (its Details, a feature's page) once one of them is marked.
+ */
+export function MarkedCriteria({ marks, workspace, openRef, now }: { marks: CriteriaMarks; workspace: string; openRef: string; now: Date }) {
+  return (
+    <>
+      {marks.criteria.length > 0 ? (
+        <ul aria-label="Criteria" className="m-0 flex min-w-0 list-none flex-col p-0">
+          {marks.criteria.map((criterion) => (
+            <CriterionRow key={criterion.position} criterion={criterion} workspace={workspace} openRef={openRef} now={now} />
+          ))}
+        </ul>
+      ) : null}
+      <ClearedMarks cleared={marks.cleared} className="pt-1" />
+    </>
+  );
+}
+
 /** The newest goal run over this milestone, live first; null when none was ever run here. */
 export function goalRunOf(entries: readonly RunEntry[], workspace: string, milestoneId: string): RunEntry | null {
   const over = entries.filter((entry) => entry.workspace === workspace && entry.run.scope.kind === "milestone" && entry.run.scope.issueId === milestoneId);
@@ -195,14 +230,7 @@ export function MilestoneGoalSection({ plan, gate, workspace, className }: { pla
       <p className="m-0 mb-1 text-body text-text-secondary" data-goal-summary="">
         {goalSummary(goal.counts)}
       </p>
-      {goal.criteria.length > 0 ? (
-        <ul aria-label="Criteria" className="m-0 flex min-w-0 list-none flex-col p-0">
-          {goal.criteria.map((criterion) => (
-            <CriterionRow key={criterion.position} criterion={criterion} workspace={workspace} openRef={plan.milestone.identifier} now={now} />
-          ))}
-        </ul>
-      ) : null}
-      <ClearedMarks cleared={goal.cleared} className="pt-1" />
+      <MarkedCriteria marks={goal} workspace={workspace} openRef={plan.milestone.identifier} now={now} />
 
       {/* Pace, the gate and the goal run: quiet lines under the criteria, not another box. */}
       <div data-goal-status="" className="mt-3 flex flex-col gap-2.5 border-t border-border pt-3">

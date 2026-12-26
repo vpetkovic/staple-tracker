@@ -51,6 +51,7 @@ The loop an agent follows, described in
 | `verify_source` | [Verify one or more consumers](#verify-a-source) with evidence or explain why a change has no effect | `staple verify` | yes |
 | `overlaps` | List shared files, `policy`, `uncheckedBranches` and current `decisions` | `staple overlaps` | no |
 | `overlap_decide` | Record a person's [Defer or Proceed anyway decision](#file-overlaps) | `staple overlap defer`, `staple overlap proceed` | yes |
+| `mark_criterion` | Judge one acceptance criterion of a ticket met, unmet or unknown, with evidence. `get_task` then carries `criteriaMarks`: each criterion with what its mark is worth now, and how many are met. See [Mark each criterion](working-a-ticket.md#mark-each-criterion) | `staple criteria <ref> --mark` | yes |
 | `checkout_task` | Claim a ticket and start it; a milestone or horizon is refused, since it holds work rather than being work | `staple start` | yes |
 | `release_task` | Give a claim back | `staple release` | yes |
 | `set_branch` | Record the branch a ticket is worked on and its base commit (`null` clears). Answers the branch and every linked pull request with its state and checks. The pull requests on that branch are found and linked by `integration_write` `discover` and the web UI's poll | `staple branch` | yes |
