@@ -210,6 +210,12 @@ export function describeEvent(
       const to = typeof payload.to === "number" ? payload.to : null;
       return { kind: "lifecycle", summary: to === null ? "removed the estimate" : `set the estimate to ${estimateWords(to)}` };
     }
+    case "criterion_marked": {
+      const verdict = asString(payload.verdict);
+      const words = verdict === "met" ? "as met" : verdict === "unmet" ? "as not met" : "as unknown";
+      const criterion = asString(payload.criterion);
+      return { kind: "lifecycle", summary: criterion ? `marked “${criterion}” ${words}` : `marked a criterion ${words}` };
+    }
     case "gate_requested":
       return { kind: "lifecycle", summary: "asked for a review" };
     case "gate_approved":
