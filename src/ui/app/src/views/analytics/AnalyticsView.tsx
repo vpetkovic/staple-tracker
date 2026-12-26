@@ -35,7 +35,7 @@ import { replaceUrl, whenHistoryIsFree } from "@/lib/back-to-close";
 import { usePhoneHeaderSlot } from "@/lib/phone-header-slot";
 import { useSession, type AnalyticsLanding } from "@/lib/session";
 import { flowFigureLink } from "@/lib/figure-link";
-import { ROOMY_QUERY, useMediaQuery } from "@/lib/use-media";
+import { useMediaQuery } from "@/lib/use-media";
 import { useAnalytics, useFlowInsights, useRoi } from "@/lib/use-analytics";
 import { cn } from "@/lib/utils";
 import { EstimatesLens } from "./EstimatesLens";
@@ -213,7 +213,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
   const shown = lens === "flows" ? (flowsStale ? undefined : flows) : reportStale ? undefined : data;
   const days = shown ? { from: shown.period.from, to: shown.period.to } : null;
   /** A third control has room beside the lenses on a wide page. Below that the flow leads its own lens. */
-  const flowInRow = useMediaQuery(ROOMY_QUERY, true);
+  const flowInRow = useMediaQuery("(min-width: 1360px)", true);
   const flowPicker = lens === "flows" && flows?.flows.length ? <FlowPicker flows={flows.flows} value={flow} onChange={setFlow} className={cn(CONTROL, "min-w-0 max-w-[22rem] shrink")} /> : null;
   const tabs = <DetailTabStrip sheet={compact} compact label="Analytics lens" items={LENSES} active={lens} />;
   const filters = lens === "wrapped" ? <WrappedFilters known={wrapped.known} place={wrapped.place} onChange={wrapped.change} compact={compact} /> : (
@@ -379,7 +379,7 @@ function PeriodPicker({ value, onChange, compact, resolved }: { value: PeriodAsk
           ) : (
             <>
               <span className="whitespace-nowrap">{custom ? "Custom" : preset?.label}</span>
-              {range ? <span className="font-normal whitespace-nowrap text-muted-foreground max-lg:hidden">{range}</span> : null}
+              {range ? <span className="font-normal whitespace-nowrap text-muted-foreground max-xl:hidden">{range}</span> : null}
             </>
           )}
           <ChevronDown aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
