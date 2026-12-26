@@ -3,9 +3,10 @@
  *
  * It reads every workspace registered here, so it sits at the foot of the rail with the other
  * things about the computer, and it carries its OWN two filters: the period (presets or a custom
- * range) and the workspace (all, or one). Three lenses beside the page name, the way Plan has
- * them: OVERVIEW (delivery, capacity, speed, reliability), RETURN (the return on AI spend) and
- * ESTIMATES (how estimates compare with the time work took).
+ * range) and the workspace (all, or one). Four lenses beside the page name, the way Plan has
+ * them: OVERVIEW (delivery, capacity, speed, reliability), RETURN (the return on AI spend),
+ * ESTIMATES (how estimates compare with the time work took) and WRAPPED (a calendar year in
+ * review, with an edition and a year in place of the two filters).
  *
  * On a phone the lenses and both filters live in the shell's header row, beside the page name,
  * and stay there while the page scrolls. Switching lens keeps each lens's own scroll position.
@@ -38,13 +39,15 @@ import { OverviewBoard } from "./OverviewBoard";
 import { answers, isEmptyScope } from "./overview-data";
 import { isRange, toQuery, todayKey, type PeriodAsk, type PeriodPreset } from "./period";
 import { ReturnLens } from "./ReturnLens";
+import { useWrappedPlace, WrappedFilters, WrappedLens } from "./wrapped/WrappedLens";
 
-export type Lens = "overview" | "return" | "estimates";
+export type Lens = "overview" | "return" | "estimates" | "wrapped";
 
 const LENSES: readonly { id: Lens; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "return", label: "Return" },
   { id: "estimates", label: "Estimates" },
+  { id: "wrapped", label: "Wrapped" },
 ];
 const PRESETS: readonly { id: Exclude<PeriodPreset, "custom">; label: string; short: string }[] = [
   { id: "7d", label: "Last 7 days", short: "7d" },
@@ -101,7 +104,8 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
     if (!landing || landing.seq === landed.current) return;
     landed.current = landing.seq;
     setLens(landing.lens);
-    setWs(openingWorkspace("", landing, session.workspaces, hub));
+    // The year in review has its own editions: the other lenses keep the workspace they were on.
+    if (landing.lens !== "wrapped") setWs(openingWorkspace("", landing, session.workspaces, hub));
   }, [landing, session.workspaces, hub]);
 
   useEffect(() => {
@@ -115,6 +119,11 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
       const url = new URL(window.location.href);
       if (url.searchParams.get("view") !== "analytics") return;
       url.searchParams.set("lens", lens);
+      // The year in review keeps its own place in the address (wrapped/address.ts).
+      if (lens === "wrapped") {
+        replaceUrl(url.toString());
+        return;
+      }
       url.searchParams.set("period", period.preset);
       for (const key of ["from", "to"] as const) period.preset === "custom" && period[key] ? url.searchParams.set(key, period[key]) : url.searchParams.delete(key);
       ws ? url.searchParams.set("workspace", ws) : url.searchParams.delete("workspace");
@@ -132,7 +141,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
 
   // Each lens keeps its own place: switching away and back lands where you were.
   const scroller = useRef<HTMLDivElement>(null);
-  const places = useRef<Record<Lens, number>>({ overview: 0, return: 0, estimates: 0 });
+  const places = useRef<Record<Lens, number>>({ overview: 0, return: 0, estimates: 0, wrapped: 0 });
   const chooseLens = (next: Lens) => {
     if (scroller.current) places.current[lens] = scroller.current.scrollTop;
     setLens(next);
@@ -164,6 +173,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
     return stop;
   }, [lens]);
 
+  const [place, setPlace] = useWrappedPlace(lens === "wrapped", landing);
   const slot = usePhoneHeaderSlot();
   const hubMode = session.mode === "hub";
   const data = report.data;
@@ -171,7 +181,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
 
   const compact = slot !== null;
   const tabs = <DetailTabStrip sheet={compact} compact label="Analytics lens" items={LENSES} active={lens} />;
-  const filters = (
+  const filters = lens === "wrapped" ? <WrappedFilters place={place} onChange={setPlace} compact={compact} /> : (
     <>
       {hub ? <WorkspaceFilter value={ws} onChange={setWs} workspaces={session.workspaces} compact={compact} /> : null}
       {lens === "estimates" ? null : <PeriodPicker value={period} onChange={setPeriod} compact={compact} resolved={data && !stale ? { from: data.period.from, to: data.period.to } : null} />}
@@ -208,8 +218,9 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
             <div className="ml-auto flex min-w-0 items-center gap-2">{filters}</div>
           </div>
         )}
-        <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto transition-opacity", stale && lens !== "estimates" && "opacity-60")} aria-busy={stale || report.loading} data-analytics-scroll>
-          <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">{body}</div>
+        <div ref={scroller} className={cn("min-h-0 flex-1 overflow-y-auto transition-opacity", stale && lens !== "estimates" && lens !== "wrapped" && "opacity-60")} aria-busy={stale || report.loading} data-analytics-scroll>
+          {/* The year in review is a stage of its own size: it takes the whole box, edge to edge. */}
+          {lens === "wrapped" ? <WrappedLens place={place} onChange={setPlace} compact={compact} /> : <div className="empty-host min-h-full px-page py-4 max-md:px-3 max-md:py-3">{body}</div>}
         </div>
       </div>
     </Tabs>

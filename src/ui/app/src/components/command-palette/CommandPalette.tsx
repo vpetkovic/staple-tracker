@@ -384,6 +384,10 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
           else navigateTo(session, next.view);
           close();
           return;
+        case "wrapped":
+          session.openWrapped?.();
+          close();
+          return;
         case "projectDialog":
           // Closed first, as for Settings: the dialog that opens owns the focus.
           close();

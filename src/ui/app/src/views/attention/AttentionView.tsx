@@ -31,10 +31,11 @@
  */
 import { useIncomingPreview } from "./IncomingPreview";
 import { Inbox } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { GuardRefusal } from "@/components/GuardRefusal";
 import { EmptyState, EmptyStateAction, StaleLine } from "@/components/plain/States";
 import { useRovingFocus } from "@/components/task-list/roving";
+import { WrappedInboxCard } from "@/components/wrapped/WrappedCue";
 import type { AuthError } from "@/lib/api";
 import { type Selection, useSession } from "@/lib/session";
 import type { AttentionList, AttentionRow } from "@/lib/types";
@@ -84,6 +85,7 @@ export function AttentionView(_props: { onAuthError: (error: AuthError) => void 
           view={view}
           onView={setView}
           elsewhere={elsewhere}
+          notice={<WrappedInboxCard />}
           onShowAll={() => {
             // The list is rebuilt for the new scope, so the button that was pressed is gone.
             scroller.current?.focus();
@@ -124,6 +126,7 @@ export function AttentionLists({
   view = "unread",
   onView = () => {},
   elsewhere = 0,
+  notice,
   onShowAll,
 }: {
   list: AttentionList;
@@ -142,6 +145,8 @@ export function AttentionLists({
   onView?: (view: InboxView) => void;
   /** Unread rows waiting in the other workspaces, for a one-workspace page. */
   elsewhere?: number;
+  /** Drawn between the toolbar and the rows. Not a row: outside the counts, the sections and the keyboard order. */
+  notice?: ReactNode;
   onShowAll?: () => void;
 }) {
   const split = splitCleared(list.rows, cleared);
@@ -245,6 +250,7 @@ export function AttentionLists({
           onRestoreAll={() => rowHandlers.restore?.(split.cleared)}
         />
       ) : null}
+      {notice}
       {list.failed.map((failure) => (
         <FailedBanner key={failure.workspace} workspace={failure.workspace} message={failure.message} />
       ))}

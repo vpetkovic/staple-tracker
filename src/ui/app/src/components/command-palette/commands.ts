@@ -57,6 +57,8 @@ export type CommandAction =
   | { type: "page"; page: PalettePage }
   /** Go to a view; `lens` opens Features (the `plan` view) on that lens (unified workflow). */
   | { type: "view"; view: ViewName; lens?: "ideas" | "horizons" | "timeline" }
+  /** The year in review, the Wrapped lens of Analytics. */
+  | { type: "wrapped" }
   | { type: "workspace"; ws: string }
   | { type: "assignee"; assignee: string }
   /**
@@ -476,6 +478,11 @@ export function buildCommands(context: PaletteContext): PaletteCommand[] {
       keywords: `view switch ${view} ${viewLabel(view)} ${FORMER_VIEW_NAMES[view] ?? ""}`,
       action: { type: "view", view },
     });
+  }
+
+  // A lens of Analytics with no view of its own, so the loops above do not list it.
+  if (!context.hiddenViews?.has("analytics")) {
+    commands.push({ id: "wrapped", group: "view", label: "Go to Wrapped", hint: "year in review", keywords: "view switch wrapped year in review recap annual analytics summary poster", action: { type: "wrapped" } });
   }
 
   /*
