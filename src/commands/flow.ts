@@ -21,6 +21,7 @@ import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
 import { readStdinToEnd } from "../onboarding/prompts.js";
+import { FLOW_RECORD_HELP, FLOW_RECORD_VERBS, isFlowRecordVerb, runFlowRecordCommand } from "./flow-records.js";
 import { writer } from "./plan.js";
 
 export const FLOW_HELP = `staple flow list [--all]
@@ -33,11 +34,6 @@ staple flow show <flow|ticket> [--stored [--draft]]
 staple flow gates <ticket>
   Each gate of the stage a claimed ticket is in: met, missing or unverifiable, and what
   to do about it. Only met opens a gate.
-staple flow review <ref> --verdict pass|changes --reviewer <id> --findings N [-m TEXT]
-staple flow evidence <ref> --command TEXT --exit N --summary TEXT
-staple flow finding <ref> --review <id> --n K --disposition D [--ticket REF] [-m TEXT]
-  Record what those gates go by. Anyone may, not only the ticket's holder. D: fix-here,
-  blocker, follow-up, independent or note-only.
 staple flow versions <flow>
 staple flow diff <flow> [<from> [<to>]]
   A side is a version (2, v2, fv_…), current, draft or a proposal's id. Default:
@@ -77,7 +73,10 @@ staple flow move <ref[@N]> --to-version V [--stage S] [--flow F]
   version has it. Work begun before a flow applied has none: name one. V is a version of
   the flow that applies to the ticket now, else of the one it is on; --flow says which.
 
-  --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.`;
+  --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.
+
+On any ticket, whether or not it follows a flow:
+${FLOW_RECORD_HELP}`;
 
 const SUBCOMMANDS = ["list", "show", "gates", "versions", "diff", "moves", "duplicate", "draft", "discard", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove", "move"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number];
@@ -85,6 +84,8 @@ type Subcommand = (typeof SUBCOMMANDS)[number];
 const SECOND: Partial<Record<Subcommand, "version" | "proposal" | "scope">> = { restore: "version", adopt: "proposal", dismiss: "proposal", scope: "scope" };
 
 export async function runFlowCommand(rest: string[]): Promise<void> {
+  const [first = "", ...args] = rest;
+  if (isFlowRecordVerb(first)) return runFlowRecordCommand(first, args);
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -99,7 +100,7 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
   const [sub = "list", named, second, third, extra] = positionals;
   if (values.help || sub === "help") return console.log(FLOW_HELP);
   const command = SUBCOMMANDS.find((name) => name === sub);
-  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${SUBCOMMANDS.join(", ")}, review, evidence, finding (staple flow --help)`);
+  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${[...SUBCOMMANDS, ...FLOW_RECORD_VERBS].join(", ")} (staple flow --help)`);
   const words = command === "list" ? 1 : command === "diff" ? 4 : SECOND[command] ? 3 : 2;
   if (extra !== undefined || positionals.length > words) throw new StapleError("validation", `staple flow ${command} takes fewer words (staple flow --help).`);
   if (command !== "list" && !named) throw new StapleError("validation", command === "move" || command === "gates" ? `staple flow ${command} needs a ticket.` : `staple flow ${command} needs a flow. \`staple flow list\` prints them.`);

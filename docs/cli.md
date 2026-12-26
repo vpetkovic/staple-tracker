@@ -209,7 +209,9 @@ shell with `staple flow review`, which has them. `env_vars = ["CODEX_SESSION_ID"
 started with it.
 
 A `review: ...` comment still counts as a review for [autopilot runs](runs.md), and so does a
-recorded one.
+recorded one. A [retracted](#retract-a-mistaken-comment) comment does not. Records on a
+[voided](#void-a-mistake) ticket leave the event feed with it, no more can be added, and a finding
+filed as a ticket that was voided since no longer names it.
 
 ### Retract a mistaken comment
 

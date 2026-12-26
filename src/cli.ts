@@ -4257,9 +4257,6 @@ async function main() {
      * ticket's reviews, checks and findings (src/commands/flow-records.ts).
      */
     case "flow": {
-      const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
-      const [verb = "", ...args] = rest;
-      if (isFlowRecordVerb(verb) && !asksForHelp(args)) return runFlowRecordCommand(verb, args);
       const { runFlowCommand } = await import("./commands/flow.js");
       await runFlowCommand(rest);
       break;

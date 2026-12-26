@@ -123,7 +123,7 @@ try {
   // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
   // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
   // Agent flows added flow_read and flow_write: 130.
-  // Reviews, checks and findings added record_flow_evidence: 131.
+  // Reviews, checks and findings add record_flow_evidence: 131.
   assert(tools.tools.length === 131, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
@@ -1079,7 +1079,7 @@ try {
   // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
   // Taking a document back adds revert_document, retract_document and restore_document, 116.
   // The two flow tools read and write one workspace's flows, 118.
-  // record_flow_evidence writes a ticket's records, 119.
+  // Reviews, checks and findings add record_flow_evidence, 119.
   assert(wsTargetable.length === 119, `119 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.

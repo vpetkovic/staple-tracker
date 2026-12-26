@@ -1986,7 +1986,7 @@ server.registerTool(
     },
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, include_documents, records_before, retracted, run_id, ws }) =>
+  ({ ref, include_documents, retracted, run_id, records_before, ws }) =>
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);

@@ -216,7 +216,7 @@ export const flowsBelow = (db: DatabaseSync, issueId: string): FlowRow[] =>
     ) SELECT * FROM issues WHERE id IN (SELECT id FROM below) AND flow_id IS NOT NULL ORDER BY created_at, rowid`).all(issueId) as unknown as FlowRow[];
 
 /** A line about whoever held the ticket, written by them or not. */
-function addHeldLine(store: WorkspaceStore, before: FlowRow, kind: "release" | "override" | "move", actor: string | null, detail: Record<string, unknown>, more: { stage?: string; toStage?: string } = {}): void {
+function addHeldLine(store: WorkspaceStore, before: LineRow, kind: "release" | "override" | "move", actor: string | null, detail: Record<string, unknown>, more: { stage?: string; toStage?: string } = {}): void {
   const holder = before.checkout_agent;
   const { session, ...stamp } = holder === null ? {} : heldStamp(store.db, before.id, holder);
   addLine(store, before.id, kind, actor, holder, { ...detail, holder, ...stamp }, { ...more, ...(session ? { session } : {}) });
