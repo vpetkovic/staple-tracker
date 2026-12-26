@@ -145,7 +145,10 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   overlaps: { kind: "silent", why: "live shared files: nothing here shares one", ask: () => ["overlaps", "--json"] },
   instructions: { kind: "silent", why: "the instructions that reach a ticket: a mistake is above none here", ask: () => ["instructions", right.ticket, "--json"] },
   "run status": { kind: "silent", why: "no run is live", ask: () => ["run", "status", "--json"] },
-  doc: { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "notes"] },
+  doc: [
+    { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "notes"] },
+    { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "wrong", "--revisions", "--json"] },
+  ],
   "file ls": { kind: "silent", why: OWN, ask: () => ["file", "ls", right.ticket, "--json"] },
   doctor: { kind: "silent", why: "the health of this machine and the workspace's disagreements", ask: () => ["doctor", "--json"] },
 };
@@ -466,6 +469,8 @@ beforeAll(async () => {
   store.putDocument(ticket.id, "notes", "Notes.", { author: CONTRACT_AGENT });
   store.addComment(ticket.id, "A comment.", CONTRACT_AGENT);
   store.retractComment(store.addComment(ticket.id, "A wrong comment.", CONTRACT_AGENT).id, { reason: "wrong" }, CONTRACT_AGENT);
+  store.putDocument(ticket.id, "wrong", "Wrong.", { author: CONTRACT_AGENT });
+  store.retractDocument(ticket.id, "wrong", { reason: "wrong" }, CONTRACT_AGENT);
   const idea = plan.capture({ title: "Right idea", maturity: "shaped", plan: READY_PLAN, horizon: horizon.id }, VP, PERSON);
   plan.adopt(idea.id, ticket.id, CONTRACT_AGENT);
   const toBuild = plan.capture({ title: "Right plan", maturity: "shaped", plan: READY_PLAN }, VP, PERSON);
