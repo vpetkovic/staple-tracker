@@ -17,6 +17,7 @@ import { overlapFeedback, type OverlapFeedback } from "./coordination/overlap.js
 import { insertEvent } from "./event-log.js";
 import type { WorkspaceStore } from "./store.js";
 import { type IssueComment, StapleError } from "./types.js";
+import { visibleSql } from "./visibility.js";
 
 /** The event a branch write records. */
 export const BRANCH_SET_EVENT = "branch_set";
@@ -117,13 +118,13 @@ interface BranchRow {
   base_commit: string | null;
 }
 
-/** Every given ticket's branch: the field, else its newest branch-pointer comment. Three queries for the lot. */
+/** Every given ticket's branch: the field, else its newest branch-pointer comment. Three queries for the lot. A voided one has none: no work is on it. */
 export function ticketBranches(store: Pick<WorkspaceStore, "db">, issueIds: readonly string[]): Map<string, TicketBranch> {
   const result = new Map<string, TicketBranch>();
   if (issueIds.length === 0) return result;
   const ids = [...new Set(issueIds)];
   const marks = ids.map(() => "?").join(", ");
-  const rows = store.db.prepare(`SELECT id, branch, base_commit FROM issues WHERE id IN (${marks})`).all(...ids) as unknown as BranchRow[];
+  const rows = store.db.prepare(`SELECT id, branch, base_commit FROM issues WHERE id IN (${marks}) AND ${visibleSql(store.db)}`).all(...ids) as unknown as BranchRow[];
   const set = rows.filter((row) => row.branch !== null);
   if (set.length > 0) {
     const events = store.db
@@ -206,7 +207,7 @@ export function writeTicketBranch(
   if (branch === null && input.base) throw new StapleError("validation", "A base commit needs a branch. Pass the branch with it, or clear both.");
   const requested = input.base === undefined || input.base === null ? input.base : checkCommit(input.base);
   return store.journaled(() => {
-    const issue = store.getIssue(ref);
+    const issue = store.liveTarget(ref);
     const row = store.db.prepare("SELECT branch, base_commit FROM issues WHERE id = ?").get(issue.id) as unknown as Omit<BranchRow, "id">;
     const base = branch === null ? null : requested !== undefined ? requested : branch === row.branch ? row.base_commit : null;
     if (branch === row.branch && base === row.base_commit) return { branch: ticketBranch(store, issue.id), changed: false };

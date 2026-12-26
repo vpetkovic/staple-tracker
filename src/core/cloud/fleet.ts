@@ -18,10 +18,11 @@ import { assertReleaseVersion, checkForUpdates } from "../updates/registry.js";
 import { detectExternalRuntimeSwap, readUpdateState } from "../updates/state.js";
 import { AUTO_SYNC_SESSION_INTERVAL_MS } from "./auto.js";
 import { readAutoSyncState } from "./auto-state.js";
-import { cloudCodeOf, fetchCapabilities, fleetRequest, type Capabilities, type RequestOptions } from "./client.js";
+import { cloudCodeOf, fetchCapabilities, fleetRequest, sessionProtocol, type Capabilities, type RequestOptions } from "./client.js";
 import { listConnections, readConnection, type CloudConnection } from "./connection.js";
 import { parseEndpoint } from "./endpoint.js";
 import { requireHubSession } from "./hub-registry-service.js";
+import { capabilityNames } from "./worker-status.js";
 import { describeWorkspace } from "./hub-scope.js";
 
 const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
@@ -168,14 +169,15 @@ async function contact(home: string, connection: CloudConnection, { fetchImpl, t
   if (scopeOf(active) !== scopeOf(connection)) return disconnected;
   let capabilities: Capabilities;
   try {
-    capabilities = await fetchCapabilities(endpoint, { ...options, protocol: 1 });
+    capabilities = await fetchCapabilities(endpoint, { ...options, home });
   } catch (error) {
     if (cloudCodeOf(error) === "protocol_unsupported") return unsupported;
     throw error;
   }
   if (capabilities.fleet !== true) return unsupported;
   const args = { repositoryId: connection.repositoryId, deviceId: connection.deviceId, token };
-  const send = (action: Parameters<typeof fleetRequest>[2]) => fleetRequest(endpoint, args, action, options);
+  const negotiated = { ...options, protocol: sessionProtocol(capabilities) };
+  const send = (action: Parameters<typeof fleetRequest>[2]) => fleetRequest(endpoint, args, action, negotiated);
   const pending = withdrawalPath(home, connection);
   if (existsSync(pending)) {
     await send({ method: "DELETE", route: "/devices/self" });
@@ -253,8 +255,7 @@ export function prioritizeFleetDevice(home: string, deviceId: string) {
 
 function advertisedWorkers(home: string, connection: CloudConnection, capabilities: Capabilities) {
   // Other origins may be manual-only. Never probe them for an automatic update.
-  const names = Object.entries(capabilities).filter(([, value]) => value === true).map(([key]) => key);
-  if (capabilities.blobs) names.push("blobs");
+  const names = capabilityNames(capabilities);
   return Object.fromEntries(listConnections(home).filter(c => c.endpoint === connection.endpoint).map(c =>
     [c.repositoryId, { protocol: capabilities.protocol?.max ?? c.protocol, capabilities: names }]));
 }

@@ -673,9 +673,12 @@ function searchable(row: IssueRow): string {
  * Clause two is the one that matters: an explicit selection naming a resolved status
  * lifts the default FOR THAT STATUS. Asking for Done and getting an empty list is how a
  * filter system loses a user's trust in one click.
+ *
+ * A voided row among these is one somebody still holds (the rest are not on the page at all): it is
+ * cancelled and not finished, so it stays in sight, under its badge, until it is let go.
  */
-export function passesDone(row: { issue: Pick<IssueRow["issue"], "status"> }, state: FilterState): boolean {
-  if (state.showDone) return true;
+export function passesDone(row: { issue: Pick<IssueRow["issue"], "status" | "voided"> }, state: FilterState): boolean {
+  if (state.showDone || row.issue.voided) return true;
   if (!RESOLVED_STATUSES.includes(row.issue.status)) return true;
   return (state.dims.status ?? []).includes(row.issue.status);
 }

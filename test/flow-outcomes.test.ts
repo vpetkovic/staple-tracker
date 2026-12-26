@@ -278,6 +278,19 @@ describe("a review", () => {
     expect((await refused("pass")).detail.gates.map(({ gate }: { gate: string }) => gate)).toEqual(["independent-review", "reviewers-pass"]);
   });
 
+  it("that was retracted is none", async () => {
+    publish(withStage("security", { gates: [{ kind: "worklog-current", fields: {} }, { kind: "review-recorded", fields: {} }] }));
+    claimed({ labels: ["security"] });
+    await record("done");
+    for (const at = Date.now(); Date.now() <= at + 1;) { /* after the line that brought it here */ }
+    const { id } = store.addComment(ticket.id, "review: looks fine", "critic", "agent");
+    store.db.prepare("UPDATE comments SET deleted_at = created_at WHERE id = ?").run(id);
+    expect((await refused("pass")).detail.gates).toMatchObject([{ gate: "review-recorded", state: "missing" }, { gate: "reviewers-pass" }]);
+    store.db.prepare("UPDATE comments SET deleted_at = NULL WHERE id = ?").run(id);
+    // Back again, it is a review. It gives no verdict, which only a recorded one does.
+    expect((await refused("pass")).detail.gates).toMatchObject([{ gate: "reviewers-pass", state: "missing" }]);
+  });
+
   it("is not made of the note the build was handed on with", async () => {
     publish(withStage("security", { gates: [{ kind: "worklog-current", fields: {} }, { kind: "review-recorded", fields: {} }] }));
     claimed({ labels: ["security"] });
@@ -459,6 +472,42 @@ it("a block at the cap that another device's place outlived is no block here", a
     expect(capBlock(store, flowRow(store.db, ticket.id)), `${stage} ${stateVersion}`).toBeNull();
   }
   claim();
+});
+
+it("reopened by an agent, its line is of the session that did", async () => {
+  publish(buildAndReview);
+  const finish = async () => {
+    claimed();
+    await record("done");
+    await record("pass");
+    await record("pass", SAM);
+  };
+  const stamped = { session: expect.any(String), detail: { process: "builder-program", sharedSession: false, provider: "anthropic" } };
+  const reopen = (by: OutcomeRecorder) => throughFlow(store, { ref: ticket.id, status: "todo" }, by, (flow) => store.updateIssue(ticket.id, { status: "todo", ...flow.patch }, by.actor, undefined, flow.internal));
+  await finish();
+  await reopen(BOT);
+  expect(lines().at(-1)).toMatchObject({ kind: "override", toStage: "checks", ...stamped });
+  await finish();
+  store.checkoutIssue(ticket.id, "bot", ["done"], { stamp: BOT.stamp });
+  expect(lines().slice(-2)).toMatchObject([{ kind: "override", toStage: "checks", ...stamped }, { kind: "claim", ...stamped }]);
+  await finish();
+  await reopen({ ...SAM, stamp: BOT.stamp });
+  expect(lines().at(-1)).toMatchObject({ kind: "override", session: null, detail: { person: "cli" } });
+});
+
+it("one voided on another device while it was held takes no outcome, no status and no round, and leaves no line", async () => {
+  publish({ ...buildAndReview, fields: { ...buildAndReview.fields, roundCap: 1 } });
+  claimed();
+  store.db.prepare("UPDATE issues SET voided_at = updated_at, voided_by = 'sam', void_reason = 'A mistake' WHERE id = ?").run(ticket.id);
+  const before = JSON.stringify([whole(), lines()]);
+  const voided = /was voided by sam/;
+  await expect(record("done")).rejects.toThrow(voided);
+  for (const status of ["in_review", "done", "todo"]) {
+    await expect(throughFlow(store, { ref: ticket.id, status }, BOT, (flow) => store.updateIssue(ticket.id, { status, ...flow.patch }, "bot", undefined, flow.internal)), status).rejects.toThrow(voided);
+  }
+  await expect(settleOutcome(store, ticket.id, { outcome: "done" }, BOT, () => null)).rejects.toThrow(voided);
+  expect(() => allowRound(store, ticket.id, SAM)).toThrow(voided);
+  expect(JSON.stringify([whole(), lines()])).toBe(before);
 });
 
 describe("a ticket with others beneath it", () => {

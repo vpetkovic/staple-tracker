@@ -212,3 +212,43 @@ describe("with the unified workflow on", () => {
     }
   });
 });
+
+describe("voided=1", () => {
+  const titles = (entries: Array<{ title: string }>) => entries.map((entry) => entry.title);
+  /** An answer's plan, by what it lists. */
+  const listed = (plan: { ideas: Array<{ title: string }>; features?: Array<{ title: string }>; voidedEpics?: Array<{ title: string }> }) => ({
+    ideas: titles(plan.ideas),
+    ...(plan.features ? { features: titles(plan.features) } : {}),
+    ...(plan.voidedEpics ? { voidedEpics: titles(plan.voidedEpics) } : {}),
+  });
+
+  it("lists the voided ideas and plain epics instead of the rest, in one workspace and in each of them", async () => {
+    const person = { person: { via: "plan_view" } };
+    for (const ws of ["acme", "beta"]) {
+      const { store } = resolveWorkspace({ ws });
+      try {
+        store.setSetting("labs.retraction", true, "vp", person.person);
+        const idea = store.plan().capture({ title: `Wrong idea in ${ws}` }, "vp", person).id;
+        const epic = store.createIssue({ title: `Wrong epic in ${ws}`, kind: "epic" }).id;
+        for (const id of [idea, epic]) store.voids().void(id, { reason: "made twice" }, "vp", person);
+      } finally {
+        store.db.close();
+      }
+    }
+    const only = (ws: string) => ({ ideas: [`Wrong idea in ${ws}`], features: [], voidedEpics: [`Wrong epic in ${ws}`] });
+
+    overrideLabsEnvForTests("unifiedWorkflow=on");
+    const one = (await onHub("/api/plan?ws=acme&voided=1")).body;
+    expect(listed(one)).toEqual(only("acme"));
+    for (const entry of [one.ideas[0], one.voidedEpics[0]]) expect(entry.voided).toMatchObject({ by: "vp", reason: "made twice" });
+    const every = (await onHub("/api/plan?scope=all&voided=1")).body;
+    expect(every.scope).toBe("all");
+    expect(every.workspaces.map((section: { workspace: string; plan: never }) => [section.workspace, listed(section.plan)])).toEqual([["acme", only("acme")], ["beta", only("beta")]]);
+    // Without it neither read names one.
+    for (const path of ["/api/plan?ws=acme", "/api/plan?scope=all", "/api/plan?scope=all&summary=started&voided=1"]) expect(JSON.stringify((await onHub(path)).body), path).not.toContain("Wrong");
+
+    // Off, the plan has no plain epics, voided or not.
+    overrideLabsEnvForTests("unifiedWorkflow=off");
+    expect(listed((await onHub("/api/plan?ws=acme&voided=1")).body)).toEqual({ ideas: ["Wrong idea in acme"] });
+  });
+});

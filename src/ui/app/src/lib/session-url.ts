@@ -57,6 +57,20 @@ export function viewFromSlug(slug: string | null): ViewName | null {
   return slug === null ? null : (SLUG_TO_VIEW.get(slug.toLowerCase()) ?? null);
 }
 
+/** The year in review's part of the address, written by its lens and by nothing else. */
+export const WRAPPED_PARAMS = ["edition", "year", "theme", "show"] as const;
+
+/**
+ * The year in review keeps its place in the address while it is open (Analytics › Wrapped,
+ * views/analytics/wrapped/address.ts). On another page its words would ride along unread, and a bare
+ * `year` or `theme` would mean nothing there. `workspace` is Analytics' own filter: it goes only when
+ * an edition was what wrote it.
+ */
+function dropWrapped(params: URLSearchParams): void {
+  if (params.has("edition")) params.delete("workspace");
+  for (const key of WRAPPED_PARAMS) params.delete(key);
+}
+
 export const URL_PARAMS = { ws: "ws", view: "view", text: "q", done: "done", focus: "focus", run: "run" } as const;
 
 /** The Graph's own shareable layout parameter (views/graph/graph-share.ts). Kept only on the Graph. */
@@ -140,6 +154,7 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   if (view !== "plan") params.delete("plan-lens");
   // Leaving Flows takes its own along: `workspace` would narrow Analytics, which reads the same word.
   if (view !== "flows" && viewFromSlug(before) === "flows") for (const key of [...Object.values(FLOWS_PARAMS), FLOW_PROPOSAL_PARAM]) params.delete(key);
+  if (view !== "analytics") dropWrapped(params);
   const extra = [...params.entries()];
   const next = new URLSearchParams();
   if (state.ws) next.set(URL_PARAMS.ws, state.ws);
@@ -168,6 +183,7 @@ export function runHref(href: string, runId: string): string {
   const url = new URL(href);
   const params = url.searchParams;
   for (const key of ["issue", "issue-ws", GRAPH_PARAM, "plan-lens", URL_PARAMS.focus, URL_PARAMS.text, URL_PARAMS.done, ...dimensionIds()]) params.delete(key);
+  dropWrapped(params);
   params.set(URL_PARAMS.view, VIEW_SLUGS.autopilot);
   params.set(URL_PARAMS.run, runId);
   return url.toString();

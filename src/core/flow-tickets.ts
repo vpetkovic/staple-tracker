@@ -123,7 +123,7 @@ function rowsOf(store: WorkspaceStore, { flowId, finishedSince }: FlowTicketsQue
   const rows = stmt(store.db, `SELECT * FROM issues WHERE flow_id IS NOT NULL AND (?1 IS NULL OR flow_id = ?1)
       AND (status IN (SELECT value FROM json_each(?2)) OR COALESCE(completed_at, cancelled_at) >= ?3) ORDER BY created_at, rowid`)
     .all(flowId ?? null, JSON.stringify(store.openStatusOrder()), finishedSince ?? null) as unknown as Row[];
-  return rows.filter(onFlow);
+  return rows.filter((row) => onFlow(store, row));
 }
 
 interface Version {
@@ -289,7 +289,7 @@ export function flowTrail(store: WorkspaceStore, ref: string): FlowTrail | null 
   const { id } = store.getIssue(ref);
   return store.readScope(() => {
     const row = flowRow(store.db, id) as Row;
-    if (!onFlow(row)) return null;
+    if (!onFlow(store, row)) return null;
     const [ticket] = ticketsOf(store, [row]);
     const { version } = flowRead(store.db, row.flow_id);
     const pinned = version(row.flow_version_id);

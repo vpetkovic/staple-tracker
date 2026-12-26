@@ -40,6 +40,7 @@ import { MILESTONE_KIND } from "./milestones.js";
 import { readStoredRepositoryId } from "./repo-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, type Issue } from "./types.js";
+import { standingSql, visibleSql } from "./visibility.js";
 
 /** An issue's criteria as a check reads them now: each one's verdict with its evidence. */
 export interface CriteriaCheck {
@@ -90,12 +91,23 @@ export function assertLocalRef(store: WorkspaceStore, ref: string): void {
   }
 }
 
-/** The issue a ticket or document evidence names, in this workspace; null when there is none. */
-function evidenceIssue(store: WorkspaceStore, ref: string): { id: string; identifier: string; status: string } | null {
+/** Whether an issue has this document standing: one that is retracted is evidence of nothing. */
+function hasDocument(store: WorkspaceStore, issueId: string, key: string): boolean {
+  return store.stmt(`SELECT 1 AS hit FROM documents d
+       JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
+      WHERE d.issue_id = ? AND d.key = ? AND ${standingSql(store.db)}`).get(issueId, key.toLowerCase()) !== undefined;
+}
+
+/**
+ * The issue a ticket or document evidence names, in this workspace; null when there is none. A
+ * voided one is none, except to the restore that puts it back and to a mark being made, which says
+ * why it is refused: both ask for it with `voided`.
+ */
+export function evidenceIssue(store: WorkspaceStore, ref: string, options: { voided?: boolean } = {}): { id: string; identifier: string; status: string } | null {
   const parsed = parseIdentifier(ref);
   if (parsed === null || parsed.prefix !== store.prefix) return null;
   return (
-    (store.stmt("SELECT id, identifier, status FROM issues WHERE identifier = ?").get(ref) as
+    (store.stmt(`SELECT id, identifier, status FROM issues WHERE identifier = ?${options.voided ? "" : ` AND ${visibleSql(store.db)}`}`).get(ref) as
       | { id: string; identifier: string; status: string }
       | undefined) ?? null
   );
@@ -120,7 +132,7 @@ function evidenceItem(
   }
   if (parsed.kind === "attachment") {
     // A mark cites only a file that exists, so a cited file that is gone was there and has lapsed.
-    const exists = store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!);
+    const exists = store.stmt(`SELECT 1 AS hit FROM attachments a JOIN issues i ON i.id = a.issue_id WHERE a.id = ? AND ${visibleSql(store.db, "i")}`).get(parsed.target!);
     return exists
       ? { ...parsed, status: null, holds: true, problem: null, lapsed: false }
       : { ...parsed, status: null, holds: false, problem: `attachment ${parsed.target} is gone`, lapsed: true };
@@ -143,8 +155,7 @@ function evidenceItem(
   // A mark cites only what exists, so a cited issue that is gone was there and has lapsed.
   if (issue === null) return { ...parsed, status: null, holds: false, problem: `${parsed.ref} is not an issue in this workspace`, lapsed: true };
   if (parsed.kind === "document") {
-    const exists = store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?")
-      .get(issue.id, parsed.document!.toLowerCase());
+    const exists = hasDocument(store, issue.id, parsed.document!);
     return exists
       ? { ...parsed, ref: issue.identifier, status: issue.status, holds: true, problem: null, lapsed: false }
       : { ...parsed, ref: issue.identifier, status: issue.status, holds: false, problem: `${issue.identifier} has no document "${parsed.document}"`, lapsed: true };
@@ -213,9 +224,9 @@ export function citeEvidence(store: WorkspaceStore, given: readonly string[]): {
     const parsed = parseEvidence(value, !!portable);
     if (parsed.kind === "text" || parsed.kind === "url" || parsed.kind === "revision") continue;
     if (parsed.kind === "attachment") {
-      if (!store.stmt("SELECT 1 AS hit FROM attachments WHERE id = ?").get(parsed.target!)) {
-        throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
-      }
+      const file = store.stmt("SELECT issue_id FROM attachments WHERE id = ?").get(parsed.target!) as { issue_id: string } | undefined;
+      if (!file) throw new StapleError("not_found", `Evidence ${value}: no file ${parsed.target} in this workspace.`, { evidence: value });
+      store.liveTarget(file.issue_id);
       continue;
     }
     if (parsed.kind === "ticket" && portable) {
@@ -227,9 +238,11 @@ export function citeEvidence(store: WorkspaceStore, given: readonly string[]): {
       continue;
     }
     assertLocalRef(store, parsed.ref!);
-    const issue = evidenceIssue(store, parsed.ref!);
+    const issue = evidenceIssue(store, parsed.ref!, { voided: true });
     if (issue === null) throw new StapleError("not_found", `Evidence ${value}: ${parsed.ref} is not an issue in this workspace.`, { evidence: value });
-    if (parsed.kind === "document" && !store.stmt("SELECT 1 AS hit FROM documents WHERE issue_id = ? AND key = ?").get(issue.id, parsed.document!.toLowerCase())) {
+    // A voided ticket, and what is on it, shows nothing.
+    store.liveTarget(issue.id);
+    if (parsed.kind === "document" && !hasDocument(store, issue.id, parsed.document!)) {
       throw new StapleError("not_found", `Evidence ${value}: ${issue.identifier} has no document "${parsed.document}".`, { evidence: value });
     }
   }

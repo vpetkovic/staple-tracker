@@ -291,16 +291,62 @@ describe("reading", () => {
     expect(statedDisposition(text)).toBe(disposition);
   });
 
-  it("starts at an instant, and leaves out a comment that was taken back", () => {
+  it("starts at an instant", () => {
     const early = comment("review: early");
     store.db.prepare("UPDATE comments SET created_at = '2026-01-01T00:00:00.000Z' WHERE id = ?").run(early.id);
-    const retracted = comment("review: mistaken");
-    store.db.prepare("UPDATE comments SET deleted_at = created_at WHERE id = ?").run(retracted.id);
     expect(flowReviewRecords(store.db, ticket.id).reviews.map(({ id }) => id)).toEqual([early.id]);
     expect(reviewedSince(store.db, ticket.id, "2026-02-01T00:00:00.000Z")).toBe(false);
     const { at } = review();
     expect(reviewedSince(store.db, ticket.id, at)).toBe(true);
     expect(reviewedSince(store.db, ticket.id, "2999-01-01T00:00:00.000Z")).toBe(false);
+  });
+});
+
+describe("what was taken back", () => {
+  const PERSON = { person: { via: "cli" } } as const;
+  const WHY = { reason: "a mistake" };
+  beforeEach(() => store.setSetting("labs.retraction", true, "sam", PERSON.person));
+
+  it("counts no retracted comment as a review or a finding, until it is restored", () => {
+    store.checkoutIssue(ticket.id, "bot");
+    const review = store.addComment(ticket.id, "review: the wrong branch", "bot", "agent");
+    const finding = store.addComment(ticket.id, "finding: rows dropped -> fixed here", "bot", "agent");
+    const read = () => {
+      const { reviews, findings } = flowReviewRecords(store.db, ticket.id);
+      return { reviews: reviews.map(({ id }) => id), findings: findings.map(({ id }) => id), reviewed: reviewedSince(store.db, ticket.id, "") };
+    };
+    expect(read()).toEqual({ reviews: [review.id], findings: [finding.id], reviewed: true });
+    for (const { id } of [review, finding]) store.retractComment(id, WHY, "bot");
+    expect(read()).toEqual({ reviews: [], findings: [], reviewed: false });
+    for (const { id } of [review, finding]) store.restoreComment(id, PERSON, "sam");
+    expect(read()).toEqual({ reviews: [review.id], findings: [finding.id], reviewed: true });
+  });
+
+  it("hides a voided ticket's records from every feed, and takes no more of them", () => {
+    review();
+    const feed = () => store.listEvents(0, 1000).filter(({ kind }) => kind === "review_recorded").length;
+    expect(feed()).toBe(1);
+    store.voids().void(ticket.id, WHY, "sam", PERSON);
+    expect(feed()).toBe(0);
+    expect(() => review()).toThrow(/was voided by sam/);
+    // Named by its own ref it is still read, as its comments are, so a person can judge the void.
+    expect(store.context(ticket.id).flowRecords!.reviews).toHaveLength(1);
+    store.voids().restore(ticket.id, "sam", PERSON);
+    expect(feed()).toBe(1);
+    expect(review()).toMatchObject({ ref: ticket.identifier });
+  });
+
+  it("does not name a voided ticket a finding was filed as, and keeps the answer", () => {
+    const { id } = review();
+    const filed = store.createIssue({ title: "Rows are dropped" });
+    finding({ review: id, disposition: "follow-up", ticket: filed.identifier });
+    const read = () => store.context(ticket.id).flowRecords!.findings.map(({ disposition, ticket: ref }) => [disposition, ref]);
+    expect(read()).toEqual([["follow-up", filed.identifier]]);
+    store.voids().void(filed.id, WHY, "sam", PERSON);
+    expect(read()).toEqual([["follow-up", null]]);
+    expect(() => finding({ review: id, disposition: "follow-up", ticket: filed.identifier })).toThrow(/was voided by sam/);
+    store.voids().restore(filed.id, "sam", PERSON);
+    expect(read()).toEqual([["follow-up", filed.identifier]]);
   });
 });
 
@@ -349,6 +395,8 @@ describe("a ticket's context", () => {
 
   it("costs one read more than it did, two with filed findings, however many there are; a list costs none", () => {
     const reading = () => statements(() => store.context(ticket.id));
+    // The first read of a connection also asks once which columns it has (`hasColumn`).
+    reading();
     const without = reading();
     expect(without.filter((sql) => sql.includes("flow_records"))).toHaveLength(1);
     const { id } = review({ findings: 9 });
