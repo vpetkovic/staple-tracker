@@ -21,6 +21,7 @@ import { dirname, join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { REPO_ROOT, bareEnv, removeDir, tempDir } from "./fixtures/characterize-support.js";
 import { initWorkspace } from "../src/core/workspace.js";
+import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { cliNodeArgs } from "./fixtures/test-bundles.js";
 
 const ACTOR = "hook-bot";
@@ -118,6 +119,29 @@ function runOf(dir: string, id: string): Record<string, any> {
 function bindingFiles(): string[] {
   const dir = join(home, ".staple", "run-sessions");
   return existsSync(dir) ? readdirSync(dir) : [];
+}
+
+function expectStoredBinding(provider: string, harness: string, session: string) {
+  const sessionRef = sessionRefOf(harness, session);
+  const name = `${provider}@${sessionRef}.json`;
+  expect(bindingFiles()).toEqual([name]);
+  const json = readFileSync(join(home, ".staple", "run-sessions", name), "utf8");
+  expect(json).not.toContain(session);
+  const binding = JSON.parse(json);
+  expect(binding).toMatchObject({ provider, sessionRef });
+  expect(binding).not.toHaveProperty("session");
+  return binding;
+}
+
+function writeLegacyBinding(dir: string, runId: string) {
+  const root = join(home, ".staple", "run-sessions");
+  mkdirSync(root, { recursive: true });
+  const path = join(root, "claude-old_session.json");
+  writeFileSync(path, JSON.stringify({
+    provider: "claude", session: "old/session", runId, db: join(dir, ".staple", "staple.db"),
+    actor: ACTOR, boundAt: "2026-01-01T00:00:00.000Z", streak: { key: null, repeats: 0, blocks: 3 },
+  }));
+  return path;
 }
 
 describe("claude-stop: a bound session works the run", () => {
@@ -325,15 +349,65 @@ describe("claude-stop: what it never touches, and never fails on", () => {
 });
 
 describe("bind and unbind", () => {
-  it("binds the session named by CLAUDE_CODE_SESSION_ID to the actor's live run, and unbinds it", () => {
+  it.each([
+    ["claude", "claude_code", "CLAUDE_CODE_SESSION_ID"],
+    ["codex", "codex", "CODEX_THREAD_ID"],
+    ["antigravity", "antigravity", "ANTIGRAVITY_CONVERSATION_ID"],
+  ])("stores only the harness-scoped session reference for %s and unbinds by the original ID", (provider, harness, variable) => {
     const { dir, epic } = workspace(["one"]);
     const run = ok(dir, ["run", "start", "--scope", epic]);
-    const bound = ok(dir, ["run", "hook", "bind"], { env: { CLAUDE_CODE_SESSION_ID: "abc/1" } });
-    expect(bound).toMatchObject({ provider: "claude", session: "abc/1", runId: run.id, actor: ACTOR });
+    const session = "private-session-id";
+    const env = { [variable]: session };
+    const bound = ok(dir, ["run", "hook", "bind", "--provider", provider], { env });
+    expect(bound).toMatchObject({ provider, session, runId: run.id, actor: ACTOR });
     expect(bound.db).toMatch(/\.staple\/staple\.db$/);
-    expect(bound.file).toBe(join(home, ".staple", "run-sessions", "claude-abc_1.json"));
-    expect(ok(dir, ["run", "hook", "unbind"], { env: { CLAUDE_CODE_SESSION_ID: "abc/1" } })).toMatchObject({ unbound: true });
-    expect(ok(dir, ["run", "hook", "unbind", "--session", "abc/1"])).toMatchObject({ unbound: false });
+    expectStoredBinding(provider, harness, session);
+    expect(bound.file).toBe(join(home, ".staple", "run-sessions", bindingFiles()[0]!));
+    expect(ok(dir, ["run", "hook", "unbind", "--provider", provider], { env })).toMatchObject({ unbound: true });
+    expect(bindingFiles()).toEqual([]);
+    expect(ok(dir, ["run", "hook", "unbind", "--provider", provider, "--session", session])).toMatchObject({ unbound: false });
+  });
+
+  it("continues a legacy session's loop guard and migrates it on the first stop", () => {
+    const { dir, epic, refs } = workspace(["one"]);
+    const run = ok(dir, ["run", "start", "--scope", epic]);
+    writeLegacyBinding(dir, run.id);
+    const stop = () => claudeStop(dir, { session_id: "old/session", stop_hook_active: true }).answer;
+    expect(stop()?.reason).toContain(`next ticket ${refs[0]}`);
+    expect(expectStoredBinding("claude", "claude_code", "old/session")).toMatchObject({
+      runId: run.id, boundAt: "2026-01-01T00:00:00.000Z", streak: { blocks: 4 },
+    });
+    expect(stop()?.reason).toContain("still checked out");
+    expect(expectStoredBinding("claude", "claude_code", "old/session").streak.blocks).toBe(5);
+  });
+
+  it("only the original session can read, remove or replace a colliding legacy filename", () => {
+    const { dir, epic } = workspace(["one"]);
+    const run = ok(dir, ["run", "start", "--scope", epic]);
+    const legacy = writeLegacyBinding(dir, run.id);
+    expect(claudeStop(dir, { session_id: "old_session" }).answer).toBeNull();
+    expect(ok(dir, ["run", "hook", "unbind", "--session", "old_session"]).unbound).toBe(false);
+    const other = cli(dir, ["run", "hook", "bind", "--session", "old_session", "--json"]);
+    expect(other.status).toBe(4);
+    expect(other.stderr).not.toContain("old/session");
+    expect(existsSync(legacy)).toBe(true);
+    ok(dir, ["run", "hook", "bind", "--session", "old/session"]);
+    expectStoredBinding("claude", "claude_code", "old/session");
+  });
+
+  it("prefers the migrated binding after an interrupted cleanup and unbinds both copies", () => {
+    const { dir, epic } = workspace(["one"]);
+    const runId = startAndBind(dir, epic, "old/session");
+    writeLegacyBinding(dir, runId);
+    expect(claudeStop(dir, { session_id: "old/session", stop_hook_active: true }).answer?.decision).toBe("block");
+    expect(expectStoredBinding("claude", "claude_code", "old/session").streak.blocks).toBe(1);
+    writeLegacyBinding(dir, runId);
+    const unbind = ["run", "hook", "unbind", "--session", "old/session"];
+    expect(ok(dir, unbind).unbound).toBe(true);
+    expect(bindingFiles()).toEqual([]);
+    writeLegacyBinding(dir, runId);
+    expect(ok(dir, unbind).unbound).toBe(true);
+    expect(bindingFiles()).toEqual([]);
   });
 
   it("refuses an ended run", () => {
@@ -370,7 +444,7 @@ describe("pending bindings: a CLI that exports no session id", () => {
     expect(issue(dir, refs[0]!).checkoutAgent).toBeNull();
     // The session working below where bind ran does.
     expect(codexStop(dir, sub, "codex-1")?.reason).toContain(`next ticket ${refs[0]}`);
-    expect(bindingFiles()).toEqual(["codex-codex-1.json"]);
+    expectStoredBinding("codex", "codex", "codex-1");
     // Claimed once: a second session in the same directory is not bound.
     expect(codexStop(dir, dir, "codex-2")).toBeNull();
     expect(issue(dir, refs[1]!).checkoutAgent).toBeNull();
@@ -384,7 +458,7 @@ describe("pending bindings: a CLI that exports no session id", () => {
     ok(dir, ["run", "hook", "bind", "--session", "first"]);
     const second = cli(dir, ["run", "hook", "bind", "--session", "second", "--json"]);
     expect(second.status).toBe(4);
-    expect(second.stderr).toContain("already bound to claude session first");
+    expect(second.stderr).toContain(`already bound to claude session ${sessionRefOf("claude_code", "first")}`);
     expect(second.stderr).toContain(`staple run hook unbind --run ${run.id}`);
     const pendingRefused = cli(dir, ["run", "hook", "bind", "--provider", "codex", "--json"]);
     expect(pendingRefused.status).toBe(4);
@@ -397,7 +471,7 @@ describe("pending bindings: a CLI that exports no session id", () => {
     expect(exact.stderr).toContain("a pending codex binding");
     expect(codexStop(dir, dir, "codex-1")?.reason).toContain(`next ticket ${refs[0]}`);
     expect(claudeStop(dir, { session_id: "first" }).answer).toBeNull();
-    expect(bindingFiles()).toEqual(["codex-codex-1.json"]);
+    expectStoredBinding("codex", "codex", "codex-1");
   });
 
   it("never claims a pending binding for a run a session already works, even one written in a race", () => {
@@ -409,7 +483,7 @@ describe("pending bindings: a CLI that exports no session id", () => {
     ok(dir, ["run", "hook", "bind", "--session", "first"]);
     writeFileSync(pending.file, raced);
     expect(codexStop(dir, dir, "codex-1")).toBeNull();
-    expect(bindingFiles().filter((name) => !name.includes("pending"))).toEqual(["claude-first.json"]);
+    expect(bindingFiles().filter((name) => !name.includes("pending"))).toEqual([`claude@${sessionRefOf("claude_code", "first")}.json`]);
     expect(claudeStop(dir, { session_id: "first" }).answer?.reason).toContain(`next ticket ${refs[0]}`);
   });
 
