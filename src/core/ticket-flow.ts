@@ -51,8 +51,8 @@ type LineRow = Omit<FlowRow, "priority" | "labels">;
  * this, so a ticket on no flow costs no read.
  */
 export function onFlow(store: WorkspaceStore, row: LineRow): boolean {
-  if (!row.flow_id) return false;
-  const voided = row.voided_at ? { at: row.voided_at, by: null, reason: null, root: row.id } : undefined;
+  if (!row.flow_id || !row.voided_at) return !!row.flow_id;
+  const voided = { at: row.voided_at, by: null, reason: null, root: row.id };
   return !isHidden({ kind: row.kind, voided, checkoutAgent: row.checkout_agent }, store.categoryOf(row.status));
 }
 
