@@ -120,6 +120,8 @@ import type { WorkspaceStore } from "./store.js";
 import { normalizeInstant, parseRelativeSeconds } from "./telemetry/formats.js";
 import { readBudget, type BudgetView } from "./telemetry/read-budget.js";
 import { type Issue, MAX_TREE_DEPTH, RESOLVED_CATEGORIES, RESOLVED_STATUSES, StapleError, nowIso } from "./types.js";
+import { visibleSql } from "./visibility.js";
+import { shownStatuses } from "./run-references.js";
 
 export const RUN_STATES = ["active", "paused", "stopped", "completed"] as const;
 export type RunState = (typeof RUN_STATES)[number];
@@ -873,15 +875,16 @@ export class RunStore {
    * The run, the facts at this instant and what the stop rules make of them: what `run
    * status` answers. Writes nothing, so a stop rule that trips here does not end the run;
    * the caller that acts on the decision does (`finish`). An ended run reads no facts and
-   * answers the reason it ended with.
+   * answers the reason it ended with. What it names that is voided is left out
+   * (`run-references.ts`), after the rules have read all of it.
    */
   status(ref: string, now = nowIso()): RunStatus {
-    return this.statusOf(this.get(ref), now);
+    return shownStatuses(this.store, [this.statusOf(this.get(ref), now)])[0]!;
   }
 
   /** {@link status} for every run {@link list} returns. */
   statuses(options: { actor?: string | null; all?: boolean } = {}, now = nowIso()): RunStatus[] {
-    return this.list(options).map((run) => this.statusOf(run, now));
+    return shownStatuses(this.store, this.list(options).map((run) => this.statusOf(run, now)));
   }
 
   private statusOf(run: Run, now: string): RunStatus {
@@ -1443,7 +1446,7 @@ export class RunStore {
         ...(criterion === null ? {} : { acceptanceCriteria: [criterion.text] }),
         originKind: RUN_ORIGIN_KIND,
         // `(origin_kind, origin_id)` is unique, so each ticket is the run's id and its number.
-        originId: `${row.id}/${created + 1}`,
+        originId: `${row.id}/${this.lastChildNumber(row.id) + 1}`,
       });
       this.store.milestones().addMember(milestone.id, issue.id, { note: `created by goal run ${row.id}` }, row.actor);
       this.emit("run_goal_child_created", row.actor, { runId: row.id, actor: row.actor, milestone: milestone.identifier, identifier: issue.identifier, purpose, criterion: criterion?.position ?? null });
@@ -1451,14 +1454,22 @@ export class RunStore {
     });
   }
 
+  /** The tickets the run created that stand. A voided one is not listed, and gives its place under the cap back. */
   private childrenOf(runId: string): RunGoal["children"] {
-    return (this.store.stmt("SELECT identifier, title, status, labels FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? ORDER BY created_at, identifier")
+    return (this.store.stmt(`SELECT identifier, title, status, labels FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ? AND ${visibleSql(this.db)} ORDER BY created_at, identifier`)
       .all(RUN_ORIGIN_KIND, runId.length + 1, `${runId}/`) as Array<{ identifier: string; title: string; status: string; labels: string }>).map(goalChild);
+  }
+
+  /** The highest number a ticket of the run's was given, a voided one's too: a restore brings its number back. */
+  private lastChildNumber(runId: string): number {
+    const { n } = this.store.stmt("SELECT COALESCE(MAX(CAST(substr(origin_id, ?) AS INTEGER)), 0) AS n FROM issues WHERE origin_kind = ? AND substr(origin_id, 1, ?) = ?")
+      .get(runId.length + 2, RUN_ORIGIN_KIND, runId.length + 1, `${runId}/`) as { n: number };
+    return n;
   }
 
   /** Every run's goal children, keyed by run id, in one read (`list`). */
   private childrenByRun(): Map<string, RunGoal["children"]> {
-    const rows = this.store.stmt("SELECT origin_id, identifier, title, status, labels FROM issues WHERE origin_kind = ? ORDER BY created_at, identifier")
+    const rows = this.store.stmt(`SELECT origin_id, identifier, title, status, labels FROM issues WHERE origin_kind = ? AND ${visibleSql(this.db)} ORDER BY created_at, identifier`)
       .all(RUN_ORIGIN_KIND) as Array<{ origin_id: string | null; identifier: string; title: string; status: string; labels: string }>;
     const out = new Map<string, RunGoal["children"]>();
     for (const row of rows) {
@@ -2202,8 +2213,9 @@ export class RunStore {
       throw new StapleError("validation", `${issue.identifier} is ${issue.status}; a run over it would have nothing to do.`, { identifier: issue.identifier, status: issue.status });
     }
     if (issue.kind === MILESTONE_KIND) return { kind: "milestone", issueId: issue.id, identifier: issue.identifier };
-    const child = this.store.stmt("SELECT 1 AS hit FROM issues WHERE parent_id = ? LIMIT 1").get(issue.id);
-    if (!child) {
+    const child = this.store.stmt(`SELECT 1 AS hit FROM issues WHERE parent_id = ? AND ${visibleSql(this.db)} LIMIT 1`).get(issue.id);
+    // One beneath a voided child of it is work of its own scope too (`QueueStore.holdsWork`).
+    if (!child && !this.store.queue().holdsWork(issue.id)) {
       throw new StapleError(
         "validation",
         `${issue.identifier} has no children, so there is nothing to run over; check it out instead (staple checkout ${issue.identifier}).`,

@@ -13,6 +13,7 @@ import { openDb, openReadOnlyDb } from "../src/core/db.js";
 import { Hub } from "../src/core/hub.js";
 import { describeSchema, runMigrations } from "../src/core/migrations/runner.js";
 import { WORKSPACE_TARGET } from "../src/core/migrations/workspace/index.js";
+import { WorkspaceStore } from "../src/core/store.js";
 import { nowIso } from "../src/core/types.js";
 import { hasColumn } from "../src/core/visibility.js";
 import { initWorkspace, type OpenedWorkspace } from "../src/core/workspace.js";
@@ -120,9 +121,32 @@ describe("a sibling workspace an older build last opened", () => {
     }
   });
 
+  it("still answers the reads a milestone here makes of it, with nothing in it voided", () => {
+    const { sibling, blocker } = twoWorkspaces();
+    const db = openReadOnlyDb(sibling);
+    try {
+      const theirs = new WorkspaceStore(db, "theirs", "THE");
+      expect(theirs.queue().effectiveQueue().rows.map((row) => row.identifier)).toContain(blocker);
+      expect(theirs.listIssues().map((issue) => issue.identifier)).toContain(blocker);
+      expect(theirs.listIssues({ voided: true })).toEqual([]);
+      expect(theirs.context(blocker).blockedBy).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
   it("still holds what it blocks, and still closes a loop through its own edge", () => {
     const { mine, sibling, blocker, blocked, last } = twoWorkspaces();
     expect(() => mine.store.checkoutIssue(blocked, "agent")).toThrow(new RegExp(blocker));
+    const hub = Hub.open();
+    try {
+      expect(hub.shownCrossLinks()).toHaveLength(2);
+      expect(hub.listHubEvents()).toEqual([]);
+      hub.db.prepare("INSERT INTO hub_events (kind, payload, created_at) VALUES ('cross_blockers_resolved', ?, ?)").run(JSON.stringify({ workspace: "mine", identifier: blocked, blockers: [blocker] }), nowIso());
+      expect(hub.listHubEvents()).toMatchObject([{ payload: { identifier: blocked, blockers: [blocker] } }]);
+    } finally {
+      hub.close();
+    }
     // blocked -> last -> first -> blocker -> blocked: only the sibling's file knows first -> blocker.
     expect(() => mine.store.setBlockedBy(last, [blocked], "agent")).toThrow(/cycle/i);
     const db = openReadOnlyDb(sibling);

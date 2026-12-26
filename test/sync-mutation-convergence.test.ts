@@ -112,7 +112,7 @@ const READS: Record<StoreName, readonly string[]> = {
   // `milestonesOf`: the task list's milestone axis, beside the horizon.
   MilestoneStore: ["queueSeam", "get", "list", "listedIds", "milestoneOf", "effectiveMilestone", "criteriaCheck", "leafProgress", "milestonesOf", "streamMembers", "holdingsOf"],
   // `scopeMembership`: which issues a scope holds, the same resolution a scoped `effectiveQueue` reads.
-  QueueStore: ["revision", "entries", "effectiveQueue", "milestoneNext", "view", "scopeMembership", "scopeContains", "resolveScopeWork", "pickupSteps", "scopeProgress", "placesOf"],
+  QueueStore: ["revision", "entries", "effectiveQueue", "milestoneNext", "view", "scopeMembership", "scopeContains", "holdsWork", "resolveScopeWork", "pickupSteps", "scopeProgress", "placesOf"],
   ProjectStore: ["list", "get", "issueCounts"],
   // The plan layer's reads, and the lifecycle checks the tracker asks of it: derived on every call, nothing stored.
   PlanStore: ["assertEnabled", "today", "enabled", "view", "plainEpics", "plainEpicState", "startedFeatures", "allStartedFeatures", "ideaView", "detail", "stateOf", "assertEditable", "assertDocumentWrite", "assertQueueable", "sectionsOf", "scaffoldPreview", "horizonsOf", "horizonIds", "accountingOf", "heldByPlan", "holdOf", "holdsByHorizon", "planStepsOf", "pickupPlanSteps", "discoverFiles", "isPlainEpic", "epicHorizon", "epicScheduleRefusal", "horizonChoices", "holdingsOf"],
