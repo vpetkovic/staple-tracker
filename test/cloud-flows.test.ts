@@ -881,15 +881,48 @@ describe("an older protocol", () => {
     }
   }, 60_000);
 
-  it("never sends this build's operations to a Worker that tops out at protocol 6", async () => {
+  /** A protocol-6 service with master's fold: what a workspace meets before its service is updated. */
+  function behindService() {
     const repo = randomUUID();
-    fleet = new Fleet(new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 6 } }), repo);
-    const a = fleet.machine("a");
-    a.store.createIssue({ title: "Held back" });
-    await expect(a.sync()).rejects.toMatchObject({
-      message: expect.stringMatching(/The sync service is behind this build: whoever runs it needs to deploy its update/),
-      detail: { cloudCode: "protocol_unsupported", min: 1, max: 6 },
-    });
-    expect(fleet.server.ops).toHaveLength(0);
+    const protocol = { min: 1, max: 6 };
+    const server = new FakeSyncServer({ repositoryId: repo, protocol, foldVersion: 2 });
+    fleet = new Fleet(server, repo);
+    return { server, a: fleet.machine("a"), update: () => void (protocol.max = 7) };
+  }
+  const HELD = {
+    message: "Queued flow changes require protocol 7, but your sync service supports up to 6. Deploy a newer Worker on your sync service first.",
+    detail: { cloudCode: "protocol_unsupported", min: 1, max: 6, requiredProtocol: 7, entity: "flow", clientProtocol: 7 },
+  };
+
+  it("goes on syncing with a service behind it, until a flow is queued: then nothing goes, and it says why", async () => {
+    const { server, a, update } = behindService();
+    a.store.createIssue({ title: "Before any flow" });
+    await a.sync();
+    const sent = server.ops.length;
+    expect(sent).toBeGreaterThan(0);
+    a.use();
+    a.store.createIssue({ title: "Queued ahead of it" });
+    createFlow(a.store, {}, "sam");
+    server.calls.length = 0;
+    await expect(a.sync()).rejects.toMatchObject(HELD);
+    expect(server.calls).toEqual(["GET /v1/capabilities"]);
+    expect(server.ops).toHaveLength(sent);
+    update();
+    await a.sync();
+    expect(server.ops.map(({ entity }) => entity)).toContain("flow");
+  }, 60_000);
+
+  it("holds a ticket's place in a flow back too, which travels on the ticket and needs the newer fold", async () => {
+    const { server, a, update } = behindService();
+    const ticket = a.store.createIssue({ title: "On a flow" });
+    await a.sync();
+    const sent = server.ops.length;
+    a.use();
+    setTicketFlow(a.store, ticket.id, at("flow-1", "fv_1", "build"), null, "bot");
+    await expect(a.sync()).rejects.toMatchObject(HELD);
+    expect(server.ops).toHaveLength(sent);
+    update();
+    await a.sync();
+    expect(server.ops.at(-1)!.payload).toMatchObject({ flowStage: "build", flowStateVersion: 1 });
   }, 60_000);
 });

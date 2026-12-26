@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { acquireClaim } from "../src/core/cloud/lease.js";
 import { fetchDevices } from "../src/core/cloud/connect.js";
 import { syncRepository, type SyncOptions } from "../src/core/cloud/sync.js";
-import { WORKER_FOLD_VERSION } from "../src/core/cloud/protocol.js";
+import { CLIENT_PROTOCOL, WORKER_FOLD_VERSION } from "../src/core/cloud/protocol.js";
 import { applyToDatabase } from "../src/core/cloud/apply.js";
 import { readStoredRepositoryId } from "../src/core/repo-identity.js";
 import { editSource } from "../src/core/sources.js";
@@ -183,7 +183,7 @@ describe("an older protocol", () => {
     a.store.createIssue({ title: "Needs the current fold" });
     await expect(a.sync()).rejects.toMatchObject({
       message: expect.stringContaining("Deploy a newer Worker on your sync service first."),
-      detail: { cloudCode: "protocol_unsupported", min: 1, max: 5, requiredFoldVersion: 2, foldVersion: foldVersion ?? 0, clientProtocol: 6 },
+      detail: { cloudCode: "protocol_unsupported", min: 1, max: 5, requiredFoldVersion: 2, foldVersion: foldVersion ?? 0, clientProtocol: CLIENT_PROTOCOL },
     });
     expect(server.calls).toEqual(["GET /v1/capabilities"]);
   });
@@ -249,7 +249,7 @@ describe("an older protocol", () => {
       identifier: source.identifier }, kind: "assessing" }, "alex");
     await expect(a.sync()).rejects.toMatchObject({
       message: expect.stringMatching(/deploy a newer Worker/i),
-      detail: { cloudCode: "protocol_unsupported", min: 1, max: 5, requiredProtocol: 6, entity: "verdict", clientProtocol: 6 },
+      detail: { cloudCode: "protocol_unsupported", min: 1, max: 5, requiredProtocol: 6, entity: "verdict", clientProtocol: CLIENT_PROTOCOL },
     });
     expect(server.calls).toEqual(["GET /v1/capabilities"]);
   }, 60_000);
