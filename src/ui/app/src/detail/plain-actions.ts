@@ -585,6 +585,7 @@ export function plainRefusal(message: string, code: string): string {
   if (code === "rate_limited") return "Too many changes at once. Wait a moment and try again.";
   if (code === "unavailable" || code === "offline") return "The tracker can't be reached right now. Try again in a moment.";
   if (code === "payload_too_large") return "That is too large to save.";
+  if (code === "protocol_unsupported" && /deploy a newer Worker|upgrade Staple/i.test(message)) return message;
   if (code === "epoch_changed" || code === "cursor_invalid" || code === "schema_ahead" || code === "protocol_unsupported") return "The tracker's sync needs attention before this can be saved.";
   if (code === "conflict") return "The task changed while you were looking. Check it and try again.";
   if (code === "validation") return "The tracker didn't accept that change.";

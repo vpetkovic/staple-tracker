@@ -1105,12 +1105,12 @@ schema upgrade without the older device silently deleting the newer one's data.
 
 One versioned prefix, `/v1`. Every repository-scoped route carries the
 `repoId` in the path so authorization can be decided before the body is parsed,
-and every request carries `Authorization: Bearer <token>`,
+and every repository-scoped request carries `Authorization: Bearer <token>`,
 `Staple-Protocol: <n>` and `Staple-Device: <deviceId>`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/v1/capabilities` | Supported protocol `{ min, max }` and the current limits. The only unscoped route. |
+| `GET` | `/v1/capabilities` | Unauthenticated discovery before negotiation. Omit `Staple-Protocol`. Returns the protocol range, fold version and limits. |
 | `POST` | `/v1/repos/{repoId}/connect` | Bind this device, mint a repository-scoped credential |
 | `POST` | `/v1/repos/{repoId}/ops` | Push a batch |
 | `GET` | `/v1/repos/{repoId}/ops` | Pull a page — `?cursor=&limit=` |
@@ -1181,7 +1181,7 @@ attempt half-succeeded.
 **The server advertises its limits and the client sizes batches from them.** Not
 from a constant compiled into the client — the ceilings differ by plan, and a
 client that hardcodes the paid number fails permanently on the free one.
-`/v1/capabilities` returns `{ protocol: {min,max}, maxBatchSize, maxOpBytes,
+`/v1/capabilities` returns `{ protocol: {min,max}, foldVersion, commit?, maxBatchSize, maxOpBytes,
 maxPullLimit, defaultPullLimit, maxSnapshotPageSize, orphanEndReasons }`
 (`capabilities` in `worker/src/limits.ts`).
 
@@ -3043,7 +3043,10 @@ no other device could count refusals.
 
 ## Protocol evolution
 
-Two version numbers, deliberately separate.
+**Discovery** starts with `GET /v1/capabilities`, without credentials or a
+`Staple-Protocol` header. The Worker answers before negotiating a version.
+It advertises `protocol: { min: 1, max: 6 }`, `foldVersion`, limits and optional
+features. Release deployments also advertise their full Git commit.
 
 **`protocol`** is the wire contract — the envelope, the verbs, the routes. It is
 an integer, currently `7`, sent in every envelope and as a request header. The

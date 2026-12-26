@@ -13,8 +13,8 @@
  *            secondary tone, because the page is not in the scope.
  *   NOW      Inbox (how much waits on a person, a dot when some is new), Autopilot (how many
  *            groups are live, then one link per worker) and Queue (what agents
- *            take next). The Inbox count is every workspace's; the runs are the ones the
- *            Autopilot page lists, which follows the scope.
+ *            take next). The Inbox count and the runs follow the scope, as the Inbox and
+ *            Autopilot pages do: the chosen workspace's, or every one's on All workspaces.
  *   RECORDS  12px below: the scope's work by shape. Tasks (with the scope's projects under
  *            it, and a `+` for a new one), Graph, Milestones, Plan (planning on), Estimates.
  *   FOOT     above a hairline, at the bottom: what reads the same whichever workspace is
@@ -606,8 +606,8 @@ function WorkspacesRowMark() {
  * NOW: Inbox, Autopilot and Queue, the full rail's first rows, a plain list with no heading.
  * Presentational: everything it shows arrives as props, so a test renders it to markup.
  *
- * The Inbox row says how much waits on a person in every workspace, with a dot when some of it
- * is new to this browser. The Autopilot row counts live groups. The first four show each worker
+ * The Inbox row says how much waits on a person in the scope, with a dot when some of it is
+ * new to this browser. The Autopilot row counts live groups. The first four show each worker
  * as a link to its own run, with parallel workers under one initiative title. A milestone worked
  * by several runs across workspaces is one line (`<milestone> · 3 at work`), linking the group.
  */

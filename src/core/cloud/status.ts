@@ -29,6 +29,7 @@
  * `GET /devices` is authenticated, is a read, mutates nothing, and returns
  * something worth having anyway.
  */
+import { withCachedProtocol } from "./worker-status.js";
 import {
   autoSyncFailing,
   autoSyncOffline,
@@ -262,10 +263,11 @@ export async function refreshCloudStatus(
   if (token === null) return { ...local, state: "auth_failed", checked: true };
 
   try {
+    const endpoint = parseEndpoint(local.endpoint);
     const devices = await listRemoteDevices(
-      parseEndpoint(local.endpoint),
+      endpoint,
       { repositoryId, token, deviceId: local.deviceId },
-      options,
+      withCachedProtocol(home, endpoint, options),
     );
     if (local.state === "removed") {
       // The service accepts this device again, so the recorded removal is stale.
