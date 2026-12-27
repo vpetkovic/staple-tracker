@@ -430,6 +430,38 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
     }
   }, 60_000);
 
+  it("keeps the run it opened on while a newer one starts and while that run ends", async () => {
+    const { store } = openWorkspace(dbPath);
+    const start = (title: string, actor: string) => {
+      const scope = store.createIssue({ title, kind: "epic" }).identifier;
+      store.createIssue({ title: `${title}: a ticket`, parent: scope, status: "todo" });
+      return store.runs().start({ actor, scope });
+    };
+    const first = start("The run being read", "reader");
+    const { page, context, errors } = await open({ viewport: { width: 1440, height: 860 } }, "view=autopilot");
+    const title = page.locator("[data-run-title]");
+    let newer: ReturnType<typeof start> | undefined;
+    try {
+      await expect.poll(() => title.innerText()).toContain("The run being read");
+      await page.waitForResponse((response) => response.url().includes("/api/poll"));
+      newer = start("A newer run", "newcomer");
+      await page.locator(`[data-run-item="${newer.id}"]`).waitFor();
+      expect(await title.innerText()).toContain("The run being read");
+      store.runs().stop(first.id, "tester");
+      await page.locator(`[data-nav-run="${first.id}"]`).waitFor({ state: "detached" });
+      expect(await title.innerText()).toContain("The run being read");
+      // Arriving again chooses again.
+      await page.locator('[data-nav-item="view:tree"]').click();
+      await page.locator('[data-nav-item="view:autopilot"]').click();
+      await expect.poll(() => title.innerText()).toContain("A newer run");
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+      if (newer) store.runs().stop(newer.id, "tester");
+      store.db.close();
+    }
+  });
+
   it("keeps focus on a worker in the list and rail when a peer joins and leaves", async () => {
     const { store } = openWorkspace(dbPath);
     const scope = store.createIssue({ title: "Changing team", kind: "epic" }).identifier;

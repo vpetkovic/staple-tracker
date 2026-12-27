@@ -125,6 +125,8 @@ function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
 export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide: boolean | null }) {
   const { entries, groups = [], selectedRunId, selectedLoading = false, selectedError = null, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
   const selectedGroupKey = groupKeyFromRunTarget(selectedRunId);
+  /** What a wide page chose to show when none was selected: kept while it is there to show, so a run that starts or ends does not swap the one being read. */
+  const chosen = useRef<string | null>(null);
   const state = autopilotState({ count: entries.length + groups.length, loading, error, selectedRunId, selectedLoading, selectedError });
   const failure = error ?? selectedError;
   if (state === "error" && failure) {
@@ -140,11 +142,14 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
 
   // A selection is the reader's; a wide page with none shows a run without selecting it.
   const hasRun = selectedRunId !== null;
-  const { run: current, group: currentGroup } = shownItem(entries, groups, selectedRunId, wide === true);
+  let shown = shownItem(entries, groups, selectedRunId ?? (wide === true ? chosen.current : null), wide === true);
+  if (selectedRunId === null && shown.run === null && shown.group === null) shown = shownItem(entries, groups, null, wide === true);
+  const { run: current, group: currentGroup } = shown;
   const showList = wide !== false || !hasRun;
   const showDetail = wide !== false || hasRun;
   const pane = runPaneState({ shown: current !== null || currentGroup !== null, selectedRunId, selectedLoading: selectedGroupKey ? loading : selectedLoading, selectedError: selectedGroupKey ? null : selectedError });
   const currentTarget = currentGroup ? groupRunTarget(currentGroup.groupKey) : (current?.run.id ?? null);
+  chosen.current = selectedRunId === null ? currentTarget : null;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @min-[900px]/auto:flex-row @min-[900px]/auto:overflow-hidden" data-autopilot-panes={hasRun ? "run" : "list"}>
       {showList ? (

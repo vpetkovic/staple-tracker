@@ -494,10 +494,13 @@ export function MoreSheetBody({
   const unified = on ? { allWorkspaces: isAllWorkspaces(session) } : null;
   const features = useStartedFeatures().features;
   const { machine, foot } = moreSheetViews(session.planningEnabled, hidden, unified);
+  // As the tab bar: a feature's or a milestone's page open over another page is its own page's place.
+  const page = useRecordPage();
+  const view = (on ? recordPageView(page) : null) ?? session.view;
   return (
     <>
       <MoreSheetRows
-        view={session.view}
+        view={view}
         planningEnabled={session.planningEnabled}
         hidden={hidden}
         onChoose={onChoose}
@@ -510,7 +513,7 @@ export function MoreSheetBody({
       />
       {/* While the unified workflow is on, projects are a filter of Tasks: the sheet lists none. */}
       {on ? null : <MoreSheetProjects onClose={onClose} onCloseThen={onCloseThen} />}
-      <MoreSheetMachine machine={machine} foot={foot} view={session.view} onChoose={onChoose} onCloseThen={onCloseThen} />
+      <MoreSheetMachine machine={machine} foot={foot} view={view} onChoose={onChoose} onCloseThen={onCloseThen} />
     </>
   );
 }

@@ -90,6 +90,13 @@ async function openPalette(page: Page): Promise<void> {
     .toBe(true);
 }
 
+/** The rail's head, then a workspace ("" is All workspaces). */
+async function chooseWorkspace(page: Page, slug: string): Promise<void> {
+  await page.locator('[data-workspace-switcher="head"]').click();
+  await page.locator(`[data-workspace-option="${slug}"]`).click();
+  await expect.poll(() => param(page, "ws") ?? "").toBe(slug);
+}
+
 describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
   it("rewrites ?view=graph to Tasks › Graph, keeps it on reload, and Back returns to it", async () => {
     setUnified(true);
@@ -207,4 +214,98 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     expect(errors).toEqual([]);
     await close();
   }, 60_000);
+
+  it("opens Features uncovered from a feature's page, by the rail and by its keys", async () => {
+    setUnified(true);
+    const { page, errors, close } = await open(hub, "/?ws=acme&view=tasks");
+    const drawer = page.locator("[data-detail-overlay]");
+    for (const leave of [() => page.locator('[data-nav-item="view:plan"]').click(), async () => { await page.keyboard.press("g"); await page.keyboard.press("f"); }]) {
+      await page.locator("[data-nav-feature]").first().click();
+      await page.locator("[data-record-top-bar]").waitFor();
+      await leave();
+      await page.locator("[data-plan-view]").waitFor();
+      // Past the frame the plan restores its own drawer in.
+      await page.waitForTimeout(500);
+      expect(await drawer.count()).toBe(0);
+      expect(param(page, "issue")).toBeNull();
+      await page.locator('[data-nav-item="view:tree"]').click();
+      await expect.poll(() => param(page, "view")).toBe("tasks");
+    }
+    expect(errors).toEqual([]);
+    await close();
+  }, 60_000);
+
+  it("stays on Tasks when Plan is not offered: a workspace switch and the experiment turned on do not bring Plan back", async () => {
+    setUnified(false);
+    const { page, errors, close } = await open(hub, "/?ws=acme&view=plan");
+    const title = () => page.locator("[data-top-bar] h1").innerText();
+    expect(await title()).toBe("Plan");
+    await chooseWorkspace(page, "");
+    await expect.poll(title).toBe("Tasks");
+    // What is searched on that page is Tasks' own, and going to Tasks keeps it.
+    await page.getByPlaceholder("Search this list").fill("Card");
+    await expect.poll(() => param(page, "q")).toBe("Card");
+    await page.locator('[data-nav-item="view:tree"]').click();
+    expect(param(page, "q")).toBe("Card");
+    setUnified(true);
+    await page.locator("[data-create-split]").waitFor();
+    expect(await title()).toBe("Tasks");
+    setUnified(false);
+    await page.locator("[data-create-split]").waitFor({ state: "detached" });
+    await chooseWorkspace(page, "globex");
+    expect(await title()).toBe("Tasks");
+    expect(param(page, "view")).toBe("tasks");
+    expect(errors).toEqual([]);
+    await close();
+  }, 60_000);
+
+  it("keeps the focus in the rail when [ is pressed on a feature or its fold: Features takes it", async () => {
+    setUnified(true);
+    const { page, close } = await open(hub, "/?ws=acme&view=tasks");
+    const focused = () => page.evaluate(() => document.activeElement?.getAttribute("data-nav-item"));
+    for (const hook of ["[data-nav-feature]", "[data-nav-features-fold]"]) {
+      await page.locator(hook).first().focus();
+      await page.keyboard.press("[");
+      await page.locator('[data-nav-rail][data-rail-mode="narrow"]').waitFor();
+      expect(await focused(), hook).toBe("view:plan");
+      await page.keyboard.press("[");
+      await page.locator('[data-nav-rail][data-rail-mode="full"]').waitFor();
+    }
+    await close();
+  }, 30_000);
+
+  it("takes a page's own address words off on the way to another page, and Analytics opens again where it was", async () => {
+    setUnified(false);
+    const { page, close } = await open(hub, "/?ws=acme&view=analytics&lens=return&workspace=globex");
+    await expect.poll(() => param(page, "period")).not.toBeNull();
+    await page.locator('[data-nav-item="view:queue"]').click();
+    await expect.poll(() => new URL(page.url()).search).toBe("?ws=acme&view=queue");
+    await page.locator('[data-nav-item="view:analytics"]').click();
+    await expect.poll(() => param(page, "lens")).toBe("return");
+    expect(param(page, "workspace")).toBe("globex");
+    // The Graph lens the experiment wrote, once it is off: the Tasks row is the list, and says so.
+    setUnified(true);
+    await page.goto(`${at(hub)}/?ws=acme&view=tasks&lens=graph&token=${hub.token}`);
+    await page.locator('[data-top-bar-lens-slot] [data-lens="graph"][data-state="active"]').waitFor();
+    setUnified(false);
+    await page.locator('[data-nav-item="view:graph"][aria-current="page"]').waitFor();
+    await page.locator('[data-nav-item="view:tree"]').click();
+    await expect.poll(() => param(page, "view")).toBe("tasks");
+    expect(param(page, "lens")).toBeNull();
+    await close();
+  }, 60_000);
+
+  it("marks Features in the phone's More sheet while a feature's page is open over another page", async () => {
+    setUnified(true);
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const page = await context.newPage();
+    await page.goto(`${at(hub)}/?ws=acme&view=tasks&token=${hub.token}`);
+    await page.locator('[data-view-tab="more"]').tap();
+    await page.locator("[data-more-feature]").first().tap();
+    await page.locator("[data-record-phone-header]").waitFor();
+    await page.locator('[data-view-tab="more"]').tap();
+    await page.locator("[data-more-view]").first().waitFor();
+    expect(await page.locator('[data-more-view][aria-current="page"]').evaluateAll((rows) => rows.map((row) => row.getAttribute("data-more-view")))).toEqual(["plan"]);
+    await context.close();
+  }, 30_000);
 });

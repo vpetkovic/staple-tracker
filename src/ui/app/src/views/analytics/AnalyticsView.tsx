@@ -94,6 +94,18 @@ export function openingLens(search: string, landing: AnalyticsLanding | null): L
   return LENSES.some((item) => item.id === value) ? (value as Lens) : "overview";
 }
 
+/**
+ * Where the page was when it was last left, as its address said it: the lens, its workspace and its flow.
+ * Going to another page takes them off the address (lib/session-url.ts), and coming back opens there.
+ */
+let left = "";
+
+/** What to open from: the address when it is this page's (a link, a reload, Back), else where the page was left. */
+function openingSearch(): string {
+  const { search } = window.location;
+  return new URLSearchParams(search).get("view") === "analytics" ? search : left;
+}
+
 /** The Flows lens' flow and version in the address. */
 const FLOW_PARAMS = { flow: "lens-flow", version: "lens-version" } as const;
 function openingFlow(search: string): FlowAsk {
@@ -115,10 +127,10 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
   const session = useSession();
   const hub = session.mode === "hub" && session.workspaces.length > 1;
   const landing = session.analyticsLanding ?? null;
-  const [lens, setLens] = useState<Lens>(() => openingLens(window.location.search, landing));
+  const [lens, setLens] = useState<Lens>(() => openingLens(openingSearch(), landing));
   const [period, setPeriod] = useState<PeriodAsk>(readPeriod);
-  const [ws, setWs] = useState<string>(() => openingWorkspace(window.location.search, landing, session.workspaces, hub));
-  const [flow, setFlow] = useState<FlowAsk>(() => openingFlow(window.location.search));
+  const [ws, setWs] = useState<string>(() => openingWorkspace(openingSearch(), landing, session.workspaces, hub));
+  const [flow, setFlow] = useState<FlowAsk>(() => openingFlow(openingSearch()));
   /** Another workspace's flow is not one of this one's. */
   const chooseWorkspace = (next: string) => {
     setWs(next);
@@ -147,6 +159,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
       url.searchParams.set("lens", lens);
       // The year in review keeps its own place in the address (wrapped/address.ts).
       if (lens === "wrapped") {
+        left = "?lens=wrapped";
         replaceUrl(url.toString());
         return;
       }
@@ -155,6 +168,7 @@ export function AnalyticsView({ onAuthError }: { onAuthError: (error: AuthError)
       ws ? url.searchParams.set("workspace", ws) : url.searchParams.delete("workspace");
       for (const key of ["flow", "version"] as const) lens === "flows" && flow[key] ? url.searchParams.set(FLOW_PARAMS[key], flow[key]) : url.searchParams.delete(FLOW_PARAMS[key]);
       for (const stale of ["overview-layout", "return-layout"]) url.searchParams.delete(stale);
+      left = url.search;
       replaceUrl(url.toString());
     });
   }, [lens, period, ws, flow]);

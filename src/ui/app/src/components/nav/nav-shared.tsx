@@ -140,13 +140,14 @@ export const FORCED_CURRENT_CLASS =
 
 /**
  * Where the focus goes in the other shape of the rail when it switches width (`[` pressed in
- * it): the same destination by its hook, a sub-row's parent row for a project or a run, and
+ * it): the same destination by its hook, a sub-row's parent row for a project, a feature or a run, and
  * "" for anything else (the caller then falls back to the top bar's toggle).
  */
 export function railFocusSelector(element: Pick<Element, "closest">): string {
   const item = element.closest("[data-nav-item]")?.getAttribute("data-nav-item");
   if (item) return `[data-nav-item="${item}"]`;
   if (element.closest("[data-nav-project], [data-nav-project-settings], [data-nav-action]")) return '[data-nav-item="view:tree"]';
+  if (element.closest("[data-nav-feature], [data-nav-features-more], [data-nav-features-fold]")) return '[data-nav-item="view:plan"]';
   if (element.closest("[data-nav-run], [data-nav-run-more]")) return '[data-nav-item="view:autopilot"]';
   if (element.closest("[data-workspace-switcher]")) return '[data-workspace-switcher="head"]';
   for (const hook of ["data-nav-update", "data-nav-settings", "data-nav-integrations", "data-nav-theme"]) {

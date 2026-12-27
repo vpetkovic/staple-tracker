@@ -307,8 +307,12 @@ the done toggle, a milestone focus and every filter are written into the URL
 (`ws`, `view`, `q`, `done=1`, `focus`, one parameter per filter dimension;
 `lib/session-url.ts`), so a link opens the same page. Going to another view or
 workspace pushes a history entry, so Back returns from it; narrowing the list
-replaces the entry. An address naming a workspace the hub does not have, or a
-workspace unregistered while the page is on it, lands on *All workspaces* with the
+replaces the entry. What a page says of itself beside those (Analytics' lens, period
+and workspace, the flow and ticket of Flows) comes off the address when the page is
+left, so no link from the next page carries it; Analytics opens again on the lens and
+workspace it was left on. A view that is not offered (Plan on *All workspaces*) is
+Tasks from then on: a workspace that offers it does not bring it back. An address
+naming a workspace the hub does not have, or a workspace unregistered while the page is on it, lands on *All workspaces* with the
 filters the page showed for it: an address that names a view shows its own (none
 when it carries none), never the filters remembered for *All workspaces*. A
 milestone focus or a run of that workspace is dropped, as on a switch. The page
@@ -1906,7 +1910,8 @@ continues one. The page shares one `GET /api/runs` per change fingerprint
   list, or one run with *All runs* back. `?view=autopilot&run=<run id>` is one
   run, and moving between the list and a run is a history step. A wide page
   with no run in its address shows the newest live run, else the newest, without
-  writing it to the address.
+  writing it to the address, and keeps that one until the page is left: a run that
+  starts or ends does not swap the one being read.
 - **A list item**: a state dot, the run's name, how long it has run or how long
   ago it ended; its scope and who ran it; its state as a pill (a working run
   names its ticket) and its tally of done and failed takes. The rail and *Running

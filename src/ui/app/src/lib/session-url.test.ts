@@ -54,8 +54,20 @@ describe("an address that describes a page", () => {
       for (const key of ["edition", "year", "theme", "show", "workspace"]) expect(left.has(key), key).toBe(false);
       expect(left.get("wrappedPromo")).toBe("2026");
     }
-    // Without an edition, `workspace` is another lens's own filter and is left as it is.
-    expect(new URL(withShellState(`${BASE}?view=analytics&lens=overview&workspace=staple`, state({ view: "queue" }))).searchParams.get("workspace")).toBe("staple");
+  });
+
+  it("takes a page's own words off on the way to another page, and off a run's link", () => {
+    const analytics = `${BASE}?view=analytics&lens=flows&lens-flow=acme%3Areview&lens-version=2&period=custom&from=2026-11-01&to=2026-11-30&workspace=acme&role=writer&theirs=1`;
+    expect(search(withShellState(analytics, state({ view: "queue" })))).toBe("?view=queue&theirs=1");
+    expect(search(withShellState(analytics, state({ view: "analytics" })))).toBe(search(analytics));
+    expect(search(runHref(analytics, "run-1"))).toBe("?view=autopilot&theirs=1&run=run-1");
+    expect(search(runHref(`${BASE}?view=flows&workspace=acme&flow=f1&stage=build&ticket=APP-1`, "run-1"))).toBe("?view=autopilot&run=run-1");
+    // The words of a page that is not being left are not this function's to judge.
+    expect(search(withShellState(`${BASE}?view=queue&period=30d`, state({ view: "queue" })))).toBe("?view=queue&period=30d");
+  });
+
+  it("drops the Graph lens when the graph is left for the list, with the experiment off too", () => {
+    expect(search(withShellState(`${BASE}?view=graph&lens=graph`, state(), { unifiedWorkflow: false }))).toBe("?view=tasks");
   });
 
   it("reads like words: tasks, not tree; repeated values, not a JSON blob", () => {

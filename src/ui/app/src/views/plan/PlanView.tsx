@@ -30,6 +30,7 @@ import { afterHistorySettles, replaceUrl, traversalKind } from "@/lib/back-to-cl
 import { personActor } from "@/detail/parts/person";
 import { getPlan, planWrite, type AuthError } from "@/lib/api";
 import { namesIdeaNumber, type PlainEpicFeatureData, type PlanData } from "@/lib/plan-types";
+import { recordPageState } from "@/lib/record-page";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { isAllWorkspaces, useSession } from "@/lib/session";
 import { onPlanLensRequest } from "@/lib/shell-events";
@@ -127,14 +128,17 @@ function WorkspacePlan({ workspace, onAuthError, unified }: { workspace: string;
   useEffect(() => {
     const id = requestAnimationFrame(() => afterHistorySettles(() => {
       const requested = new URLSearchParams(window.location.search).get("issue");
-      if (!requested && memory.current.record) session.open(workspace, memory.current.record);
       restored.current = true;
+      if (!requested && memory.current.record) session.open(workspace, memory.current.record);
     }));
     return () => cancelAnimationFrame(id);
   }, [workspace]);
   useEffect(() => {
-    if (!restored.current && !session.selection) return;
-    memory.current.record = session.selection?.workspace === workspace ? session.selection.id ?? session.selection.ref : null;
+    // Not before the restore: a ticket still open here is the last page's, and this navigation is closing it.
+    if (!restored.current) return;
+    // A feature's page is a place of its own, not a drawer over the plan: it is not brought back as one.
+    const drawer = session.selection?.workspace === workspace && recordPageState() === null;
+    memory.current.record = drawer ? session.selection!.id ?? session.selection!.ref : null;
     savePlanMemory(workspace, memory.current);
   }, [session.selection, workspace]);
   const rememberScroll = (target: HTMLElement) => {

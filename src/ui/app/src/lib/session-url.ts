@@ -61,16 +61,6 @@ export function viewFromSlug(slug: string | null): ViewName | null {
 /** The year in review's part of the address, written by its lens and by nothing else. */
 export const WRAPPED_PARAMS = ["edition", "year", "theme", "show"] as const;
 
-/**
- * The year in review keeps its place in the address while it is open (Analytics › Wrapped,
- * views/analytics/wrapped/address.ts). On another page its words would ride along unread, and a bare
- * `year` or `theme` would mean nothing there. `workspace` is Analytics' own filter: it goes only when
- * an edition was what wrote it.
- */
-function dropWrapped(params: URLSearchParams): void {
-  if (params.has("edition")) params.delete("workspace");
-  for (const key of WRAPPED_PARAMS) params.delete(key);
-}
 
 export const URL_PARAMS = { ws: "ws", view: "view", text: "q", done: "done", focus: "focus", run: "run", figure: "figure" } as const;
 
@@ -81,6 +71,28 @@ export const GRAPH_PARAM = "graph";
 export const FLOWS_PARAMS = { workspace: "workspace", flow: "flow", stage: "stage", ticket: "ticket" } as const;
 /** A version waiting on a person, named by a link from the Inbox. The page keeps it in the address. */
 const FLOW_PROPOSAL_PARAM = "proposal";
+
+/** What Analytics says of itself (views/analytics/AnalyticsView.tsx, ReturnPage.tsx), beside its `lens`. */
+const ANALYTICS_PARAMS = ["workspace", "period", "from", "to", "role", "lens-flow", "lens-version"] as const;
+
+/**
+ * A PAGE'S OWN WORDS STAY WITH IT. Leaving Analytics or Flows takes off what that page wrote, and
+ * leaving any page takes off its `lens`: on the next page they would ride along unread into every link,
+ * and mean something else where that page reads the same word (`workspace` narrows Analytics; `lens`
+ * is a lens of Tasks). An address whose page is not being left keeps every word.
+ */
+function dropPageWords(params: URLSearchParams, before: ViewName | null, view: ViewName): void {
+  if (before !== null && before !== view) {
+    params.delete(LENS_PARAM);
+    if (before === "analytics") for (const key of ANALYTICS_PARAMS) params.delete(key);
+    if (before === "flows") for (const key of [...Object.values(FLOWS_PARAMS), FLOW_PROPOSAL_PARAM]) params.delete(key);
+  }
+  // The year in review's words mean nothing on another page, whichever page the address was on.
+  if (view !== "analytics") {
+    if (params.has("edition")) params.delete("workspace");
+    for (const key of WRAPPED_PARAMS) params.delete(key);
+  }
+}
 
 /** Every filter dimension id the address can carry. */
 function dimensionIds(): string[] {
@@ -141,14 +153,14 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   const view = state.view === "plan" && options.planningEnabled === false ? "tree" : state.view;
   const url = new URL(href);
   const params = url.searchParams;
-  const before = params.get(URL_PARAMS.view);
+  const before = viewFromSlug(params.get(URL_PARAMS.view));
   for (const key of [...Object.values(URL_PARAMS), ...dimensionIds()]) params.delete(key);
   /*
    * THE GRAPH IS TASKS › GRAPH while the unified workflow is on (resolved on, and only then): the
    * address says `view=tasks&lens=graph`, which is what `?view=graph` is rewritten to. Off, or not
-   * known yet, the `lens` parameter is left exactly as it is, as every parameter not ours is. On,
-   * it is ours only on Tasks (and as the Graph lens wherever it rode along); another page's own
-   * `lens` (Analytics keeps its lens there) is that page's and is left alone.
+   * known yet, the `lens` parameter of the page the address is on is left exactly as it is, as every
+   * parameter not ours is. On, it is ours only on Tasks (and as the Graph lens wherever it rode
+   * along); another page's own `lens` (Analytics keeps its lens there) is that page's.
    */
   const graphLens = options.unifiedWorkflow === true && view === "graph";
   if (options.unifiedWorkflow === true && (view === "tree" || view === "graph" || params.get(LENS_PARAM) === "graph")) params.delete(LENS_PARAM);
@@ -156,9 +168,7 @@ export function withShellState(href: string, state: ShellUrlState, options: { pl
   // into every link and bookmark — and re-appear on the Graph from a stale address.
   if (view !== "graph") params.delete(GRAPH_PARAM);
   if (view !== "plan") params.delete("plan-lens");
-  // Leaving Flows takes its own along: `workspace` would narrow Analytics, which reads the same word.
-  if (view !== "flows" && viewFromSlug(before) === "flows") for (const key of [...Object.values(FLOWS_PARAMS), FLOW_PROPOSAL_PARAM]) params.delete(key);
-  if (view !== "analytics") dropWrapped(params);
+  dropPageWords(params, before, view);
   const extra = [...params.entries()];
   const next = new URLSearchParams();
   if (state.ws) next.set(URL_PARAMS.ws, state.ws);
@@ -188,7 +198,7 @@ export function runHref(href: string, runId: string): string {
   const url = new URL(href);
   const params = url.searchParams;
   for (const key of ["issue", "issue-ws", GRAPH_PARAM, "plan-lens", URL_PARAMS.focus, URL_PARAMS.text, URL_PARAMS.done, URL_PARAMS.figure, ...dimensionIds()]) params.delete(key);
-  dropWrapped(params);
+  dropPageWords(params, viewFromSlug(params.get(URL_PARAMS.view)), "autopilot");
   params.set(URL_PARAMS.view, VIEW_SLUGS.autopilot);
   params.set(URL_PARAMS.run, runId);
   return url.toString();

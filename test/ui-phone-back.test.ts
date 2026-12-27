@@ -132,6 +132,22 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     await context.close();
   }, 30_000);
 
+  it("a sheet open at a reload is gone, and so is its Back step", async () => {
+    const { page: p, context } = await page("/?view=tasks");
+    await tap(p, '[data-view-tab="queue"]');
+    await settle(p);
+    await tap(p, '[data-view-tab="more"]');
+    await settle(p);
+    expect(await overlayIds(p)).toBe(1);
+    await p.reload();
+    await p.locator("[data-view-tab]").first().waitFor();
+    await expect.poll(() => overlayIds(p)).toBe(0);
+    expect(viewOf(p)).toBe("queue");
+    await back(p);
+    expect(viewOf(p)).toBe("tasks");
+    await context.close();
+  }, 30_000);
+
   it("the workspace sheet", async () => {
     const { page: p, context } = await page("/?view=tasks");
     await tap(p, '[data-workspace-switcher="bar"]');
