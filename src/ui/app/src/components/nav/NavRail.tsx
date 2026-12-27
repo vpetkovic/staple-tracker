@@ -896,7 +896,7 @@ function IconRow({
             </span>
           </button>
         </TooltipTrigger>
-        <TooltipContent side="right">{hint ? `${label} · ${hint}` : label}</TooltipContent>
+        <TooltipContent side="right" className="max-w-80">{hint ? `${label} · ${hint}` : label}</TooltipContent>
       </Tooltip>
     </li>
   );
