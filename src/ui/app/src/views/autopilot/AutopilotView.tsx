@@ -31,7 +31,9 @@ export function AutopilotView({ onAuthError }: { onAuthError: (error: AuthError)
     [runs.entries, linked],
   );
   return (
+    // Another workspace is another page: it chooses the run it opens on again.
     <AutopilotPage
+      key={session.ws}
       onAuthError={onAuthError}
       entries={entries}
       groups={runs.groups}
