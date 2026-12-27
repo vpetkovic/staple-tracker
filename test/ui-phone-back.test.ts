@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { initWorkspace } from "../src/core/workspace.js";
+import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
@@ -30,6 +30,8 @@ const milestoneMenuWired = usesHook("views/milestones/WorkTree.tsx");
 const rowMenuWired = usesHook("components/QueueRowMenu.tsx") || usesHook("views/TreeView.tsx") || usesHook("components/task-list/TaskRowLine.tsx");
 
 let home: string;
+/** Each workspace's database, by slug. */
+const dbs: Record<string, string> = {};
 let ui: UiHandle;
 let origin: string;
 let token: string;
@@ -62,6 +64,7 @@ beforeAll(async () => {
       // BET-8 both waits and blocks: two badges side by side on a wide row.
       ws.store.setBlockedBy("BET-8", ["BET-4"], null);
     }
+    dbs[slug] = ws.dbPath;
     ws.store.db.close();
   }
   ui = startUiServer({ port: 0, hub: true });
@@ -97,7 +100,9 @@ async function page(path: string, device: typeof PHONE | typeof DESK | typeof TA
 const settle = async (p: Page, ms = 120) => {
   await p.waitForTimeout(Math.min(ms, 220));
   await p.evaluate(async () => {
-    await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})));
+    // A live run's dot breathes for as long as it is on screen.
+    const ending = document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity);
+    await Promise.all(ending.map((a) => a.finished.catch(() => {})));
     await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
   });
 };
@@ -110,6 +115,33 @@ const overlayIds = (p: Page) =>
   p.evaluate(() => ((history.state as Record<string, unknown> | null)?.stapleOverlay as unknown[] | undefined)?.length ?? 0);
 const count = (p: Page, selector: string) => p.locator(selector).count();
 const tap = (p: Page, selector: string) => p.locator(selector).first().tap();
+/** One finger down at the middle of `selector`, moved by `by` in steps; it stays down until the answer is called. */
+async function drag(p: Page, selector: string, by: number): Promise<() => Promise<void>> {
+  const box = (await p.locator(selector).boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  const cdp = await p.context().newCDPSession(p);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  for (let step = 1; step <= 6; step++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + (by * step) / 6 }] });
+  return async () => {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await settle(p, 220);
+  };
+}
+/** Agents working in alpha: one run per actor, all on one epic. `end` stops them and closes what they worked on. */
+function startAgents(...actors: string[]): { runs: string[]; end: () => void } {
+  const { store } = openWorkspace(dbs.alpha!);
+  const scope = store.createIssue({ title: `Work for ${actors.join(" and ")}`, kind: "epic", allowDuplicate: true }).identifier;
+  const tickets = actors.map((actor) => store.createIssue({ title: `A ticket for ${actor}`, parent: scope, status: "todo" }).identifier);
+  const runs = actors.map((actor) => store.runs().start({ actor, scope }).id);
+  return {
+    runs,
+    end: () => {
+      for (const id of runs) store.runs().stop(id, "tester");
+      for (const ref of [...tickets, scope]) store.updateIssue(ref, { status: "cancelled" });
+      store.db.close();
+    },
+  };
+}
 /** A view through the tab bar: its own tab, or for a view outside the bar, More and then its row in the sheet. */
 async function tapView(p: Page, view: string): Promise<void> {
   if (["attention", "tree", "plan", "milestones"].includes(view)) return tap(p, `[data-view-tab="${view}"]`);
@@ -131,6 +163,55 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     expect(viewOf(p)).toBe("tasks");
     await context.close();
   }, 30_000);
+
+  it("a sheet follows the finger that pulls its handle or its title down: let go early it settles back, past 80px it closes", async () => {
+    const { page: p, context } = await page("/?view=tasks");
+    const sheet = '[data-sheet="more-views"]';
+    const top = async () => (await p.locator(sheet).boundingBox())!.y;
+    for (const grip of ["[data-sheet-handle]", `${sheet} h2`]) {
+      await tap(p, '[data-view-tab="more"]');
+      await settle(p);
+      const at = await top();
+      const short = await drag(p, grip, 70);
+      expect(await top() - at, grip).toBeCloseTo(70, 0);
+      await short();
+      expect(await count(p, sheet), `${grip} settles`).toBe(1);
+      expect(await top()).toBeCloseTo(at, 0);
+      const long = await drag(p, grip, 100);
+      await long();
+      expect(await count(p, sheet), `${grip} closes`).toBe(0);
+      // As every other way of closing it: the focus is back on what opened it, and no Back step is left.
+      await expect.poll(() => p.evaluate(() => document.activeElement?.getAttribute("data-view-tab"))).toBe("more");
+      await expect.poll(() => overlayIds(p)).toBe(0);
+    }
+    // A pull inside the rows is not one on the sheet.
+    await tap(p, '[data-view-tab="more"]');
+    await settle(p);
+    await (await drag(p, '[data-more-view="graph"]', 120))();
+    expect(await count(p, sheet)).toBe(1);
+    expect(viewOf(p)).toBe("tasks");
+    expect((p as Page & { errors: string[] }).errors).toEqual([]);
+    await context.close();
+  }, 30_000);
+
+  it("Autopilot in the More sheet opens the one live run, and the page once a second agent joins", async () => {
+    const runOf = (p: Page) => new URL(p.url()).searchParams.get("run");
+    for (const actors of [["one"], ["one", "two"]]) {
+      const agents = startAgents(...actors);
+      const { page: p, context } = await page("/?ws=alpha&view=tasks");
+      await tap(p, '[data-view-tab="more"]');
+      await p.locator('[data-more-view="autopilot"] [data-run-dot]').waitFor();
+      await tap(p, '[data-more-view="autopilot"]');
+      await expect.poll(() => viewOf(p)).toBe("autopilot");
+      expect(runOf(p)).toBe(actors.length === 1 ? agents.runs[0] : null);
+      await settle(p, 200);
+      expect(await count(p, '[data-sheet="more-views"]')).toBe(0);
+      await back(p);
+      expect(viewOf(p)).toBe("tasks");
+      await context.close();
+      agents.end();
+    }
+  }, 60_000);
 
   it("a sheet open at a reload is gone, and so is its Back step", async () => {
     const { page: p, context } = await page("/?view=tasks");
@@ -719,6 +800,53 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
     expect((await heights("/?view=budget", ["[data-budget-settings]"]))[0]).toBeLessThanOrEqual(32);
     expect((await heights("/?ws=alpha&view=estimate-accuracy", ["[data-workspace-filter]"]))[0]).toBeLessThanOrEqual(32);
   }, 60_000);
+
+  /** The sheet as a finger meets it: every control a 44px target, nothing behind a scroll. Answers its height. */
+  const measureSheet = async (p: Page, name: string) => {
+    const sheet = `[data-sheet="${name}"]`;
+    const controls = `${sheet} :is(button, a, [role=option])`;
+    for (let index = 0; index < (await count(p, controls)); index++) await atLeast44(p, controls, index);
+    expect(await p.locator(`${sheet} .staple-momentum`).evaluate((body) => body.scrollHeight - body.clientHeight), "hidden").toBe(0);
+    return p.locator(sheet).evaluate((el) => Math.round(el.getBoundingClientRect().height));
+  };
+  const drawn = (p: Page, selector: string) => p.locator(selector).evaluateAll((all) => all.map((el) => el.getBoundingClientRect().height));
+  const PHONES = [{ width: 390, height: 844 }, { width: 390, height: 664 }, { width: 320, height: 568 }];
+
+  it("More fits every phone without scrolling, as tall with two live runs as with one", async () => {
+    for (const live of [0, 1, 2]) {
+      const agents = Array.from({ length: live }, (_, n) => startAgents(`agent-${n}`));
+      for (const viewport of PHONES) {
+        const { page: p, context } = await page("/?ws=alpha&view=tasks", { ...PHONE, viewport });
+        await tap(p, '[data-view-tab="more"]');
+        await p.locator('[data-more-view="queue"] .font-mono').waitFor();
+        if (live > 0) await p.locator('[data-more-view="autopilot"] [data-run-dot]').waitFor();
+        await settle(p);
+        // The year's Wrapped has a row of its own in the second half of December.
+        const wrapped = 44 * (await count(p, "[data-more-wrapped]"));
+        expect((await measureSheet(p, "more-views")) - wrapped, JSON.stringify({ live, ...viewport })).toBe(live > 0 ? 385 : 377);
+        expect(await drawn(p, "[data-more-views] button")).toEqual([44, live > 0 ? 52 : 44, 52, 44]);
+        expect(await drawn(p, "[data-more-tiles] button")).toEqual([56, 56, 56, 56, 56]);
+        expect(await drawn(p, "[data-more-theme]")).toEqual([32]);
+        const cut = await p.locator("[data-more-tiles] button > span:last-child").evaluateAll((names) => names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent));
+        expect(cut).toEqual([]);
+        await context.close();
+      }
+      for (const { end } of agents) end();
+    }
+  }, 60_000);
+
+  it("the workspace sheet is 44px rows, its explanation read out and not drawn", async () => {
+    const { page: p, context } = await page("/?ws=alpha&view=tasks", { ...PHONE, viewport: PHONES[2]! });
+    await tap(p, '[data-workspace-switcher="bar"]');
+    await settle(p);
+    await measureSheet(p, "workspaces");
+    // All workspaces, the two workspaces, Add workspace and Manage workspaces.
+    expect(await drawn(p, '[data-sheet="workspaces"] [role=option]')).toEqual([44, 44, 44, 44, 44]);
+    const description = p.locator(`[id="${await p.locator('[data-sheet="workspaces"]').getAttribute("aria-describedby")}"]`);
+    expect(await description.textContent()).toContain("Pick what the lists and pages show.");
+    expect((await description.boundingBox())!.height).toBeLessThanOrEqual(1);
+    await context.close();
+  }, 30_000);
 
   it("a tablet's desk layout under a finger: the rail's controls and the rows' small controls are 44px targets", async () => {
     const { page: p, context } = await page("/?ws=beta&view=tasks", TABLET);

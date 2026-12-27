@@ -10,18 +10,26 @@ import { afterEach, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { AppShell } from "@/components/AppShell";
-import { MoreSheetBody } from "@/components/nav/ViewTabBar";
+import { MoreSheetBody, MoreSheetRows, MoreThemeSwitch } from "@/components/nav/ViewTabBar";
+import { NavTile } from "@/components/nav/NavTile";
 import { FilterChipStrip } from "@/components/filters/FilterChips";
 import { ProjectForm } from "@/components/projects/ProjectDialog";
 import { buildFilterContext } from "@/lib/filter-dimensions";
 import { emptyFilters, withDimension } from "@/lib/filters";
 import { AttentionContext } from "@/lib/attention";
+import { autopilotStatus, liveScopes, NO_QUEUE_STATUS, type QueueStatus } from "@/lib/nav-status";
+import { QueueStatusContext } from "@/lib/queue-status";
+import { buildRunsState, RunsContext } from "@/lib/runs";
 import { SessionContext, VIEW_LABELS, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
-import type { AttentionList, AttentionRow, Project, ProjectRow } from "@/lib/types";
+import { StartedFeaturesContext, type RailFeature } from "@/lib/started-features";
+import type { AttentionList, AttentionRow, Project, ProjectRow, RunEntry } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
+import { setWorkspaceList, type ListedWorkspace } from "@/lib/workspace-list";
+import { Settings } from "lucide-react";
 
 const noop = () => {};
+const UNIFIED: StapleSession["labs"] = { computer: { unifiedWorkflow: true }, workspaces: {} };
 const WORKSPACES = [
   { slug: "aardvark", prefix: "AAR" },
   { slug: "staple", prefix: "STA" },
@@ -74,6 +82,7 @@ const globals = globalThis as { window?: unknown };
 const previousWindow = globals.window;
 afterEach(() => {
   globals.window = previousWindow;
+  setWorkspaceList(null, null);
 });
 
 function at(width: number, node: ReactElement, over: Partial<StapleSession> = {}, attention = NO_ATTENTION): string {
@@ -186,10 +195,15 @@ describe("the More sheet", () => {
     { workspace: "staple", project: project({ id: "p-site", slug: "site", name: "Site" }) },
   ];
   const sheet = (over: Partial<StapleSession> = {}) => at(390, <MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} />, over);
+  /** The height a sheet row is given, of its two. */
+  const rowHeight = (markup: string, hook: string) => {
+    const cls = new RegExp(`<button[^>]*${hook}[^>]*>`).exec(markup)?.[0] ?? "";
+    return /[ "]h-11 /.test(cls) ? 44 : /[ "]h-13[ "]/.test(cls) ? 52 : null;
+  };
   const section = (markup: string, id: string) => new RegExp(`<section[^>]*data-more-section="${id}"[\\s\\S]*?</section>`).exec(markup)?.[0] ?? "";
 
   it("is the rest of the rail, in its order: the other views, then Projects, then This computer", () => {
-    const markup = sheet();
+    const markup = sheet({ projects: { data: rows, error: undefined, loading: false, reload: noop } });
     const order = [...markup.matchAll(/data-more-(?:view|section)="([^"]+)"/g)].map((match) => match[1]);
     expect(order).toEqual(["graph", "autopilot", "queue", "flows", "projects", "machine", "workspaces", "budget", "analytics"]);
     expect(section(markup, "projects")).toContain(">Projects</h3>");
@@ -203,8 +217,8 @@ describe("the More sheet", () => {
     expect(markup).toMatch(/data-more-project="p-site"[\s\S]*?aria-label="0 open"/);
     expect(markup).toContain('aria-label="Project settings: Site"');
     expect(markup.indexOf('data-more-project="p-site"')).toBeLessThan(markup.indexOf("data-more-new-project"));
-    // Rows are 48px; the gear beside a row is 44px with nothing drawn round it at rest.
-    expect(/<button[^>]*data-more-project="p-site"[^>]*class="([^"]*)"/.exec(markup)?.[1]).toContain("h-12");
+    // The row is 44px; the gear beside it is 44px with nothing drawn round it at rest.
+    expect(rowHeight(markup, 'data-more-project="p-site"')).toBe(44);
     expect(/<button[^>]*data-more-project-settings[^>]*class="([^"]*)"/.exec(markup)?.[1]).not.toMatch(/(^| )(bg-|border)/);
   });
 
@@ -223,23 +237,53 @@ describe("the More sheet", () => {
     expect(all).toMatch(/data-more-project="p-docs"[^>]*title="Docs · aardvark"/);
   });
 
-  it("offers only New project under Projects while the scope has none", () => {
+  it("offers New project alone, with no heading over it, while the scope has none", () => {
     const markup = section(sheet(), "projects");
     expect(markup).not.toContain("data-more-project=");
     expect(markup).toContain("data-more-new-project");
+    expect(markup).not.toContain("<h3");
+    expect(rowHeight(markup, "data-more-new-project")).toBe(44);
   });
 
-  it("ends with This computer: Usage, Integrations, Settings and Dark mode as a switch", () => {
-    const markup = section(sheet({ view: "budget" }), "machine");
-    const order = ['data-more-view="budget"', "data-more-integrations", "data-more-settings", "data-more-theme"].map((hook) => markup.indexOf(hook));
-    expect(order.every((position, i) => position > -1 && (i === 0 || position > order[i - 1]!))).toBe(true);
-    expect(markup).toMatch(/data-more-view="budget" aria-current="page"/);
-    // Under forced colours the current row is outlined in Highlight: its fill would be replaced.
-    expect(/<button[^>]*data-more-view="budget"[^>]*>/.exec(markup)?.[0].replaceAll("&amp;", "&")).toContain(
-      "forced-colors:[&[aria-current]:not([data-child-current])]:outline-[Highlight]",
-    );
-    expect(markup).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*data-more-theme/);
-    expect(markup).toContain(">Dark mode</span>");
+  it("ends with This computer as one row of named tiles, the current page's drawn as the current tab is", () => {
+    const tiles = (over: Partial<StapleSession>) => {
+      const machine = section(sheet(over), "machine");
+      return machine.slice(machine.indexOf("data-more-tiles"));
+    };
+    const markup = tiles({ view: "budget" });
+    const names = (html: string) => [...html.matchAll(/text-\[10\.5px\][^>]*>([^<]+)</g)].map((match) => match[1]);
+    expect(names(markup)).toEqual(["Workspaces", "Usage", "Integrations", "Analytics", "Settings"]);
+    // Workspaces is the page of every workspace's page.
+    expect(names(tiles({ mode: "workspace" }))).toEqual(["Usage", "Integrations", "Analytics", "Settings"]);
+    expect(names(tiles({ labs: UNIFIED }))).toEqual(names(markup));
+    expect(markup.match(/ aria-current="page"/g)).toHaveLength(1);
+    const usage = /<button[^>]*data-more-view="budget"[\s\S]*?<\/button>/.exec(markup)![0];
+    expect(usage).toContain('aria-current="page"');
+    // Its pill is filled and its name semibold; under forced colours the pill is outlined in Highlight.
+    const current = /<button[^>]*data-view-tab="tree"[\s\S]*?<\/button>/.exec(shell(390, { view: "tree" }))![0];
+    const pill = (html: string) => /class="(relative flex h-7 w-12[^"]*)"/.exec(html)?.[1];
+    expect(pill(usage)).toContain("bg-surface-selected");
+    expect(pill(usage)).toBe(pill(current));
+    expect(usage).toMatch(/font-semibold[^>]*>Usage</);
+  });
+
+  it("puts a tile's mark on its icon's corner and in its spoken name", () => {
+    setWorkspaceList([{ slug: "gone", prefix: "GON", path: "/w/gone", kind: "repo", available: false }] as ListedWorkspace[], "v1");
+    const marked = /<button[^>]*data-more-view="workspaces"[\s\S]*?<\/button>/.exec(sheet({ registryVersion: "v1" }))![0];
+    expect(marked).toContain('aria-label="Workspaces, 1 needs attention"');
+    expect(marked).toContain('data-workspaces-attention="1"');
+    const settings = renderToStaticMarkup(<NavTile icon={Settings} name="Settings" hint="2 join requests waiting" mark={<i data-mark />} onClick={noop} />);
+    expect(settings).toContain('aria-label="Settings, 2 join requests waiting"');
+    expect(settings).toMatch(/<\/svg><i data-mark="true">/);
+    expect(renderToStaticMarkup(<NavTile icon={Settings} name="Settings" onClick={noop} />)).not.toContain("aria-label");
+  });
+
+  it("switches the theme from the title row, and has no Dark mode row", () => {
+    expect(sheet()).not.toContain("Dark mode");
+    const markup = renderToStaticMarkup(<MoreThemeSwitch />);
+    expect(markup).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Dark mode"[^>]*data-more-theme/);
+    // Drawn at 32px, its 44px of touch an invisible area round it.
+    expect(markup).toMatch(/class="[^"]*size-8 min-h-0[^"]*before:-inset-1\.5/);
   });
 
   it("closes itself, gives the More tab the focus, and only then opens a dialog", () => {
@@ -256,6 +300,105 @@ describe("the More sheet", () => {
     expect(opens.length).toBe(4);
     expect((text.match(/onCloseThen\(\(\) => (openProjectDialog|openSettings)\(/g) ?? []).length).toBe(opens.length);
     expect(text).toContain('useFocusOnClose(moreOpen, () => document.querySelector<HTMLElement>(\'[data-view-tab="more"]\'), true, afterClose)');
+  });
+});
+
+describe("what More's rows say", () => {
+  const run = (id: string, over: { scope?: string; state?: "active" | "paused" } = {}): RunEntry =>
+    ({
+      workspace: "acme",
+      title: "Release 2.0",
+      issues: [],
+      run: {
+        id,
+        actor: "opus",
+        state: over.state ?? "active",
+        scope: { kind: "issue", issueId: over.scope ?? "epic-1", identifier: "APP-1" },
+        startedAt: "2026-11-26T12:00:00.000Z",
+        budget: { maxTickets: null, until: null, ceilingPercent: null, ceilingAccount: null },
+        goal: null,
+        tickets: [],
+        counts: { tickets: 0, taken: 0, done: 0, failed: 0, open: 0 },
+        stop: null,
+      },
+      decision: { stop: false },
+      facts: null,
+      driver: null,
+      goal: null,
+      instructionsChanged: [],
+    }) as unknown as RunEntry;
+  const sheet = (over: { live?: readonly RunEntry[]; queue?: QueueStatus } & Partial<Parameters<typeof MoreSheetRows>[0]> = {}) => {
+    const { live = [], queue = NO_QUEUE_STATUS, ...rest } = over;
+    return renderToStaticMarkup(
+      <RunsContext value={buildRunsState([...live])}>
+        <QueueStatusContext value={queue}>
+          <MoreSheetRows view="tree" onChoose={noop} {...rest} />
+        </QueueStatusContext>
+      </RunsContext>,
+    );
+  };
+  const row = (markup: string, view: string) => /^[\s\S]*?<\/button>/.exec(markup.slice(markup.indexOf(`<button type="button" data-more-view="${view}"`)))![0];
+  const plain = (markup: string) => /[ "]h-11 /.test(markup) && !markup.includes("h-13");
+  const attribute = (markup: string, name: string) => new RegExp(` ${name}="([^"]*)"`).exec(markup)?.[1];
+
+  it("Autopilot is a plain row while nothing is live", () => {
+    const idle = row(sheet(), "autopilot");
+    expect(plain(idle)).toBe(true);
+    expect(idle).not.toContain("aria-label");
+  });
+
+  it("Autopilot says how much is live and what it does, and leads to the one run only when one agent has it", () => {
+    const cases = [
+      { live: [run("a")], opens: "a" },
+      { live: [run("a"), run("b")], opens: undefined },
+      { live: [run("a"), run("b", { scope: "epic-2", state: "paused" })], opens: undefined },
+    ];
+    for (const { live, opens } of cases) {
+      const said = autopilotStatus(liveScopes(live, []));
+      const markup = row(sheet({ live }), "autopilot");
+      expect(plain(markup)).toBe(false);
+      expect(markup).toContain("h-13");
+      expect(attribute(markup, "aria-label")).toBe(`Autopilot, ${said.countText}. ${said.line}`);
+      expect(markup).toContain(`${said.countText}</span>`);
+      expect(markup).toContain(`>${said.line}</span>`);
+      expect(attribute(markup, "data-more-run")).toBe(opens);
+    }
+  });
+
+  it("Queue says what is next under its count, and is one line without a next pick", () => {
+    const next = { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" };
+    const ready = row(sheet({ queue: { mark: "8 ready", warn: false, next } }), "queue");
+    expect(ready).toContain("h-13");
+    expect(ready).toMatch(/>8 ready<[\s\S]*>Next · Draw the form<[\s\S]*font-mono[^>]*>APP-12</);
+    expect(attribute(ready, "aria-label")).toBe("Queue, 8 ready. Next: APP-12, Draw the form");
+    const outside = row(sheet({ queue: { mark: "none ready", warn: true, next: { ...next, lead: "Next, not in the plan" } } }), "queue");
+    expect(outside).toMatch(/--status-task-todo[\s\S]*none ready[\s\S]*>Next, not in the plan · Draw the form</);
+    // Nothing is planned, and an agent would still be handed a ticket: the line alone.
+    expect(attribute(row(sheet({ queue: { mark: null, warn: false, next } }), "queue"), "aria-label")).toBe("Queue. Next: APP-12, Draw the form");
+    // All workspaces: the total; and a queue with nothing to say.
+    for (const mark of ["12 ready", null]) expect(plain(row(sheet({ queue: { mark, warn: false, next: null } }), "queue"))).toBe(true);
+    expect(row(sheet({ queue: { mark: "12 ready", warn: false, next: null } }), "queue")).toContain("12 ready");
+  });
+
+  it("a feature in progress is one 44px row, its dot where the others have an icon and its workspace before the percent", () => {
+    const feature: RailFeature = { workspace: "acme", ref: "APP-1", title: "Checkout", percent: 25 };
+    const markup = (allWorkspaces: boolean) => /<button[^>]*data-more-feature[\s\S]*?<\/button>/.exec(sheet({ unified: { allWorkspaces }, features: [feature] }))![0];
+    expect(plain(markup(true))).toBe(true);
+    expect(markup(true)).not.toContain("pl-11");
+    expect(markup(true)).toMatch(/<span aria-hidden="true" class="[^"]*size-5[^"]*"><span[^>]*size-1\.5[^>]*><\/span><\/span><span class="truncate">Checkout<[\s\S]*>acme<[\s\S]*>25%</);
+    expect(markup(false)).not.toContain(">acme<");
+  });
+
+  it("each state of More has its rows in order: the experiment off and on, one workspace and all", () => {
+    const features: RailFeature[] = [1, 2, 3, 4].map((n) => ({ workspace: "acme", ref: `APP-${n}`, title: `Feature ${n}`, percent: 25 }));
+    const order = (over: Partial<StapleSession>) =>
+      [...at(390, <StartedFeaturesContext value={{ features, more: 0 }}><MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} /></StartedFeaturesContext>, over).matchAll(/data-more-(?:(view|feature)="([^"]+)"|(new-project|integrations|settings))/g)].map((match) => match[2] ?? match[3]);
+    const pages = ["autopilot", "queue", "flows"];
+    const tiles = ["budget", "integrations", "analytics", "settings"];
+    for (const [scope, computer] of [[{ mode: "workspace" as const }, tiles], [{ ws: "" }, ["workspaces", ...tiles]]] as const) {
+      expect(order(scope)).toEqual(["graph", ...pages, "new-project", ...computer]);
+      expect(order({ ...scope, labs: UNIFIED })).toEqual(["APP-1", "APP-2", "APP-3", ...pages, ...computer]);
+    }
   });
 });
 
@@ -332,7 +475,6 @@ describe("quick filters", () => {
 });
 
 describe("on a phone with the unified workflow on", () => {
-  const ON: StapleSession["labs"] = { computer: { unifiedWorkflow: true }, workspaces: {} };
   const slot = (markup: string) => {
     const at = markup.indexOf("data-phone-header-slot");
     return markup.slice(at, markup.indexOf("data-the-view"));
@@ -340,11 +482,11 @@ describe("on a phone with the unified workflow on", () => {
   const heading = (markup: string) => /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(markup.slice(markup.indexOf("data-phone-header-slot") - 800))?.[1];
 
   it("puts Tasks' lens control in the header slot beside the page name, at desk size", () => {
-    const list = shell(390, { labs: ON, view: "tree" });
+    const list = shell(390, { labs: UNIFIED, view: "tree" });
     expect(slot(list)).toContain('aria-label="Tasks views"');
     expect(slot(list)).toMatch(/data-lens="list"[^>]*>List/);
     expect(heading(list)).toBe("Tasks");
-    const graph = shell(390, { labs: ON, view: "graph" });
+    const graph = shell(390, { labs: UNIFIED, view: "graph" });
     expect(slot(graph)).toMatch(/aria-selected="true"[^>]*data-lens="graph"/);
     // The control names the lens; the heading names the page, with the lens for a screen reader.
     expect(heading(graph)).toBe('Tasks<span class="sr-only"> › Graph</span>');

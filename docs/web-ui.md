@@ -104,8 +104,10 @@ workspace list and the More sheet stay as they are), and the rail says
 Below 768 px the UI becomes a phone app. The workspace is the pill at the top;
 tap it to switch. The tab bar holds *Inbox*, *Tasks*, *Plan* (or *Features*),
 *Milestones* and *More*. *More* holds the rest in the rail's order: *Graph*, *Autopilot*
-with how much is live, *Queue* and *Flows*, your projects (and *New project*), then
-*Workspaces*, *Usage*, *Integrations*, *Analytics*, *Settings* and *Dark mode*. With the
+with how much is live and what it is doing, *Queue* with how much is ready and what is next,
+*Flows*, your projects (and *New project*), then a row of icons for *Workspaces*, *Usage*,
+*Integrations*, *Analytics* and *Settings*. With one agent running, *Autopilot* there opens its
+run. The dark-mode switch is at the top. Pull a sheet down by its handle to close it. With the
 unified workflow on it starts with the features in progress and lists no projects. The address
 always describes the page, filters included, so you can bookmark or share a view.
 
