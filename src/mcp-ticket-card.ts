@@ -35,7 +35,7 @@ import type { WorkspaceStore } from "./core/store.js";
 import type { LinkedPullRequest } from "./core/integrations/link-store.js";
 import { checksPhrase, type SubtreePullRequest, subtreePullRequests } from "./core/subtree-pull-requests.js";
 import { branchPointer, ticketBranch } from "./core/ticket-branch.js";
-import { nowIso, type GateDecision, type IssueGate, type QueuedBy, type RetractedCommentNotes } from "./core/types.js";
+import { nowIso, type GateDecision, type Issue, type IssueGate, type QueuedBy, type RetractedCommentNotes } from "./core/types.js";
 import { configuredHumanName, DECISION_VIEWS } from "./mcp-view-actions.js";
 import {
   destinationLines,
@@ -113,7 +113,9 @@ export interface TicketCard {
     reason: string | null;
     /** The record to restore: this one, or the one it was voided with. */
     root: string;
-    /** Whether the card offers Restore: the retraction experiment is on. */
+    /** The idea to scaffold again when the scaffold that made it was undone, and no restore brings it back; else null. */
+    scaffoldUndone: string | null;
+    /** Whether the card offers Restore: the retraction experiment is on, and a restore brings it back. */
     restorable: boolean;
   } | null;
   /** The documents retracted on the ticket, and whether the card offers Restore: never on a voided record. Absent unless asked for. */
@@ -309,15 +311,7 @@ export function ticketCard(
     description: issue.description && issue.description.trim() !== "" ? issue.description : null,
     comments,
     person: cardPerson(),
-    voided: issue.voided
-      ? {
-          by: issue.voided.by,
-          at: issue.voided.at,
-          reason: issue.voided.reason,
-          root: store.issuesById([issue.voided.root]).get(issue.voided.root)?.identifier ?? issue.identifier,
-          restorable: store.labFlagState("retraction").effective,
-        }
-      : null,
+    voided: issue.voided ? cardVoid(store, issue, issue.voided) : null,
     ...(opts.retracted ? { retracted: { documents: store.retractedDocuments(issue.id), restore: !issue.voided && store.labFlagState("retraction").effective } } : {}),
     asOf: now,
   };
@@ -348,6 +342,12 @@ function decidedFrom(card: TicketCard): string {
   return ` from ${known ? known.phrase : via.replace(/_/g, " ")}`;
 }
 
+function cardVoid(store: WorkspaceStore, issue: Issue, { by, at, reason, root: rootId }: NonNullable<Issue["voided"]>): NonNullable<TicketCard["voided"]> {
+  const root = store.issuesById([rootId]).get(rootId);
+  const scaffoldUndone = store.scaffoldUndone(issue.id);
+  return { by, at, reason, root: root?.identifier ?? issue.identifier, scaffoldUndone, restorable: scaffoldUndone === null && store.labFlagState("retraction").effective };
+}
+
 /** Text on one line, cut at `max` characters with an ellipsis. */
 function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -358,10 +358,11 @@ function oneLine(text: string, max: number): string {
 export function ticketCardText(card: TicketCard): string {
   const lines = [`${card.identifier} ${card.title}`];
   if (card.voided) {
-    const { by, at, reason, root } = card.voided;
+    const { by, at, reason, root, scaffoldUndone } = card.voided;
     lines.push(
       `VOIDED by ${by ?? "somebody"} on ${at.slice(0, 10)}${root === card.identifier ? "" : ` with ${root}`}: ${reason ?? "no reason recorded"}. ` +
-        `It should never have existed: do not work on it. A person restores it on the card, in the web UI or with staple void restore ${root} --person.`,
+        `It should never have existed: do not work on it. ` +
+        (scaffoldUndone !== null ? `Its scaffold was undone; scaffolding ${scaffoldUndone} again makes the task afresh.` : `A person restores it on the card, in the web UI or with staple void restore ${root} --person.`),
     );
   }
   lines.push(

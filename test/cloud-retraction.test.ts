@@ -200,7 +200,8 @@ describe("a retraction reaches every device", () => {
 
       restoreIssue(a, made.wrong, "vp");
       restoreComment(a, made.kept, made.comment, "vp");
-      scaffolded(a, made.kept, null, null);
+      // How often a scaffold was undone is not taken back: it only goes up.
+      scaffolded(a, made.kept, 2, null);
       await sync(a, b, fresh);
       const later = machines.machine("later");
       await sync(later);
@@ -208,7 +209,7 @@ describe("a retraction reaches every device", () => {
         expect(voidOf(machine, made.wrong), machine.label).toEqual({ status: "todo", voided_at: null, voided_by: null, void_reason: null, void_root: null, void_prior: null });
         expect(commentOf(machine, made.comment), machine.label).toEqual({ deleted_at: null, retracted_by: null, retraction_reason: null });
         expect(machine.db.prepare("SELECT scaffold_generation, scaffold_promoted FROM issues WHERE id = ?").get(made.kept), machine.label).toEqual({
-          scaffold_generation: null,
+          scaffold_generation: 2,
           scaffold_promoted: null,
         });
       }
@@ -361,6 +362,9 @@ describe("a restore of a backup rewinds a retraction", () => {
     const retracted = a.store.addComment(pushed, "retracted after the backup", "agent").id;
     const held = a.store.addComment(pushed, "retracted and never sent", "agent").id;
     a.store.putDocument(pushed, "plan", "the plan", { author: "agent" });
+    // One the backup already counts once: it goes back to that, though a count otherwise only goes up.
+    const undone = a.store.createIssue({ title: "Undone before the backup, and after" }).id;
+    scaffolded(a, undone, 1, null);
     const b = machines.machine("b");
     await sync(a, b);
     a.use();
@@ -369,6 +373,7 @@ describe("a restore of a backup rewinds a retraction", () => {
 
     voidIssue(a, pushed, "vp", "mistake");
     scaffolded(a, pushed, 1, false);
+    scaffolded(a, undone, 2, null);
     retractComment(a, pushed, retracted, "vp", "wrong");
     retractDocument(a, pushed, "plan", "vp", "wrong");
     await sync(a, b);
@@ -386,6 +391,7 @@ describe("a restore of a backup rewinds a retraction", () => {
         scaffold_generation: null,
         scaffold_promoted: null,
       });
+      expect(machine.db.prepare("SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(undone), machine.label).toEqual({ n: 1 });
       expect(commentOf(machine, retracted), machine.label).toEqual({ deleted_at: null, retracted_by: null, retraction_reason: null });
       expect(flagsOf(machine, pushed, "plan"), machine.label).toEqual([{ revision: 1, body: "the plan", instructions: 0, retracted: 0 }]);
       expect(voidOf(machine, unsent), machine.label).toMatchObject({ voided_by: "bob", void_reason: "not sent yet", void_root: unsent });
@@ -687,7 +693,7 @@ describe("two devices that retract one thing offline", () => {
     expectSame(a, b);
   }, 60_000);
 
-  it("disagree about a scaffold's history on its own: each of its fields is a fact, not a companion", async () => {
+  it("disagree about who promoted an epic on its own, and never about how often its scaffold was undone", async () => {
     const { machines } = start();
     const a = machines.machine("a");
     const b = machines.machine("b");
@@ -697,7 +703,9 @@ describe("two devices that retract one thing offline", () => {
     scaffolded(a, id, 1, true);
     scaffolded(b, id, 2, false);
     await sync(a, b);
-    expect(openFields(b).sort()).toEqual(["scaffold_generation", "scaffold_promoted"]);
+    expect(openFields(b)).toEqual(["scaffold_promoted"]);
+    await sync(a);
+    for (const machine of [a, b]) expect(machine.db.prepare("SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(id), machine.label).toEqual({ n: 2 });
   }, 60_000);
 });
 
