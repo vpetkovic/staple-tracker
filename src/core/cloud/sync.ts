@@ -1030,6 +1030,28 @@ function redactOutbound(db: DatabaseSync, op: OperationEnvelope): OperationEnvel
   return { ...op, payload: { ...op.payload, source: null } };
 }
 
+/**
+ * A snapshot folds the domain writes, while a tail reader also applies the decisions.
+ * No other push may land between the two. Match each decision to the last write to
+ * its target in the same journal instant. A clock tick can cover unrelated mutations,
+ * and a status write can have a whole attempt-end decision between it and its own.
+ */
+function pendingDecisions(db: DatabaseSync): Map<number, number> {
+  const rows = db.prepare(`
+    SELECT d.client_seq AS decision, (
+      SELECT w.client_seq FROM sync_outbox w
+       WHERE w.acknowledged_seq IS NULL AND w.client_seq < d.client_seq
+         AND w.created_at = d.created_at AND w.entity = json_extract(d.payload, '$.entity')
+         AND w.entity_id = json_extract(d.payload, '$.targetId')
+       ORDER BY w.client_seq DESC LIMIT 1
+    ) AS writer
+    FROM sync_outbox d WHERE d.acknowledged_seq IS NULL AND d.entity = 'conflict'
+    ORDER BY d.client_seq`).all() as Array<{ writer: number | null; decision: number }>;
+  const ends = new Map<number, number>();
+  for (const { writer, decision } of rows) if (writer !== null) ends.set(writer, decision);
+  return ends;
+}
+
 async function pushPending(
   db: DatabaseSync,
   journal: Journal,
@@ -1041,9 +1063,15 @@ async function pushPending(
 ): Promise<SyncReport["pushed"]> {
   // A seed or reconciliation can add operations after discovery.
   checkPendingProtocol(db, capabilities);
+  const { maxBatchSize } = capabilities;
+  if (!Number.isInteger(maxBatchSize) || maxBatchSize < 1) {
+    throw cloudError("validation", `The service advertised an invalid batch size of ${maxBatchSize}.`, { maxBatchSize });
+  }
   let attempted = 0;
   let applied = 0;
   let duplicate = 0;
+  let checkedThrough = 0;
+  let decisions = new Map<number, number>();
 
   /**
    * Re-read the outbox for each batch rather than paging one snapshot of it.
@@ -1053,8 +1081,25 @@ async function pushPending(
    * mid-sync get picked up rather than silently deferred to the next run.
    */
   for (;;) {
-    const batch = journal.pending(capabilities.maxBatchSize);
+    const batch = journal.pending(maxBatchSize);
     if (batch.length === 0) break;
+    const last = batch[batch.length - 1]!.clientSeq;
+    const state = requireSyncState(db);
+    // Scan once per outbox, including work appended while a push was in flight.
+    if (last > checkedThrough) {
+      checkedThrough = state.clientSeqHighWater;
+      decisions = pendingDecisions(db);
+    }
+    const split = batch.findIndex(op => (decisions.get(op.clientSeq) ?? 0) > last);
+    if (split === 0) {
+      throw cloudError(
+        "payload_too_large",
+        `A conflict resolution needs more than the service limit of ${maxBatchSize} operations per push. ` +
+          "Its changes remain queued together until the service accepts a larger batch.",
+        { maxBatchSize },
+      );
+    }
+    if (split > 0) batch.length = split;
 
     /**
      * An operation the service will refuse whatever happens is never sent as part of a
@@ -1080,6 +1125,17 @@ async function pushPending(
     const sizeOf = (payload: unknown): number => Buffer.byteLength(JSON.stringify(payload), "utf8");
     const outbound = batch.map((op) => redactOutbound(db, op));
     const tooLarge = outbound.filter((op) => sizeOf(op.payload) > capabilities.maxOpBytes);
+    // Rebuilding a resolving write from a later edit or withholding it would change the choice.
+    for (const op of tooLarge) {
+      if (!batch.some(write => write.clientSeq <= op.clientSeq && (decisions.get(write.clientSeq) ?? 0) >= op.clientSeq)) continue;
+      const bytes = sizeOf(op.payload);
+      throw cloudError(
+        "payload_too_large",
+        `A conflict resolution includes a ${bytes}-byte change to ${op.entity} ${op.entityId}. ` +
+          `The service accepts at most ${capabilities.maxOpBytes} bytes per operation. The resolution remains queued together.`,
+        { bytes, maxBytes: capabilities.maxOpBytes },
+      );
+    }
     const skippable = (op: OperationEnvelope): boolean => op.entity === "documentRevision" || op.entity === "comment";
     let rebuilt = false;
     for (const op of tooLarge) {
@@ -1138,7 +1194,7 @@ async function pushPending(
      * Zero is not an epoch — it is migration 010's default, meaning this device
      * has never learned one. Fencing on it would refuse every first push.
      */
-    const known = requireSyncState(db).epoch;
+    const known = state.epoch;
     const epoch = known > 0 ? known : null;
     /**
      * Against a service with a blob store, each attachment's file goes up before its create, and

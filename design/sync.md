@@ -2200,6 +2200,12 @@ is not nameable here. Unrelated operations keep flowing while it sits unresolved
 — one contested field does not stop the repository.
 
 Resolution emits a **new** write and a `conflict` operation carrying the decision.
+The client pushes the write through its decision in one atomic batch, including
+any intervening operations such as an attempt end and its own decision. Otherwise
+another device could push between them and the last write in the snapshot could
+disagree with the last decision in the log. If the group exceeds the service's
+batch limit or a member exceeds its byte limit, the resolution stays queued
+intact and sync reports `payload_too_large`.
 Both sides of the record survive resolution and compaction. The journal deduplicates
 replays by operation id.
 
