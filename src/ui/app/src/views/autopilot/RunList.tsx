@@ -10,7 +10,7 @@ import { RunStatePill } from "@/components/autopilot/RunParts";
 import { openRunOnPlainClick } from "@/components/nav/top-nav-model";
 import type { AuthError } from "@/lib/api";
 import { InitiativeControls, InitiativeHistory, InitiativeProgress } from "./Initiative";
-import { groupedRunIds, groupRuns, liveRunItems, type LiveRunItem } from "@/lib/runs";
+import { groupedRunIds, groupRuns, liveRunItems, useRuns, type LiveRunItem } from "@/lib/runs";
 import { groupRunTarget } from "@/lib/run-link";
 import { isLiveRun } from "@/lib/run-text";
 import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
@@ -22,7 +22,7 @@ import { groupListLine, groupPill, groupTitle } from "./run-group-text";
 /** A milestone group as one item: its title, where it runs, its state. */
 function GroupItem({ group, current, hrefFor, onSelect, now }: { group: MilestoneRunGroup; current: boolean; hrefFor: (target: string) => string; onSelect: (target: string) => void; now: Date }) {
   const target = groupRunTarget(group.groupKey);
-  const pill = groupPill(group);
+  const pill = groupPill(group, useRuns().live);
   const title = groupTitle(group);
   return (
     <li>
@@ -34,7 +34,7 @@ function GroupItem({ group, current, hrefFor, onSelect, now }: { group: Mileston
         onClick={(event) => openRunOnPlainClick(event, () => onSelect(target))}
         className="group/run focus-ring-inset grid w-full grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 border-b px-4 py-2.5 text-left hover:bg-surface-hover aria-[current=true]:bg-surface-selected"
       >
-        <RunDot tone={pill.tone} pulse={group.state === "active"} className="justify-self-center" />
+        <RunDot tone={pill.tone} pulse={pill.tone === "ok"} className="justify-self-center" />
         <span className="truncate text-body font-medium text-foreground" title={title}>
           {title}
         </span>
