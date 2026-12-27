@@ -1,7 +1,8 @@
 /**
  * A flow drawn: its stages on a line, the ways between them, and the tickets on it. It reads (`view`):
- * a stage and a ticket are buttons, the canvas moves under a drag, and it fits itself to its box until
- * someone moves it. Where things go is `flow-layout.ts`; React Flow is the canvas they are drawn on.
+ * a stage and a ticket are buttons where pressing one does something and words where it does not, the
+ * canvas moves under a drag, and it fits itself to its box until someone moves it. Where things go is
+ * `flow-layout.ts`; React Flow is the canvas they are drawn on.
  *
  * Every instance has arrowheads of its own. A marker is found by id in the whole document, so two
  * diagrams that shared one would both lose theirs with the first to leave the page.
@@ -12,8 +13,9 @@ import { Maximize, Minus, Plus, ShieldCheck } from "lucide-react";
 import type { FlowTicket, FlowTicketState, TrailStep } from "../../../../../core/flow-tickets";
 import type { Flow } from "../../../../../core/flows/model";
 import { cn } from "@/lib/utils";
-import { layoutFlow, TERMINAL_SIZE, TOKENS_SHOWN, type EdgeLine, type LaidEdge, type LaidStage } from "./flow-layout";
-import { outcomeFacts, iconOf, stageFacts, stageLine, stateSentence, wayTaken } from "./flow-words";
+import { layoutFlow, TERMINAL_SIZE, TOKENS_SHOWN, type EdgeLine, type Box, type LaidEdge, type LaidStage } from "./flow-layout";
+import { outcomeFacts, iconOf, stageFacts, stageLine, wayTaken } from "./flow-words";
+import { stateSentence } from "./ticket-words";
 import "@/styles/graph.css";
 import "./flows.css";
 
@@ -33,6 +35,8 @@ export interface FlowDiagramProps {
   onTicket?: (ref: string) => void;
   /** What lies over its right side, in pixels: what is selected is kept clear of it. */
   covered?: number;
+  /** The smallest it is drawn to fit. A flow with no room for that is centred on what is selected instead. */
+  legible?: number;
   className?: string;
 }
 
@@ -68,7 +72,7 @@ export function FlowDiagram(props: FlowDiagramProps) {
   return <ReactFlowProvider><Diagram {...props} /></ReactFlowProvider>;
 }
 
-function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null, state = null, onStage, onTicket, covered = 0, className }: FlowDiagramProps) {
+function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null, state = null, onStage, onTicket, covered = 0, legible = MIN_ZOOM, className }: FlowDiagramProps) {
   const marker = `flow${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const at = useMemo(() => {
     const held = new Map<string, FlowTicket[]>();
@@ -85,7 +89,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
     id: laid.id, type: laid.role ? "terminal" : "stage", position: { x: laid.x, y: laid.y },
     width: laid.width, height: laid.height, measured: { width: laid.width, height: laid.height }, handles: HANDLES(laid),
     data: {
-      laid, tickets: at.get(laid.id) ?? NONE, selected: selected?.stage === laid.id && !chosen, dim: way !== null && !way.stages.has(laid.id),
+      laid, tickets: at.get(laid.id) ?? NONE, selected: selected?.stage === laid.id, dim: way !== null && !way.stages.has(laid.id),
       tone: chosen?.stage.id === laid.id ? chosen.state : null, ticket: chosen?.ref ?? null, state,
     },
   })), [layout, at, selected?.stage, chosen, way, state]);
@@ -96,7 +100,7 @@ function Diagram({ flow, tickets = NONE, selected, steps, onPeek, peeked = null,
 
   const { x, y, width, height } = layout.bounds;
   const open = layout.stages.find(({ id }) => id === (chosen?.stage.id ?? selected?.stage));
-  const { controls, moved } = useFitted({ x, y, width, height }, covered && open ? { right: open.x + open.width, covered } : null);
+  const { controls, moved } = useFitted({ x, y, width, height }, open ? { ...open, covered } : null, legible);
   const instance = useMemo(() => ({ onStage, onTicket, onPeek, marker }), [onStage, onTicket, onPeek, marker]);
   const lines = (["forward", "back", "exit"] as const).filter((line) => layout.edges.some((edge) => edge.line === line && edge.label !== ""));
   const host = useRef<HTMLDivElement>(null);
@@ -146,20 +150,30 @@ const HANDLES = ({ width }: LaidStage) => [
 ];
 
 /** The view fitted to the drawing at its own size or smaller, again whenever either changes, until a person moves it. */
-function useFitted({ x, y, width, height }: { x: number; y: number; width: number; height: number }, kept: { right: number; covered: number } | null) {
+function useFitted({ x, y, width, height }: Box, kept: (Box & { covered: number }) | null, legible: number) {
   const { setViewport, zoomIn, zoomOut } = useReactFlow();
   const across = useStore((store) => store.width);
   const down = useStore((store) => store.height);
   const held = useRef(false);
-  const [keptRight, covered] = [kept?.right ?? null, kept?.covered ?? 0];
+  const covered = kept?.covered ?? 0;
+  const keptRight = kept && covered ? kept.x + kept.width : null;
+  const [middleX, middleY] = kept ? [kept.x + kept.width / 2, kept.y + kept.height / 2] : [null, null];
   const fit = useCallback(() => {
     if (!across || !down) return;
     held.current = false;
-    const zoom = Math.max(MIN_ZOOM, Math.min(1, (across - ROOM.x * 2) / width, (down - ROOM.top - ROOM.bottom) / height));
+    const whole = Math.min(1, (across - ROOM.x * 2) / width, (down - ROOM.top - ROOM.bottom) / height);
+    const zoom = Math.max(MIN_ZOOM, legible, whole);
+    if (whole < legible && middleX !== null) {
+      // No room for all of it: the stage in the middle, and no more empty canvas beside an end than when it fits.
+      const along = (box: number, start: number, size: number, middle: number, [before, after]: readonly [number, number]) =>
+        size * zoom <= box - before - after ? before + (box - before - after - size * zoom) / 2 - start * zoom : Math.min(before - start * zoom, Math.max(box - after - (start + size) * zoom, box / 2 - middle * zoom));
+      void setViewport({ x: along(across, x, width, middleX, [ROOM.x, ROOM.x]), y: along(down, y, height, middleY!, [ROOM.top, ROOM.bottom]), zoom });
+      return;
+    }
     const left = Math.min(Math.max(ROOM.x, (across - width * zoom) / 2), keptRight === null ? Infinity : across - covered - ROOM.x - (keptRight - x) * zoom);
     const top = ROOM.top + Math.max(0, (down - ROOM.top - ROOM.bottom - height * zoom) / 2);
     void setViewport({ x: left - x * zoom, y: top - y * zoom, zoom });
-  }, [across, down, x, y, width, height, keptRight, covered, setViewport]);
+  }, [across, down, x, y, width, height, keptRight, covered, middleX, middleY, legible, setViewport]);
   useEffect(() => {
     if (!held.current) fit();
   }, [fit]);
@@ -218,7 +232,7 @@ function WayEdge({ data }: EdgeProps<Edge<WayData>>) {
 }
 
 function StageNode({ data }: NodeProps<Node<StageData>>) {
-  const { onStage, onTicket, onPeek } = useContext(Instance);
+  const { onStage } = useContext(Instance);
   const { laid: { stage, height }, tickets, selected, dim, tone, ticket: chosen, state } = data;
   const facts = stageFacts(stage);
   const Icon = iconOf(stage);
@@ -230,7 +244,7 @@ function StageNode({ data }: NodeProps<Node<StageData>>) {
   return (
     <div className="staple-flow-stage nopan" style={{ height }} data-selected={selected ? "" : undefined} data-dim={dim ? "" : undefined} data-tone={tone ?? undefined}>
       <Handles />
-      <button type="button" className="staple-flow-stage-button" data-flow-stage={stage.id} aria-pressed={selected} aria-label={stageName(stage.name, facts.kind, facts.gates.length, tickets.length)} onClick={() => onStage?.(stage.id)} />
+      {onStage ? <button type="button" className="staple-flow-stage-button" data-flow-stage={stage.id} aria-pressed={selected} aria-label={stageName(stage.name, facts.kind, facts.gates.length, tickets.length)} onClick={() => onStage(stage.id)} /> : null}
       <div className="staple-flow-stage-head">
         <span className="staple-flow-kind"><Icon aria-hidden /></span>
         <span className="staple-flow-stage-name" title={stage.name}>{stage.name}</span>
@@ -240,26 +254,36 @@ function StageNode({ data }: NodeProps<Node<StageData>>) {
       {tickets.length ? (
         <ul role="list" className="staple-flow-tokens" aria-label={`Tickets at ${stage.name}`}>
           {shown.map((ticket) => (
-            <li key={ticket.ref}>
-              <button
-                type="button" className="staple-flow-token" data-flow-token={ticket.ref} data-state={ticket.state} aria-pressed={ticket.ref === chosen}
-                data-dim={(chosen !== null && ticket.ref !== chosen) || (state !== null && ticket.state !== state) ? "" : undefined}
-                aria-label={tokenName(ticket)} title={ticket.title} onClick={() => onTicket?.(ticket.ref)}
-                // A finger has no hover, and a click's focus is not a look.
-                onPointerEnter={({ pointerType }) => pointerType !== "touch" && onPeek?.(ticket.ref)} onPointerLeave={() => onPeek?.(null)}
-                onFocus={({ currentTarget }) => currentTarget.matches(":focus-visible") && onPeek?.(ticket.ref)} onBlur={() => onPeek?.(null)}
-              >
-                <span className="staple-flow-token-dot" aria-hidden />
-                {ticket.ref}
-                {ticket.round > 1 ? <span>r{ticket.round}</span> : null}
-                {ticket.newer && ticket.version.number !== null ? <span>v{ticket.version.number}</span> : null}
-              </button>
-            </li>
+            <li key={ticket.ref}><Token ticket={ticket} chosen={ticket.ref === chosen} dim={(chosen !== null && ticket.ref !== chosen) || (state !== null && ticket.state !== state)} /></li>
           ))}
           {tickets.length > TOKENS_SHOWN ? <li className="staple-flow-more">+{tickets.length - TOKENS_SHOWN}</li> : null}
         </ul>
       ) : null}
     </div>
+  );
+}
+
+function Token({ ticket, chosen, dim }: { ticket: FlowTicket; chosen: boolean; dim: boolean }) {
+  const { onTicket, onPeek } = useContext(Instance);
+  const drawn = { className: "staple-flow-token", "data-flow-token": ticket.ref, "data-state": ticket.state, "data-dim": dim ? "" : undefined, title: ticket.title };
+  const words = (
+    <>
+      <span className="staple-flow-token-dot" aria-hidden />
+      {ticket.ref}
+      {ticket.round > 1 ? <span>r{ticket.round}</span> : null}
+      {ticket.newer && ticket.version.number !== null ? <span>v{ticket.version.number}</span> : null}
+    </>
+  );
+  if (!onTicket) return <span {...drawn} data-chosen={chosen ? "" : undefined}>{words}</span>;
+  return (
+    <button
+      type="button" {...drawn} aria-pressed={chosen} aria-label={tokenName(ticket)} onClick={() => onTicket(ticket.ref)}
+      // A finger has no hover, and a click's focus is not a look.
+      onPointerEnter={({ pointerType }) => pointerType !== "touch" && onPeek?.(ticket.ref)} onPointerLeave={() => onPeek?.(null)}
+      onFocus={({ currentTarget }) => currentTarget.matches(":focus-visible") && onPeek?.(ticket.ref)} onBlur={() => onPeek?.(null)}
+    >
+      {words}
+    </button>
   );
 }
 

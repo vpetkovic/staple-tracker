@@ -4,7 +4,8 @@ import type { FlowTicket, FlowTicketState } from "../../../../../core/flow-ticke
 import { serializeFlow } from "../../../../../core/flows/stored-form";
 import { oneLine } from "../../../../../../test/flow-fixtures";
 import { columnsAt } from "./FlowTicketList";
-import { appliesWords, emptyWords, isUnsynced, readFlow, groupTickets, openingFlow, ruleWords, scopeWords, startOfDay, versionWords } from "./flows-model";
+import { appliesWords, emptyWords, isUnsynced, groupTickets, openingFlow, ruleWords, scopeWords, startOfDay, versionWords } from "./flows-model";
+import { readFlow } from "@/components/flows/flow-words";
 
 const ticket = (ref: string, state: FlowTicketState) => ({ ref, state }) as FlowTicket;
 const published = { versionId: "fv_1", number: 3, author: "Sam", note: "", publishedAt: "2026-12-02T10:00:00.000Z", current: true, publications: [] };

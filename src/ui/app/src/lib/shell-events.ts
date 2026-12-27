@@ -277,3 +277,24 @@ export function onOpenUpdate(handler: (step: UpdateStep | undefined) => void): (
   window.addEventListener(UPDATE, listener);
   return () => window.removeEventListener(UPDATE, listener);
 }
+
+/**
+ * A ticket in its flow (`components/flows/FlowModalMount.tsx`), from its cue on a row or in its details:
+ * the diagram with its trail on a desk, a sheet of its stages on a phone.
+ */
+const FLOW_MODAL = "staple:open-flow-modal";
+
+export interface FlowModalRequest {
+  workspace: string;
+  issueRef: string;
+}
+
+export function openFlowModal(request: FlowModalRequest): void {
+  window.dispatchEvent(new CustomEvent<FlowModalRequest>(FLOW_MODAL, { detail: request }));
+}
+
+export function onOpenFlowModal(handler: (request: FlowModalRequest) => void): () => void {
+  const listener = (event: Event) => handler((event as CustomEvent<FlowModalRequest>).detail);
+  window.addEventListener(FLOW_MODAL, listener);
+  return () => window.removeEventListener(FLOW_MODAL, listener);
+}

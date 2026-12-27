@@ -21,7 +21,7 @@ import { FlowStepper } from "./FlowStepper";
 import { findingNow, FlowTrail } from "./FlowTrail";
 import { GateList } from "./GateList";
 import { layoutFlow } from "./flow-layout";
-import { outcomeFacts, stageFacts, stageLine, stagesPassed, wayTaken } from "./flow-words";
+import { outcomeFacts, stageFacts, stageLine, stagesPassed, wayTaken, workedStages } from "./flow-words";
 
 const SAM = { actor: "sam", person: { via: "cli" } } as const;
 const source = (id: string) => ({ env: { CLAUDE_CODE_SESSION_ID: id }, process: `${id}-p` });
@@ -123,8 +123,8 @@ describe("the cue", () => {
 
 it("calls a stage passed only where the ticket last left it the way forward", () => {
   expect([...stagesPassed(loop.steps)]).toEqual(["build", "checks"]);
-  const at = { ...loop.ticket, stage: { id: "review", name: "Review", kind: "review" } };
-  const said = words(renderToStaticMarkup(<FlowStepper upright flow={oneLine} ticket={at} passed={new Set(["build"])} now="2h">open</FlowStepper>));
+  const at = { ...loop.ticket, stage: { id: "review", name: "Review", kind: "review" }, place: { index: 3, count: 4 } };
+  const said = words(renderToStaticMarkup(<FlowStepper upright stages={workedStages(oneLine)} ticket={at} passed={new Set(["build"])} now="2h">open</FlowStepper>));
   expect(said).toBe("Build Passed Agent work Checks Check Review 2h Review open Approval Person");
 });
 

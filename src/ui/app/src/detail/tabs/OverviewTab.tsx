@@ -43,6 +43,7 @@ import { displayExcerptLine, excerptWorklog, WORKLOG_KEY } from "@/lib/worklog";
 import { ProgressStrip, type ProgressSegment } from "@/views/ProgressStrip";
 import { PROGRESS_COLOR } from "@/views/progress-palette";
 import { ErrorState, LoadingState } from "@/views/ViewChrome";
+import { FlowSection } from "../FlowSection";
 import { InstructionsSection } from "../InstructionsSection";
 import { MarkedCriteria, MilestoneGoalSection } from "../MilestoneGoal";
 import { MilestoneMembers } from "../MilestoneParts";
@@ -619,6 +620,8 @@ export function OverviewTab({ detail, workspace, onAuthError, holdScroll, refres
       ) : (
         <DoneWhen criteria={issue.acceptanceCriteria ?? []} finished={finished} />
       )}
+
+      {detail.flow ? <FlowSection key={issue.id} detail={detail} refresh={refresh} className={SECTION} /> : null}
 
       {/* Its answers against its sources, and on a source its revisions (I-STA-9 §4.6). */}
       <VerificationList detail={detail} refresh={refresh} />

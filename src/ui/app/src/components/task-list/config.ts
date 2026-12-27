@@ -145,6 +145,8 @@ export interface TaskListColumns {
   assignee: boolean;
   date: boolean;
   pr: boolean;
+  /** Where the ticket is in its flow, after the pull request. A control of its own, so not in a list whose rows are options. */
+  flow: boolean;
   /** The trailing `⋯`. Pointless where the whole row is already a single-purpose target. */
   actions: boolean;
 }
@@ -188,6 +190,7 @@ const TREE_COLUMNS: TaskListColumns = {
   assignee: true,
   date: true,
   pr: true,
+  flow: true,
   actions: true,
 };
 
@@ -256,6 +259,7 @@ export const TASK_LIST_PRESETS: Record<TaskListPreset, PresetShape> = {
       deps: false,
       date: false,
       pr: false,
+      flow: false,
       worklog: false,
       actions: false,
     },

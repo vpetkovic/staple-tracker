@@ -4,12 +4,13 @@
  * ticket is now, with what is still needed to leave.
  */
 import { ArrowRightLeft, Hand, PencilLine, RotateCw, ShieldX, UserCheck, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { FlowTicketState, FlowTrail as Trail, TrailFinding, TrailStep } from "../../../../../core/flow-tickets";
 import { cn } from "@/lib/utils";
 import { durationText } from "@/lib/run-text";
 import { GateList, judgedGate } from "./GateList";
-import { holderWords, shortSession, stageIcon } from "./flow-words";
+import { shortSession, stageIcon } from "./flow-words";
+import { holderWords, TAP } from "./ticket-words";
 import "./flows.css";
 
 type Tone = "ok" | "back" | "refused" | "working" | "you" | "plain";
@@ -22,15 +23,25 @@ export function OutcomeTag({ tone = "plain", children }: { tone?: Tone; children
 const STATE_TONES: Readonly<Partial<Record<FlowTicketState, Tone>>> = { needs_you: "you", working: "working", blocked: "refused" };
 const TONES: Readonly<Record<NonNullable<TrailStep["line"]>, Tone>> = { forward: "ok", back: "back", exit: "plain" };
 
-export function FlowTrail({ trail, now, className }: { trail: Trail; now: number; className?: string }) {
+export function FlowTrail({ trail, now, gates: judged = true, folded = false, className }: {
+  trail: Trail;
+  now: number;
+  /** What it takes to leave the stage it is at; false where that is said beside it. */
+  gates?: boolean;
+  /** Only the round it is in, until the others are asked for. */
+  folded?: boolean;
+  className?: string;
+}) {
   const { ticket, steps, gates } = trail;
+  const [all, setAll] = useState(!folded);
   const rounds = new Map<number, TrailStep[]>();
   for (const step of steps) rounds.set(step.round, [...(rounds.get(step.round) ?? []), step]);
   const open = ticket.state !== "finished";
   if (open && !rounds.has(ticket.round)) rounds.set(ticket.round, []);
   const when = clock();
+  const order = [...rounds].sort(([a], [b]) => a - b);
   // In the order they are read, so a date is said once: where the day changes.
-  const said = [...rounds].sort(([a], [b]) => a - b).map(([round, own]) => ({
+  const said = (all ? order : order.slice(-1)).map(([round, own]) => ({
     round, own: own.map((step) => ({ step, time: stepTime(step, when) })), now: open && round === ticket.round ? (ticket.since ? `${when(ticket.since)} · ${durationText(ticket.since, null, new Date(now))} so far` : "") : null,
   }));
   return (
@@ -49,13 +60,18 @@ export function FlowTrail({ trail, now, className }: { trail: Trail; now: number
                   </Head>
                   <p className="staple-step-who">{nowWords(ticket)}</p>
                   {/* What is still to do is anyone's only once it is unblocked. */}
-                  {gates?.length && ticket.state !== "blocked" ? <GateList label={`To leave ${ticket.stage.name}`} gates={gates.map((gate) => judgedGate(gate))} /> : null}
+                  {judged && gates?.length && ticket.state !== "blocked" ? <GateList label={`To leave ${ticket.stage.name}`} gates={gates.map((gate) => judgedGate(gate))} /> : null}
                 </div>
               </li>
             ) : null}
           </ol>
         </section>
       ))}
+      {all || order.length < 2 ? null : (
+        <button type="button" onClick={() => setAll(true)} className={cn(TAP, "focus-ring self-start rounded-sm text-label text-text-secondary underline decoration-border-strong underline-offset-4 hover:text-foreground")}>
+          Show {order.length === 2 ? `round ${order[0]![0]}` : `rounds ${order[0]![0]} to ${order.at(-2)![0]}`}
+        </button>
+      )}
     </div>
   );
 }
