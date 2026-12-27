@@ -206,7 +206,7 @@ function applyOne(
     case "cancel":
       if (store.categoryOf(issue.status) === "cancelled") return "already cancelled";
       assertFlowSilent(store, issue.id, store.primaryStatusFor("cancelled"), by);
-      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, by.actor, notifyResolved, {}, by.person ? { patch: {}, internal: { person: by.person } } : undefined);
+      writeRowStatus(handle, issue.id, store.primaryStatusFor("cancelled") as IssueStatus, undefined, by.actor, notifyResolved, {}, by.person ? { patch: {}, internal: { writer: { person: by.person } } } : undefined);
       return null;
   }
 }

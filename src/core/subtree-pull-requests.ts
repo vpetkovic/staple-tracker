@@ -17,6 +17,7 @@ import type { LinkedPullRequest } from "./integrations/link-store.js";
 import { IDEA_KIND } from "./plan.js";
 import type { WorkspaceStore } from "./store.js";
 import { MAX_TREE_DEPTH } from "./types.js";
+import { visibleSql } from "./visibility.js";
 
 /** A ticket of the subtree a pull request is recorded on. */
 export interface PullRequestTicket {
@@ -69,7 +70,7 @@ export function subtreePullRequestsFor(
       `WITH RECURSIVE sub(root, top, id, identifier, title, path, depth) AS (
          SELECT i.id, NULL, i.id, i.identifier, i.title, '', 0 FROM issues i
           WHERE i.id IN (SELECT value FROM json_each(?))
-            AND EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = i.id AND (? = 0 OR c.kind <> '${IDEA_KIND}'))
+            AND EXISTS (SELECT 1 FROM issues c WHERE c.parent_id = i.id AND ${visibleSql(store.db, "c")} AND (? = 0 OR c.kind <> '${IDEA_KIND}'))
          UNION ALL
          SELECT sub.root, COALESCE(sub.top, c.id), c.id, c.identifier, c.title, sub.path || '/' || c.created_at
                 || printf('%020d', (SELECT CAST(substr(n, length(rtrim(n, '0123456789')) + 1) AS INTEGER)
@@ -77,7 +78,7 @@ export function subtreePullRequestsFor(
                 || c.id,
                 sub.depth + 1
            FROM sub JOIN issues c ON c.parent_id = sub.id
-          WHERE sub.depth < ${MAX_TREE_DEPTH} AND (? = 0 OR c.kind <> '${IDEA_KIND}')
+          WHERE sub.depth < ${MAX_TREE_DEPTH} AND ${visibleSql(store.db, "c")} AND (? = 0 OR c.kind <> '${IDEA_KIND}')
        )
        SELECT root, top, id, identifier, title FROM sub ORDER BY root, path`,
     )

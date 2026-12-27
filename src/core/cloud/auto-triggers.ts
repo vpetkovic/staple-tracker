@@ -98,6 +98,7 @@ export const CLI_COMMAND_TRIGGERS: Readonly<Record<string, AutoSyncTrigger>> = {
   flow: "post-write",
   doc: "post-write",
   file: "post-write",
+  void: "post-write",
   queue: "post-write",
   statuses: "post-write",
   kinds: "post-write",

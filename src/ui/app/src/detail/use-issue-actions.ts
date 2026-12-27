@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { action, approveGate, recallGate, planWrite, requestGate, requestGateChanges } from "@/lib/api";
+import { action, approveGate, recallGate, planWrite, requestGate, requestGateChanges, restoreVoided, voidRecord } from "@/lib/api";
 import { isStaleClaim } from "@/lib/claim";
 import { isActiveGate } from "@/lib/derived-queued";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
@@ -173,11 +173,50 @@ export function useIssueActions(refresh: () => void | Promise<void>, extras: Con
     [controller, refresh],
   );
 
+  /**
+   * A void or its restore, on the same latch as every other write. A void's refusal is answered to
+   * its dialog, which is still open; what either could not do as asked is the panel's one notice.
+   */
+  const [voiding, setVoiding] = useState(false);
+  const send = useCallback(
+    async (write: (actor: { actor?: string }) => Promise<string[]>): Promise<Refusal | null> => {
+      if (inFlight.current) return null;
+      inFlight.current = true;
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const said = await write(namesRef.current.person ? { actor: namesRef.current.person } : {});
+        setVoiding(false);
+        await refresh();
+        if (said.length > 0) setFeedback({ kind: "notice", message: `${said.join(". ")}.` });
+        return null;
+      } catch (error) {
+        return describeRefusal(error);
+      } finally {
+        inFlight.current = false;
+        setBusy(false);
+      }
+    },
+    [refresh],
+  );
+  const applyVoid = useCallback(
+    (body: { ws: string; ref: string; reason: string; expect: string }) => send(async (actor) => (await voidRecord({ ...body, ...actor })).warnings),
+    [send],
+  );
+  const restore = useCallback(
+    async (body: { ws: string; ref: string }) => {
+      const refusal = await send(async (actor) => (await restoreVoided({ ...body, ...actor })).notes);
+      if (refusal) setFeedback({ kind: "refused", refusal });
+    },
+    [send],
+  );
+
   const report = useCallback((refusal: Refusal | null) => setFeedback(refusal ? { kind: "refused", refusal } : null), []);
 
   return {
     busy, pending: busy, feedback, names, extras, run, report, dismiss: () => setFeedback(null),
     closingBehind, cancelClosingBehind: () => setClosingBehind(null),
+    voiding, askVoid: () => setVoiding(true), cancelVoid: () => setVoiding(false), applyVoid, restore,
   };
 }
 

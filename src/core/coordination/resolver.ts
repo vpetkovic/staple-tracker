@@ -9,6 +9,7 @@ import { listVerdicts, type SourceVerdict } from "../source-verdicts.js";
 import { producerFact } from "../sources.js";
 import type { WorkspaceStore } from "../store.js";
 import { RESOLVED_CATEGORIES, RESOLVED_STATUSES, type Issue } from "../types.js";
+import { voidedSql } from "../visibility.js";
 import { readRegistered } from "../workspace-tickets.js";
 import { coordinationGuidanceLines } from "./brief-lines.js";
 import { startGateSql } from "./gates.js";
@@ -98,13 +99,13 @@ export function describeCrossBlocker(blocker: { identifier: string; workspace?: 
   return blocker.unresolvable ? `${where} (cannot be resolved on this machine)` : where;
 }
 
-type HardFact = { key: string; identifier: string; title: string; status: string; category: string | null; resolvedAt: string | null };
+type HardFact = { key: string; identifier: string; title: string; status: string; category: string | null; resolvedAt: string | null; hidden: number };
 
 /** Portable links never fall back to numbers. Only legacy hub links use identifiers. */
 function hardFacts(db: DatabaseSync, column: "id" | "identifier", keys: string[]) {
   const categorized = stmt(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_statuses'").get();
   const facts = stmt(db, `SELECT i.${column} AS key, i.identifier, i.title, i.status,
-    COALESCE(i.completed_at, i.cancelled_at) AS resolvedAt, ${categorized ? "COALESCE(s.category, '')" : "NULL"} AS category
+    COALESCE(i.completed_at, i.cancelled_at) AS resolvedAt, ${categorized ? "COALESCE(s.category, '')" : "NULL"} AS category, ${voidedSql(db, "i")} AS hidden
     FROM issues i ${categorized ? "LEFT JOIN workspace_statuses s ON s.id=i.status" : ""}
     WHERE i.${column} IN (SELECT value FROM json_each(?))`).all(JSON.stringify(keys)) as HardFact[];
   return new Map(facts.map(row => [row.key, row]));
@@ -154,6 +155,8 @@ export function legacyBlockers(hub: DatabaseSync, slug: string, options: Options
     }
   }
   for (const { target, workspace, identifier } of links) {
+    // A link another device's void left in this machine's hub: nothing waits on a voided ticket.
+    if (byWorkspace.get(workspace)?.get(identifier)?.hidden) continue;
     const rows = result.get(target) ?? [];
     rows.push(hardRow(workspace, identifier, byWorkspace.get(workspace), identifier));
     result.set(target, rows);
@@ -265,7 +268,7 @@ export function resolveGates(store: Pick<WorkspaceStore, "slug" | "db">, options
       for (const edge of group) {
         if (edge.type === "contract") {
           checkContract(edge, resolved?.agreements.get(edge.producer) ?? null, resolved?.workspace ?? null, missing);
-        } else {
+        } else if (!resolved?.facts.get(edge.producer)?.hidden) {
           const rows = crossBlockers.get(edge.target) ?? [];
           const row = hardRow(resolved?.workspace ?? "", edge.identifier, resolved?.facts, edge.producer);
           // Sync can bring a portable link to a machine that already has the same legacy link.

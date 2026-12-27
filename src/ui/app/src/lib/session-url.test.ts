@@ -45,6 +45,19 @@ describe("an address that describes a page", () => {
     expect(readShellUrl(search(href))).toEqual(page);
   });
 
+  it("keeps the year in review's words on Analytics and takes them away on every other page", () => {
+    const wrapped = `${BASE}?view=analytics&lens=wrapped&wrappedPromo=2026&edition=workspace&year=2025&theme=print&show=wall&workspace=staple`;
+    const here = new URL(withShellState(wrapped, state({ view: "analytics" }))).searchParams;
+    expect(["edition", "year", "theme", "show", "workspace"].map((key) => here.get(key))).toEqual(["workspace", "2025", "print", "wall", "staple"]);
+    for (const href of [withShellState(wrapped, state({ view: "attention" })), withShellState(wrapped, state({ view: "queue", ws: "staple" })), runHref(wrapped, "run-1")]) {
+      const left = new URL(href).searchParams;
+      for (const key of ["edition", "year", "theme", "show", "workspace"]) expect(left.has(key), key).toBe(false);
+      expect(left.get("wrappedPromo")).toBe("2026");
+    }
+    // Without an edition, `workspace` is another lens's own filter and is left as it is.
+    expect(new URL(withShellState(`${BASE}?view=analytics&lens=overview&workspace=staple`, state({ view: "queue" }))).searchParams.get("workspace")).toBe("staple");
+  });
+
   it("reads like words: tasks, not tree; repeated values, not a JSON blob", () => {
     const href = withShellState(BASE, state({ ws: "staple", filters: filters({ dims: { status: ["todo", "blocked"] } }) }));
     expect(search(href)).toBe("?ws=staple&view=tasks&status=todo&status=blocked");

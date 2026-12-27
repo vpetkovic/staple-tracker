@@ -266,6 +266,53 @@ describe("a ticket's trail", () => {
   });
 });
 
+describe("a record made by mistake and voided", () => {
+  const VOID = { reason: "made by mistake" };
+  const person = { person: { via: "cli" } } as const;
+
+  it("is on no list and has no trail, unless somebody is at work on it while another device voided it", async () => {
+    publish(inLine);
+    const [kept, wrong] = [claim("Kept"), claim("Wrong")];
+    for (const id of [kept, wrong]) await to("approval", id);
+    const today = { finishedSince: "2026-03-02T00:00:00.000Z" };
+    const shown = () => flowTickets(store, today).map(({ title }) => title);
+    const voided = store.db.prepare("UPDATE issues SET voided_at = '2026-03-02T10:00:00.000Z' WHERE id = ?");
+    voided.run(wrong);
+    expect(shown()).toEqual(["Kept", "Wrong"]);
+    expect(Object.values(flowsWaiting(store))).toEqual([2]);
+    // Settled for the void: it is cancelled today, and is still none that finished.
+    store.db.prepare("UPDATE issues SET status = 'cancelled', cancelled_at = '2026-03-02T10:00:00.000Z' WHERE id = ?").run(wrong);
+    expect(shown()).toEqual(["Kept"]);
+    expect(Object.values(flowsWaiting(store))).toEqual([1]);
+    expect(flowTrail(store, wrong)).toBeNull();
+    store.db.prepare("UPDATE issues SET voided_at = NULL WHERE id = ?").run(wrong);
+    expect(shown()).toEqual(["Kept", "Wrong"]);
+  });
+
+  it("blocks nothing and is named by nothing", async () => {
+    publish(inLine);
+    store.setSetting("labs.retraction", true, "sam", { via: "settings" });
+    const wrong = ["Goes first", "Filed"].map((title) => store.createIssue({ title }));
+    const id = claim("Right");
+    store.releaseIssue(id, "bot");
+    store.setBlockedBy(id, [wrong[0]!.identifier]);
+    expect(flowTickets(store)[0]).toMatchObject({ state: "blocked", waitsOn: wrong[0]!.identifier });
+    store.voids().void(wrong[0]!.id, VOID, "sam", person);
+    expect(flowTickets(store)[0]).toMatchObject({ state: "waiting", waitsOn: null });
+
+    store.checkoutIssue(id, "bot");
+    writeCheckpoint(store, id, { done: "built", next: "ship it", filesTouched: "a.ts" }, "bot");
+    await to("security", id);
+    const review = recordReview(store, id, { verdict: "changes", reviewer: "Reviewer", findings: 1 }, "critic", claude("critic"));
+    recordFinding(store, id, { review: review.id, number: 1, disposition: "follow-up", ticket: wrong[1]!.identifier } as any, "bot", claude("builder"));
+    await recordOutcome(store, id, { outcome: "changes" }, by("bot"));
+    const filed = () => flowTrail(store, id)!.steps.at(-1)!.findings.map(({ ticket }) => ticket);
+    expect(filed()).toEqual([wrong[1]!.identifier]);
+    store.voids().void(wrong[1]!.id, VOID, "sam", person);
+    expect(filed()).toEqual([null]);
+  });
+});
+
 describe("what it costs", () => {
   it("is the tickets on a flow and the statuses, and no more, in a workspace with none on one", () => {
     for (const title of ["One", "Two", "Three"]) claim(title);

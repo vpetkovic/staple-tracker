@@ -75,12 +75,13 @@ import { TICKET_FLOW_FIELDS, isTicketFlowField, keepFlowVersion } from "./flow-f
 import { isFlowEntity } from "../flow-records.js";
 import { applyAttachment } from "./apply-attachments.js";
 import { writeEventRow } from "../event-row.js";
-import { placeRevision, sameRevision, summaryAt } from "./revision-placement.js";
+import { placeRevision, sameRevision, summaryAt, writtenAs } from "./revision-placement.js";
 import {
   isDefined,
   recordRemovalTarget,
   removalTarget,
   usableTarget,
+  voidedTarget,
   type VocabularyEntity,
 } from "../vocabulary-targets.js";
 import type { RemoteOperation, SnapshotEntity } from "./wire.js";
@@ -187,7 +188,16 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   planTicketNumber: col("plan_ticket_number"),
   // An idea made more complete while raw: it reads exploring (migration 029, plan.ts `MATURITY_READ`).
   planExplored: col("plan_explored"),
-  // The ticket's place in its flow (migration 039): written, sent and contested as one.
+  // A voided record: when, by whom, why, with which subtree, and what a restore puts back (migration 039).
+  voidedAt: col("voided_at"),
+  voidedBy: col("voided_by"),
+  voidReason: col("void_reason"),
+  voidRoot: col("void_root"),
+  voidPrior: col("void_prior", "json"),
+  // How often its scaffold was undone, and whether the scaffold made it an epic (migration 039).
+  scaffoldGeneration: col("scaffold_generation"),
+  scaffoldPromoted: col("scaffold_promoted", "bool"),
+  // The ticket's place in its flow (migration 040): written, sent and contested as one.
   flowId: col("flow_id"),
   flowVersionId: col("flow_version_id"),
   flowStage: col("flow_stage"),
@@ -197,11 +207,23 @@ export const ISSUE_FIELDS: Record<string, Column> = {
   flowStatus: col("flow_status"),
 };
 
+/** The issue fields of migration 039, all null until a record is voided or scaffolded. */
+export const RETRACTION_ISSUE_FIELDS = [
+  "voidedAt",
+  "voidedBy",
+  "voidReason",
+  "voidRoot",
+  "voidPrior",
+  "scaffoldGeneration",
+  "scaffoldPromoted",
+] as const;
+
 /**
  * The fields left out of an issue's `create` while they are null: the plan fields, null on
- * every issue that is not an idea or a horizon, the ticket branch, null until someone
- * records one, and the flow state, null on a ticket that is on no flow. A task's create carries
- * exactly the fields it carried before any of them existed,
+ * every issue that is not an idea or a horizon, the ticket branch, null until someone records
+ * one, the retraction fields ({@link RETRACTION_ISSUE_FIELDS}), null on every record nobody
+ * voided or scaffolded, and the flow state, null on a ticket that is on no flow. A task's create
+ * carries exactly the fields it carried before they existed,
  * and an absent key on a create reads as null on the receiver, which is the value the column
  * defaults to.
  */
@@ -224,6 +246,7 @@ export const SPARSE_ISSUE_FIELDS: ReadonlySet<string> = new Set([
   "paths",
   "gateRecalledBy",
   "source",
+  ...RETRACTION_ISSUE_FIELDS,
   ...TICKET_FLOW_FIELDS,
 ]);
 
@@ -234,7 +257,50 @@ export const COMMENT_FIELDS: Record<string, Column> = {
   body: col("body"),
   idempotencyKey: col("idempotency_key"),
   deletedAt: col("deleted_at"),
+  // Who retracted it and why; `deletedAt` is what hides it (migration 039).
+  retractedBy: col("retracted_by"),
+  retractionReason: col("retraction_reason"),
   createdAt: col("created_at"),
+};
+
+/** The comment fields a create leaves out while they are null, as {@link SPARSE_ISSUE_FIELDS} are. */
+export const SPARSE_COMMENT_FIELDS: ReadonlySet<string> = new Set(["retractedBy", "retractionReason"]);
+
+/** One field of a {@link MarkedUnit}, by its payload key. */
+export interface UnitField extends Column {
+  readonly key: string;
+}
+
+/**
+ * A retraction's mark and what describes it (migration 039): one unit, whole wherever it goes.
+ *
+ * A record is voided by `voided_at` and a comment retracted by `deleted_at`. The `companions`
+ * say who, why, with which subtree and what to put back: about THAT mark, and nothing without
+ * it. So an operation that names the mark names every companion (`completeMark`, `journal.ts`),
+ * a receiver reads one it does not name as null (`wholeMark`, below), a conflict on the mark
+ * withholds and releases them all (`conflicts.ts`), and a rewind clears or keeps them together
+ * (`rewind.ts`). Sent field by field, a second void by the same person carried a new reason and
+ * no name, and landed under whoever's void the receiver held.
+ *
+ * A `rider` has a life of its own, and belongs to the unit only in an operation that names the
+ * mark: a void cancels the ticket, so two offline voids disagree about `cancelled_at` too, and
+ * that is not a second question.
+ */
+export interface MarkedUnit {
+  readonly mark: UnitField;
+  readonly companions: readonly UnitField[];
+  readonly riders: readonly UnitField[];
+}
+
+const unitOf = (fields: Record<string, Column>, mark: string, companions: readonly string[], riders: readonly string[]): MarkedUnit => {
+  const field = (key: string): UnitField => ({ key, ...fields[key]! });
+  return { mark: field(mark), companions: companions.map(field), riders: riders.map(field) };
+};
+
+/** The units, by the entity that holds them. */
+export const MARKED_UNITS: Readonly<Partial<Record<string, MarkedUnit>>> = {
+  issue: unitOf(ISSUE_FIELDS, "voidedAt", ["voidedBy", "voidReason", "voidRoot", "voidPrior"], ["cancelledAt"]),
+  comment: unitOf(COMMENT_FIELDS, "deletedAt", ["retractedBy", "retractionReason"], []),
 };
 
 export const PROJECT_FIELDS: Record<string, Column> = {
@@ -356,12 +422,13 @@ export function payloadFromRow(
   row: Record<string, unknown>,
 ): Record<string, unknown> {
   const fields = table === "issues" ? ISSUE_FIELDS : table === "comments" ? COMMENT_FIELDS : PROJECT_FIELDS;
+  const sparse = table === "issues" ? SPARSE_ISSUE_FIELDS : table === "comments" ? SPARSE_COMMENT_FIELDS : null;
   const payload: Record<string, unknown> = {};
   // A ticket's flow state goes whole or not at all: left out, a cleared field reads as untouched.
   const onFlow = table === "issues" && TICKET_FLOW_FIELDS.some((field) => (row[ISSUE_FIELDS[field]!.column] ?? null) !== null);
   for (const [key, mapped] of Object.entries(fields)) {
     if (!(mapped.column in row)) continue;
-    if (table === "issues" && SPARSE_ISSUE_FIELDS.has(key) && row[mapped.column] === null && !(onFlow && isTicketFlowField(key))) continue;
+    if (sparse?.has(key) === true && row[mapped.column] === null && !(onFlow && isTicketFlowField(key))) continue;
     payload[key] = decodeColumn(row[mapped.column], mapped.encoding);
   }
   return payload;
@@ -426,6 +493,17 @@ function project(
     pairs.push([mapped.column, encode(value, mapped.encoding)]);
   }
   return pairs;
+}
+
+/**
+ * A write of a mark writes its whole unit: a companion the payload does not name is null. A
+ * create leaves out what is null, and a snapshot's state is a create's.
+ */
+function wholeMark(entity: string, pairs: Array<[string, unknown]>): Array<[string, unknown]> {
+  const unit = MARKED_UNITS[entity];
+  const named = new Set(pairs.map(([column]) => column));
+  if (unit === undefined || !named.has(unit.mark.column)) return pairs;
+  return [...pairs, ...unit.companions.filter(({ column }) => !named.has(column)).map(({ column }): [string, unknown] => [column, null])];
 }
 
 // ------------------------------------------------------------------ the call
@@ -741,9 +819,11 @@ function moveOffRemoved(db: DatabaseSync, input: ApplyInput, entity: VocabularyE
   if (to === null) return;
   recordRemovalTarget(db, entity, input.entityId, to, false);
   const column = entity === "status" ? "status" : "kind";
-  const holding = db.prepare(`SELECT id FROM issues WHERE ${column} = ?`).all(input.entityId) as Array<{ id: string }>;
+  const holding = db.prepare(`SELECT id, voided_at IS NOT NULL AND kind <> 'idea' AS voided FROM issues WHERE ${column} = ?`).all(input.entityId) as Array<{ id: string; voided: number }>;
+  // A voided ticket was put in a cancelled status by its void, and stays in one.
+  const voidedTo = entity === "status" && (category === null || category === "cancelled") ? voidedTarget(db, input.entityId, to) : to;
   for (const issue of holding) {
-    db.prepare(`UPDATE issues SET ${column} = ? WHERE id = ?`).run(to, issue.id);
+    db.prepare(`UPDATE issues SET ${column} = ? WHERE id = ?`).run(issue.voided === 1 ? voidedTo : to, issue.id);
     if (held?.own === true || ownClaimSeq(db, "issue", issue.id, [column]) !== null) {
       oweSettlement(db, { entity: "issue", entityId: issue.id, field: column, from: input.entityId });
     }
@@ -762,8 +842,10 @@ function redirectRemoved(db: DatabaseSync, input: ApplyInput, pairs: Array<[stri
     if (isDefined(db, entity, value)) continue;
     const removed = removalTarget(db, entity, value);
     if (removed === null) continue;
-    const to = usableTarget(db, entity, value, removed.to, null);
+    let to = usableTarget(db, entity, value, removed.to, null);
     if (to === null) continue;
+    // A void moves what it takes to a cancelled status, so where its status went is one as well.
+    if (column === "status" && pairs.some(([name, at]) => name === "voided_at" && at !== null)) to = voidedTarget(db, value, to);
     pairs[index] = [column, to];
     if (removed.own) oweSettlement(db, { entity: "issue", entityId: input.entityId, field: column, from: value });
   }
@@ -821,7 +903,7 @@ function applyIssue(db: DatabaseSync, input: ApplyInput): boolean {
       ? keepFlowVersion((db.prepare("SELECT flow_state_version AS held FROM issues WHERE id = ?").get(input.entityId) as { held: number | null } | undefined)?.held, input.payload)
       : input.payload;
   // A derived column is computed here from what is written, never taken from the operation.
-  const pairs = project(payload, ISSUE_COLUMNS).filter(([column]) => !DERIVED_ISSUE_COLUMNS.has(column));
+  const pairs = wholeMark("issue", project(payload, ISSUE_COLUMNS)).filter(([column]) => !DERIVED_ISSUE_COLUMNS.has(column));
   redirectRemoved(db, input, pairs);
   settleDerivedStatus(db, input.entityId, payload, pairs);
 
@@ -1756,7 +1838,7 @@ function applyComment(db: DatabaseSync, input: ApplyInput): boolean {
     throw new ReferentMissing(`issue ${issueId} (subject of comment ${input.entityId})`);
   }
 
-  const pairs = project(input.payload, COMMENT_COLUMNS);
+  const pairs = wholeMark("comment", project(input.payload, COMMENT_COLUMNS));
   const exists = db.prepare("SELECT 1 AS hit FROM comments WHERE id = ?").get(input.entityId) as
     | { hit: number }
     | undefined;
@@ -1889,6 +1971,8 @@ function applyDocumentRevision(db: DatabaseSync, input: ApplyInput): boolean {
     changeSummary: typeof payload.changeSummary === "string" ? payload.changeSummary : null,
     // Migration 019: an older device's revision has no flag, and is not instructions.
     instructions: payload.instructions === true ? 1 : 0,
+    // Migration 039: only a retraction names it (`design/sync.md`).
+    retracted: payload.retracted === true ? 1 : 0,
   };
   const before = instructionHead(db, issueId, key);
   if (input.read !== undefined) placeFromSnapshot(db, issueId, key, incoming, input, input.read);
@@ -1955,12 +2039,14 @@ interface HeldRevision {
   readonly changeSummary: string | null;
   /** 0 or 1, as the column holds it (migration 019). */
   readonly instructions: number;
+  /** 0 or 1, as the column holds it (migration 039). */
+  readonly retracted: number;
 }
 
 function heldRevisions(db: DatabaseSync, issueId: string, key: string): HeldRevision[] {
   return db
     .prepare(
-      `SELECT revision, body, author, created_at AS createdAt, change_summary AS changeSummary, instructions
+      `SELECT revision, body, author, created_at AS createdAt, change_summary AS changeSummary, instructions, retracted
          FROM document_revisions WHERE issue_id = ? AND key = ? ORDER BY revision`,
     )
     .all(issueId, key) as unknown as HeldRevision[];
@@ -1968,9 +2054,9 @@ function heldRevisions(db: DatabaseSync, issueId: string, key: string): HeldRevi
 
 function insertRevision(db: DatabaseSync, issueId: string, key: string, row: HeldRevision): void {
   db.prepare(
-    `INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, row.instructions);
+    `INSERT INTO document_revisions (issue_id, key, revision, body, author, change_summary, created_at, instructions, retracted)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(issueId, key, row.revision, row.body, row.author, row.changeSummary, row.createdAt, row.instructions, row.retracted);
 }
 
 function deleteRevision(db: DatabaseSync, issueId: string, key: string, revision: number): void {
@@ -2039,10 +2125,40 @@ function placeOwnAgain(
     const moved = { ...row, revision: at.revision, changeSummary: summaryAt(row.changeSummary, own.claimed, at.revision) };
     insertRevision(db, issueId, key, moved);
     placed.push(moved);
+    renumberOwnEvents(db, issueId, key, row, at.revision);
     if (at.revision !== row.revision) {
       oweSettlement(db, { entity: "documentRevision", entityId: `${issueId}/${key}/${at.revision}`, field: "revision", from: String(row.revision) });
     }
   }
+}
+
+/**
+ * The retraction events this device wrote for a revision of its own, naming the number the log
+ * placed it at. The number was provisional when the event was written, as the revision's was,
+ * and left alone the event named somebody else's live text as the retracted one. Every other
+ * device writes the event under the number it placed the revision at (`heldRevision`), so the
+ * operation that sends the revision again (`claims.ts`) carries none: it would be a second.
+ */
+function renumberOwnEvents(db: DatabaseSync, issueId: string, key: string, row: HeldRevision, revision: number): void {
+  db.prepare(
+    `UPDATE events SET payload = json_set(payload, '$.revision', ?)
+      WHERE issue_id = ? AND kind IN ('document_reverted', 'document_retracted', 'retraction_restored')
+        AND created_at = ? AND origin_seq IS NULL
+        AND json_extract(payload, '$.key') = ? AND json_extract(payload, '$.revision') IS NOT ?`,
+  ).run(revision, issueId, row.createdAt, key, revision);
+}
+
+/**
+ * The revision an applied `documentRevision` operation ended up as: where the log placed it, or
+ * the one it was the same as (`placeRevision`). Null when this device holds neither.
+ */
+export function heldRevision(db: DatabaseSync, payload: Record<string, unknown>): { revision: number; retracted: boolean } | null {
+  const { issueId, key, revision } = payload;
+  if (typeof issueId !== "string" || typeof key !== "string" || typeof revision !== "number") return null;
+  const floor = Math.min(revision, writtenAs(payload.changeSummary) ?? revision);
+  const same = heldRevisions(db, issueId, key).filter((row) => row.revision >= floor && sameRevision(row, payload));
+  const held = same.find((row) => row.createdAt === payload.createdAt) ?? same[0];
+  return held === undefined ? null : { revision: held.revision, retracted: held.retracted === 1 };
 }
 
 /** A snapshot's revision: at the number the log settled on (`read`, `hydrate.ts`). */
@@ -2060,6 +2176,8 @@ function placeFromSnapshot(
   const settledHere = (revision: number): boolean => settledInRead(db, read, issueId, key, revision);
   const atNumber = rows.find((row) => row.revision === incoming.revision);
   if (atNumber !== undefined && isRevision(atNumber, incoming, later(atNumber))) {
+    // Set aside to this number a moment ago, its event still names the one it was written as.
+    renumberOwnEvents(db, issueId, key, atNumber, incoming.revision);
     if (!later(atNumber)) takeLogFields(db, issueId, key, incoming.revision, input);
     /**
      * This device's own, which the log has not reached, keeps its own fields — but its summary
@@ -2082,13 +2200,14 @@ function placeFromSnapshot(
     return;
   }
   db.prepare("UPDATE document_revisions SET revision = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.revision, issueId, key, held.revision);
+  renumberOwnEvents(db, issueId, key, held, incoming.revision);
   if (!later(held)) takeLogFields(db, issueId, key, incoming.revision, input);
   // Moved to where the log placed this device's own, it says so, as above.
   else db.prepare("UPDATE document_revisions SET change_summary = ? WHERE issue_id = ? AND key = ? AND revision = ?").run(incoming.changeSummary, issueId, key, incoming.revision);
 }
 
 /**
- * The log's time, author and summary for a revision this device holds as the log's. A build
+ * The log's time, author, summary and flags for a revision this device holds as the log's. A build
  * before this one dated a revision it applied by the operation, a millisecond off; a fold
  * before this one merged two revisions' fields into one row. What the snapshot says is what
  * every device that reads it holds. An older build's payload without a time or an author
@@ -2109,6 +2228,8 @@ function takeLogFields(db: DatabaseSync, issueId: string, key: string, revision:
   if (typeof payload.instructions === "boolean") {
     db.prepare(`UPDATE document_revisions SET instructions = ? ${where}`).run(payload.instructions ? 1 : 0, issueId, key, revision);
   }
+  // Absent says false here: every build that can retract names a retraction.
+  db.prepare(`UPDATE document_revisions SET retracted = ? ${where}`).run(payload.retracted === true ? 1 : 0, issueId, key, revision);
 }
 
 /** Whether a snapshot read has applied its revision `revision` of a document yet. */

@@ -140,6 +140,7 @@ export class MembersServer {
     if (path === "/v1/capabilities") {
       return {
         protocol: { min: 1, max: 4 },
+        foldVersion: 2,
         maxBatchSize: 25,
         maxOpBytes: 524288,
         maxPullLimit: 500,
