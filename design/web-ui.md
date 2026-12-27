@@ -302,24 +302,25 @@ A view's own controls still grow to 44px on a touch screen at any width, except
 on the [Milestones](#milestones) page, which keeps each control's desk look and
 gives it a 32px tap.
 
-**The address follows the page.** The workspace, the view, the search text,
-the done toggle, a milestone focus and every filter are written into the URL
-(`ws`, `view`, `q`, `done=1`, `focus`, one parameter per filter dimension;
+**The address follows the page.** The workspace, the view, the search text, the
+done toggle, a milestone focus and every filter are written into the URL (`ws`,
+`view`, `q`, `done=1`, `focus`, one parameter per filter dimension;
 `lib/session-url.ts`), so a link opens the same page. Going to another view or
 workspace pushes a history entry, so Back returns from it; narrowing the list
-replaces the entry. What a page says of itself beside those (Analytics' lens, period
-and workspace, the flow and ticket of Flows) comes off the address when the page is
-left, so no link from the next page carries it; Analytics opens again on the lens and
-workspace it was left on. A view that is not offered (Plan on *All workspaces*) is
-Tasks from then on: a workspace that offers it does not bring it back. An address
-naming a workspace the hub does not have, or a workspace unregistered while the page is on it, lands on *All workspaces* with the
-filters the page showed for it: an address that names a view shows its own (none
-when it carries none), never the filters remembered for *All workspaces*. A
-milestone focus or a run of that workspace is dropped, as on a switch. The page
-re-reads on a change fingerprint polled every 1.5s (`lib/useStaple.ts`), so a write
-from the CLI, MCP or another tab shows within one poll. A poll not answered within
-8s is given up and the next one asked, so a request lost to a network change cannot
-stop the page refreshing.
+replaces the entry. What a page says of itself beside those (Analytics' lens,
+period and workspace, the flow and ticket of Flows) comes off the address when the
+page is left, so no link from the next page carries it; Analytics opens again on
+the lens and workspace it was left on. A view that is not offered (Plan on *All
+workspaces*) is Tasks from then on: a workspace that offers it does not bring it
+back. An address naming a workspace the hub does not have, or a workspace
+unregistered while the page is on it, lands on *All workspaces* with the filters
+the page showed for it: an address that names a view shows its own (none when it
+carries none), never the filters remembered for *All workspaces*. A milestone
+focus or a run of that workspace is dropped, as on a switch. The page re-reads on
+a change fingerprint polled every 1.5s (`lib/useStaple.ts`), so a write from the
+CLI, MCP or another tab shows within one poll. A poll not answered within 8s is
+given up and the next one asked, so a request lost to a network change cannot stop
+the page refreshing.
 
 ### Empty states
 
@@ -1463,8 +1464,10 @@ done, and lists the ones on their way. It belongs to a workspace, so the top bar
 
 **Beside the page's name** are the flow picker (Staple default first, protected; then the
 workspace's flows with their version, where each applies, a count of the tickets that wait on a person
-and a *Draft* or *Proposal* tag), a tag for the draft or proposal that waits, and the flow's menu:
-its round cap and who merges, *Duplicate* and *Show the stored form*.
+and a *Draft* or *Proposal* tag), a tag for the draft or proposal that waits (the draft's opens it),
+and the flow's menu: its round cap and who merges, *Edit*, *Duplicate*, *Versions* and *Show the stored
+form*. *New flow…* and *Duplicate* open one dialog: a name, what to start from, and where it applies
+(*Nothing yet* unless said). It makes a draft and opens it.
 
 **The band** draws the flow (`components/flows/FlowDiagram.tsx`; where things go is
 `flow-layout.ts`, which is pure). Stages stand on one row; one reached only on a condition is raised
@@ -1493,8 +1496,62 @@ A workspace nobody made a flow in shows Staple default, drawn, with no tickets: 
 On a phone the band is a strip of stages, and the panel is a sheet, with the stages of the version the
 ticket is on. Choosing another workspace anywhere closes what was open.
 
+**Editing is a mode of the same canvas** (`mode=edit` in the address, an entry of its own in the
+history), entered from a stage's *Edit*, the menu, the draft tag or `E`. The ticket list leaves and the
+canvas takes its height; the chips' row becomes the palette, *Undo*, *Redo* and the problem count; New
+task gives its place to *Discard*, *Test draft*, *Save draft* and *Publish…*; and a strip says agents
+still follow the published version. Staple default is duplicated to be edited.
+
+- *Everything drawn is the block registry's* (`src/core/flows/registry.ts`, `editor-model.ts`): the
+  palette, and in `views/flows/edit/BlockForm.tsx` a control for each type of setting. A new kind of
+  block needs nothing here. One a newer Staple wrote is shown as written, and is saved byte for byte.
+- *Without a pointer*: a block is a button (its stage lands after the selected one), a stage lists its
+  ways out, and each has *Goes to*. With one: a block is dropped where it should stand, a stage is
+  dragged, and a line is drawn from a handle to another stage, which asks what takes a ticket that way.
+  Placing one stage writes down where all of them stand, so no other moves.
+- *Problems* are `validateFlow`'s, judged with the workspace's own rules (`GET /api/flow/editor`). Each
+  flags its stage and its line, and is said at its field. *Publish…* waits for the last; so does the
+  server.
+- *A gate the workspace asks of every stage of a kind* is ticked and locked: *Kept by workspace
+  settings*. A review by another session or provider starts with the gate that judges it.
+- *Nothing unsaved goes unasked*. The shell's setters of the view and the workspace, and the page's of its
+  flow, all go through `lib/leave-guard.ts`, so a new way to another page is asked about without asking for
+  it. Back and Escape ask too, and so does closing the tab. A version brought back says what it replaces.
+- *Nothing saved elsewhere is lost*. A save names the revision it was made from: a draft saved on another
+  device is reloaded or left alone for a copy, and a flow removed there can be kept as a new one.
+- *A draft older than the published version* says so, and is not published until it takes that version in
+  (`src/core/flow-merge.ts`): its own changes go on top, and a stage both changed is flagged. A save keeps
+  the version it was begun from, so it never takes back what was published since.
+- *A new stage* gets an id no version, draft or proposal of the flow ever used, so a ticket left at a stage
+  that is gone is asked about, whatever the new one is called. The core refuses a removed stage's id on
+  every surface; only `restore`, a person's, brings the stage itself back.
+
+**Publishing** (`PublishDialog.tsx`) asks for a note, says what changed in words
+(`src/core/flow-changes.ts`) and in the stored form, and says what becomes of the active tickets on older
+versions or on no flow (`publish-moves.ts`):
+- *Move all* is a line. Tickets with no stage to keep, because it is gone or because they began before any
+  flow applied, are asked about once for each reason: *Put them at*. No stage is suggested.
+- *Choose* lists them, those that need an answer first, each with its version and, where it has none to
+  keep, its stage. The rest start at the new version. A line over the list counts what is still open.
+- *Move none* is a line.
+
+`flows.offerBulkMove` decides which of the three it starts at. The version and its tickets are one write: a
+ticket that went on since it was listed stops all of it. The footer is the two buttons, and whatever keeps
+Publish waiting is said in the body, which is the one thing that scrolls: over the whole screen on a phone.
+
+**Versions** is a sheet of the draft and every version. Two of them compare. *Restore* makes an older one
+the draft, and agents keep what they follow.
+
+**A proposal** is a purple strip over the canvas, which draws the proposed version until something else is
+opened. It is reviewed and published, or dismissed with a reason. One made from a version since replaced
+is opened as a draft instead.
+
+**On a phone** the draft is a list of its stages, and each opens its settings over the whole screen, in
+16px fields.
+
 The page reads `GET /api/flows`, `/api/flow`, `/api/flow/tickets` and `/api/flow/trail`; the mark reads
-`/api/flows/waiting`. A person's decision is `POST /api/flow/record` or `/api/flow/allow-round`.
+`/api/flows/waiting`. A person's decision is `POST /api/flow/record` or `/api/flow/allow-round`, and what
+the editor does is `POST /api/flow/write` with `person: true`.
 
 ## Task detail
 

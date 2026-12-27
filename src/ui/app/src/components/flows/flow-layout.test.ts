@@ -129,6 +129,25 @@ describe("the lines between them", () => {
     }
   });
 
+  it("takes the way back out of a stage that stands over another up and round, clear of it and of the words going up", () => {
+    const at = (each: StageBlock) => ({ ...each, position: { x: { start: 0, build: 192, checks: 384, review: 576, approval: 768, finished: 960 }[each.id] ?? 340, y: 0 } }) as StageBlock;
+    const second = { ...stage("review", "second", {}, [path("pass", "review"), path("changes", "build")]), position: { x: 360, y: -160 } } as StageBlock;
+    const build = stage("agent", "build", {}, [path("pass", "second", { name: "done", when: [label("security")] }), path("pass", "checks", { name: "done" })]);
+    const flow = { ...oneLine, stages: [...oneLine.stages.map((each) => at(each.id === "build" ? build : each)), second] };
+    const drawn = layoutFlow(flow, {}, (from, index) => (from.id === "build" && index === 0 ? "label is security" : ""));
+    const back = edge(drawn, "second", "build", "back");
+    expect(Math.max(...points(back.path).map(([, y]) => y))).toBe(0);
+    expect(Math.min(...points(back.path).map(([, y]) => y))).toBeLessThan(-160);
+    const down = points(back.path).at(-1)![0]!;
+    const { labelAt: { x, width, anchor }, chip } = edge(drawn, "build", "second");
+    expect(chip).toBe("label is security");
+    const left = anchor === "end" ? x - width : x;
+    expect(down < left || down > left + width).toBe(true);
+    // With nothing under it, it comes down to the lane the others share.
+    const clear = layoutFlow({ ...flow, stages: flow.stages.map((each) => (each.id === "second" ? { ...each, position: { x: 1200, y: -160 } } : each)) });
+    expect(Math.max(...points(edge(clear, "second", "build", "back").path).map(([, y]) => y))).toBeGreaterThan(66);
+  });
+
   it("takes the round cap's way out of a raised stage over it, and the way forward down", () => {
     const raised = layoutFlow(placed(buildAndReview));
     const [pass, cap] = [edge(raised, "security", "approval"), edge(raised, "security", "approval", "exit")];

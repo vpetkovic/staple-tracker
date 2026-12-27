@@ -67,10 +67,11 @@ export const URL_PARAMS = { ws: "ws", view: "view", text: "q", done: "done", foc
 /** The Graph's own shareable layout parameter (views/graph/graph-share.ts). Kept only on the Graph. */
 export const GRAPH_PARAM = "graph";
 
-/** What the Flows page says of itself (lib/flows-place.ts): its workspace on All workspaces, the flow, and what is open. */
-export const FLOWS_PARAMS = { workspace: "workspace", flow: "flow", stage: "stage", ticket: "ticket" } as const;
-/** A version waiting on a person, named by a link from the Inbox. The page keeps it in the address. */
-const FLOW_PROPOSAL_PARAM = "proposal";
+/**
+ * What the Flows page says of itself (lib/flows-place.ts): its workspace on All workspaces, the flow, what is
+ * open, the version waiting on a person that is shown (a link from the Inbox names one), and `mode=edit`.
+ */
+export const FLOWS_PARAMS = { workspace: "workspace", flow: "flow", stage: "stage", ticket: "ticket", proposal: "proposal", mode: "mode" } as const;
 
 /** What Analytics says of itself (views/analytics/AnalyticsView.tsx, ReturnPage.tsx), beside its `lens`. */
 const ANALYTICS_PARAMS = ["workspace", "period", "from", "to", "role", "lens-flow", "lens-version"] as const;
@@ -85,7 +86,7 @@ function dropPageWords(params: URLSearchParams, before: ViewName | null, view: V
   if (before !== null && before !== view) {
     params.delete(LENS_PARAM);
     if (before === "analytics") for (const key of ANALYTICS_PARAMS) params.delete(key);
-    if (before === "flows") for (const key of [...Object.values(FLOWS_PARAMS), FLOW_PROPOSAL_PARAM]) params.delete(key);
+    if (before === "flows") for (const key of Object.values(FLOWS_PARAMS)) params.delete(key);
   }
   // The year in review's words mean nothing on another page, whichever page the address was on.
   if (view !== "analytics") {
