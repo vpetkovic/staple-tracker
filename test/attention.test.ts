@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ATTENTION_KINDS, attentionList, attentionText, dismissAttention, personRule, workspaceAttention } from "../src/core/attention.js";
+import { ATTENTION_KINDS, attentionList, attentionText, dismissAttention, personRule, sortAttention, workspaceAttention, type AttentionRow } from "../src/core/attention.js";
 import { rememberInstall } from "../src/core/hook-installation.js";
 import { assistStop } from "../src/core/hook-pairing.js";
 import { Hub } from "../src/core/hub.js";
@@ -627,6 +627,18 @@ describe("attentionList", () => {
     const broken = { slug: "gone", open: (): WorkspaceStore => { throw new Error("database is gone"); } };
     const list = attentionList([{ slug: "app", store: app.store }, broken]);
     expect(list.failed).toEqual([{ workspace: "gone", message: expect.stringContaining("database is gone") }]);
+  });
+});
+
+describe("two rows that came at the same time", () => {
+  const stopped = (id: string, ref: string | null, title: string) => ({ key: `box/run_stopped/${id}`, kind: "run_stopped", workspace: "box", ref, title, since: "2026-12-10T10:00:00.000Z", ageSeconds: 60 }) as AttentionRow;
+
+  it("are in the order of what a person sees of them, and not of the random ids in their keys", () => {
+    const sorted = (rows: AttentionRow[]) => [rows, [...rows].reverse()].map((listed) => sortAttention(listed).map(({ ref, title }) => ref ?? title));
+    for (const [first, second] of [["8c357da4", "27cc5ec2"], ["27cc5ec2", "8c357da4"]] as const) {
+      expect(sorted([stopped(first, "BOX-9", "Weekly cleanup"), stopped(second, "BOX-12", "Documentation pass")])).toEqual([["BOX-9", "BOX-12"], ["BOX-9", "BOX-12"]]);
+      expect(sorted([stopped(first, null, "Documentation pass"), stopped(second, null, "Weekly cleanup")])).toEqual([["Documentation pass", "Weekly cleanup"], ["Documentation pass", "Weekly cleanup"]]);
+    }
   });
 });
 

@@ -1074,7 +1074,7 @@ function workspaceAttentionInScope(
   return sortAttention(rows, options.position);
 }
 
-/** Kind order first; within a kind the longest waiting first. */
+/** Kind order first; within a kind the longest waiting first, and of two that came together the one with the lower ticket number. */
 export function sortAttention(rows: AttentionRow[], position: AttentionOptions["position"] = "first"): AttentionRow[] {
   const rank = (kind: AttentionKind) => kind !== "external_issue" ? KIND_RANK.get(kind)! :
     position === "last" ? ATTENTION_KINDS.length : position === "checks" ? KIND_RANK.get("pr_checks_failing")! + 0.5 : KIND_RANK.get(kind)!;
@@ -1085,6 +1085,9 @@ export function sortAttention(rows: AttentionRow[], position: AttentionOptions["
       rank(a.kind) - rank(b.kind) ||
       (since(a) === since(b) ? 0 : since(a) - since(b)) ||
       a.workspace.localeCompare(b.workspace) ||
+      // What a person can see of them. A key can hold a random id, so it settles only what these leave equal.
+      (a.ref ?? "").localeCompare(b.ref ?? "", "en", { numeric: true }) ||
+      a.title.localeCompare(b.title) ||
       a.key.localeCompare(b.key),
   );
 }
