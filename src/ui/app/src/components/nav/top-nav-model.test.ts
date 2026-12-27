@@ -1,55 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import { registerViewGate } from "@/lib/labs";
 import type { ViewName } from "@/lib/session";
-import type { RunEntry, RunTicket } from "@/lib/types";
 import {
   autopilotTabLabel,
-  currentRunRow,
   inboxRowMark,
   inboxTabLabel,
+  liveScopeWords,
   moreIsCurrent,
   moreSheetViews,
   openRunOnPlainClick,
   phoneTabs,
-  runSubRowAside,
-  runSubRowLabel,
-  runSubRows,
+  scopeIsPlace,
   tabBadgeText,
 } from "./top-nav-model";
-
-const ticket = (over: Partial<RunTicket>): RunTicket => ({
-  seq: 1,
-  issueId: "i-1",
-  identifier: "STA-1",
-  takenAt: "2026-11-26T12:00:00.000Z",
-  outcome: null,
-  reason: null,
-  attemptId: null,
-  recordedAt: null,
-  workspace: null,
-  speculative: null,
-  ...over,
-});
-
-/** A live run as the payload carries it, with only what the rail reads. */
-function run(id: string, over: { state?: "active" | "paused"; tickets?: RunTicket[]; wait?: boolean; stop?: boolean; issues?: RunEntry["issues"]; workspace?: string } = {}): RunEntry {
-  const decision = over.stop
-    ? { stop: true, reason: "budget", state: "stopped", detail: {}, message: "" }
-    : over.wait
-      ? { stop: false, wait: { reason: "waiting_on_others", detail: {}, message: "" } }
-      : { stop: false };
-  return {
-    workspace: over.workspace ?? "staple",
-    title: `Run ${id}`,
-    issues: over.issues ?? [],
-    run: { id, state: over.state ?? "active", tickets: over.tickets ?? [], scope: { kind: "queue" } },
-    decision,
-    facts: null,
-    driver: null,
-    goal: null,
-    instructionsChanged: [],
-  } as unknown as RunEntry;
-}
 
 describe("the Inbox row's mark", () => {
   it("shows what waits and a dot for what is new, and says both to a screen reader", () => {
@@ -62,58 +25,26 @@ describe("the Inbox row's mark", () => {
   });
 });
 
-describe("the Autopilot row and its live runs", () => {
-  it("lists up to four live runs, and folds a fifth and later into one 'n more'", () => {
-    const four = ["a", "b", "c", "d"].map((id) => run(id));
-    expect(runSubRows(four)).toEqual({ shown: four, more: 0 });
-    const six = ["a", "b", "c", "d", "e", "f"].map((id) => run(id));
-    const folded = runSubRows(six);
-    expect(folded.shown.map((entry) => entry.run.id)).toEqual(["a", "b", "c", "d"]);
-    expect(folded.more).toBe(2);
-    expect(runSubRows(six.slice(0, 5)).more).toBe(1);
+describe("a live scope's line", () => {
+  const scope = { workspaces: ["acme"], title: "Checkout", sentence: "Working on APP-12", target: "live-2" };
+
+  it("is named for what it is and what it is doing, led by its workspace on All workspaces", () => {
+    expect(liveScopeWords(scope, false)).toEqual(["Checkout", "Working on APP-12"]);
+    expect(liveScopeWords(scope, true)).toEqual(["acme", "Checkout", "Working on APP-12"]);
+    expect(liveScopeWords({ ...scope, workspaces: ["acme", "globex"] }, true)[0]).toBe("acme, globex");
   });
 
-  it("names the open ticket of a working run by its identifier now, else the one it was taken as", () => {
-    const renamed = run("a", {
-      tickets: [ticket({ seq: 1, issueId: "i-1", identifier: "STA-1", outcome: "done" }), ticket({ seq: 2, issueId: "i-2", identifier: "STA-2" })],
-      issues: [{ issueId: "i-2", identifier: "EXE-366", title: "t", status: "in_progress", category: "active", kind: "task" }],
-    });
-    expect(runSubRowAside(renamed)).toBe("EXE-366");
-    const plain = run("b", { tickets: [ticket({ issueId: "i-9", identifier: "STA-9" })] });
-    expect(runSubRowAside(plain)).toBe("STA-9");
-  });
-
-  it("says the state instead when the run is not working a ticket: paused, waiting, or nothing taken", () => {
-    expect(runSubRowAside(run("a", { state: "paused", tickets: [ticket({})] }))).toBe("Paused");
-    expect(runSubRowAside(run("b", { wait: true }))).toBe("Waiting on work others hold");
-    expect(runSubRowAside(run("c"))).toBe("Working");
-  });
-
-  it("is named for its title and state, its ticket when it has one, and its workspace on All workspaces", () => {
-    const working = run("a", { tickets: [ticket({ identifier: "STA-9" })], workspace: "exercises-api" });
-    expect(runSubRowLabel(working, false)).toBe("Run a, Working, STA-9");
-    expect(runSubRowLabel(working, true)).toBe("Run a, Working, STA-9, exercises-api");
-    expect(runSubRowLabel(run("b", { state: "paused" }), true)).toBe("Run b, Paused, staple");
-  });
-});
-
-describe("which run line is the page", () => {
-  const shown = ["live-1", "live-2"];
-
-  it("is the live run's own on that run", () => {
-    expect(currentRunRow("autopilot", "live-2", shown)).toBe("live-2");
-  });
-
-  it("is none on the run list, on a run not listed under Autopilot, and on another view", () => {
-    expect(currentRunRow("autopilot", null, shown)).toBeNull();
-    // An ended run, or a live one folded into "n more".
-    expect(currentRunRow("autopilot", "ended-1", shown)).toBeNull();
+  it("is the page only while its own run is open on Autopilot", () => {
+    expect(scopeIsPlace(scope, "autopilot", "live-2")).toBe(true);
+    expect(scopeIsPlace(scope, "autopilot", "live-1")).toBe(false);
     // A stale run on another view marks nothing.
-    expect(currentRunRow("tree", "live-1", shown)).toBeNull();
+    expect(scopeIsPlace(scope, "tree", "live-2")).toBe(false);
+    // The run list is the row's place, not the line of a scope several agents work, which leads there.
+    expect(scopeIsPlace({ target: null }, "autopilot", null)).toBe(false);
   });
 });
 
-describe("a run sub-row's click", () => {
+describe("a run link's click", () => {
   const click = (over: Partial<{ button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }> = {}) => ({
     button: 0,
     metaKey: false,

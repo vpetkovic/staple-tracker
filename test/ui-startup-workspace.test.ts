@@ -73,8 +73,8 @@ describe.skipIf(Boolean(reason))("startup workspace on fresh hub open", () => {
     await withContext(async (context) => {
       // First-ever fresh open with no history lands on All workspaces.
       const first = await openFresh(context);
-      await first.getByText("Alpha sprint item").waitFor();
-      await first.getByText("Beta release item").waitFor();
+      await first.getByRole("main").getByText("Alpha sprint item").waitFor();
+      await first.getByRole("main").getByText("Beta release item").waitFor();
       expect(await switcherName(first)).toBe("All workspaces");
       expect(urlParam(first, "ws")).toBeNull();
 
@@ -82,14 +82,14 @@ describe.skipIf(Boolean(reason))("startup workspace on fresh hub open", () => {
       await first.locator('[data-workspace-switcher="head"]').click();
       await first.locator('[data-workspace-option="alpha"]').click();
       await expect.poll(() => urlParam(first, "ws")).toBe("alpha");
-      await first.getByText("Alpha sprint item").waitFor();
+      await first.getByRole("main").getByText("Alpha sprint item").waitFor();
       await first.close();
 
       // Fresh open in a new tab lands directly on alpha without pushing an All-workspaces Back entry.
       const second = await openFresh(context);
       await expect.poll(() => urlParam(second, "ws")).toBe("alpha");
       expect(await switcherName(second)).toBe("alpha");
-      await second.getByText("Alpha sprint item").waitFor();
+      await second.getByRole("main").getByText("Alpha sprint item").waitFor();
       expect(await second.getByText("Beta release item").count()).toBe(0);
       expect(await second.evaluate(() => history.length)).toBe(2); // about:blank + landed page, no extra push
 
@@ -101,8 +101,8 @@ describe.skipIf(Boolean(reason))("startup workspace on fresh hub open", () => {
       await second.close();
 
       const third = await openFresh(context);
-      await third.getByText("Alpha sprint item").waitFor();
-      await third.getByText("Beta release item").waitFor();
+      await third.getByRole("main").getByText("Alpha sprint item").waitFor();
+      await third.getByRole("main").getByText("Beta release item").waitFor();
       expect(urlParam(third, "ws")).toBeNull();
       expect(await switcherName(third)).toBe("All workspaces");
     });
@@ -131,8 +131,8 @@ describe.skipIf(Boolean(reason))("startup workspace on fresh hub open", () => {
 
       // Fresh open now lands on All workspaces even though alpha was last used.
       const allTab = await openFresh(context);
-      await allTab.getByText("Alpha sprint item").waitFor();
-      await allTab.getByText("Beta release item").waitFor();
+      await allTab.getByRole("main").getByText("Alpha sprint item").waitFor();
+      await allTab.getByRole("main").getByText("Beta release item").waitFor();
       expect(urlParam(allTab, "ws")).toBeNull();
       expect(await switcherName(allTab)).toBe("All workspaces");
       await allTab.close();
@@ -146,7 +146,7 @@ describe.skipIf(Boolean(reason))("startup workspace on fresh hub open", () => {
       const betaTab = await openFresh(context);
       await expect.poll(() => urlParam(betaTab, "ws")).toBe("beta");
       expect(await switcherName(betaTab)).toBe("beta");
-      await betaTab.getByText("Beta release item").waitFor();
+      await betaTab.getByRole("main").getByText("Beta release item").waitFor();
       expect(await betaTab.getByText("Alpha sprint item").count()).toBe(0);
       await betaTab.close();
 
@@ -162,20 +162,20 @@ describe.skipIf(Boolean(reason))("startup workspace on fresh hub open", () => {
     await withContext(async (context) => {
       // Explicit All-workspaces URL wins over workspace:beta.
       const explicitAll = await openFresh(context, "&view=tasks");
-      await explicitAll.getByText("Alpha sprint item").waitFor();
-      await explicitAll.getByText("Beta release item").waitFor();
+      await explicitAll.getByRole("main").getByText("Alpha sprint item").waitFor();
+      await explicitAll.getByRole("main").getByText("Beta release item").waitFor();
       expect(urlParam(explicitAll, "ws")).toBeNull();
       await explicitAll.close();
 
       // Explicit workspace URL wins over workspace:beta (with or without `view`).
       const explicitAlpha = await openFresh(context, "&ws=alpha&view=tasks");
       await expect.poll(() => urlParam(explicitAlpha, "ws")).toBe("alpha");
-      await explicitAlpha.getByText("Alpha sprint item").waitFor();
+      await explicitAlpha.getByRole("main").getByText("Alpha sprint item").waitFor();
       await explicitAlpha.close();
 
       const bareAlpha = await openFresh(context, "&ws=alpha");
       await expect.poll(() => urlParam(bareAlpha, "ws")).toBe("alpha");
-      await bareAlpha.getByText("Alpha sprint item").waitFor();
+      await bareAlpha.getByRole("main").getByText("Alpha sprint item").waitFor();
       await bareAlpha.close();
 
       // Short ticket link with ws wins over workspace:beta.
@@ -187,8 +187,8 @@ describe.skipIf(Boolean(reason))("startup workspace on fresh hub open", () => {
       // Unregistered configured workspace falls back cleanly to All workspaces.
       updateConfig(home, { startupWorkspace: "workspace:removed-ws" });
       const fallback = await openFresh(context);
-      await fallback.getByText("Alpha sprint item").waitFor();
-      await fallback.getByText("Beta release item").waitFor();
+      await fallback.getByRole("main").getByText("Alpha sprint item").waitFor();
+      await fallback.getByRole("main").getByText("Beta release item").waitFor();
       expect(urlParam(fallback, "ws")).toBeNull();
       await fallback.locator("[data-nav-settings]").click();
       await fallback.locator('[data-settings-category="machine"]').click();

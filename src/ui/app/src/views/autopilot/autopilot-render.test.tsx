@@ -22,6 +22,7 @@ function render(over: Partial<AutopilotPageProps> & { wide?: boolean | null } = 
       entries={[]}
       selectedRunId={null}
       onSelectRun={never("onSelectRun")}
+      hrefFor={(target) => `/?view=autopilot&run=${target}`}
       onOpenTicket={never("onOpenTicket")}
       showWorkspace={false}
       loading={false}

@@ -333,6 +333,9 @@ describe("the rail", () => {
     expect(markup).toMatch(/<div class="[^"]*border-t border-sidebar-border\/70[^"]*"><ul role="list" data-nav-group="machine"/);
   });
 
+  const queueRow = (queue: QueueStatus) =>
+    /<button[^>]*data-nav-item="view:queue"[\s\S]*?<\/button>/.exec(inSession(<QueueStatusContext value={queue}><NavRail mode="full" /></QueueStatusContext>))![0];
+
   it("counts the chosen workspace's Inbox, every workspace's on All workspaces, nothing at 0", () => {
     const attention = waiting("aardvark", "aardvark", ...Array.from({ length: 120 }, () => "pinecone"));
     const inboxRow = (ws: string) => {
@@ -348,16 +351,26 @@ describe("the rail", () => {
   });
 
   it("says on Queue's row how much of the plan is ready, amber when none is, and nothing without a plan", () => {
-    const row = (queue: QueueStatus) =>
-      /<button[^>]*data-nav-item="view:queue"[\s\S]*?<\/button>/.exec(inSession(<QueueStatusContext value={queue}><NavRail mode="full" /></QueueStatusContext>))![0];
-    const next = { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" };
-    const ready = row({ mark: "8 ready", warn: false, next });
-    // The marks' register, dimmed with the rest while reconnecting. The next pick has no line of its own here.
+    const ready = queueRow({ mark: "8 ready", warn: false, next: null });
+    // The marks' register, dimmed with the rest while reconnecting.
     expect(ready).toMatch(/data-nav-queue-ready="true" data-nav-mark="true" class="ml-auto[^"]*text-label[^"]*">8 ready</);
     expect(ready).not.toContain("--status-task-todo");
-    expect(ready).not.toContain("APP-12");
-    expect(row({ mark: "none ready", warn: true, next: null })).toMatch(/data-nav-queue-ready[^>]*><span aria-hidden="true" class="size-1.5[^"]*--status-task-todo[^"]*"><\/span>none ready</);
-    expect(row(NO_QUEUE_STATUS)).not.toContain("data-nav-mark");
+    expect(queueRow({ mark: "none ready", warn: true, next: null })).toMatch(/data-nav-queue-ready[^>]*><span aria-hidden="true" class="size-1.5[^"]*--status-task-todo[^"]*"><\/span>none ready</);
+    expect(queueRow(NO_QUEUE_STATUS)).not.toContain("data-nav-mark");
+  });
+
+  it("says the next pick on a second line of Queue's row, and is one line without one", () => {
+    const next = { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" };
+    const row = queueRow({ mark: "8 ready", warn: false, next });
+    expect(row).toMatch(/data-nav-status="true"[^>]*>Next · Draw the form</);
+    expect(row).toContain('aria-label="Queue, 8 ready. Next: APP-12, Draw the form"');
+    expect(row).toContain('title="Next pick · APP-12 · First in the order"');
+    // Work an agent would take though the plan has none ready: the lead says so.
+    expect(queueRow({ mark: null, warn: false, next: { ...next, lead: "Next, not in the plan" } })).toContain('aria-label="Queue. Next, not in the plan: APP-12, Draw the form"');
+    // On All workspaces each has its own next pick, so there is none to say.
+    const plain = queueRow({ mark: "8 ready", warn: false, next: null });
+    expect(plain).not.toContain("data-nav-status");
+    expect(plain).toContain("h-8");
   });
 
   it("always lists Plan: with planning not set up, and on All workspaces", () => {

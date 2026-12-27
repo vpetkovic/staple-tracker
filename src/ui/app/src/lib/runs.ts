@@ -98,13 +98,13 @@ export function groupedRunIds(groups: readonly MilestoneRunGroup[]): Set<string>
   return new Set(groups.flatMap((group) => group.runs.map((run) => run.runId)));
 }
 
-/** One live item of the run list or the rail: a milestone group, or a scope's runs as before. */
+/** One live item of the run list: a milestone group, or a scope's runs as before. */
 export type LiveRunItem =
   | { kind: "group"; key: string; group: MilestoneRunGroup }
   | { kind: "runs"; key: string; workers: readonly [RunEntry, ...RunEntry[]] };
 
 /**
- * THE LIVE ITEMS, as the list's Running now and the rail's sub-rows show them: each milestone
+ * THE LIVE ITEMS, as the list's Running now shows them and the navigation counts them (`liveScopes`): each milestone
  * group once, newest first, then every live run no group holds, grouped by scope as before.
  * A run in a group never appears on its own as well.
  */

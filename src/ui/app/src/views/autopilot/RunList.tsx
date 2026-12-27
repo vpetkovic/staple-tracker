@@ -1,12 +1,13 @@
 /**
  * THE RUN LIST: the live runs under "Running now", the ended ones under "Earlier", newest
- * first in each. Parallel workers share a scope heading and keep individual run buttons.
+ * first in each. Parallel workers share a scope heading and keep individual run links.
  *
  * A milestone worked by several runs across workspaces (`/api/runs` `groups`) is ONE item in
  * Running now (`Milestone EXE-520 · api and fds · 3 runs`); its runs are not listed again on
  * their own. It opens the group (`run=group:<key>`, lib/run-link.ts).
  */
 import { RunStatePill } from "@/components/autopilot/RunParts";
+import { openRunOnPlainClick } from "@/components/nav/top-nav-model";
 import type { AuthError } from "@/lib/api";
 import { InitiativeControls, InitiativeHistory, InitiativeProgress } from "./Initiative";
 import { groupedRunIds, groupRuns, liveRunItems, useRuns, type LiveRunItem } from "@/lib/runs";
@@ -19,18 +20,18 @@ import { RunDot, WorkspacePill } from "./autopilot-parts";
 import { groupListLine, groupPill, groupTitle } from "./run-group-text";
 
 /** A milestone group as one item: its title, where it runs, its state. */
-function GroupItem({ group, current, onSelect, now }: { group: MilestoneRunGroup; current: boolean; onSelect: (target: string) => void; now: Date }) {
+function GroupItem({ group, current, hrefFor, onSelect, now }: { group: MilestoneRunGroup; current: boolean; hrefFor: (target: string) => string; onSelect: (target: string) => void; now: Date }) {
   const target = groupRunTarget(group.groupKey);
   const pill = groupPill(group, useRuns().live);
   const title = groupTitle(group);
   return (
     <li>
-      <button
-        type="button"
+      <a
+        href={hrefFor(target)}
         data-run-item={target}
         data-run-group-item={group.groupKey}
         aria-current={current ? "true" : undefined}
-        onClick={() => onSelect(target)}
+        onClick={(event) => openRunOnPlainClick(event, () => onSelect(target))}
         className="group/run focus-ring-inset grid w-full grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 border-b px-4 py-2.5 text-left hover:bg-surface-hover aria-[current=true]:bg-surface-selected"
       >
         <RunDot tone={pill.tone} pulse={pill.tone === "ok"} className="justify-self-center" />
@@ -42,7 +43,7 @@ function GroupItem({ group, current, onSelect, now }: { group: MilestoneRunGroup
         <span className="col-[2/-1] mt-[3px] flex min-w-0 items-center gap-2">
           <RunStatePill text={pill.text} tone={pill.tone} className="shrink" />
         </span>
-      </button>
+      </a>
     </li>
   );
 }
@@ -59,6 +60,7 @@ function RunItem({
   current,
   grouped,
   showWorkspace,
+  hrefFor,
   onSelect,
   now,
 }: {
@@ -66,6 +68,7 @@ function RunItem({
   current: boolean;
   grouped: boolean;
   showWorkspace: boolean;
+  hrefFor: (target: string) => string;
   onSelect: (runId: string) => void;
   now: Date;
 }) {
@@ -74,11 +77,11 @@ function RunItem({
   const title = grouped ? run.actor : runTitle(entry);
   return (
     <li>
-      <button
-        type="button"
+      <a
+        href={hrefFor(run.id)}
         data-run-item={run.id}
         aria-current={current ? "true" : undefined}
-        onClick={() => onSelect(run.id)}
+        onClick={(event) => openRunOnPlainClick(event, () => onSelect(run.id))}
         className="group/run focus-ring-inset grid w-full grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-0.5 border-b px-4 py-2.5 text-left hover:bg-surface-hover aria-[current=true]:bg-surface-selected"
       >
         <RunDot tone={pill.tone} pulse={isWorking(entry)} className="justify-self-center" />
@@ -104,7 +107,7 @@ function RunItem({
             ))}
           </span>
         </span>
-      </button>
+      </a>
     </li>
   );
 }
@@ -113,6 +116,8 @@ interface Shared {
   onAuthError?: (error: AuthError) => void;
   currentRunId: string | null;
   showWorkspace: boolean;
+  /** The address of a run or a group: each item is a real link, and a plain click is `onSelectRun`. */
+  hrefFor: (target: string) => string;
   onSelectRun: (runId: string) => void;
   now: Date;
 }
@@ -131,7 +136,7 @@ function Group({ label, items, ...rest }: { label: string; items: readonly LiveR
       <ul className="m-0 list-none p-0">
         {items.map((item) => {
           if (item.kind === "group") {
-            return <GroupItem key={item.key} group={item.group} current={rest.currentRunId === groupRunTarget(item.group.groupKey)} onSelect={rest.onSelectRun} now={rest.now} />;
+            return <GroupItem key={item.key} group={item.group} current={rest.currentRunId === groupRunTarget(item.group.groupKey)} hrefFor={rest.hrefFor} onSelect={rest.onSelectRun} now={rest.now} />;
           }
           const { key, workers } = item;
           const first = workers[0];
@@ -139,18 +144,19 @@ function Group({ label, items, ...rest }: { label: string; items: readonly LiveR
           const live = workers.filter((entry) => isLiveRun(entry.run));
           const scope = first.run.scope;
           const progress = first.scopeProgress;
-          const buttons = workers.map((entry) => (
+          const links = workers.map((entry) => (
             <RunItem
               key={`${entry.workspace}/${entry.run.id}`}
               entry={entry}
               grouped={grouped}
               current={entry.run.id === rest.currentRunId}
               showWorkspace={rest.showWorkspace}
+              hrefFor={rest.hrefFor}
               onSelect={rest.onSelectRun}
               now={rest.now}
             />
           ));
-          // Keep each worker's button mounted when a poll changes the group size.
+          // Keep each worker's link mounted when a poll changes the group size.
           return (
             <li key={key} role={grouped ? undefined : "none"}>
               {grouped ? (
@@ -165,7 +171,7 @@ function Group({ label, items, ...rest }: { label: string; items: readonly LiveR
                 </div>
               ) : null}
               <ul role={grouped ? "list" : "none"} aria-label={grouped ? runTitle(first) : undefined} className={cn("m-0 list-none p-0", grouped && "ml-4 border-l")}>
-                {buttons}
+                {links}
               </ul>
               {!grouped && progress ? <div className="px-4"><InitiativeProgress progress={progress} /></div> : null}
               {"issueId" in scope ? (
@@ -185,6 +191,7 @@ export function RunList({
   onAuthError,
   currentRunId,
   showWorkspace,
+  hrefFor,
   onSelectRun,
   now,
   groups = [],
@@ -197,7 +204,7 @@ export function RunList({
 } & Shared) {
   const live = entries.filter((entry) => isLiveRun(entry.run));
   const ended = entries.filter((entry) => !isLiveRun(entry.run));
-  const shared = { currentRunId, showWorkspace, onSelectRun, now, onAuthError };
+  const shared = { currentRunId, showWorkspace, hrefFor, onSelectRun, now, onAuthError };
   // A group's runs are its item; every other run is listed as before, an ended worker beside its live scope.
   const grouped = groupedRunIds(groups);
   const items = groupRuns([...live.filter((entry) => !grouped.has(entry.run.id)), ...ended]).groups

@@ -9,7 +9,7 @@ import type { ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 let connection: "live" | "reconnecting" = "live";
-// A live run's line is a link built from the page's address.
+// A live run is a link built from the page's address.
 vi.stubGlobal("window", { location: { href: "http://127.0.0.1/?view=tasks" } });
 vi.mock("@/lib/useStaple", async (original) => ({
   ...(await original<typeof import("@/lib/useStaple")>()),
@@ -148,12 +148,12 @@ describe("the full rail while reconnecting", () => {
     expect(nav).toContain(STALE_MARKS_CLASS.replaceAll("&", "&amp;"));
     // 80%: the dimmed marks keep at least 3:1 against the rail in both themes (nav-shared.tsx).
     expect(STALE_MARKS_CLASS).toBe("[&[data-stale]_[data-nav-mark]]:[filter:opacity(0.8)]");
-    // The marks: the Inbox count, "n live", the run's dot and aside, the project's count.
+    // The marks: the Inbox count, "n live", what the one run is doing, the project's count.
     const all = marks(markup);
     expect(all.some((m) => m.includes("tabular-nums") && !m.includes("data-nav-autopilot-live") && !m.includes("data-nav-project-count"))).toBe(true);
     expect(all.some((m) => m.includes("data-nav-autopilot-live"))).toBe(true);
     expect(all.some((m) => m.includes("data-nav-project-count"))).toBe(true);
-    expect(all.filter((m) => /size-3\.5|max-w-\[45%\]/.test(m))).toHaveLength(2);
+    expect(all.some((m) => m.includes("data-nav-status"))).toBe(true);
     // Rows are never marks: they stay clickable and at full strength.
     expect(RAIL_ROW_CLASS).not.toContain("data-nav-mark");
     expect(markup).not.toMatch(/<(button|a) [^>]* data-nav-mark="/);
