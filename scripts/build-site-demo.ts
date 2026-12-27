@@ -92,6 +92,7 @@ try {
               }
             }
           }
+          await capture('/api/flow-settings');
           // Include every fictional record, including the rows opened from Analytics.
           const records = session.store.listIssues({includeResolved: true});
           const refs = new Set(records.flatMap(issue => [issue.id, ...(issue.identifier ? [issue.identifier] : [])]));
