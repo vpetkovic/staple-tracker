@@ -391,6 +391,40 @@ describe("one item per group in the run list and the rail", () => {
     });
   });
 
+  describe("its panel, under the header", () => {
+    const waiting: RunDecision = { stop: false, wait: { reason: "waiting_on_others", detail: { rows: [{ identifier: "FDS-9" }] }, message: "" } };
+    const stopping: RunDecision = { stop: true, reason: "budget", state: "stopped", detail: {}, message: "" };
+    // Neither run holds a ticket.
+    const idle = { ...g, runs: g.runs.map((r) => ({ ...r, currentTicket: null })) };
+    const panel = (shown: MilestoneRunGroup, ...live: RunEntry[]) => {
+      const html = renderToStaticMarkup(
+        <RunsContext.Provider value={buildRunsState(live, () => {}, null, undefined, [shown])}>
+          <RunGroup group={shown} onBack={() => {}} now={NOW} />
+        </RunsContext.Provider>,
+      );
+      const section = /<section[^>]*data-group-working[\s\S]*?<\/section>/.exec(html)![0];
+      return { title: /<p[^>]*>[\s\S]*?<span>([^<]*)<\/span><\/p>/.exec(section)![1], label: /aria-label="([^"]*)"/.exec(section)![1], rows: [...section.matchAll(/data-group-idle="[^"]*">([^<]*)</g)].map((match) => match[1]) };
+    };
+    const on = (id: string, decision: RunDecision = { stop: false }, state: "active" | "paused" = "active") => entry({ decision, run: run({ id, state, scope: { kind: "milestone", issueId: "m-1", identifier: "EXE-520" } }) });
+
+    it("is titled with the header's state, and a run with no ticket says its own", () => {
+      expect(panel(idle, on(RUN_A, waiting), on(RUN_B, stopping))).toEqual({ title: "Waiting · 2 runs", label: "Waiting", rows: ["Waiting on FDS-9", "Stopping"] });
+      expect(panel(idle, on(RUN_A, { stop: false }, "paused"), on(RUN_B, { stop: false }, "paused"))).toEqual({ title: "Paused · 2 runs", label: "Paused", rows: ["Paused", "Paused"] });
+      expect(panel(idle, on(RUN_A, stopping), on(RUN_B, stopping)).title).toBe("Stopping · 2 runs");
+      expect(panel({ ...idle, runs: idle.runs.slice(0, 1) }, on(RUN_A, waiting))).toMatchObject({ title: "Waiting · 1 run", rows: ["Waiting on FDS-9"] });
+    });
+
+    it("is working while any run works, one between tickets picking the next", () => {
+      expect(panel(idle, on(RUN_A, waiting), on(RUN_B))).toEqual({ title: "Working now · 2 runs", label: "Working now", rows: ["Waiting on FDS-9", "Picking the next ticket"] });
+    });
+
+    it("says of a run that is not on the page only what the milestone does", () => {
+      expect(panel(idle, on(RUN_A, waiting))).toEqual({ title: "Working now · 2 runs", label: "Working now", rows: ["Waiting on FDS-9", "Picking the next ticket"] });
+      const paused = { ...idle, state: "paused" as const, runs: idle.runs.map((r) => ({ ...r, state: "paused" as const })) };
+      expect(panel(paused)).toEqual({ title: "Paused · 2 runs", label: "Paused", rows: ["Paused", "Paused"] });
+    });
+  });
+
   it("the list's Running now holds the group once and never its runs on their own", () => {
     const html = layout({ selectedRunId: standalone.run.id });
     const list = html.slice(html.indexOf("data-run-list"), html.indexOf("data-run-detail"));

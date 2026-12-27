@@ -143,8 +143,9 @@ workspace's queue, however many agents are on it, and "n live" counts scopes. A 
 works while any of its agents does; otherwise it waits, is paused or is stopping. A
 milestone shared across workspaces follows its runs the same way while the page holds
 every one of them; with some of them in a workspace the page does not read, it says what
-the milestone reports, working or paused. The Autopilot page's list item and header take
-the state from the same reading (`milestoneDoing`), so they and the rail never disagree. The dot is green while
+the milestone reports, working or paused. The Autopilot page's list item, header and
+panel of runs take the state from the same reading (`milestoneDoing`), so they and the
+rail never disagree, and a run in that panel with no ticket says its own state. The dot is green while
 any scope works or is stopping and amber while every one is held. The narrow rail's
 tooltips read the same words: "Autopilot · 4 live · 1 waiting, 3 working · Waiting on
 APP-3", "Queue · 8 ready · next: APP-12 Draw the form". The queue's numbers are one read
