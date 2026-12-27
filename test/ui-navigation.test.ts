@@ -434,7 +434,7 @@ describe("the rail in a short window", () => {
   it("stays where a person scrolled it while the data changes, even when the current line leaves the list", async () => {
     await withRuns(2, async ([first], store) => {
       const at = { search: `&view=autopilot&run=${first!.id}`, ready: (page: Page) => page.locator(`[data-nav-run="${first!.id}"][aria-current="true"]`).waitFor() };
-      await withPage({ viewport: { width: 1280, height: 440 } }, async (page) => {
+      await withPage({ viewport: { width: 1280, height: 260 } }, async (page) => {
         await page.waitForResponse((response) => response.url().includes("/api/poll"));
         await toFoot(page);
         const { scrolled } = await rail(page);
@@ -446,12 +446,16 @@ describe("the rail in a short window", () => {
         await expect.poll(async () => Number(await count.innerText()), { timeout: 10_000 }).toBe(before + 1);
         expect((await rail(page)).scrolled).toBe(scrolled);
         // The run on screen ends: its line goes, and Autopilot's row, out of sight above, is the place.
-        await page.locator("[data-nav-rail] > div").evaluate((column) => { column.scrollTop = 120; });
+        const put = await page.locator("[data-nav-rail] > div").evaluate((column) => {
+          column.scrollTop += column.querySelector('[data-nav-item="view:autopilot"]')!.getBoundingClientRect().bottom - column.getBoundingClientRect().top;
+          return column.scrollTop;
+        });
         first!.stop();
         await page.locator(`[data-nav-run="${first!.id}"]`).waitFor({ state: "detached" });
         const after = await rail(page);
         expect(after.current).toBe(false);
-        expect(after.scrolled).toBeGreaterThan(60);
+        // The column is one 28px line shorter, and moved by no more than that.
+        expect(after.scrolled).toBeGreaterThanOrEqual(put - 28);
       }, at);
     });
   }, 40_000);
