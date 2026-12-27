@@ -711,8 +711,8 @@ without that entry; `none: it was removed` for a retired one.
   (`view -> { flag, scope }`; `test/labs-view-gates.test.ts` checks each entry against
   the registry, which must give the flag the `ui` surface and the same scope). Such a
   view is listed on the rail, the More sheet and the palette while its experiment is on
-  in at least one workspace in scope, and never in the rail's fixed top zone or the
-  phone's tab bar. The top bar draws a dashed stage tag beside its name that opens its
+  in at least one workspace in scope, and is never one of the
+  phone's tabs. Any view but Inbox can be gated. The top bar draws a dashed stage tag beside its name that opens its
   Labs row. A link to it while it is off renders a locked state in place, never a
   redirect or a 404. On All workspaces, with the experiment on in some workspaces
   only, the view shows just those (`useGatedWorkspaces()`), and a slim line under the

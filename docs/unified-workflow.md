@@ -66,20 +66,22 @@ as `◇ Now` and the milestone as a bordered signpost chip.
 
 ## The rail
 
-The work part of the rail is **Tasks**, **Features** and **Milestones**.
+Turning it on moves nothing in the rail. *Inbox* leads, then the work, which is now
+**Tasks**, **Features** and **Milestones**, then *Autopilot*, *Queue* and *Flows*.
 
 - **Features** lists up to four features with work moving under it, newest activity
   first, each with its whole title and its percent done, then how many more there are.
   Work is moving when a task under the feature is in progress, in review or checked out,
   or something under it changed in the last seven days. A started feature that has gone
-  quiet stays on the Roadmap but leaves the rail. The phone's *More* sheet lists three.
-- **Graph** has no row: it is a lens of Tasks. **Plan** is Features.
+  quiet stays on the Roadmap but leaves the rail. The phone's *More* sheet starts with
+  three of them.
+- **Plan** is Features, in the same place. **Graph** has no row: it is a lens of Tasks.
 - **Projects** leave the rail. They stay a Filter on Tasks, Tasks can be grouped by
   Project, *Settings → Projects* creates and edits them, and *New project* is in the
   command palette.
 
-The narrow icon rail and the phone's More sheet follow the same three kinds. The
-command palette (`⌘K`) still finds the old names: *Plan*, *Graph*, *Horizons* and
+The narrow icon rail reads the same, and a phone's tabs are *Inbox*, *Tasks*, *Features*,
+*Milestones* and *More*. The command palette (`⌘K`) still finds the old names: *Plan*, *Graph*, *Horizons* and
 *Initiative* each find the place they became, and *Plan* and *Horizons* say what it was
 called (*was Horizons*).
 
