@@ -1495,10 +1495,17 @@ still follow the published version. Staple default is duplicated to be edited.
   every surface; only `restore`, a person's, brings the stage itself back.
 
 **Publishing** (`PublishDialog.tsx`) asks for a note, says what changed in words
-(`src/core/flow-changes.ts`) and in the stored form, and lists the active tickets on older versions with
-the stage each would keep. *Move all*, *Choose* or *Move none*; one whose stage is gone needs another
-before the button is live. `flows.offerBulkMove` decides which of them it starts at. The version and its
-tickets are one write: a ticket that went on since it was listed stops all of it.
+(`src/core/flow-changes.ts`) and in the stored form, and says what becomes of the active tickets on older
+versions or on no flow (`publish-moves.ts`):
+- *Move all* is a line. Tickets with no stage to keep, because it is gone or because they began before any
+  flow applied, are asked about once for each reason: *Put them at*. No stage is suggested.
+- *Choose* lists them, those that need an answer first, each with its version and, where it has none to
+  keep, its stage. The rest start at the new version. A line over the list counts what is still open.
+- *Move none* is a line.
+
+`flows.offerBulkMove` decides which of the three it starts at. The version and its tickets are one write: a
+ticket that went on since it was listed stops all of it. The footer is the two buttons, and whatever keeps
+Publish waiting is said in the body, which is the one thing that scrolls: over the whole screen on a phone.
 
 **Versions** is a sheet of the draft and every version. Two of them compare. *Restore* makes an older one
 the draft, and agents keep what they follow.
