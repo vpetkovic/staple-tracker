@@ -1378,11 +1378,15 @@ function companionsFor(db: DatabaseSync, conflict: ConflictRecord, unit: MarkedU
   return chosen === null ? { ...kept.local, ...described } : kept.local;
 }
 
-/** A decision about a mark decided its riders too: no record about one stays open. */
-function settleRiders(db: DatabaseSync, entity: string, entityId: string, field: string, at: string, actor: string | null, companions: Companions): void {
+/** A place can decide the status, and a mark its riders. The author's echo
+ * must find the same fields that closed locally and on the other devices. */
+function decidedFields(entity: string, field: string, value: unknown, companions: Companions): [string, unknown][] {
+  const fields: [string, unknown][] = [[field, value]];
+  if (entity === "issue" && field === TICKET_FLOW && typeof companions.status === "string") fields.push(["status", companions.status]);
   for (const { key, column } of unitMarkedBy(entity, field)?.riders ?? []) {
-    if (key in companions) settleOpenFor(db, entity, entityId, column, at, actor, companions[key]);
+    if (key in companions) fields.push([column, companions[key]]);
   }
+  return fields;
 }
 
 // ------------------------------------------- a snapshot re-read on this timeline
@@ -1884,10 +1888,7 @@ function decide(db: DatabaseSync, request: ResolveRequest): ResolveOutcome {
       resolution = { ...resolution, seq };
     }
 
-    close(db, conflict.id, at, actor, chosen);
-    settleOpenFor(db, conflict.entity, conflict.entityId, conflict.field, at, actor, chosen);
-    if (ticketFlow && status !== null) settleOpenFor(db, "issue", conflict.entityId, "status", at, actor, status);
-    settleRiders(db, conflict.entity, conflict.entityId, conflict.field, at, actor, companions);
+    settleOpenFor(db, conflict.entity, conflict.entityId, conflict.field, at, actor, chosen, companions, null);
     forgetClosedEntries(db);
     releaseWithheldEvents(db);
     const side = request.choice !== "custom" ? request.choice : sameValue(chosen, conflict.localValue) ? "local" : sameValue(chosen, conflict.remoteValue) ? "remote" : null;
@@ -1962,10 +1963,11 @@ function close(
   at: string,
   actor: string | null,
   value: unknown,
+  seq: number | null,
 ): void {
   db.prepare(
-    "UPDATE sync_conflicts SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ?",
-  ).run(at, actor, JSON.stringify(value ?? null), id);
+    "UPDATE sync_conflicts SET resolved_at = ?, resolved_by = ?, resolution = ?, decided_seq = ? WHERE id = ?",
+  ).run(at, actor, JSON.stringify(value ?? null), seq, id);
 }
 
 /**
@@ -2001,11 +2003,16 @@ function settleOpenFor(
   at: string,
   actor: string | null,
   value: unknown,
+  companions: Companions,
+  seq: number | null,
 ): void {
-  db.prepare(
-    `UPDATE sync_conflicts SET resolved_at = ?, resolved_by = ?, resolution = ?
+  const settle = db.prepare(
+    `UPDATE sync_conflicts SET resolved_at = ?, resolved_by = ?, resolution = ?, decided_seq = ?
       WHERE entity = ? AND entity_id = ? AND field = ? AND resolved_at IS NULL`,
-  ).run(at, actor, JSON.stringify(value ?? null), entity, entityId, field);
+  );
+  for (const [name, chosen] of decidedFields(entity, field, value, companions)) {
+    settle.run(at, actor, JSON.stringify(chosen ?? null), seq, entity, entityId, name);
+  }
 }
 
 /**
@@ -2089,17 +2096,10 @@ function freeIdentifier(
 /**
  * Apply a `conflict` operation: another device settled something.
  *
- * Idempotent, and deliberately narrow. It closes an OPEN record and applies the
- * chosen value; a record already closed to the same value is a re-delivery and a
- * no-op; a record already closed to a DIFFERENT value is left exactly as it is.
- *
- * That last case looks like a silent winner and is not one. Two devices
- * resolving the same conflict differently also emit two ordinary domain
- * operations for the field, and those meet each other in
- * {@link screenForConflicts} and produce a fresh conflict — with the same id on
- * both machines, because the id is symmetric. The live disagreement is therefore
- * on the record everywhere, identically, and what the historical row says about
- * which decision reached which machine first is history rather than state.
+ * A decision closes every open record for its field. Two devices can decide
+ * from different records, so each record closed must remember the decision's
+ * log position. A null position on a closed record means our own decision is
+ * still waiting to come back in the log.
  *
  * The conflict may be unknown here: a device that bootstrapped after the
  * disagreement never detected it. Recording a stranger's conflict from a
@@ -2156,12 +2156,13 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
      * arriving while this device's own is not in the log yet is earlier than it, and loses.
      */
     const decided = decidedSeq(db, op.entityId);
+    const resolvedAt = existing.resolvedAt;
     /**
      * Where this device's decision stands, the losing decision's own write (the domain operation
      * before it) may have opened a record against it here: the field is decided, so it closes
      * to the decision that stands, as the winning side's arrival closes it on the other device.
      */
-    const standing = (): false => {
+    const standing = (seq: number | null): false => {
       /**
        * Only the record whose remote side IS the losing decision's value — the one its own
        * resolving write opened here — and never for a whole list (the plan, a milestone's
@@ -2170,27 +2171,26 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
        * withheld there (`test/cloud-fleet-sweep.test.ts`, seed 163).
        */
       if (WHOLE[entity] !== field && field !== "order") {
-        const close = db.prepare("UPDATE sync_conflicts SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ?");
         for (const record of listConflicts(db)) {
           if (record.entity !== entity || record.entityId !== targetId || record.field !== field) continue;
           if (!sameValue(contestable(entity, field, record.remoteValue), contestable(entity, field, value))) continue;
-          close.run(existing.resolvedAt, existing.resolvedBy, JSON.stringify(existing.resolvedValue ?? null), record.id);
+          close(db, record.id, resolvedAt, existing.resolvedBy, existing.resolvedValue, seq);
         }
       }
       return false;
     };
     if (op.deviceId === localDevice(db)) {
-      if (decided === null || op.seq > decided) {
-        noteDecidedSeq(db, op.entityId, op.seq);
-        noteFlowDecided(db, entity, targetId, field, existing.resolvedAt, op.seq);
+      if (decided === null) {
+        // Only fill pending positions. Two decisions can share a timestamp.
+        const note = db.prepare(`UPDATE sync_conflicts SET decided_seq = ?
+          WHERE entity = ? AND entity_id = ? AND field = ? AND resolved_at = ? AND decided_seq IS NULL`);
+        for (const [name] of decidedFields(entity, field, value, payload)) note.run(op.seq, entity, targetId, name, resolvedAt);
       }
-      return standing();
+      return standing(decided ?? op.seq);
     }
-    if (decided === null || op.seq <= decided) return standing();
-    noteDecidedSeq(db, op.entityId, op.seq);
-    if (sameValue(existing.resolvedValue, value)) return false;
-  } else if (existing !== null) {
-    noteDecidedSeq(db, op.entityId, op.seq);
+    if (decided === null || op.seq <= decided) return standing(decided);
+    // Even an identical choice is a new decision. An intervening decision
+    // from another record may have changed the field since this one closed.
   }
 
   const current = readField(db, entity, targetId, field);
@@ -2225,15 +2225,12 @@ export function applyConflictOperation(db: DatabaseSync, op: RemoteOperation): b
     });
   }
 
-  if (existing !== null) close(db, op.entityId, at, resolvedBy, value);
+  if (existing !== null) close(db, op.entityId, at, resolvedBy, value, op.seq);
   /**
    * And any record this device opened about the same field, whose id the
    * deciding device could not have named — see {@link settleOpenFor}.
    */
-  settleOpenFor(db, entity, targetId, field, at, resolvedBy, value);
-  settleRiders(db, entity, targetId, field, at, resolvedBy, companions);
-  if (flowStatus !== null) settleOpenFor(db, "issue", targetId, "status", at, resolvedBy, flowStatus);
-  noteFlowDecided(db, entity, targetId, field, at, op.seq);
+  settleOpenFor(db, entity, targetId, field, at, resolvedBy, value, companions, op.seq);
   forgetClosedEntries(db);
   releaseWithheldEvents(db);
   return true;
@@ -2263,10 +2260,6 @@ function localDevice(db: DatabaseSync): string | null {
 function decidedSeq(db: DatabaseSync, id: string): number | null {
   const row = db.prepare("SELECT decided_seq FROM sync_conflicts WHERE id = ?").get(id) as { decided_seq: number | null } | undefined;
   return row?.decided_seq ?? null;
-}
-
-function noteDecidedSeq(db: DatabaseSync, id: string, seq: number): void {
-  db.prepare("UPDATE sync_conflicts SET decided_seq = ? WHERE id = ?").run(seq, id);
 }
 
 /**
@@ -2420,17 +2413,4 @@ function landWithheldStatus(db: DatabaseSync, op: RemoteOperation, withheld: Wit
   const screened = screenForConflicts(db, withheld.op, localDeviceId);
   if (screened !== null) applyToDatabase(db, screened);
   if (localDeviceId !== null) reemitEvents(db, withheld.op, { status: null, exists: true }, localDeviceId);
-}
-
-/**
- * Where a decision about flows landed in the log, on every record it closed: the ones it was not
- * named in, and with a ticket's place, its status records. A decision made elsewhere from one of
- * those, landing later, then replaces it here as it does on a device that never held the record
- * ({@link applyConflictOperation}).
- */
-function noteFlowDecided(db: DatabaseSync, entity: string, entityId: string, field: string, resolvedAt: string | null, seq: number): void {
-  const place = entity === "issue" && field === TICKET_FLOW;
-  if (!place && !isFlowEntity(entity)) return;
-  db.prepare("UPDATE sync_conflicts SET decided_seq = ? WHERE entity = ? AND entity_id = ? AND field IN (?, ?) AND resolved_at = ?")
-    .run(seq, entity, entityId, field, place ? "status" : field, resolvedAt);
 }
