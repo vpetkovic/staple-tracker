@@ -113,7 +113,7 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple update <ref> --paths p1,p2` | Replace the list for [overlap checks](#file-overlaps). Pass `--paths ""` to clear it. |
 | `staple new <title> --found-in R [--blocks [S]]` | File a review finding. `--found-in R` records the ticket it was found in: `staple show` lists it under that ticket's findings and names R as its found-in ticket. `--blocks` also makes it a blocker of R, in the same write; `--blocks S` blocks S instead (an identifier such as `APP-1`), which must be R's parent, an ancestor or its milestone. A finding is a blocker while it blocks one of those, and a follow-up otherwise. Blocking a finished ticket is refused, naming the open parent or milestone to block instead. |
 | `staple ls` | List open tickets. `--status s1,s2`, `--kind k`, `--assignee A`, `-q text`; `--all` includes finished ones. `--voided` lists the [voided](#void-a-mistake) ones instead. |
-| `staple show <ref> [--comments-before N] [--retracted]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). `--retracted` also lists what was retracted on the ticket, [comments](#retract-a-mistaken-comment) and [documents](#take-a-document-back), with who, when and why (`retracted` in `--json`); it works whether or not the experiment is on. |
+| `staple show <ref> [--comments-before N] [--records-before N] [--retracted]` | Shows the newest 20 comments in chronological order. For an earlier page, pass the number of older comments printed by the previous page (`commentPage.before` in JSON). Stop at zero or when `commentPage` is absent. The page also reports `commentPage.total`. Ticket details include status, claim, time, parents, blockers, findings, comments, documents and files. A scaffolded ticket prints `from I-STA-n · row K`, an idea or its epic `sparked by` its ticket, and a ticket the ideas it `sparked:` (`scaffoldedFrom`, `sparkedBy`, `sparked` in `--json`). A parent also lists the pull requests of its whole subtree, each with the tickets it is linked on and any failing or pending checks (`subtreePullRequests` in `--json`). `--retracted` also lists the [comments](#retract-a-mistaken-comment) and [documents](#take-a-document-back) retracted on the ticket, with who, when and why (`retracted.comments` and `retracted.documents` in `--json`); it works whether or not the experiment is on. |
 | `staple tree [ref]` | Tickets as a tree under their epics. `--voided` shows the voided ones instead. |
 | `staple board` | A kanban board in the terminal. `--voided` as for `tree`. |
 | `staple inbox` | What is ready to take, what waits on a person, and what is blocked, in pickup order. `--hub` covers every workspace. `--voided` lists what was voided instead. |
@@ -124,12 +124,16 @@ Guides: [How an agent works a ticket](working-a-ticket.md),
 | `staple done <ref> [-m text] [--behind-reason <why>]` | Finish it. Explain why if [still behind a source](#verify-consumers). `cancel` drops it. |
 | `staple release <ref>` | Give the claim back; the ticket returns to `todo`. |
 | `staple status <ref> <status>` | Move a ticket to any status the rules allow. |
-| `staple criteria <ref>` | Edit a ticket's acceptance criteria instead of recreating it. `--set "a;b"` replaces them, `--clear` empties them, `--rm 2,3` removes by position and `--add "c"` appends (repeatable). With no flag it lists them, numbered. A milestone criterion's met or unmet mark follows its words; the output names any mark the change cleared. |
+| `staple criteria <ref>` | Edit a ticket's acceptance criteria instead of recreating it. `--set "a;b"` replaces them, `--clear` empties them, `--rm 2,3` removes by position and `--add "c"` appends (repeatable). With no flag it lists them, numbered. A criterion's met or unmet mark follows its words; the output names any mark the change cleared. |
+| `staple criteria <ref> --mark N met` | Judge criterion `N`: `met`, `unmet` or `unknown`, with `--evidence` (repeatable) and a note (`-m`). See [Mark each criterion](working-a-ticket.md#mark-each-criterion). |
 | `staple move <ref> --parent R` | Move a ticket, with everything under it, under another parent; `--none` makes it top-level. A loop, the depth cap, an idea and the tree of a pending gate are refused. Both parents re-derive their status, and a child made to block its parent until done now blocks the new one. |
 | `staple void <ref> [--reason R --person]` | Take a ticket, epic or idea that should never have existed, with everything under it, out of what agents read ([Void a mistake](#void-a-mistake)). Without `--person` it prints what it would take and what refuses it, writes nothing and exits 2. Part of the [Labs experiment](configuration.md#labs-experiments) `retraction`. |
 | `staple void restore <ref> --person` | Bring a voided record back as it was, with everything voided with it, and say what could not come back. |
 | `staple branch <ref> [<name>] [--base <sha>]` | The branch a ticket is worked on, its base commit and every pull request linked to it, each with its state (draft, open, merged or closed) and checks. With `<name>` it records the branch; record it at checkout. A changed branch drops the old base unless `--base` comes with it; `--clear` forgets the field. While the field is empty, an existing `Branch pointer: ... branch <name>, base <sha>` comment answers. `--discover` looks for the pull requests whose head is the branch in the GitHub repositories mapped to the workspace, through the local `gh`, and links them; the web UI's poll does the same every two minutes. A merged pull request never finishes the ticket: the output suggests `staple done` instead. See [Provider integrations](integrations.md#pull-requests-for-a-tickets-branch). |
 | `staple checkpoint <ref> [--done T] [--next T] [--files T] [--branch NAME]` | The handoff in one call. It replaces the ticket's worklog with one new revision whose whole body is `## Done`, `## Next` and `## Files touched`, in that order, and with `--branch` records the branch as `staple branch <ref> <name>` does, in the same write. A second checkpoint replaces the first; the earlier one stays in `staple doc <ref> worklog --revisions`. An omitted section is written as its heading with nothing under it, so a thin handoff shows; write "none" for a section with nothing to report. One section may be `-` to read it from stdin. A blank `--branch` is refused (exit 2). |
+| `staple flow review <ref> --verdict pass\|changes --reviewer <id> --findings N [-m text]` | Record a review of the ticket's work. Anyone may, not only its holder. It prints the review's id, which the answers to its findings name. See [Reviews, checks and findings](#reviews-checks-and-findings). |
+| `staple flow evidence <ref> --command <text> --exit N --summary <text>` | Record a check that was run and what it returned. |
+| `staple flow finding <ref> --review <id> --n K --disposition <answer> [--ticket <ref>] [-m text]` | Record how finding `K` of that review was answered: `fix-here`, `blocker`, `follow-up`, `independent` or `note-only`. The middle three may name the ticket it was filed as. |
 | `staple comment <ref> <text>` | Add a comment. |
 | `staple comment retract <comment-id> --reason <text> [--person]` | [Retract a mistaken comment](#retract-a-mistaken-comment) (experiment). |
 | `staple comment restore <comment-id> --person` | Bring a retracted comment back (experiment). |
@@ -160,49 +164,81 @@ staple start APP-3 --steal-if-stale 30m        # take over a silent claim
 staple release APP-3 --if-stale 2h             # or just free it
 ```
 
-### Void a mistake
-
-Cancelling a ticket says you decided against the work, and that stays useful to the next
-reader. Voiding says the ticket was a mistake: scaffolded twice, filed in the wrong place,
-an idea nobody had. Turn the experiment on first
-(`staple labs on retraction --person`), then look before you confirm:
+### Reviews, checks and findings
 
 ```bash
-staple void APP-12                                       # what it would take; nothing written, exit 2
-staple void APP-12 --reason "scaffolded twice" --person  # void it and everything under it
-staple void restore APP-12 --person                      # bring all of it back
+staple flow evidence APP-12 --command "npm test" --exit 0 --summary "214 passed"
+staple flow review APP-12 --verdict changes --reviewer security --findings 1 -m "The export drops rows"
+staple flow finding APP-12 --review 5b1f0c9e --n 1 --disposition fix-here -m "Fixed in 3f2a1bc"
 ```
 
-- **What it does.** The ticket and everything under it move to your workspace's cancelled
-  status; an idea keeps its status, which never moves. All of it says who voided it, when
-  and why. Dependencies, queue entries, milestone memberships, the evidence that cites it,
-  plan links, idea blockers, horizons and cross-workspace links are taken out, and kept for
-  a restore.
-- **What refuses it.** Anything in it that is claimed, leased, started, done, behind a
-  review gate, on a branch, linked to an external issue or pull request, part of a typed
-  dependency, depended on by another workspace, held by a live run or with an open attempt.
-  Every reason is named. Cancel work somebody started. Horizons and milestones are never voided.
-- **After it.** Lists, searches, the queue, other tickets' context, inherited instructions,
-  milestones, the plan, runs, forecasts, analytics and the event feed leave it out, on every
-  surface, and `--all` does not bring it back. Nothing can be written to it, by anyone, until it is restored. Whoever still
-  holds it can only release it. `staple show` still reads it by its number and leads with the
-  void. Its parent no longer counts it.
-- **Finding it again.** `staple ls --voided` lists what was voided, with who, when and why.
-  `tree`, `board`, `inbox` and `idea ls` take `--voided` too, `list_tasks` and `list_ideas` take
-  `voided` over MCP, and Tasks and Plan in the web UI have **Show voided**. It works whether or not the experiment is on.
-- **Restoring.** Restore the record that was voided, not one under it. Each ticket returns to
-  the status it had, and everything taken out goes back where both ends still exist. What
-  cannot come back is listed. A task whose idea's [scaffold was undone](plan.md#undo-a-scaffold)
-  since is refused: scaffold the idea again.
-- **Who.** You, with `--person`, recorded under your `humanName`. An agent runs the preview
-  and tells you.
+A finding names its review by id, or by the first 8 characters or more. `--n` counts that review's
+findings from 1. `--ticket` names the ticket made for the finding, never the ticket it was found in.
+A record is never changed: to answer a finding differently, record it again. Each text holds up to
+4,000 characters; attach longer output as a file.
 
-`--expect <fingerprint>` (from the preview's `--json`) refuses with `revision_conflict` if
-anything it would take changed since. Turning the experiment off hides the command and the
-buttons; what is voided stays voided, hidden and protected. If another device claimed a ticket
-while yours voided it, both stand until you decide: the ticket stays in sight,
-`staple doctor` names it, and no agent is handed it. Once you decide for the void, release
-the claim (`staple release APP-12`) and it leaves every list.
+`staple show <ref>` lists the newest 20 records, under `flowRecords` with `--json`. When there are
+older ones, `flowRecords.page` holds the total and how many come before; pass that number to
+`--records-before` for the previous page. A ticket without any shows nothing. Records sync like
+comments do.
+
+Each record is stamped with who wrote it, as far as its environment says:
+
+- `session`: the agent session, from the variable Claude Code, Codex, Gemini CLI or Antigravity sets
+  for the commands it runs, with its `provider` and `model` where they are known. For Codex it is the
+  session a thread shares with its sub-agents.
+- `process`: the agent program the command or MCP server runs under. It stays the same when the
+  session id changes, as it does after `/clear` in Claude Code. It is not read on Windows, where
+  no review counts as independent for want of it.
+
+Both are hashed, and both are null where nothing is found. A sub-agent shares its parent's session
+and program, so its review carries the same stamp as the work and is no independent review.
+
+Two writers are the same when either part matches, and apart only when both parts are known and
+differ. Codex is the exception, because one Codex program can serve several threads and gives each
+root thread a session its sub-agents share (`sharedSession`). Between two such sessions the session
+alone decides, so two root threads in one program are apart.
+
+The stamp is what the agent's own environment reports. It catches an agent taking its own review for
+someone else's by accident. It is not proof of who wrote a record: anyone who can set a variable can
+change it.
+
+Codex starts MCP servers without its session variables, so a record made through its MCP server has
+no `session`, and a review recorded that way cannot count as independent. Record it from Codex's
+shell with `staple flow review`, which has them. `env_vars = ["CODEX_SESSION_ID"]` under
+`[mcp_servers.staple]` in Codex's configuration forwards the variable only where Codex itself was
+started with it.
+
+A `review: ...` comment still counts as a review for [autopilot runs](runs.md), and so does a
+recorded one. A [retracted](#retract-a-mistaken-comment) comment does not. Records on a
+[voided](#void-a-mistake) ticket leave the event feed with it, no more can be added, and a finding
+filed as a ticket that was voided since no longer names it.
+
+### Retract a mistaken comment
+
+Part of the [Retract mistaken output](configuration.md#labs-experiments) experiment. While it is
+off, both commands refuse with `feature_off` (exit 22); what was already retracted stays hidden.
+
+`staple comment retract <comment-id> --reason "why"` takes a wrong comment out of what agents
+read: `show`, search, the event feed, the autopilot's review check, the branch a comment names,
+analytics. The history keeps it. `staple show <ref>` prints each comment's id while the experiment is on, and
+`--json` always has it.
+
+- An agent retracts its own comment, on a ticket it holds. Anything else is refused (exit 2)
+  without `--person`, which records the retraction under your `humanName`. Nobody holds an
+  idea, so a comment on one is always a person's to retract.
+- A comment that records a gate approval or a send-back is refused, for a person too: hiding
+  the words would leave the decision standing. Decide the gate again instead.
+- On a ticket that has been through a gate, a comment posted without a retry key may record a
+  decision from before Staple marked them. An agent is refused, and `--person` prints a warning
+  that the decision stands, then retracts it.
+- `staple show <ref> --retracted` lists what was retracted: who, when and why.
+- `staple comment restore <comment-id> --person` brings a comment back as it was. Only a person
+  can.
+
+A retracted comment still counts as activity: the ticket's measured work, its running clock and
+the last sign of life from whoever holds it do not change. It syncs like any other edit, so it is hidden, and can
+be restored, on every device.
 
 ### Take a document back
 
@@ -306,31 +342,49 @@ instants.
 `--json` prints the same preview or result. Cross-workspace links live in this computer's hub and are
 removed after the write; one that could not be is a warning.
 
-### Retract a mistaken comment
+### Void a mistake
 
-Part of the [Retract mistaken output](configuration.md#labs-experiments) experiment. While it is
-off, both commands refuse with `feature_off` (exit 22); what was already retracted stays hidden.
+Cancelling a ticket says you decided against the work, and that stays useful to the next
+reader. Voiding says the ticket was a mistake: scaffolded twice, filed in the wrong place,
+an idea nobody had. Turn the experiment on first
+(`staple labs on retraction --person`), then look before you confirm:
 
-`staple comment retract <comment-id> --reason "why"` takes a wrong comment out of what agents
-read: `show`, search, the event feed, the autopilot's review check, the branch a comment names,
-analytics. The history keeps it. `staple show <ref>` prints each comment's id while the experiment is on, and
-`--json` always has it.
+```bash
+staple void APP-12                                       # what it would take; nothing written, exit 2
+staple void APP-12 --reason "scaffolded twice" --person  # void it and everything under it
+staple void restore APP-12 --person                      # bring all of it back
+```
 
-- An agent retracts its own comment, on a ticket it holds. Anything else is refused (exit 2)
-  without `--person`, which records the retraction under your `humanName`. Nobody holds an
-  idea, so a comment on one is always a person's to retract.
-- A comment that records a gate approval or a send-back is refused, for a person too: hiding
-  the words would leave the decision standing. Decide the gate again instead.
-- On a ticket that has been through a gate, a comment posted without a retry key may record a
-  decision from before Staple marked them. An agent is refused, and `--person` prints a warning
-  that the decision stands, then retracts it.
-- `staple show <ref> --retracted` lists what was retracted: who, when and why.
-- `staple comment restore <comment-id> --person` brings a comment back as it was. Only a person
-  can.
+- **What it does.** The ticket and everything under it move to your workspace's cancelled
+  status; an idea keeps its status, which never moves. All of it says who voided it, when
+  and why. Dependencies, queue entries, milestone memberships, the evidence that cites it,
+  plan links, idea blockers, horizons and cross-workspace links are taken out, and kept for
+  a restore.
+- **What refuses it.** Anything in it that is claimed, leased, started, done, behind a
+  review gate, on a branch, linked to an external issue or pull request, part of a typed
+  dependency, depended on by another workspace, held by a live run or with an open attempt.
+  Every reason is named. Cancel work somebody started. Horizons and milestones are never voided.
+- **After it.** Lists, searches, the queue, other tickets' context, inherited instructions,
+  milestones, the plan, runs, forecasts, analytics and the event feed leave it out, on every
+  surface, and `--all` does not bring it back. Nothing can be written to it, by anyone, until it is restored. Whoever still
+  holds it can only release it. `staple show` still reads it by its number and leads with the
+  void. Its parent no longer counts it.
+- **Finding it again.** `staple ls --voided` lists what was voided, with who, when and why.
+  `tree`, `board`, `inbox` and `idea ls` take `--voided` too, `list_tasks` and `list_ideas` take
+  `voided` over MCP, and Tasks and Plan in the web UI have **Show voided**. It works whether or not the experiment is on.
+- **Restoring.** Restore the record that was voided, not one under it. Each ticket returns to
+  the status it had, and everything taken out goes back where both ends still exist. What
+  cannot come back is listed. A task whose idea's [scaffold was undone](plan.md#undo-a-scaffold)
+  since is refused: scaffold the idea again.
+- **Who.** You, with `--person`, recorded under your `humanName`. An agent runs the preview
+  and tells you.
 
-A retracted comment still counts as activity: the ticket's measured work, its running clock and
-the last sign of life from whoever holds it do not change. It syncs like any other edit, so it is hidden, and can
-be restored, on every device.
+`--expect <fingerprint>` (from the preview's `--json`) refuses with `revision_conflict` if
+anything it would take changed since. Turning the experiment off hides the command and the
+buttons; what is voided stays voided, hidden and protected. If another device claimed a ticket
+while yours voided it, both stand until you decide: the ticket stays in sight,
+`staple doctor` names it, and no agent is handed it. Once you decide for the void, release
+the claim (`staple release APP-12`) and it leaves every list.
 
 ## Planning
 
@@ -610,6 +664,140 @@ import and title or brief edits do not.
 | `staple idea reset-baseline <ref> --person` | The current planned window becomes the baseline. |
 | `staple horizon new <name> --person` | Add a horizon; `--date D` makes it a release line. `set`, `mv --before H\|--end` and `rm` likewise need `--person`. |
 | `staple horizon set <ref> --run work\|goal\|epic\|none --goal TEXT --person` | The horizon's run setting: how far agents take it (until its work is done, until its goal is met, stop for review after each epic) and its goal, one `--goal` per criterion (`--no-goal` clears them). Agents read it with every ticket of the horizon; nothing runs from it. |
+
+### Agent flows
+
+A flow is the process an agent follows on a ticket. A ticket follows the nearest published
+one: its own, its parents' (nearest first), its milestone's, its task type's, the
+workspace's, else Staple's own, which describes how Staple works without one. Milestones,
+horizons and ideas follow none.
+
+| Command | What it does |
+|---|---|
+| `staple flow list [--all]` | Every flow: where it applies, its published version, its draft and waiting proposals. `--all` adds removed ones. |
+| `staple flow show <flow\|ticket>` | A flow and its `revision`, or the flow a ticket follows, the ones a nearer flow hides, and any setting that names a flow with nothing to follow. For a claimed ticket, also its stage, its round of the cap and its history. A ticket's reference wins over a flow's name. `--stored` prints the text to edit, `--stored --draft` the draft's. |
+| `staple flow gates <ticket>` | What a claimed ticket needs to leave the stage it is in. See [The gates of a stage](#the-gates-of-a-stage). |
+| `staple flow record <ticket> <outcome> [-m <note>]` | Record what came of the stage a ticket is in, and take it on. `--person` at a stage that waits on one, with `--allow-round` to send a ticket back past its round cap. See [Leave a stage](#leave-a-stage). |
+| `staple flow allow-round <ticket> [-m <note>] --person` | One more round for a ticket at its flow's round cap. |
+| `staple flow versions <flow>` / `diff <flow> [<from> [<to>]]` | What was published, by whom and why; a line diff of two versions, `current`, `draft` or a proposal. |
+| `staple flow moves <flow> [--proposal <id>] [--scope W]` | The active tickets publishing the draft could move to the new version, and the stage each would keep. With no draft, those the published version could take. |
+| `staple flow duplicate <flow> [--name N]` | Copy a flow into a new draft. `staple-default` is protected, and this is how to start from it. The copy applies nowhere until it is published. |
+| `staple flow draft <flow> --put <file\|-> --base <revision>` / `discard` | Save the one draft, or drop it. Nobody follows a draft. A stale `--base` is refused with `revision_conflict` (exit 7), and an agent cannot replace a person's draft or another agent's. |
+| `staple flow propose <flow> --put <file\|-> -m <why>` | Suggest a version. Any number wait beside the draft. `--base-version` names the version it changes, when that is not the published one. |
+| `staple flow publish <flow> --base <revision> -m <what changed> --person` | Make the draft, or `--proposal <id>`, the version tickets follow. A version never changes once published. Refused while the flow has problems, or when a newer version came first. `--scope` says where it applies, as `scope` does. `--move <ref[@N][=stage]>`, repeated, takes active tickets along: the version is published and every ticket moved, or nothing is. Without `@N` a ticket is taken as it stands, since this one command is preview and confirm at once. |
+| `staple flow move <ref[@N]> --to-version V [--stage S] [--flow F] --person` | Move one active ticket to a newer version, of the flow that applies to it now, else of the one it is on. `--flow` says which. |
+| `staple flow restore <flow> <version>` / `adopt <flow> <proposal> --base <revision> --person` | Put an older version or a proposal in the draft. `--replace` drops the draft there. |
+| `staple flow dismiss <flow> <proposal> [-m <why>] --person` | Turn a proposal down. |
+| `staple flow scope <flow> <ref\|kind:TYPE\|workspace\|none> --person` | Where a published flow applies. `--replace` takes the place of the flow already there. |
+| `staple flow remove <flow> --person` | Nothing follows it any more. Its versions stay. |
+
+Its first start puts a ticket on its flow, whether a claim or a status in the active or review
+category starts it: it is pinned to the version in effect and begins at that version's first stage. A
+ticket that follows Staple's own flow is on none and reads as it always did. So does one that was
+ever started before a flow applied, through any release, reopening or new claim, until a person
+moves it.
+
+Publishing changes nothing for a ticket on an older version, and neither does a new parent, another
+task type, a release, a steal, a block or a reopen: it keeps its version, stage and round. Each
+claim and release, and each status written past the flow, is a line of its history. When another flow applies
+to it now, the answer of the write and every later read carry `flowChanged`. A write that brings
+another flow to many, by moving a parent (`flowChangedBelow`) or changing where a flow applies, names
+the first 50 and says how many there are.
+
+A move keeps the ticket's stage where the new version has one of that id, and otherwise needs a
+stage named. `@N` is the number `moves` printed: a ticket that moved since is refused with
+`revision_conflict` (exit 7). Whoever held the ticket as it was moved reads `flowMoved` on it until
+they go on from there or their claim ends. A finished ticket keeps the version it was finished under.
+
+#### The gates of a stage
+
+`staple flow gates APP-12` asks each gate of the stage and answers `met`, `missing` or
+`unverifiable`, with what to do about it. Only `met` opens a gate. With `--json`, each also has the
+`facts` it was judged from. MCP `check_flow_gate` carries the same under `stage`.
+
+| Gate | Met when |
+|---|---|
+| `worklog-current` | Whoever holds the ticket wrote its worklog since claiming it, with Done, Next and Files touched. Every stage an agent works has this gate. |
+| `branch-set`, `plan-present` | The ticket names its branch; it has a `plan` document. |
+| `check-evidence` | The newest check recorded in this stage and round exited 0. At a stage that names a command, only a run recorded with exactly that command counts, spacing aside. The agent recorded it: Staple did not run it. |
+| `review-recorded` | A review was recorded since the ticket came to the stage. A `review: ...` comment counts. |
+| `independent-review` | Each reviewer the stage asks for has recorded a review, under `--reviewer <its id or name>`, from a [session](#reviews-checks-and-findings) that never built or checked it, in any round, or from another provider where the stage says so. A reviewer who sent the work back may review it again. Which reviewers is fixed when the ticket enters the stage. |
+| `findings-classified` | Every finding a review counted has an answer, and a `blocker` names a ticket that blocks this one. |
+| `pr-linked` | A linked pull request is on the ticket's branch. One closed without merging is not. |
+| `checks-passing` | Every check passes on the head commit of every open pull request on the branch, by copies at most 10 minutes old. With none open, the checks the newest merged one had. |
+| `criteria-marked` | Every acceptance criterion is [marked met](working-a-ticket.md#mark-each-criterion). |
+| `person-decision` | A person decided. |
+| `sources-current`, `verified-current`, `checkpoints-met` | The [coordination gate](milestones.md#coordination-flow-gates) of that name passes. |
+
+`unverifiable` means it cannot be told on this computer: a pull request with no copy here, a copy too
+old, a review from a session nobody reported, history or a flow version that has not synced, or
+something a newer Staple added. A stage this Staple cannot read whole has the gate `stage`, which is
+never met. `staple integrations discover --ref APP-12` reads the
+pull request again.
+
+A person sets two rules for the whole workspace:
+
+```bash
+staple settings set flows.floor '{"review":["independent-review"]}' --person
+staple settings set flows.unverifiedSessions allow --person
+```
+
+`flows.floor` lists gates every stage of a kind (`agent`, `check`, `review`, `person`) must have. A
+version without one cannot be published. A ticket already on such a version is held to it too, and
+its holder reads `floorChanged` on the ticket. `flows.unverifiedSessions` says whether an independent
+review counts when nothing shows which session wrote it. The default, `refuse`, leaves the gate
+`unverifiable`; `allow` opens it and labels the result `unverified`.
+
+#### Leave a stage
+
+A ticket leaves its stage by an outcome: `pass`, `changes`, `fail`, `needs_info`, `escalate`,
+`merged`, `send_back`, or the name its flow gives one.
+
+```bash
+staple flow record APP-12 done -m "The export keeps every row"
+staple flow record APP-12 send_back -m "Name the columns" --person
+```
+
+- **Who records it.** The holder, where an agent works, checks or reviews. A person, with `--person`,
+  at a stage that waits on one; `send_back` needs a note.
+- **What it needs.** `pass`, `merged` and any outcome that finishes the ticket as done need every gate
+  of the stage met. At a review stage they also need `pass` as the latest verdict of every reviewer
+  asked for. The rest say the work is not done, and need a current worklog alone.
+- **A refusal** exits 2, lists each gate that is not met with what to do, and leaves the ticket as it
+  was. It is a line of the ticket's history on every device.
+- **Where it goes.** Paths of one name are tried in order, and the first whose conditions hold is
+  taken. The answer names it, with the stage, the round and the status. An agent keeps its claim
+  between stages it can work. The ticket is `in_review` where it waits on a person, and finished at an
+  end.
+- **Rounds.** `changes`, `fail` and `send_back` begin the next round, unless the flow says otherwise.
+  `needs_info` and `escalate` do not. At the cap the ticket takes the stage's `escalate` path, or is
+  blocked on the flow's escalation owner, who sees it in the Inbox. No agent lifts that block: a claim
+  exits 9 and any status is refused. `allow-round` raises the cap by one for that ticket and sends a
+  blocked one where it was going. `send_back --allow-round` does both at once.
+- **Merging.** Only a person records `merged`, unless the flow's merge setting is
+  `agent-when-gates-pass`. Then an agent may, once every gate is met and the pull request on the
+  ticket's branch reads as merged. Staple merges nothing itself.
+
+**A status goes through the flow too**, on the CLI, over MCP and over HTTP, whoever writes it.
+
+- A review, done or cancelled status is recorded as the one outcome that takes the work there, gates and
+  all, and the answer carries `flowOutcome`. With none or several it is refused, and the refusal lists
+  what can be recorded. `needs_info` and `escalate` are only recorded by name.
+- A status that puts the ticket back or blocks it ends the claim and moves nothing. A ticket that waits
+  on a person takes none from an agent, who cannot claim it either (exit 9), and no pickup offers it.
+- A ticket that a flow will take at its first claim is not reviewed or done before that. It can be
+  cancelled.
+- A person's own status stands, as a line that says it was written past the flow: one set on the web
+  page, or with `--person` on `staple status`, `update`, `done` and `cancel`.
+- Reopened, a finished ticket is back at the last stage an agent worked, in the same round. Reopened for
+  review, it waits on the person again.
+- Finishing the tickets under it does not finish it, and it takes no `staple gate`.
+
+`flows.defaultsForNew` sets what a copy of Staple's own flow starts with:
+
+```bash
+staple settings set flows.defaultsForNew '{"roundCap":4,"escalationOwner":"sam","merge":"person","independence":"provider"}' --person
+```
 
 ## Autopilot runs
 

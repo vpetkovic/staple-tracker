@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { actorPreviewText, actorRetractedText } from "../src/core/actor-retraction-words.js";
 import type { ActorWindow } from "../src/core/actor-retraction.js";
+import { markCriterion } from "../src/core/criterion-marks.js";
+import { recordReview } from "../src/core/flow-evidence-store.js";
 import { Hub } from "../src/core/hub.js";
 import type { PlanPatch } from "../src/core/plan-sections.js";
 import type { PlanStore } from "../src/core/plan-store.js";
@@ -91,7 +93,7 @@ function mess() {
   at("10:30");
   const epic = by(BOT, "Rewrite everything", { kind: "epic" });
   const child = by(BOT, "Rewrite the parser", { parent: epic.id });
-  const lone = by(BOT, "Delete the cache");
+  const lone = by(BOT, "Delete the cache", { acceptanceCriteria: ["Nothing reads it"] });
   store.setBlockedBy(ours.id, [lone.id], BOT);
   const comment = say(ours.id, "The cache is safe to delete.");
   say(lone.id, "On my own ticket");
@@ -518,6 +520,18 @@ describe("a scaffold", () => {
     expect(preview().scaffolds.map((item) => item.issueId)).toEqual([id]);
   });
 
+  it("whose epic somebody worked through a flow is in the way, and may be left standing", () => {
+    const id = shaped();
+    at("10:30");
+    scaffold(id);
+    by(BOT, "Junk");
+    store.db.prepare("UPDATE issues SET flow_id = 'a-flow' WHERE id = ?").run(id);
+    const epic = store.getIssue(id).identifier;
+    expect(preview().blockers).toMatchObject([{ identifier: epic, problems: [expect.stringContaining("worked through a flow")], leave: true }]);
+    const window = { ...WINDOW, except: [epic] };
+    expect(preview(window)).toMatchObject({ blockers: [], scaffolds: [], records: [{ title: "Junk" }] });
+  });
+
   it("does not say the plan document stays that the same write takes back", () => {
     const id = shaped();
     at("10:30");
@@ -882,6 +896,9 @@ describe("taking it back", () => {
     ["somebody else's revision", ({ lone }: ReturnType<typeof mess>) => write(lone.id, "context", "Corrected", "mira")],
     ["somebody else's file", ({ lone }: ReturnType<typeof mess>) => store.attachFile(lone.id, { filename: "log.txt", bytes: Buffer.from("log"), author: "mira" })],
     ["an estimate", ({ child }: ReturnType<typeof mess>) => store.setEstimate(child.id, 60, "mira")],
+    ["somebody's verdict on a criterion", ({ lone }: ReturnType<typeof mess>) => markCriterion(store, lone.id, 1, { verdict: "unmet", note: "It is still read" }, "mira")],
+    ["somebody's recorded review", ({ lone }: ReturnType<typeof mess>) => recordReview(store, lone.id, { verdict: "pass", reviewer: "mira", findings: 0 }, "mira")],
+    ["a verdict on a task of the scaffold", ({ task }: ReturnType<typeof mess>) => markCriterion(store, task.id, 1, { verdict: "unmet", note: "Not yet" }, "mira")],
     ["a place in the queue", ({ lone }: ReturnType<typeof mess>) => store.queue().enqueue(lone.id, {}, "mira")],
     ["what is left", ({ shared }: ReturnType<typeof mess>) => write(shared.id, "notes", "built on it again", "mira")],
     ["a gate a comment may be about", ({ gated }: ReturnType<typeof mess>) => store.gateIssue(gated.id, { owner: VP }, VP)],

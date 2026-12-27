@@ -105,7 +105,9 @@ export const UNLISTED_VIEWS: readonly ViewName[] = ["calibration"];
 
 /** Analytics asked to open on one of its lenses by something other than its own tabs. `seq` tells one ask from the next. */
 export interface AnalyticsLanding {
-  lens: "estimates";
+  lens: "estimates" | "wrapped";
+  /** Year in review only: the year to open on. */
+  year?: number;
   /** The workspace the figures are for; "" is every workspace. */
   workspace: string;
   seq: number;
@@ -351,6 +353,12 @@ export interface StapleSession {
    * milestone and this opens it on Milestones instead. A row's horizon chip calls it.
    */
   openHorizon: (workspace: string, ref: string) => void;
+
+  /**
+   * The year in review: Analytics on its Wrapped lens, at `year` (the newest one when left out). A
+   * history step, like any view switch. Absent outside `<App/>`.
+   */
+  openWrapped?: (year?: number) => void;
 
   /**
    * THE TRACKED PROJECTS, fetched once for the whole page — the rail lists them under

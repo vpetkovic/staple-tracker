@@ -141,7 +141,7 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
         holdScroll?.();
         setShowRetracted((shown) => !shown);
       },
-      ...useCommentRetraction({ workspace, issueId, gated: detail.gate !== null, onDone: onSent }),
+      ...useCommentRetraction({ workspace, issueId, gated: detail.gate !== null, voided: Boolean(detail.issue.voided), onDone: onSent }),
     },
     composerProps: { workspace, issueId, onSent, tabIntent, clearTabIntent },
   };
@@ -155,8 +155,9 @@ export function useActivityTab({ detail, workspace, onAuthError, refresh, holdSc
  * dialog then says the decision stands (`gateMayStand`) before the write says it was said; the
  * server refuses one that was not warned (`detail.gateHistory`), which shows the warning too.
  */
-function useCommentRetraction({ workspace, issueId, gated, onDone }: { workspace: string; issueId: string; gated: boolean; onDone: () => void }) {
-  const enabled = labEnabled(useSession().labs, "retraction", workspace);
+function useCommentRetraction({ workspace, issueId, gated, voided, onDone }: { workspace: string; issueId: string; gated: boolean; voided: boolean; onDone: () => void }) {
+  // Nothing on a voided record is written to until the record itself is restored.
+  const enabled = labEnabled(useSession().labs, "retraction", workspace) && !voided;
   const [pending, setPending] = useState<TimelineEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

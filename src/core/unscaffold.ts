@@ -21,6 +21,8 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { writtenSummary } from "./cloud/revision-placement.js";
 import { isIdeaNumber } from "./idea-numbers.js";
+import type { CriterionMarkValue } from "./milestone-goal.js";
+import { heldMarks } from "./milestone-marks.js";
 import { IDEA_KIND, displayRef } from "./plan.js";
 import { planLinksOf } from "./plan-links.js";
 import { SCAFFOLD_ORIGIN_KIND, returnsToIdea, scaffoldScope, scaffoldTaskId } from "./plan-provenance.js";
@@ -83,6 +85,7 @@ interface Row {
   origin_id: string | null;
   acceptance_criteria: string | null;
   pickup_hold: string | null;
+  flow_id: string | null;
   voided_at: string | null;
   plan_maturity: string | null;
   plan_idea_number: string | null;
@@ -98,6 +101,8 @@ interface Scaffolded {
   planRevision: number | null;
   /** Its acceptance criteria: the scaffold's and unchanged, somebody else's, or nothing records whose. */
   criteria: "none" | "scaffolded" | "changed" | "unrecorded";
+  /** The marks on its criteria, which go with them. */
+  marks: ReadonlyMap<number, CriterionMarkValue>;
 }
 
 /** What the write that undoes a scaffold takes beside it (`actor-retraction.ts`): it stands in no undo's way, and stays in no preview. */
@@ -246,15 +251,15 @@ export class UnscaffoldStore {
       becomesIdea,
     }));
     const removes = [
-      ...scope.flatMap(({ row, planRevision, criteria }) => {
+      ...scope.flatMap(({ row, planRevision, criteria, marks }) => {
         const written = [planRevision === null ? null : "plan document", criteria === "scaffolded" ? "acceptance criteria" : null].filter((part) => part !== null);
-        return written.length === 0 ? [] : [`${name(row)} loses the ${written.join(" and ")} the scaffold wrote`];
+        return written.length === 0 ? [] : [`${name(row)} loses the ${written.join(" and ")} the scaffold wrote${criteria === "scaffolded" && marks.size > 0 ? ", with the marks on them" : ""}`];
       }),
       ...set.removes,
     ];
     const keeps = scope.flatMap((entry) => this.kept(entry, beside));
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify([set.fingerprint, scope.map(({ row, becomesIdea, planRevision, criteria }) => [row.id, row.identifier, row.status_version, row.scaffold_generation, becomesIdea, planRevision, criteria]), keeps, [...blockers.keys()]]))
+      .update(JSON.stringify([set.fingerprint, scope.map(({ row, becomesIdea, planRevision, criteria, marks }) => [row.id, row.identifier, row.status_version, row.scaffold_generation, becomesIdea, planRevision, criteria, [...marks]]), keeps, [...blockers.keys()]]))
       .digest("hex")
       .slice(0, 16);
     return { scope, set, preview: { root: root!, subIdeas, records: set.records, blockers: [...blockers.values()], removes, keeps, fingerprint } };
@@ -302,6 +307,7 @@ export class UnscaffoldStore {
       becomesIdea: returnsToIdea(row),
       planRevision: this.scaffoldedPlan(row.id),
       criteria: this.criteriaOf(row),
+      marks: heldMarks(this.db, row.id),
     };
   }
 
@@ -341,6 +347,8 @@ export class UnscaffoldStore {
     if (adoptedBy.length > 0) problems.push(`is linked to ${adoptedBy.join(", ")} (unlink it first)`);
     const parent = row.parent_id === null ? null : this.row(row.parent_id);
     if (parent !== null && parent.kind !== IDEA_KIND && parent.plan_maturity === null) problems.push(`is under ${parent.identifier}, which is not part of the plan (move it out first)`);
+    // Only a start by hand puts a ticket on a flow (`ticket-flow.ts`), and nothing takes it off.
+    if (row.flow_id !== null) problems.push("was worked through a flow, and an idea follows none");
     if (row.pickup_hold !== null) problems.push("is held from pickup (settle the hold first)");
     const number = row.plan_idea_number!;
     if (number.includes("+") || this.store.stmt("SELECT 1 AS hit FROM issues WHERE identifier = ?").get(number) !== undefined) problems.push(`has an idea number another device's idea holds too, ${number} (sync first)`);

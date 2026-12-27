@@ -1622,9 +1622,9 @@ export interface IssueDetail {
   sparked?: SparkedIdeaRef[];
   comments: IssueComment[];
   commentPage?: { total: number; before: number };
-  documents: IssueDocumentMeta[];
-  /** What was retracted here, which no agent's read carries. Absent when nothing was, and from an older server. */
+  /** What was retracted on this issue, which no agent's read carries. Absent when nothing was. */
   retracted?: { comments: RetractedComment[]; documents: RetractedDocument[] };
+  documents: IssueDocumentMeta[];
   /** File metadata. Empty when the ticket has no files. The bytes are a separate request. */
   attachments: IssueAttachment[];
   /** The instructions that reach this issue, nearest first: its own, its parents', its milestone's. */
@@ -1679,6 +1679,8 @@ export interface IssueDetail {
   milestone?: EffectiveMilestone | null;
   /** On a milestone's own detail: its plan (dates, state, progress, members). Else null. */
   milestonePlan?: MilestoneView | null;
+  /** A ticket's criteria with their marks; absent while none was marked, and on a milestone. */
+  criteriaMarks?: CriteriaMarks;
   /**
    * A plan record's plan detail (state, offered actions, brief, questions, decisions, links), or
    * null when the issue is not part of the plan. An unpromoted idea is drawn from this, never from
@@ -2361,18 +2363,22 @@ export interface GoalPace {
   message: string;
 }
 
-export interface MilestoneGoal {
+/** Criteria as a check reads their marks. Mirrors core `CriteriaCheck`. */
+export interface CriteriaMarks {
   criteria: GoalCriterion[];
   counts: GoalCounts;
-  /** Every criterion met; true when the milestone has none. */
+  /** Every criterion met; true when there are none. */
   met: boolean;
-  pace: GoalPace;
   /**
    * Present only while a mark counts for nothing: judged on one device while another removed its
    * criterion (`removed`), or an earlier of two concurrent judgements of one criterion
    * (`superseded`). The next criteria edit clears it. Mirrors core.
    */
   cleared?: ClearedCriterionMark[];
+}
+
+export interface MilestoneGoal extends CriteriaMarks {
+  pace: GoalPace;
 }
 
 /** A mark that counts for nothing, and why. Mirrors core `ClearedCriterionMark`. */

@@ -29,7 +29,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { updateConfig } from "../src/config/file.js";
+import { markCriterion } from "../src/core/criterion-marks.js";
 import { openDb } from "../src/core/db.js";
+import { writeFlows } from "../src/core/flow-actions.js";
+import { recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
 import { Hub } from "../src/core/hub.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { resolveWorkspace } from "../src/core/workspace.js";
@@ -55,7 +58,7 @@ let origin: string;
 let store: WorkspaceStore;
 let other: WorkspaceStore;
 /** The work that is right, by ref, and the mistakes. */
-let right: Record<"parent" | "ticket" | "idea" | "plan" | "milestone" | "horizon" | "attempt" | "waitsElsewhere" | "doneElsewhere", string>;
+let right: Record<"parent" | "ticket" | "idea" | "plan" | "milestone" | "horizon" | "attempt" | "flow" | "waitsElsewhere" | "doneElsewhere", string>;
 let mistakes: Record<"ticket" | "epic" | "child" | "idea" | "subIdea" | "planned" | "finding" | "sparked", { id: string; ref: string; title: string }>;
 
 type Kind = "reads" | "silent" | "feed";
@@ -64,6 +67,8 @@ interface Channel<Ask> {
   ask: () => Ask;
   /** Why a silent one names no other record. */
   why?: string;
+  /** Why its figures are not what they were before the mistakes, though it names none. */
+  counts?: string;
   /** The same channel asked for the voided records, and which of them it lists. */
   voided?: { ask: () => Ask; lists: ReadonlyArray<keyof typeof mistakes>; /** The horizons come along as they are, with the steps of the ideas on them. */ horizons?: true };
 }
@@ -73,6 +78,10 @@ const ALL = [...TICKETS, ...IDEAS] as const;
 
 const OWN = "about the record asked for alone";
 const FIGURES = "figures, naming none of what they count";
+const PROCESS = "a flow's own stages and versions";
+const STARTED = "tickets somebody started: one that was is not voided";
+/** A flow set on a ticket is no flow once the ticket is voided, and is listed among the removed ones: tickets may be pinned to it. */
+const REMOVED = "the flow set on a mistake is one more removed flow";
 
 /** `cloud connect|sync` as its commands: `cloud connect`, `cloud sync`. */
 const verbs = (...groups: string[]): string[] =>
@@ -111,6 +120,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   "horizon ls": { kind: "reads", ask: () => ["horizon", "ls", "--json"] },
   show: [
     { kind: "reads", ask: () => ["show", right.ticket] },
+    { kind: "reads", ask: () => ["show", right.ticket, "--retracted", "--json"] },
     { kind: "reads", ask: () => ["show", right.parent, "--json"] },
   ],
   next: { kind: "reads", ask: () => ["next", "--json"] },
@@ -135,7 +145,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   "timing quality": { kind: "silent", why: FIGURES, ask: () => ["timing", "quality", "--json"] },
   attempts: { kind: "silent", why: OWN, ask: () => ["attempts", right.ticket, "--json"] },
   attempt: { kind: "silent", why: OWN, ask: () => ["attempt", right.attempt, "--json"] },
-  criteria: { kind: "silent", why: OWN, ask: () => ["criteria", right.ticket, "--json"] },
+  criteria: { kind: "reads", ask: () => ["criteria", right.ticket, "--json"] },
   branch: { kind: "silent", why: OWN, ask: () => ["branch", right.ticket, "--json"] },
   "source show": { kind: "silent", why: "a ticket's source and who uses it: a mistake cannot use one and be voided", ask: () => ["source", "show", right.ticket, "--json"] },
   "gate check": { kind: "silent", why: "the coordination checks of one ticket", ask: () => ["gate", "check", right.ticket, "--json"] },
@@ -143,18 +153,33 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   overlaps: { kind: "silent", why: "live shared files: nothing here shares one", ask: () => ["overlaps", "--json"] },
   instructions: { kind: "silent", why: "the instructions that reach a ticket: a mistake is above none here", ask: () => ["instructions", right.ticket, "--json"] },
   "run status": { kind: "silent", why: "no run is live", ask: () => ["run", "status", "--json"] },
-  doc: { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "notes"] },
+  doc: [
+    { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "notes"] },
+    { kind: "silent", why: OWN, ask: () => ["doc", right.ticket, "wrong", "--revisions", "--json"] },
+  ],
+  "flow list": [
+    { kind: "reads", ask: () => ["flow", "list", "--json"] },
+    { kind: "reads", ask: () => ["flow", "list", "--all", "--json"], counts: REMOVED },
+  ],
+  "flow show": [
+    { kind: "silent", why: PROCESS, ask: () => ["flow", "show", right.flow, "--json"] },
+    { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => ["flow", "show", right.ticket, "--json"] },
+  ],
+  "flow gates": { kind: "silent", why: "what one ticket still needs to leave its stage, read from its own records", ask: () => ["flow", "gates", right.ticket, "--json"] },
+  "flow versions": { kind: "silent", why: PROCESS, ask: () => ["flow", "versions", right.flow, "--json"] },
+  "flow moves": { kind: "silent", why: STARTED, ask: () => ["flow", "moves", right.flow, "--json"] },
+  "flow diff": { kind: "silent", why: PROCESS, ask: () => ["flow", "diff", right.flow, "1", "current", "--json"] },
   "file ls": { kind: "silent", why: OWN, ask: () => ["file", "ls", right.ticket, "--json"] },
   doctor: { kind: "silent", why: "the health of this machine and the workspace's disagreements", ask: () => ["doctor", "--json"] },
 };
 const COMMANDS_ELSEWHERE: Record<string, readonly string[]> = {
   // Asked with nothing to write, each of these refuses or writes: the second test runs them so.
   writes: [
-    ...["create", "new", "checkout", "start", "done", "cancel", "update", "status", "estimate", "release", "checkpoint", "gate", "approve", "request-changes", "block", "blocked-by", "move", "verify", "link", "comment", "comment retract", "comment restore", "void restore", "migrate"],
-    ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss"),
+    ...["create", "new", "checkout", "start", "done", "cancel", "update", "status", "estimate", "release", "checkpoint", "gate", "approve", "request-changes", "block", "blocked-by", "move", "verify", "link", "comment", "void restore", "migrate"],
+    ...verbs("attempt pause|resume|milestone|heartbeat|interrupt|open|end|reconstruct", "verdict withdraw", "source set|bump|reconcile", "contract agree|revoke", "relate set|scope", "overlap defer|proceed", "attention dismiss", "comment retract|restore"),
     ...verbs("milestone new|set|criterion|add|rm|mv|reorder", "milestone checkpoint add|rm|relink", "milestone stream add|mv|rm", "queue add|rm|mv|reorder|prune", "horizon new|set|mv|rm"),
     ...verbs("idea new|task|import|propose|promote|convert|adopt|unlink|block|unblock|ask|resolve|defer|decide|reset-baseline", "idea files import|ignore|unignore", "idea task add|set|rm"),
-    ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt"),
+    ...verbs("run start|stop|pause|resume|continue|drive", "file attach|rm|adopt", "flow duplicate|draft|discard|propose|publish|restore|adopt|dismiss|scope|remove|move|review|evidence|finding|record|allow-round"),
   ],
   "a void's preview, an undone scaffold's or a taken back actor's, which names what it would take": ["void", "idea unscaffold", "retract"],
   "a file's bytes, by its id": ["file get"],
@@ -184,6 +209,8 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
   "cloud.ts": { commands: ["cloud"] },
   "comment-retraction.ts": { commands: ["comment"] },
   "file.ts": { commands: ["file"] },
+  "flow.ts": { commands: ["flow"] },
+  "flow-outcome.ts": { commands: ["flow"] },
   "hub-registry.ts": { commands: ["hub registry"], not: ["create", "disable", "enable", "ls"] },
   "integrations.ts": { commands: ["integrations"] },
   "labs.ts": { commands: ["labs"] },
@@ -198,7 +225,7 @@ const DISPATCHERS: Record<string, { commands: readonly string[]; /** Compared li
 };
 /** Command modules with no verb of their own, and what they compare that looks like one. */
 const VERBLESS: Record<string, readonly string[]> = Object.fromEntries(
-  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "forecast", "guide", "open", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
+  ["attempts", "branch", "calibrate", "catchup", "checkpoint", "compare", "doctor", "exit-codes", "flow-records", "forecast", "guide", "open", "retract-actor", "timing", "discover"].map((name) => [`${name}.ts`, []]),
 );
 Object.assign(VERBLESS, { "add.ts": ["adopt", "blocked", "create", "migrate", "open", "resume"], "bare.ts": ["blocked", "create"], "init.ts": ["blocked"], "run-drive.ts": ["attached", "stop", "take", "wait"] });
 
@@ -214,6 +241,7 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
   inbox: { kind: "reads", ask: () => ({}) },
   get_task: [
     { kind: "reads", ask: () => ({ ref: right.ticket }) },
+    { kind: "reads", ask: () => ({ ref: right.ticket, retracted: true }) },
     { kind: "reads", ask: () => ({ ref: right.parent }) },
   ],
   get_idea: { kind: "reads", ask: () => ({ ref: right.idea }) },
@@ -247,18 +275,28 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
   list_files: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket }) },
   list_attempts: { kind: "silent", why: OWN, ask: () => ({ ref: right.ticket }) },
   get_attempt: { kind: "silent", why: OWN, ask: () => ({ attempt_id: right.attempt }) },
+  flow_read: [
+    { kind: "reads", ask: () => ({ action: "list" }) },
+    { kind: "reads", ask: () => ({ action: "list", all: true }), counts: REMOVED },
+    { kind: "silent", why: PROCESS, ask: () => ({ action: "show", flow: right.flow }) },
+    { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => ({ action: "resolve", ref: right.ticket }) },
+    { kind: "silent", why: PROCESS, ask: () => ({ action: "versions", flow: right.flow }) },
+    { kind: "silent", why: STARTED, ask: () => ({ action: "moves", flow: right.flow }) },
+    { kind: "silent", why: PROCESS, ask: () => ({ action: "version", flow: right.flow, version: "1" }) },
+    { kind: "silent", why: PROCESS, ask: () => ({ action: "compare", flow: right.flow, from: "1", to: "current" }) },
+  ],
   run_status: { kind: "silent", why: "no run is live", ask: () => ({}) },
 };
 const TOOLS_ELSEWHERE: Record<string, readonly string[]> = {
   "writes, each answering about the record it wrote": [
-    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "retract_comment", "put_document", "revert_document", "retract_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
+    ...["create_task", "update_task", "set_estimate", "set_branch", "checkpoint", "checkout_task", "release_task", "record_attempt_event", "gate_task", "approve_task", "request_changes", "add_comment", "retract_comment", "mark_criterion", "put_document", "revert_document", "retract_document", "attach_file", "export_file", "remove_file", "set_blocked_by"],
     ...["link_tasks", "relate", "cross_link", "cross_unlink", "verify_source", "answer_source", "reconcile_reviews", "overlap_decide", "dismiss_attention", "conflict_resolve"],
     ...["create_milestone", "update_milestone", "mark_milestone_criterion", "add_milestone_member", "remove_milestone_member", "move_milestone_member", "reorder_milestone_members", "enqueue_task", "dequeue_task", "move_queue_entry", "reorder_queue", "prune_queue"],
-    ...["capture_idea", "import_idea", "update_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline", "start_run", "stop_run", "pause_run", "resume_run", "continue_run", "follow_items", "unfollow_items", "mark_thread_read"],
+    ...["capture_idea", "import_idea", "update_idea", "start_idea", "unlink_idea", "convert_to_idea", "reset_idea_baseline", "flow_write", "record_flow_evidence", "record_flow_outcome", "start_run", "stop_run", "pause_run", "resume_run", "continue_run", "follow_items", "unfollow_items", "mark_thread_read"],
     ...["update_statuses", "update_kinds", "set_setting", "init", "hub_unregister", "hub_prune", "configure_integration", "integration_write", "record_budget_sample", "forget_budget_samples"],
   ],
   "a card's button, for the person alone": [
-    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "unscaffold_from_view", "retract_actor_from_view", "restore_document", "restore_comment", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
+    "approve_gate_from_view", "request_changes_from_view", "void_from_view", "restore_from_view", "unscaffold_from_view", "retract_actor_from_view", "restore_comment", "restore_document", "comment_from_view", "edit_from_view", "set_open_destination_from_view", "capture_idea_from_view", "ask_question_from_view", "answer_question_from_view",
   ],
   "a void's preview, an undone scaffold's or a taken back actor's, which names what it would take": ["void_issue", "unscaffold_idea", "retract_actor"],
   "the vocabulary and the settings": ["list_statuses", "list_kinds", "list_settings", "get_setting"],
@@ -308,9 +346,21 @@ const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
   "/api/revisions": { kind: "silent", why: OWN, ask: () => `ref=${right.ticket}&key=notes` },
   "/api/document": { kind: "silent", why: OWN, ask: () => `ref=${right.ticket}&key=notes` },
   "/api/flow-gates/check": { kind: "silent", why: "the coordination checks of one ticket", ask: () => `ref=${right.ticket}` },
+  "/api/flows": [
+    { kind: "reads", ask: () => "" },
+    { kind: "reads", ask: () => "all=1", counts: REMOVED },
+  ],
+  "/api/flow": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}` },
+  "/api/flow/resolve": { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => `ref=${right.ticket}` },
+  "/api/flow/versions": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}` },
+  "/api/flow/moves": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
+  "/api/flow/version": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&version=1` },
+  "/api/flow/compare": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&from=1&to=current` },
   "/api/timing/quality": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/calibration": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/analytics": { kind: "silent", why: FIGURES, ask: () => "" },
+  "/api/analytics/wrapped": { kind: "silent", why: FIGURES, ask: () => `year=${new Date().getUTCFullYear()}` },
+  "/api/analytics/wrapped/years": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/analytics/roi": { kind: "silent", why: FIGURES, ask: () => "" },
   "/api/analytics/roi/tickets": { kind: "silent", why: "the finished tickets behind a figure: no mistake is finished", ask: () => "roleId=engineer&lens=measured" },
   "/api/usage": { kind: "silent", why: "the tickets agents ran on: a mistake nobody started has none", ask: () => "" },
@@ -352,6 +402,7 @@ interface Asked {
   name: string;
   kind: Kind;
   why?: string;
+  counts?: string;
   ask: () => Promise<string>;
   voided?: { ask: () => Promise<string>; lists: ReadonlyArray<keyof typeof mistakes>; horizons?: true };
 }
@@ -361,6 +412,7 @@ function asked<Ask>(surface: string, table: Record<string, Channel<Ask> | Array<
       name: `${surface} ${name}${at === 0 ? "" : ` (${at + 1})`}`,
       kind: channel.kind,
       ...(channel.why ? { why: channel.why } : {}),
+      ...(channel.counts ? { counts: channel.counts } : {}),
       ask: () => run(name, channel.ask()),
       ...(channel.voided ? { voided: { ...channel.voided, ask: () => run(name, channel.voided!.ask()) } } : {}),
     })),
@@ -405,10 +457,11 @@ function valuesOf(answer: string): unknown[] {
 }
 /**
  * What moves on its own: clocks, versions, places in the log, this process and this disk, and what
- * changed since a conversation last looked, which is the log again. Everything else an answer
- * counts, how many it lists included, is one of its figures.
+ * changed since a conversation last looked, which is the log again; and what a review of the work
+ * that is right recorded, which stays its history when the ticket a finding was filed as is voided.
+ * Everything else an answer counts, how many it lists included, is one of its figures.
  */
-const NO_FIGURE = /^(seq|.*Seq|cursor|rank|pid|port|size|bytes|.*Version|version|revision|.*Revision|.*Seconds|.*Ms|wall|available.*|changes|changed|unchanged|.*At|asOf|now|events|latest.*|fingerprint|snapshot|.*Id|id)$/;
+const NO_FIGURE = /^(seq|.*Seq|cursor|rank|pid|port|size|bytes|.*Version|version|revision|.*Revision|.*Seconds|.*Ms|wall|available.*|changes|changed|unchanged|flowRecords|reviewIds|.*At|asOf|now|events|latest.*|fingerprint|snapshot|.*Id|id)$/;
 function figures(answer: string): Record<string, number> {
   const out: Record<string, number> = {};
   const walk = (value: unknown, path: string): void => {
@@ -456,16 +509,22 @@ beforeAll(async () => {
   const plan = store.plan();
   const horizon = plan.view().horizons[0]!;
   const parent = store.createIssue({ title: "Parent", kind: "epic", estimatedSeconds: 7200 });
-  const ticket = store.createIssue({ title: "Right", parent: parent.id, status: "todo", estimatedSeconds: 3600 });
+  const ticket = store.createIssue({ title: "Right", parent: parent.id, status: "todo", estimatedSeconds: 3600, acceptanceCriteria: ["Works", "Documented"] });
+  // In effect before the claim, so the ticket is on it.
+  const flow = publishedFlow("Right flow", "workspace");
   store.checkoutIssue(ticket.id, CONTRACT_AGENT);
   store.putDocument(ticket.id, "notes", "Notes.", { author: CONTRACT_AGENT });
   store.addComment(ticket.id, "A comment.", CONTRACT_AGENT);
+  store.retractComment(store.addComment(ticket.id, "A wrong comment.", CONTRACT_AGENT).id, { reason: "wrong" }, CONTRACT_AGENT);
+  store.putDocument(ticket.id, "wrong", "Wrong.", { author: CONTRACT_AGENT });
+  store.retractDocument(ticket.id, "wrong", { reason: "wrong" }, CONTRACT_AGENT);
   const idea = plan.capture({ title: "Right idea", maturity: "shaped", plan: READY_PLAN, horizon: horizon.id }, VP, PERSON);
   plan.adopt(idea.id, ticket.id, CONTRACT_AGENT);
   const toBuild = plan.capture({ title: "Right plan", maturity: "shaped", plan: READY_PLAN }, VP, PERSON);
   const milestone = (store.milestones().create({ title: "October" }, "agent") as { milestone: { id: string; identifier: string } }).milestone;
   store.milestones().addMember(milestone.id, parent.id, {}, CONTRACT_AGENT);
   right = {
+    flow,
     parent: parent.identifier,
     ticket: ticket.identifier,
     idea: idea.number!,
@@ -490,6 +549,14 @@ afterAll(async () => {
   rmSync(home, { recursive: true, force: true });
   rmSync(cwd, { recursive: true, force: true });
 });
+
+/** A copy of Staple's own flow, published by the person and set somewhere. */
+function publishedFlow(name: string, scope: string): string {
+  const person = { actor: VP, ...PERSON };
+  const { flow } = writeFlows(store, { action: "duplicate", flow: "staple-default", name }, person) as { flow: { id: string; revision: string } };
+  writeFlows(store, { action: "publish", flow: flow.id, baseRevision: flow.revision, note: "First", scope }, person);
+  return flow.id;
+}
 
 /** The mistakes, and everything that names another record naming one: what waits on it, where it waits, who holds it. */
 function makeMistakes(): void {
@@ -517,6 +584,10 @@ function makeMistakes(): void {
   store.putDocument(ticket.id, "notes", `${MARK} notes`, { author: CONTRACT_AGENT });
   store.attachFile(ticket.id, { filename: "wrong.txt", bytes: Buffer.from(MARK), author: CONTRACT_AGENT });
   store.setBlockedBy(id(right.ticket), [ticket.id, child.id], CONTRACT_AGENT);
+  const review = recordReview(store, id(right.ticket), { reviewer: "a reviewer", verdict: "changes", findings: 1 }, CONTRACT_AGENT);
+  recordFinding(store, id(right.ticket), { review: review.id, number: 1, disposition: "independent", ticket: finding.ref }, CONTRACT_AGENT);
+  markCriterion(store, id(right.ticket), 1, { verdict: "met", evidence: [`${ticket.ref}:notes`] }, CONTRACT_AGENT);
+  publishedFlow("A flow for one ticket", ticket.ref);
   plan.block(id(right.idea), idea.id, CONTRACT_AGENT);
   plan.adopt(id(right.idea), ticket.id, CONTRACT_AGENT);
   for (const mistake of [ticket.id, child.id]) {
@@ -691,7 +762,7 @@ describe("every read channel", () => {
       const [was, during, is] = [clean, before, after].map((answers) => figures(answers.get(channel.name)!)) as [Record<string, number>, Record<string, number>, Record<string, number>];
       if (moved(was, during).length > 0) counted.push(channel.name);
       const left = moved(was, is);
-      if (left.length > 0) leaks.push(`${channel.name} counts otherwise: ${left.slice(0, 6).join("; ")}`);
+      if (left.length > 0 && !channel.counts) leaks.push(`${channel.name} counts otherwise: ${left.slice(0, 6).join("; ")}`);
     }
     expect(leaks).toEqual([]);
     // The figures compared are really there, and really moved while the mistakes stood.

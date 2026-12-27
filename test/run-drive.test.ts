@@ -262,7 +262,14 @@ describe("run drive outcomes", () => {
     const events = lines(drove.stdout);
     const ended = events.filter((e) => e.event === "session_ended");
     expect(ended[0]).toMatchObject({ outcome: "failed" });
-    expect(String(ended[0]!.reason)).toMatch(/^no_review: /);
+    expect(String(ended[0]!.reason)).toMatch(/^no_review: .*staple flow review/);
+  }, 60_000);
+
+  it("a recorded review counts as its review comment does", async () => {
+    const { dir } = await workspace(["records its review"]);
+    const drove = await cli(dir, ["run", "drive", "--scope", "queue", ...fake("recorded"), "--max-tickets", "1", "--poll", "0.2", "--json"]);
+    expect(drove.status, drove.stderr).toBe(0);
+    expect(lines(drove.stdout).find((e) => e.event === "session_ended")).toMatchObject({ outcome: null, reason: null });
   }, 60_000);
 
   it("a review the session retracted is no review", async () => {

@@ -31,7 +31,7 @@ describe("structured release notes", () => {
     ]);
     const body = renderReleaseNotes(parsed);
     expect(body).toContain("<!-- manual-release-notes -->");
-    expect(body).toContain("https://vpetkovic.github.io/staple-tracker/docs/cli#start");
+    expect(body).toContain("https://usestaple.app/docs/cli#start");
     expect(body).toContain("Faster startup");
     expect(body).toContain("Deploy before syncing.");
     expect(body).toContain("bun run deploy");

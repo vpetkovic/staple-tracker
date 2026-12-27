@@ -151,6 +151,9 @@ describe("store.worklogSummaryFor — the batched read agrees with the per-issue
       return id;
     });
 
+    // A connection asks once, ever, whether its revisions can be retracted (`hasColumn`). Not a page's cost.
+    store.worklogSummaryFor([ids[0]!]);
+
     const realPrepare = store.db.prepare.bind(store.db);
     let prepares = 0;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

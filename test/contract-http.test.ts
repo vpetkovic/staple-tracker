@@ -446,6 +446,9 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/analytics/cost-model",
       "/api/analytics/roi",
       "/api/analytics/roi/tickets",
+      // Annual Wrapped year-in-review reads (GET-only); `test/analytics-wrapped-http.test.ts`.
+      "/api/analytics/wrapped",
+      "/api/analytics/wrapped/years",
       // The attention list (core/attention.ts): the read, and the one dismissal write.
       "/api/attention",
       "/api/attention/dismiss",
@@ -661,8 +664,20 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/events",
       // The bytes of one attachment. GET-only. The type is sniffed again on the way out.
       "/api/file",
+      /**
+       * Agent flows: `/api/flows` and the reads under `/api/flow` are GET-only; `/api/flow/write` is
+       * POST-only and Origin-checked. `test/flow-surfaces.test.ts` pins them against the CLI and MCP.
+       */
+      "/api/flow",
       // The coordination gate blocks on a ticket or milestone (sources-current, verified-current, checkpoints-met). GET-only.
       "/api/flow-gates/check",
+      "/api/flow/compare",
+      "/api/flow/moves",
+      "/api/flow/resolve",
+      "/api/flow/version",
+      "/api/flow/versions",
+      "/api/flow/write",
+      "/api/flows",
       // `staple forecast` / MCP `forecast`: GET-only, a read.
       "/api/forecast",
       /**

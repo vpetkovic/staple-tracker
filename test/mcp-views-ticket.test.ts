@@ -64,8 +64,10 @@ const refs = {
   free: "",
   /** A done task: its criteria read as met. */
   finished: "",
-  /** A task whose `notes` were retracted. */
+  /** A task whose `notes` were retracted, and a comment. */
   retractedDocument: "",
+  /** A voided task whose `notes` had been retracted. */
+  voidedDocument: "",
 };
 
 async function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
@@ -141,9 +143,14 @@ beforeAll(async () => {
   s.updateIssue(finished.identifier, { status: "done" }, "pat");
   refs.finished = finished.identifier;
   refs.retractedDocument = s.createIssue({ title: "Send receipts by email" }).identifier;
-  s.setSetting("labs.retraction", true, "Mira Lane", { via: "settings" });
   s.putDocument(refs.retractedDocument, "notes", "Use the old template.", { author: "pat" });
   s.retractDocument(refs.retractedDocument, "notes", { reason: "The old template is gone.", person: { via: "test" } }, "Mira Lane");
+  const stale = s.addComment(refs.retractedDocument, "Send them at noon.", "pat", "agent");
+  s.retractComment(stale.id, { reason: "They go out at once", person: { via: "cli" } }, "Mira Lane");
+  refs.voidedDocument = s.createIssue({ title: "Print receipts" }).identifier;
+  s.putDocument(refs.voidedDocument, "notes", "On thermal paper.", { author: "pat" });
+  s.retractDocument(refs.voidedDocument, "notes", { reason: "Nobody prints them.", person: { via: "test" } }, "Mira Lane");
+  s.voids().void(refs.voidedDocument, { reason: "Filed twice" }, "Mira Lane", { person: { via: "test" } });
   ws.store.db.close();
   if (!reason) browser = await chromium.launch();
 }, 60_000);
@@ -465,21 +472,44 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
     const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.retractedDocument, retracted: true }), { theme: "light", width: WIDTH });
     try {
       expectPainted(await measurePaint(view), "light", WIDTH);
-      const row = view.frame.locator('[data-retracted="notes"]');
+      const row = view.frame.locator('[data-retracted-document="notes"]');
       expect(await row.innerText()).toMatch(/^notes · Mira Lane · .*\s+The old template is gone\.\s+Restore$/);
       // Refresh keeps the list: it reads the card as it was asked for.
       await view.frame.locator('[data-action="refresh"]').click();
       await expect.poll(async () => (await view.record()).toolCalls).toEqual(["show_ticket"]);
+      // The comment beside it comes back on its own, and the documents stay listed.
+      await view.frame.getByText("Retracted comment").click();
+      await view.frame.locator('[data-action="restore-comment"]').click();
+      await view.frame.getByText("Comment restored. Recorded as Mira Lane.").waitFor();
+      expect(await row.count()).toBe(1);
       await row.locator('[data-action="restore-document"]').click();
       await view.frame.getByText("Restored notes. Recorded as Mira Lane.").waitFor();
-      expect(await view.frame.locator("[data-retracted]").count()).toBe(0);
-      expect((await view.record()).toolCalls).toEqual(["show_ticket", "restore_document"]);
+      expect(await view.frame.locator("[data-retracted-document]").count()).toBe(0);
+      expect((await view.record()).toolCalls).toEqual(["show_ticket", "restore_comment", "restore_document"]);
       const now = store();
       try {
         expect(now.getDocument(refs.retractedDocument, "notes")).toMatchObject({ body: "Use the old template.", author: "Mira Lane" });
       } finally {
         now.db.close();
       }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
+      await view.context.close();
+    }
+  });
+
+  it("offers a retracted document's Restore only once its voided ticket is restored", async () => {
+    updateConfig(process.env.STAPLE_HOME!, { humanName: "Mira Lane" });
+    const client = await connect({ apps: true });
+    const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.voidedDocument, retracted: true }), { theme: "light", width: WIDTH });
+    try {
+      const restore = view.frame.locator('[data-retracted-document="notes"] [data-action="restore-document"]');
+      await view.frame.locator('[data-retracted-document="notes"]').waitFor();
+      expect(await restore.count()).toBe(0);
+      await view.frame.locator('[data-action="restore"]').click();
+      await restore.click();
+      await view.frame.getByText("Restored notes. Recorded as Mira Lane.").waitFor();
+      expect((await view.record()).toolCalls).toEqual(["restore_from_view", "restore_document"]);
     } finally {
       updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
       await view.context.close();

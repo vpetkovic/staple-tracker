@@ -117,12 +117,17 @@ try {
   // added the app-only set_open_destination_from_view: 104. CLI/MCP parity added
   // list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 109.
   // STA-780 added catch_up: 110.
-  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119, voiding a mistake to 122.
-  // Taking a document back added revert_document, retract_document and the app-only restore_document: 125.
-  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 127.
-  // Taking back a mistaken comment added retract_comment and the app-only restore_comment: 129.
-  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 131.
-  assert(tools.tools.length === 131, `tools/list exposes ${tools.tools.length} tools`);
+  // Typed relations, source changes, answers, flow gates and review reconciliation bring tools/list to 119.
+  // Marking any ticket's criterion added mark_criterion: 120.
+  // Taking back a mistaken comment adds retract_comment and the app-only restore_comment: 122.
+  // Voiding a mistake adds void_issue and the app-only void_from_view and restore_from_view: 125.
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 128.
+  // Agent flows added flow_read and flow_write: 130.
+  // Reviews, checks and findings add record_flow_evidence: 131.
+  // Recording what came of a stage adds record_flow_outcome: 132.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 134.
+  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 136.
+  assert(tools.tools.length === 136, `tools/list exposes ${tools.tools.length} tools`);
 
   const byName = new Map<string, any>(tools.tools.map((t: any) => [t.name, t]));
   assert(
@@ -131,7 +136,7 @@ try {
   );
   const readOnly = tools.tools.filter((t: any) => t.annotations?.readOnlyHint === true).map((t: any) => t.name);
   assert(
-    readOnly.length === 49 &&
+    readOnly.length === 50 &&
       [
         "integration_read",
         "inbox",
@@ -209,8 +214,10 @@ try {
         "void_issue",
         "unscaffold_idea",
         "retract_actor",
+        // Agent flows: every read of them.
+        "flow_read",
       ].every((n) => readOnly.includes(n)),
-    `exactly the 49 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
+    `exactly the 50 read-only tools flagged readOnlyHint (${readOnly.join(", ")})`,
   );
   // A host decides from these hints whether to ask a person first, including for a tool a
   // view's button calls through it.
@@ -1024,7 +1031,7 @@ try {
 
   const coldTools = await cold.rpc("tools/list", {});
   assert(
-    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 131,
+    coldTools.tools.length === tools.tools.length && coldTools.tools.length === 136,
     `server connects and lists ${coldTools.tools.length} tools with no workspace anywhere above cwd`,
   );
 
@@ -1072,12 +1079,16 @@ try {
   // Typed relations and source verification add link_tasks and verify_source, 100.
   // File overlaps adds overlaps and overlap_decide, 102.
   // Source reviews, answers, flow gates, reconciliation and relate add 5 workspace-targetable tools, 107.
-  // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 110.
-  // Taking a document back adds revert_document, retract_document and restore_document, 113.
-  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 115.
-  // retract_comment and restore_comment take back one workspace's comment, 117.
-  // Taking an actor's work back adds retract_actor and retract_actor_from_view, 119.
-  assert(wsTargetable.length === 119, `119 workspace tools accept ws targeting (${wsTargetable.length} found)`);
+  // mark_criterion writes one workspace's ticket, 108.
+  // retract_comment and restore_comment take back one workspace's comment, 110.
+  // void_issue, void_from_view and restore_from_view void and restore one workspace's records, 113.
+  // Taking a document back adds revert_document, retract_document and restore_document, 116.
+  // The two flow tools read and write one workspace's flows, 118.
+  // Reviews, checks and findings add record_flow_evidence, 119.
+  // Recording what came of a stage adds record_flow_outcome, 120.
+  // Undoing a scaffold adds unscaffold_idea and unscaffold_from_view, 122.
+  // Taking an actor's work back adds retract_actor and retract_actor_from_view, 124.
+  assert(wsTargetable.length === 124, `124 workspace tools accept ws targeting (${wsTargetable.length} found)`);
   // A person's click in a view is recorded under the person only while hosts keep these
   // away from the model: each declares MCP Apps visibility ["app"] and takes no actor.
   for (const name of [
@@ -1319,6 +1330,7 @@ try {
         // Dismissing a row on the attention list records an attention_dismissed event with actor.
         "dismiss_attention",
         "enqueue_task",
+        "flow_write",
         "gate_task",
         // Importing an idea from a file names who imported it, on the idea and its attached file.
         "import_idea",
@@ -1326,7 +1338,8 @@ try {
         "integration_read",
         "integration_write",
         "link_tasks",
-        // Goal mode: a criterion's verdict names who judged it.
+        // A criterion's verdict names who judged it, on a milestone and on any other issue.
+        "mark_criterion",
         "mark_milestone_criterion",
         "move_milestone_member",
         "move_queue_entry",
@@ -1338,6 +1351,9 @@ try {
         "reconcile_reviews",
         // Execution attempts: a report on an attempt is a write and is attributed like one.
         "record_attempt_event",
+        // A review, a check or an answer to a finding names who recorded it.
+        "record_flow_evidence",
+        "record_flow_outcome",
         "relate",
         "release_task",
         // Removing a file records who removed it. Export writes a path and takes no actor.

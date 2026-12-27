@@ -84,5 +84,8 @@ describe('static site walkthrough navigation', () => {
     expect(demoReadKey('/api/graph')).toBe('/api/graph');
     // `scope` names a plan answer only: Analytics' own scope stays a presentation filter.
     expect(demoReadKey('/api/analytics?scope=launchpad&tz=UTC')).toBe('/api/analytics?period=all');
+    // Wrapped years takes no period selector; Wrapped reports key by year and edition.
+    expect(demoReadKey('/api/analytics/wrapped/years?scope=hub&tz=America/New_York')).toBe('/api/analytics/wrapped/years');
+    expect(demoReadKey('/api/analytics/wrapped?scope=hub&year=2026&edition=ai&tz=UTC')).toBe('/api/analytics/wrapped?edition=ai&year=2026');
   });
 });

@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readWorkspaceRows } from "../src/core/analytics/rows.js";
+import { reviewedSince } from "../src/core/flow-evidence.js";
 import { ExternalWork } from "../src/core/integrations/external-work.js";
-import { reviewedSince } from "../src/core/run-hook.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { lastActivityOf } from "../src/core/telemetry/attempt-derive.js";
 import { setClock } from "../src/core/types.js";
@@ -247,7 +247,7 @@ describe("every channel an agent reads", () => {
       "show and get_task": JSON.stringify(store.context(issue.id)).includes(PHRASE),
       "list_comments": JSON.stringify(store.listCommentsPage(issue.id, { limit: 50, offset: 0 })).includes(PHRASE),
       search: store.listIssues({ q: PHRASE }).length > 0,
-      "run driver and run hook": reviewedSince(store, issue.id, since),
+      "run driver and run hook": reviewedSince(store.db, issue.id, since),
       "branch discovery": ticketBranch(store, issue.id)?.name === `feat/${PHRASE}`,
       analytics: readWorkspaceRows(store.db, { slug: "app", prefix: "APP" }).record!.comments.length > 0,
       "external work matching": new ExternalWork(store).preview(item).candidates.length > 0,

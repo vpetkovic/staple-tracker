@@ -24,6 +24,7 @@
  */
 import { holdsCollection } from "./coordination.js";
 import type { DatabaseSync } from "node:sqlite";
+import { FLOW_ENTITIES, isFlowEntity, readFlowRow } from "../flow-records.js";
 import { nowIso } from "../types.js";
 import { ReferentMissing } from "./apply.js";
 import type { RemoteOperation, SnapshotEntity } from "./wire.js";
@@ -207,7 +208,7 @@ export function retryQuarantine(
 }
 
 /** The entities a `create` brings whole; the collections — a blocker set, the plan, a milestone — have none. */
-const CREATED: ReadonlySet<string> = new Set(["issue", "comment", "project", "status", "kind", "documentRevision", "attempt", "attemptTransition", "attachment", "externalResource", "externalLink", "verdict"]);
+const CREATED: ReadonlySet<string> = new Set(["issue", "comment", "project", "status", "kind", "documentRevision", "attempt", "attemptTransition", "attachment", "externalResource", "externalLink", "verdict", ...FLOW_ENTITIES]);
 
 /**
  * An operation applied out of its place in the log — after operations later than it, because
@@ -217,6 +218,9 @@ const CREATED: ReadonlySet<string> = new Set(["issue", "comment", "project", "st
  */
 export function withoutLaterWrites(db: DatabaseSync, op: RemoteOperation): RemoteOperation | null {
   if (op.verb === "create" || op.verb === "delete") return op;
+  // An edit of a flow waits for one thing, its create; and the create that came after it in the
+  // log carries the whole flow, as it does for one set aside (`retryQuarantine`).
+  if (isFlowEntity(op.entity) && entityHeld(db, op.entity, op.entityId)) return null;
   const superseded = supersededFields(db, { entity: op.entity, entityId: op.entityId, what: "", since: "", operation: op });
   const payload = withoutFields(op.payload, superseded, heldUpdatedAt(db, op.entity, op.entityId));
   return payload === null ? null : { ...op, payload };
@@ -239,7 +243,7 @@ function fieldWritesOf(db: DatabaseSync, entity: string, entityId: string): Reco
  * the log or acknowledged, after everything when this device has not sent it yet, and null when
  * this device cannot say (a snapshot's inherited write, or a ledger row compacted away).
  */
-function positionOf(db: DatabaseSync, opId: string | null): number | null {
+export function positionOf(db: DatabaseSync, opId: string | null): number | null {
   if (opId === null) return null;
   const applied = db.prepare("SELECT seq FROM sync_applied WHERE op_id = ?").get(opId) as { seq: number } | undefined;
   if (applied) return applied.seq;
@@ -300,6 +304,10 @@ function heldUpdatedAt(db: DatabaseSync, entity: string, entityId: string): stri
       return read("SELECT updated_at AS at FROM milestone_meta WHERE issue_id = ?");
     case "project":
       return read("SELECT updated_at AS at FROM projects WHERE id = ?");
+    case "flow":
+      return read("SELECT updated_at AS at FROM flows WHERE id = ?");
+    case "flowProposal":
+      return read("SELECT updated_at AS at FROM flow_proposals WHERE id = ?");
     default:
       return null;
   }
@@ -343,6 +351,6 @@ function entityHeld(db: DatabaseSync, entity: string, entityId: string): boolean
       return hit("SELECT 1 FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?", document.slice(0, split), document.slice(split + 1), entityId.slice(slash + 1));
     }
     default:
-      return false;
+      return isFlowEntity(entity) && readFlowRow(db, entity, entityId) !== null;
   }
 }

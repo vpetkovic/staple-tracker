@@ -343,12 +343,16 @@ describe("tool inventory", () => {
   // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view: 103 -> 104.
   // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage: 104 -> 109.
   // STA-780 added the read-only catch_up briefing tool: 109 -> 110.
-  // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view: 119 -> 122.
-  // Taking a document back added revert_document, retract_document and the app-only restore_document: 122 -> 125.
-  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 125 -> 127.
-  // Taking back a mistaken comment added retract_comment and the app-only restore_comment: 127 -> 129.
-  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 129 -> 131.
-  it("exposes exactly these 131 tools with these annotations and output schemas", async () => {
+  // Marking any ticket's criterion added mark_criterion: 119 -> 120.
+  // Taking back a mistaken comment added retract_comment and the app-only restore_comment: 120 -> 122.
+  // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view: 122 -> 125.
+  // Taking a document back added revert_document, retract_document and the app-only restore_document: 125 -> 128.
+  // Agent flows added flow_read and flow_write: 128 -> 130.
+  // Reviews, checks and findings added record_flow_evidence: 130 -> 131.
+  // Recording what came of a stage added record_flow_outcome: 131 -> 132.
+  // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 132 -> 134.
+  // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 134 -> 136.
+  it("exposes exactly these 136 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -417,6 +421,8 @@ describe("tool inventory", () => {
       { name: "source_change", annotations: { title: "See what changed", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "answer_source", annotations: { title: "Answer source review", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       { name: "check_flow_gate", annotations: { title: "Check flow gate", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "record_flow_evidence", annotations: { title: "Record flow evidence", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
+      { name: "record_flow_outcome", annotations: { title: "Record flow outcome", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
       { name: "reconcile_reviews", annotations: { title: "Reconcile source reviews", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
       {
         name: "update_task",
@@ -941,6 +947,18 @@ describe("tool inventory", () => {
         hasOutputSchema: true,
       },
       {
+        // Any issue's criterion. No follow-up, so marking again only replaces the mark.
+        name: "mark_criterion",
+        annotations: {
+          title: "Mark criterion",
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+        hasOutputSchema: true,
+      },
+      {
         // Never destructive: membership touches nothing about the member, and a
         // member is only ever removed by a human naming it.
         name: "add_milestone_member",
@@ -1369,6 +1387,8 @@ describe("tool inventory", () => {
         annotations: { title: "Answer a question (from a view)", readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: false },
         hasOutputSchema: false,
       },
+      { name: "flow_read", annotations: { title: "Read flows", readOnlyHint: true, idempotentHint: true, openWorldHint: false }, hasOutputSchema: false },
+      { name: "flow_write", annotations: { title: "Change flows", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, hasOutputSchema: false },
     ]);
   });
 
@@ -1452,6 +1472,8 @@ describe("tool inventory", () => {
       "thread_snapshot",
       // MCP Apps: the In this thread card reads the same page as thread_snapshot.
       "show_thread",
+      // Agent flows: every read of them.
+      "flow_read",
     ]);
   });
 
@@ -2274,6 +2296,10 @@ describe("tool response shapes (31/31)", () => {
       "verify_source",
       // Exercised over stdio in phase4-review-tasks-cli-mcp.test.ts.
       "source_change", "answer_source", "check_flow_gate", "reconcile_reviews", "relate",
+      // Pinned in test/flow-evidence-surfaces.test.ts, against `staple flow review|evidence|finding --json`.
+      "record_flow_evidence",
+      // Pinned in test/flow-guard.test.ts, against `staple flow record --json`.
+      "record_flow_outcome",
       "update_task",
       "set_estimate",
       // Pinned in test/ticket-pull-requests-surfaces.test.ts, against `staple branch --json`.
@@ -2377,6 +2403,8 @@ describe("tool response shapes (31/31)", () => {
       "reset_idea_baseline",
       // Goal mode: pinned in test/milestone-goal-surfaces.test.ts against `milestone criterion --json`.
       "mark_milestone_criterion",
+      // Pinned in test/ticket-criterion-marks-surfaces.test.ts against `criteria --mark --json`.
+      "mark_criterion",
       "get_setting",
       "set_setting",
       // STA-168: the seven queue tools are pinned in test/queue-surfaces.test.ts,
@@ -2409,6 +2437,9 @@ describe("tool response shapes (31/31)", () => {
       // `Equals<>` proof that the zod schema cannot drift from the type. No tool
       // was added: the count above is 46 before and after.
       "cloud_status",
+      // Agent flows are pinned in test/flow-surfaces.test.ts, against the CLI and HTTP projections.
+      "flow_read",
+      "flow_write",
       // The conflict lane's two are pinned in test/conflict-surfaces.test.ts,
       // against the CLI and HTTP projections of the same record — including that
       // no surface will resolve without an explicit choice.

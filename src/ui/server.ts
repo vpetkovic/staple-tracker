@@ -6,8 +6,9 @@ import { gatherStanding, loadRevisions, primeStanding, readStanding, standingFro
 import { milestoneWork, pageRelations } from "../core/coordination/page-relations.js";
 import { ticketConnections } from "../core/coordination/connections.js";
 import { SourceRefScanner } from "../core/ref-scanner.js";
-import { answerSource, bulkAnswerSource, checkCompletion, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
+import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
+import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { primeReviewContext } from "../core/coordination/review-tasks.js";
@@ -20,6 +21,7 @@ import { detectObservedOverlaps, listWorkspaceOverlaps, recordOverlapDecision, t
 import type { OverlapNotice } from "../core/coordination/standing.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
+import { throughFlow } from "../core/flow-guard.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
 import { IncomingIssues } from "./incoming.js";
 import { IssueInbox } from "../core/integrations/issue-inbox.js";
@@ -46,7 +48,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { Hub, describeAbsentRow, isAbsentRow, type WorkspaceEntry } from "../core/hub.js";
-import { readAnalytics, readRoi, readRoiTickets, type AnalyticsScope } from "../core/analytics/service.js";
+import { readAnalytics, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
 import { withRenumberAcknowledged } from "../core/identifier-moves.js";
@@ -57,6 +59,7 @@ import {
   nowIso,
   type Issue,
   type IssuePriority,
+  type PersonDecision,
   type ProjectKind,
   type ProjectSourceKind,
 } from "../core/types.js";
@@ -397,6 +400,17 @@ const QUEUE_VERBS: Record<string, QueueVerb> = {
   "/api/queue/prune": "prune",
 };
 const QUEUE_WRITE_PATHS = new Set(Object.keys(QUEUE_VERBS));
+
+/** Each flow read by its path, all GET. */
+const FLOW_READS: Readonly<Record<string, (typeof FLOW_READ_ACTIONS)[number]>> = {
+  "/api/flows": "list",
+  "/api/flow": "show",
+  "/api/flow/resolve": "resolve",
+  "/api/flow/versions": "versions",
+  "/api/flow/version": "version",
+  "/api/flow/compare": "compare",
+  "/api/flow/moves": "moves",
+};
 
 /**
  * A queue write's `overrideReason`: absent or null is no override, a string is one (the
@@ -865,6 +879,15 @@ function singleAnswer(result: BulkAnswerResult) {
     ...(result.issue ? { issue: result.issue } : {}),
     ...(result.warnings?.length ? { warnings: result.warnings } : {}),
   };
+}
+
+/**
+ * Whether a write to a ticket is a person's own decision: the page says so with `person: true`, and a
+ * write that names no agent is the page's. An agent's own write names it, and is held to a ticket's flow.
+ */
+function pageDecision(body: Record<string, unknown>): { person?: PersonDecision } {
+  const named = typeof body.actor === "string" && body.actor !== "" && body.actor !== "ui";
+  return body.person === true || !named ? { person: { via: "ui" } } : {};
 }
 
 /**
@@ -2131,7 +2154,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
    */
   function issueDetail(handle: ReturnType<typeof handleFor>, ref: string): Record<string, unknown> {
     return handle.store.readScope(() => {
-    const context = handle.store.context(ref);
+    const context = handle.store.context(ref, { readers: milestoneReaders() });
     const openByPath = coordinationReaders();
     /**
      * WHAT THIS GATE IS HOLDING — the detail panel's review checklist (Q2, STA-144;
@@ -2171,6 +2194,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
     };
     const externalLinks = handle.store.externalLinks().list(context.issue.id);
+    // For the person only: what an agent reads (`/api/agent-context`) never carries it.
     const retracted = handle.store.retractedOutput(context.issue.id);
     const branch = ticketBranch(handle.store, context.issue.id);
     // Why the branch has no pull request, from the poll's last discovery run; absent when there is
@@ -2201,6 +2225,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       ...(standing ?? {}),
       ...(overlaps.length ? { overlapFiles: [...new Set(overlaps.flatMap((notice) => notice.files as string[]))].sort() } : {}),
       claim: handle.store.claimActivity(context.issue.id),
+      ...(retracted.comments.length + retracted.documents.length > 0 ? { retracted } : {}),
       externalLinks,
       // The branch the work lives on (`staple branch`), or the newest branch-pointer comment.
       branch,
@@ -2217,9 +2242,6 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       attempts: handle.store.attemptSummary(context.issue.id),
       orchestration: handle.store.orchestrationSummary(context.issue.id),
       planSummary: handle.store.planSummary(context.issue.id),
-      // What was retracted here, who by and why, for the person to read and restore; absent when nothing was.
-      // What an agent reads (`/api/agent-context`) never carries it.
-      ...(retracted.comments.length || retracted.documents.length ? { retracted } : {}),
       // A parent's pull requests and every descendant's, for its Pull requests row; absent on a leaf.
       ...subtreePullRequestsField(handle.store, context.issue.id),
       /**
@@ -3056,6 +3078,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           /** Taking back everything one actor wrote in a time window, and what that would take. */
           url.pathname === "/api/retract-actor" ||
           url.pathname === "/api/retract-actor/preview" ||
+          /** Every change to a flow. `/api/flows` and the `/api/flow/…` beside it are the reads. */
+          url.pathname === "/api/flow/write" ||
           /** A selection's action: Queue, Set priority, Set label, Cancel (batch-actions.ts). */
           url.pathname === "/api/batch" ||
           url.pathname === "/api/glyph/sanitize" ||
@@ -6024,6 +6048,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const payload = handle.store.readScope(() => {
           const context = handle.store.context(ref, {
             includeDocuments: url.searchParams.get("documents") === "1",
+            readers: milestoneReaders(),
           });
           const openByPath = coordinationReaders();
           // get_task carries `claim` and the timing pair, so this route must too —
@@ -6131,6 +6156,45 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // The person's agent-type rules come from the one cost model, wherever it is saved.
         const rules = costModelFor(scope).model.roleMapping.rules;
         json(res, 200, readAnalytics(scope, analyticsQuery(url.searchParams), rules));
+        return;
+      }
+
+      /** Wrapped's year picker and promo need only the selected scope. The report also prices its share of the hub. */
+      if (url.pathname === "/api/analytics/wrapped/years" || url.pathname === "/api/analytics/wrapped") {
+        const params = url.searchParams;
+        const scope = analyticsScope(params.get("scope"));
+        const { tz, now } = analyticsQuery(params);
+        if (url.pathname === "/api/analytics/wrapped/years") {
+          try {
+            json(res, 200, readWrappedYears(scope, { tz, now }));
+          } catch (error) {
+            if (!(error instanceof StapleError && error.code === "validation")) throw error;
+            deny(res, 400, error.code, error.message);
+          }
+          return;
+        }
+        // Read stored cost-model settings outside the query-validation catch so a corrupt stored setting keeps its 409.
+        const model = costModelFor(scope);
+        const hub = scope.kind === "hub" || !options.hub ? scope : analyticsScope("hub");
+        try {
+          const year = params.get("year") ?? "";
+          if (!/^\d{4}$/.test(year)) throw new StapleError("validation", "year is required as a four-digit calendar year.");
+          const edition = params.get("edition") ?? "overall";
+          if (edition !== "overall" && edition !== "workspace" && edition !== "ai") {
+            throw new StapleError("validation", "edition must be overall, workspace or ai.");
+          }
+          json(res, 200, readWrapped({
+            scope,
+            hub,
+            query: { year: Number(year), edition, tz, now },
+            hubDb: scope.kind === "hub" ? sharedHub().db : undefined,
+            model,
+          }));
+        } catch (error) {
+          // Wrapped returns 400 for malformed queries. The server's default for validation is 409.
+          if (!(error instanceof StapleError && error.code === "validation")) throw error;
+          deny(res, 400, error.code, error.message);
+        }
         return;
       }
 
@@ -6657,7 +6721,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const body = await readBody(req);
         const op = parseBatchOp(body);
         const items = parseBatchItems(body);
-        const result = applyBatch(handleFor, items, op, bodyActor(body), (resolved) => {
+        const result = applyBatch(handleFor, items, op, { actor: bodyActor(body), ...pageDecision(body) }, (resolved) => {
           const hub = sharedHubSafe();
           if (!hub) return;
           const storeMap = openStoreMap();
@@ -6684,8 +6748,13 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const type = url.pathname === "/api/action" ? body.type : url.pathname.slice("/api/issue/".length);
         const statusWrite = async (patch: UpdateIssueInput = {}) => {
           if (typeof body.status !== "string") throw new StapleError("validation", "Supply a status.");
-          const completion = await checkCompletion(handle.store, ref, body.status, (body.behindReason ?? body.reason) as string | undefined);
-          return writeRowStatus(handle, ref, body.status, body.comment as string | undefined, actor, undefined, { ...patch, ...completion });
+          const status = body.status;
+          const comment = body.comment as string | undefined;
+          // Without a stamp: whoever wrote to this server runs somewhere else, and its session is not theirs.
+          const by = { actor, ...pageDecision(body), operations: () => new IntegrationOperations(handle.store, { workspaces: integrationWorkspaces, factories: options.discoveryFactories }) };
+          const { written, outcome } = await throughFlow(handle.store, { ref, status, note: comment, behindReason: (body.behindReason ?? body.reason) as string | undefined }, by,
+            (flow) => writeRowStatus(handle, ref, status, comment, actor, undefined, patch, flow));
+          return outcome ? { ...written, flowOutcome: outcome } : written;
         };
         if (type === "doc_restore" || type === "doc_retract" || type === "doc_unretract") {
           const problem = documentBodyProblem(body);
@@ -7590,6 +7659,30 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           openByPath: coordinationReaders(),
         });
         json(res, 200, { ref, ...checked });
+        return;
+      }
+
+      /**
+       * The flows of a workspace, through the service the CLI and MCP call (`core/flow-actions.ts`).
+       * `GET /api/flows` lists them; the rest take `flow`, and `resolve` a ticket's `ref`.
+       */
+      const flowRead = FLOW_READS[url.pathname];
+      if (flowRead) {
+        const { ws, token: _, all, ...query } = Object.fromEntries(url.searchParams);
+        json(res, 200, readFlows(handleFor(ws).store, { ...query, action: flowRead, ...(all === "1" ? { all: true } : {}) }));
+        return;
+      }
+
+      /**
+       * `POST /api/flow/write { action, ws?, actor?, person?, … }`. `person: true` is the page saying
+       * a person pressed the button: what agents follow is a person's, so publish, restore, adopt,
+       * dismiss, scope, remove and move are refused without it, as on the CLI without `--person`.
+       */
+      if (url.pathname === "/api/flow/write") {
+        const { ws, actor, person, acknowledgeRenumber, ...command } = await readBody(req);
+        const { store } = handleFor(ws as string | undefined);
+        const by = person === true ? { actor: personActor({ actor }), person: { via: "flows" } } : { actor: bodyActor({ actor }) };
+        json(res, 200, withRenumberAcknowledged(acknowledgeRenumber === true, () => writeFlows(store, command, by)));
         return;
       }
 

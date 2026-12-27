@@ -235,11 +235,10 @@ export function describeEvent(
     case "retraction_restored": {
       const key = asString(payload.key);
       const reason = asString(payload.reason);
-      if (key === null) {
-        // The same event says a voided record or a comment came back: a void's names the status it returned to.
-        if (event.kind !== "retraction_restored") return { kind: "lifecycle", summary: event.kind.replace(/_/g, " ") };
-        return { kind: "lifecycle", summary: asString(payload.commentId) ? "restored a retracted comment" : payload.to === undefined ? "restored something that was retracted" : "restored it after a void" };
-      }
+      // One event for all that comes back: a void's names the status it left the record on.
+      if (event.kind === "retraction_restored" && key === null && payload.to !== undefined) return { kind: "lifecycle", summary: "restored it after a void" };
+      if (event.kind === "retraction_restored" && asString(payload.commentId)) return { kind: "lifecycle", summary: "restored a retracted comment" };
+      if (key === null) return { kind: "lifecycle", summary: event.kind === "retraction_restored" ? "restored what was retracted" : event.kind.replace(/_/g, " ") };
       // Named, so the row is found among the documents as its revision's is.
       const document = typeof payload.revision === "number" ? { document: { key, revision: payload.revision } } : {};
       if (event.kind === "document_retracted") return { kind: "lifecycle", summary: retractedWords(key, reason), ...document };
@@ -256,6 +255,12 @@ export function describeEvent(
       const to = typeof payload.to === "number" ? payload.to : null;
       return { kind: "lifecycle", summary: to === null ? "removed the estimate" : `set the estimate to ${estimateWords(to)}` };
     }
+    case "criterion_marked": {
+      const verdict = asString(payload.verdict);
+      const words = verdict === "met" ? "as met" : verdict === "unmet" ? "as not met" : "as unknown";
+      const criterion = asString(payload.criterion);
+      return { kind: "lifecycle", summary: criterion ? `marked “${criterion}” ${words}` : `marked a criterion ${words}` };
+    }
     case "gate_requested":
       return { kind: "lifecycle", summary: "asked for a review" };
     case "gate_approved":
@@ -266,6 +271,12 @@ export function describeEvent(
       return { kind: "lifecycle", summary: "added it to the queue" };
     case "queue_dequeued":
       return { kind: "lifecycle", summary: "took it off the queue" };
+    case "review_recorded":
+      return { kind: "lifecycle", summary: payload.verdict === "pass" ? "recorded a review: pass" : "recorded a review: changes needed" };
+    case "evidence_recorded":
+      return { kind: "lifecycle", summary: payload.exitCode === 0 ? "recorded a check that passed" : `recorded a check that failed (exit ${String(payload.exitCode)})` };
+    case "finding_recorded":
+      return { kind: "lifecycle", summary: `answered finding ${String(payload.number)} of a review: ${String(payload.disposition).replace("-", " ")}` };
     case "comment_retracted":
       return { kind: "lifecycle", summary: "retracted a comment" };
     case "file_attached": {
@@ -494,6 +505,9 @@ function runSummary(entries: TimelineEntry[]): string {
   return `${first.summary} × ${entries.length}`;
 }
 
+/** A recorded review, check or answer says what it came to, so only two that came to the same fold. */
+const sameOutcome = (one: TimelineEntry, other: TimelineEntry): boolean => !one.eventKind?.endsWith("_recorded") || one.summary === other.summary;
+
 /** Fold one day at a time. A comment always breaks a run, even from the same person. */
 export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun[] {
   const groups: TimelineEntry[][] = [];
@@ -502,7 +516,7 @@ export function foldTimelineRuns(entries: readonly TimelineEntry[]): TimelineRun
     const previous = group?.[0];
     if (
       group && previous && entry.kind !== "comment" &&
-      previous.kind === entry.kind && previous.eventKind === entry.eventKind &&
+      previous.kind === entry.kind && previous.eventKind === entry.eventKind && sameOutcome(previous, entry) &&
       previous.actor === entry.actor && previous.member?.memberId === entry.member?.memberId
     ) {
       group.push(entry);

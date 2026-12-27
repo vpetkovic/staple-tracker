@@ -12,16 +12,24 @@
 /** The payload key that carries an operation's narration. */
 export const NARRATION_KEY = "originEvents";
 
-/** These fields are replaced as a whole independently of other edits to the row. */
-export const trackedFields = (entity: string): readonly string[] =>
-  entity === "issue" ? ["source"] : entity === "milestone" ? ["members", "refs", "streams", "checkpointLinks"] : [];
+/**
+ * These fields are replaced as a whole independently of other edits to the row. A ticket's flow
+ * state is six fields in one (`flow-fold.ts`), named here by the one every write of it moves.
+ */
+const TRACKED: Readonly<Record<string, readonly string[]>> = {
+  issue: ["source", "flowStateVersion"],
+  milestone: ["members", "refs", "streams", "checkpointLinks"],
+  flow: ["scope", "draft", "headVersionId", "protected", "settings", "retiredAt"],
+  flowProposal: ["decision"],
+};
+export const trackedFields = (entity: string): readonly string[] => TRACKED[entity] ?? [];
 
 /** An operation can carry context for a decision without writing that context
  * to the entity. In particular, observing blockers is not a blocker edit. */
 export function isOperationContext(entity: string, field: string): boolean {
   return field === NARRATION_KEY || (entity === "relation" && field === "observedBlockers") ||
     (entity === "milestone" && field === "streamContext") ||
-    ((entity === "milestone" || entity === "issue") && field === "collectionBases");
+    (field === "collectionBases" && entity in TRACKED);
 }
 
 export function entityFields(entity: string, payload: Record<string, unknown>): Record<string, unknown> {

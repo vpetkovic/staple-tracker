@@ -16,7 +16,8 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
                  blocked_transition_at, completed_at, cancelled_at, checkout_agent, checkout_at, created_at, updated_at,
                  derived_status, plan_maturity, plan_horizon_id, plan_start, plan_target, plan_baseline_start,
                  plan_baseline_target, plan_rank, plan_run_mode, plan_delivered_on, source, paths,
-                 voided_at, voided_by, void_reason, void_root, void_prior, scaffold_generation, scaffold_promoted
+                 voided_at, voided_by, void_reason, void_root, void_prior, scaffold_generation, scaffold_promoted,
+                 flow_id, flow_version_id, flow_stage, flow_round, flow_cap_extra, flow_state_version, flow_status
             FROM issues ORDER BY id`,
   },
   comments: {
@@ -94,6 +95,13 @@ export const TABLES: Record<string, { readonly key: readonly string[]; readonly 
     key: ["id"],
     sql: "SELECT * FROM source_verdicts ORDER BY id",
   },
+  // Agent flows (protocol 7): every column of each.
+  flows: { key: ["id"], sql: "SELECT * FROM flows ORDER BY id" },
+  flow_versions: { key: ["flow_id", "version_id"], sql: "SELECT * FROM flow_versions ORDER BY flow_id, version_id" },
+  flow_publications: { key: ["id"], sql: "SELECT * FROM flow_publications ORDER BY id" },
+  flow_proposals: { key: ["id"], sql: "SELECT * FROM flow_proposals ORDER BY id" },
+  flow_stage_entries: { key: ["id"], sql: "SELECT * FROM flow_stage_entries ORDER BY id" },
+  flow_records: { key: ["id"], sql: "SELECT * FROM flow_records ORDER BY id" },
   // File metadata (protocol 4). The bytes in attachment_bytes do not travel as a table.
   attachments: {
     key: ["id"],

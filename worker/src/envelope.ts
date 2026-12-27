@@ -8,109 +8,17 @@
  * newer one's data.
  */
 
+import { minProtocolFor } from "../../src/core/cloud/protocol.js";
 import { SyncError } from "./errors.js";
 import { MAX_OP_BYTES, PROTOCOL_MAX, PROTOCOL_MIN } from "./limits.js";
 
-/**
- * The vocabulary from design/sync.md, PER PROTOCOL VERSION.
- *
- * This used to be one set with the comment *"additive within a protocol version"*.
- * That claim came from the contract, and the contract was wrong about entities. It
- * is true of FIELDS — an unknown field is stored verbatim and re-emitted, which is
- * what makes a mixed fleet round-trip — but the applying side of an unknown ENTITY
- * is `src/core/cloud/apply.ts`, whose `default` branch throws:
- *
- *     `Operation names entity "…", which this build does not know. Upgrade staple;
- *      nothing was applied.`
- *
- * and the pull loop defers only `ReferentMissing`. So an older device pulling a log
- * containing an entity added after its release does not ignore it — it fails the
- * page and stops converging. `apply.ts` says as much about `lease` and `conflict`,
- * which it no-ops deliberately *"so that a newer device pushing one cannot stall an
- * older device's whole page"*: the throw is the known-bad outcome, and those two
- * were special-cased out of it one at a time.
- *
- * Widening the vocabulary is therefore a protocol change, not an additive one, and
- * it is declared as one. `registration` and `crossLink` require protocol 2, so a
- * protocol-1 client cannot push them and — see `pull.ts` and `snapshot.ts` — cannot
- * be handed them either. It gets 426 with the supported range, which names the
- * remedy, instead of a 400 about an entity it has never heard of.
- */
-const ENTITIES_BY_PROTOCOL: ReadonlyArray<readonly [number, ReadonlySet<string>]> = [
-  [
-    1,
-    new Set([
-      "issue",
-      "comment",
-      "document",
-      "documentRevision",
-      "relation",
-      "project",
-      "status",
-      "kind",
-      "setting",
-      "milestone",
-      "queue",
-      "lease",
-      "conflict",
-    ]),
-  ],
-  /**
-   * The hub registry (STA-283). The hub is a repository scoped by its own
-   * `hub.hubId()`, and these two entities are its whole log — so `backup` is the
-   * existing fold and `restore` is the existing snapshot, with no new storage
-   * concept anywhere in this service.
-   *
-   * `registration` is keyed by the workspace's `repositoryId`, the clone-surviving
-   * UUID that is the only thing two machines can agree names the same workspace.
-   * `crossLink` is keyed by its two workspaces' `repositoryId`s and its two issue
-   * identifiers, percent-encoded and joined. That is injective, and it contains no slug,
-   * so the same edge is the same entity on two machines that name a workspace differently.
-   */
-  [2, new Set(["registration", "crossLink"])],
-  /**
-   * Execution attempts (`design/execution-telemetry.md`). `attempt` is keyed by the attempt's
-   * UUID with `create` and `update`; `attemptTransition` by the transition's UUID, `create`
-   * only and immutable once written, like `documentRevision`. A new entity kind is a
-   * protocol change: a client below 3 is refused a page or a fold that holds one.
-   */
-  [3, new Set(["attempt", "attemptTransition"])],
-  /**
-   * Typed file attachments. `attachment` is keyed by the attachment's UUID. `create`
-   * carries the metadata and, when the file is small enough, the bytes. `delete`
-   * removes it. A new entity kind is a protocol change: a client below 4 is refused
-   * a page or a fold that holds one.
-   */
-  [4, new Set(["attachment"])],
-  [5, new Set(["externalResource", "externalLink", "externalStack"])],
-  /**
-   * The consumer's source verdict log (I-STA-12 Phase 2): pins, verifications and the
-   * other judgements a consumer ticket records about a source it depends on. `verdict` is
-   * keyed by the verdict's UUID, `create` only and immutable once written, like
-   * `attemptTransition`: a correction is a new verdict naming the old one in `supersedes`,
-   * so two devices judging different sources, or the same one, only ever add rows. A client
-   * below 6 is refused a page or a fold that holds one.
-   */
-  [6, new Set(["verdict"])],
-];
+export { minProtocolFor };
+
+/** The flow entities that are immutable once written. */
+const FLOW_CREATE_ONLY: ReadonlySet<string> = new Set(["flowVersion", "flowPublication", "flowStage", "flowRecord"]);
 
 /** The registry entities, named once so three files can ask about them. */
 export const REGISTRY_ENTITIES: ReadonlySet<string> = new Set(["registration", "crossLink"]);
-
-/**
- * The lowest protocol that admits this entity, or null when no version does.
- *
- * Consulted by `pull.ts`, `snapshot.ts` and `backups.ts` as well as by validation,
- * so there is exactly one table saying which entity belongs to which version. Two
- * tables would drift, and the way they would drift is a route serving an entity the
- * validator would have refused.
- */
-export function minProtocolFor(entity: string): number | null {
-  for (const [protocol, entities] of ENTITIES_BY_PROTOCOL) {
-    if (entities.has(entity)) return protocol;
-  }
-  return null;
-}
 
 /** The highest protocol any of these entities requires. 1 for an empty list. */
 export function protocolForEntities(entities: Iterable<{ entity: string }>): number {
@@ -228,7 +136,7 @@ export function validateEnvelope(
     throw new SyncError(
       "protocol_unsupported",
       `${at}.entity requires a newer protocol than this request negotiated`,
-      { index, min: PROTOCOL_MIN, max: PROTOCOL_MAX, requiredProtocol: entityProtocol },
+      { index, entity, min: PROTOCOL_MIN, max: PROTOCOL_MAX, requiredProtocol: entityProtocol },
     );
   }
 
@@ -313,6 +221,12 @@ export function validateEnvelope(
   if (entity === "verdict" && verb !== "create") {
     throw new SyncError("validation", `${at}.verb '${verb}' is never valid for a verdict: it is immutable once written`, { index });
   }
+  if (FLOW_CREATE_ONLY.has(entity) && verb !== "create") {
+    throw new SyncError("validation", `${at}.verb '${verb}' is never valid for a ${entity}: it is immutable once written`, { index });
+  }
+  if ((entity === "flow" || entity === "flowProposal") && verb !== "create" && verb !== "update") {
+    throw new SyncError("validation", `${at}.verb '${verb}' is never valid for a ${entity}: it is created, then updated`, { index });
+  }
   /**
    * An attachment is created and deleted. There is no edit: a changed file is a new
    * attachment. Refused here rather than merely not emitted, for the same reason as
@@ -389,6 +303,25 @@ export function validateEnvelope(
     clientSeq: int(op.clientSeq, `${at}.clientSeq`, index),
     createdAt: str(op.createdAt, `${at}.createdAt`, index),
   };
+}
+
+/**
+ * Refuse a flow version that is not the one it says: its id is `fv_` and the SHA-256 of its stored
+ * text, and its entity id names its flow and that id. The one payload this service looks into,
+ * because a pin is that id: a version holding another text would change what every ticket pinned to
+ * it follows, and no device may apply it. Apart from {@link validateEnvelope} because hashing here
+ * is asynchronous.
+ */
+export async function assertFlowVersions(ops: readonly Envelope[]): Promise<void> {
+  for (const [index, op] of ops.entries()) {
+    if (op.entity !== "flowVersion") continue;
+    const { flowId, versionId, stored } = op.payload as Record<string, unknown>;
+    const digest = typeof stored === "string" ? await crypto.subtle.digest("SHA-256", new TextEncoder().encode(stored)) : new ArrayBuffer(0);
+    const hash = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (versionId !== `fv_${hash}` || op.entityId !== `${String(flowId)}/${versionId}`) {
+      throw new SyncError("validation", `ops[${index}] is not the flow version it names: its id is not the hash of its stored form`, { index });
+    }
+  }
 }
 
 function str(value: unknown, field: string, index: number): string {

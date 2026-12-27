@@ -1076,7 +1076,7 @@ export interface RetractedCommentNotes {
 export interface RetractedOutput {
   /** The newest retraction first. */
   comments: RetractedComment[];
-  /** By key. */
+  /** By key. Who, when and why, and the revision a restore gives back; the text is in the history. */
   documents: RetractedDocument[];
 }
 

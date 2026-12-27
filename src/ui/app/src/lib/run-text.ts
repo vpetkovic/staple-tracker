@@ -181,6 +181,7 @@ export function failureReasonText(reason: string): string {
   if (exited) return `the agent session ended with an error (exit ${exited[1]})`;
   if (text.startsWith("timed out")) return "the agent session ran out of time";
   if (text.startsWith("no_review")) return "it finished without a review";
+  if (text.startsWith("past_flow")) return "it was handed on past its flow";
   if (text.startsWith("touched_main_line")) return "the session changed master or main";
   if (text.startsWith("stopped_by_human")) return "the run was stopped while it was being worked";
   return text;
