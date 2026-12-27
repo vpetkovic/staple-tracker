@@ -18,6 +18,7 @@
  * only place the rest of the client reads members from. A successful sync does too
  * ({@link refreshMembersCacheBestEffort}, called from `sync.ts`), and disconnect deletes it.
  */
+import { withCachedProtocol } from "./worker-status.js";
 import { requireSession } from "./connect.js";
 import { lockAutoSyncForSharedWorkspace, noteRemoval, readConnection } from "./connection.js";
 import {
@@ -82,7 +83,7 @@ export async function refreshMembersCacheWith(
     remote = await fetchRemoteMembers(
       session.endpoint,
       { repositoryId: session.repositoryId, token: session.token, deviceId: session.deviceId },
-      options,
+      withCachedProtocol(home, session.endpoint, options),
     );
   } catch (error) {
     throw noteRemoval(home, session.repositoryId, error);
@@ -177,7 +178,7 @@ export async function listPendingRequests(
   const session = sessionFor(home, repositoryId, options);
   let requests: PendingJoinRequest[];
   try {
-    requests = await listJoinRequests(session.endpoint, session, options);
+    requests = await listJoinRequests(session.endpoint, session, withCachedProtocol(home, session.endpoint, options));
   } catch (error) {
     throw noteRemoval(home, repositoryId, error);
   }
@@ -248,7 +249,7 @@ export async function approveRequest(
 
   let approved: Awaited<ReturnType<typeof approveJoinRequest>>;
   try {
-    approved = await approveJoinRequest(session.endpoint, { ...session, code, target }, options);
+    approved = await approveJoinRequest(session.endpoint, { ...session, code, target }, withCachedProtocol(home, session.endpoint, options));
   } catch (error) {
     throw explainRefusal(error, APPROVE_RULE, code);
   }
@@ -266,7 +267,7 @@ export async function denyRequest(
   const code = normalizeJoinCode(rawCode);
   const session = sessionFor(home, repositoryId, options);
   try {
-    const denied = await denyJoinRequest(session.endpoint, { ...session, code }, options);
+    const denied = await denyJoinRequest(session.endpoint, { ...session, code }, withCachedProtocol(home, session.endpoint, options));
     return { requestId: denied.requestId, code };
   } catch (error) {
     throw explainRefusal(noteRemoval(home, repositoryId, error), "Any member may deny a pending request.", code);
@@ -293,7 +294,7 @@ export async function renameMember(
   const list = await refreshMembersCacheWith(home, session, options);
   const member = findMember(list.members, who);
   try {
-    await renameRemoteMember(session.endpoint, { ...session, memberId: member.memberId, name }, options);
+    await renameRemoteMember(session.endpoint, { ...session, memberId: member.memberId, name }, withCachedProtocol(home, session.endpoint, options));
   } catch (error) {
     throw explainRefusal(
       error,
@@ -341,7 +342,7 @@ export async function removeMember(
     );
   }
   try {
-    await removeRemoteMember(session.endpoint, { ...session, memberId: member.memberId }, options);
+    await removeRemoteMember(session.endpoint, { ...session, memberId: member.memberId }, withCachedProtocol(home, session.endpoint, options));
   } catch (error) {
     throw explainRefusal(error, "Only the workspace owner may remove a member, and never themselves.");
   }

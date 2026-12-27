@@ -130,7 +130,7 @@ describe("a server started with no workspace in reach", () => {
     await client?.close();
   });
 
-  it("still connects and still lists all 124 tools", async () => {
+  it("still connects and still lists all 132 tools", async () => {
     const { tools } = await client.listTools();
     // The inventory does not shrink when there is nowhere to write: a harness
     // configured before the user ever ran `init` sees the full tool set.
@@ -164,7 +164,14 @@ describe("a server started with no workspace in reach", () => {
     // Open in Staple's Remember on this machine added the app-only set_open_destination_from_view (104).
     // CLI/MCP parity added list_document_revisions, check_guide, list_settings, dismiss_attention and list_acp_usage (109).
     // STA-780 added catch_up (110).
-    expect(tools).toHaveLength(124);
+    // Marking any ticket's criterion added mark_criterion (120).
+    // Taking back a mistaken comment added retract_comment and the app-only restore_comment (122).
+    // Voiding a mistake added void_issue and the app-only void_from_view and restore_from_view (125).
+    // Taking a document back added revert_document, retract_document and restore_document (128).
+    // Agent flows added flow_read and flow_write (130).
+    // Reviews, checks and findings added record_flow_evidence (131).
+    // Recording what came of a stage added record_flow_outcome (132).
+    expect(tools).toHaveLength(132);
   });
 
   it("pins the not_found guidance a read tool returns instead of an empty result", async () => {

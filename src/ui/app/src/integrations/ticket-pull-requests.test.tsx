@@ -4,15 +4,16 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { IssueDetail, StatusCategory } from "@/lib/types";
-import { detail, issue } from "@/detail/detail-fixture";
-import { actionContextOf } from "@/detail/IssueActions";
+import { SessionContext, type StapleSession } from "@/lib/session";
+import type { AgentSession, IssueDetail, StatusCategory } from "@/lib/types";
+import { claim, detail, issue } from "@/detail/detail-fixture";
+import { NoticeSlot, actionContextOf, useIssueActions } from "@/detail/IssueActions";
 import type { ActionContext } from "@/detail/plain-actions";
 import { sourceLink } from "./external-detail.test";
 import { ExternalLinkBadges } from "./ExternalLinkBadges";
 import { ExternalPropertySummary } from "./ExternalPropertySummary";
 import { SingleLinkCard } from "./LinkHoverCard";
-import { mergedOffer } from "./MergedPullRequestNotice";
+import { MergedPullRequestNotice, mergedOffer, mergedWords } from "./MergedPullRequestNotice";
 import { prLink, prTicket, subtreePr } from "./pull-request-fixture";
 
 const CATEGORY: Record<string, StatusCategory> = { todo: "ready", in_progress: "active", in_review: "review", awaiting_approval: "gated", done: "done", cancelled: "cancelled" };
@@ -49,6 +50,58 @@ describe("the merged pull request offer", () => {
     }
     const parked = detail({ issue: issue({ status: "in_review" }), externalLinks: [pr(3, "merged")] });
     expect(mergedOffer(parked, ctx(parked, { parked: true }))).toBeNull();
+  });
+});
+
+describe("the merged pull request notice's words", () => {
+  const session = (state: AgentSession["state"]): AgentSession => ({
+    state, ref: "STA-88", checkpoint: "current", provider: "Claude Code", model: null, code: null, assist: null, reminders: false, seen: null, usage: null,
+  });
+  const merged = (patch: Partial<IssueDetail> = {}) => detail({ externalLinks: [pr(3, "merged")], ...patch });
+  const claimed = merged({ issue: issue({ status: "in_progress", checkoutAgent: "eng-1" }), claim: claim({ heldBy: "eng-1" }) });
+  const words = (d: IssueDetail) => mergedWords(d, ctx(d));
+
+  /** The same ticket through both notices that show the words. */
+  function Notices({ d }: { d: IssueDetail }) {
+    const controller = useIssueActions(() => {});
+    return <><NoticeSlot detail={d} controller={controller} requestOpen={false} onCloseRequest={() => {}} /><MergedPullRequestNotice detail={d} controller={controller} /></>;
+  }
+  const app = { open: () => {}, mode: "hub", version: 0, workspaces: [{ slug: "staple", prefix: "STA" }] } as unknown as StapleSession;
+  const render = (d: IssueDetail) => renderToStaticMarkup(<SessionContext.Provider value={app}><Notices d={d} /></SessionContext.Provider>);
+  const slotTone = (html: string) => /data-detail-notice="([^"]*)"[^>]*data-merged-offer/.exec(html)?.[1];
+
+  it("says the work goes on and who holds it while the ticket has an active claim", () => {
+    // Mark done is the primary action of a held ticket, so the line points at it.
+    expect(words(claimed)).toEqual({ working: true, text: "Work is still in progress (eng-1). Use Mark done only once remaining work is finished." });
+    // A silent holder's primary is Take over, so the notice carries its own Mark done.
+    expect(mergedWords(claimed, ctx(claimed, { stale: true })).text).toBe("Work is still in progress (eng-1). Mark done only once remaining work is finished.");
+  });
+
+  it("says the work goes on while a session is connected, naming nobody without an active claim", () => {
+    const d = merged({ issue: issue({ status: "in_review" }), agentSession: session("connected") });
+    expect(words(d)).toMatchObject({ working: true, text: expect.stringMatching(/^Work is still in progress\. (Use )?Mark done only once remaining work is finished\.$/) });
+  });
+
+  it("keeps the finished wording with no active claim and no connected session", () => {
+    for (const d of [
+      merged({ issue: issue({ status: "in_review" }) }),
+      merged({ issue: issue({ status: "todo" }) }),
+      merged({ issue: issue({ status: "in_review" }), claim: claim() }),
+      merged({ issue: issue({ status: "in_review" }), agentSession: session("ended") }),
+    ]) {
+      expect(words(d)).toMatchObject({ working: false, text: expect.stringMatching(/^If the work is finished, (Mark done finishes the ticket|mark it done)\.$/) });
+    }
+  });
+
+  it("draws the slot's notice neutral while the work goes on, and as ready to close otherwise", () => {
+    const working = render(claimed);
+    expect(slotTone(working)).toBe("neutral");
+    expect(working.match(/Work is still in progress \(eng-1\)/g)).toHaveLength(2);
+    expect(working).not.toContain("If the work is finished");
+    const idle = render(merged({ issue: issue({ status: "in_review" }) }));
+    expect(slotTone(idle)).toBe("ok");
+    expect(idle.match(/If the work is finished/g)).toHaveLength(2);
+    expect(idle).not.toContain("still in progress");
   });
 });
 

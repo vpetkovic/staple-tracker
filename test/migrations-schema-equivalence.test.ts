@@ -127,12 +127,12 @@ describe("the shape that makes this test necessary", () => {
     /**
      * `ALTER TABLE ... ADD COLUMN` appends the new column to the stored CREATE
      * text rather than re-rendering the statement, so a walked v2 `comments`
-     * table ends `created_at TEXT NOT NULL\n, idempotency_key TEXT)`. Nobody
-     * would write that by hand — and that is the point. The snapshot is a dump
-     * of SQLite's own text, so it matches by construction; hand-written
-     * consolidated DDL would have drifted here on day one.
+     * table ends `created_at TEXT NOT NULL\n, idempotency_key TEXT)`, and 039's
+     * columns follow it the same way. Nobody would write that by hand — and that
+     * is the point. The snapshot is a dump of SQLite's own text, so it matches by
+     * construction; hand-written consolidated DDL would have drifted here on day one.
      */
-    expect(WORKSPACE_TARGET.consolidated).toContain(", idempotency_key TEXT)");
+    expect(WORKSPACE_TARGET.consolidated).toContain("\n, idempotency_key TEXT, retracted_by TEXT, retraction_reason TEXT)");
 
     const db = consolidated(WORKSPACE_TARGET);
     try {
@@ -148,6 +148,8 @@ describe("the shape that makes this test necessary", () => {
         "deleted_at",
         "created_at",
         "idempotency_key",
+        "retracted_by",
+        "retraction_reason",
       ]);
     } finally {
       db.close();

@@ -33,6 +33,7 @@ import { withShowDone, withText } from "@/lib/filters";
 import { useSession } from "@/lib/session";
 import { useViewControls } from "@/lib/labs";
 import { cn } from "@/lib/utils";
+import { VoidedMenuRow } from "@/components/voided/VoidedSection";
 import { FilterMenu } from "./FilterMenu";
 import { HeaderButton } from "./HeaderButton";
 import { useCompactHeader } from "./useCompactHeader";
@@ -142,7 +143,14 @@ export function FilterBar() {
       ) : null}
 
       {controls.filter ? (
-        <FilterMenu rows={rows} state={filters} context={session.filterContext} onChange={setFilters}>
+        // The row has no room for a sixth control, so Show voided is the menu's last row.
+        <FilterMenu
+          rows={rows}
+          state={filters}
+          context={session.filterContext}
+          onChange={setFilters}
+          footer={controls.voided ? (close) => <VoidedMenuRow onDone={close} className="focus-ring-inset flex min-h-9 w-full items-center gap-2 border-t px-3 text-left text-body hover:bg-surface-hover max-md:min-h-11" /> : undefined}
+        >
           <HeaderButton
             icon={<ListFilter aria-hidden />}
             label="Filter"

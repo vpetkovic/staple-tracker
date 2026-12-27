@@ -6,7 +6,7 @@ description: Every tool the staple MCP server offers, grouped by what an agent i
 # MCP tools
 
 Use this page to find the tool an agent calls for a job, and the command you would
-type for the same thing. The server offers 116 tools, grouped the same way as the
+type for the same thing. The server offers 132 tools, grouped the same way as the
 [CLI reference](cli.md); some of them only its views call
 ([Buttons in a view](#buttons-in-a-view), and the plan's `reset_idea_baseline`). A tool and its command follow the same rules, and most
 answer the same object the command prints with `--json`.
@@ -39,7 +39,7 @@ The loop an agent follows, described in
 | `attention` | The work waiting on a person, as rows: gates, resubmitted gates, person-owned blockers, reviews, pull requests with failing checks, open tickets whose pull request merged, tickets made ready by closed cross-workspace blockers, stopped runs, live runs whose driver stopped, silent claims, revoked agreements, [file overlaps](#file-overlaps), [consumers behind a source](#verify-a-source) and sync conflicts. Each row names its workspace, age and one action. `hub: true` covers every workspace | `staple attention` | no |
 | `dismiss_attention` | Take a dismissible row (`unblocked`, `run_stopped` or `overlap`) off the attention list without acting on it, recording an `attention_dismissed` event. Non-dismissible rows (gates, reviews, blockers, pull request rows, silent claims, incoming external issues and sync conflicts) are refused | `staple attention dismiss` | yes |
 | `catch_up` | Read-only, zero-network catch-up briefing for one ticket, an epic/parent with its open descendants, or the whole workspace: linked PR states (merged, closed, failing checks), local git drift and overlapping files against the default branch, silent claims, worklog standing, unresolved blockers, open `blocks` dependents, signals, and triage posture | `staple catchup` | no |
-| `list_tasks` | List tickets by status, kind, assignee or text | `staple ls` | no |
+| `list_tasks` | List tickets by status, kind, assignee or text; `voided` lists the [voided](cli.md#void-a-mistake) ones instead, which nothing else does | `staple ls` | no |
 | `get_task` | One ticket with claim, time, gate, blockers, attempts and file metadata. Completed tasks without sub-tasks include [predictions at checkout](budget-and-estimates.md#2-compare-with-what-it-took) in `predictionsAtStart`. `foundIn` names the ticket a finding was filed from, and `findings` lists what was found in this one; each carries `disposition`, `blocker` or `follow-up`. With planning on, `scaffoldedFrom` names the idea (`ideaNumber`) and breakdown row (`rowKey`, null once the row was removed) a scaffolded ticket came from, `sparkedBy` the ticket that sparked an idea or the epic it became, and `sparked` the ideas this ticket's work sparked; null and `[]` while planning is off. `scaffoldedFrom.parentUnsettled` flags an open ticket whose idea has an idea above it that went back to exploring or was dropped since it was scaffolded (the ticket stays; null otherwise). On a parent, `subtreePullRequests` lists the pull requests of the parent and all its descendants, each once with `own` and the `tickets` it is linked on (each with `childId`, the parent's direct child it sits under). On a ticket that is on [a flow](cli.md#agent-flows), `flow` is its pinned version, stage and round, `flowChanged` names another flow that applies to it now, and `flowMoved` tells the one who held it that a person moved it; all three are absent otherwise | `staple show` | no |
 | `create_task` | File a ticket, with parent, blockers and estimate. For a review finding, `found_in` names the ticket it was found in, and `blocks` (`true`, or a parent, ancestor or milestone of that ticket) blocks it in the same write. With planning on, its description routes a brainstorm or a new, unplanned capability found while working a ticket to `capture_idea` instead ([Idea or ticket](plan.md#idea-or-ticket)) | `staple new --found-in` | yes |
 | `update_task` | Change status or fields. For `status: "done"` while behind a source, supply `behind_reason`. `acceptance_criteria` replaces the criteria, `remove_criteria` (1-based positions) and `add_criteria` edit them in place (answers `criteriaChange`, naming any mark it cleared); `parent` moves the ticket and its subtree, null to the top level (answers `parentChange`); `unblock_owner` and `unblock_action` go together with a blocked status, both non-blank; a missing, null or blank half is refused, and the descriptor clears when the ticket leaves blocked | `staple status`, `staple done`, `staple criteria`, `staple move` | yes |
@@ -60,13 +60,17 @@ The loop an agent follows, described in
 | `checkpoint` | Write a session's handoff in one call: replace the worklog with `done`, `next` and `filesTouched` as `## Done`, `## Next` and `## Files touched`, and set the branch when `branch` is given. An omitted section is written empty; a second call replaces the first | `staple checkpoint` | yes |
 | `add_comment` | Add a comment | `staple comment` | yes |
 | `list_comments` | A ticket's comments, oldest first | `staple show` | no |
+| `retract_comment` | Take back a comment you wrote that is wrong, with a `reason` ([below](#retract-a-comment)) | `staple comment retract` | yes |
 | `put_document` | Store a plan, worklog or other document on a ticket. `instructions: true` makes it an instruction document for everything beneath the ticket | `staple doc --put` | yes |
 | `get_document` | Read a document, latest or by revision | `staple doc` | no |
-| `list_document_revisions` | Revision history of one document on a ticket, newest revision first | `staple doc --revisions` | no |
+| `list_document_revisions` | Revision history of one document on a ticket, newest revision first; `retracted` marks a revision that retracted it | `staple doc --revisions` | no |
+| `revert_document` | Put a document of yours back to an earlier revision, with a `reason`. Labs experiment `retraction` ([rules](cli.md#take-a-document-back)) | `staple doc --revert` | yes |
+| `retract_document` | Take a document of yours out of everything that reads it, with a `reason`. Only the person restores it. Labs experiment `retraction` | `staple doc --retract` | yes |
 | `list_files` | A ticket's files: type, size, and hash. Never the bytes | `staple file ls` | no |
 | `attach_file` | Attach a file from a path or from base64. The type is sniffed from the bytes | `staple file attach` | yes |
 | `export_file` | Write one file's bytes to a path | `staple file get` | yes |
 | `remove_file` | Remove a file | `staple file rm` | yes |
+| `void_issue` | Propose voiding a ticket, epic or idea that should never have existed, with your `reason`: what it would take (`preview.records`, `preview.removes`) and every reason it is refused (`preview.blockers`). Writes nothing; the person confirms on the ticket card it draws, in the web UI or with the command. Refused with `feature_off` while the [Labs experiment](configuration.md#labs-experiments) `retraction` is off | `staple void` without `--person` | no |
 | `events_since` | What changed since a point in the event log | `staple events --since` | no |
 | `record_attempt_event` | Report a pause, resume, checkpoint, heartbeat or interruption on the ticket you hold. A heartbeat keeps your claim from reading as silent and stays on this machine | `staple attempt pause` (and `resume`, `milestone`, `heartbeat`, `interrupt`) | yes |
 
@@ -198,7 +202,7 @@ epic.
 | `remove_milestone_member` | Remove a member | `staple milestone rm` | yes |
 | `move_milestone_member` | Move a member, or into another milestone | `staple milestone mv` | yes |
 | `reorder_milestone_members` | Set the members' order | `staple milestone reorder` | yes |
-| `list_ideas` | The plan: horizons and ideas with stage, late and not started | `staple idea ls` | no |
+| `list_ideas` | The plan: horizons and ideas with stage, late and not started; `voided` lists the [voided](cli.md#void-a-mistake) ideas instead | `staple idea ls` | no |
 | `get_idea` | One idea, by idea number, ticket number or id: brief, questions, decisions, links, `sparkedBy` (the ticket that sparked it) and `sparked`, `blockedBy` and `blocks` (the ideas it waits on and those waiting on it), and on its view `heldBy`: what holds its Scaffold and Promote back (the ideas above it not shaped, the blockers not shipped), null when nothing does | `staple idea show` | no |
 | `list_horizons` | Horizons in order | `staple horizon ls` | no |
 | `capture_idea` | Capture a raw idea: a brainstorm, or a new capability nobody planned (`sparked_by` names the ticket whose work turned it up). Its description carries the routing to tickets and the maturity rules of [Idea or ticket](plan.md#idea-or-ticket) | `staple idea new` | yes |
@@ -320,6 +324,10 @@ them on or off: that is the person's, in Settings → Labs or with
   evidence. When off, `link_tasks` (including `check`) and coordination writes
   return `feature_off`. Existing blockers and contracts still govern pickup.
   Read `get_task` for [the separate reasons](cli.md#start-dependencies).
+- `retraction` applies per workspace. While it is off, `revert_document`, `retract_document` and
+  `restore_document` return `feature_off`. What is retracted stays out of `get_task` and every
+  other read whether it is on or off; `get_task` with `retracted: true` lists it, with who, when
+  and why.
 - `unifiedWorkflow` changes how the person's web UI
   is organised on their computer ([Tasks, Features and Milestones](unified-workflow.md)).
   No tool belongs to it. With it on, `update_idea` also accepts an epic with no plan,
@@ -340,7 +348,8 @@ an agent calls them.
 | Tool | What it does | View | Writes |
 |---|---|---|---|
 | `show_about` | Which staple this is: version, whether an installed update needs this session restarted, workspace, tickets by status, the Labs experiments in effect, the views it has | `ui://staple/about` | no |
-| `show_ticket` | One ticket as a card: status, criteria, gate, attempt, branch, time, its own pull requests, a parent's subtree pull requests, and a link to it | `ui://staple/ticket` | no |
+| `show_ticket` | One ticket as a card: status, criteria, gate, attempt, branch, time, its own pull requests, a parent's subtree pull requests, and a link to it. `retracted: true` adds what was retracted on it, with Restore for the person | `ui://staple/ticket` | no |
+| `void_issue` | The same card with what voiding the ticket would take, your reason and a Void button | `ui://staple/ticket` | no |
 | `show_progress` | One ticket's current attempt: its milestones, time against the estimate, last activity | `ui://staple/progress` | no |
 | `show_queue` | The pickup queue in lanes: Ready in pickup order, Gated with the owner, In progress with who holds what | `ui://staple/queue` | no |
 | `show_thread` | What this conversation follows as the In this thread card: decisions and blockers, what changed since the last read, the rest; track, stop tracking, mark read and open items inside the card | `ui://staple/thread` | no (an item's first read records its baseline on this machine) |
@@ -360,7 +369,7 @@ HTML file with nothing to download, shipped inside `staple-cli`. A tool names it
 
 ### Buttons in a view
 
-Approve and Request changes on the ticket card, Approve on the queue view, Approve,
+Approve, Request changes, Void and Restore on the ticket card, Approve on the queue view, Approve,
 Request changes, Comment and Edit in the In this thread card, and Open in Staple's Remember on
 this machine call tools that only a view may call. They declare MCP Apps
 `_meta.ui.visibility: ["app"]`, so a
@@ -373,6 +382,10 @@ tool list.
 | `request_changes_from_view` | Send the gate on `ref` back with the person's note, as that person | the card's and the thread card's Request changes (`view`: `ticket_card` or `thread`) | yes |
 | `comment_from_view` | Comment on `ref` as the person; `idempotency_key` is required, so a retry replays the first comment | the thread card's Comment (`view`: `thread`) | yes |
 | `edit_from_view` | Change the title or description of `ref` as the person, against the values the card showed (`base`) | the thread card's Edit (`view`: `thread`) | yes |
+| `void_from_view` | Void `ref` and everything under it as the person, for the `reason` they left, if nothing changed since the preview `expect` names | Void on the card `void_issue` draws | yes |
+| `restore_from_view` | Restore a voided `ref`, with everything voided with it, as the person; `notes` says what could not come back | Restore on a voided ticket's card | yes |
+| `restore_comment` | Bring the retracted comment `comment_id` back as the person | the ticket card's Restore (`view`: `ticket_card`) | yes |
+| `restore_document` | Bring a retracted document back as it last read, as the person. Labs experiment `retraction` | the card's Restore beside a retracted document (`view`: `ticket_card`), on a card shown with `retracted: true` | yes |
 | `set_open_destination_from_view` | Save where Open in Staple goes without asking on this machine (`destination`: `local` or `tailnet`, config `openDestination`) | Remember on this machine, in a card's Open in Staple chooser | config.json only |
 
 A gate decision may name the gate it saw (`expected_gate_state`, and with it
@@ -389,9 +402,11 @@ that is unset, never under `STAPLE_AGENT`. The comment they write is the person'
 type `user`) and names the view, for example "Approved by Mira Lane from the ticket card.",
 and the `gate_approved` or `gate_changes_requested` event carries `via`. `show_ticket` reports
 the decision as `ticket.decision` (`by`, `via`), and its text says "from the ticket card".
-A comment or an edit has no gate owner to fall back on, so it is refused until `humanName` is
-set; the comment is the person's words as written, and its `comment_added` event, like an edit's
-`issue_edited` event, carries `via`.
+A comment, an edit, a void, a restore or a restored comment has no gate owner to fall back on, so
+it is refused until `humanName` is set; the comment is the person's words as written, and its
+`comment_added` event, like an edit's
+`issue_edited` event, carries `via`. In a host that draws no card, the person restores a document
+with `staple doc <ref> <key> --restore --person`, or on the Documents tab in the web UI.
 
 An agent that decides a gate calls `approve_task` or `request_changes`, and is recorded as
 itself, with no `via`.
@@ -399,6 +414,26 @@ itself, with no `via`.
 The client enforces the visibility, not staple: the server cannot tell a view's call from
 an agent's. A client that ignores `visibility` would let an agent call these tools under the
 person's name ([Views in the thread](mcp-apps.md#your-clicks-are-recorded-as-you)).
+
+## Retract a comment
+
+`retract_comment` and `restore_comment` belong to the
+[Retract mistaken output](configuration.md#labs-experiments) experiment, and refuse with
+`feature_off` while it is off. The rules are the CLI's
+([Retract a mistaken comment](cli.md#retract-a-mistaken-comment)): an agent retracts its own
+comment on a ticket it holds, a comment that records a gate decision is refused, and only a
+person restores one. On a ticket that has been through a gate, a comment posted without an
+`idempotency_key` may record a decision, so an agent is refused that one too. An agent that wants a comment back asks the person to run
+`staple comment restore <comment-id> --person` or press **Restore** in the web UI or on the
+ticket card; a client that does not draw the card gets the same instruction in the card's text.
+
+A retracted comment leaves `get_task`, `list_comments`, `list_tasks` with `q`, the ticket and
+progress cards and `thread_snapshot`. In `events_since` its `comment_added` event stays, with
+`preview: null` and `retracted: true`. `get_task` with `retracted: true` adds `retracted.comments`, each with `retractedBy`,
+`retractionReason` and, in `deletedAt`, when. The ticket card counts them and names the newest five without their text.
+`add_comment` with the `idempotency_key` of a comment retracted since answers with that
+comment, `deletedAt` set: it neither comes back nor is posted again. A key starting
+`gate-decision:` is refused: the prefix is reserved for the comment a gate decision writes.
 
 ## Following work in a conversation
 

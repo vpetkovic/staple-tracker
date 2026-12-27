@@ -187,6 +187,23 @@ describe("later reads", () => {
     expect(item.group).toBe("changed");
   });
 
+  it("leaves out a new comment that was retracted, and its words with it", () => {
+    const store = workspace("app");
+    store.setSetting("labs.retraction", true, "ada", { via: "test" });
+    const sel = selections("app");
+    const a = store.createIssue({ title: "Alpha" });
+    const { key } = sel.create([issue(a.id)]);
+    const t = clock();
+    snap(store, sel, key, t.now);
+    store.addComment(a.identifier, "a right note", "bo");
+    const wrong = store.addComment(a.identifier, "a mistaken note", "bo");
+    store.retractComment(wrong.id, { reason: "mistaken", person: { via: "test" } }, "ada");
+    t.tick();
+    const later = snap(store, sel, key, t.now);
+    expect(itemOf(later, a.id).changes).toContainEqual({ type: "comments", count: 1, latest: expect.objectContaining({ preview: "a right note" }) });
+    expect(JSON.stringify(later)).not.toContain("a mistaken note");
+  });
+
   it("counts a new comment written under the row number of a removed one", () => {
     const store = workspace("app");
     const sel = selections("app");
@@ -402,6 +419,23 @@ describe("related records", () => {
     const text = threadSnapshotText(snapshot);
     expect(text).toContain("team/repo#9, open, checks unknown, read 1h ago, provider review unknown");
     expect(text).toContain(`in Staple: ${reviewed.identifier} approval waiting; ${other.identifier} in review`);
+  });
+
+  it("has no open questions once they are retracted, whatever text the retraction carries", () => {
+    const store = workspace("app");
+    store.setSetting("labs.retraction", true, "vp", { via: "settings" });
+    const sel = selections("app");
+    const idea = store.plan().capture({ title: "Gift wrap" }, "agent");
+    store.plan().addQuestion(idea.id, "Which carriers?", "agent");
+    const { key } = sel.create([issue(idea.id)]);
+    const t = clock();
+    expect(itemOf(snap(store, sel, key, t.now), idea.id).openQuestions).toMatchObject({ count: 1 });
+    const { body } = store.getDocument(idea.id, "questions");
+    store.retractDocument(idea.id, "questions", { reason: "wrong idea", person: { via: "test" } }, "vp");
+    store.db.prepare("UPDATE document_revisions SET body = ? WHERE retracted = 1").run(body);
+    const later = itemOf(snap(store, sel, key, t.now), idea.id);
+    expect(later.openQuestions).toMatchObject({ count: 0 });
+    expect(later.needsYou).toEqual([]);
   });
 
   it("a dropped idea's open questions need nobody", () => {

@@ -77,6 +77,8 @@ import { openMilestoneMarker } from "./tree/milestone-marker";
 import { hasRecordPage, openRecordPage } from "@/lib/record-page";
 import { MineHiddenLine, MineSwitch } from "@/components/members/MineToggle";
 import { labEnabled } from "@/lib/labs";
+import { VoidedTickets } from "@/components/voided/VoidedSection";
+import { useShowVoided } from "@/lib/show-voided";
 import { ReviewTasksToggle, useHideReviewTasks, withoutReviewTasks } from "@/components/review/ReviewTasksToggle";
 import { isReviewTask } from "@/components/review/review-task";
 import { useFilterLeadSlot } from "@/lib/filter-lead-slot";
@@ -528,6 +530,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
    * left out of the list. Only where coordination is on and some are listed (progressive disclosure).
    */
   const [hideReview, setHideReview] = useHideReviewTasks(session.ws);
+  const showVoided = useShowVoided();
   const reviewCount = useMemo(
     () => (labEnabled(session.labs, "coordination", session.ws) ? filtered.filter((row) => isReviewTask(row.issue)).length : 0),
     [filtered, session.labs, session.ws],
@@ -662,6 +665,7 @@ export function TreeView({ onAuthError }: { onAuthError: (error: AuthError) => v
           <SelectionSummary summary={summary} onDismiss={() => setSummary(null)} />
         </div>
       ) : null}
+      {showVoided ? <VoidedTickets onAuthError={onAuthError} /> : null}
       {/* Mine | All, portalled to lead the page's filter line (lib/filter-lead-slot.ts). */}
       {mineReason && mineSlot ? createPortal(<MineSwitch mine={mine} onChange={setMine} hidden={mineSplit?.hidden ?? []} />, mineSlot) : null}
       <div className="scrollbar-auto-hide empty-host min-h-0 flex-1 overflow-y-auto">
