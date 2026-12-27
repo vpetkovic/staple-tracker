@@ -518,6 +518,136 @@ it.each([1, 500])("reports a synced move once, with no alert for identical rules
   expect(changes.find((change) => change.key === "checks")?.actor).toBe("vp");
 });
 
+const planPerson = { person: { via: "plan_view" } } as const;
+
+function interruptPull(server: FakeSyncServer, afterPages: number): typeof fetch {
+  let pages = 0;
+  return async (input, init) => {
+    if (String(input).includes("/ops?") && ++pages > afterPages) throw new Error("interrupted pull");
+    return server.fetch(input, init);
+  };
+}
+
+it("reports a committed horizon edit when the next pull page fails and resumes without duplicates", async () => {
+  const server = new FakeSyncServer({ repositoryId: REPO });
+  fleet = new Fleet(server, REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  a.use();
+  const plan = a.store.plan();
+  const horizon = plan.view().horizons[0]!;
+  const task = a.store.createIssue({ title: "Member" });
+  a.store.milestones().addMember(horizon.id, task.id, {}, "vp");
+  await a.sync();
+  await b.sync();
+  const run = b.store.runs().start({ actor: BOT, scope: "queue" });
+  a.use();
+  plan.setHorizonRun(horizon.id, { mode: "work" }, "vp", planPerson);
+  plan.setHorizonRun(horizon.id, { mode: null }, "vp", planPerson);
+  await a.sync();
+  const notices = () => b.store.runs().status(run.id).instructionsChanged.filter(c => c.issueId === task.id);
+  await expect(b.sync({ attempts: 1, pullLimit: 1, fetchImpl: interruptPull(server, 1) })).rejects.toMatchObject({ code: "offline" });
+  const committed = notices();
+  expect(committed).toMatchObject([{ key: "horizon-run", instructions: true }]);
+  await b.sync();
+  expect(notices()).toEqual([...committed, expect.objectContaining({ key: "horizon-run", instructions: false })]);
+});
+
+it.each([1, 500, "snapshot"] as const)("compares derived members once after a move and source edits (%s)", async (pull) => {
+  fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  a.use();
+  const plan = a.store.plan();
+  plan.upgradeRecords();
+  const horizons = plan.view().horizons;
+  const now = horizons[0]!;
+  const next = horizons[1]!;
+  const winter = plan.createHorizon({ name: "Winter" }, "vp", planPerson);
+  const epic = a.store.createIssue({ title: "Scheduled", kind: "epic" });
+  const child = a.store.createIssue({ title: "Child", parent: epic.id });
+  const idea = plan.capture({ title: "Checkout", maturity: "exploring", horizon: now.id }, "vp", planPerson);
+  const linked = a.store.createIssue({ title: "Ledger" });
+  plan.adopt(idea.id, linked.id, "agent");
+  a.store.queue().enqueue(child.id, {}, "vp");
+  plan.scheduleEpic(epic.identifier, now.id, "vp", planPerson);
+  plan.setHorizonRun(next.id, { mode: "work" }, "vp", planPerson);
+  await a.sync();
+  await b.sync();
+  const run = b.store.runs().start({ actor: BOT, scope: "queue" });
+
+  a.use();
+  plan.scheduleEpic(epic.identifier, next.id, "vp", planPerson);
+  plan.update(idea.id, { horizon: winter.id }, "vp", planPerson);
+  plan.updateHorizon(now.id, { name: "Spring" }, "vp", planPerson);
+  plan.setHorizonRun(now.id, { mode: "epic" }, "vp", planPerson);
+  await a.sync();
+  if (pull === "snapshot") {
+    const request = { fetchImpl: fleet.server.fetch };
+    await setBackupConsent(a.home, REPO, true, request);
+    const { backupId } = await createBackup(a.home, REPO, null, request);
+    await restoreFromBackup(a.db, a.home, REPO, backupId, request);
+    await a.sync();
+  }
+  const report = await b.sync({ pullLimit: pull === "snapshot" ? 1 : pull });
+  if (pull === "snapshot") expect(report.bootstrap).not.toBeNull();
+  const changes = b.store.runs().status(run.id).instructionsChanged;
+  for (const work of [epic, child, linked]) {
+    const target = work === linked ? winter : next;
+    const keys = work === linked ? ["horizon-plan"] : ["horizon-plan", "horizon-run"];
+    expect(b.store.instructions(work.id).map(rule => rule.source.issueId)).toEqual(keys.map(() => target.id));
+    expect.soft(changes.filter(c => c.issueId === work.id).map(c => c.key).sort(), work.title).toEqual(keys);
+  }
+  await b.sync();
+  expect(b.store.runs().status(run.id).instructionsChanged).toEqual(changes);
+  expect(b.store.runs().continue({ actor: BOT })).toMatchObject({ action: "take", instructionsChanged: changes });
+  expect(b.store.runs().status(run.id).instructionsChanged).toEqual([]);
+});
+
+it.each([1, 500])("reports a horizon identifier settlement on its owner and its peer (pull limit %i)", async (pullLimit) => {
+  const server = new FakeSyncServer({ repositoryId: REPO });
+  fleet = new Fleet(server, REPO);
+  const a = fleet.machine("a");
+  const b = fleet.machine("b");
+  a.use();
+  const member = a.store.createIssue({ title: "Shared", kind: "epic" });
+  await a.sync();
+  await b.sync();
+  a.use();
+  const rival = a.store.createIssue({ title: "Rival" });
+  b.use();
+  const plan = b.store.plan();
+  const horizon = plan.createHorizon({ name: "Winter" }, "vp", planPerson);
+  expect(horizon.identifier).toBe(rival.identifier);
+  plan.setHorizonRun(horizon.id, { mode: "work" }, "vp", planPerson);
+  b.store.milestones().addMember(horizon.id, member.id, {}, "vp");
+  const child = b.store.createIssue({ title: "Shadowed", parent: member.id });
+  b.store.putDocument(child.id, "horizon-run", "Own rule", { instructions: true });
+  await a.sync();
+  // Publish the later claim but pause before B learns it has to yield. A sees
+  // the temporary number, so its next pull changes only the identifier.
+  await expect(b.sync({ attempts: 1, fetchImpl: interruptPull(server, 0) })).rejects.toMatchObject({ code: "offline" });
+  await a.sync();
+  expect(a.store.getIssue(horizon.id).identifier).toContain(rival.identifier + "+");
+  const runs = [a, b].map(device => device.store.runs().start({ actor: BOT, scope: "queue" }));
+  await b.sync({ pullLimit });
+  await a.sync({ pullLimit });
+  const settled = b.store.getIssue(horizon.id).identifier;
+  expect(settled).toMatch(/^TRA-\d+$/);
+  expect(settled).not.toBe(rival.identifier);
+  for (const [i, device] of [a, b].entries()) {
+    await device.sync();
+    const changes = device.store.runs().status(runs[i]!.id).instructionsChanged;
+    for (const work of [horizon, member, child]) {
+      const keys = work === child ? ["horizon-plan"] : ["horizon-plan", "horizon-run"];
+      const rules = device.store.instructions(work.id).filter(rule => rule.effective && rule.source.issueId === horizon.id);
+      expect(rules.map(rule => rule.key).sort()).toEqual(keys);
+      for (const rule of rules) expect(rule.body).toContain(settled);
+      expect.soft(changes.filter(c => c.issueId === work.id).map(c => c.key).sort(), device.label).toEqual(keys);
+    }
+  }
+});
+
 it("reports one effective horizon edit across pull pages, including a later goal-only edit", async () => {
   fleet = new Fleet(new FakeSyncServer({ repositoryId: REPO }), REPO);
   const a = fleet.machine("a");
@@ -531,10 +661,9 @@ it("reports one effective horizon edit across pull pages, including a later goal
   await a.sync();
   await b.sync();
   const run = b.store.runs().start({ actor: BOT, scope: "queue" });
-  const person = { person: { via: "plan_view" } } as const;
   for (const goal of ["Ship", "Publish"]) {
     a.use();
-    plan.setHorizonRun(horizon.id, { mode: "epic", goal: [goal] }, "vp", person);
+    plan.setHorizonRun(horizon.id, { mode: "epic", goal: [goal] }, "vp", planPerson);
     await a.sync();
     b.use();
     await b.sync({ pullLimit: 1 });

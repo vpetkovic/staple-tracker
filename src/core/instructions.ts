@@ -393,7 +393,7 @@ export function instructionMoves(store: WorkspaceStore) {
     }
     snapshots.clear();
   };
-  return { capture, report };
+  return { capture, report, get pending() { return snapshots.size > 0; } };
 }
 
 /** One `instructions_changed` event as a run reports it. */
