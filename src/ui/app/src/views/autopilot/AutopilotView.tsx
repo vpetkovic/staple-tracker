@@ -17,6 +17,7 @@ import type { AuthError } from "@/lib/api";
 import { groupKeyFromRunTarget } from "@/lib/run-link";
 import { useRunEntry, useRuns } from "@/lib/runs";
 import { isAllWorkspaces, useSession } from "@/lib/session";
+import { runHref } from "@/lib/session-url";
 import { AutopilotPage } from "./AutopilotPage";
 
 export function AutopilotView({ onAuthError }: { onAuthError: (error: AuthError) => void }) {
@@ -41,6 +42,7 @@ export function AutopilotView({ onAuthError }: { onAuthError: (error: AuthError)
       selectedLoading={read.loading}
       selectedError={read.error ?? null}
       onSelectRun={session.openRun}
+      hrefFor={(target) => runHref(window.location.href, target)}
       onOpenTicket={(workspace, ref) => session.open(workspace, ref)}
       showWorkspace={isAllWorkspaces(session)}
       loading={runs.loading}

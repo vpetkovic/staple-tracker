@@ -1,5 +1,5 @@
 /**
- * The autopilot surfaces against a REAL server payload: the rail's live-run rows, the phone's
+ * The autopilot surfaces against a REAL server payload: the rail's live-run lines, the phone's
  * Autopilot tab, the row badge, the detail's notice and the run history.
  *
  * No jsdom, as everywhere in this repo: the real HTTP server (`src/ui/server.ts`) serves a
@@ -21,6 +21,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AppShell } from "@/components/AppShell";
 import { NavRail } from "@/components/nav/NavRail";
+import { AUTOPILOT_OPEN_KEY } from "@/components/nav/rail-lists";
 import { MoreSheetBody } from "@/components/nav/ViewTabBar";
 import { TaskRowLine } from "@/components/task-list/TaskRowLine";
 import { resolveTaskListConfig } from "@/components/task-list/config";
@@ -120,6 +121,8 @@ function render(node: ReactElement, width?: number): string {
   if (width !== undefined) {
     globals.window = {
       location: { href: PAGE },
+      // This browser left the live runs open under Autopilot.
+      localStorage: { getItem: (key: string) => (key === AUTOPILOT_OPEN_KEY ? "1" : null) },
       matchMedia: (query: string) => {
         const min = /min-width:\s*(\d+)px/.exec(query);
         const max = /max-width:\s*(\d+)px/.exec(query);
@@ -265,12 +268,11 @@ afterAll(() => {
 });
 
 describe("a live run in the rail", () => {
-  it("is a row under Autopilot that says what it is on, with the whole run in its title", () => {
+  it("is a line under Autopilot that says what it is on, by name and in its tooltip", () => {
     const markup = render(<NavRail mode="full" />, 1440);
     const row = runRow(markup, runIds.live!);
-    const line = `Autopilot · ${refs.liveEpic} · 0 done this run · 3 left · working ${refs.working} · stops after 5 tickets (1 taken)`;
-    expect(row).toContain(`title="${line}"`);
-    expect(row).toContain(`aria-label="Live epic, Working, ${refs.working}"`);
+    expect(row).toMatch(new RegExp(`aria-label="Live epic, [^"]*${refs.working}`));
+    expect(row).toMatch(new RegExp(`title="Live epic · [^"]*${refs.working}`));
     const body = markup.slice(markup.indexOf(row), markup.indexOf("</a>", markup.indexOf(row)));
     expect(body).toContain('data-run-dot="ok"');
     expect(body).toContain(`>${refs.working}</span>`);
@@ -279,6 +281,7 @@ describe("a live run in the rail", () => {
   it("is listed for every live run and no ended one, under Autopilot, which counts them", () => {
     const markup = render(<NavRail mode="full" />, 1440);
     const live = buildRunsState(entries).live;
+    expect(live.length).toBeGreaterThan(1);
     expect(markup.match(/data-nav-run="/g)).toHaveLength(live.length);
     for (const name of ["failed", "done", "stopped"]) expect(runRow(markup, runIds[name]!)).toBe("");
     // The live mark is the runs' state dot, then "n live".
@@ -412,7 +415,7 @@ describe("a folded parent", () => {
 describe("the Autopilot page", () => {
   const page = (selectedRunId: string | null, runs: readonly RunEntry[] = entries) =>
     render(
-      <AutopilotLayout entries={runs} selectedRunId={selectedRunId} onSelectRun={noop} onOpenTicket={noop} showWorkspace={false} loading={false} error={null} now={NOW} wide />,
+      <AutopilotLayout entries={runs} selectedRunId={selectedRunId} onSelectRun={noop} hrefFor={(id) => `/?run=${id}`} onOpenTicket={noop} showWorkspace={false} loading={false} error={null} now={NOW} wide />,
     );
   /** One run's pane: the markup from its detail on. */
   const run = (name: string) => {
@@ -497,13 +500,14 @@ describe("a run started, paused or stopped elsewhere", () => {
     expect((await post("/api/run/pause", { id, actor: "vp" })).status).toBe(200);
     await reload();
     const paused = render(<NavRail mode="full" />, 1440);
-    expect(runRow(paused, id)).toContain('aria-label="Stop me, Paused"');
+    expect(runRow(paused, id)).toMatch(/aria-label="Stop me, Paused/);
+    expect(paused.slice(paused.indexOf(runRow(paused, id)))).toMatch(/^[\s\S]*?>Stop me<\/span>[\s\S]*?>Paused<\/span>/);
 
     expect((await post("/api/run/stop", { id, actor: "vp" })).status).toBe(200);
     await reload();
     expect(runRow(render(<NavRail mode="full" />, 1440), id)).toBe("");
     const markup = render(
-      <AutopilotLayout entries={entries} selectedRunId={null} onSelectRun={noop} onOpenTicket={noop} showWorkspace={false} loading={false} error={null} now={NOW} wide={false} />,
+      <AutopilotLayout entries={entries} selectedRunId={null} onSelectRun={noop} hrefFor={(id) => `/?run=${id}`} onOpenTicket={noop} showWorkspace={false} loading={false} error={null} now={NOW} wide={false} />,
     );
     expect(markup.indexOf(`data-run-item="${id}"`)).toBeGreaterThan(markup.indexOf("Earlier"));
     expect(entries.find((entry) => entry.run.id === id)!.run.stop).toMatchObject({ reason: "stopped_by_human", by: "vp" });

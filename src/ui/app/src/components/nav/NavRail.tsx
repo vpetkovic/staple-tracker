@@ -15,10 +15,11 @@
  *            Tasks (with the scope's projects under it, and a `+` for a new one), Plan,
  *            Milestones and Graph. With the unified workflow on the same rows in the same places:
  *            Plan is Features, with the features in progress under it, and Graph is in Tasks.
- *   AGENTS   12px below: Autopilot (how many groups are live, then one link per worker), Queue
- *            (what agents take next) and Flows (how many tickets wait on a person). The Inbox
- *            count and the runs follow the scope, as those pages do: the chosen workspace's, or
- *            every one's on All workspaces.
+ *   AGENTS   12px below: Autopilot (how much is live and, on a second line, what it is doing; the
+ *            live runs open under it on demand), Queue (how much is ready, and the next pick on a
+ *            second line) and Flows (how many tickets wait on a person). The Inbox count and the
+ *            runs follow the scope, as those pages do: the chosen workspace's, or every one's on
+ *            All workspaces.
  *   FOOT     above a hairline, at the bottom: what reads the same whichever workspace is
  *            chosen. An update of this computer's Staple, only while there is one
  *            (`components/update/UpdateRailRow.tsx`): the foot hangs from the bottom, so nothing
@@ -27,7 +28,8 @@
  *            Settings and the theme.
  *
  * The zones are `navGroups()` (nav-model.ts) and are set apart by space, with no labels and
- * nothing to fold: with eleven rows there is nothing to put away. The global verbs (find
+ * nothing to fold: with eleven rows there is nothing to put away. What a row holds opens and closes
+ * under it. The global verbs (find
  * anything, New task) and the rail's own toggle are in the top bar (see AppShell).
  *
  * ── TWO WIDTHS ────────────────────────────────────────────────────────────────────────
@@ -50,7 +52,8 @@
  *
  * The live runs and the projects share one shape: 28px rows on a hairline spine that drops
  * from the parent's icon, a 14px leading slot (the run's state dot, a folder), the name, then
- * what sits on the right. Marks share one register (`MARK_CLASS`): a count is a tertiary
+ * what sits on the right. The live runs are at most five lines, the rest in a menu beside the rail
+ * (`RailList.tsx`). Marks share one register (`MARK_CLASS`): a count is a tertiary
  * number, "new" is a 6px accent dot before it, live is the run's state dot before "n live".
  * Row actions (the `+`, a project's gear) appear on hover and focus, are always in the tab
  * order, and are always visible on a touch screen. Every control has the one focus ring,
@@ -58,16 +61,14 @@
  */
 import { ChevronDown, Cog, FolderKanban, Moon, Plus, Plug, Settings, Sun } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
-import { autopilotHint, autopilotStatus, liveScopes, queueHint, type AutopilotStatus, type QueueStatus } from "@/lib/nav-status";
+import { autopilotHint, autopilotStatus, liveScopes, queueHint, scopeTone, type AutopilotStatus, type LiveScope, type QueueStatus } from "@/lib/nav-status";
 import { useQueueStatus } from "@/lib/queue-status";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
-import { bannerLine, liveStateText } from "@/lib/run-text";
-import { liveRunItems, useRuns } from "@/lib/runs";
+import { useRuns } from "@/lib/runs";
 import { useFlowsAttention } from "@/lib/flows-waiting";
-import { groupRunTarget } from "@/lib/run-link";
 import { useConnection, type Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
@@ -78,7 +79,6 @@ import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useTheme } from "@/lib/theme";
 import { runHref } from "@/lib/session-url";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
-import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import type { ConnectionView } from "@/integrations/connection-status";
 import { needsAttention } from "@/settings/integrations/integrations-model";
@@ -105,18 +105,10 @@ import {
   WorkspaceAttentionMark,
   type ScopeProjects,
 } from "./nav-shared";
+import { LeadSlot, RailListRow, SPINE_CLASS, SUBROW_CLASS } from "./RailList";
+import { AUTOPILOT_OPEN_KEY, loadRailFlag, saveRailFlag } from "./rail-lists";
 import type { RailMode } from "./rail-mode";
-import {
-  currentRunRow,
-  groupAtWork,
-  inboxMarkWords,
-  inboxRowMark,
-  openRunOnPlainClick,
-  runSubRowAside,
-  runSubRowLabel,
-  runSubRows,
-  tabBadgeText,
-} from "./top-nav-model";
+import { inboxMarkWords, inboxRowMark, openRunOnPlainClick, scopeIsPlace, liveScopeWords, tabBadgeText } from "./top-nav-model";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { UpdateAnnouncer, UpdateRailRow } from "@/components/update/UpdateRailRow";
 import { WrappedRailRow } from "@/components/wrapped/WrappedCue";
@@ -136,26 +128,11 @@ export const RAIL_ROW_CLASS = cn(
   FORCED_CURRENT_CLASS,
 );
 
-/** A sub-row under a full-rail row: a live run or a project. 28px, 6px corners. */
-const SUBROW_CLASS = cn(
-  "flex h-7 w-full min-w-0 items-center gap-2 rounded-md px-2 text-left font-normal focus-ring-inset pointer-coarse:h-11",
-  "text-sidebar-foreground/85 transition-colors duration-(--motion-duration-fast) hover:bg-surface-hover hover:text-foreground",
-  "aria-[current]:bg-surface-selected aria-[current]:text-foreground",
-  "[&_svg]:text-text-tertiary hover:[&_svg]:text-foreground aria-[current]:[&_svg]:text-foreground",
-  FORCED_CURRENT_CLASS,
-);
-
-/** The list a parent's sub-rows hang in: a hairline spine dropping from the parent icon's centre. */
-const SPINE_CLASS = "mt-px ml-4 flex flex-col gap-px border-l border-sidebar-border pl-1.5";
-
-/** The 14px slot that leads a sub-row, so a dot and a folder sit on one line. `mark`: what it holds is a mark (a run's state). */
-function LeadSlot({ children, mark = false }: { children?: ReactNode; mark?: boolean }) {
-  return (
-    <span data-nav-mark={mark || undefined} className="flex size-3.5 shrink-0 items-center justify-center">
-      {children}
-    </span>
-  );
-}
+/**
+ * A full-rail row that says its state on a second line: 48px, 52px under a finger. The icon and
+ * the first line stand where a plain row has them.
+ */
+const STATUS_ROW_CLASS = "h-12 items-start pt-1.5 pointer-coarse:h-13 pointer-coarse:pt-2 [&>svg]:mt-0.5";
 
 /**
  * An icon button on a row's right edge: invisible until the row is hovered or the button is
@@ -225,9 +202,8 @@ function ConnectionStatus({ connection, narrow }: { connection: Connection; narr
 interface RailReads {
   connection: Connection;
   badge: InboxBadge;
-  live: readonly RunEntry[];
-  /** The live milestone groups: each one rail item, its runs not listed again. */
-  groups: readonly MilestoneRunGroup[];
+  /** What agents work, one entry each however many are on it. */
+  scopes: readonly LiveScope[];
   autopilot: AutopilotStatus;
   queue: QueueStatus;
   pending: number;
@@ -240,12 +216,12 @@ function useRailReads(): RailReads {
   const connection = useConnection();
   // A server restarting for an update said so: the Updating overlay has the page, and nothing is "reconnecting".
   const updating = useUpdating();
+  const scopes = liveScopes(runs.live, runs.groups);
   return {
     connection: updating ? "live" : connection,
     badge: useInboxBadge(),
-    live: runs.live,
-    groups: runs.groups,
-    autopilot: autopilotStatus(liveScopes(runs.live, runs.groups)),
+    scopes,
+    autopilot: autopilotStatus(scopes),
     queue: useQueueStatus(),
     pending: usePendingJoinRequests(),
     connections: useConnections(),
@@ -290,8 +266,8 @@ export function NavRail({ mode }: { mode: RailMode }) {
     const selector = carried.current;
     carried.current = null;
     if (selector === null) return;
-    // A button only: a single workspace's head is words, not a control, and cannot take the focus.
-    const target = (selector && nav.current?.querySelector<HTMLElement>(`button${selector}`)) || document.querySelector<HTMLElement>("[data-nav-toggle]");
+    // A control only: a single workspace's head is words and cannot take the focus.
+    const target = (selector && nav.current?.querySelector<HTMLElement>(`:is(button, a)${selector}`)) || document.querySelector<HTMLElement>("[data-nav-toggle]");
     target?.focus();
   }, [mode]);
   useCurrentRowInView(nav, mode, reads);
@@ -383,9 +359,11 @@ function FullRail({ reads }: { reads: RailReads }) {
   const rows = (id: NavGroup["id"]) =>
     zoneItems(id, scope).map((entry) =>
       entry.view === "autopilot" ? (
-        <AutopilotRow key={entry.id} entry={entry} status={reads.autopilot} live={reads.live} groups={reads.groups} />
+        <AutopilotRow key={entry.id} entry={entry} status={reads.autopilot} scopes={reads.scopes} />
+      ) : entry.view === "queue" ? (
+        <QueueRow key={entry.id} entry={entry} status={reads.queue} />
       ) : (
-        <NavItemRow key={entry.id} entry={entry} badge={reads.badge} queue={reads.queue} projects={reads.projects} features={features} />
+        <NavItemRow key={entry.id} entry={entry} badge={reads.badge} projects={reads.projects} features={features} />
       ),
     );
   return (
@@ -504,7 +482,7 @@ function ProjectSubItems({ projects }: { projects: ScopeProjects }) {
   );
 }
 
-function NavItemRow({ entry, badge, queue, projects, features }: { entry: NavItem; badge: InboxBadge; queue: QueueStatus; projects: ScopeProjects; features: RailFeatures }) {
+function NavItemRow({ entry, badge, projects, features }: { entry: NavItem; badge: InboxBadge; projects: ScopeProjects; features: RailFeatures }) {
   const session = useSessionNav();
   const unified = useUnifiedWorkflow();
   const Icon = entry.icon;
@@ -535,7 +513,6 @@ function NavItemRow({ entry, badge, queue, projects, features }: { entry: NavIte
           <Icon aria-hidden />
           <span className="truncate">{entry.label}</span>
           {entry.view === "attention" ? <InboxRowMark badge={badge} /> : null}
-          {entry.view === "queue" ? <QueueReadyMark status={queue} /> : null}
           {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
           {entry.view === "flows" ? <FlowsWaitingMark /> : null}
         </button>
@@ -659,18 +636,114 @@ export function InboxRowMark({ badge }: { badge: InboxBadge }) {
 }
 
 /**
- * The Autopilot row and its live runs. Presentational: everything it shows arrives as props, so a
- * test renders it to markup. The row counts live groups. The first four show each worker
- * as a link to its own run, with parallel workers under one initiative title. A milestone worked
- * by several runs across workspaces is one line (`<milestone> · 3 at work`), linking the group.
+ * What agents do, said on its row: the name and its mark and, while there is something to say, one
+ * line under them. With `href` it is a real link (open in a new tab); a plain click is `onOpen`'s.
+ */
+function StatusRow({
+  entry: { id, label, icon: Icon },
+  mark,
+  line,
+  words,
+  title,
+  current,
+  childCurrent = false,
+  href,
+  onOpen,
+  onKeyDown,
+  className,
+}: {
+  entry: NavItem;
+  mark: ReactNode;
+  /** The second line; null: a plain row. */
+  line: string | null;
+  /** What the row knows, for a screen reader, after its name: "4 live. 1 waiting, 3 working". */
+  words: string | null;
+  title?: string;
+  current: boolean;
+  childCurrent?: boolean;
+  href?: string;
+  onOpen: () => void;
+  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
+  className?: string;
+}) {
+  const shared = {
+    "data-nav-item": id,
+    "aria-current": current ? ("page" as const) : undefined,
+    "data-child-current": childCurrent ? "" : undefined,
+    "aria-label": words === null ? undefined : `${label}${words}`,
+    title,
+    onKeyDown,
+    className: cn(RAIL_ROW_CLASS, line !== null && STATUS_ROW_CLASS, className),
+  };
+  const content = (
+    <>
+      <Icon aria-hidden />
+      {line === null ? (
+        <>
+          <span className="truncate">{label}</span>
+          {mark}
+        </>
+      ) : (
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex h-5 min-w-0 items-center gap-2">
+            <span className="truncate">{label}</span>
+            {mark}
+          </span>
+          <span data-nav-status data-nav-mark className="truncate text-caption font-normal text-text-tertiary">
+            {line}
+          </span>
+        </span>
+      )}
+    </>
+  );
+  return href === undefined ? (
+    <button type="button" onClick={onOpen} {...shared}>
+      {content}
+    </button>
+  ) : (
+    <a href={href} onClick={(event) => openRunOnPlainClick(event, onOpen)} {...shared}>
+      {content}
+    </a>
+  );
+}
+
+/** The Queue row: how much is ready and, on a page for one workspace, what an agent asking now is handed. */
+function QueueRow({ entry, status }: { entry: NavItem; status: QueueStatus }) {
+  const session = useSessionNav();
+  const { mark, next } = status;
+  const said = [mark && `, ${mark}`, next && `. ${next.lead}: ${next.ref}, ${next.title}`].filter(Boolean).join("");
+  return (
+    <li>
+      <StatusRow
+        entry={entry}
+        mark={<QueueReadyMark status={status} />}
+        line={next && `${next.lead} · ${next.title}`}
+        words={said || null}
+        title={next ? `Next pick · ${next.ref} · ${next.why}` : undefined}
+        current={useRailView() === entry.view}
+        onOpen={() => navigateTo(session, entry.view)}
+      />
+    </li>
+  );
+}
+
+/**
+ * The Autopilot row and the live runs under it, one line per scope agents work (`liveScopes`).
+ * Presentational: everything it shows arrives as props, so a test renders it to markup.
+ *
+ *   nothing live   a plain row
+ *   one scope      its state on a second line, and no list: the row is that run, and opens it. With
+ *                  several agents on it the row opens the page, which lists them
+ *   more           closed, the second line sums them up; open, the lines under the row say it
  */
 export function RailAutopilotRow({
-  entry: { id, label, view: own, icon: Icon },
+  entry,
   status,
   view,
   run,
-  live,
-  groups = [],
+  scopes,
+  open,
+  onOpenChange,
   showWorkspace,
   hrefFor,
   onSelect,
@@ -680,126 +753,107 @@ export function RailAutopilotRow({
   status: AutopilotStatus;
   view: ViewName;
   run: string | null;
-  live: readonly RunEntry[];
-  groups?: readonly MilestoneRunGroup[];
+  scopes: readonly LiveScope[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   showWorkspace: boolean;
-  hrefFor: (runId: string) => string;
+  /** The address of a run, or of the page without one. */
+  hrefFor: (target: string | null) => string;
   onSelect: (view: ViewName) => void;
-  onOpenRun: (runId: string | null) => void;
+  onOpenRun: (target: string | null) => void;
 }) {
-  const { shown, more } = runSubRows(liveRunItems(live, groups));
-  const currentRun = currentRunRow(view, run, shown.flatMap((item) => (item.kind === "group" ? [groupRunTarget(item.group.groupKey)] : item.workers.map((entry) => entry.run.id))));
-  return (
-    <li>
-      <button
-        type="button"
-        data-nav-item={id}
-        // The run list, or a run open on it: the page is Autopilot either way. When the run is one
-        // of the lines below, that line is the place and fills; this row only keeps its tone.
-        aria-current={view === own ? "page" : undefined}
-        data-child-current={currentRun !== null ? "" : undefined}
-        onClick={() => onSelect(own)}
-        className={RAIL_ROW_CLASS}
+  const { soleRun, countText } = status;
+  const isPlace = (scope: LiveScope) => scopeIsPlace(scope, view, run);
+  /** One scope, on a line of the list and in its menu: a link to its run, with `aside` in that place's register. */
+  const link = (scope: LiveScope, className: string | undefined, asideClass: string, current?: boolean) => {
+    const name = liveScopeWords(scope, showWorkspace);
+    return (
+      <a
+        href={hrefFor(scope.target)}
+        data-nav-scope={scope.key}
+        data-nav-run={scope.target ?? undefined}
+        aria-current={current ? "true" : undefined}
+        aria-label={name.join(", ")}
+        title={name.join(" · ")}
+        onClick={(event: MouseEvent) => openRunOnPlainClick(event, () => onOpenRun(scope.target))}
+        className={className}
       >
-        <Icon aria-hidden />
-        <span className="truncate">{label}</span>
-        <AutopilotLiveMark status={status} />
-      </button>
-      {shown.length > 0 ? (
-        <ul role="list" aria-label="Live runs" className={SPINE_CLASS}>
-          {shown.map((item) => {
-            if (item.kind === "group") {
-              const target = groupRunTarget(item.group.groupKey);
-              const working = item.group.state === "active";
-              const aside = working ? groupAtWork(item.group) : "Paused";
-              const title = item.group.milestone.title ?? item.group.milestone.identifier ?? "Milestone";
-              return (
-                <li key={item.key}>
-                  <a
-                    href={hrefFor(target)}
-                    data-nav-run={target}
-                    data-nav-run-group={item.group.groupKey}
-                    aria-current={currentRun === target ? "true" : undefined}
-                    aria-label={`${title}, ${aside}`}
-                    title={`${title} · ${item.group.scopeSummary}`}
-                    onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(target))}
-                    className={cn(SUBROW_CLASS, "text-label")}
-                  >
-                    <LeadSlot mark>
-                      <RunDot tone={working ? "ok" : "tight"} />
-                    </LeadSlot>
-                    <span className="min-w-0 flex-1 truncate">{title}</span>
-                    <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{aside}</span>
-                  </a>
-                </li>
-              );
-            }
-            const { key, workers } = item;
-            const first = workers[0];
-            const grouped = workers.length > 1;
-            const links = workers.map((entry) => {
-              const id = entry.run.id;
-              const state = liveStateText(entry);
-              return (
-                <li key={`${entry.workspace}/${id}`}>
-                  <a
-                    href={hrefFor(id)}
-                    data-nav-run={id}
-                    aria-current={currentRun === id ? "true" : undefined}
-                    aria-label={grouped ? `${entry.run.actor}, ${runSubRowLabel(entry, showWorkspace)}` : runSubRowLabel(entry, showWorkspace)}
-                    title={bannerLine(entry)}
-                    onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(id))}
-                    className={cn(SUBROW_CLASS, "text-label")}
-                  >
-                    <LeadSlot mark>
-                      <RunDot tone={state.tone} />
-                    </LeadSlot>
-                    <span className="min-w-0 flex-1 truncate">{grouped ? entry.run.actor : entry.title}</span>
-                    <span data-nav-mark className="max-w-[45%] shrink-0 truncate text-caption text-text-tertiary">{runSubRowAside(entry)}</span>
-                  </a>
-                </li>
-              );
-            });
-            // Keep the focused link mounted as workers join or leave the scope.
-            return (
-              <li key={key} role={grouped ? undefined : "none"}>
-                {grouped ? (
-                  <span className="block truncate px-2 pt-1.5 pb-1 text-label font-medium" title={first.title}>{first.title}</span>
-                ) : null}
-                <ul role={grouped ? "list" : "none"} aria-label={grouped ? first.title : undefined} className={grouped ? SPINE_CLASS : "m-0 list-none p-0"}>
-                  {links}
-                </ul>
-              </li>
-            );
-          })}
-          {more > 0 ? (
-            <li>
-              <button type="button" data-nav-run-more onClick={() => onOpenRun(null)} className={cn(SUBROW_CLASS, "text-label")}>
-                <LeadSlot />
-                <span className="truncate">{more} more</span>
-              </button>
-            </li>
-          ) : null}
-        </ul>
-      ) : null}
-    </li>
+        <LeadSlot mark>
+          <RunDot tone={scopeTone(scope.state)} />
+        </LeadSlot>
+        <span className="min-w-0 flex-1 truncate">{scope.title}</span>
+        <span data-nav-mark className={cn("max-w-[45%] shrink-0 truncate text-text-tertiary", asideClass)}>
+          {scope.aside}
+        </span>
+      </a>
+    );
+  };
+  const Icon = entry.icon;
+  return (
+    <RailListRow
+      id={entry.id}
+      name="Live runs"
+      items={scopes.length > 1 ? scopes : []}
+      keyOf={(scope) => scope.key}
+      open={open}
+      onOpenChange={onOpenChange}
+      isCurrent={isPlace}
+      currentWords="with the run that is open"
+      row={({ open: listed, childCurrent, className, onKeyDown }) => {
+        const line = listed ? null : status.line;
+        const where = showWorkspace && scopes.length === 1 ? scopes[0]!.workspaces.join(", ") : null;
+        return (
+          <StatusRow
+            entry={entry}
+            mark={<AutopilotLiveMark status={status} />}
+            line={line}
+            words={countText && `, ${countText}${line ? `. ${[where, line].filter(Boolean).join(", ")}` : ""}`}
+            title={line ? [where, line].filter(Boolean).join(" · ") : undefined}
+            // The run list, or a run open on it: the page is Autopilot either way. When the run is one of
+            // the lines in view, that line is the place and fills; this row only keeps its tone.
+            current={view === entry.view}
+            childCurrent={childCurrent}
+            href={soleRun === null ? undefined : hrefFor(soleRun)}
+            onOpen={() => (soleRun === null ? onSelect(entry.view) : onOpenRun(soleRun))}
+            onKeyDown={onKeyDown}
+            className={className}
+          />
+        );
+      }}
+      line={(scope, current) => link(scope, cn(SUBROW_CLASS, "text-label"), "text-caption", current)}
+      menuItem={(scope) => link(scope, undefined, "text-label")}
+      menuEnd={() => (
+        <a href={hrefFor(null)} data-nav-all-runs onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(null))}>
+          <Icon aria-hidden />
+          <span className="min-w-0 flex-1 truncate">All runs</span>
+          <span data-nav-mark className="text-label text-text-tertiary tabular-nums">
+            {countText}
+          </span>
+        </a>
+      )}
+    />
   );
 }
 
-/** The Autopilot row from the page's reads: the live runs, and where the page is. */
-function AutopilotRow({ entry, status, live, groups }: { entry: NavItem; status: AutopilotStatus; live: readonly RunEntry[]; groups: readonly MilestoneRunGroup[] }) {
+/** The Autopilot row from the page's reads: what is live, where the page is, and whether this browser left the list open. */
+function AutopilotRow({ entry, status, scopes }: { entry: NavItem; status: AutopilotStatus; scopes: readonly LiveScope[] }) {
   const session = useSessionNav();
   const railView = useRailView();
+  const [open, setOpen] = useState(() => loadRailFlag(AUTOPILOT_OPEN_KEY));
   return (
     <RailAutopilotRow
       entry={entry}
       status={status}
       view={railView}
       run={session.run}
-      live={live}
-      groups={groups}
+      scopes={scopes}
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        saveRailFlag(AUTOPILOT_OPEN_KEY, next);
+      }}
       showWorkspace={isAllWorkspaces(session)}
-      hrefFor={(runId) => runHref(window.location.href, runId)}
+      hrefFor={(target) => runHref(window.location.href, target)}
       onSelect={(view) => navigateTo(session, view)}
       onOpenRun={session.openRun}
     />
@@ -927,6 +981,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
     if (entry.view === "flows") return { hint: flows.words, corner: flows.count > 0 ? <CornerDot color="var(--status-task-in_review)" data-flows-waiting={String(flows.count)} /> : undefined };
     return { hint: entry.subItems === "features" ? featuresInProgressWords(features.features.length + features.more) : undefined };
   };
+  const { soleRun } = reads.autopilot;
   const viewRow = (entry: NavItem) => (
     <IconRow
       key={entry.id}
@@ -934,7 +989,8 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       label={entry.label}
       {...markOf(entry)}
       current={navOwnerOf(railView, scope.unified) === entry.view}
-      onClick={() => navigateTo(session, entry.view)}
+      // One run and nothing else live: its icon is that run, as its row is on the full rail.
+      onClick={() => (entry.view === "autopilot" && soleRun !== null ? session.openRun(soleRun) : navigateTo(session, entry.view))}
       data-nav-item={entry.id}
     />
   );

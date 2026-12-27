@@ -61,6 +61,8 @@ describe("an address that describes a page", () => {
     expect(search(withShellState(analytics, state({ view: "queue" })))).toBe("?view=queue&theirs=1");
     expect(search(withShellState(analytics, state({ view: "analytics" })))).toBe(search(analytics));
     expect(search(runHref(analytics, "run-1"))).toBe("?view=autopilot&theirs=1&run=run-1");
+    // The page itself, from one of its runs.
+    expect(search(runHref(`${BASE}?ws=acme&view=autopilot&run=run-1`, null))).toBe("?ws=acme&view=autopilot");
     expect(search(runHref(`${BASE}?view=flows&workspace=acme&flow=f1&stage=build&ticket=APP-1`, "run-1"))).toBe("?view=autopilot&run=run-1");
     // The words of a page that is not being left are not this function's to judge.
     expect(search(withShellState(`${BASE}?view=queue&period=30d`, state({ view: "queue" })))).toBe("?view=queue&period=30d");

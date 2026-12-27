@@ -6,7 +6,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ViewName } from "@/lib/session";
-import type { RunEntry } from "@/lib/types";
+import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { NO_QUEUE_STATUS, autopilotStatus, liveScopes, type QueueStatus } from "@/lib/nav-status";
 import { QueueStatusContext } from "@/lib/queue-status";
 import { RunsContext, buildRunsState } from "@/lib/runs";
@@ -47,21 +47,32 @@ function run(id: string, over: { state?: "active" | "paused"; ticket?: string; w
 
 const AUTOPILOT = navGroup("agents").items.find((entry) => entry.view === "autopilot")!;
 
-const rows = (over: Partial<Parameters<typeof RailAutopilotRow>[0]> = {}) =>
-  renderToStaticMarkup(
+type RowProps = Parameters<typeof RailAutopilotRow>[0];
+/** The row and its list over these runs, closed unless told. */
+const rows = ({ live = [], groups = [], ...over }: Partial<RowProps> & { live?: readonly RunEntry[]; groups?: readonly MilestoneRunGroup[] } = {}) => {
+  const scopes = liveScopes(live, groups);
+  return renderToStaticMarkup(
     <RailAutopilotRow
       entry={AUTOPILOT}
-      status={autopilotStatus(liveScopes(over.live ?? [], over.groups ?? []))}
+      status={autopilotStatus(scopes)}
       view="tree"
       run={null}
-      live={[]}
+      scopes={scopes}
+      open={false}
+      onOpenChange={noop}
       showWorkspace={false}
-      hrefFor={(id) => `/?view=autopilot&run=${id}`}
+      hrefFor={(target) => `/?view=autopilot${target === null ? "" : `&run=${target}`}`}
       onSelect={noop}
       onOpenRun={noop}
       {...over}
     />,
   );
+};
+
+/** `n` runs, each on an epic of its own: "a", "b", … newest first. */
+const several = (n: number) => Array.from({ length: n }, (_, i) => run(String.fromCharCode(97 + i)));
+/** `n` agents on one milestone. */
+const team = (n: number) => several(n).map((entry) => ({ ...entry, title: "Spring release", run: { ...entry.run, scope: { kind: "milestone" as const, issueId: "release", identifier: "APP-7" } } }) as RunEntry);
 
 /** The opening tag of the element carrying `hook`. */
 const tag = (markup: string, hook: string) => new RegExp(`<[a-z]+[^>]*${hook}[^>]*>`).exec(markup)?.[0] ?? "";
@@ -79,91 +90,156 @@ describe("the rail's Inbox mark", () => {
 });
 
 describe("the rail's Autopilot row", () => {
-  it("keeps both worker links under one milestone, even across the rail cutoff", () => {
-    const a = run("a", { ticket: "APP-8" });
-    const b = run("b", { state: "paused" });
-    a.title = b.title = "Spring release";
-    a.run.actor = "builder";
-    b.run.actor = "writer";
-    a.run.scope = b.run.scope = { kind: "milestone", issueId: "release", identifier: "APP-7" };
-    const html = rows({ live: [a, run("c"), run("d"), run("e"), b], view: "autopilot", run: "b" });
-    expect(html.match(/>Spring release</g)).toHaveLength(1);
-    expect(html).toContain("4 live");
-    expect(html).not.toContain("data-nav-run-more");
-    expect(html).toMatch(/>builder<.*>APP-8<.*>writer<.*>Paused</);
-    expect(tag(html, 'data-nav-run="b"')).toContain('aria-current="true"');
-    expect(tag(html, 'data-nav-run="b"')).toContain("run=b");
+  const row = (markup: string) => tag(markup, 'data-nav-item="view:autopilot"');
+  const toggle = (markup: string) => tag(markup, "data-nav-list-toggle");
+  const lines = (markup: string) => [...markup.matchAll(/<a [^>]*data-nav-scope="([^"]*)"[^>]*>/g)].map((match) => match[0]);
+  const second = (markup: string) => /data-nav-status="true"[^>]*>([^<]*)</.exec(markup)?.[1] ?? null;
+
+  it("is a plain row while nothing is live", () => {
+    const markup = rows({ open: true });
+    expect(row(markup)).toMatch(/^<button /);
+    expect(second(markup)).toBeNull();
+    for (const hook of ["data-nav-autopilot-live", "data-nav-list-toggle", "data-nav-list=", "aria-label"]) expect(markup).not.toContain(hook);
   });
 
-  it("say how many runs are live and list each, folding a fifth and later into 'n more'", () => {
-    expect(rows()).not.toContain("data-nav-autopilot-live");
-    expect(rows()).not.toContain("data-nav-run=");
-    const two = rows({ live: [run("a", { ticket: "STA-9" }), run("b", { state: "paused" })] });
-    // The live mark is the state dot, then "n live": ok while any run works.
-    expect(two).toMatch(/data-nav-autopilot-live="true"[^>]*><span[^>]*data-run-dot="ok"[^>]*><\/span>2 live</);
-    expect(two.match(/data-nav-run="/g)).toHaveLength(2);
-    expect(two).toMatch(/data-nav-run="a"[\s\S]*?>Run a<\/span>[\s\S]*?>STA-9<\/span>/);
-    expect(two).toMatch(/data-nav-run="b"[\s\S]*?>Run b<\/span>[\s\S]*?>Paused<\/span>/);
-    expect(two).not.toContain("data-nav-run-more");
+  it("is the run itself while exactly one is live: a real link that says what it is doing, with no list to open", () => {
+    for (const open of [false, true]) {
+      const markup = rows({ live: [run("a", { ticket: "APP-9" })], open });
+      expect(row(markup)).toMatch(/^<a href="\/\?view=autopilot&amp;run=a"/);
+      expect(row(markup)).toMatch(/aria-label="Autopilot, 1 live\. [^"]*APP-9[^"]*Run a"/);
+      expect(second(markup)).toMatch(/APP-9.*Run a/);
+      expect(toggle(markup)).toBe("");
+      expect(lines(markup)).toEqual([]);
+    }
+  });
+
+  it("leads to the page while several agents work the one scope, which lists them", () => {
+    const markup = rows({ live: team(3), open: true });
+    expect(row(markup)).toMatch(/^<button /);
+    expect(markup).toContain("1 live");
+    expect(second(markup)).toMatch(/^3 at work .*Spring release$/);
+    expect(toggle(markup)).toBe("");
+  });
+
+  it("says its state on a second line while its list is closed, and in the lines alone while it is open", () => {
+    const live = [run("a", { ticket: "APP-9" }), run("b", { state: "paused" })];
+    const closed = rows({ live });
+    expect(second(closed)).toContain("1 paused, 1 working");
+    expect(row(closed)).toContain("h-12");
+    expect(row(closed)).toContain("pointer-coarse:h-13");
+    expect(toggle(closed)).toContain('aria-expanded="false"');
+    expect(toggle(closed)).toContain('title="Show live runs"');
+    expect(lines(closed)).toEqual([]);
+    const open = rows({ live, open: true });
+    expect(second(open)).toBeNull();
+    expect(row(open)).toContain('aria-label="Autopilot, 2 live"');
+    expect(row(open)).toContain("h-8");
+    expect(toggle(open)).toContain('aria-expanded="true"');
+    expect(toggle(open)).toContain('title="Hide live runs"');
+    // The chevron is always drawn, names the list and its count, and points at it.
+    expect(toggle(open)).toContain('aria-label="Live runs, 2"');
+    expect(toggle(open)).not.toContain("opacity-0");
+    expect(open).toContain(`id="${/aria-controls="([^"]+)"/.exec(toggle(open))![1]}"`);
+    // Either way the page is one press away: the row is not the run.
+    for (const markup of [closed, open]) expect(row(markup)).toMatch(/^<button /);
+  });
+
+  it("draws at most five lines: up to five scopes all of them, from six four and the count of the rest", () => {
+    const drawn = (n: number) => {
+      const markup = rows({ live: several(n), open: true });
+      return { lines: lines(markup).length, more: /data-nav-list-more="[^"]*"[^>]*>[\s\S]*?>(\d+ more)</.exec(markup)?.[1] ?? null };
+    };
+    expect(drawn(2)).toEqual({ lines: 2, more: null });
+    expect(drawn(5)).toEqual({ lines: 5, more: null });
+    expect(drawn(6)).toEqual({ lines: 4, more: "2 more" });
+    expect(drawn(12)).toEqual({ lines: 4, more: "8 more" });
+  });
+
+  it("lists one line per scope, what needs a person first: its dot, its title and a word, linked to its run", () => {
+    const markup = rows({ live: [run("a", { ticket: "APP-9" }), run("b", { state: "paused" })], open: true });
+    const [first, last] = lines(markup);
+    expect(first).toContain('data-nav-run="b"');
+    expect(last).toContain('href="/?view=autopilot&amp;run=a"');
+    expect(markup).toMatch(/data-nav-run="b"[\s\S]*?>Run b<\/span>[\s\S]*?>Paused<\/span>[\s\S]*?data-nav-run="a"[\s\S]*?>Run a<\/span>[\s\S]*?>APP-9<\/span>/);
     // The dot is the state's tone, and only a working run's breathes.
-    expect(tag(two.slice(two.indexOf('data-nav-run="a"')), "data-run-dot")).toMatch(/motion-safe:animate-[^"]*" style="background-color:var\(--plain-ok-fg\)"/);
-    const paused = tag(two.slice(two.indexOf('data-nav-run="b"')), "data-run-dot");
+    expect(tag(markup.slice(markup.indexOf('data-nav-run="a"')), "data-run-dot")).toMatch(/motion-safe:animate-[^"]*" style="background-color:var\(--plain-ok-fg\)"/);
+    const paused = tag(markup.slice(markup.indexOf('data-nav-run="b"')), "data-run-dot");
     expect(paused).toContain("var(--plain-tight-fg)");
     expect(paused).not.toContain("animate");
     // Every run paused or waiting: the mark's dot is tight.
     expect(rows({ live: [run("b", { state: "paused" })] })).toMatch(/data-nav-autopilot-live="true"[^>]*><span[^>]*data-run-dot="tight"/);
-    const six = rows({ live: ["a", "b", "c", "d", "e", "f"].map((id) => run(id)) });
-    expect(six).toMatch(/data-nav-autopilot-live="true"[^>]*>(<span[^>]*><\/span>)?6 live</);
-    expect(six.match(/data-nav-run="/g)).toHaveLength(4);
-    expect(six).toMatch(/data-nav-run-more="true"[^>]*>[\s\S]*?>2 more</);
+  });
+
+  it("gives a scope several agents work one line, which counts them and leads to the page", () => {
+    const markup = rows({ live: [...team(3), run("z")], open: true });
+    expect(lines(markup)).toHaveLength(2);
+    const shared = lines(markup).find((line) => line.includes("Spring release"))!;
+    expect(shared).toContain('href="/?view=autopilot"');
+    expect(shared).not.toContain("data-nav-run=");
+    expect(markup).toMatch(/>Spring release<\/span>[\s\S]*?>3 at work<\/span>/);
   });
 
   it("keep every state dot in its own colour under forced colours", () => {
-    const markup = rows({ live: [run("a"), run("b", { state: "paused" })] });
+    const markup = rows({ live: [run("a"), run("b", { state: "paused" })], open: true });
     const dots = [...markup.matchAll(/<span[^>]*data-run-dot="[^"]*"[^>]*>/g)].map((match) => match[0]);
     // Two run lines and the "n live" mark.
     expect(dots).toHaveLength(3);
     for (const dot of dots) expect(dot).toContain("forced-color-adjust-none");
   });
 
-  it("make each run a real link to its own address, titled with the run's line", () => {
-    const markup = rows({ live: [run("a")] });
-    const link = tag(markup, 'data-nav-run="a"');
-    expect(link).toMatch(/^<a /);
-    expect(link).toContain('href="/?view=autopilot&amp;run=a"');
-    expect(link).toMatch(/title="Autopilot · APP-a · [^"]*"/);
-  });
-
-  it("name a run's workspace on All workspaces, and only there", () => {
-    const one = [run("a", { ticket: "EXE-1", workspace: "exercises-api" })];
-    expect(tag(rows({ live: one, showWorkspace: true }), 'data-nav-run="a"')).toContain('aria-label="Run a, Working, EXE-1, exercises-api"');
-    expect(tag(rows({ live: one }), 'data-nav-run="a"')).toContain('aria-label="Run a, Working, EXE-1"');
+  it("names a line for its scope and what it is doing, led by its workspace on All workspaces only", () => {
+    const live = [run("a", { ticket: "EXE-1", workspace: "exercises-api" }), run("b")];
+    const line = (showWorkspace: boolean) => tag(rows({ live, open: true, showWorkspace }), 'data-nav-run="a"');
+    expect(line(true)).toMatch(/aria-label="exercises-api, Run a, [^"]*EXE-1/);
+    expect(line(true)).toMatch(/title="exercises-api · Run a · [^"]*EXE-1/);
+    expect(line(false)).toMatch(/aria-label="Run a, [^"]*EXE-1/);
+    // The one run whose line is the row says where it is too.
+    expect(row(rows({ live: live.slice(0, 1), showWorkspace: true }))).toMatch(/title="exercises-api · /);
   });
 
   it("is the page on the run list and on a run not listed under it, and on no other view", () => {
-    const live = [run("a"), run("b")];
-    const current = (view: ViewName, at: string | null) => /data-nav-item="view:autopilot" aria-current="page"/.test(rows({ view, run: at, live }));
+    const current = (view: ViewName, at: string | null) => /data-nav-item="view:autopilot" aria-current="page"/.test(rows({ view, run: at, live: several(2) }));
     expect(current("autopilot", null)).toBe(true);
     expect(current("autopilot", "ended")).toBe(true);
     expect(current("queue", null)).toBe(false);
     expect(current("attention", null)).toBe(false);
   });
 
-  it("give the one highlight to a live run open on the Autopilot page, Autopilot keeping only its tone", () => {
-    const live = [run("a"), run("b")];
-    const open = rows({ view: "autopilot", run: "b", live });
-    // The run is the place: the only `aria-current="true"`, a filled sub-row.
-    expect(tag(open, 'data-nav-run="b"')).toContain('aria-current="true"');
-    expect(open.match(/aria-current="true"/g)).toHaveLength(1);
-    // The page is still Autopilot, drawn without the fill.
-    const autopilot = tag(open, 'data-nav-item="view:autopilot"');
-    expect(autopilot).toContain('aria-current="page"');
-    expect(autopilot).toContain('data-child-current=""');
-    // Otherwise no child is the place and no row carries the marker.
-    for (const markup of [rows({ view: "autopilot", run: null, live }), rows({ view: "autopilot", run: "ended", live }), rows({ view: "attention", live })]) {
-      expect(markup).not.toContain('data-child-current=""');
-      expect(markup).not.toContain('aria-current="true"');
-    }
+  describe("while a live run is open", () => {
+    const at = (over: Parameters<typeof rows>[0]) => rows({ view: "autopilot", run: "b", live: several(12), ...over });
+
+    it("fills its line while that is in view, the row keeping only its tone", () => {
+      const open = at({ open: true });
+      expect(tag(open, 'data-nav-run="b"')).toContain('aria-current="true"');
+      expect(open.match(/aria-current="true"/g)).toHaveLength(1);
+      expect(row(open)).toContain('aria-current="page"');
+      expect(row(open)).toContain('data-child-current=""');
+      expect(tag(open, "data-nav-list-more")).not.toContain("aria-label");
+    });
+
+    it("fills the row while the list is closed", () => {
+      const closed = at({});
+      expect(row(closed)).toContain('aria-current="page"');
+      expect(closed).not.toContain('data-child-current=""');
+    });
+
+    it('fills the row while the line is behind "more", which says so', () => {
+      const behind = at({ open: true, run: "k" });
+      expect(row(behind)).toContain('aria-current="page"');
+      expect(behind).not.toContain('data-child-current=""');
+      expect(behind).not.toContain('aria-current="true"');
+      const more = tag(behind, "data-nav-list-more");
+      expect(more).toContain('aria-label="8 more, with the run that is open"');
+      expect(more).toMatch(/class="[^"]*font-medium[^"]*text-foreground/);
+    });
+
+    it("fills no line on another view, on the run list or on an ended run", () => {
+      for (const over of [{ view: "attention" as const }, { run: null }, { run: "ended" }]) {
+        const markup = at({ open: true, ...over });
+        expect(markup).not.toContain('data-child-current=""');
+        expect(markup).not.toContain('aria-current="true"');
+      }
+    });
   });
 });
 
@@ -266,8 +342,7 @@ describe("the More sheet's views", () => {
   });
 
   it("says on Autopilot's row what the rail says: one scope worked by three agents is 1 live", () => {
-    const workers = ["a", "b", "c"].map((id) => run(id));
-    for (const entry of workers) entry.run.scope = { kind: "milestone", issueId: "release", identifier: "APP-7" };
+    const workers = team(3);
     const mark = /data-nav-autopilot-live="true"[^>]*><span[^>]*data-run-dot="ok"[^>]*><\/span>1 live</;
     expect(/data-more-view="autopilot"[\s\S]*?<\/button>/.exec(sheet({}, workers))?.[0]).toMatch(mark);
     expect(rows({ live: workers })).toMatch(mark);

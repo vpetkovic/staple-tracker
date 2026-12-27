@@ -43,6 +43,8 @@ export interface AutopilotPageProps {
   /** That read failed: not found (a 404), or another failure. */
   selectedError?: Error | null;
   onSelectRun: (runId: string | null) => void;
+  /** The address of a run or a group, for the list's links. */
+  hrefFor: (target: string) => string;
   onOpenTicket: (workspace: string, ref: string) => void;
   /** All workspaces: each run names its workspace. */
   showWorkspace: boolean;
@@ -124,7 +126,7 @@ function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
  * first measure, when CSS alone decides). Exported for tests, which render it with a width.
  */
 export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide: boolean | null }) {
-  const { entries, groups = [], selectedRunId, selectedLoading = false, selectedError = null, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
+  const { entries, groups = [], selectedRunId, selectedLoading = false, selectedError = null, onSelectRun, hrefFor, onOpenTicket, showWorkspace, loading, error, now } = props;
   const selectedGroupKey = groupKeyFromRunTarget(selectedRunId);
   /** What a wide page chose to show when none was selected (`keptItem`). */
   const chosen = useRef<KeptItem | null>(null);
@@ -159,6 +161,7 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
           groups={groups}
           currentRunId={currentTarget}
           showWorkspace={showWorkspace}
+          hrefFor={hrefFor}
           onSelectRun={onSelectRun}
           now={now}
           className={cn("shrink-0 @min-[900px]/auto:w-[360px] @min-[900px]/auto:overflow-y-auto @min-[900px]/auto:border-r", hasRun && "@max-[900px]/auto:hidden")}

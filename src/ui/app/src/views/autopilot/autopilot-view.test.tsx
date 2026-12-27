@@ -16,6 +16,9 @@ vi.mock("@/lib/runs", async (original) => ({
 }));
 vi.mock("@/detail/parts", async (original) => ({ ...(await original<typeof import("@/detail/parts")>()), useNow: () => new Date("2026-11-26T12:08:00.000Z") }));
 
+// Each item of the list is a link built from the page's address.
+vi.stubGlobal("window", { location: { href: "http://127.0.0.1/?ws=staple&view=autopilot&run=another" } });
+
 const { AutopilotView } = await import("./AutopilotView");
 
 function render(run: string | null, runs = buildRunsState([workingEntry()], () => {}, "2026-11-26T12:08:00.000Z")): string {
@@ -50,6 +53,12 @@ describe("the Autopilot view", () => {
     const stale = render(null, buildRunsState([workingEntry()], () => {}, "2026-11-26T12:08:00.000Z", { loading: false, error: new Error("offline") }));
     expect(stale).toContain("data-run-list");
     expect(stale).not.toContain("offline");
+  });
+
+  it("makes each item of the list a real link to its run", () => {
+    const { run } = workingEntry();
+    const item = new RegExp(`<a href="([^"]*)" data-run-item="${run.id}"`).exec(render(null))?.[1]?.replaceAll("&amp;", "&") ?? "";
+    expect(item).toBe(`http://127.0.0.1/?ws=staple&view=autopilot&run=${run.id}`);
   });
 
   it("lists a linked run the page's read does not hold, and shows it", () => {

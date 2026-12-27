@@ -358,7 +358,7 @@ describe("one item per group in the run list and the rail", () => {
     const { wide = true, ...props } = over;
     return renderToStaticMarkup(
       <RunsContext.Provider value={buildRunsState([...grouped, standalone], () => {}, null, undefined, [g])}>
-        <AutopilotLayout entries={[...grouped, standalone]} groups={[g]} selectedRunId={null} onSelectRun={() => {}} onOpenTicket={() => {}} showWorkspace={false} loading={false} error={null} now={NOW} wide={wide} {...props} />
+        <AutopilotLayout entries={[...grouped, standalone]} groups={[g]} selectedRunId={null} onSelectRun={() => {}} hrefFor={(target) => `/?run=${target}`} onOpenTicket={() => {}} showWorkspace={false} loading={false} error={null} now={NOW} wide={wide} {...props} />
       </RunsContext.Provider>,
     );
   }
@@ -393,11 +393,15 @@ describe("one item per group in the run list and the rail", () => {
   });
 
   it("the rail lists the group once, linked to the group, and counts it as one live item", () => {
-    const html = renderToStaticMarkup(
-      <RailAutopilotRow entry={navGroup("agents").items.find((entry) => entry.view === "autopilot")!} status={autopilotStatus(liveScopes([...grouped, standalone], [g]))} view="autopilot" run={groupRunTarget(g.groupKey)} live={[...grouped, standalone]} groups={[g]}
-        showWorkspace={false} hrefFor={(id) => `/?view=autopilot&run=${encodeURIComponent(id)}`} onSelect={() => {}} onOpenRun={() => {}} />,
-    );
-    expect(html.match(/data-nav-run-group=/g)).toHaveLength(1);
+    const rail = (milestone: MilestoneRunGroup) => {
+      const scopes = liveScopes([...grouped, standalone], [milestone]);
+      return renderToStaticMarkup(
+        <RailAutopilotRow entry={navGroup("agents").items.find((entry) => entry.view === "autopilot")!} status={autopilotStatus(scopes)} view="autopilot" run={groupRunTarget(g.groupKey)} scopes={scopes} open onOpenChange={() => {}}
+          showWorkspace={false} hrefFor={(target) => `/?view=autopilot&run=${encodeURIComponent(target ?? "")}`} onSelect={() => {}} onOpenRun={() => {}} />,
+      );
+    };
+    const html = rail(g);
+    expect(html.match(/data-nav-run="group:/g)).toHaveLength(1);
     expect(text(html)).toContain("Public FDS release");
     expect(text(html)).toContain("2 at work");
     expect(text(html)).toContain("2 live");
@@ -405,7 +409,9 @@ describe("one item per group in the run list and the rail", () => {
     expect(html).not.toContain(`data-nav-run="${RUN_B}"`);
     expect(html).toContain(`data-nav-run="${standalone.run.id}"`);
     expect(html).toContain("run=group%3Arepo-api%3Am-1");
-    expect(html).toMatch(/data-nav-run-group="repo-api:m-1"[^>]*aria-current="true"|aria-current="true"[^>]*data-nav-run-group="repo-api:m-1"/);
+    expect(html).toMatch(/data-nav-run="group:repo-api:m-1"[^>]*aria-current="true"/);
+    // Shared across workspaces, it only says that it is paused.
+    expect(text(rail({ ...g, state: "paused" }))).toMatch(/Public FDS release\s*Paused/);
   });
 });
 

@@ -73,8 +73,9 @@ describe("where the focus goes when the rail changes width", () => {
     for (const hook of ["data-nav-project", "data-nav-project-settings", "data-nav-action"]) {
       expect(railFocusSelector(at({ [hook]: "p-1" }))).toBe('[data-nav-item="view:tree"]');
     }
-    for (const hook of ["data-nav-run", "data-nav-run-more"]) {
-      expect(railFocusSelector(at({ [hook]: "r-1" }))).toBe('[data-nav-item="view:autopilot"]');
+    // A list and its chevron name the row they belong to.
+    for (const hook of ["data-nav-list", "data-nav-list-toggle"]) {
+      expect(railFocusSelector(at({ [hook]: "view:autopilot" }))).toBe('[data-nav-item="view:autopilot"]');
     }
     expect(railFocusSelector(at({}))).toBe("");
   });
@@ -85,8 +86,8 @@ describe("where a navigation row goes", () => {
     // The clicks cannot run without a DOM; what is pinned is that no row goes around the one way to a view.
     const source = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
     const rail = source("./NavRail.tsx");
-    // The full rail's rows, the narrow rail's, and the full rail's Autopilot with its runs.
-    expect(rail.match(/navigateTo\(session, entry\.view\)/g)).toHaveLength(2);
+    // The full rail's rows and its Queue, the narrow rail's, and the full rail's Autopilot with its runs.
+    expect(rail.match(/navigateTo\(session, entry\.view\)/g)).toHaveLength(3);
     expect(rail).toContain("onSelect={(view) => navigateTo(session, view)}");
     const sheet = source("./ViewTabBar.tsx");
     expect(sheet).toContain("onSelect={(view) => navigateTo(session, view)}");
