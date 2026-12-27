@@ -29,6 +29,7 @@ import { ALL_WORKSPACES_LABEL, scopeName, useSessionNav } from "@/lib/session";
 import { onOpenAllWorkspacesDoor } from "@/lib/shell-events";
 import type { Bootstrap } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { SHEET_ROW_SIZE } from "./BottomSheet";
 
 export type DoorAnswer = NonNullable<Bootstrap["allWorkspaces"]> | null;
 
@@ -182,8 +183,10 @@ export function DoorRows({ phone, tile }: { phone: boolean; tile: ReactNode }) {
   // Opened, it asks again.
   useEffect(() => check(), [check]);
   const host = session.host?.name || "this computer";
-  const rowClass = cn("flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left", phone ? "min-h-12 py-1.5" : "min-h-9 py-1");
-  const nameClass = cn("min-w-0 truncate font-medium", phone ? "text-[16px]" : "text-body");
+  const rowClass = cn("flex w-full min-w-0 items-center text-left", phone ? SHEET_ROW_SIZE : "min-h-9 gap-2.5 rounded-lg px-2 py-1");
+  // Its second line makes it a status row.
+  const allClass = cn(rowClass, phone && "h-13");
+  const nameClass = cn("min-w-0 truncate font-medium", !phone && "text-body");
   const line =
     state.kind === "link" ? `Opens ${state.address}` : state.kind === "far" ? `Open on ${host}, not reachable from this device` : `Not open. Run staple open on ${host}.`;
   const allBody = (
@@ -198,7 +201,7 @@ export function DoorRows({ phone, tile }: { phone: boolean; tile: ReactNode }) {
     </>
   );
   return (
-    <div data-door-rows className="flex flex-col p-1">
+    <div data-door-rows className={cn("flex flex-col", phone ? "" : "p-1")}>
       <div className={rowClass} aria-current="true">
         {tile}
         <span className={cn(nameClass, "flex-1")}>{scopeName(session)}</span>
@@ -206,16 +209,18 @@ export function DoorRows({ phone, tile }: { phone: boolean; tile: ReactNode }) {
       </div>
       <div role="separator" className="-mx-1 my-1 h-px bg-border" />
       {state.kind === "link" ? (
-        <a href={state.url} data-all-workspaces-door="link" aria-label={doorLabel(state).name} className={cn(rowClass, "hover:bg-surface-hover focus-ring-inset")}>
+        <a href={state.url} data-all-workspaces-door="link" aria-label={doorLabel(state).name} className={cn(allClass, "hover:bg-surface-hover focus-ring-inset")}>
           {allBody}
           <ExternalLink aria-hidden className="size-3.5 shrink-0 text-text-tertiary" />
         </a>
       ) : (
         <>
-          <div className={rowClass} data-all-workspaces-door="closed">
+          <div className={allClass} data-all-workspaces-door="closed">
             {allBody}
           </div>
-          <DoorExplainer state={state} check={check} checking={checking} compact />
+          <div className={phone ? "px-1" : undefined}>
+            <DoorExplainer state={state} check={check} checking={checking} compact />
+          </div>
         </>
       )}
     </div>

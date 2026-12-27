@@ -672,9 +672,9 @@ describe("the workspace list", () => {
     // All workspaces leads, wearing the app's mark.
     expect(option(markup, "").indexOf("data-all-workspaces-glyph")).toBeGreaterThan(-1);
     expect(markup.indexOf('data-workspace-option=""')).toBeLessThan(markup.indexOf('data-workspace-option="aardvark"'));
-    // 36px on a desk, 48px on a phone; no second line of caption, no prefix column.
+    // 36px on a desk, 44px on a phone; no second line of caption, no prefix column.
     expect(tag(pine, 'data-workspace-option="pinecone"')).toContain("h-9");
-    expect(tag(option(list(HUB, NO_ATTENTION, true), "pinecone"), 'data-workspace-option="pinecone"')).toContain("h-12");
+    expect(tag(option(list(HUB, NO_ATTENTION, true), "pinecone"), 'data-workspace-option="pinecone"')).toMatch(/[ "]h-11 /);
     expect(pine).not.toContain("Task numbers start with");
     expect(pine).not.toContain("font-mono");
   });

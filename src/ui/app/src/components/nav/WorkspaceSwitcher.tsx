@@ -17,7 +17,7 @@
  * still finds the row in the search box, which leads the list past
  * `SWITCHER_SEARCH_THRESHOLD` workspaces. The list is a cmdk listbox, so arrows, Home/End and
  * Enter work from the keyboard exactly as in the command palette. On a desk it drops from the
- * trigger with 36px rows; on a phone it is a bottom sheet with 48px rows, reached in one tap
+ * trigger with 36px rows; on a phone it is a bottom sheet with its 44px rows, reached in one tap
  * from the top bar. Closing either hands the focus back to the trigger.
  *
  * Choosing a workspace keeps the page you are on (see `afterWorkspaceSwitch` in
@@ -33,7 +33,7 @@ import { useInboxDecisions } from "@/lib/attention";
 import { currentWorkspace, isAllWorkspaces, isMachineView, navigateTo, scopeName, useSessionNav } from "@/lib/session";
 import { onOpenAllWorkspacesDoor, openWorkspaceDialog } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
-import { BottomSheet } from "./BottomSheet";
+import { BottomSheet, SHEET_ROW_SIZE } from "./BottomSheet";
 import { MARK_CLASS, useFocusOnClose, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
 import { AllWorkspacesDoor, AllWorkspacesGlyph, DoorRows } from "./AllWorkspacesDoor";
 import {
@@ -127,7 +127,7 @@ export function SwitcherList({ onChosen, phone }: { onChosen: () => void; phone:
           className={phone ? "h-11 text-[16px]" : undefined}
         />
       ) : null}
-      <CommandList className={cn("p-1", phone ? "max-h-none" : "max-h-[min(24rem,60dvh)]")}>
+      <CommandList className={phone ? "max-h-none" : "max-h-[min(24rem,60dvh)] p-1"}>
         {/* The footer rows stay under any query, so "no match" is said here rather than by cmdk's empty state. */}
         {shown.length === 0 ? (
           <p data-workspace-empty className="m-0 px-2 py-4 text-center text-body text-text-tertiary">
@@ -147,10 +147,10 @@ export function SwitcherList({ onChosen, phone }: { onChosen: () => void; phone:
                 if (session.mode === "hub" && !row.current) session.setWs(row.value);
                 onChosen();
               }}
-              className={cn("gap-2.5 rounded-lg px-2", phone ? "h-12" : "h-9")}
+              className={phone ? SHEET_ROW_SIZE : "h-9 gap-2.5 rounded-lg px-2"}
             >
               <WorkspaceTile workspace={row.value ? { slug: row.value, prefix: row.prefix } : null} />
-              <span className={cn("min-w-0 flex-1 truncate font-medium", phone ? "text-[16px]" : "text-body")}>
+              <span className={cn("min-w-0 flex-1 truncate font-medium", !phone && "text-body")}>
                 {row.name}
                 {sharedRow(sharedRows, row.value) ? (
                   <span
@@ -185,7 +185,8 @@ export function SwitcherList({ onChosen, phone }: { onChosen: () => void; phone:
 function SwitcherFooter({ phone, onChosen }: { phone: boolean; onChosen: () => void }) {
   const session = useSessionNav();
   const attention = useWorkspaceAttention();
-  const row = cn("gap-2.5 rounded-lg px-2 text-text-secondary [&_svg]:text-text-tertiary", phone ? "h-12 text-[16px]" : "h-8 text-body");
+  const row = cn("text-text-secondary [&_svg]:text-text-tertiary", phone ? SHEET_ROW_SIZE : "h-8 gap-2.5 rounded-lg px-2 text-body");
+  const icon = cn("shrink-0", phone ? "size-5" : "size-4");
   return (
     <>
       <CommandSeparator className="my-1" />
@@ -199,7 +200,7 @@ function SwitcherFooter({ phone, onChosen }: { phone: boolean; onChosen: () => v
         }}
         className={row}
       >
-        <Plus aria-hidden className="size-4 shrink-0" />
+        <Plus aria-hidden className={icon} />
         <span className="min-w-0 flex-1 truncate">Add workspace…</span>
       </CommandItem>
       <CommandItem
@@ -211,7 +212,7 @@ function SwitcherFooter({ phone, onChosen }: { phone: boolean; onChosen: () => v
         }}
         className={row}
       >
-        <LayoutGrid aria-hidden className="size-4 shrink-0" />
+        <LayoutGrid aria-hidden className={icon} />
         {/* The name keeps its room; the mark beside it gives way first. */}
         <span className="shrink-0">Manage workspaces</span>
         <WorkspaceAttentionMark attention={attention} words className="min-w-0 truncate" />
@@ -314,6 +315,7 @@ export function WorkspaceSwitcher({ variant, compact = false }: { variant: "head
           onOpenChange={setOpen}
           title="Switch workspace"
           description="Pick what the lists and pages show. Settings for every workspace stay in Settings."
+          descriptionHidden
           name="workspaces"
         >
           {hub ? <SwitcherList phone onChosen={() => setOpen(false)} /> : <DoorRows phone tile={<ScopeTile />} />}

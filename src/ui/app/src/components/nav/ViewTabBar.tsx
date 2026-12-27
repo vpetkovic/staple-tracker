@@ -13,12 +13,14 @@
  * work. Each tab wears the mark its view has.
  *
  * The fifth tab is More, a sheet in the rail's order: the features in progress (unified workflow);
- * the scope's pages that are not tabs (Graph, Autopilot with how many groups are live, Queue,
- * Flows); its projects (each narrows Tasks to itself, each with its settings, then New project);
- * and This computer (an update while there is one, Usage, Integrations, Analytics, Settings, Dark
- * mode). More wears a dot while a row in it needs a person, which a live run does not, and is drawn
- * as current while one of its views is on screen. The sheet closes before any dialog it opens, so a
- * dialog never stacks on it.
+ * the scope's pages that are not tabs (Graph, Autopilot, Queue, Flows); its projects (each narrows
+ * Tasks to itself, each with its settings, then New project); and This computer (an update while
+ * there is one, then its pages as one row of tiles). Autopilot and Queue say what is going on in a
+ * second line of their own row, so the sheet is as tall with ten live runs as with one and fits a
+ * 320x568 phone without scrolling until projects lengthen it. The theme switch is in its title row.
+ * More wears a dot while a row in it needs a person, which a live run does not, and is
+ * drawn as current while one of its views is on screen. The sheet closes before any dialog it opens,
+ * so a dialog never stacks on it.
  *
  * The bar sits on the home-indicator safe area and never covers content: it is a flex item
  * below `<main>`, not an overlay, so every view's own scroll container ends above it.
@@ -28,12 +30,10 @@ import { type ReactNode, useRef, useState } from "react";
 import { useInboxBadge } from "@/lib/attention";
 import { useBackToClose } from "@/lib/back-to-close";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
-import { autopilotStatus, liveScopes, type AutopilotStatus } from "@/lib/nav-status";
+import { autopilotStatus } from "@/lib/nav-status";
 import { useQueueStatus } from "@/lib/queue-status";
-import { useRuns } from "@/lib/runs";
-import { useConnection } from "@/lib/useStaple";
 import { useFlowsAttention } from "@/lib/flows-waiting";
-import { isAllWorkspaces, machineName, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
+import { isAllWorkspaces, machineName, navigateTo, useSessionNav, VIEW_LABELS, type ViewName } from "@/lib/session";
 import { SHEET_FEATURE_LIMIT, useStartedFeatures, type RailFeature } from "@/lib/started-features";
 import { navOwnerOf, viewLabelFor } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
@@ -41,9 +41,11 @@ import { useLabs } from "@/lib/labs";
 import { useTheme } from "@/lib/theme";
 import { openProjectDialog, openSettings, openUpdate } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
-import { BottomSheet } from "./BottomSheet";
+import { BottomSheet, SHEET_LABEL_CLASS, SHEET_ROW_CLASS, SHEET_STATUS_ROW_CLASS, SheetStatusText } from "./BottomSheet";
 import { projectCaption, viewIcon } from "./nav-model";
-import { AccentDot, AttentionMark, AutopilotLiveMark, countBadgeClass, FlowsWaitingMark, FORCED_CURRENT_CLASS, MARK_CLASS, STALE_MARKS_CLASS, PendingMark, QueueReadyMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention, WorkspaceAttentionMark } from "./nav-shared";
+import { NAV_TILES_CLASS, NavTile, navPillClass } from "./NavTile";
+import { AccentDot, AutopilotLiveMark, CornerDot, countBadgeClass, FlowsWaitingMark, MARK_CLASS, STALE_MARKS_CLASS, pendingWords, QueueReadyMark, useFocusOnClose, useIntegrationsAttention, useScopeProjects, useWorkspaceAttention } from "./nav-shared";
+import { useLiveScopes, useReconnecting } from "./phone-nav-model";
 import { openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 import { UpdateAnnouncer, UpdateRowContent } from "@/components/update/UpdateRailRow";
 import { WrappedSheetRow } from "@/components/wrapped/WrappedCue";
@@ -88,14 +90,7 @@ function Tab({
       onClick={onClick}
       className={TAB_CLASS}
     >
-      <span
-        aria-hidden
-        className={cn(
-          "relative flex h-7 w-12 items-center justify-center rounded-full transition-colors",
-          // Forced colours replace the fill: the current tab's pill is outlined in Highlight instead.
-          current && "bg-surface-selected forced-colors:outline-2 forced-colors:outline-[Highlight] forced-colors:-outline-offset-2",
-        )}
-      >
+      <span aria-hidden className={navPillClass(current)}>
         {icon}
         {mark}
       </span>
@@ -210,69 +205,100 @@ export function ViewTabs({
   );
 }
 
-/** One 48px sheet row's look; the current one is filled. */
-const SHEET_ROW_CLASS = cn(
-  "flex h-12 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-left text-[15px] text-foreground focus-ring-inset",
-  "hover:bg-surface-hover active:bg-surface-hover aria-[current]:bg-surface-selected aria-[current]:font-medium",
-  "[&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:text-text-tertiary aria-[current]:[&_svg]:text-foreground",
-  FORCED_CURRENT_CLASS,
-);
-
-/** A labelled group of the sheet. */
-function SheetSection({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+/** A group of the sheet, under its label when it has one: its rows, then its tiles. */
+function SheetSection({ id, label, children, tiles }: { id: string; label?: string; children: ReactNode; tiles?: ReactNode }) {
   return (
-    <section aria-labelledby={`more-${id}`} data-more-section={id}>
-      <h3 id={`more-${id}`} className="m-0 px-3 pt-3 pb-1 text-label font-normal text-text-tertiary">
-        {label}
-      </h3>
-      <ul role="list" className="flex flex-col">
+    <section aria-labelledby={label ? `more-${id}` : undefined} data-more-section={id}>
+      {label ? (
+        <h3 id={`more-${id}`} className={SHEET_LABEL_CLASS}>
+          {label}
+        </h3>
+      ) : null}
+      <ul role="list" className="flex flex-col empty:hidden">
         {children}
       </ul>
+      {tiles}
     </section>
   );
 }
 
-function ViewRow({ entry, view, onChoose, unified = false }: { entry: ViewName; view: ViewName; onChoose: (view: ViewName) => void; unified?: boolean }) {
+/** A page's row, with its mark. `status` is what it says of itself: the row is then 52px and holds that instead of the bare name. */
+function ViewRow({
+  entry,
+  view,
+  onChoose,
+  unified = false,
+  mark,
+  status,
+  spoken,
+  ...rest
+}: {
+  entry: ViewName;
+  view: ViewName;
+  onChoose: () => void;
+  unified?: boolean;
+  mark?: ReactNode;
+  status?: { line: string; reference?: string } | null;
+  /** The whole row in words, for one with a status. */
+  spoken?: string;
+} & Record<`data-${string}`, string | undefined>) {
   const Icon = viewIcon(entry, unified);
+  const name = viewLabelFor(entry, unified);
   return (
     <li>
       <button
         type="button"
         data-more-view={entry}
         aria-current={navOwnerOf(view, unified) === entry ? "page" : undefined}
-        onClick={() => onChoose(entry)}
-        className={SHEET_ROW_CLASS}
+        aria-label={spoken}
+        onClick={onChoose}
+        className={status ? SHEET_STATUS_ROW_CLASS : SHEET_ROW_CLASS}
+        {...rest}
       >
         <Icon aria-hidden />
-        <span className="truncate">{viewLabelFor(entry, unified)}</span>
-        {entry === "autopilot" ? <AutopilotSheetMark /> : null}
-        {entry === "queue" ? <QueueSheetMark /> : null}
-        {entry === "workspaces" ? <WorkspacesSheetMark /> : null}
-        {entry === "flows" ? <FlowsWaitingMark /> : null}
+        {status ? (
+          <SheetStatusText name={name} mark={mark} {...status} />
+        ) : (
+          <>
+            <span className="truncate">{name}</span>
+            {mark}
+          </>
+        )}
       </button>
     </li>
   );
 }
 
-/** Autopilot's mark in the sheet, as on the rail: the runs' state dot and "n live". */
-function AutopilotSheetMark() {
-  return <AutopilotLiveMark status={useAutopilotStatus()} />;
+/** Autopilot: how much is live and, on its second line, what it is doing. With one run of one agent it opens that run. */
+function AutopilotRow({ onOpenRun, ...row }: { view: ViewName; onChoose: () => void; onOpenRun?: (target: string) => void }) {
+  const status = autopilotStatus(useLiveScopes());
+  const { countText, line, soleRun } = status;
+  return (
+    <ViewRow
+      entry="autopilot"
+      {...row}
+      onChoose={soleRun !== null && onOpenRun ? () => onOpenRun(soleRun) : row.onChoose}
+      mark={<AutopilotLiveMark status={status} />}
+      status={line === null ? null : { line }}
+      spoken={line === null ? undefined : `Autopilot, ${countText}. ${line}`}
+      data-more-run={soleRun ?? undefined}
+    />
+  );
 }
 
-/** Queue's mark in the sheet, as on the rail. */
-function QueueSheetMark() {
-  return <QueueReadyMark status={useQueueStatus()} />;
-}
-
-/** What the live runs come to, from the page's read. */
-function useAutopilotStatus(): AutopilotStatus {
-  const { live, groups } = useRuns();
-  return autopilotStatus(liveScopes(live, groups, { allWorkspaces: isAllWorkspaces(useSessionNav()) }));
-}
-
-/** Workspaces' mark in the sheet, as on the rail: the amber dot and how many need attention. */
-function WorkspacesSheetMark() {
-  return <WorkspaceAttentionMark attention={useWorkspaceAttention()} />;
+/** Queue: how much is ready and, on its second line, what an agent asking now is handed. */
+function QueueRow(row: { view: ViewName; onChoose: () => void }) {
+  const status = useQueueStatus();
+  const { mark, next } = status;
+  return (
+    <ViewRow
+      entry="queue"
+      {...row}
+      mark={<QueueReadyMark status={status} />}
+      status={next && { line: `${next.lead} · ${next.title}`, reference: next.ref }}
+      spoken={next ? `${["Queue", mark].filter(Boolean).join(", ")}. ${next.lead}: ${next.ref}, ${next.title}` : undefined}
+    />
+  );
 }
 
 /**
@@ -287,6 +313,7 @@ export function MoreSheetRows({
   unified = null,
   features = [],
   onOpenFeature,
+  onOpenRun,
 }: {
   view: ViewName;
   /** Views not offered in this scope: behind a Labs experiment that is off everywhere in it. */
@@ -297,6 +324,8 @@ export function MoreSheetRows({
   /** The features in progress, while the unified workflow is on. */
   features?: readonly RailFeature[];
   onOpenFeature?: (feature: RailFeature) => void;
+  /** The one live run, when one agent works it: Autopilot's row opens it. */
+  onOpenRun?: (target: string) => void;
 }) {
   const { views } = moreSheetViews(hidden, unified !== null);
   const featureRows =
@@ -313,24 +342,42 @@ export function MoreSheetRows({
         </SheetSection>
       ) : null}
       <ul role="list" data-more-views className="flex flex-col">
-        {views.map((entry) =>
-          entry === "plan" && featureRows.length > 0 ? (
-            <li key={entry}>
-              <ul role="list" className="flex flex-col">
-                <ViewRow entry={entry} view={view} onChoose={onChoose} unified />
-                {featureRows}
-              </ul>
-            </li>
-          ) : (
-            <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} unified={unified !== null} />
-          ),
-        )}
+        {views.map((entry) => {
+          const row = { view, onChoose: () => onChoose(entry) };
+          if (entry === "autopilot") return <AutopilotRow key={entry} {...row} onOpenRun={onOpenRun} />;
+          if (entry === "queue") return <QueueRow key={entry} {...row} />;
+          if (entry === "plan" && featureRows.length > 0)
+            return (
+              <li key={entry}>
+                <ul role="list" className="flex flex-col">
+                  <ViewRow entry={entry} {...row} unified />
+                  {featureRows}
+                </ul>
+              </li>
+            );
+          return <ViewRow key={entry} entry={entry} {...row} unified={unified !== null} mark={entry === "flows" ? <FlowsWaitingMark /> : null} />;
+        })}
       </ul>
     </>
   );
 }
 
-/** A feature in progress in the More sheet: an indented 44px row, its whole title (cut with an ellipsis where the row ends), its workspace on All workspaces, and the percent done. */
+/** A row's mark that names its workspace first, on All workspaces: "acme · 25%". The name gives way before the row's own does. */
+function WorkspaceMark({ workspace, children }: { workspace: string | null; children: ReactNode }) {
+  return (
+    <span className={cn(MARK_CLASS, "max-w-[45%] gap-1")}>
+      {workspace ? (
+        <>
+          <span className="truncate">{workspace}</span>
+          <span aria-hidden>·</span>
+        </>
+      ) : null}
+      {children}
+    </span>
+  );
+}
+
+/** A feature in progress in the More sheet: its state's dot where the other rows have an icon, its whole title (cut with an ellipsis where the row ends), its workspace on All workspaces, and the percent done. */
 function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: RailFeature; showWorkspace: boolean; onOpen?: (feature: RailFeature) => void }) {
   return (
     <li>
@@ -340,16 +387,15 @@ function FeatureSheetRow({ feature, showWorkspace, onOpen }: { feature: RailFeat
         title={feature.title}
         aria-label={[feature.title, `${feature.percent}% done`, showWorkspace ? feature.workspace : null].filter(Boolean).join(", ")}
         onClick={() => onOpen?.(feature)}
-        className={cn(SHEET_ROW_CLASS, "h-11 pl-11 text-body")}
+        className={SHEET_ROW_CLASS}
       >
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full forced-color-adjust-none" style={{ backgroundColor: "var(--status-task-in_progress)" }} />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate">{feature.title}</span>
-          {showWorkspace ? <span className="truncate text-label font-normal text-text-tertiary">{feature.workspace}</span> : null}
+        <span aria-hidden className="flex size-5 shrink-0 items-center justify-center">
+          <AccentDot />
         </span>
-        <span aria-hidden className={MARK_CLASS}>
-          {feature.percent}%
-        </span>
+        <span className="truncate">{feature.title}</span>
+        <WorkspaceMark workspace={showWorkspace ? feature.workspace : null}>
+          <span>{feature.percent}%</span>
+        </WorkspaceMark>
       </button>
     </li>
   );
@@ -360,7 +406,7 @@ function MoreSheetProjects({ onClose, onCloseThen }: { onClose: () => void; onCl
   const session = useSessionNav();
   const projects = useScopeProjects();
   return (
-    <SheetSection id="projects" label="Projects">
+    <SheetSection id="projects" label={projects.rows.length > 0 ? "Projects" : undefined}>
       {projects.rows.map((row) => {
         const { project } = row;
         const caption = projectCaption(row.workspace, projects.workspaces);
@@ -379,13 +425,10 @@ function MoreSheetProjects({ onClose, onCloseThen }: { onClose: () => void; onCl
               className={SHEET_ROW_CLASS}
             >
               <FolderKanban aria-hidden />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate">{project.name}</span>
-                {caption ? <span className="truncate text-label font-normal text-text-tertiary">{caption}</span> : null}
-              </span>
-              <span aria-label={`${open} open`} className={MARK_CLASS}>
-                {open}
-              </span>
+              <span className="truncate">{project.name}</span>
+              <WorkspaceMark workspace={caption}>
+                <span aria-label={`${open} open`}>{open}</span>
+              </WorkspaceMark>
             </button>
             <button
               type="button"
@@ -434,7 +477,7 @@ function UpdateSheetRow({ onCloseThen }: { onCloseThen: (open: () => void) => vo
   );
 }
 
-/** This computer: an update while there is one, Usage, Integrations, Analytics, Settings and the theme, the same whichever workspace is chosen. */
+/** This computer: an update and the year's Wrapped while there is one, then its pages as one row of tiles, the same whichever workspace is chosen. */
 function MoreSheetMachine({
   machine,
   foot,
@@ -443,75 +486,90 @@ function MoreSheetMachine({
   onCloseThen,
 }: {
   machine: readonly ViewName[];
-  /** The views listed under Integrations, as on the rail. */
+  /** The views after Integrations, as on the rail. */
   foot: readonly ViewName[];
   view: ViewName;
   onChoose: (view: ViewName) => void;
   onCloseThen: (open: () => void) => void;
 }) {
   const attention = useIntegrationsAttention();
+  const workspaces = useWorkspaceAttention();
   const host = useSessionNav().host;
   const pending = usePendingJoinRequests();
-  // A pure control over the page's theme (lib/theme.ts): it reads the one state and records a pick.
-  const [dark, choose] = useTheme();
+  const viewTile = (entry: ViewName) => (
+    <li key={entry}>
+      <NavTile
+        data-more-view={entry}
+        icon={viewIcon(entry)}
+        name={VIEW_LABELS[entry]}
+        current={view === entry}
+        onClick={() => onChoose(entry)}
+        {...(entry === "workspaces" && workspaces.count > 0
+          ? { hint: workspaces.words, mark: <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> }
+          : {})}
+      />
+    </li>
+  );
+  const tiles = (
+    // To 2px from the sheet's edges: five names need it on a 320px phone. A mark is ringed in the
+    // surface it sits on, which here is the sheet's.
+    <ul role="list" data-more-tiles className={cn(NAV_TILES_CLASS, "-mx-1.5 [--card:var(--popover)] [--sidebar:var(--popover)]")}>
+      {machine.map(viewTile)}
+      <li>
+        <NavTile
+          data-more-integrations
+          icon={Plug}
+          name="Integrations"
+          hint={attention ? "needs attention" : null}
+          mark={attention ? <CornerDot color="var(--status-task-todo)" data-integrations-attention /> : null}
+          onClick={() => onCloseThen(() => openSettings({ section: "integrations" }))}
+        />
+      </li>
+      {foot.map(viewTile)}
+      <li>
+        <NavTile
+          data-more-settings
+          icon={Settings}
+          name="Settings"
+          hint={pendingWords(pending)}
+          mark={
+            pending > 0 ? (
+              <span aria-hidden data-settings-badge={pending} data-nav-mark className={cn("absolute -top-2 left-2", countBadgeClass(false, "card"))}>
+                {tabBadgeText(pending)}
+              </span>
+            ) : null
+          }
+          onClick={() => onCloseThen(() => openSettings())}
+        />
+      </li>
+    </ul>
+  );
   return (
     // "This computer" on the computer itself; its name on any other device.
-    <SheetSection id="machine" label={machineName(host)}>
+    <SheetSection id="machine" label={machineName(host)} tiles={tiles}>
       <UpdateSheetRow onCloseThen={onCloseThen} />
       <WrappedSheetRow className={SHEET_ROW_CLASS} onCloseThen={onCloseThen} />
-      {machine.map((entry) => (
-        <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} />
-      ))}
-      <li>
-        <button
-          type="button"
-          data-more-integrations
-          onClick={() => onCloseThen(() => openSettings({ section: "integrations" }))}
-          className={SHEET_ROW_CLASS}
-        >
-          <Plug aria-hidden />
-          <span className="truncate">Integrations</span>
-          {attention ? <AttentionMark /> : null}
-        </button>
-      </li>
-      {foot.map((entry) => (
-        <ViewRow key={entry} entry={entry} view={view} onChoose={onChoose} />
-      ))}
-      <li>
-        <button
-          type="button"
-          data-more-settings
-          onClick={() => onCloseThen(() => openSettings())}
-          className={SHEET_ROW_CLASS}
-        >
-          <Settings aria-hidden />
-          <span className="truncate">Settings</span>
-          <PendingMark pending={pending} />
-        </button>
-      </li>
-      <li>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={dark}
-          data-more-theme
-          onClick={() => choose(!dark)}
-          className={SHEET_ROW_CLASS}
-        >
-          {dark ? <Sun aria-hidden /> : <Moon aria-hidden />}
-          <span className="truncate">Dark mode</span>
-          <span
-            aria-hidden
-            className={cn(
-              "ml-auto flex h-5 w-8 shrink-0 items-center rounded-full p-0.5 transition-colors",
-              dark ? "justify-end bg-foreground" : "justify-start bg-surface-active",
-            )}
-          >
-            <span className="size-4 rounded-full bg-background shadow-xs" />
-          </span>
-        </button>
-      </li>
     </SheetSection>
+  );
+}
+
+/** The theme switch in the sheet's title row: a 32px icon, its 44px of touch an invisible area round it. */
+export function MoreThemeSwitch() {
+  // A pure control over the page's theme (lib/theme.ts): it reads the one state and records a pick.
+  const [dark, choose] = useTheme();
+  const Icon = dark ? Sun : Moon;
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={dark}
+      aria-label="Dark mode"
+      data-more-theme
+      onClick={() => choose(!dark)}
+      className="relative flex size-8 min-h-0 shrink-0 items-center justify-center rounded-lg text-text-tertiary focus-ring before:absolute before:-inset-1.5 before:content-[''] hover:bg-surface-hover hover:text-foreground active:bg-surface-hover"
+    >
+      <Icon aria-hidden className="size-[18px]" />
+    </button>
   );
 }
 
@@ -550,6 +608,10 @@ export function MoreSheetBody({
           onClose();
           openRecordPage(session, feature.workspace, feature.ref);
         }}
+        onOpenRun={(target) => {
+          onClose();
+          session.openRun(target);
+        }}
       />
       {/* While the unified workflow is on, projects are a filter of Tasks: the sheet lists none. */}
       {on ? null : <MoreSheetProjects onClose={onClose} onCloseThen={onCloseThen} />}
@@ -563,8 +625,8 @@ export function ViewTabBar() {
   const unified = useUnifiedWorkflow();
   const page = useRecordPage();
   const { waiting, unseen } = useInboxBadge();
-  const connection = useConnection();
-  const autopilot = useAutopilotStatus();
+  const reconnecting = useReconnecting();
+  const autopilot = autopilotStatus(useLiveScopes());
   const hidden = useLabs().hiddenViews;
   const [moreOpen, setMoreOpen] = useState(false);
   const closeMore = () => setMoreOpen(false);
@@ -600,7 +662,7 @@ export function ViewTabBar() {
         waiting={waiting}
         fresh={unseen > 0}
         moreMarked={moreMarked}
-        stale={connection === "reconnecting" && update.restart === null}
+        stale={reconnecting}
         live={autopilot.count}
         liveTone={autopilot.tone}
         flows={flows.words}
@@ -610,7 +672,7 @@ export function ViewTabBar() {
         hidden={hidden}
         unified={unified}
       />
-      <BottomSheet open={moreOpen} onOpenChange={setMoreOpen} title="More" name="more-views">
+      <BottomSheet open={moreOpen} onOpenChange={setMoreOpen} title="More" name="more-views" actions={<MoreThemeSwitch />}>
         <MoreSheetBody onChoose={choose} onClose={closeMore} onCloseThen={closeMoreThen} />
       </BottomSheet>
     </>

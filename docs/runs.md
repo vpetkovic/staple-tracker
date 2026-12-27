@@ -155,7 +155,7 @@ tickets and shows review separately from done. **History** brings together
 attempts, failures and retries across workers. Use **Pause all**, **Resume all**
 or **Stop all** to control every live worker on that initiative, including those
 started separately. The ticket a run holds wears an *Autopilot* badge. When a run stops, open pages say why and link to
-what needs you and to the run.
+what needs you and to the run. On a phone, the chip in the top bar opens what every live run is doing.
 
 ## 4. Pause, resume or stop
 

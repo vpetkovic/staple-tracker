@@ -10,18 +10,31 @@ import { afterEach, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactElement } from "react";
 import { AppShell } from "@/components/AppShell";
-import { MoreSheetBody } from "@/components/nav/ViewTabBar";
+import { RunChip } from "@/components/nav/RunChip";
+import { RunsSheetBody } from "@/components/nav/RunsSheet";
+import { MoreSheetBody, MoreSheetRows, MoreThemeSwitch } from "@/components/nav/ViewTabBar";
+import { NavTile } from "@/components/nav/NavTile";
 import { FilterChipStrip } from "@/components/filters/FilterChips";
 import { ProjectForm } from "@/components/projects/ProjectDialog";
 import { buildFilterContext } from "@/lib/filter-dimensions";
 import { emptyFilters, withDimension } from "@/lib/filters";
 import { AttentionContext } from "@/lib/attention";
+import { autopilotStatus, liveScopes, NO_QUEUE_STATUS, type QueueStatus } from "@/lib/nav-status";
+import { QueueStatusContext } from "@/lib/queue-status";
+import { buildRunsState, RunsContext } from "@/lib/runs";
+import { registerViewGate } from "@/lib/labs";
 import { SessionContext, VIEW_LABELS, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
-import type { AttentionList, AttentionRow, Project, ProjectRow } from "@/lib/types";
+import { StartedFeaturesContext, type RailFeature } from "@/lib/started-features";
+import type { AttentionList, AttentionRow, MilestoneRunGroup, Project, ProjectRow, RunEntry } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
+import { setWorkspaceList, type ListedWorkspace } from "@/lib/workspace-list";
+import { Settings } from "lucide-react";
 
 const noop = () => {};
+/** A decision that a run waits for something only a person can move on. */
+const WAITS = { stop: false, wait: { reason: "waiting_on_others", detail: { rows: [{ identifier: "APP-9" }] }, message: "" } };
+const UNIFIED: StapleSession["labs"] = { computer: { unifiedWorkflow: true }, workspaces: {} };
 const WORKSPACES = [
   { slug: "aardvark", prefix: "AAR" },
   { slug: "staple", prefix: "STA" },
@@ -74,10 +87,13 @@ const globals = globalThis as { window?: unknown };
 const previousWindow = globals.window;
 afterEach(() => {
   globals.window = previousWindow;
+  setWorkspaceList(null, null);
 });
 
 function at(width: number, node: ReactElement, over: Partial<StapleSession> = {}, attention = NO_ATTENTION): string {
   globals.window = {
+    // A run's row is a link built from the page's address.
+    location: { href: "http://127.0.0.1/?view=tasks" },
     matchMedia: (query: string) => {
       const min = /min-width:\s*(\d+)px/.exec(query);
       const max = /max-width:\s*(\d+)px/.exec(query);
@@ -186,10 +202,15 @@ describe("the More sheet", () => {
     { workspace: "staple", project: project({ id: "p-site", slug: "site", name: "Site" }) },
   ];
   const sheet = (over: Partial<StapleSession> = {}) => at(390, <MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} />, over);
+  /** The height a sheet row is given, of its two. */
+  const rowHeight = (markup: string, hook: string) => {
+    const cls = new RegExp(`<button[^>]*${hook}[^>]*>`).exec(markup)?.[0] ?? "";
+    return /[ "]h-11 /.test(cls) ? 44 : /[ "]h-13[ "]/.test(cls) ? 52 : null;
+  };
   const section = (markup: string, id: string) => new RegExp(`<section[^>]*data-more-section="${id}"[\\s\\S]*?</section>`).exec(markup)?.[0] ?? "";
 
   it("is the rest of the rail, in its order: the other views, then Projects, then This computer", () => {
-    const markup = sheet();
+    const markup = sheet({ projects: { data: rows, error: undefined, loading: false, reload: noop } });
     const order = [...markup.matchAll(/data-more-(?:view|section)="([^"]+)"/g)].map((match) => match[1]);
     expect(order).toEqual(["graph", "autopilot", "queue", "flows", "projects", "machine", "workspaces", "budget", "analytics"]);
     expect(section(markup, "projects")).toContain(">Projects</h3>");
@@ -203,8 +224,8 @@ describe("the More sheet", () => {
     expect(markup).toMatch(/data-more-project="p-site"[\s\S]*?aria-label="0 open"/);
     expect(markup).toContain('aria-label="Project settings: Site"');
     expect(markup.indexOf('data-more-project="p-site"')).toBeLessThan(markup.indexOf("data-more-new-project"));
-    // Rows are 48px; the gear beside a row is 44px with nothing drawn round it at rest.
-    expect(/<button[^>]*data-more-project="p-site"[^>]*class="([^"]*)"/.exec(markup)?.[1]).toContain("h-12");
+    // The row is 44px; the gear beside it is 44px with nothing drawn round it at rest.
+    expect(rowHeight(markup, 'data-more-project="p-site"')).toBe(44);
     expect(/<button[^>]*data-more-project-settings[^>]*class="([^"]*)"/.exec(markup)?.[1]).not.toMatch(/(^| )(bg-|border)/);
   });
 
@@ -223,23 +244,53 @@ describe("the More sheet", () => {
     expect(all).toMatch(/data-more-project="p-docs"[^>]*title="Docs · aardvark"/);
   });
 
-  it("offers only New project under Projects while the scope has none", () => {
+  it("offers New project alone, with no heading over it, while the scope has none", () => {
     const markup = section(sheet(), "projects");
     expect(markup).not.toContain("data-more-project=");
     expect(markup).toContain("data-more-new-project");
+    expect(markup).not.toContain("<h3");
+    expect(rowHeight(markup, "data-more-new-project")).toBe(44);
   });
 
-  it("ends with This computer: Usage, Integrations, Settings and Dark mode as a switch", () => {
-    const markup = section(sheet({ view: "budget" }), "machine");
-    const order = ['data-more-view="budget"', "data-more-integrations", "data-more-settings", "data-more-theme"].map((hook) => markup.indexOf(hook));
-    expect(order.every((position, i) => position > -1 && (i === 0 || position > order[i - 1]!))).toBe(true);
-    expect(markup).toMatch(/data-more-view="budget" aria-current="page"/);
-    // Under forced colours the current row is outlined in Highlight: its fill would be replaced.
-    expect(/<button[^>]*data-more-view="budget"[^>]*>/.exec(markup)?.[0].replaceAll("&amp;", "&")).toContain(
-      "forced-colors:[&[aria-current]:not([data-child-current])]:outline-[Highlight]",
-    );
-    expect(markup).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*data-more-theme/);
-    expect(markup).toContain(">Dark mode</span>");
+  it("ends with This computer as one row of named tiles, the current page's drawn as the current tab is", () => {
+    const tiles = (over: Partial<StapleSession>) => {
+      const machine = section(sheet(over), "machine");
+      return machine.slice(machine.indexOf("data-more-tiles"));
+    };
+    const markup = tiles({ view: "budget" });
+    const names = (html: string) => [...html.matchAll(/text-\[10\.5px\][^>]*>([^<]+)</g)].map((match) => match[1]);
+    expect(names(markup)).toEqual(["Workspaces", "Usage", "Integrations", "Analytics", "Settings"]);
+    // Workspaces is the page of every workspace's page.
+    expect(names(tiles({ mode: "workspace" }))).toEqual(["Usage", "Integrations", "Analytics", "Settings"]);
+    expect(names(tiles({ labs: UNIFIED }))).toEqual(names(markup));
+    expect(markup.match(/ aria-current="page"/g)).toHaveLength(1);
+    const usage = /<button[^>]*data-more-view="budget"[\s\S]*?<\/button>/.exec(markup)![0];
+    expect(usage).toContain('aria-current="page"');
+    // Its pill is filled and its name semibold; under forced colours the pill is outlined in Highlight.
+    const current = /<button[^>]*data-view-tab="tree"[\s\S]*?<\/button>/.exec(shell(390, { view: "tree" }))![0];
+    const pill = (html: string) => /class="(relative flex h-7 w-12[^"]*)"/.exec(html)?.[1];
+    expect(pill(usage)).toContain("bg-surface-selected");
+    expect(pill(usage)).toBe(pill(current));
+    expect(usage).toMatch(/font-semibold[^>]*>Usage</);
+  });
+
+  it("puts a tile's mark on its icon's corner and in its spoken name", () => {
+    setWorkspaceList([{ slug: "gone", prefix: "GON", path: "/w/gone", kind: "repo", available: false }] as ListedWorkspace[], "v1");
+    const marked = /<button[^>]*data-more-view="workspaces"[\s\S]*?<\/button>/.exec(sheet({ registryVersion: "v1" }))![0];
+    expect(marked).toContain('aria-label="Workspaces, 1 needs attention"');
+    expect(marked).toContain('data-workspaces-attention="1"');
+    const settings = renderToStaticMarkup(<NavTile icon={Settings} name="Settings" hint="2 join requests waiting" mark={<i data-mark />} onClick={noop} />);
+    expect(settings).toContain('aria-label="Settings, 2 join requests waiting"');
+    expect(settings).toMatch(/<\/svg><i data-mark="true">/);
+    expect(renderToStaticMarkup(<NavTile icon={Settings} name="Settings" onClick={noop} />)).not.toContain("aria-label");
+  });
+
+  it("switches the theme from the title row, and has no Dark mode row", () => {
+    expect(sheet()).not.toContain("Dark mode");
+    const markup = renderToStaticMarkup(<MoreThemeSwitch />);
+    expect(markup).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Dark mode"[^>]*data-more-theme/);
+    // Drawn at 32px, its 44px of touch an invisible area round it.
+    expect(markup).toMatch(/class="[^"]*size-8 min-h-0[^"]*before:-inset-1\.5/);
   });
 
   it("closes itself, gives the More tab the focus, and only then opens a dialog", () => {
@@ -256,6 +307,234 @@ describe("the More sheet", () => {
     expect(opens.length).toBe(4);
     expect((text.match(/onCloseThen\(\(\) => (openProjectDialog|openSettings)\(/g) ?? []).length).toBe(opens.length);
     expect(text).toContain('useFocusOnClose(moreOpen, () => document.querySelector<HTMLElement>(\'[data-view-tab="more"]\'), true, afterClose)');
+  });
+});
+
+/** A live run of `scope`, "Release 2.0" unless named. */
+const run = (id: string, over: { scope?: string; title?: string; state?: "active" | "paused"; workspace?: string; startedAt?: string; waits?: boolean } = {}): RunEntry =>
+  ({
+    workspace: over.workspace ?? "acme",
+    title: over.title ?? "Release 2.0",
+    issues: [],
+    run: {
+      id,
+      actor: "opus",
+      state: over.state ?? "active",
+      scope: { kind: "issue", issueId: over.scope ?? "epic-1", identifier: "APP-1" },
+      startedAt: over.startedAt ?? "2026-11-26T12:00:00.000Z",
+      budget: { maxTickets: null, until: null, ceilingPercent: null, ceilingAccount: null },
+      goal: null,
+      tickets: [],
+      counts: { tickets: 0, taken: 0, done: 0, failed: 0, open: 0 },
+      stop: null,
+    },
+    decision: over.waits ? WAITS : { stop: false },
+    facts: null,
+    driver: null,
+    goal: null,
+    instructionsChanged: [],
+  }) as unknown as RunEntry;
+
+describe("what More's rows say", () => {
+  const sheet = (over: { live?: readonly RunEntry[]; queue?: QueueStatus } & Partial<Parameters<typeof MoreSheetRows>[0]> = {}) => {
+    const { live = [], queue = NO_QUEUE_STATUS, ...rest } = over;
+    return renderToStaticMarkup(
+      <SessionContext value={session({ ws: "acme" })}>
+        <RunsContext value={buildRunsState([...live])}>
+          <QueueStatusContext value={queue}>
+            <MoreSheetRows view="tree" onChoose={noop} {...rest} />
+          </QueueStatusContext>
+        </RunsContext>
+      </SessionContext>,
+    );
+  };
+  const row = (markup: string, view: string) => /^[\s\S]*?<\/button>/.exec(markup.slice(markup.indexOf(`<button type="button" data-more-view="${view}"`)))![0];
+  const plain = (markup: string) => /[ "]h-11 /.test(markup) && !markup.includes("h-13");
+  const attribute = (markup: string, name: string) => new RegExp(` ${name}="([^"]*)"`).exec(markup)?.[1];
+
+  it("Autopilot is a plain row while nothing is live", () => {
+    const idle = row(sheet(), "autopilot");
+    expect(plain(idle)).toBe(true);
+    expect(idle).not.toContain("aria-label");
+  });
+
+  it("Autopilot says how much is live and what it does, and leads to the one run only when one agent has it", () => {
+    const cases = [
+      { live: [run("a")], opens: "a" },
+      { live: [run("a"), run("b")], opens: undefined },
+      { live: [run("a"), run("b", { scope: "epic-2", state: "paused" })], opens: undefined },
+    ];
+    for (const { live, opens } of cases) {
+      const said = autopilotStatus(liveScopes(live, []));
+      const markup = row(sheet({ live }), "autopilot");
+      expect(plain(markup)).toBe(false);
+      expect(markup).toContain("h-13");
+      expect(attribute(markup, "aria-label")).toBe(`Autopilot, ${said.countText}. ${said.line}`);
+      expect(markup).toContain(`${said.countText}</span>`);
+      expect(markup).toContain(`>${said.line}</span>`);
+      expect(attribute(markup, "data-more-run")).toBe(opens);
+    }
+  });
+
+  it("Queue says what is next under its count, and is one line without a next pick", () => {
+    const next = { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" };
+    const ready = row(sheet({ queue: { mark: "8 ready", warn: false, next } }), "queue");
+    expect(ready).toContain("h-13");
+    expect(ready).toMatch(/>8 ready<[\s\S]*>Next · Draw the form<[\s\S]*font-mono[^>]*>APP-12</);
+    expect(attribute(ready, "aria-label")).toBe("Queue, 8 ready. Next: APP-12, Draw the form");
+    const outside = row(sheet({ queue: { mark: "none ready", warn: true, next: { ...next, lead: "Next, not in the plan" } } }), "queue");
+    expect(outside).toMatch(/--status-task-todo[\s\S]*none ready[\s\S]*>Next, not in the plan · Draw the form</);
+    // Nothing is planned, and an agent would still be handed a ticket: the line alone.
+    expect(attribute(row(sheet({ queue: { mark: null, warn: false, next } }), "queue"), "aria-label")).toBe("Queue. Next: APP-12, Draw the form");
+    // All workspaces: the total; and a queue with nothing to say.
+    for (const mark of ["12 ready", null]) expect(plain(row(sheet({ queue: { mark, warn: false, next: null } }), "queue"))).toBe(true);
+    expect(row(sheet({ queue: { mark: "12 ready", warn: false, next: null } }), "queue")).toContain("12 ready");
+  });
+
+  it("a feature in progress is one 44px row, its dot where the others have an icon and its workspace before the percent", () => {
+    const feature: RailFeature = { workspace: "acme", ref: "APP-1", title: "Checkout", percent: 25 };
+    const markup = (allWorkspaces: boolean) => /<button[^>]*data-more-feature[\s\S]*?<\/button>/.exec(sheet({ unified: { allWorkspaces }, features: [feature] }))![0];
+    expect(plain(markup(true))).toBe(true);
+    expect(markup(true)).not.toContain("pl-11");
+    expect(markup(true)).toMatch(/<span aria-hidden="true" class="[^"]*size-5[^"]*"><span[^>]*size-1\.5[^>]*><\/span><\/span><span class="truncate">Checkout<[\s\S]*>acme<[\s\S]*>25%</);
+    expect(markup(false)).not.toContain(">acme<");
+  });
+
+  it("each state of More has its rows in order: the experiment off and on, one workspace and all", () => {
+    const features: RailFeature[] = [1, 2, 3, 4].map((n) => ({ workspace: "acme", ref: `APP-${n}`, title: `Feature ${n}`, percent: 25 }));
+    const order = (over: Partial<StapleSession>) =>
+      [...at(390, <StartedFeaturesContext value={{ features, more: 0 }}><MoreSheetBody onChoose={noop} onClose={noop} onCloseThen={noop} /></StartedFeaturesContext>, over).matchAll(/data-more-(?:(view|feature)="([^"]+)"|(new-project|integrations|settings))/g)].map((match) => match[2] ?? match[3]);
+    const pages = ["autopilot", "queue", "flows"];
+    const tiles = ["budget", "integrations", "analytics", "settings"];
+    for (const [scope, computer] of [[{ mode: "workspace" as const }, tiles], [{ ws: "" }, ["workspaces", ...tiles]]] as const) {
+      expect(order(scope)).toEqual(["graph", ...pages, "new-project", ...computer]);
+      expect(order({ ...scope, labs: UNIFIED })).toEqual(["APP-1", "APP-2", "APP-3", ...pages, ...computer]);
+    }
+  });
+});
+
+const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000 - 5_000).toISOString();
+const NEXT = { ref: "APP-12", title: "Draw the form", lead: "Next", why: "First in the order" };
+
+describe("the run chip", () => {
+  const bar = (live: readonly RunEntry[], width = 390) => {
+    const markup = at(width, <RunsContext value={buildRunsState([...live])}><AppShell><div data-the-view /></AppShell></RunsContext>);
+    return markup.slice(markup.indexOf("data-app-bar"), markup.indexOf("data-the-view"));
+  };
+  const chip = (live: readonly RunEntry[]) => /<button[^>]*data-run-chip[\s\S]*?<\/button>/.exec(bar(live))?.[0] ?? null;
+  const spoken = (live: readonly RunEntry[]) => / aria-label="([^"]*)"/.exec(chip(live) ?? "")?.[1];
+
+  it("sits between the workspace and search while a run is live, and is not there otherwise", () => {
+    expect(chip([])).toBeNull();
+    const markup = bar([run("a")]);
+    const order = ['data-workspace-switcher="bar"', "data-run-chip", "data-bar-search", "data-bar-new-task"].map((hook) => markup.indexOf(hook));
+    expect(order.every((position, i) => position > -1 && (i === 0 || position > order[i - 1]!))).toBe(true);
+    expect(chip([run("a")])).toMatch(/aria-haspopup="dialog" aria-expanded="false" aria-label="Autopilot, 1 live"/);
+    // A desk has the rail for it.
+    expect(bar([run("a")], 1440)).not.toContain("data-run-chip");
+  });
+
+  it("counts what is worked, not who works it, and adds what is not working to its name", () => {
+    expect(spoken([run("a"), run("b"), run("c")])).toBe("Autopilot, 1 live");
+    const mixed = [run("a"), run("b", { scope: "epic-2", waits: true }), run("c", { scope: "epic-3", state: "paused" })];
+    expect(spoken(mixed)).toBe("Autopilot, 3 live, 1 waiting, 1 paused");
+    // Green while anything works, amber only when nothing does.
+    expect(chip(mixed)).toContain('data-run-dot="ok"');
+    expect(chip(mixed.slice(1))).toContain('data-run-dot="tight"');
+  });
+
+  it("is the number alone under 360px, and keeps its name", () => {
+    expect(chip([run("a")])).toMatch(/<span>1<span class="max-\[359\.98px\]:hidden"> live<\/span><\/span>/);
+  });
+
+  it("is not there while Autopilot is a tab, which wears the dot itself", () => {
+    const back = (["plan", "milestones"] as const).map((view) => registerViewGate(view, `fixture-${view}`));
+    try {
+      expect(shell(390)).toContain('data-view-tab="autopilot"');
+      expect(chip([run("a")])).toBeNull();
+    } finally {
+      for (const undo of back) undo();
+    }
+  });
+
+  it("wears the tone it is given with nothing else read", () => {
+    const scopes = liveScopes([run("a", { state: "paused" })], []);
+    expect(renderToStaticMarkup(<RunChip scopes={scopes} open onOpen={noop} />)).toMatch(/data-run-chip="tight"[^>]*aria-expanded="true"/);
+  });
+});
+
+describe("the run chip's sheet", () => {
+  const sheet = (live: readonly RunEntry[], over: { queue?: QueueStatus; groups?: readonly MilestoneRunGroup[]; ended?: readonly RunEntry[] } & Partial<StapleSession> = {}) => {
+    const { queue = NO_QUEUE_STATUS, groups = [], ended = [], ...rest } = over;
+    return at(
+      390,
+      <RunsContext value={buildRunsState([...live, ...ended], undefined, null, undefined, groups)}>
+        <QueueStatusContext value={queue}>
+          <RunsSheetBody onClose={noop} />
+        </QueueStatusContext>
+      </RunsContext>,
+      { mode: "workspace", workspaces: [{ slug: "acme", prefix: "APP" }], ...rest },
+    );
+  };
+  const rows = (markup: string) => [...markup.matchAll(/<a [^>]*data-runs-scope[\s\S]*?<\/a>/g)].map((match) => match[0]);
+  const target = (row: string) => {
+    const url = new URL(/href="([^"]*)"/.exec(row)![1]!.replaceAll("&amp;", "&"));
+    return [url.searchParams.get("view"), url.searchParams.get("run")];
+  };
+  const hooks = (markup: string) => [...markup.matchAll(/ data-runs-(scope|next|all|queue|none)/g)].map((match) => match[1]);
+
+  it("lists what is worked in the order a person needs it, each with its state, how long, and what it does", () => {
+    const live = [run("a", { startedAt: minutesAgo(12) }), run("b", { scope: "epic-2", title: "Search", state: "paused", startedAt: minutesAgo(75) })];
+    const markup = sheet(live);
+    const [first, second] = rows(markup);
+    const scopes = liveScopes(live, []);
+    expect(rows(markup)).toHaveLength(2);
+    expect(markup).toContain(">Running now</h3>");
+    // The paused one first: a person can move it on.
+    expect(first).toContain(">Search<");
+    expect(first).toMatch(/data-run-dot="tight"[\s\S]*>1h 15m</);
+    expect(first).toContain(`>${scopes[0]!.sentence}</span>`);
+    expect(second).toMatch(/data-run-dot="ok"[\s\S]*>Release 2\.0<[\s\S]*>12m</);
+    for (const row of rows(markup)) expect(row).toMatch(/[ "]h-13[ "]/);
+  });
+
+  it("leads to the one agent's run, a shared milestone's group, and the page for several agents", () => {
+    expect(target(rows(sheet([run("a")]))[0]!)).toEqual(["autopilot", "a"]);
+    expect(target(rows(sheet([run("a"), run("b")]))[0]!)).toEqual(["autopilot", null]);
+    const held = [run("x", { waits: true }), run("y", { waits: true })];
+    const group = (runs: readonly { runId: string; currentTicket: null }[]) =>
+      ({ groupKey: "repo:m-1", state: "active", startedAt: minutesAgo(1), milestone: { title: "Spring release", identifier: "APP-7" }, workspaces: [{ slug: "acme" }], tiles: { atWork: 3 }, runs }) as unknown as MilestoneRunGroup;
+    const members = held.map((entry) => ({ runId: entry.run.id, currentTicket: null }));
+    const [shared] = rows(sheet(held, { groups: [group(members)] }));
+    expect(target(shared!)).toEqual(["autopilot", "group:repo:m-1"]);
+    // The page holds every run on it and none works: it waits, as the runs' own pages say.
+    expect(shared).toContain('data-run-dot="tight"');
+    const [apart] = rows(sheet(held, { groups: [group([...members, { runId: "elsewhere", currentTicket: null }])] }));
+    expect(apart).toMatch(/data-run-dot="ok"[\s\S]*>3 at work</);
+  });
+
+  it("says what is next and why, and leads to the queue for it", () => {
+    const markup = sheet([run("a")], { queue: { mark: "8 ready", warn: false, next: NEXT }, ended: [run("z", { scope: "epic-9", state: "ended" as "paused" })] });
+    expect(hooks(markup)).toEqual(["scope", "next", "all"]);
+    expect(markup).toMatch(/>Next in the queue<\/h3>[\s\S]*>8 ready<[\s\S]*>Draw the form<[\s\S]*font-mono[^>]*>APP-12<[\s\S]*>First in the order</);
+    // Every run the page lists, the ended one too.
+    expect(markup).toMatch(/>All runs<\/span><span[^>]*>2</);
+    const outside = sheet([run("a")], { queue: { mark: "none ready", warn: true, next: { ...NEXT, lead: "Next, not in the plan", why: "Agents take open work" } } });
+    expect(outside).toMatch(/>Next, not in the plan<\/h3>[\s\S]*--status-task-todo[\s\S]*none ready[\s\S]*>Agents take open work</);
+    expect(outside).not.toContain("Next in the queue");
+  });
+
+  it("names the workspaces on All workspaces, where the queue is a row with the total", () => {
+    const markup = sheet([run("a"), run("b", { scope: "epic-2", workspace: "globex", title: "Search" })], { mode: "hub", ws: "", queue: { mark: "12 ready", warn: false, next: null } });
+    expect(rows(markup).map((row) => /<span class="min-w-0 flex-1 truncate">(acme|globex) · /.exec(row)?.[1]).sort()).toEqual(["acme", "globex"]);
+    expect(hooks(markup)).toEqual(["scope", "scope", "all", "queue"]);
+    expect(markup).toMatch(/data-runs-queue[\s\S]*>Queue<[\s\S]*>12 ready</);
+  });
+
+  it("says nothing is running once the last run has ended", () => {
+    expect(sheet([])).toMatch(/data-runs-none[^>]*>Nothing is running in acme\.</);
+    expect(sheet([])).not.toContain("Running now");
+    expect(sheet([], { mode: "hub", ws: "" })).toContain(">Nothing is running.<");
   });
 });
 
@@ -332,7 +611,6 @@ describe("quick filters", () => {
 });
 
 describe("on a phone with the unified workflow on", () => {
-  const ON: StapleSession["labs"] = { computer: { unifiedWorkflow: true }, workspaces: {} };
   const slot = (markup: string) => {
     const at = markup.indexOf("data-phone-header-slot");
     return markup.slice(at, markup.indexOf("data-the-view"));
@@ -340,11 +618,11 @@ describe("on a phone with the unified workflow on", () => {
   const heading = (markup: string) => /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(markup.slice(markup.indexOf("data-phone-header-slot") - 800))?.[1];
 
   it("puts Tasks' lens control in the header slot beside the page name, at desk size", () => {
-    const list = shell(390, { labs: ON, view: "tree" });
+    const list = shell(390, { labs: UNIFIED, view: "tree" });
     expect(slot(list)).toContain('aria-label="Tasks views"');
     expect(slot(list)).toMatch(/data-lens="list"[^>]*>List/);
     expect(heading(list)).toBe("Tasks");
-    const graph = shell(390, { labs: ON, view: "graph" });
+    const graph = shell(390, { labs: UNIFIED, view: "graph" });
     expect(slot(graph)).toMatch(/aria-selected="true"[^>]*data-lens="graph"/);
     // The control names the lens; the heading names the page, with the lens for a screen reader.
     expect(heading(graph)).toBe('Tasks<span class="sr-only"> › Graph</span>');

@@ -24,6 +24,7 @@ const { SessionContext } = await import("@/lib/session");
 const { DEFAULT_SORT } = await import("@/lib/sort-modes");
 const { NavRail, RAIL_ROW_CLASS } = await import("./NavRail");
 const { ViewTabs } = await import("./ViewTabBar");
+const { PhoneRunStatus } = await import("./RunChip");
 const { STALE_MARKS_CLASS } = await import("./nav-shared");
 const { resetUpdateStore } = await import("@/lib/update");
 import type { StapleSession, ViewName } from "@/lib/session";
@@ -208,5 +209,31 @@ describe("the phone's tab bar while reconnecting", () => {
     // The badge, Autopilot's and Flows' dots, and More's.
     expect(marks(markup)).toHaveLength(4);
     expect(markup).not.toContain("Reconnecting");
+  });
+});
+
+describe("the run chip's place while reconnecting", () => {
+  const region = (markup: string) => /<span role="status" aria-live="polite" data-phone-connection="true"[^>]*>([\s\S]*)<\/span>/.exec(markup)?.[1];
+
+  it("says Reconnecting there instead of the chip, in a region that was empty before", () => {
+    const live = render(<PhoneRunStatus />, "live");
+    expect(live).toContain("data-run-chip");
+    expect(live).toMatch(/data-phone-connection="true"[^>]*><\/span>/);
+    expect(live).not.toContain("Reconnecting");
+
+    const lost = render(<PhoneRunStatus />, "reconnecting");
+    expect(region(lost)).toMatch(/staple-breathe[\s\S]*Reconnecting/);
+    expect(lost).not.toContain("data-run-chip");
+    // A status, not a control.
+    expect(lost).not.toMatch(/<(button|a) /);
+  });
+
+  it("leaves it to the page while an update restarts the server", () => {
+    resetUpdateStore({ restart: { targetVersion: "0.4.0", fromVersion: "0.3.0", since: 0 } });
+    try {
+      expect(render(<PhoneRunStatus />, "reconnecting")).not.toContain("Reconnecting");
+    } finally {
+      resetUpdateStore();
+    }
   });
 });
