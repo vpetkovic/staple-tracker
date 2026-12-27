@@ -2,12 +2,12 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sessionRefOf } from "../src/core/telemetry/formats.js";
 import { proxyAccountsOf } from "../src/core/telemetry/polling/cliproxy.js";
 import { FIXTURE_SESSION_IDS, STATUSLINE_SESSION_ID } from "./fixtures/budget-support.js";
 import { removeDir, tempDir } from "./fixtures/characterize-support.js";
-import { boundAccountsIn, describeChanges, snapshotHome, testWrittenBudgetRows } from "./setup/isolated-home.js";
+import { describeChanges, snapshotHome, testWrittenBudgetRows } from "./setup/isolated-home.js";
 
 const source = { id: "cliproxy-example", kind: "cliproxy", label: "Example", url: "https://example.invalid", enabled: true };
 const local = { source: "claude_code_statusline", provider: "anthropic", configDir: "~/.claude", accountRef: "local" };
@@ -39,7 +39,7 @@ function watch(proxySources: unknown[] = [source], bindings: unknown[] = []) {
   const telemetry = { budgetCapture: true, bindings, proxySources };
   writeFileSync(join(home, "config.json"), JSON.stringify({ schemaVersion: 1, telemetry }));
   const before = snapshotHome(home, home);
-  const live = { boundAccounts: boundAccountsIn(home), startedAt: start, endedAt: end, fixtureSessionRefs: FIXTURE_SESSION_IDS.map((id) => sessionRefOf("claude_code", id)) };
+  const live = { startedAt: start, endedAt: end, fixtureSessionRefs: FIXTURE_SESSION_IDS.map((id) => sessionRefOf("claude_code", id)) };
   return {
     changes: () => describeChanges(home, before, snapshotHome(home, home), live),
     leaks: () => testWrittenBudgetRows(join(home, "hub.db"), before.hub, live),
@@ -115,6 +115,60 @@ it.each([true, false])("checks the state published after the poll writes its row
   discover(confirmed ? [account] : []);
   rmSync(lock);
   expect(await changes).toHaveLength(confirmed ? 0 : 1);
+});
+
+it("does not confuse a local binding with the same reference under a different provider", () => {
+  const guard = watch([source], [{ source: "codex_rollout", home: "~/.codex", provider: "openai", accountRef: ref }]);
+  discover();
+  sample(ref, start);
+  limit(ref, start);
+  db.exec("UPDATE budget_samples SET provider = 'anthropic'; UPDATE limit_windows SET provider = 'anthropic'");
+  expect(guard.leaks()).toEqual([`budget_samples row (unbound account ${ref})`, `limit_windows row (unbound account ${ref})`]);
+});
+
+it("allows discovery and polling to take separate request budgets before publication", async () => {
+  const guard = watch();
+  const lock = join(home, "telemetry", "cliproxy.lock");
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, at: start }));
+  sample(ref, start);
+  limit(ref, start);
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout"] });
+  try {
+    const changes = guard.changes();
+    await vi.advanceTimersByTimeAsync(17_000);
+    discover();
+    rmSync(lock);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await changes).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["account", "source"])("preserves published readings when a later %s poll fails, without excusing later writes", (failure) => {
+  const guard = watch();
+  sample(ref, start);
+  limit(ref, start);
+  mkdirSync(join(home, "logs"));
+  const poll = { at: start, cliproxy: [{ source: source.id, outcome: "polled", storedCount: 1 }] };
+  if (failure === "account") {
+    discover([{ ...account, status: "error", lastAttemptAt: end }], source.url, 1, { lastCheckedAt: end, lastSuccessAt: end });
+  } else {
+    discover([account], source.url, 1, { lastCheckedAt: end, error: { code: "timeout", message: "No answer" } });
+  }
+  expect(guard.leaks()).toHaveLength(2);
+  const log = join(home, "logs", "budget-collect.log");
+  writeFileSync(log, [
+    { at: start, cliproxy: [{ source: "another", outcome: "polled", storedCount: 1 }] },
+    { at: start, cliproxy: [{ source: source.id, outcome: "polled", storedCount: 0 }] },
+    { ...poll, at: end },
+  ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+  expect(guard.leaks()).toHaveLength(2);
+  writeFileSync(failure === "source" ? log + ".1" : log, JSON.stringify(poll) + "\n");
+  expect(guard.leaks()).toEqual([]);
+  sample(ref, end);
+  limit(ref, end);
+  expect(guard.leaks()).toEqual([`budget_samples row (unbound account ${ref})`, `limit_windows row (unbound account ${ref})`]);
 });
 
 it.each(["wrong provider", "malformed suffix"])("rejects both rows even with a listed account (%s)", (defect) => {

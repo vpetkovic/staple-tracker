@@ -52,11 +52,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { setTimeout as delay } from "node:timers/promises";
 import type { TestProject } from "vitest/node";
 import { scrubInheritedStapleEnv } from "./scrub-env.js";
 import { sessionRefOf } from "../../src/core/telemetry/formats.js";
-import { LOCK_STALE_MS } from "../../src/core/telemetry/collection/codex-collect.js";
+import { isKnownBinding, type KnownBinding } from "../../src/core/telemetry/config.js";
+import { collectLogPath, LOCK_STALE_MS } from "../../src/core/telemetry/collection/codex-collect.js";
 import { PROXY_TIMEOUT_MS, proxyStatePath } from "../../src/core/telemetry/polling/cliproxy-run.js";
 import { PROXY_FAMILIES, proxyFamilyOf } from "../../src/core/telemetry/polling/cliproxy.js";
 import { asRecord } from "../../src/core/telemetry/polling/types.js";
@@ -78,12 +78,11 @@ interface HubSnapshot {
   readonly budgetHighWater: Record<string, number>;
   /** A poll can start before setup and finish storing readings after it. */
   readonly pollingSince?: number;
+  readonly bindings: KnownBinding[];
 }
 
 /** What a live status line on this machine can write, taken when the run starts. */
 export interface LiveBudgetContext {
-  /** Accounts the real `config.json` binds. */
-  readonly boundAccounts: readonly string[];
   /** This run's wall-clock window, ISO. */
   readonly startedAt: string;
   endedAt?: string;
@@ -123,7 +122,7 @@ function pollingSince(home: string): number | undefined {
 
 /** Read-only: SQLite's own read-only mode, so taking the snapshot cannot write the file. */
 export function snapshotHub(path: string, scratchRoot: string): HubSnapshot {
-  if (!existsSync(path)) return { exists: false, schemaVersion: null, tables: [], scratchWorkspaces: [], budgetHighWater: {} };
+  if (!existsSync(path)) return { exists: false, schemaVersion: null, tables: [], scratchWorkspaces: [], budgetHighWater: {}, bindings: [] };
   const prefixes = scratchPrefixes(scratchRoot);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
@@ -142,7 +141,8 @@ export function snapshotHub(path: string, scratchRoot: string): HubSnapshot {
       if (!tables.includes(table)) continue;
       budgetHighWater[table] = (db.prepare(`SELECT coalesce(max(rowid), 0) AS n FROM ${table}`).get() as { n: number }).n;
     }
-    return { exists: true, schemaVersion: version, tables, scratchWorkspaces, budgetHighWater, pollingSince: pollingSince(dirname(path)) };
+    const home = dirname(path);
+    return { exists: true, schemaVersion: version, tables, scratchWorkspaces, budgetHighWater, pollingSince: pollingSince(home), bindings: boundAccountsIn(home) };
   } finally {
     db.close();
   }
@@ -164,29 +164,77 @@ function workspaceDatabases(root: string): string[] {
   }
 }
 
+// Discovery and the subsequent account request each have two possible API paths.
+// Each path has its own timeout. Sources and accounts run concurrently.
+const REQUEST_PHASE_MS = 2 * PROXY_TIMEOUT_MS;
+
+interface ProxyEvidence {
+  provider: string;
+  // A later failure preserves the last success. Only its earlier writes can qualify.
+  previous?: { from: number; until: number };
+}
+
+/** Successful publications in the bounded collection log, including its last rotation.
+ * The log identifies the hub, while the saved account identifies the successful ask. */
+function publishedPolls(home: string, from: number, until: number): Map<string, number[]> {
+  const polls = new Map<string, number[]>();
+  for (const path of [collectLogPath(home), collectLogPath(home) + ".1"]) {
+    if (!existsSync(path)) continue;
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (!line.includes('"cliproxy"')) continue;
+      try {
+        const entry = asRecord(JSON.parse(line));
+        if (typeof entry?.at !== "string" || !Array.isArray(entry.cliproxy)) continue;
+        const at = Date.parse(entry.at);
+        if (!(at >= from && at <= until)) continue;
+        for (const item of entry.cliproxy) {
+          const poll = asRecord(item);
+          if (typeof poll?.source !== "string" || poll.outcome !== "polled" || typeof poll.storedCount !== "number" || poll.storedCount <= 0) continue;
+          const times = polls.get(poll.source) ?? [];
+          times.push(at);
+          polls.set(poll.source, times);
+        }
+      } catch {
+        // A partial log line is not evidence.
+      }
+    }
+  }
+  return polls;
+}
+
 /**
  * A poll can first discover an account during the run. Check this hub's saved list
  * at teardown, without calling proxySourcesStatus (which also reads management keys).
  */
-function proxyAccountsIn(home: string, from: number, until: number): Map<string, string> {
-  const refs = new Map<string, string>();
+function proxyAccountsIn(home: string, from: number, until: number): Map<string, ProxyEvidence> {
+  const refs = new Map<string, ProxyEvidence>();
+  let publications: Map<string, number[]> | undefined;
   try {
     const state = asRecord(JSON.parse(readFileSync(proxyStatePath(home), "utf8")));
     const sources = asRecord(state?.sources);
     if (state?.version !== 1 || !sources) return refs;
     for (const source of listProxySources(home)) {
       const entry = asRecord(sources[source.id]);
-      if (!source.enabled || entry?.url !== source.url || entry.error !== null || !Array.isArray(entry.accounts)) continue;
+      if (!source.enabled || entry?.url !== source.url || !Array.isArray(entry.accounts)) continue;
       for (const raw of entry.accounts) {
         const account = asRecord(raw);
         if (typeof account?.accountRef !== "string" || typeof account.provider !== "string") continue;
         // Failed discovery retains old accounts, and a failed ask retains its previous success.
-        if (account.status !== "ok" || typeof account.lastSuccessAt !== "string") continue;
+        if ((account.status !== "ok" && account.status !== "error") || typeof account.lastSuccessAt !== "string") continue;
         const success = Date.parse(account.lastSuccessAt);
         if (!Number.isFinite(success) || success < from || success > until) continue;
         const family = proxyFamilyOf(account.provider);
-        if (family && new RegExp(`^${source.id}-${family}-[0-9a-f]{8}$`).test(account.accountRef)) {
-          refs.set(account.accountRef, PROXY_FAMILIES[family].provider);
+        if (!family || !new RegExp(`^${source.id}-${family}-[0-9a-f]{8}$`).test(account.accountRef)) continue;
+        const provider = PROXY_FAMILIES[family].provider;
+        if (entry.error === null && account.status === "ok") {
+          refs.set(account.accountRef, { provider });
+          continue;
+        }
+        const failedAt = account.status === "error" ? account.lastAttemptAt : entry.lastCheckedAt;
+        if (typeof failedAt !== "string" || !(Date.parse(failedAt) > success)) continue;
+        publications ??= publishedPolls(home, from, until);
+        if (publications.get(source.id)?.some((at) => at <= success && success - at <= REQUEST_PHASE_MS)) {
+          refs.set(account.accountRef, { provider, previous: { from: success, until: Math.min(success + REQUEST_PHASE_MS, Date.parse(failedAt) - 1) } });
         }
       }
     }
@@ -205,23 +253,29 @@ export function testWrittenBudgetRows(path: string, before: HubSnapshot, live: L
   const db = new DatabaseSync(path, { readOnly: true });
   const found: string[] = [];
   try {
-    const bound = new Set(live.boundAccounts);
+    const bound = (ref: string, provider: string) => before.bindings.some((b) => b.accountRef === ref && b.provider === provider);
     const endedAt = live.endedAt ?? new Date().toISOString();
     const start = Date.parse(live.startedAt);
     const pollStart = before.pollingSince;
     const from = pollStart !== undefined && pollStart <= start && start - pollStart < LOCK_STALE_MS ? pollStart : start;
     const proxies = proxyAccountsIn(dirname(path), from, Date.parse(endedAt));
+    const polled = (ref: string, provider: string, at: string) => {
+      const evidence = proxies.get(ref);
+      if (!evidence || evidence.provider !== provider) return false;
+      const { previous } = evidence;
+      return !previous || (Date.parse(at) >= previous.from && Date.parse(at) <= previous.until);
+    };
     const outside = (at: string) => at < live.startedAt || at > endedAt;
     if (before.budgetHighWater.budget_samples !== undefined) {
       const rows = db
         .prepare("SELECT provider, source_kind, account_ref, recorded_at, session_ref FROM budget_samples WHERE rowid > ? AND rowid <= ?")
         .all(before.budgetHighWater.budget_samples, highWater?.budget_samples ?? Number.MAX_SAFE_INTEGER) as Array<{ provider: string; source_kind: string; account_ref: string; recorded_at: string; session_ref: string | null }>;
       for (const row of rows) {
-        const proxyPoll = row.source_kind === "usage_poll" && proxies.get(row.account_ref) === row.provider;
+        const proxyPoll = row.source_kind === "usage_poll" && polled(row.account_ref, row.provider, row.recorded_at);
         const why =
           !LIVE_SOURCES.has(row.source_kind)
             ? `source ${row.source_kind}`
-            : !bound.has(row.account_ref) && !proxyPoll
+            : !bound(row.account_ref, row.provider) && !proxyPoll
               ? `unbound account ${row.account_ref}`
               : outside(row.recorded_at)
                 ? `recorded_at ${row.recorded_at} outside the run`
@@ -236,7 +290,7 @@ export function testWrittenBudgetRows(path: string, before: HubSnapshot, live: L
         .prepare("SELECT provider, account_ref, created_at FROM limit_windows WHERE rowid > ? AND rowid <= ?")
         .all(before.budgetHighWater.limit_windows, highWater?.limit_windows ?? Number.MAX_SAFE_INTEGER) as Array<{ provider: string; account_ref: string; created_at: string }>;
       for (const row of rows) {
-        const why = !bound.has(row.account_ref) && proxies.get(row.account_ref) !== row.provider
+        const why = !bound(row.account_ref, row.provider) && !polled(row.account_ref, row.provider, row.created_at)
           ? `unbound account ${row.account_ref}`
           : outside(row.created_at)
             ? `created_at ${row.created_at} outside the run`
@@ -250,13 +304,11 @@ export function testWrittenBudgetRows(path: string, before: HubSnapshot, live: L
   return found;
 }
 
-/** The accounts a real `config.json` binds, read without the config module's validation. */
-export function boundAccountsIn(stapleHome: string): string[] {
+/** Keep usable local bindings scoped to the home whose hub we snapshotted. */
+function boundAccountsIn(stapleHome: string): KnownBinding[] {
   try {
     const parsed = JSON.parse(readFileSync(join(stapleHome, "config.json"), "utf8")) as { telemetry?: { bindings?: unknown[] } };
-    return (parsed.telemetry?.bindings ?? []).flatMap((b) =>
-      b !== null && typeof b === "object" && typeof (b as { accountRef?: unknown }).accountRef === "string" ? [(b as { accountRef: string }).accountRef] : [],
-    );
+    return (parsed.telemetry?.bindings ?? []).filter(isKnownBinding);
   } catch {
     return [];
   }
@@ -305,8 +357,8 @@ export async function describeChanges(stapleHome: string, before: HomeSnapshot, 
   // Individual account writes precede the atomic state update. Only wait for a poll
   // when rows arrived. Check the original snapshot boundary even if more arrive meanwhile.
   if (BUDGET_TABLES.some((table) => (a.budgetHighWater[table] ?? 0) > (b.budgetHighWater[table] ?? 0))) {
-    const deadline = performance.now() + PROXY_TIMEOUT_MS;
-    while (existsSync(proxyLock(stapleHome)) && performance.now() < deadline) await delay(50);
+    const deadline = performance.now() + 2 * REQUEST_PHASE_MS;
+    while (existsSync(proxyLock(stapleHome)) && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
   }
   const budget = testWrittenBudgetRows(hub, b, live, a.budgetHighWater);
   if (budget.length > 0) changes.push(`${hub} gained budget rows a test wrote: ${budget.slice(0, 5).join("; ")}`);
@@ -391,7 +443,6 @@ export default function setup(project: TestProject): () => Promise<void> {
   mkdirSync(stapleHome, { recursive: true });
   const before = watched.map((path) => snapshotHome(path, root));
   const live: LiveBudgetContext = {
-    boundAccounts: watched.flatMap((path) => boundAccountsIn(path)),
     startedAt: new Date().toISOString(),
     fixtureSessionRefs: FIXTURE_SESSION_IDS.flatMap((id) => [sessionRefOf("claude_code", id), sessionRefOf("codex", id)]),
   };
