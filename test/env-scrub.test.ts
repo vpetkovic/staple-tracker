@@ -92,7 +92,7 @@ describe("the run's setup", () => {
         for (const name of Object.keys(LIVE_SHELL).filter((n) => n !== "STAPLE_HOME")) expect(process.env[name], name).toBeUndefined();
         expect(process.env.STAPLE_HOME).not.toBe(liveHome);
       } finally {
-        teardown();
+        await teardown();
       }
     } finally {
       rmSync(scratch, { recursive: true, force: true });

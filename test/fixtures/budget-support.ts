@@ -37,6 +37,8 @@ export const FIXTURE_SESSION_IDS: readonly string[] = Object.freeze([
   STATUSLINE_SESSION_ID,
   "session-a",
   "session-b",
+  "another-session",
+  "first-session",
   "0199d643-0000-7000-8000-000000000001",
   "01a0216a-0000-7c00-8f4b-000000000001",
   "01a0216c-0000-7e20-8e9f-000000000002",
