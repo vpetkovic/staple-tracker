@@ -65,9 +65,14 @@ the name is in that workspace:
   work: *Tasks* with your projects under it, *Plan*, *Milestones* and *Graph*. With the
   [unified workflow](unified-workflow.md) on, *Plan* is *Features* (with up to four
   features in progress under it), Graph is a lens of Tasks and projects are a filter;
-- what agents do: *Autopilot* (live workers grouped by epic or milestone), *Queue* (what
-  they take next, with how much of the plan is ready) and *Flows* (the steps a ticket goes through, with a count when some
+- what agents do: *Autopilot* (how much is live and what it is doing), *Queue* (how much of
+  the plan is ready, and what an agent would take next) and *Flows* (the steps a ticket goes through, with a count when some
   wait on you).
+
+With one run live, *Autopilot* opens that run. With more, the arrow at the end of its row
+opens the list: up to five lines, what needs you first, each a click away from its run. The
+rest are behind *more*, in a menu beside the rail. Staple remembers whether you left the
+list open.
 
 At the foot are the things about this computer: *Workspaces* (with an amber
 mark when one needs attention), *Usage*, *Integrations*,
@@ -458,9 +463,9 @@ asks one agent to checkpoint and release at its next handoff. **Proceed
 anyway** lets both continue without another warning for this pair and
 these files. Only a person can choose. Neither action stops a session.
 
-When several workers run on the same epic or milestone in a workspace, the rail
-and *Running now* show its title once. Select a worker underneath to see its
-ticket and control just that run. **Pause all**, **Resume all** and **Stop all**
+When several workers run on the same epic or milestone in a workspace, *Running now*
+shows its title once. Select a worker underneath to see its ticket and control just that
+run. In the rail they are one line, "3 at work", that opens this page. **Pause all**, **Resume all** and **Stop all**
 apply to the live workers under that title. If the workers change before you
 confirm a stop, check the new list and try again.
 

@@ -108,7 +108,7 @@ import {
 import { LeadSlot, RailListRow, SPINE_CLASS, SUBROW_CLASS } from "./RailList";
 import { AUTOPILOT_OPEN_KEY, loadRailFlag, saveRailFlag } from "./rail-lists";
 import type { RailMode } from "./rail-mode";
-import { inboxMarkWords, inboxRowMark, openRunOnPlainClick, scopeIsPlace, liveScopeWords, tabBadgeText } from "./top-nav-model";
+import { inboxMarkWords, inboxRowMark, liveScopeWords, openRunOnPlainClick, scopeIsPlace, tabBadgeText } from "./top-nav-model";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { UpdateAnnouncer, UpdateRailRow } from "@/components/update/UpdateRailRow";
 import { WrappedRailRow } from "@/components/wrapped/WrappedCue";
@@ -643,7 +643,7 @@ function StatusRow({
   entry: { id, label, icon: Icon },
   mark,
   line,
-  words,
+  spoken,
   title,
   current,
   childCurrent = false,
@@ -656,8 +656,8 @@ function StatusRow({
   mark: ReactNode;
   /** The second line; null: a plain row. */
   line: string | null;
-  /** What the row knows, for a screen reader, after its name: "4 live. 1 waiting, 3 working". */
-  words: string | null;
+  /** The row's name for a screen reader, with what it knows: "Autopilot, 4 live. 1 waiting, 3 working". */
+  spoken: string;
   title?: string;
   current: boolean;
   childCurrent?: boolean;
@@ -670,7 +670,7 @@ function StatusRow({
     "data-nav-item": id,
     "aria-current": current ? ("page" as const) : undefined,
     "data-child-current": childCurrent ? "" : undefined,
-    "aria-label": words === null ? undefined : `${label}${words}`,
+    "aria-label": spoken,
     title,
     onKeyDown,
     className: cn(RAIL_ROW_CLASS, line !== null && STATUS_ROW_CLASS, className),
@@ -711,14 +711,14 @@ function StatusRow({
 function QueueRow({ entry, status }: { entry: NavItem; status: QueueStatus }) {
   const session = useSessionNav();
   const { mark, next } = status;
-  const said = [mark && `, ${mark}`, next && `. ${next.lead}: ${next.ref}, ${next.title}`].filter(Boolean).join("");
+  const name = [entry.label, mark].filter(Boolean).join(", ");
   return (
     <li>
       <StatusRow
         entry={entry}
         mark={<QueueReadyMark status={status} />}
         line={next && `${next.lead} · ${next.title}`}
-        words={said || null}
+        spoken={next ? `${name}. ${next.lead}: ${next.ref}, ${next.title}` : name}
         title={next ? `Next pick · ${next.ref} · ${next.why}` : undefined}
         current={useRailView() === entry.view}
         onOpen={() => navigateTo(session, entry.view)}
@@ -765,7 +765,7 @@ export function RailAutopilotRow({
   const { soleRun, countText } = status;
   const isPlace = (scope: LiveScope) => scopeIsPlace(scope, view, run);
   /** One scope, on a line of the list and in its menu: a link to its run, with `aside` in that place's register. */
-  const link = (scope: LiveScope, className: string | undefined, asideClass: string, current?: boolean) => {
+  const link = (scope: LiveScope, current: boolean, asideClass: string, className?: string) => {
     const name = liveScopeWords(scope, showWorkspace);
     return (
       <a
@@ -802,12 +802,13 @@ export function RailAutopilotRow({
       row={({ open: listed, childCurrent, className, onKeyDown }) => {
         const line = listed ? null : status.line;
         const where = showWorkspace && scopes.length === 1 ? scopes[0]!.workspaces.join(", ") : null;
+        const name = [entry.label, countText].filter(Boolean).join(", ");
         return (
           <StatusRow
             entry={entry}
             mark={<AutopilotLiveMark status={status} />}
             line={line}
-            words={countText && `, ${countText}${line ? `. ${[where, line].filter(Boolean).join(", ")}` : ""}`}
+            spoken={line ? `${name}. ${[where, line].filter(Boolean).join(", ")}` : name}
             title={line ? [where, line].filter(Boolean).join(" · ") : undefined}
             // The run list, or a run open on it: the page is Autopilot either way. When the run is one of
             // the lines in view, that line is the place and fills; this row only keeps its tone.
@@ -820,8 +821,8 @@ export function RailAutopilotRow({
           />
         );
       }}
-      line={(scope, current) => link(scope, cn(SUBROW_CLASS, "text-label"), "text-caption", current)}
-      menuItem={(scope) => link(scope, undefined, "text-label")}
+      line={(scope, current) => link(scope, current, "text-caption", cn(SUBROW_CLASS, "text-label"))}
+      menuItem={(scope, current) => link(scope, current, "text-label")}
       menuEnd={() => (
         <a href={hrefFor(null)} data-nav-all-runs onClick={(event) => openRunOnPlainClick(event, () => onOpenRun(null))}>
           <Icon aria-hidden />

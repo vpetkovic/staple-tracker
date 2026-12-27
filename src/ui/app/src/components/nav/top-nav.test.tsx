@@ -99,7 +99,8 @@ describe("the rail's Autopilot row", () => {
     const markup = rows({ open: true });
     expect(row(markup)).toMatch(/^<button /);
     expect(second(markup)).toBeNull();
-    for (const hook of ["data-nav-autopilot-live", "data-nav-list-toggle", "data-nav-list=", "aria-label"]) expect(markup).not.toContain(hook);
+    for (const hook of ["data-nav-autopilot-live", "data-nav-list-toggle", "data-nav-list="]) expect(markup).not.toContain(hook);
+    expect(row(markup)).toContain('aria-label="Autopilot"');
   });
 
   it("is the run itself while exactly one is live: a real link that says what it is doing, with no list to open", () => {

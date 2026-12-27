@@ -391,6 +391,8 @@ describe("the rail in a short window", () => {
     });
   const LANDSCAPE = { viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true } satisfies BrowserContextOptions;
   const plan = { search: "&view=plan", ready: (page: Page) => page.locator("[data-plan-view]").waitFor() };
+  /** This browser left the live runs open under Autopilot. */
+  const stored = { "staple:rail:autopilot-open:v1": "1" };
   const toFoot = (page: Page) => page.locator("[data-nav-settings]").scrollIntoViewIfNeeded();
   /** Stop answering the page's polls, until the rail says so. */
   const disconnect = async (page: Page) => {
@@ -459,13 +461,13 @@ describe("the rail in a short window", () => {
         expect(await page.locator("[data-nav-run]").count()).toBe(0);
         await page.locator("[data-nav-run]").nth(3).waitFor();
         expect((await rail(page)).current).toBe(true);
-      }, plan);
+      }, { ...plan, stored });
     });
   }, 30_000);
 
   it("stays where a person scrolled it while the data changes, even when the current line leaves the list", async () => {
-    await withRuns(2, async ([first], store) => {
-      const at = { search: `&view=autopilot&run=${first!.id}`, ready: (page: Page) => page.locator(`[data-nav-run="${first!.id}"][aria-current="true"]`).waitFor() };
+    await withRuns(3, async ([first], store) => {
+      const at = { stored, search: `&view=autopilot&run=${first!.id}`, ready: (page: Page) => page.locator(`[data-nav-run="${first!.id}"][aria-current="true"]`).waitFor() };
       await withPage({ viewport: { width: 1280, height: 260 } }, async (page) => {
         await page.waitForResponse((response) => response.url().includes("/api/poll"));
         await toFoot(page);

@@ -359,13 +359,13 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
     }
   });
 
-  it("keeps both workers under one title and pauses only the worker opened from the rail", async () => {
+  it("keeps both workers under one title and pauses only the worker opened", async () => {
     const { page, context, errors } = await open(DESK, "view=autopilot");
     try {
       const list = page.locator("[data-run-list]");
       await list.getByText("2 workers", { exact: false }).waitFor();
       expect(await list.getByText("An epic still being worked", { exact: true }).count()).toBe(1);
-      await page.locator(`[data-nav-run="${runs.live}"]`).click();
+      await list.locator(`[data-run-item="${runs.live}"]`).click();
       const detail = page.locator(`[data-run-detail="${runs.live}"]`);
       await detail.locator('[data-run-pause="pause"]').click();
       await detail.locator('[data-run-pause="resume"]').waitFor();
@@ -448,7 +448,7 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
       await page.locator(`[data-run-item="${newer.id}"]`).waitFor();
       expect(await title.innerText()).toContain("The run being read");
       store.runs().stop(first.id, "tester");
-      await page.locator(`[data-nav-run="${first.id}"]`).waitFor({ state: "detached" });
+      await page.getByRole("region", { name: "Earlier" }).locator(`[data-run-item="${first.id}"]`).waitFor();
       expect(await title.innerText()).toContain("The run being read");
       // Arriving again chooses again.
       await page.locator('[data-nav-item="view:tree"]').click();
@@ -501,7 +501,7 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
     }
   }, 30_000);
 
-  it("keeps focus on a worker in the list and rail when a peer joins and leaves", async () => {
+  it("keeps focus on a worker in the list, and on its epic's line in the rail, when a peer joins and leaves", async () => {
     const { store } = openWorkspace(dbPath);
     const scope = store.createIssue({ title: "Changing team", kind: "epic" }).identifier;
     store.createIssue({ title: "Shared work", parent: scope, status: "todo" });
@@ -509,18 +509,23 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
     const { page, context, errors } = await open(DESK, "view=autopilot");
     try {
       const item = page.locator(`[data-run-item="${active.id}"]`);
-      const link = page.locator(`[data-nav-run="${active.id}"]`);
+      // Several agents work the other live epic: with this one, two lines.
+      await page.locator("[data-nav-list-toggle]").click();
+      const line = page.locator("[data-nav-list] [data-nav-scope]").filter({ hasText: "Changing team" });
+      const target = async () => new URL((await line.getAttribute("href"))!).searchParams.get("run");
+      expect(await target()).toBe(active.id);
       // The first poll establishes the page's baseline before the other worker starts.
       await page.waitForResponse((response) => response.url().includes("/api/poll"));
       await item.focus();
       const peer = store.runs().start({ actor: "second", scope });
-      const peerLink = page.locator(`[data-nav-run="${peer.id}"]`);
-      await peerLink.waitFor();
+      await page.locator(`[data-run-item="${peer.id}"]`).waitFor();
       expect(await focused(page)).toBe(`run-item:${active.id}`);
-      await link.focus();
+      // Two agents now: the epic's one line leads to the page, which lists both.
+      await expect.poll(target, { timeout: 10_000 }).toBeNull();
+      await line.focus();
       store.runs().stop(peer.id, "tester");
-      await peerLink.waitFor({ state: "detached" });
-      expect(await link.evaluate((node) => document.activeElement === node)).toBe(true);
+      await expect.poll(target, { timeout: 10_000 }).toBe(active.id);
+      expect(await line.evaluate((node) => document.activeElement === node)).toBe(true);
       expect(errors).toEqual([]);
     } finally {
       await context.close();

@@ -77,7 +77,7 @@ export interface RailListRowProps<T> {
   row: (state: RailRowState) => ReactNode;
   line: (item: T, current: boolean) => ReactNode;
   /** One element, a link or a button: the menu's item is that element. */
-  menuItem: (item: T) => ReactElement;
+  menuItem: (item: T, current: boolean) => ReactElement;
   /** The menu's last item, to the page that has them all. */
   menuEnd: () => ReactElement;
 }
@@ -227,12 +227,11 @@ export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isC
                         asChild
                         data-rail-part="item"
                         data-rail-key={keyOf(item)}
-                        aria-current={isCurrent(item) ? "true" : undefined}
                         // A link that navigates in the page prevents the click's default, which is also what closes a menu.
                         onClick={() => setMenuOpen(false)}
                         className={MENU_ROW_CLASS}
                       >
-                        {menuItem(item)}
+                        {menuItem(item, isCurrent(item))}
                       </DropdownMenuItem>
                     ))}
                   </DropdownMenuGroup>
