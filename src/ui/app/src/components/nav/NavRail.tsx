@@ -342,7 +342,8 @@ export function NavRail({ mode }: { mode: RailMode }) {
  * THE PAGE YOU ARE ON IS IN SIGHT. When the place changes (another page, a run, a project or a
  * feature's page), when the rows above it arrive after it, and when the window changes size, the rail
  * scrolls just far enough to show its row. Nothing else moves it: where a person scrolled the rail is
- * where it stays while the page goes on polling, even when the current line leaves its list.
+ * where it stays while the page goes on polling, even when the current line leaves its list, and even
+ * when rows still to come arrive.
  */
 function useCurrentRowInView(nav: RefObject<HTMLElement | null>, mode: RailMode, reads: RailReads): void {
   const { run, ws, projects } = useSessionNav();
@@ -350,7 +351,14 @@ function useCurrentRowInView(nav: RefObject<HTMLElement | null>, mode: RailMode,
   const record = useRecordPage()?.crumb ?? null;
   // Until each first answer the rail is without that list's rows, which push down what is under them.
   const waiting = [useRuns().loading, projects.loading, useStartedFeatures() === NO_RAIL_FEATURES];
-  useLayoutEffect(() => showRow(currentRow(nav.current)), [nav, mode, view, run, ws, record, reads.projects.activeId, ...waiting]);
+  const byPerson = usePersonScrolled(nav);
+  useLayoutEffect(() => {
+    byPerson.current = "no";
+    showRow(currentRow(nav.current));
+  }, [nav, byPerson, mode, view, run, ws, record, reads.projects.activeId]);
+  useLayoutEffect(() => {
+    if (byPerson.current !== "scrolled") showRow(currentRow(nav.current));
+  }, [nav, byPerson, ...waiting]);
   useEffect(() => {
     const onResize = () => showRow(currentRow(nav.current));
     window.addEventListener("resize", onResize);
@@ -364,6 +372,33 @@ function useCurrentRowInView(nav: RefObject<HTMLElement | null>, mode: RailMode,
     const [rail, place] = [nav.current!.getBoundingClientRect(), row.getBoundingClientRect()];
     if (place.top >= rail.top && place.bottom <= rail.bottom) showRow(row);
   }, [nav, reconnecting]);
+}
+
+/**
+ * Has a person scrolled the rail since this was last set to "no"? A scroll counts once a hand has been
+ * on the rail: `showRow` and the browser, which keeps its place as rows come in above, scroll it too.
+ */
+function usePersonScrolled(nav: RefObject<HTMLElement | null>): RefObject<"no" | "touched" | "scrolled"> {
+  const state = useRef<"no" | "touched" | "scrolled">("no");
+  useEffect(() => {
+    const rail = nav.current!;
+    const onHand = (event: Event) => {
+      // A press counts on the scrollbar alone, which is the scrolling part itself: on a row it is a click.
+      if (event.type === "pointerdown" && getComputedStyle(event.target as Element).overflowY !== "auto") return;
+      if (state.current === "no") state.current = "touched";
+    };
+    const onScroll = () => {
+      if (state.current === "touched") state.current = "scrolled";
+    };
+    const hands = ["wheel", "touchmove", "pointerdown", "keydown", "focusin"];
+    for (const type of hands) rail.addEventListener(type, onHand, { passive: true });
+    rail.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => {
+      for (const type of hands) rail.removeEventListener(type, onHand);
+      rail.removeEventListener("scroll", onScroll, { capture: true });
+    };
+  }, [nav]);
+  return state;
 }
 
 /** The one filled row: a parent whose child is the place is not it. */
