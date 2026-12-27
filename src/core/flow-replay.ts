@@ -156,7 +156,7 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
     const known = lines.map(ticketOf).find((ticket) => ticket !== null);
     facts = { ...past.now, ...(known ? { kind: known.kind, priority: known.priority } : {}), labels: (first.detail?.labels as string[] | undefined) ?? [] };
     current = new Set(known ? [] : ["kind", "priority"]);
-    const led = start && start.outcomes.length > 0 ? leads(draft, start, start.outcomes, facts, { round, cap: null }) : null;
+    const led = start && start.outcomes.length > 0 ? leads({ flow: draft, stage: start, facts, at: { round, cap: null } }, start.outcomes) : null;
     if (start && led) consult(start, led);
     if (!led?.target) untold(start ?? { id: first.stage, name: past.stageName(first, first.stage) }, "Where a ticket like it starts in the draft cannot be told.");
     else {
@@ -179,7 +179,7 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
     while (at && stageRole(at) !== "exit" && !comesTo(at, from)) {
       const stage: StageBlock = at;
       const ahead = stage.outcomes.find((path) => !path.unknown && flowBlock("outcome", path.kind)?.line === "forward");
-      const led = ahead && !seen.has(stage.id) ? leads(draft, stage, stage.outcomes.filter((path) => outcomeName(path) === outcomeName(ahead)), facts, { round, cap: null }) : null;
+      const led = ahead && !seen.has(stage.id) ? leads({ flow: draft, stage, facts, at: { round, cap: null } }, stage.outcomes.filter((path) => outcomeName(path) === outcomeName(ahead))) : null;
       seen.add(stage.id);
       if (led) consult(stage, led);
       if (!led?.target) {
@@ -207,7 +207,7 @@ export function replayTicket(draft: Flow, past: PastTicket, floor: (stage: Stage
     const paths = pathsCalled(stage, line.outcome, tried?.find(({ outcome }) => outcome === line.outcome)?.kind);
     if (paths.length === 0) return { led: null, name: line.outcome, refusal: `${stage.name} has no outcome ${line.outcome} in the draft.`, missing: [], untested: [] };
     const name = outcomeName(paths[0]!);
-    const led = leads(draft, stage, paths, facts, { round, cap: cap() });
+    const led = leads({ flow: draft, stage, facts, at: { round, cap: cap() } }, paths);
     const found = gatesOf(stage, led, line.detail?.person !== undefined).map((gate) => ({ gate: gate.kind, label: gateLabel(gate.kind), stage: nameOf(stage), round, ...judged(gate, stage, line, entered, facts, past, round) }));
     const those = (untoldOnes: boolean) => found.filter(({ state }) => (untoldOnes ? state === "untold" : state === "missing" || state === "unverifiable"))
       .map(({ state: _, ...gate }) => gate);

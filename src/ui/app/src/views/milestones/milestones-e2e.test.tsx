@@ -29,7 +29,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { describeRefusal } from "@/lib/refusal";
 import type { EffectiveQueueRow, IssueRow, MilestoneListRow, MilestoneView, QueueView } from "@/lib/types";
 import { useIssueActions } from "@/detail/IssueActions";
@@ -46,14 +46,15 @@ import { MemberMenuItems } from "./WorkTree";
 import { MilestonesOutline } from "./MilestonesOutline";
 import { SectionView } from "./MilestoneSection";
 import type { MemberWriteFailure, MilestoneWork } from "./useMilestoneWork";
-import { OCTOBER_TARGET, NOVEMBER_TARGET, SCENARIO, SCENARIO_WS, seedScenarioWorkspace } from "../../../../../../test/fixtures/milestones-scenario.ts";
+import { SCENARIO, SCENARIO_WS, seedScenarioWorkspace } from "../../../../../../test/fixtures/milestones-scenario.ts";
 import { startUiServer } from "../../../../server.ts";
 import { movedOrder, sortMilestones } from "./milestones-model";
 
 /** The store's own code for a stale base; `lib/api.ts` names it REVISION_CONFLICT_CODE. */
 const REVISION_CONFLICT = "revision_conflict";
 
-const NOW = new Date("2026-09-04T12:00:00.000Z");
+// Local noon keeps the calendar on 4 September and both targets ahead in UTC and local time.
+const NOW = new Date(2026, 8, 4, 12);
 const noop = () => {};
 
 let home: string;
@@ -139,6 +140,7 @@ function rowOrder(html: string): string[] {
 }
 
 beforeAll(async () => {
+  vi.setSystemTime(NOW);
   home = mkdtempSync(join(tmpdir(), "staple-ms-ui-e2e-"));
   process.env.STAPLE_HOME = home;
   process.env.NODE_NO_WARNINGS = "1";
@@ -154,6 +156,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(() => {
+  vi.useRealTimers();
   ui?.close();
   rmSync(home, { recursive: true, force: true });
 });
@@ -174,7 +177,7 @@ describe("the page draws what the server sent", () => {
     expect(section).toContain("25%");
     expect(section).toContain("1 of 4 tasks finished.");
     expect(section).toContain(`Next up: ${october.next!.identifier}, ${october.next!.position === 1 ? "first in the queue" : `${october.next!.position - 1} ahead of it in the queue`}.`);
-    expect(section).toContain(plainDue(october.milestone.targetDate, october.milestone.state, new Date()));
+    expect(section).toContain(plainDue(october.milestone.targetDate, october.milestone.state, NOW));
     // October has its own queue row; the header names its place.
     expect(section).toContain(`Queued #${october.milestone.planPosition}`);
   });
@@ -245,13 +248,13 @@ describe("the accessible tree", () => {
 
   it("says a milestone's state in words, with the glyph present but hidden", () => {
     // The two real states in the payload, off the wire.
-    expect([october.milestone.state, november.milestone.state]).toEqual([new Date().toISOString().slice(0, 10) > OCTOBER_TARGET ? "overdue" : "active", new Date().toISOString().slice(0, 10) > NOVEMBER_TARGET ? "overdue" : "planned"]);
+    expect([october.milestone.state, november.milestone.state]).toEqual(["active", "planned"]);
     const html = renderOutline();
     for (const milestone of [october.milestone, november.milestone]) {
       const section = sectionOf(html, milestone.identifier);
       expect(section).toMatch(new RegExp(`aria-hidden="true" data-milestone-glyph="${milestone.state}"`));
-      // The due date in words carries what the colour does: due, or overdue and by how much.
-      expect(section).toContain(plainDue(milestone.targetDate, milestone.state, new Date()));
+      // The due date in words gives the day and the time left.
+      expect(section).toContain(plainDue(milestone.targetDate, milestone.state, NOW));
     }
   });
 });
