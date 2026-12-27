@@ -21,6 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { AuthError } from "@/lib/api";
 import { claimKey, groupedRunIds } from "@/lib/runs";
 import { groupKeyFromRunTarget, groupRunTarget } from "@/lib/run-link";
+import { isLiveRun } from "@/lib/run-text";
 import type { MilestoneRunGroup, RunEntry } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useElementWidth } from "@/views/plan/plan-parts";
@@ -125,8 +126,8 @@ function UnknownRun({ onShowAll }: { onShowAll: () => void }) {
 export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide: boolean | null }) {
   const { entries, groups = [], selectedRunId, selectedLoading = false, selectedError = null, onSelectRun, onOpenTicket, showWorkspace, loading, error, now } = props;
   const selectedGroupKey = groupKeyFromRunTarget(selectedRunId);
-  /** What a wide page chose to show when none was selected: kept while it is there to show, so a run that starts or ends does not swap the one being read. */
-  const chosen = useRef<string | null>(null);
+  /** What a wide page chose to show when none was selected (`keptItem`). */
+  const chosen = useRef<KeptItem | null>(null);
   const state = autopilotState({ count: entries.length + groups.length, loading, error, selectedRunId, selectedLoading, selectedError });
   const failure = error ?? selectedError;
   if (state === "error" && failure) {
@@ -142,14 +143,13 @@ export function AutopilotLayout({ wide, ...props }: AutopilotPageProps & { wide:
 
   // A selection is the reader's; a wide page with none shows a run without selecting it.
   const hasRun = selectedRunId !== null;
-  let shown = shownItem(entries, groups, selectedRunId ?? (wide === true ? chosen.current : null), wide === true);
-  if (selectedRunId === null && shown.run === null && shown.group === null) shown = shownItem(entries, groups, null, wide === true);
-  const { run: current, group: currentGroup } = shown;
+  const kept = selectedRunId === null && wide === true ? keptItem(entries, groups, chosen.current) : null;
+  const { run: current, group: currentGroup } = kept ?? shownItem(entries, groups, selectedRunId, wide === true);
   const showList = wide !== false || !hasRun;
   const showDetail = wide !== false || hasRun;
   const pane = runPaneState({ shown: current !== null || currentGroup !== null, selectedRunId, selectedLoading: selectedGroupKey ? loading : selectedLoading, selectedError: selectedGroupKey ? null : selectedError });
   const currentTarget = currentGroup ? groupRunTarget(currentGroup.groupKey) : (current?.run.id ?? null);
-  chosen.current = selectedRunId === null ? currentTarget : null;
+  chosen.current = selectedRunId !== null ? null : currentGroup ? { groupKey: currentGroup.groupKey, runIds: currentGroup.runs.map((run) => run.runId) } : current ? { groupKey: null, runIds: [current.run.id] } : null;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @min-[900px]/auto:flex-row @min-[900px]/auto:overflow-hidden" data-autopilot-panes={hasRun ? "run" : "list"}>
       {showList ? (
@@ -209,6 +209,26 @@ export function shownItem(
   if (run === null) return { run: null, group: groups[0] ?? null };
   if (!groupedRunIds(groups).has(run.run.id)) return { run, group: null };
   return { run: null, group: groups.find((group) => group.runs.some((r) => r.runId === run.run.id)) ?? null };
+}
+
+/** The item a page with no selection chose, by what it is made of: a group and its runs, or one run. */
+interface KeptItem {
+  groupKey: string | null;
+  runIds: readonly string[];
+}
+
+/**
+ * THE WORK BEING READ STAYS, as the list has it now, so a run that starts or ends does not swap it for
+ * another: the same group; the group its run has joined (the list has no row for the run alone); once
+ * the group is gone, the run of it that goes on, else the last of it. Null when nothing is left of it.
+ */
+function keptItem(entries: readonly RunEntry[], groups: readonly MilestoneRunGroup[], kept: KeptItem | null): { run: RunEntry | null; group: MilestoneRunGroup | null } | null {
+  if (kept === null) return null;
+  const group = groups.find((item) => item.groupKey === kept.groupKey) ?? groups.find((item) => item.runs.some((run) => kept.runIds.includes(run.runId)));
+  if (group) return { run: null, group };
+  const runs = entries.filter((entry) => kept.runIds.includes(entry.run.id));
+  const run = runs.find((entry) => isLiveRun(entry.run)) ?? runs[0];
+  return run ? { run, group: null } : null;
 }
 
 export function AutopilotPage(props: AutopilotPageProps) {

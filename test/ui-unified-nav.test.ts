@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Browser, Page } from "playwright-core";
 import { updateConfig } from "../src/config/file.js";
-import { initWorkspace } from "../src/core/workspace.js";
+import { initWorkspace, openWorkspace } from "../src/core/workspace.js";
 import { startUiServer, type UiHandle } from "../src/ui/server.js";
 import { browserSkipReason, chromium } from "./fixtures/browser-support.js";
 
@@ -30,6 +30,8 @@ let home: string;
 let hub: UiHandle;
 let single: UiHandle;
 let browser: Browser;
+/** Each workspace's database, by slug. */
+const dbs: Record<string, string> = {};
 const at = (ui: UiHandle) => `http://127.0.0.1:${(ui.server.address() as AddressInfo).port}`;
 
 /** This computer's choice for the experiment, in the scratch config.json, written the way `staple labs` writes it. */
@@ -49,6 +51,7 @@ beforeAll(async () => {
     const task = ws.store.createIssue({ title: `Card form (${slug})`, parent: epic.identifier });
     ws.store.createIssue({ title: `Receipt email (${slug})`, parent: epic.identifier, blockedBy: [task.identifier] });
     ws.store.updateIssue(task.id, { status: "in_progress", assignee: "dev" });
+    dbs[slug] = ws.dbPath;
     if (slug === "acme") singleDb = ws.dbPath;
     ws.store.db.close();
   }
@@ -215,25 +218,60 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     await close();
   }, 60_000);
 
-  it("opens Features uncovered from a feature's page, by the rail and by its keys", async () => {
-    setUnified(true);
-    const { page, errors, close } = await open(hub, "/?ws=acme&view=tasks");
-    const drawer = page.locator("[data-detail-overlay]");
-    for (const leave of [() => page.locator('[data-nav-item="view:plan"]').click(), async () => { await page.keyboard.press("g"); await page.keyboard.press("f"); }]) {
+  describe("Features opens uncovered", () => {
+    const FEATURE = "Checkout: one page (acme)";
+    const drawer = (page: Page) => page.locator("[data-detail-overlay]");
+    const row = (page: Page, view: string) => page.locator(`[data-nav-item="view:${view}"]`).click();
+    const feature = async (page: Page) => {
       await page.locator("[data-nav-feature]").first().click();
       await page.locator("[data-record-top-bar]").waitFor();
-      await leave();
-      await page.locator("[data-plan-view]").waitFor();
+    };
+    const uncovered = async (page: Page) => {
+      await page.locator('[data-plan-view] >> visible=true').waitFor();
       // Past the frame the plan restores its own drawer in.
       await page.waitForTimeout(500);
-      expect(await drawer.count()).toBe(0);
+      expect(await drawer(page).count()).toBe(0);
       expect(param(page, "issue")).toBeNull();
-      await page.locator('[data-nav-item="view:tree"]').click();
-      await expect.poll(() => param(page, "view")).toBe("tasks");
-    }
-    expect(errors).toEqual([]);
-    await close();
-  }, 60_000);
+    };
+    const from = async (path: string, steps: (page: Page) => Promise<void>) => {
+      setUnified(true);
+      const { page, errors, close } = await open(hub, path);
+      await steps(page);
+      await uncovered(page);
+      expect(errors).toEqual([]);
+      await close();
+    };
+
+    it("straight from a feature's page, by the rail", () => from("/?ws=acme&view=tasks", async (page) => { await feature(page); await row(page, "plan"); }), 30_000);
+
+    it("straight from a feature's page, by its keys", () => from("/?ws=acme&view=tasks", async (page) => { await feature(page); await page.keyboard.press("g"); await page.keyboard.press("f"); }), 30_000);
+
+    it("from a ticket's drawer on another page", () =>
+      from("/?ws=acme&view=tasks", async (page) => {
+        await page.locator('[data-testid="task-row"]').first().click();
+        await drawer(page).waitFor();
+        await page.keyboard.press("Control+k");
+        await expect.poll(() => page.evaluate(() => document.activeElement?.hasAttribute("cmdk-input") ?? false), { timeout: 10_000 }).toBe(true);
+        await page.keyboard.type("Go to Features");
+        await page.keyboard.press("Enter");
+        await expect.poll(() => param(page, "view")).toBe("plan");
+      }), 30_000);
+
+    it("after a feature's page was open over it, with another page between", () =>
+      from("/?ws=acme&view=plan", async (page) => { await feature(page); await row(page, "tree"); await expect.poll(() => param(page, "view")).toBe("tasks"); await row(page, "plan"); }), 30_000);
+
+    it("after a drawer on it was turned into a page, with another page between", () =>
+      from("/?ws=acme&view=plan&plan-lens=horizons", async (page) => {
+        await page.locator("[data-plan-view]").getByRole("button", { name: /Not scheduled/, expanded: false }).click();
+        await page.locator("[data-plan-view]").getByText(FEATURE).first().click();
+        await drawer(page).waitFor();
+        await page.locator("[data-detail-open-page]").click();
+        await page.locator("[data-record-top-bar]").waitFor();
+        await row(page, "queue");
+        await expect.poll(() => param(page, "view")).toBe("queue");
+        await row(page, "plan");
+      }), 30_000);
+  });
 
   it("stays on Tasks when Plan is not offered: a workspace switch and the experiment turned on do not bring Plan back", async () => {
     setUnified(false);
@@ -294,6 +332,30 @@ describe.skipIf(Boolean(reason))("the unified workflow's navigation", () => {
     expect(param(page, "lens")).toBeNull();
     await close();
   }, 60_000);
+
+  it("chooses a run again when the workspace changes on Autopilot", async () => {
+    setUnified(false);
+    const start = (slug: string, title: string, actor: string) => {
+      const { store } = openWorkspace(dbs[slug]!);
+      const scope = store.createIssue({ title, kind: "epic" }).identifier;
+      store.createIssue({ title: `${title}: a ticket`, parent: scope, status: "todo" });
+      const { id } = store.runs().start({ actor, scope });
+      const end = () => { store.runs().stop(id, "tester"); store.db.close(); };
+      return { end };
+    };
+    start("acme", "An ended run", "early").end();
+    const live = start("globex", "A live run", "late");
+    try {
+      const { page, close } = await open(hub, "/?ws=acme&view=autopilot");
+      const title = page.locator("[data-run-title]");
+      await expect.poll(() => title.innerText(), { timeout: 10_000 }).toContain("An ended run");
+      await chooseWorkspace(page, "");
+      await expect.poll(() => title.innerText(), { timeout: 5_000 }).toContain("A live run");
+      await close();
+    } finally {
+      live.end();
+    }
+  }, 30_000);
 
   it("marks Features in the phone's More sheet while a feature's page is open over another page", async () => {
     setUnified(true);

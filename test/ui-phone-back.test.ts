@@ -148,6 +148,32 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     await context.close();
   }, 30_000);
 
+  it("what was chosen in an open menu, or on a section of Settings, is still chosen after a reload", async () => {
+    const { page: p, context } = await page("/?ws=beta&view=graph");
+    await expect.poll(() => new URL(p.url()).searchParams.get("graph")).not.toBeNull();
+    const before = new URL(p.url()).searchParams.get("graph");
+    await tap(p, "[data-graph-view]");
+    await p.locator('[data-graph-view-options] [aria-checked="false"]').last().tap();
+    await expect.poll(() => new URL(p.url()).searchParams.get("graph")).not.toBe(before);
+    const chosen = new URL(p.url()).searchParams.get("graph");
+    await p.reload();
+    await p.locator("[data-graph-view]").waitFor();
+    await settle(p, 400);
+    expect(new URL(p.url()).searchParams.get("graph")).toBe(chosen);
+    await context.close();
+
+    const { page: s, context: other } = await page("/?ws=alpha&view=tasks&settings=statuses");
+    await s.locator("[data-settings-content] [data-settings-workspace-picker] button").tap();
+    await s.getByRole("option", { name: /beta/ }).tap();
+    await expect.poll(() => new URL(s.url()).searchParams.get("settings-ws")).toBe("beta");
+    await s.reload();
+    await s.locator("[data-settings-content]").waitFor();
+    await settle(s, 400);
+    expect(new URL(s.url()).searchParams.get("settings-ws")).toBe("beta");
+    expect(await s.locator("[data-settings-content] [data-settings-workspace-picker]").innerText()).toContain("beta");
+    await other.close();
+  }, 60_000);
+
   it("the workspace sheet", async () => {
     const { page: p, context } = await page("/?view=tasks");
     await tap(p, '[data-workspace-switcher="bar"]');

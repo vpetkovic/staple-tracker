@@ -1978,8 +1978,10 @@ continues one. The page shares one `GET /api/runs` per change fingerprint
   list, or one run with *All runs* back. `?view=autopilot&run=<run id>` is one
   run, and moving between the list and a run is a history step. A wide page
   with no run in its address shows the newest live run, else the newest, without
-  writing it to the address, and keeps that one until the page is left: a run that
-  starts or ends does not swap the one being read.
+  writing it to the address, and keeps that one until the page is left or another
+  workspace is chosen: a run that starts or ends does not swap the work being read. A
+  run that joins a group is read as the group, and a group that comes apart as the run
+  of it that goes on.
 - **A list item**: a state dot, the run's name, how long it has run or how long
   ago it ended; its scope and who ran it; its state as a pill (a working run
   names its ticket) and its tally of done and failed takes. The rail and *Running
