@@ -776,6 +776,8 @@ describe("the fixture session list the real-home guard hashes", () => {
     for (const match of readFileSync(join(REPO_ROOT, "test", "fixtures", "budget", "claude-statusline-2.1.281.json"), "utf8").matchAll(/"session_id": "([^"]+)"/g)) {
       used.add(match[1]!);
     }
+    const attemptSuite = readFileSync(join(REPO_ROOT, "test", "attempts-budget-link.test.ts"), "utf8");
+    for (const match of attemptSuite.matchAll(/\bingest\("([^"]+)"\)/g)) used.add(match[1]!);
     expect([...used].filter((id) => !FIXTURE_SESSION_IDS.includes(id))).toEqual([]);
   });
 });
