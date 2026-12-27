@@ -61,6 +61,8 @@ describe("triageInbox", () => {
     const result = triageInbox([legacy, other]);
     expect(result.needs[0]?.key).toBe(legacy.key);
     expect(result.waiting[0]?.detail).toContain("Mae");
+    const second = { ...legacy, key: "app/gate_pending/3" };
+    expect(triageInbox([second, legacy]).needs.map(({ key }) => key)).toEqual([legacy.key, second.key]);
   });
 
   it("keeps an unknown owner and a new kind visible, and an identified other owner in Waiting", () => {

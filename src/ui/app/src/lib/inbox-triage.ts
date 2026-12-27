@@ -250,6 +250,9 @@ function groupRank(row: InboxRow): number {
 }
 
 const PRIORITIES = ["critical", "high", "medium", "low"];
+/** An older server can leave either out of a row. */
+const seen = (a?: string | null, b?: string | null) => (a ?? "").localeCompare(b ?? "", "en", { numeric: true });
+
 /** Two that came together go by what a person sees of them, as the server has them. A key can hold a random id, so it settles only what is left. */
 function compare(a: InboxRow, b: InboxRow): number {
   const priority = (row: InboxRow) => PRIORITIES.indexOf(row.triage?.priority ?? "medium");
@@ -257,7 +260,7 @@ function compare(a: InboxRow, b: InboxRow): number {
   const since = (row: InboxRow) => Date.parse(row.since) || Infinity;
   return groupRank(a) - groupRank(b) || a.subgroup.localeCompare(b.subgroup)
     || priority(a) - priority(b) || (since(a) === since(b) ? 0 : since(a) - since(b)) || b.ageSeconds - a.ageSeconds
-    || (a.ref ?? "").localeCompare(b.ref ?? "", "en", { numeric: true }) || a.title.localeCompare(b.title) || a.key.localeCompare(b.key);
+    || seen(a.ref, b.ref) || seen(a.title, b.title) || a.key.localeCompare(b.key);
 }
 
 /** The caller supplies active snoozes only, so all consumers can project the same read at the same instant. */

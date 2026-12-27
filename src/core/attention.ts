@@ -1087,7 +1087,7 @@ export function sortAttention(rows: AttentionRow[], position: AttentionOptions["
       a.workspace.localeCompare(b.workspace) ||
       // What a person can see of them. A key can hold a random id, so it settles only what these leave equal.
       (a.ref ?? "").localeCompare(b.ref ?? "", "en", { numeric: true }) ||
-      a.title.localeCompare(b.title) ||
+      a.title.localeCompare(b.title, "en", { numeric: true }) ||
       a.key.localeCompare(b.key),
   );
 }
