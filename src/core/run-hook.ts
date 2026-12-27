@@ -12,13 +12,13 @@
  * A hook fires for EVERY session of the CLI it is installed in, so it acts only for a
  * session that was explicitly bound to a run (`staple run hook bind`, which reads the
  * session id the CLI exports to its tool shells). The binding is a small file in the staple
- * home, `run-sessions/<provider>-<session>.json`, naming the run and its workspace
- * database: the session may `cd` into a worktree the workspace cannot be found from, and a
- * file needs no migration (runs are machine-local already). A CLI that exports no session
- * id to its shells gets a pending binding instead, claimed by its next stop in the same
- * directory ({@link claimPending}). One run, one session: a second binding is refused. An
- * unbound session is never touched. So is a session `run drive` started (it sets `STAPLE_RUN_TICKET`), and a run a
- * live driver is attached to: two adapters must never work one run.
+ * home, `run-sessions/<provider>@<sessionRef>.json`, naming the run and its workspace
+ * database: the session may `cd` into a worktree the workspace cannot be found from.
+ * A CLI that exports no session id to its shells gets a pending binding instead,
+ * claimed by its next stop in the same directory ({@link claimPending}). One run, one
+ * session: a second binding is refused. An unbound session is never touched. So is a
+ * session `run drive` started (it sets `STAPLE_RUN_TICKET`), and a run a live driver
+ * is attached to: two adapters must never work one run.
  *
  * ## The decision, in order
  *
@@ -59,7 +59,9 @@ import { flowSettles } from "./flow-guard.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import type { ContinueAnswer, Run, RunStore } from "./run-store.js";
 import { shellQuote } from "./run-driver.js";
+import { HOOK_PROVIDERS } from "./run-hook-providers.js";
 import { sessionStamp } from "./session-identity.js";
+import { sessionRefOf } from "./telemetry/formats.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, nowIso } from "./types.js";
 import { checkpointedSince, worklogReminder } from "./run-worklog.js";
@@ -69,7 +71,7 @@ export const DEFAULT_MAX_REPEATS = 2;
 /** Continuations asked for in a row (one prompt from the person) before the session is let go. */
 export const DEFAULT_MAX_BLOCKS = 20;
 
-/** A session bound to a run: `<staple home>/run-sessions/<provider>-<session>.json`. */
+/** The caller supplies the session id. Only its harness-scoped reference goes to disk. */
 export interface SessionBinding {
   provider: string;
   session: string;
@@ -81,6 +83,8 @@ export interface SessionBinding {
   /** The loop guard's memory: the reminders given since the person last prompted. */
   streak: HookStreak;
 }
+
+export type StoredBinding = Omit<SessionBinding, "session"> & { sessionRef: string };
 
 export interface HookStreak {
   /** What the last block was about: `<why>:<ref>`; null when the last answer was not a block. */
@@ -140,55 +144,120 @@ export function sessionsDirectory(): string {
   return join(stapleHome(), "run-sessions");
 }
 
-/** A provider's session id as a file name: anything outside `[A-Za-z0-9._-]` becomes `_`. */
-export function bindingPath(provider: string, session: string): string {
-  return join(sessionsDirectory(), `${safeName(provider)}-${safeName(session)}.json`);
+function bindingRef(provider: string, session: string): string {
+  return sessionRefOf(HOOK_PROVIDERS[provider]?.harness ?? provider, session);
 }
 
-export function readBinding(provider: string, session: string): SessionBinding | null {
-  const path = bindingPath(provider, session);
-  if (!existsSync(path)) return null;
+/** The @ cannot occur in a legacy sanitized name, even for an id that looks like a hash. */
+export function bindingPath(provider: string, session: string): string {
+  return join(sessionsDirectory(), `${safeName(provider)}@${bindingRef(provider, session)}.json`);
+}
+
+type BindingFile = StoredBinding | SessionBinding | PendingBinding;
+
+function readBindingFile(path: string): BindingFile | null {
   try {
-    const binding = JSON.parse(readFileSync(path, "utf8")) as SessionBinding;
-    // Another session's file under a colliding sanitised name is not this session's.
-    if (binding.session !== session || binding.provider !== provider) return null;
-    return { ...binding, streak: binding.streak ?? { ...FRESH_STREAK } };
+    const value = JSON.parse(readFileSync(path, "utf8")) as BindingFile;
+    if (typeof value?.provider !== "string" || typeof value.runId !== "string") return null;
+    if ("sessionRef" in value && typeof value.sessionRef === "string") return value;
+    if ("session" in value && typeof value.session === "string") return value;
+    return "cwd" in value && typeof value.cwd === "string" && typeof value.expiresAt === "string" ? value : null;
   } catch {
     return null;
   }
 }
 
-function writeBinding(binding: SessionBinding): void {
-  writeFileAtomic(bindingPath(binding.provider, binding.session), `${JSON.stringify(binding, null, 2)}\n`);
+function matchesSession(value: BindingFile, provider: string, session: string): value is StoredBinding {
+  return value.provider === provider && "sessionRef" in value && value.sessionRef === bindingRef(provider, session);
 }
 
-function bindingFiles(): Array<{ path: string; value: Record<string, unknown> }> {
+/** Different ids can have the same old filename. Check the contents even for cleanup. */
+function legacyBinding(provider: string, session: string) {
+  const path = join(sessionsDirectory(), `${safeName(provider)}-${safeName(session)}.json`);
+  const value = readBindingFile(path);
+  return value?.provider === provider && "session" in value && value.session === session ? { path, value } : null;
+}
+
+function removeLegacyBinding(provider: string, session: string): boolean {
+  const legacy = legacyBinding(provider, session);
+  if (!legacy) return false;
+  rmSync(legacy.path, { force: true });
+  return true;
+}
+
+/** Project only shared fields so the on-disk and in-memory identities stay separate. */
+function bindingFields({ provider, runId, db, actor, boundAt, streak }: SessionBinding | StoredBinding) {
+  return { provider, runId, db, actor, boundAt, streak: streak ?? { ...FRESH_STREAK } };
+}
+
+export function readBinding(provider: string, session: string): SessionBinding | null {
+  const current = readBindingFile(bindingPath(provider, session));
+  if (current && !matchesSession(current, provider, session)) return null;
+  const binding = current ?? legacyBinding(provider, session)?.value;
+  return binding ? { ...bindingFields(binding), session } : null;
+}
+
+function storedBinding(binding: SessionBinding | StoredBinding): StoredBinding {
+  const sessionRef = "sessionRef" in binding ? binding.sessionRef : bindingRef(binding.provider, binding.session);
+  return { ...bindingFields(binding), sessionRef };
+}
+
+function writeBinding(binding: SessionBinding): void {
+  const { provider, session } = binding;
+  writeFileAtomic(bindingPath(provider, session), `${JSON.stringify(storedBinding(binding), null, 2)}\n`);
+  // Migrate only after the atomic replacement succeeds.
+  removeLegacyBinding(provider, session);
+}
+
+interface RunBindingFile {
+  path: string;
+  value: BindingFile;
+  legacyPath?: string;
+}
+
+function bindingFiles(): RunBindingFile[] {
   const dir = sessionsDirectory();
   if (!existsSync(dir)) return [];
-  const files: Array<{ path: string; value: Record<string, unknown> }> = [];
+  const files = new Map<string, RunBindingFile>();
   for (const name of readdirSync(dir)) {
     if (!name.endsWith(".json")) continue;
-    try {
-      files.push({ path: join(dir, name), value: JSON.parse(readFileSync(join(dir, name), "utf8")) as Record<string, unknown> });
-    } catch {
-      /* not a binding */
-    }
+    const path = join(dir, name);
+    const value = readBindingFile(path);
+    if (value) files.set(path, { path, value });
   }
-  return files;
+  // A rebind can be interrupted after the rename. As in readBinding, the new
+  // file owns the session even if the legacy copy still names a different run.
+  for (const [path, { value }] of files) {
+    if (!("session" in value) || "sessionRef" in value || typeof value.session !== "string") continue;
+    const { provider, session } = value;
+    const current = files.get(bindingPath(provider, session));
+    if (!current || !matchesSession(current.value, provider, session)) continue;
+    current.legacyPath = path;
+    files.delete(path);
+  }
+  return [...files.values()];
 }
 
 /** The sessions bound to `runId`, any provider. */
-export function sessionsOfRun(runId: string): SessionBinding[] {
-  return bindingFiles()
-    .map((file) => file.value)
-    .filter((value) => value.runId === runId && typeof value.session === "string") as unknown as SessionBinding[];
+export function sessionsOfRun(runId: string): StoredBinding[] {
+  const sessions: StoredBinding[] = [];
+  for (const { value } of bindingFiles()) {
+    if (value.runId !== runId || "expiresAt" in value) continue;
+    sessions.push(storedBinding(value));
+  }
+  return sessions;
+}
+
+function otherSession(runId: string, provider: string, session?: string): StoredBinding | undefined {
+  const ref = session === undefined ? undefined : bindingRef(provider, session);
+  return sessionsOfRun(runId).find((binding) => binding.provider !== provider || binding.sessionRef !== ref);
 }
 
 /** The unexpired pending bindings for `runId`. */
 function pendingOfRun(runId: string, now = new Date()): PendingBinding[] {
   return bindingFiles()
     .map((file) => file.value)
-    .filter((value) => value.runId === runId && typeof value.session !== "string" && typeof value.expiresAt === "string" && Date.parse(value.expiresAt) > now.getTime()) as unknown as PendingBinding[];
+    .filter((value): value is PendingBinding => value.runId === runId && "expiresAt" in value && Date.parse(value.expiresAt) > now.getTime());
 }
 
 /**
@@ -196,13 +265,13 @@ function pendingOfRun(runId: string, now = new Date()): PendingBinding[] {
  * pending binding made elsewhere waits for one. `except` is the binding being replaced.
  */
 function assertRunFree(run: Run, except: { provider: string; session?: string; pendingFile?: string }): void {
-  const other = sessionsOfRun(run.id).find((binding) => !(binding.provider === except.provider && binding.session === except.session));
+  const other = otherSession(run.id, except.provider, except.session);
   const pending = pendingOfRun(run.id).find((binding) => pendingPath(binding.provider, binding.cwd) !== except.pendingFile);
   if (other === undefined && pending === undefined) return;
-  const holder = other !== undefined ? `${other.provider} session ${other.session}` : `a pending ${pending!.provider} binding in ${pending!.cwd}`;
+  const holder = other !== undefined ? `${other.provider} session ${other.sessionRef}` : `a pending ${pending!.provider} binding in ${pending!.cwd}`;
   throw new StapleError("conflict", `Run ${run.id} is already bound to ${holder}; one run is worked by one session. To move it, first: staple run hook unbind --run ${run.id}`, {
     runId: run.id,
-    boundTo: other !== undefined ? { provider: other.provider, session: other.session } : { provider: pending!.provider, cwd: pending!.cwd },
+    boundTo: other !== undefined ? { provider: other.provider, sessionRef: other.sessionRef } : { provider: pending!.provider, cwd: pending!.cwd },
   });
 }
 
@@ -211,6 +280,8 @@ export function unbindRun(runId: string): number {
   let removed = 0;
   for (const file of bindingFiles()) {
     if (file.value.runId !== runId) continue;
+    // Remove any shadowed copy first so it cannot become active again.
+    if (file.legacyPath) rmSync(file.legacyPath, { force: true });
     rmSync(file.path, { force: true });
     removed += 1;
   }
@@ -227,8 +298,9 @@ export function unbindPending(provider: string, cwd: string): boolean {
 
 /** True when a binding was there to remove. */
 export function unbindSession(provider: string, session: string): boolean {
+  const removedLegacy = removeLegacyBinding(provider, session);
   const path = bindingPath(provider, session);
-  if (!existsSync(path)) return false;
+  if (!existsSync(path)) return removedLegacy;
   rmSync(path, { force: true });
   return true;
 }
@@ -338,13 +410,8 @@ export function claimPending(provider: string, session: string, cwd: string, now
   for (const name of readdirSync(dir)) {
     if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
     const path = join(dir, name);
-    let pending: PendingBinding;
-    try {
-      pending = JSON.parse(readFileSync(path, "utf8")) as PendingBinding;
-    } catch {
-      continue;
-    }
-    if (pending.provider !== provider) continue;
+    const pending = readBindingFile(path);
+    if (pending?.provider !== provider || !("expiresAt" in pending)) continue;
     if (Date.parse(pending.expiresAt) <= now.getTime()) {
       rmSync(path, { force: true });
       continue;
@@ -353,7 +420,7 @@ export function claimPending(provider: string, session: string, cwd: string, now
     // not the one that ran bind in a project).
     if (root !== pending.cwd && !root.startsWith(pending.cwd.endsWith(sep) ? pending.cwd : `${pending.cwd}${sep}`)) continue;
     // A run another session already works is not claimed by a second one.
-    if (sessionsOfRun(pending.runId).some((other) => !(other.provider === provider && other.session === session))) continue;
+    if (otherSession(pending.runId, provider, session)) continue;
     const claimed = `${path}.claimed-${process.pid}`;
     try {
       renameSync(path, claimed);
