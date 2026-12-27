@@ -11,6 +11,7 @@ import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
 import { flowRow, onFlow } from "../core/ticket-flow.js";
 import { allowRound, decideAtStage, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
+import { flowsWaiting, flowTickets, flowTrail } from "../core/flow-tickets.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
 import { primeReviewContext } from "../core/coordination/review-tasks.js";
@@ -7721,6 +7722,33 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         const { store } = handleFor(ws as string | undefined);
         const by = person === true ? { actor: personActor({ actor }), person: { via: "flows" } } : { actor: bodyActor({ actor }) };
         json(res, 200, withRenumberAcknowledged(acknowledgeRenumber === true, () => writeFlows(store, command, by)));
+        return;
+      }
+
+      /**
+       * `GET /api/flow/tickets?flow=&since=`: the tickets on a flow, each with who has to act
+       * next. `since` adds the ones finished from then on (`core/flow-tickets.ts`).
+       */
+      if (url.pathname === "/api/flow/tickets") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        const since = url.searchParams.get("since") ?? undefined;
+        if (since !== undefined && Number.isNaN(Date.parse(since))) throw new StapleError("validation", "since is a date and time.", { field: "since" });
+        json(res, 200, { tickets: flowTickets(store, { flowId: url.searchParams.get("flow") || undefined, ...(since ? { finishedSince: new Date(since).toISOString() } : {}) }) });
+        return;
+      }
+
+      /** `GET /api/flow/trail?ref=`: what happened to a ticket in its flow, and what comes next. `trail` is null on no flow. */
+      if (url.pathname === "/api/flow/trail") {
+        const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
+        json(res, 200, { trail: flowTrail(store, url.searchParams.get("ref")?.trim() ?? "") });
+        return;
+      }
+
+      /** `GET /api/flows/waiting`: how many tickets wait on a person, by workspace and flow. The rail's mark. */
+      if (url.pathname === "/api/flows/waiting") {
+        const wanted = url.searchParams.get("ws") || undefined;
+        const targets = options.hub && !wanted ? allHandles() : [handleFor(wanted)];
+        json(res, 200, { workspaces: targets.map(({ slug, store }) => ({ workspace: slug, flows: flowsWaiting(store) })) });
         return;
       }
 

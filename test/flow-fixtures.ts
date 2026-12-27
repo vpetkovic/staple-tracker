@@ -2,7 +2,7 @@
 import { flowVersions, ticketFlowState } from "../src/core/flow-records.js";
 import { addStageEntry, setTicketFlow } from "../src/core/flow-store.js";
 import { newStage, paletteEntries } from "../src/core/flows/editor-model.js";
-import type { ConditionBlock, Flow, ListItem, Outcome, Stage } from "../src/core/flows/model.js";
+import type { ConditionBlock, Flow, ListItem, Outcome, Stage, StageBlock } from "../src/core/flows/model.js";
 import { sessionStamp, type StampSource } from "../src/core/session-identity.js";
 import type { WorkspaceStore } from "../src/core/store.js";
 import { askedAtEntry, factsOf, flowRow, readableFlow } from "../src/core/ticket-flow.js";
@@ -31,6 +31,20 @@ export const buildAndReview: Flow = {
     stage("person", "approval", { owner: "sam" }, [path("pass", "finished"), path("send_back", "build")]),
     stage("end", "finished", {}, []),
   ],
+};
+
+const ruled = (made: Stage, ...gates: string[]): Stage => ({ ...made, gates: gates.map((kind) => ({ kind, fields: {} })) });
+/** Build, Checks, Review and Approval one after the other, with a way back from each and one out at the round cap. Nobody placed its stages. */
+export const oneLine: Flow = {
+  ...buildAndReview,
+  stages: [
+    buildAndReview.stages[0]!,
+    ruled(stage("agent", "build", { instructions: "Work on the branch." }, [path("pass", "checks", { name: "done" })]), "worklog-current"),
+    ruled(stage("check", "checks", { command: "npm test" }, [path("pass", "review"), path("fail", "build")]), "worklog-current"),
+    ruled(stage("review", "review", {}, [path("pass", "approval"), path("changes", "build"), path("escalate", "approval", { label: "round cap" })]), "worklog-current", "review-recorded"),
+    ruled(stage("person", "approval", { owner: "sam" }, [path("pass", "finished", { name: "approve" }), path("send_back", "build")]), "person-decision"),
+    stage("end", "finished", {}, []),
+  ].map(({ position: _, ...each }) => each as StageBlock),
 };
 
 /** The flow with one stage replaced. */

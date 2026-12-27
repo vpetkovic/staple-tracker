@@ -228,17 +228,20 @@ export interface CapBlock {
  * block is of an earlier state, and so before it. One who settled a contested place on the block has
  * put it back, whatever the other device did meanwhile (`settlePlace`).
  */
-export const capBlock = (store: WorkspaceStore, row: FlowRow): CapBlock | null =>
-  !onFlow(store, row) || store.categoryOf(row.status) !== "blocked" ? null : capBlockIn(ticketFlowState(store.db, row.id)!, stageHistory(store.db, row.id));
+export function capBlock(store: WorkspaceStore, row: FlowRow): CapBlock | null {
+  if (!onFlow(store, row) || store.categoryOf(row.status) !== "blocked") return null;
+  const at = ticketFlowState(store.db, row.id)!;
+  return capBlockIn({ stage: at.flowStage, stateVersion: at.flowStateVersion }, stageHistory(store.db, row.id));
+}
 
-/** {@link capBlock} of a blocked ticket, from its place and its history. */
-export function capBlockIn(at: TicketFlowState, history: readonly StageLine[]): CapBlock | null {
+/** The same, of a blocked ticket whose place and history are read already: a list reads them for all its tickets at once. */
+export function capBlockIn(at: { readonly stage: string | null; readonly stateVersion: number | null }, history: readonly Pick<FlowPayload<"flowStage">, "kind" | "stage" | "toStage" | "stateVersion" | "detail">[]): CapBlock | null {
   const lines = history.filter(({ kind }) => kind !== "refused");
   const last = lines.at(-1);
-  if (!last || last.stateVersion !== at.flowStateVersion) return null;
+  if (!last || last.stateVersion !== at.stateVersion) return null;
   const settled = (line: typeof last) => line.kind === "move" && line.detail?.settled === true;
   const before = settled(last) ? lines.filter((line) => !settled(line)) : [last];
-  const block = before.find((line) => line.kind === "cap" && line.toStage === null && line.stage === at.flowStage && line.stateVersion === before.at(-1)!.stateVersion);
+  const block = before.find((line) => line.kind === "cap" && line.toStage === null && line.stage === at.stage && line.stateVersion === before.at(-1)!.stateVersion);
   return (block?.detail?.cap as CapBlock | undefined) ?? null;
 }
 

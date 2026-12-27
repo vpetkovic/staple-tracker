@@ -53,6 +53,12 @@ export function outcomeName(outcome: OutcomeBlock): string {
   return typeof name === "string" && name.trim() !== "" ? name : outcome.kind;
 }
 
+/** How a path is drawn. One to a cancelled end leaves the flow, whatever it is called. */
+export function outcomeLine(outcome: OutcomeBlock, target: StageBlock | undefined): "forward" | "back" | "exit" {
+  if (target && stageRole(target) === "exit" && !target.unknown && target.fields.resolution === "cancelled") return "exit";
+  return (outcome.unknown ? undefined : flowBlock("outcome", outcome.kind)?.line) ?? "forward";
+}
+
 export function validateFlow(flow: Flow, context: FlowContext): FlowProblem[] {
   if (flow.raw !== undefined) return [{ message: "A newer Staple wrote this flow. It is kept as written and cannot be edited here." }];
   const problems: FlowProblem[] = [];
