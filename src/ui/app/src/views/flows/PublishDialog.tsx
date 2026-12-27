@@ -18,6 +18,8 @@ import { useBackToClose } from "@/lib/back-to-close";
 import { cn } from "@/lib/utils";
 import { AppliesTo, isPlace, takesPlace, type Scope } from "./edit/AppliesTo";
 import { FIELD, HELP, Problem } from "./edit/BlockForm";
+import { countWords, StaleTest } from "./edit/TestResults";
+import { changedSince, type DraftTest } from "./edit/use-draft-test";
 import { ChangeList, changesBetween, StoredDiff } from "./ChangeList";
 import { NOTHING_PICKED, pickOf, planMoves, unplacedOf, type MoveChoice, type Pick, type Picked } from "./publish-moves";
 
@@ -38,10 +40,12 @@ export interface ToPublish {
 
 const CHOICES: readonly { readonly id: MoveChoice; readonly label: string }[] = [{ id: "all", label: "Move all" }, { id: "choose", label: "Choose" }, { id: "none", label: "Move none" }];
 
-export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, offerMove, onClose, onPublished, onChanged }: {
+export function PublishDialog({ workspace, detail, next, test, scope, onScope, kinds, offerMove, onClose, onPublished, onChanged }: {
   workspace: string;
   detail: FlowDetail;
   next: ToPublish;
+  /** What was tested on this computer. */
+  test: DraftTest;
   /** Where it applies from now on, for a flow with no version yet. */
   scope: Scope;
   onScope: (scope: Scope) => void;
@@ -94,6 +98,8 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
   }, [workspace, detail.id, next.proposal, at, asked]);
 
   const changes = useMemo(() => changesBetween(detail.stored, next.stored), [detail.stored, next.stored]);
+  // A proposal is not the draft: only a test of the same text is of it.
+  const tested = test.of(next.stored) ?? (next.proposal === null ? test.last : null);
   const tickets = read?.moves.tickets ?? [];
   const { moves, noVersion, noStage } = planMoves(tickets, choice, picked);
   const version = `v${read?.number ?? (detail.published?.number ?? 0) + 1}`;
@@ -163,7 +169,8 @@ export function PublishDialog({ workspace, detail, next, scope, onScope, kinds, 
               </section>
               <section className="flex flex-col gap-1.5">
                 <h3 className="m-0 text-body font-medium">Last test</h3>
-                <p className="m-0 flex items-center gap-1.5 text-label text-text-tertiary" data-last-test=""><FlaskConical aria-hidden className="size-3.5" />Not tested</p>
+                <p className="m-0 flex items-start gap-1.5 text-label text-text-tertiary" data-last-test=""><FlaskConical aria-hidden className="mt-px size-3.5 shrink-0" />{tested ? countWords(tested.test) : "Not tested"}</p>
+                {tested ? <StaleTest changes={changedSince(tested, next.stored)} /> : null}
               </section>
             </div>
             <section aria-label="Tickets that move" className="relative flex min-w-0 flex-col gap-3 p-5 max-md:border-t md:overflow-y-auto">

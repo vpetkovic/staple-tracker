@@ -28,12 +28,12 @@ const VERB = "relative h-control-md min-h-0 gap-1.5 rounded-lg px-3 text-body po
 /** Its words go before the bar has no room for the flow's name. */
 const WORDS = "@max-[1000px]/top-bar:sr-only";
 
-export function EditVerbs({ editor, onPublish }: { editor: FlowEditor; onPublish: () => void }) {
+export function EditVerbs({ editor, testing, onTest, onPublish }: { editor: FlowEditor; testing: boolean; onTest: () => void; onPublish: () => void }) {
   const { busy, unsaved } = editor;
   return (
     <div className="flex items-center gap-2" data-edit-verbs="">
       <Button variant="ghost" className={cn(VERB, "@max-[1000px]/top-bar:px-2")} disabled={busy} onClick={editor.askDiscard} title="Discard the draft"><Trash2 aria-hidden className="hidden size-4 @max-[1000px]/top-bar:block" /><span className={WORDS}>Discard</span></Button>
-      <Button variant="outline" className={cn(VERB, "@max-[1000px]/top-bar:px-2")} onClick={() => editor.openTab("test")} title="Test the draft"><FlaskConical aria-hidden className="size-4" /><span className={WORDS}>Test draft</span></Button>
+      <Button variant="outline" className={cn(VERB, "@max-[1000px]/top-bar:px-2")} disabled={busy || testing} onClick={onTest} title={unsaved ? "Save the draft and test it" : "Test the draft"}><FlaskConical aria-hidden className="size-4" /><span className={WORDS}>{unsaved ? "Save and test" : "Test draft"}</span></Button>
       <Button variant="outline" className={VERB} disabled={busy || unsaved === 0} aria-keyshortcuts="Meta+S Control+S" onClick={() => void editor.save()}><span>Save<span className="@max-[800px]/top-bar:sr-only"> draft</span></span></Button>
       <PublishButton editor={editor} onPublish={onPublish} className={VERB} />
     </div>

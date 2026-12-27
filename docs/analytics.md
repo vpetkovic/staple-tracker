@@ -221,3 +221,4 @@ less than zero, and the widget says how many were affected.
 - [Budget and estimates](budget-and-estimates.md): estimating tickets, and the Usage view.
 - [Web UI tour](web-ui.md): every other view.
 - [Several repositories](hub.md): one page over every workspace.
+- [Agent flows](flows.md#8-see-where-everything-is): the stages and rounds the *Flows* lens reads.
