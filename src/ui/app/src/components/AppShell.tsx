@@ -85,7 +85,7 @@ import { NavRail } from "@/components/nav/NavRail";
 import { ViewTabBar } from "@/components/nav/ViewTabBar";
 import { useFlowsEditing } from "@/lib/flows-place";
 import { FlowsWorkspaceMenu } from "./nav/FlowsWorkspaceMenu";
-import { WorkspaceSwitcher, WorkspaceTile } from "@/components/nav/WorkspaceSwitcher";
+import { WorkspaceSwitcher } from "@/components/nav/WorkspaceSwitcher";
 import { railKeyAction } from "@/components/nav/nav-model";
 import { useRailMode, type RailMode } from "@/components/nav/rail-mode";
 import { Button } from "@/components/ui/button";
@@ -213,11 +213,10 @@ export function TopBar({
         ) : !crumb ? null : flows && isAllWorkspaces(session) ? (
           <FlowsWorkspaceMenu />
         ) : session.mode === "hub" ? (
-          <WorkspaceSwitcher variant="crumb" tile={flows} />
+          <WorkspaceSwitcher variant="crumb" />
         ) : (
           // One workspace, nothing to switch to: its name, as words, not a menu of one.
-          <span data-scope-name className={cn("truncate text-body text-text-secondary", flows && "flex items-center gap-1.5 font-medium text-foreground")}>
-            {flows ? <WorkspaceTile workspace={currentWorkspace(session)} small /> : null}
+          <span data-scope-name className="truncate text-body text-text-secondary">
             {scopeName(session)}
           </span>
         )}
