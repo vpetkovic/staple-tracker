@@ -323,17 +323,18 @@ describe("the rail under the keyboard", () => {
 });
 
 describe("the rail while the server does not answer", () => {
-  it("keeps Reconnecting in sight above the foot however long the list of projects", async () => {
+  it("keeps Reconnecting in sight above the foot while the rows over it scroll", async () => {
     const { store } = openWorkspace(dbPath);
     const made: string[] = [];
     try {
-      for (let i = 0; i < 32; i++) made.push(store.projects().create({ name: `Long list ${String(i).padStart(2, "0")}` }, "setup").id);
+      for (let i = 0; i < 6; i++) made.push(store.projects().create({ name: `Long list ${String(i).padStart(2, "0")}` }, "setup").id);
     } finally {
       store.db.close();
     }
     try {
-      await withPage({ viewport: { width: 1280, height: 720 } }, async (page) => {
-        await page.locator(`[data-nav-project="${made.at(-1)}"]`).waitFor({ state: "attached" });
+      // Under a finger the rows need more than this window has over the foot.
+      await withPage({ viewport: { width: 1180, height: 700 }, hasTouch: true, isMobile: true }, async (page) => {
+        await page.locator('[data-nav-list-more="view:tree"]').waitFor();
         await page.route("**/api/poll*", (route) => route.abort());
         const status = page.locator('[data-nav-connection="reconnecting"]');
         await status.waitFor({ timeout: 15_000 });
@@ -449,7 +450,7 @@ describe("the rail in a short window", () => {
   it.each([
     ["a phone on its side", LANDSCAPE],
     ["a desk at 200% zoom", { viewport: { width: 960, height: 540 } }],
-    ["a short desk window", { viewport: { width: 1280, height: 440 } }],
+    ["a short desk window", { viewport: { width: 1280, height: 320 } }],
   ] satisfies [string, BrowserContextOptions][])("shows the page you are on, and scrolls head to foot as one column: %s", async (_name, options) => {
     await withPage(options, async (page) => {
       const now = await rail(page);
@@ -555,8 +556,8 @@ describe("the rail in a short window", () => {
     await page.keyboard.press("End");
   };
   it.each([
-    ["the full rail, by a wheel", { viewport: { width: 1280, height: 420 } }, wheel],
-    ["the full rail, by the keyboard", { viewport: { width: 1280, height: 420 } }, endKey],
+    ["the full rail, by a wheel", { viewport: { width: 1280, height: 300 } }, wheel],
+    ["the full rail, by the keyboard", { viewport: { width: 1280, height: 300 } }, endKey],
     ["the narrow rail, by a wheel", { viewport: { width: 960, height: 420 } }, wheel],
     ["the narrow rail, by a finger", LANDSCAPE, swipe],
   ] satisfies [string, BrowserContextOptions, (page: Page) => Promise<void>][])("a list that arrives late does not pull it back from where a person scrolled it: %s", async (_name, options, scroll) => {
@@ -602,9 +603,9 @@ describe("the rail in a short window", () => {
   it("stays where it is when a person opens the live runs by hand, though they push the current row down", async () => {
     await withRuns(3, async () => {
       await withPage({ viewport: { width: 1280, height: 420 } }, async (page) => {
-        await page.locator("[data-nav-list-toggle]").waitFor();
+        await page.locator('[data-nav-list-toggle="view:autopilot"]').waitFor();
         const { scrolled } = await rail(page);
-        await page.locator("[data-nav-list-toggle]").click();
+        await page.locator('[data-nav-list-toggle="view:autopilot"]').click();
         await page.locator("[data-nav-run]").nth(2).waitFor();
         expect(await rail(page)).toMatchObject({ scrolled, current: false });
       }, flows);
@@ -614,7 +615,7 @@ describe("the rail in a short window", () => {
   it("stays where a person scrolled it while the data changes, even when the current line leaves the list", async () => {
     await withRuns(3, async ([first], store) => {
       const at = { stored, search: `&view=autopilot&run=${first!.id}`, ready: (page: Page) => page.locator(`[data-nav-run="${first!.id}"][aria-current="true"]`).waitFor() };
-      await withPage({ viewport: { width: 1280, height: 260 } }, async (page) => {
+      await withPage({ viewport: { width: 1280, height: 190 } }, async (page) => {
         await page.waitForResponse((response) => response.url().includes("/api/poll"));
         await toFoot(page);
         const { scrolled } = await rail(page);

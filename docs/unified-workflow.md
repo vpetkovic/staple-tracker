@@ -69,8 +69,9 @@ as `◇ Now` and the milestone as a bordered signpost chip.
 Turning it on moves nothing in the rail. *Inbox* leads, then the work, which is now
 **Tasks**, **Features** and **Milestones**, then *Autopilot*, *Queue* and *Flows*.
 
-- **Features** lists up to four features with work moving under it, newest activity
-  first, each with its whole title and its percent done, then how many more there are.
+- **Features** lists the features with work moving under it, newest activity first, each
+  with its title and its percent done: up to five lines, the rest behind *more*. The arrow at
+  the end of its row closes the list, and the row then says how many are moving.
   Work is moving when a task under the feature is in progress, in review or checked out,
   or something under it changed in the last seven days. A started feature that has gone
   quiet stays on the Roadmap but leaves the rail. The phone's *More* sheet starts with

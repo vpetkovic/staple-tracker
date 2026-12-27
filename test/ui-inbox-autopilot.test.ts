@@ -510,8 +510,8 @@ describe.skipIf(Boolean(reason))("the Autopilot page", () => {
     try {
       const item = page.locator(`[data-run-item="${active.id}"]`);
       // Several agents work the other live epic: with this one, two lines.
-      await page.locator("[data-nav-list-toggle]").click();
-      const line = page.locator("[data-nav-list] [data-nav-scope]").filter({ hasText: "Changing team" });
+      await page.locator('[data-nav-list-toggle="view:autopilot"]').click();
+      const line = page.locator("[data-nav-scope]").filter({ hasText: "Changing team" });
       const target = async () => new URL((await line.getAttribute("href"))!).searchParams.get("run");
       expect(await target()).toBe(active.id);
       // The first poll establishes the page's baseline before the other worker starts.

@@ -45,18 +45,18 @@ export function LeadSlot({ children, mark = false }: { children?: ReactNode; mar
 
 /** The chevron: 24px in the row's top right corner, 44px under a finger. */
 const TOGGLE_CLASS = cn(
-  "absolute top-1 right-1 flex size-6 items-center justify-center rounded-md text-text-tertiary focus-ring-inset",
+  "absolute top-0.5 right-1 flex size-6 items-center justify-center rounded-md text-text-tertiary focus-ring-inset",
   "transition-colors hover:bg-surface-active hover:text-foreground pointer-coarse:top-0 pointer-coarse:right-0 pointer-coarse:size-11",
 );
 
 /** A menu's row: 36px, 44px under a finger. What leads it (a dot's slot, an icon) is 16px wide on every one. */
-const MENU_ROW_CLASS = "h-9 gap-2.5 text-body [&>:first-child]:size-4 aria-[current]:bg-surface-selected pointer-coarse:h-11";
+const MENU_ROW_CLASS = "h-9 w-full gap-2.5 text-left text-body [&>:first-child]:size-4 aria-[current]:bg-surface-selected pointer-coarse:h-11";
 
 /** What the caller's row is given: whether the list is under it, whether a line in view is the place, and the keys. */
 export interface RailRowState {
   open: boolean;
   childCurrent: boolean;
-  /** Room for the chevron at the row's right end. */
+  /** Room for the chevron and the actions at the row's right end. */
   className: string | undefined;
   onKeyDown: ((event: KeyboardEvent<HTMLElement>) => void) | undefined;
 }
@@ -75,6 +75,8 @@ export interface RailListRowProps<T> {
   /** Said of "n more" while the place is behind it: "with the run that is open". */
   currentWords: string;
   row: (state: RailRowState) => ReactNode;
+  /** A row's own buttons, left of the chevron and before it in the tab order (`ROW_ACTION_CLASS`). */
+  actions?: ReactNode;
   line: (item: T, current: boolean) => ReactNode;
   /** One element, a link or a button: the menu's item is that element. */
   menuItem: (item: T, current: boolean) => ReactElement;
@@ -85,7 +87,7 @@ export interface RailListRowProps<T> {
 /** The parts of a list the focus can be in, as `data-rail-part` on the element. The row and the chevron are not in it. */
 type Part = "line" | "more" | "menu" | "item";
 
-export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isCurrent, currentWords, row, line, menuItem, menuEnd }: RailListRowProps<T>) {
+export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isCurrent, currentWords, row, actions, line, menuItem, menuEnd }: RailListRowProps<T>) {
   const root = useRef<HTMLLIElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const menuBox = useRef<HTMLDivElement>(null);
@@ -156,7 +158,8 @@ export function RailListRow<T>({ id, name, items, keyOf, open, onOpenChange, isC
   return (
     <li ref={root} onFocus={onFocus} onBlur={onBlur}>
       <div className="group/row relative">
-        {row({ open: listed, childCurrent: listed && current, className: has ? "pr-8 pointer-coarse:pr-12" : undefined, onKeyDown: has ? onKeyDown : undefined })}
+        {row({ open: listed, childCurrent: listed && current, className: has ? cn("pr-8", actions ? "pointer-coarse:pr-22" : "pointer-coarse:pr-12") : actions ? "pr-8 pointer-coarse:pr-12" : undefined, onKeyDown: has ? onKeyDown : undefined })}
+        {actions}
         {has ? (
           <button
             type="button"

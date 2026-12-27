@@ -118,7 +118,7 @@ function twoNeedAttention(): void {
 const SINGLE: Partial<StapleSession> = { mode: "workspace", workspaces: [{ slug: "acme-app", prefix: "ACM" }], registryVersion: null };
 
 describe("the Workspaces row", () => {
-  it("is the first row of the rail's foot, four tiles, with the amber dot and how many need attention", () => {
+  it("is the first icon of the rail's foot, four tiles, with the amber dot and how many need attention", () => {
     twoNeedAttention();
     const markup = at(1440, <NavRail mode="full" />);
     const foot = markup.slice(markup.indexOf('data-nav-group="machine"'));
@@ -127,9 +127,9 @@ describe("the Workspaces row", () => {
     const row = /<button[^>]*data-nav-item="view:workspaces"[\s\S]*?<\/button>/.exec(foot)![0];
     expect(row).toContain("lucide-layout-grid");
     expect(row).toMatch(/data-workspaces-attention="2"/);
-    expect(row).toContain("bg-[var(--status-task-todo)]");
-    // Its name carries the mark in words: "Workspaces, 2 need attention".
-    expect(row).toContain('<span class="sr-only">, 2 need attention</span>');
+    expect(row).toMatch(/data-workspaces-attention="2"[^>]*style="background-color:var\(--status-task-todo\)"|style="background-color:var\(--status-task-todo\)"[^>]*data-workspaces-attention/);
+    // Its name carries the mark in words, and so does its tooltip.
+    expect(row).toContain('aria-label="Workspaces, 2 need attention"');
   });
 
   it("wears no mark when nothing needs attention", () => {

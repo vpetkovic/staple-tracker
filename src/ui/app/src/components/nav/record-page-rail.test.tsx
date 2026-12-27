@@ -25,11 +25,11 @@ const STARTED: RailFeatures = {
   more: 0,
 };
 
-const render = (node: ReactElement, over: Partial<StapleSession>) =>
+const render = (node: ReactElement, over: Partial<StapleSession>, started = STARTED) =>
   renderToStaticMarkup(
     <SessionContext.Provider value={fakeSession({ workspaces: [{ slug: "acme", prefix: "APP" }], ws: "acme", labs: ON, ...over })}>
       <AttentionContext value={NO_ATTENTION}>
-        <StartedFeaturesContext value={STARTED}>{node}</StartedFeaturesContext>
+        <StartedFeaturesContext value={started}>{node}</StartedFeaturesContext>
       </AttentionContext>
     </SessionContext.Provider>,
   );
@@ -52,6 +52,15 @@ describe("the rail on a record page, unified workflow on", () => {
     expect(markup).toMatch(/data-nav-item="view:plan"[^>]*data-child-current=""/);
     expect(markup).toMatch(/data-nav-feature="APP-9" aria-current="true"/);
     expect(markup).not.toMatch(/data-nav-feature="APP-12" aria-current/);
+  });
+
+  it('keeps the fill on Features while the open feature is behind "more", which says so', () => {
+    featurePage("APP-6");
+    const features = Array.from({ length: 7 }, (_, i) => ({ workspace: "acme", ref: `APP-${i + 1}`, title: `Feature ${i + 1}`, percent: 10 }));
+    const markup = render(<NavRail mode="full" />, { view: "queue" }, { features, more: 0 });
+    expect(current(markup)).toEqual(["view:plan"]);
+    expect(markup).not.toContain('data-child-current=""');
+    expect(markup).toContain('aria-label="3 more, with the page that is open"');
   });
 
   it("marks Milestones while a milestone's page is open over Tasks", () => {
