@@ -26,7 +26,8 @@ const states = { agreed: "Agreed", pending: "Not agreed yet", revoked: "Revoked"
 export function RelationActions({ detail }: { detail: IssueDetail }) {
   const session = useSession();
   const unified = useUnifiedWorkflow();
-  if (!unified || !labEnabled(session.labs, "coordination", detail.workspace)) return null;
+  // Nothing new may name a voided record, nor may it agree to anything.
+  if (!unified || detail.issue.voided || !labEnabled(session.labs, "coordination", detail.workspace)) return null;
   return <div className="flex flex-wrap gap-2">
     {detail.issue.kind !== "milestone" && detail.issue.kind !== "idea" &&
       <Button variant="outline" size="sm" onClick={() => openRelate({ workspace: detail.workspace, ref: detail.issue.id })}><Plus aria-hidden />Relate</Button>}

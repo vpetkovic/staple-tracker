@@ -88,6 +88,7 @@ import { sharedLine, sharedStatus } from "./core/cloud/shared-status.js";
 import { readConnection } from "./core/cloud/connection.js";
 import { format } from "node:util";
 import { hideDraftIdentifiers, publicOutput } from "./core/plan.js";
+import { voidedCues, voidedLine } from "./core/void-words.js";
 import { parentUnsettledWords, scaffoldedFromWords, sparkedIdeaWords } from "./core/plan-provenance-words.js";
 import { attachHolderSession, sessionStamp } from "./core/session-identity.js";
 import { criteriaMarks, criterionLine, type CriteriaCheck } from "./core/criterion-marks.js";
@@ -629,6 +630,47 @@ function sayRenumberNotices(toStderr: boolean): void {
 
 function agentName(explicit?: string): string {
   return explicit ?? process.env.STAPLE_AGENT ?? process.env.USER ?? "user";
+}
+
+/** `staple doc --revert N | --retract | --restore`: as the agent, or as the person with `--person`. */
+function takeBackDocument(
+  store: WorkspaceStore,
+  ref: string,
+  key: string,
+  values: { revert?: string; retract?: boolean; restore?: boolean; reason?: string; base?: string; person?: boolean; json?: boolean },
+): void {
+  const number = (raw: string, flag: string): number => {
+    if (!/^[1-9]\d*$/.test(raw)) throw new StapleError("validation", `${flag} takes a revision number, got "${raw}".`);
+    return Number(raw);
+  };
+  // Asked before the name: with the experiment off, setting a name first would be for nothing.
+  store.assertLabFlag("retraction");
+  const name = values.person ? configuredHumanName() : null;
+  if (values.person && name === null) {
+    throw new StapleError("validation", '--person records this as yours, so it needs your name: run `staple config set humanName "Your Name"` first.');
+  }
+  const actor = name ?? agentName();
+  const options = {
+    reason: values.reason,
+    baseRevision: values.base === undefined ? undefined : number(values.base, "--base"),
+    ...(name === null ? {} : { person: { via: "cli" } }),
+  };
+  const [result, text] = (() => {
+    if (values.revert !== undefined) {
+      const reverted = store.revertDocument(ref, key, number(values.revert, "--revert"), options, actor);
+      return [reverted, `${reverted.key} @ revision ${reverted.revision}: reverted to revision ${reverted.revertedTo}${reverted.instructions ? " (instructions)" : ""}`] as const;
+    }
+    if (values.retract) {
+      const retracted = store.retractDocument(ref, key, options, actor);
+      return [retracted, `${retracted.key} retracted @ revision ${retracted.revision}. The person can restore it if it still fits this record: staple doc ${ref} ${retracted.key} --restore --person`] as const;
+    }
+    const restored = store.restoreDocument(ref, key, options, actor);
+    return [restored, `${restored.key} @ revision ${restored.revision}: restored from revision ${restored.restoredFrom}${restored.instructions ? " (instructions)" : ""}`] as const;
+  })();
+  const nudge = worklogNudge(store, ref, actor);
+  if (values.json) return outJson({ ...result, ...nudge });
+  console.log(text);
+  printWorklogNudge(nudge);
 }
 
 /**
@@ -1256,6 +1298,11 @@ Workspace
   flow [list|show|versions|diff|moves] ...    the process agents follow on a ticket: every flow,
               one of them, or the one a ticket follows (staple flow --help)
   flow gates <ref>    what a ticket on a flow still needs to leave its stage
+  flow record <ref> <outcome> [-m TEXT] [--person [--allow-round]]
+              what came of the stage it is in, held to its gates; at a stage that
+              waits on a person, their decision
+  flow allow-round <ref> [-m TEXT] --person
+              one more round for a ticket at its flow's cap
   flow duplicate|draft|discard|propose <flow> ...
               write a draft, or propose a version for a person to publish
   flow publish|restore|adopt|dismiss|scope|remove <flow> ... --person
@@ -1318,12 +1365,16 @@ Tasks
               [--kind K]                epic|task|bug|chore|spike (default task),
               or whatever "staple kinds ls" shows for this workspace
               [--estimate <dur>]        record the plan-time estimate AT PLAN TIME
-  ls [--status s1,s2] [--kind k1,k2] [--assignee A] [-q text] [--all] [--mine]
+  ls [--status s1,s2] [--kind k1,k2] [--assignee A] [-q text] [--all] [--mine] [--voided]
               --mine: in a shared workspace, leave out work assigned to another
-              member (yours, unassigned and agents' stay) and say how much it hid
+              member (yours, unassigned and agents' stay) and say how much it hid;
+              --voided: the voided records instead, with who voided each, when and
+              why. Nothing else lists one, --all included; tree, board and inbox
+              take it too
   show <ref> [--comments-before N] [--records-before N]
               context with the newest 20 comments and flow records, or an earlier page of either
-  tree [ref]                            subtask tree
+              [--retracted]             and what was retracted on it: who, when and why
+  tree [ref] [--voided]                 subtask tree
   compare <ref> [<ref> ...]             total labor, estimate coverage and critical path
               of each named issue, side by side, with no tree dump: every planned
               unit once (own estimate over descendants), unplanned units named,
@@ -1349,8 +1400,9 @@ Tasks
               this machine, pace, exhaustion, the work's burn and the
               probability it leaves less than the reserve at the reset;
               staple forecast --help
-  board                                 terminal kanban
-  inbox [--assignee A] [--hub] [--mine] ready vs queued vs blocked (pickup order);
+  board [--voided]                      terminal kanban
+  inbox [--assignee A] [--hub] [--mine] [--voided]
+              ready vs queued vs blocked (pickup order);
               QUEUED is work a HUMAN has to release (see Approval gates below) and
               checkout of it is refused; BLOCKED is work waiting on other WORK;
               --hub = all workspaces; --mine as for ls
@@ -1452,6 +1504,16 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
               top level; a loop, the depth cap, an idea and the tree of a pending
               gate are refused. Both parents re-derive their status; a child made
               to block its parent until done now blocks the new one
+  void <ref> [--reason R --person [--expect FINGERPRINT]]
+              take a ticket, epic or idea that should never have existed, and
+              everything under it, out of what agents read (a mistake; cancel is
+              for work decided against). Without --person: what it would take and
+              what refuses it, nothing written, exit 2. Refused while anything in
+              it is claimed, started, done, gated, on a branch or linked to an
+              external issue or pull request. Labs experiment "retraction"
+  void restore <ref> --person
+              bring it back as it was, with everything voided with it, saying what
+              could not come back
   wait <ref> [--timeout S] [--interval MS]
               block until <ref> is ready (no unresolved blockers) or finished;
               --interval default 500ms, no --timeout means wait forever
@@ -1482,6 +1544,10 @@ Execution attempts (one agent's tenure on one issue; opened and ended by the ver
                                         sync a dependency in the consumer workspace
                                         [--check | --remove | --replace <old-type>]
   comment <ref> <text> [--author A]
+  comment retract <comment-id> --reason R [--person]
+              hide a mistaken comment from what agents read, keeping it in the history:
+              your own, on a ticket you hold; any comment with --person
+  comment restore <comment-id> --person  bring a retracted comment back
 
 Approval gates
   gate check <ref> [--blocks sources-current,verified-current,checkpoints-met]
@@ -1555,13 +1621,15 @@ The plan (in every workspace: the "idea" and "milestone" kinds and the horizons 
 Next, which are milestones, are set up when a workspace is first opened)
   plan show                            the horizons in order with their late and
               not-started counts
-  idea ls [--maturity M] [--horizon H]  ideas with stage, horizon and progress; ideas are
+  idea ls [--maturity M] [--horizon H] [--voided]
+              ideas with stage, horizon and progress; ideas are
               never queued, checked out, picked by next or listed by ls. An idea has
               no ticket number until it is promoted; it has an idea number, I-<PREFIX>-<n>,
               from capture on, kept once promoted. Any <ref> takes it (I-STA-12, I-12),
               the ticket number once promoted, or the id.
               --horizon H (identifier or name) lists what H carries, sub-ideas
-              following a parent on H included, and the dropped ideas on H
+              following a parent on H included, and the dropped ideas on H.
+              --voided: the voided ones instead, with who voided each, when and why
   idea new <title> [--brief T] [--parent REF] [--sparked-by TICKET]
               capture a raw idea (an agent captures raw ideas only): a brainstorm, or a new
               capability nobody planned (--sparked-by names the ticket whose work turned it
@@ -1621,6 +1689,14 @@ Next, which are milestones, are set up when a workspace is first opened)
               parent" and may still be scheduled on any horizon. A parent going back to
               exploring or dropped flags the tickets already scaffolded beneath it, never
               cancels them
+  idea unscaffold <ref> [--reason R --person [--expect FINGERPRINT]]
+              undo a scaffold made by mistake: void every task it made, here and under
+              the sub-ideas scaffolded with it, take back the plan document and
+              acceptance criteria it wrote unless somebody changed them, and make the
+              epic the idea it was, under its idea number. Without --person: what it
+              would take and what refuses it, nothing written, exit 2. Scaffolding
+              again makes fresh tickets under the epic's old number; the voided ones do
+              not come back. Labs experiment "retraction"
   idea convert <ref>                    a ticket that should have been an idea becomes a raw idea
               on the same record: its comments, documents, files and history stay, and its
               ticket number still names it. Its children become its sub-ideas. Refused,
@@ -1717,7 +1793,17 @@ Documents & events
               --instructions makes it an instruction document, delivered to every
               ticket beneath <ref> and to runs that take them; --no-instructions
               stops it being one; neither keeps what the current revision says
-  doc <ref> <key> --revisions           history
+  doc <ref> <key> --revisions           history, a retraction marked
+  doc <ref> <key> --revert N --reason R [--base N] [--person]
+              write revision N forward as the current one, its instruction flag included
+  doc <ref> <key> --retract --reason R [--base N] [--person]
+              take the document out of everything that reads it, instructions too; the
+              history keeps it. An agent reverts or retracts only its own document, on
+              a ticket it holds; --person does it as you (needs humanName)
+  doc <ref> <key> --restore [--reason R] --person
+              bring a retracted document back as it last read, if it still fits the
+              record. In a synced workspace these three may ask for a sync first. They are the
+              Labs experiment retraction (exit 22 while it is off)
   instructions <ref> [--run <id>]       the instructions that apply to a ticket, nearest
               first: its own, its parents', its milestone's, then the run's
   events [--since N]                    workspace event log (blockers_resolved, ...)
@@ -2062,6 +2148,7 @@ async function main() {
           q: { type: "string", short: "q" },
           all: { type: "boolean" },
           mine: { type: "boolean" },
+          voided: { type: "boolean" },
         },
       });
       const { store } = getStore(values);
@@ -2076,6 +2163,7 @@ async function main() {
         assignee: values.assignee,
         q: values.q,
         includeResolved: values.all,
+        voided: values.voided,
       });
       const { mine: issues, hidden } = mineLens ? splitMine(mineLens, listed) : { mine: listed, hidden: [] };
       // One batched query per fact for the whole list, never one per row.
@@ -2099,7 +2187,8 @@ async function main() {
       }
       const shared = sharedLineOf(store);
       if (shared !== null) console.log(shared);
-      if (issues.length === 0) console.log("(no issues)");
+      if (issues.length === 0) console.log(values.voided ? "(nothing is voided)" : "(no issues)");
+      const cues = voidedCues(store, issues);
       for (const issue of issues) {
         const claim = claims.get(issue.id);
         console.log(
@@ -2107,7 +2196,7 @@ async function main() {
             issue,
             (claim
               ? ` · held ${formatAgo(claim.heldSeconds)} · silent ${formatAgo(claim.idleSeconds)}`
-              : "") + gateCue(gates.get(issue.id) ?? null, queued.get(issue.id) ?? null),
+              : "") + gateCue(gates.get(issue.id) ?? null, queued.get(issue.id) ?? null) + (cues.get(issue.id) ?? ""),
           ),
         );
       }
@@ -2118,7 +2207,7 @@ async function main() {
     case "show": {
       const { values, positionals } = parseArgs({
         args: rest, allowPositionals: true,
-        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, "records-before": { type: "string" } },
+        options: { ...common, run: { type: "string" }, "comments-before": { type: "string" }, "records-before": { type: "string" }, retracted: { type: "boolean" } },
       });
       const ref = requireRef(positionals[0], "show");
       const before = (flag: "comments-before" | "records-before"): number | undefined => {
@@ -2138,6 +2227,8 @@ async function main() {
         recordsBefore,
       });
       const dependencies = store.agentContextCoordination(ctx.issue);
+      // Only when asked: what was taken out of the context is not part of it.
+      const retracted = values.retracted ? store.retractedOutput(ctx.issue.id) : null;
       if (values.json) {
         // Mirrors MCP get_task: claim, the gate pair and the timing pair ride
         // alongside the context, from the same store expressions get_task
@@ -2174,6 +2265,7 @@ async function main() {
           planSummary: store.planSummary(ctx.issue.id),
           // A parent's pull requests and every descendant's, as get_task carries them; absent on a leaf.
           ...subtreePullRequestsField(store, ctx.issue.id),
+          ...(retracted ? { retracted } : {}),
         });
         break;
       }
@@ -2189,6 +2281,8 @@ async function main() {
         // And a converted idea's kept ticket number beside its idea number.
         (i.ticketNumber !== undefined ? ` · was ${i.ticketNumber}` : "");
       console.log(`${kindGlyph(i.kind)} ${i.identifier}${kept} · ${i.title}`);
+      const voided = voidedLine(store, i);
+      if (voided !== null) console.log(voided);
       if (i.paths?.length) console.log("paths " + i.paths.join(", "));
       // `kind` is unconditional here — unlike `line()`, which suppresses the
       // default. This is the detail surface: "it is a task" is a fact somebody
@@ -2395,9 +2489,15 @@ async function main() {
         const page = ctx.commentPage;
         console.log(page ? `\ncomments ${page.before + 1}–${page.before + ctx.comments.length} of ${page.total}:` : "\ncomments:");
         if (page?.before) console.log(`  Older comments: rerun with --comments-before ${page.before}`);
+        // The id is what `staple comment retract` takes, so it is worth its width only while that works.
+        const ids = store.labFlagState("retraction").effective;
         for (const c of ctx.comments) {
-          console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType}): ${c.body}`);
+          console.log(`  [${c.createdAt.slice(0, 16)}] ${c.author} (${c.authorType})${ids ? ` ${c.id}` : ""}: ${c.body}`);
         }
+      }
+      if (retracted) {
+        const { printRetracted } = await import("./commands/comment-retraction.js");
+        printRetracted(retracted);
       }
       break;
     }
@@ -2935,6 +3035,12 @@ async function main() {
       break;
     }
 
+    case "void": {
+      const { runVoidCommand } = await import("./commands/void.js");
+      runVoidCommand(rest);
+      break;
+    }
+
     case "wait": {
       const { values, positionals } = parseArgs({
         args: rest,
@@ -3286,9 +3392,17 @@ async function main() {
       const { values, positionals } = parseArgs({
         args: rest,
         allowPositionals: true,
-        options: { ...common, author: { type: "string" } },
+        options: { ...common, author: { type: "string" }, reason: { type: "string" }, person: { type: "boolean" } },
       });
       const [rawRef, ...body] = positionals;
+      if (rawRef === "retract" || rawRef === "restore") {
+        const { runCommentRetraction } = await import("./commands/comment-retraction.js");
+        runCommentRetraction(rawRef, body, values, agentName(values.author), () => getStore(values).store);
+        break;
+      }
+      if (values.reason !== undefined || values.person) {
+        throw new StapleError("validation", "--reason and --person go with staple comment retract or staple comment restore.");
+      }
       const ref = requireRef(rawRef, "comment");
       const { store } = getStore(values);
       const comment = store.addComment(ref, body.join(" "), agentName(values.author), "user");
@@ -3304,26 +3418,30 @@ async function main() {
     }
 
     case "tree": {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: common });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { ...common, voided: { type: "boolean" } } });
       const { store } = getStore(values);
+      const tree = store.tree(positionals[0], { voided: values.voided });
       if (values.json) {
-        outJson(store.tree(positionals[0]));
+        outJson(tree);
         break;
       }
+      const flat = (nodes: ReturnType<WorkspaceStore["tree"]>): Issue[] => nodes.flatMap((node) => [node.issue, ...flat(node.children as never)]);
+      const cues = voidedCues(store, flat(tree));
       const print = (nodes: ReturnType<WorkspaceStore["tree"]>, indent: string) => {
         for (const node of nodes) {
-          console.log(`${indent}${kindLine(node.issue)}`);
+          console.log(`${indent}${kindLine(node.issue, cues.get(node.issue.id) ?? "")}`);
           print(node.children as never, `${indent}  `);
         }
       };
-      print(store.tree(positionals[0]), "");
+      print(tree, "");
+      if (values.voided && cues.size === 0) console.log("(nothing is voided)");
       break;
     }
 
     case "board": {
-      const { values } = parseArgs({ args: rest, options: common });
+      const { values } = parseArgs({ args: rest, options: { ...common, voided: { type: "boolean" } } });
       const { store } = getStore(values);
-      const issues = store.listIssues({ includeResolved: true });
+      const issues = store.listIssues({ includeResolved: true, voided: values.voided });
       // Columns are the CONFIGURED statuses in configured order (STA-140). For a
       // default workspace that is the ISSUE_STATUSES order this used to hardcode.
       const columns = store.getStatuses();
@@ -3336,14 +3454,17 @@ async function main() {
         );
         break;
       }
+      const cues = voidedCues(store, issues);
+      if (values.voided && issues.length === 0) console.log("(nothing is voided)");
       for (const { id: status, category } of columns) {
         const column = issues.filter((i) => i.status === status);
+        if (column.length === 0 && values.voided) continue;
         // An empty RESOLVED column is noise on a terminal board; every other
         // empty column is information ("nothing is in review").
         if (column.length === 0 && (category === "done" || category === "cancelled")) continue;
         console.log(`\n${statusGlyph(status)} ${status.toUpperCase()} (${column.length})`);
         for (const issue of column.slice(0, 15)) {
-          console.log(`   ${issue.identifier.padEnd(9)} ${issue.title}${issue.assignee ? ` @${issue.assignee}` : ""}`);
+          console.log(`   ${issue.identifier.padEnd(9)} ${issue.title}${issue.assignee ? ` @${issue.assignee}` : ""}${cues.get(issue.id) ?? ""}`);
         }
         if (column.length > 15) console.log(`   … ${column.length - 15} more`);
       }
@@ -3353,8 +3474,11 @@ async function main() {
     case "inbox": {
       const { values } = parseArgs({
         args: rest,
-        options: { ...common, assignee: { type: "string" }, hub: { type: "boolean" }, mine: { type: "boolean" } },
+        options: { ...common, assignee: { type: "string" }, hub: { type: "boolean" }, mine: { type: "boolean" }, voided: { type: "boolean" } },
       });
+      if (values.hub && values.voided) {
+        throw new StapleError("validation", "--voided reads one workspace; it does not combine with --hub.");
+      }
       if (values.hub && values.mine) {
         throw new StapleError("validation", "--mine reads one workspace's member list; it does not combine with --hub.");
       }
@@ -3377,6 +3501,20 @@ async function main() {
       }
       const { store } = getStore(values);
       const mineLens = values.mine === true ? requireMineLens(store.members()) : null;
+      // Nothing voided is ever ready, queued or blocked: this is what would have been in here.
+      if (values.voided) {
+        const listed = store.listIssues({ voided: true, assignee: values.assignee });
+        const issues = mineLens ? splitMine(mineLens, listed).mine : listed;
+        if (values.json) {
+          outJson({ voided: issues });
+          break;
+        }
+        const cues = voidedCues(store, issues);
+        console.log("VOIDED (nobody works on these):");
+        for (const issue of issues) console.log(`  ${line(issue, cues.get(issue.id) ?? "")}`);
+        if (issues.length === 0) console.log("  (nothing is voided)");
+        break;
+      }
       const full = store.inbox(values.assignee);
       // `--mine` partitions each bucket the same way; the counts of what it left out are
       // said once, after the list, so nobody mistakes a filtered inbox for an empty one.
@@ -3638,6 +3776,11 @@ async function main() {
           revisions: { type: "boolean" },
           instructions: { type: "boolean" },
           "no-instructions": { type: "boolean" },
+          revert: { type: "string" },
+          retract: { type: "boolean" },
+          restore: { type: "boolean" },
+          reason: { type: "string" },
+          person: { type: "boolean" },
         },
       });
       const ref = requireRef(positionals[0], "doc");
@@ -3650,13 +3793,24 @@ async function main() {
       if ((values.instructions === true || values["no-instructions"] === true) && values.put === undefined) {
         throw new StapleError("validation", "--instructions and --no-instructions set the flag on a new revision: pass them with --put <file|->.");
       }
+      const takesBack = [values.revert !== undefined && "--revert", values.retract && "--retract", values.restore && "--restore"].filter((flag) => typeof flag === "string");
+      if (takesBack.length === 0 && (values.reason !== undefined || values.person)) {
+        throw new StapleError("validation", "--reason and --person go with --revert N, --retract or --restore.");
+      }
+      if (takesBack.length > 0) {
+        if (takesBack.length > 1 || values.put !== undefined || values.revisions) {
+          throw new StapleError("validation", "Pass one of --put, --revisions, --revert, --retract and --restore.");
+        }
+        takeBackDocument(store, ref, key, values);
+        break;
+      }
       if (values.revisions) {
         if (values.json) {
           outJson(store.listDocumentRevisions(ref, key));
           break;
         }
         for (const rev of store.listDocumentRevisions(ref, key)) {
-          console.log(`r${rev.revision}  ${rev.createdAt.slice(0, 16)}  ${rev.author ?? "?"}  ${rev.changeSummary ?? ""}`);
+          console.log(`r${rev.revision}  ${rev.createdAt.slice(0, 16)}  ${rev.author ?? "?"}  ${rev.retracted ? "[retracted] " : ""}${rev.changeSummary ?? ""}`);
         }
         break;
       }
@@ -3834,10 +3988,10 @@ async function main() {
           }
         } else if (sub === "links") {
           if (jsonMode) {
-            outJson(hub.listCrossLinks());
+            outJson(hub.shownCrossLinks());
             break;
           }
-          for (const link of hub.listCrossLinks()) {
+          for (const link of hub.shownCrossLinks()) {
             console.log(`${link.blockerIdentifier} blocks ${link.blockedIdentifier}  (${link.blockerWs} → ${link.blockedWs})`);
           }
         } else if (sub === "events") {
@@ -4162,11 +4316,6 @@ async function main() {
      * stage it is in (src/commands/flow-outcome.ts).
      */
     case "flow": {
-      const { isFlowRecordVerb, runFlowRecordCommand } = await import("./commands/flow-records.js");
-      const [verb = "", ...args] = rest;
-      if (isFlowRecordVerb(verb) && !asksForHelp(args)) return runFlowRecordCommand(verb, args);
-      const { isFlowOutcomeVerb, runFlowOutcomeCommand } = await import("./commands/flow-outcome.js");
-      if (isFlowOutcomeVerb(verb) && !asksForHelp(args)) return runFlowOutcomeCommand(verb, args);
       const { runFlowCommand } = await import("./commands/flow.js");
       await runFlowCommand(rest);
       break;

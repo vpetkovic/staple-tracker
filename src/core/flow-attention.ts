@@ -90,7 +90,7 @@ export interface ProposalAttention extends FlowAttention {
 /** The open tickets that wait on a person at their stage, by id. One whose version is not here cannot say so, and is listed by its status. */
 export function stagesReached(store: WorkspaceStore): Map<string, StageAttention> {
   const rows = (stmt(store.db, "SELECT * FROM issues WHERE flow_id IS NOT NULL AND status IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid")
-    .all(JSON.stringify(store.openStatusOrder())) as unknown as OpenRow[]).filter(onFlow);
+    .all(JSON.stringify(store.openStatusOrder())) as unknown as OpenRow[]).filter((row) => onFlow(store, row));
   if (rows.length === 0) return new Map();
   const versions = stageReads(store, rows);
   const stageOf = (row: OpenRow) => versions.flow(row.flow_id, row.flow_version_id)?.stages.find(({ id }) => id === row.flow_stage);

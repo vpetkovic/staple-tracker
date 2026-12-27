@@ -7,6 +7,7 @@ import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { milestoneReferences } from "../src/core/cloud/coordination.js";
 import { readStoredRepositoryId, repositoryManifestPath, workspaceIdentityDir, writeStoredRepositoryId } from "../src/core/repo-identity.js";
 import type { WorkspaceStore } from "../src/core/store.js";
+import { referenceCandidate } from "../src/core/workspace-tickets.js";
 import { Hub } from "../src/core/hub.js";
 import { FakeSyncServer } from "./fixtures/fake-sync-server.js";
 import { Fleet } from "./fixtures/sync-machines.js";
@@ -313,4 +314,36 @@ it("inherits instructions only from the home milestone even when another milesto
   a.store.setSetting("labs.coordination", true, "sam", person);
   ms.addMember(goal, ticket.id, { reference: true }, "sam");
   expect(a.store.instructions(ticket.id).map(rule => rule.body)).toEqual(["Home policy"]);
+});
+
+it("drops a ticket its own workspace voided, and refuses to tie anything new to it", () => {
+  const { a, goal, item, ms } = setup();
+  a.store.setSetting("labs.coordination", true, "sam", person);
+  const kept = other.createIssue({ title: "Kept" });
+  for (const ref of [item.identifier, kept.identifier]) ms.addMember(goal, ref, {}, "sam");
+  const checkpoint = () => ms.criteriaCheck(goal).criteria[0]!;
+  a.store.updateIssue(goal, { acceptanceCriteria: ["Published"] }, "sam");
+  ms.markCriterion(goal, 1, { verdict: "met", evidence: [item.identifier] }, "sam");
+  expect(checkpoint().evidence).toMatchObject([{ status: "in_progress" }]);
+  expect(referenceCandidate(a.store, item.identifier)?.issue.id).toBe(item.id);
+  const waits = a.store.createIssue({ title: "Waits" });
+  a.store.db.prepare(`INSERT INTO foreign_relations (id, local_issue_id, other_repository_id, other_issue_id, other_identifier, type, created_by, created_at)
+    VALUES ('edge', ?, ?, ?, ?, 'blocks', 'sam', '2026-11-01T00:00:00.000Z')`).run(waits.id, readStoredRepositoryId(other.db), item.id, item.identifier);
+  const blocking = () => (a.store.crossBlockers().get(waits.identifier) ?? []).map((row) => row.identifier);
+  expect(blocking()).toEqual([item.identifier]);
+  // As its own workspace leaves it. That void could not reach the reference here.
+  other.db.prepare("UPDATE issues SET status = 'cancelled', checkout_agent = NULL, voided_at = '2026-12-01T00:00:00.000Z', void_root = id WHERE id = ?").run(item.id);
+
+  const view = ms.get(goal);
+  expect(view.references?.map((row) => row.identifier)).toEqual([kept.identifier]);
+  expect(view.streams?.flatMap((stream) => stream.members)).toEqual([kept.identifier]);
+  expect(checkpoint().evidence).toMatchObject([{ status: null, holds: false }]);
+  expect(milestoneReferences(a.store.db, goal)).toHaveLength(2);
+  expect(referenceCandidate(a.store, item.identifier)).toBeNull();
+  expect(blocking()).toEqual([]);
+  const second = release(a.store, "Second");
+  expect(() => ms.addMember(second, item.identifier, {}, "sam")).toThrow(/was voided in fds/);
+  // The leftover is still there to take away.
+  ms.removeMember(goal, item.id, { reference: true }, "sam");
+  expect(milestoneReferences(a.store.db, goal)).toHaveLength(1);
 });

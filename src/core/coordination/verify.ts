@@ -261,7 +261,7 @@ function closeSourceReviews(consumer: WorkspaceStore, consumerIssueId: string, s
   const done = consumer.primaryStatusFor("done");
   for (const row of open) {
     // One on a flow is finished by its outcomes, with this answer to show for it.
-    const closes = !onFlow(flowRow(consumer.db, row.id));
+    const closes = !onFlow(consumer, flowRow(consumer.db, row.id));
     consumer.addComment(row.id, `${words} for ${verdict.sourceIdentifier}${at ? ` at ${at}` : ""} by ${verdict.actor}.${closes ? " Closing this review." : ""}`, actor, "system");
     if (closes) consumer.updateIssue(row.id, { status: done }, actor);
   }

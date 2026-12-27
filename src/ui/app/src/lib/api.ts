@@ -137,7 +137,7 @@ import type {
 } from "./types";
 // Type-only, so the cycle with lib/settings.ts (which imports `getSettings`) is erased.
 import type { SettingExpectOp, SettingOp, WorkspaceSettingsEnvelope } from "./settings";
-import type { LabsReport, LabsWrite } from "./types";
+import type { LabsReport, LabsWrite, UnscaffoldPreview, VoidPreview } from "./types";
 import type {
   ComputerPolicyAnswer,
   ComputerPolicyInput,
@@ -855,7 +855,8 @@ export const restoreHubRegistry = (backup: Pick<RemoteBackup, "backupId" | "epoc
 export const adoptHubRegistry = (digest?: string) =>
   hubWrite<HubAdoptResult>("/api/hub/registry/adopt", digest ? { apply: true, digest } : {});
 
-export const getIssues = (params: { ws?: string; assignee?: string } = {}, signal?: AbortSignal) =>
+/** The page's rows; with `voided`, the voided tickets instead of the rest. */
+export const getIssues = (params: { ws?: string; assignee?: string; voided?: "1" } = {}, signal?: AbortSignal) =>
   request<IssueRow[]>(`/api/issues${qs(params)}`, signal ? { signal } : undefined);
 
 /** The toolbar search, answered by the store's `q` match (the one `staple ls -q` uses): ids only. */
@@ -1237,6 +1238,23 @@ export const getRetractableActions = () => request<{ actions: RetractableActionI
 /** Withdraw a recorded action, e.g. `{ kind: "source_verdict", input: { source, consumer, supersedes, reason } }`. */
 export const retractActionApi = (body: { ws?: string; kind: string; input: Record<string, unknown>; actor?: string }) =>
   postJson<unknown>("/api/retract", body);
+
+/** What voiding a record would take, and every reason it is refused. Writes nothing. */
+export const previewVoid = (body: { ws: string; ref: string }) => postJson<VoidPreview>("/api/void/preview", body);
+
+/** Void a record that should never have existed, with everything under it, as the preview `expect` names showed it. */
+export const voidRecord = (body: { ws: string; ref: string; reason: string; expect: string; actor?: string }) =>
+  postJson<{ warnings: string[] }>("/api/void", body);
+
+/** Bring a voided record back with everything voided with it; `notes` is what could not come back. */
+export const restoreVoided = (body: { ws: string; ref: string; actor?: string }) => postJson<{ notes: string[] }>("/api/void/restore", body);
+
+/** What undoing a scaffold would take, what it leaves, and every reason it is refused. Writes nothing. */
+export const previewUnscaffold = (body: { ws: string; ref: string }) => postJson<UnscaffoldPreview>("/api/unscaffold/preview", body);
+
+/** Undo a scaffold made by mistake, as the preview `expect` names showed it. */
+export const unscaffold = (body: { ws: string; ref: string; reason: string; expect: string; actor?: string }) =>
+  postJson<{ warnings: string[] }>("/api/unscaffold", body);
 
 /** Raise a manual source's revision by hand, with a note (`staple source bump`). */
 export const bumpSource = (target: { ws: string; ref: string; message: string; actor?: string }) =>
@@ -1690,10 +1708,11 @@ export const startLinkJoin = (target: { link: string; consent: ConsentTicket }) 
 
 // ---------- the plan layer (design/plan.md) ----------
 
-export const getPlan = (params: { ws?: string } = {}) => request<PlanData>(`/api/plan${qs(params)}`);
+/** One workspace's plan; with `voided`, its ideas are the voided ones instead of the rest. */
+export const getPlan = (params: { ws?: string; voided?: "1" } = {}) => request<PlanData>(`/api/plan${qs(params)}`);
 
 /** Every workspace's plan, a section each. Answered while the unified workflow is on. */
-export const getAllWorkspacesPlan = () => request<AllWorkspacesPlanData>(`/api/plan${qs({ scope: "all" })}`);
+export const getAllWorkspacesPlan = (params: { voided?: "1" } = {}) => request<AllWorkspacesPlanData>(`/api/plan${qs({ scope: "all", ...params })}`);
 
 /** The rail's started features: one workspace's, or with `scope: "all"` every workspace's. Answered while the unified workflow is on. */
 export const getStartedFeatures = (params: { ws?: string; scope?: "all" } = {}) =>

@@ -1,5 +1,5 @@
 /**
- * Agent flows across devices (`design/sync.md`, "Flows"; protocol 7): the five entities and a
+ * Agent flows across devices (`design/sync.md`, "Flows"; protocol 7): the six entities and a
  * ticket's place in its flow, through the client applier, the service's fold and the tail fold.
  */
 import { randomUUID } from "node:crypto";
@@ -8,6 +8,7 @@ import { applyToDatabase, operationToInput } from "../src/core/cloud/apply.js";
 import { createBackup, restoreFromBackup, setBackupConsent } from "../src/core/cloud/backup.js";
 import { listConflicts, resolveConflict } from "../src/core/cloud/conflicts.js";
 import { countQuarantined, readQuarantine } from "../src/core/cloud/quarantine.js";
+import { minProtocolFor } from "../src/core/cloud/protocol.js";
 import { foldOperations } from "../src/core/cloud/tail-fold.js";
 import type { RemoteOperation, SnapshotEntity } from "../src/core/cloud/wire.js";
 import {
@@ -684,6 +685,124 @@ describe("a contested place and the status that goes with it", () => {
     await expectPair(["build", "todo"]);
   }, 60_000);
 
+  for (const order of orders) {
+    it(`keeps a status set on the way when the two devices end at one place (${order[0]} first)`, async () => {
+      // Only A changed the status: there is nothing to ask, and nothing may be lost.
+      const agreed = await race(async (a, b, id) => {
+        outcome(b, id, "build", 2, "in_progress");
+        outcome(a, id, "approval", 1, "in_review");
+        await tick();
+        const held = ticketFlowState(a.db, id)!;
+        a.use();
+        setTicketFlow(a.store, id, { ...held, flowStage: "build", flowRound: 2 }, held.flowStateVersion, "a");
+      });
+      await agreed.land(order);
+      await agreed.expectPair(["build", "in_review"]);
+      const moved = agreed.b.db.prepare("SELECT json_extract(payload, '$.to') AS status, created_at AS at FROM events WHERE kind = 'status_changed' AND issue_id = ? ORDER BY seq DESC LIMIT 1").get(agreed.ticket.id);
+      expect(moved).toMatchObject({ status: "in_review" });
+      fleet!.close();
+
+      // Both did: that is a question, on both, and either answer reaches both.
+      for (const choice of ["in_review", "blocked"]) {
+        const { a, b, ticket, land, expectPair } = await race(async (a, b, id) => {
+          outcome(b, id, "build", 2, "blocked");
+          outcome(a, id, "approval", 1, "in_review");
+          await tick();
+          const held = ticketFlowState(a.db, id)!;
+          a.use();
+          setTicketFlow(a.store, id, { ...held, flowStage: "build", flowRound: 2 }, held.flowStateVersion, "a");
+        });
+        await land(order);
+        for (const machine of [a, b]) {
+          expect(listConflicts(machine.db).map(({ field }) => field).filter((field) => field === "flow" || field === "status"), machine.label).toEqual(["status"]);
+        }
+        a.use();
+        const [open] = listConflicts(a.db).filter(({ field }) => field === "status");
+        resolveConflict(a.db, { id: open!.id, choice: open!.localValue === choice ? "local" : "remote", actor: "sam", person: { via: "cli" } });
+        await land(order);
+        await expectPair(["build", choice]);
+        expect(pairOn(b, ticket.id)).toEqual(["build", choice]);
+        fleet!.close();
+      }
+    }, 60_000);
+
+    it(`keeps the last status set on the way, wherever on the way it was set (${order[0]} first)`, async () => {
+      const move = (machine: Machine, id: string, stage: string, round: number) => {
+        machine.use();
+        const held = ticketFlowState(machine.db, id)!;
+        setTicketFlow(machine.store, id, { ...held, flowStage: stage, flowRound: round }, held.flowStateVersion, machine.label);
+      };
+      const ways: ReadonlyArray<readonly [status: string, walk: (a: Machine, id: string) => void]> = [
+        // Another place in between, with no status of its own.
+        ["in_review", (a, id) => { outcome(a, id, "approval", 1, "in_review"); move(a, id, "finished", 1); move(a, id, "build", 2); }],
+        // A status set between two moves.
+        ["todo", (a, id) => { outcome(a, id, "approval", 1, "in_review"); setStatus(a, id, "todo"); move(a, id, "build", 2); }],
+        // The last move brings its own, and the one before it is over.
+        ["todo", (a, id) => { outcome(a, id, "approval", 1, "in_review"); outcome(a, id, "build", 2, "todo"); }],
+      ];
+      for (const [status, walk] of ways) {
+        const { b, ticket, land, expectPair } = await race(async (a, b, id) => { outcome(b, id, "build", 2, "in_progress"); await tick(); walk(a, id); });
+        await land(order);
+        await expectPair(["build", status]);
+        const landed = b.db.prepare("SELECT json_extract(payload, '$.to') AS status FROM events WHERE kind = 'status_changed' AND issue_id = ? AND json_extract(payload, '$.deviceId') IS NOT NULL ORDER BY seq").all(ticket.id) as Array<{ status: string }>;
+        expect(landed.map((event) => event.status).slice(-1)).toEqual([status]);
+        // A status that was already over is never written, nor asked about.
+        if (status === "todo") expect(landed.map((event) => event.status)).not.toContain("in_review");
+        fleet!.close();
+      }
+    }, 60_000);
+
+    it(`does not bring back a withheld status over one set since (${order[0]} first)`, async () => {
+      const { a, b, ticket, land } = await race(async (a, b, id) => { outcome(b, id, "build", 2, "in_progress"); await tick(); outcome(a, id, "approval", 1, "in_review"); });
+      await land(order);
+      const c = fleet!.machine("c");
+      await c.sync();
+      setStatus(c, ticket.id, "todo");
+      await sync(c, a, b);
+      expect(pairOn(b, ticket.id)).toEqual(["build", "todo"]);
+      a.use();
+      const held = ticketFlowState(a.db, ticket.id)!;
+      setTicketFlow(a.store, ticket.id, { ...held, flowStage: "build", flowRound: 2 }, held.flowStateVersion, "a");
+      await sync(a, b, c);
+      expect([a, b, c].map((machine) => pairOn(machine, ticket.id))).toEqual([["build", "todo"], ["build", "todo"], ["build", "todo"]]);
+      expect(listConflicts(b.db).filter(({ field }) => field === "flow" || field === "status")).toEqual([]);
+    }, 60_000);
+
+    it(`leaves a voided ticket cancelled, whichever place is chosen (${order[0]} first)`, async () => {
+      for (const side of ["a", "b"] as const) {
+        const { a, b, ticket, land, decide } = await race(async (a, b, id) => {
+          outcome(a, id, "approval", 1, "in_review");
+          outcome(b, id, "build", 2, "blocked");
+          await tick();
+          // As a void is written: the mark, and the status that goes with it, in one mutation.
+          b.use();
+          b.store.journaled(() => {
+            const at = b.store.journal.mutationAt();
+            b.db.prepare("UPDATE issues SET status = 'cancelled', status_version = status_version + 1, cancelled_at = ?, updated_at = ?, voided_at = ?, voided_by = 'sam', void_reason = 'mistake', void_root = id WHERE id = ?")
+              .run(at, at, at, id);
+          });
+        });
+        await land(order);
+        decide("a", side);
+        await land(order);
+        // Where the void's status was contested, that is a question of its own, and stays one.
+        for (const machine of [a, b]) {
+          machine.use();
+          for (const { id, localValue } of listConflicts(machine.db).filter(({ field }) => field === "status")) {
+            resolveConflict(machine.db, { id, choice: localValue === "cancelled" ? "local" : "remote", actor: "sam", person: { via: "cli" } });
+            await land(order);
+          }
+        }
+        const fresh = await expectConverged(a, b);
+        for (const machine of [a, b, fresh]) {
+          expect(pairOn(machine, ticket.id), `${machine.label}, for ${side}`).toEqual([side === "a" ? "approval" : "build", "cancelled"]);
+          expect(machine.db.prepare("SELECT voided_by FROM issues WHERE id = ?").get(ticket.id)).toEqual({ voided_by: "sam" });
+        }
+        fleet!.close();
+      }
+    }, 60_000);
+  }
+
   it("settles the end of the work that those two moves made, and no other end", async () => {
     const { a, b, land, decide } = await race(async (a, b, ticket) => {
       setStatus(b, ticket, "blocked"); // ends the work on its own
@@ -904,6 +1023,10 @@ describe("joining and restoring", () => {
 });
 
 describe("an older protocol", () => {
+  it("admits none of the flow entities, by the one table the client and the service share", () => {
+    for (const entity of FLOW_ENTITIES) expect(minProtocolFor(entity), entity).toBe(7);
+  });
+
   const read = (server: FakeSyncServer, repo: string, token: string, path: string, protocol: number) =>
     server.fetch(`${ENDPOINT}/v1/repos/${repo}${path}`, { headers: { authorization: `Bearer ${token}`, "staple-protocol": String(protocol) } });
 
@@ -927,15 +1050,48 @@ describe("an older protocol", () => {
     }
   }, 60_000);
 
-  it("never sends this build's operations to a Worker that tops out at protocol 6", async () => {
+  /** A protocol-6 service with master's fold: what a workspace meets before its service is updated. */
+  function behindService() {
     const repo = randomUUID();
-    fleet = new Fleet(new FakeSyncServer({ repositoryId: repo, protocol: { min: 1, max: 6 } }), repo);
-    const a = fleet.machine("a");
-    a.store.createIssue({ title: "Held back" });
-    await expect(a.sync()).rejects.toMatchObject({
-      message: expect.stringMatching(/The sync service is behind this build: whoever runs it needs to deploy its update/),
-      detail: { cloudCode: "protocol_unsupported", min: 1, max: 6 },
-    });
-    expect(fleet.server.ops).toHaveLength(0);
+    const protocol = { min: 1, max: 6 };
+    const server = new FakeSyncServer({ repositoryId: repo, protocol, foldVersion: 2 });
+    fleet = new Fleet(server, repo);
+    return { server, a: fleet.machine("a"), update: () => void (protocol.max = 7) };
+  }
+  const HELD = {
+    message: "Queued flow changes require protocol 7, but your sync service supports up to 6. Deploy a newer Worker on your sync service first.",
+    detail: { cloudCode: "protocol_unsupported", min: 1, max: 6, requiredProtocol: 7, entity: "flow", clientProtocol: 7 },
+  };
+
+  it("goes on syncing with a service behind it, until a flow is queued: then nothing goes, and it says why", async () => {
+    const { server, a, update } = behindService();
+    a.store.createIssue({ title: "Before any flow" });
+    await a.sync();
+    const sent = server.ops.length;
+    expect(sent).toBeGreaterThan(0);
+    a.use();
+    a.store.createIssue({ title: "Queued ahead of it" });
+    createFlow(a.store, {}, "sam");
+    server.calls.length = 0;
+    await expect(a.sync()).rejects.toMatchObject(HELD);
+    expect(server.calls).toEqual(["GET /v1/capabilities"]);
+    expect(server.ops).toHaveLength(sent);
+    update();
+    await a.sync();
+    expect(server.ops.map(({ entity }) => entity)).toContain("flow");
+  }, 60_000);
+
+  it("holds a ticket's place in a flow back too, which travels on the ticket and needs the newer fold", async () => {
+    const { server, a, update } = behindService();
+    const ticket = a.store.createIssue({ title: "On a flow" });
+    await a.sync();
+    const sent = server.ops.length;
+    a.use();
+    setTicketFlow(a.store, ticket.id, at("flow-1", "fv_1", "build"), null, "bot");
+    await expect(a.sync()).rejects.toMatchObject(HELD);
+    expect(server.ops).toHaveLength(sent);
+    update();
+    await a.sync();
+    expect(server.ops.at(-1)!.payload).toMatchObject({ flowStage: "build", flowStateVersion: 1 });
   }, 60_000);
 });

@@ -23,8 +23,9 @@ import { readInputFile } from "../core/input-file.js";
 import { type InstructionChange, type RunInstruction, renderInstructions, runInstructionKey } from "../core/instructions.js";
 import { type ContinueAnswer, type Run, type RunGoalReport, type RunStatus, RUN_TICKET_OUTCOMES, type RunTicketOutcome, scopeLabel } from "../core/run-store.js";
 import { blockText, stageOf } from "../core/flow-stage-block.js";
-import { sessionStamp } from "../core/session-identity.js";
+import { shownRun } from "../core/run-references.js";
 import { resolveWorkspace } from "../core/workspace.js";
+import { sessionStamp } from "../core/session-identity.js";
 import { StapleError } from "../core/types.js";
 
 const USAGE = "Use: start, status, stop, pause, resume, continue, drive, hook (staple run --help)";
@@ -289,7 +290,8 @@ export function runRunCommand(rest: string[]): void {
   if (sub !== "start" && (values.milestone !== undefined || values["started-by"] !== undefined)) {
     throw new StapleError("validation", `--milestone and --started-by apply to "run start" only, not "run ${sub}".`);
   }
-  const runs = resolveWorkspace({ db: values.db, ws: values.ws }).store.runs();
+  const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
+  const runs = store.runs();
 
   if (sub === "start") {
     if (values.scope !== undefined && values.milestone !== undefined) {
@@ -349,12 +351,12 @@ export function runRunCommand(rest: string[]): void {
   }
 
   if (sub === "pause" || sub === "resume") {
-    const run = runs.setState(id ?? runs.liveRunOf(actor).id, sub === "pause" ? "paused" : "active", actor);
+    const run = shownRun(store, runs.setState(id ?? runs.liveRunOf(actor).id, sub === "pause" ? "paused" : "active", actor));
     if (values.json) return console.log(JSON.stringify(run));
     return printRun(run);
   }
 
-  const run = runs.stop(id ?? runs.liveRunOf(actor).id, actor, values.message ?? null);
+  const run = shownRun(store, runs.stop(id ?? runs.liveRunOf(actor).id, actor, values.message ?? null));
   if (values.json) return console.log(JSON.stringify(run));
   printRun(run);
 }

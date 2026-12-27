@@ -59,7 +59,9 @@ function answerTo(store: WorkspaceStore, { ref, status, unblocks }: StatusWrite,
   if (!row) return null;
   const to = status === undefined ? null : store.categoryOf(status);
   if (status !== undefined && to === null) return null;
-  if (!onFlow(row)) return beforeItsFlow(store, row, to);
+  // Every write to one that was voided is refused, by the write itself.
+  if (row.voided_at) return null;
+  if (!onFlow(store, row)) return beforeItsFlow(store, row, to);
 
   const capped = capBlock(store, row);
   if (capped) return { row, refusal: capWords(row.identifier, capped) };
@@ -77,7 +79,7 @@ function answerTo(store: WorkspaceStore, { ref, status, unblocks }: StatusWrite,
 
 /** A ticket nobody has started, which its first claim will put on a flow: it is not handed on before that. */
 function beforeItsFlow(store: WorkspaceStore, row: FlowRow, to: string | null): Answer {
-  if (row.voided_at || row.flow_id || (to !== "review" && to !== "done") || everStarted(store, row)) return null;
+  if (row.flow_id || (to !== "review" && to !== "done") || everStarted(store, row)) return null;
   const { flow } = resolveFlow(store, row.id);
   if (!flow || flow.flowId === BUILT_IN_FLOW.flowId) return null;
   return { row, refusal: `${row.identifier} follows ${versionWords(flow)}, which begins with a claim. Claim it first: staple checkout ${row.identifier}` };
@@ -95,7 +97,7 @@ export async function throughFlow<T>(store: WorkspaceStore, status: StatusWrite,
   const answer = answerTo(store, status, by);
   if (answer === null) {
     const patch = await checkCompletion(store, status.ref, status.status, status.behindReason);
-    return { written: write({ patch, ...(by.person ? { internal: { person: by.person } } : {}) }) };
+    return { written: write({ patch, internal: { writer: { person: by.person ?? undefined, stamp: by.stamp } } }) };
   }
   const { row, refusal } = answer;
   // Taking it on by a status is a claim, and refused as one.
@@ -148,7 +150,7 @@ export interface FlowSettlement {
  */
 export function flowSettles(store: WorkspaceStore, issueId: string, actor: string, since: string): FlowSettlement | null {
   const row = flowRow(store.db, issueId);
-  if (!onFlow(row)) return null;
+  if (!onFlow(store, row)) return null;
   const left = stageHistory(store.db, row.id).filter(({ kind, at }) => at >= since && ["enter", "outcome", "cap", "override"].includes(kind)).at(-1);
   const past = left?.kind === "override" && left.detail?.person === undefined && row.checkout_agent === null ? `${row.identifier} is ${row.status} by a status ${left.actor} wrote past its flow, which held it to no gate` : null;
   const nextSession = nextSessionStage(store, issueId, since);

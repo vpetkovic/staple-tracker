@@ -30,6 +30,8 @@ import { readSourceChange } from "./core/coordination/source-change.js";
 import { answerRefs, bulkAnswerSource, checkpointRevisions } from "./core/coordination/verify.js";
 import type { VocabularyOp, WorkspaceStore } from "./core/store.js";
 import { MILESTONE_STATES, assertNotReservedActor } from "./core/milestones.js";
+import { visibleSql } from "./core/visibility.js";
+import { shownRun } from "./core/run-references.js";
 import { CRITERION_VERDICTS, EVIDENCE_KINDS, PACE_VERDICTS, type GoalCriterion } from "./core/milestone-goal.js";
 import { KIND_APPEARANCE_SOURCES, type KindWithAppearance } from "./core/kind-appearance.js";
 import { writeFileSync } from "node:fs";
@@ -39,6 +41,8 @@ import { stapleHome } from "./config/home.js";
 import { readWorkspaceManifest } from "./core/repo-identity.js";
 import { SurfaceAutoSync } from "./core/cloud/auto-triggers.js";
 import { VIEWS, RESOURCE_MIME_TYPE, linkToolView, readViewHtml, viewToolMeta, viewUri } from "./mcp-views.js";
+import { unscaffoldPreviewText } from "./core/unscaffold-words.js";
+import { previewText } from "./core/void-words.js";
 import { ticketCard, ticketCardText, type TicketCard } from "./mcp-ticket-card.js";
 import { subtreePullRequestsField } from "./core/subtree-pull-requests.js";
 import { setTicketBranch } from "./core/ticket-branch.js";
@@ -131,6 +135,8 @@ import type {
   ClaimActivity,
   Issue,
   IssueComment,
+  RetractedComment,
+  RetractedOutput,
   IssueGate,
   IssueStatus,
   IssueTiming,
@@ -742,6 +748,11 @@ const pickupFeedbackShape = {
   predictionSkipped: z.literal("no_declared_paths_or_branch").optional(),
 };
 
+const voidedShape = z
+  .object({ at: z.string(), by: z.string().nullable(), reason: z.string().nullable(), root: z.string() })
+  .optional()
+  .describe("Present on a voided record: a person declared it should never have existed. Do not work on it or read it as context; every write is refused until a person restores it. root is the id of the record it was voided with");
+
 const issueShape = {
   paths: pathsSchema,
   id: z.string(),
@@ -781,6 +792,7 @@ const issueShape = {
   updatedAt: z.string(),
   ideaNumber: z.string().optional().describe("The permanent idea number, I-<PREFIX>-<n>, on a plan record: an idea's, kept once it is promoted"),
   ticketNumber: z.string().optional().describe("The ticket number an idea kept when a ticket was converted into it (convert_to_idea); the old number still names the idea"),
+  voided: voidedShape,
 };
 
 /** Plan provenance (`core/plan-provenance.ts`). */
@@ -1227,6 +1239,29 @@ type _CommentShapeMatchesInterface = Expect<
   Equals<z.infer<z.ZodObject<typeof commentShape>>, IssueComment>
 >;
 
+const retractedCommentShape = {
+  ...commentShape,
+  deletedAt: z.string().nullable().describe("When it was retracted"),
+  retractedBy: z.string().nullable(),
+  retractionReason: z.string().nullable(),
+};
+type _RetractedCommentShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof retractedCommentShape>>>, Flat<RetractedComment>>>;
+const retractedDocumentShape = {
+  key: z.string(),
+  title: z.string().nullable(),
+  revision: z.number().int().describe("The revision that retracted it"),
+  by: z.string().nullable(),
+  at: z.string(),
+  reason: z.string().nullable(),
+  restores: z.number().int().nullable().describe("The revision a restore copies forward"),
+};
+/** What `get_task retracted: true` adds, one list per type of retracted output. */
+const retractedOutputShape = {
+  comments: z.array(z.object(retractedCommentShape)).describe("The newest retraction first"),
+  documents: z.array(z.object(retractedDocumentShape)).describe("By key, without their text"),
+};
+type _RetractedDocumentShapeMatchesInterface = Expect<Equals<z.infer<z.ZodObject<typeof retractedDocumentShape>>, RetractedOutput["documents"][number]>>;
+
 /** The trimmed row list_tasks returns — enough to choose a task, not the whole issue. */
 const taskSummaryShape = {
   identifier: z.string(),
@@ -1247,6 +1282,7 @@ const taskSummaryShape = {
   // is the question list_tasks exists to answer, and a queued row is one an
   // agent must not even try.
   ...gateFields,
+  voided: voidedShape,
 };
 
 const issueRefShape = { identifier: issueIdentifierSchema, draft: draftSchema, title: z.string(), status: statusEnum };
@@ -1528,7 +1564,11 @@ const ticketCardShape = {
       "The web UI deep link on the preferred destination, <base>?ws=<slug>&issue=<REF>. The base is STAPLE_UI_URL, else the configured UI port on 127.0.0.1 or the tailnet address (config tailnetUrl) as config openDestination picks; null when STAPLE_UI_URL=off or unusable, or when both are configured and the reader chooses",
     ),
   destinations: openDestinationsShape,
-  actions: z.object({ approve: z.boolean(), requestChanges: z.boolean() }),
+  actions: z.object({
+    approve: z.boolean(),
+    requestChanges: z.boolean(),
+    restoreComments: z.boolean().describe("The card offers Restore on each retracted comment: some are, and the retraction experiment is on"),
+  }),
   pullRequests: z.array(linkedPullRequestShape).describe("The ticket's own linked pull requests, newest link last; [] when none"),
   subtreePullRequests: z.array(subtreePullRequestShape).nullable().describe(`${subtreePullRequestsDescription}; null on a ticket with no children`),
   description: z.string().nullable().describe("The ticket's description as stored; null when it has none"),
@@ -1547,12 +1587,33 @@ const ticketCardShape = {
           }),
         )
         .describe("The newest 5 comments, oldest first"),
+      retracted: z
+        .object({
+          total: z.number().int(),
+          latest: z.array(z.object({ id: z.string(), author: z.string(), at: z.string(), retractedBy: z.string().nullable(), retractedAt: z.string(), reason: z.string().nullable() })),
+        })
+        .describe("The comments retracted on the ticket: the count and the newest 5, the newest first, without their text (get_task retracted: true has it all)"),
     })
     .describe("The ticket's comments: the count and the newest few"),
   person: z
     .string()
     .nullable()
     .describe("The person on this machine (config humanName) a click in a view is recorded under; null when unset: a gate decision then falls to the gate's owner, a comment or edit from a view is refused"),
+  voided: z
+    .object({
+      by: z.string().nullable(),
+      at: z.string(),
+      reason: z.string().nullable(),
+      root: z.string().describe("The record to restore: this one, or the one it was voided with"),
+      scaffoldUndone: z.string().nullable().describe("The idea to scaffold again when the scaffold that made it was undone, and no restore brings it back; else null"),
+      restorable: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on, and a restore brings it back"),
+    })
+    .nullable()
+    .describe("Set on a voided record: a person declared it should never have existed. Do not work on it"),
+  retracted: z
+    .object({ documents: retractedOutputShape.documents, restore: z.boolean().describe("Whether the card offers Restore: the retraction experiment is on") })
+    .optional()
+    .describe("The documents retracted on the ticket; only when asked for with retracted. Its retracted comments are on comments.retracted"),
   asOf: z.string().describe("When the card was read: the snapshot time the card shows as its Refresh control"),
 };
 type _TicketCardShapeMatchesInterface = Expect<Equals<Flat<z.infer<z.ZodObject<typeof ticketCardShape>>>, Published<TicketCard>>>;
@@ -1749,6 +1810,10 @@ server.registerTool(
         .boolean()
         .optional()
         .describe("Shared workspaces: leave out work assigned to ANOTHER member (yours, unassigned and agents' stay). Refused with validation when this machine has no member list"),
+      voided: z
+        .boolean()
+        .optional()
+        .describe("List the voided records instead, whatever their status, ideas included, each with who voided it, when and why: for finding what was taken out by mistake, never for work or context. No other argument lists one, include_resolved included"),
       limit: limitSchema(ISSUE_PAGE_LIMITS),
       cursor: cursorSchema,
       ws: wsSchema,
@@ -1756,18 +1821,18 @@ server.registerTool(
     outputSchema: { items: z.array(z.object(taskSummaryShape)), ...pageTailShape },
     annotations: { title: "List tasks", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ status, kind, assignee, q, include_resolved, mine, limit, cursor, ws }) =>
+  ({ status, kind, assignee, q, include_resolved, mine, voided, limit, cursor, ws }) =>
     run(() => {
       const window = pageWindow(
-        // `mine` joins the cursor key only when set, so an existing cursor stays valid.
-        { t: "list_tasks", ws, status, kind, assignee, q, include_resolved, ...(mine ? { mine } : {}) },
+        // `mine` and `voided` join the cursor key only when set, so an existing cursor stays valid.
+        { t: "list_tasks", ws, status, kind, assignee, q, include_resolved, ...(mine ? { mine } : {}), ...(voided ? { voided } : {}) },
         { limit, cursor },
         ISSUE_PAGE_LIMITS,
       );
       const store = storeFor(ws);
       const excludeAssignees = mine ? store.otherMemberAssignees(requireMineLens(store.members(), "mine")) : undefined;
       const { items, hasMore } = store.listIssuesPage(
-        { status, kind, assignee, q, includeResolved: include_resolved, ...(excludeAssignees ? { excludeAssignees } : {}) },
+        { status, kind, assignee, q, includeResolved: include_resolved, voided, ...(excludeAssignees ? { excludeAssignees } : {}) },
         window,
       );
       // One batched query per fact for the whole page, never one per row.
@@ -1788,6 +1853,7 @@ server.registerTool(
           claim: claims.get(i.id) ?? null,
           gate: gates.get(i.id) ?? null,
           queuedBy: queued.get(i.id) ?? null,
+          ...(i.voided ? { voided: i.voided } : {}),
         })),
         nextCursor: nextCursorFor(window, items.length, hasMore),
         hasMore,
@@ -1846,6 +1912,10 @@ server.registerTool(
         .boolean()
         .optional()
         .describe("Inline the current body of every document (default false: metadata only)"),
+      retracted: z
+        .boolean()
+        .optional()
+        .describe("Add `retracted`: what was retracted on this issue, with who, when and why. Somebody took it back as mistaken: never act on it"),
       run_id: z
         .string()
         .optional()
@@ -1934,10 +2004,11 @@ server.registerTool(
         .array(subtreePullRequestShape)
         .optional()
         .describe(`${subtreePullRequestsDescription}. Absent on an issue with no children`),
+      retracted: z.object(retractedOutputShape).optional().describe("With retracted: true only"),
     },
     annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ ref, include_documents, run_id, records_before, ws }) =>
+  ({ ref, include_documents, retracted, run_id, records_before, ws }) =>
     runAsync(async () => {
       const store = storeFor(ws);
       await primeReviewContext(store, ref);
@@ -1971,6 +2042,7 @@ server.registerTool(
         orchestration: store.orchestrationSummary(context.issue.id),
         planSummary: store.planSummary(context.issue.id),
         ...subtreePullRequestsField(store, context.issue.id),
+        ...(retracted ? { retracted: store.retractedOutput(context.issue.id) } : {}),
       };
     }),
 );
@@ -2967,6 +3039,182 @@ server.registerTool(
 );
 
 /**
+ * Voiding a record that should never have existed, and restoring it (`core/void-store.ts`).
+ *
+ * The agent's half is `void_issue`: it reads what a void would take and draws it on the ticket
+ * card with the reason it proposes. The person's half is the card's own two buttons, app-only like
+ * the gate tools above and recorded under the machine's humanName (refused while it is unset). A
+ * host that draws no views gets the preview as text, naming the command and the page to use.
+ */
+const voidedRecordShape = z.object({
+  id: z.string(),
+  identifier: issueIdentifierSchema,
+  title: z.string(),
+  kind: z.string(),
+  from: z.string().describe("Its status before"),
+  to: z.string().describe("Its status after; the same on an idea and on a ticket already cancelled"),
+});
+const voidRootShape = z.object({ id: z.string(), identifier: issueIdentifierSchema, title: z.string(), kind: z.string() });
+const voidReasonSchema = z.string().describe("Why it should never have existed. Required; the person reads it, and may change it, before they confirm");
+
+server.registerTool(
+  "void_issue",
+  {
+    description:
+      "Propose voiding a ticket, epic or idea that should never have existed (filed, scaffolded or captured by mistake), with everything under it. A void is not a cancel: cancelled work was decided against and stays as context, a voided record is a mistake and leaves what agents read. This call writes NOTHING: it answers what would be taken (`preview.records`, and `preview.removes`: the dependencies, queue entries, memberships and links it holds) and, in `preview.blockers`, every reason it is refused (claimed, started, done, gated, on a branch, linked to an external issue or pull request, in a live run). Only the person voids: a host with MCP Apps draws the ticket card with your reason and a Void button; in any other host tell them to void it in the ticket's detail in the web UI or with the command in the text. Never cancel a mistake as a substitute, and never ask for a void of work that was real.",
+    inputSchema: { ref: refSchema, reason: voidReasonSchema, ws: wsSchema },
+    outputSchema: {
+      reason: z.string(),
+      preview: z.object({
+        root: voidRootShape,
+        records: z.array(voidedRecordShape).describe("The record and everything under it, a parent before its children"),
+        blockers: z.array(z.object({ identifier: issueIdentifierSchema, title: z.string(), problems: z.array(z.string()) })).describe("Why it is refused, by record; [] when the person may void it"),
+        removes: z.array(z.string()).describe("What leaves the rest of the workspace; a restore puts it back"),
+        fingerprint: z.string().describe("Names this preview: the confirmation is refused if anything in it changed since"),
+      }),
+      ticket: z.object(ticketCardShape),
+    },
+    annotations: { title: "Propose a void", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    _meta: viewToolMeta("ticket"),
+  },
+  ({ ref, reason, ws }) => {
+    try {
+      const store = storeFor(ws);
+      if (!reason?.trim()) throw new StapleError("validation", "Say why it should never have existed: a void needs a reason.");
+      const preview = store.voids().preview(ref);
+      const answer = { reason: reason.trim(), preview, ticket: ticketCard(store, preview.root.id) };
+      const confirm = preview.blockers.length > 0 ? "" : `\nYour reason: ${answer.reason}\nThe person confirms it on this card where the host draws one, else in the ticket's detail in the web UI or with that command.`;
+      return { content: [{ type: "text" as const, text: `${previewText(preview)}${confirm}` }], structuredContent: { ...answer } };
+    } catch (error) {
+      return fail(error);
+    }
+  },
+);
+
+const voidDecisionShape = {
+  by: z.string().describe("The person it is recorded under"),
+  records: z.array(voidedRecordShape),
+  notes: z.array(z.string()).describe("What could not be done as asked, each as a sentence; [] when all of it was"),
+  ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it"),
+};
+
+server.registerTool(
+  "void_from_view",
+  {
+    description:
+      "App-only: the Void button on the ticket card void_issue draws. Voids `ref` and everything under it, recorded under the person on this machine (config humanName; refused while unset), never the agent. `expect` is the preview's fingerprint: refused with revision_conflict when anything in it changed since. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: refSchema, reason: voidReasonSchema, expect: z.string().min(1).describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
+    outputSchema: voidDecisionShape,
+    annotations: { title: "Void (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, reason, expect, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { root, records, warnings } = store.voids().void(ref, { reason, expect }, by, { person: { via: "ticket_card" } });
+      return { by, records, notes: warnings, ticket: ticketCard(store, root.id) };
+    }),
+);
+
+server.registerTool(
+  "restore_from_view",
+  {
+    description:
+      "App-only: the Restore button on a voided ticket's card. Brings back `ref` with everything voided with it, recorded under the person on this machine (config humanName; refused while unset), never the agent, and says what could not come back. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: refSchema, ws: wsSchema },
+    outputSchema: voidDecisionShape,
+    annotations: { title: "Restore (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { root, records, notes } = store.voids().restore(ref, by, { person: { via: "ticket_card" } });
+      return { by, records, notes, ticket: ticketCard(store, root.id) };
+    }),
+);
+
+/**
+ * Undoing a scaffold made by mistake (`core/unscaffold.ts`). As for a void: the agent's half reads
+ * what it would take and draws it, on a view of its own, and the person's half is that view's
+ * button, app-only and recorded under the machine's humanName.
+ */
+const unscaffoldedRecordShape = z.object({
+  id: z.string(),
+  title: z.string(),
+  identifier: z.string().nullable().describe("Its ticket number before; null on an idea that holds none"),
+  number: z.string().nullable().describe("Its permanent idea number, which it goes back to"),
+  becomesIdea: z.boolean().describe("Scaffold made it an epic, so it goes back to being an idea; false: it stays an epic and loses its tasks"),
+});
+const unscaffoldShape = {
+  root: unscaffoldedRecordShape,
+  subIdeas: z.array(unscaffoldedRecordShape).describe("The sub-ideas scaffolded under it as child epics, undone with it"),
+  records: z.array(voidedRecordShape).describe("Every task the scaffolds made, voided"),
+  removes: z.array(z.string()).describe("What else goes: the documents and criteria the scaffold wrote, and what named its work elsewhere"),
+  keeps: z.array(z.string()).describe("What the scaffold touched and this leaves, each with why"),
+};
+const scaffoldedRefSchema = refSchema.describe("The scaffolded idea: its epic's ticket number, its idea number (I-APP-12) or its id");
+const unscaffoldReasonSchema = z.string().describe("What was wrong with the scaffold. Required; the person reads it, and may change it, before they confirm");
+
+server.registerTool(
+  "unscaffold_idea",
+  {
+    description:
+      "Propose undoing a scaffold made by mistake (the wrong breakdown, or an idea that was not ready). It voids every task the scaffold made, here and under the sub-ideas scaffolded with it, takes back the plan document and acceptance criteria it wrote unless somebody changed them, and makes the epic the idea it was, under its idea number, so its plan can be corrected and scaffolded again into fresh tickets. This call writes NOTHING: it answers what would go (`preview.records`, `preview.removes`), what stays (`preview.keeps`) and, in `preview.blockers`, every reason it is refused (a task claimed, started, done, gated, on a branch or linked to an external issue or pull request; work somebody added under the epic; delivery links). Only the person undoes it: a host with MCP Apps draws a card with your reason and an Undo button; in any other host tell them to do it in the epic's ⋯ menu in the web UI or with the command in the text. Never cancel a scaffold's tasks as a substitute.",
+    inputSchema: { ref: scaffoldedRefSchema, reason: unscaffoldReasonSchema, ws: wsSchema },
+    outputSchema: {
+      reason: z.string(),
+      preview: z.object({
+        ...unscaffoldShape,
+        blockers: z.array(z.object({ identifier: z.string(), title: z.string(), problems: z.array(z.string()) })).describe("Why it is refused, by record; [] when the person may undo it"),
+        fingerprint: z.string().describe("Names this preview: the confirmation is refused if anything in it changed since"),
+      }),
+      person: z.string().nullable().describe("The person on this machine (config humanName) the undo is recorded under; null when unset, and then it is refused"),
+    },
+    annotations: { title: "Propose undoing a scaffold", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    _meta: viewToolMeta("unscaffold"),
+  },
+  ({ ref, reason, ws }) => {
+    try {
+      const store = storeFor(ws);
+      if (!reason?.trim()) throw new StapleError("validation", "Say what was wrong with it: undoing a scaffold needs a reason.");
+      const preview = store.unscaffolds().preview(ref);
+      const answer = { reason: reason.trim(), preview, person: configuredHumanName() };
+      const confirm = preview.blockers.length > 0 ? "" : `\nYour reason: ${answer.reason}\nThe person confirms it on this card where the host draws one, else in the epic's ⋯ menu in the web UI or with that command.`;
+      return { content: [{ type: "text" as const, text: `${unscaffoldPreviewText(preview)}${confirm}` }], structuredContent: { ...answer } };
+    } catch (error) {
+      return fail(error);
+    }
+  },
+);
+
+server.registerTool(
+  "unscaffold_from_view",
+  {
+    description:
+      "App-only: the Undo scaffold button on the card unscaffold_idea draws. Undoes the scaffold of `ref`, recorded under the person on this machine (config humanName; refused while unset), never the agent. `expect` is the preview's fingerprint: refused with revision_conflict when anything in it changed since. The person decision is what permits the write; marking the tool app-only is a hint that asks hosts to keep it from the model, not a guarantee, so call it only for a person's click.",
+    inputSchema: { ref: scaffoldedRefSchema, reason: unscaffoldReasonSchema, expect: z.string().min(1).describe("The fingerprint of the preview the person confirmed"), ws: wsSchema },
+    outputSchema: {
+      by: z.string().describe("The person it is recorded under"),
+      reason: z.string(),
+      ...unscaffoldShape,
+      notes: z.array(z.string()).describe("What could not be done as asked, each as a sentence; [] when all of it was"),
+    },
+    annotations: { title: "Undo a scaffold (from a view)", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, reason, expect, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const by = personForWrite();
+      const { warnings, ...undone } = store.unscaffolds().unscaffold(ref, { reason, expect }, by, { person: { via: "unscaffold_card" } });
+      return { by, ...undone, notes: warnings };
+    }),
+);
+
+/**
  * A person's comment and edit from the In this thread card. App-only like the gate tools above,
  * and recorded under the machine's humanName (refused while it is unset: there is no gate owner to
  * fall back on), never STAPLE_AGENT. Both are safe to retry: a comment names an idempotency key, so
@@ -3125,7 +3373,7 @@ server.registerTool(
       idempotency_key: z
         .string()
         .optional()
-        .describe("Retry token, unique per issue: a repeat returns the original comment"),
+        .describe("Retry token, unique per issue: a repeat returns the original comment, with deletedAt set when it was retracted since (it stays retracted)"),
       ws: wsSchema,
     },
     outputSchema: { ...commentShape, ...replayedShape, ...worklogField },
@@ -3167,6 +3415,51 @@ server.registerTool(
       const window = pageWindow({ t: "list_comments", ws, ref }, { limit, cursor }, COMMENT_PAGE_LIMITS);
       const { items, hasMore } = storeFor(ws).listCommentsPage(ref, window);
       return { items, nextCursor: nextCursorFor(window, items.length, hasMore), hasMore };
+    }),
+);
+
+server.registerTool(
+  "retract_comment",
+  {
+    description:
+      "Retract a comment you wrote that is wrong: it leaves get_task, search, events_since and the other reads, and the history keeps it with who, when and why. Yours only, on a ticket you hold; any other is a person's to retract. A comment that records a gate approval or a send-back is refused, since retracting it would not undo the decision; so is one on a ticket that has been through a gate, unless it was posted with an idempotency_key, since it may record one. Only a person brings it back (staple comment restore, or the web UI). Comment ids are in get_task and list_comments.",
+    inputSchema: {
+      comment_id: z.string().describe("The comment's id"),
+      reason: z.string().describe("Why it should not be read. Required; kept with the comment"),
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: retractedCommentShape,
+    annotations: { title: "Retract comment", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  ({ comment_id, reason, actor, ws }) => run(() => storeFor(ws).retractComment(comment_id, { reason }, requireActor(actor))),
+);
+
+server.registerTool(
+  "restore_comment",
+  {
+    description:
+      "App-only: Restore on the ticket card. Brings a retracted comment back and records it under the person on this machine (config humanName; refused while unset), never the agent. Hosts hide it from the model: restoring is a person's decision, made with staple comment restore <comment-id> --person, or in the web UI.",
+    inputSchema: {
+      comment_id: z.string().describe("The retracted comment's id"),
+      view: viewSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      comment: z.object(commentShape),
+      by: z.string().describe("The person the restore is recorded under"),
+      via: z.enum(DECISION_VIEW_IDS),
+      ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it"),
+    },
+    annotations: { title: "Restore comment (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ comment_id, view, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const person = personForWrite();
+      const comment = store.restoreComment(comment_id, { person: { via: view } }, person);
+      return { comment, by: person, via: view, ticket: ticketCard(store, comment.issueId) };
     }),
 );
 
@@ -3277,6 +3570,7 @@ server.registerTool(
           author: z.string().nullable(),
           changeSummary: z.string().nullable(),
           createdAt: z.string(),
+          retracted: z.boolean().describe("This revision retracted the document; its changeSummary is the reason"),
         }),
       ),
     },
@@ -3286,6 +3580,97 @@ server.registerTool(
     run(() => {
       if (!key.trim()) throw new StapleError("validation", "list_document_revisions needs a document key.");
       return { revisions: storeFor(ws).listDocumentRevisions(ref, key) };
+    }),
+);
+
+const takeBackShape = {
+  ref: refSchema,
+  key: z.string().describe("Document key (e.g. 'plan', 'notes')"),
+};
+const readRevisionSchema = z.number().int().optional().describe("The revision you read: a newer one refuses the write with revision_conflict");
+
+server.registerTool(
+  "revert_document",
+  {
+    description:
+      "Put a document of yours back to an earlier revision: writes that revision's text and its instruction flag forward as a new revision, with your reason, and keeps every revision in the history. For your own wrong document only: on a ticket you hold, whose current revision you wrote, and with no revision of anyone else's after the one you name. Anything else is refused with validation and is the person's to do. Retracting the document altogether is retract_document. A document the plan writes itself (breakdown, shape-proposal, classify, import-source, delivered-note) is refused. In a synced workspace a refusal may ask for a sync first (detail.syncFirst); nothing was written, so sync and try again. Same as `staple doc <ref> <key> --revert N --reason R`.",
+    inputSchema: {
+      ...takeBackShape,
+      revision: z.number().int().min(1).describe("The revision to go back to (list_document_revisions)"),
+      reason: z.string().describe("Why the current text is wrong. Required"),
+      base_revision: readRevisionSchema,
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: { key: z.string(), revision: z.number().int(), instructions: z.boolean(), revertedTo: z.number().int(), ...worklogField },
+    // Append-only, but it changes what every reader takes the document to say.
+    annotations: { title: "Revert document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, key, revision, reason, base_revision, actor, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const who = requireActor(actor);
+      return { ...store.revertDocument(ref, key, revision, { reason, baseRevision: base_revision }, who), ...worklogNudge(store, ref, who) };
+    }),
+);
+
+server.registerTool(
+  "retract_document",
+  {
+    description:
+      "Take a document of yours that should not exist out of everything that reads it: get_task, search, the plan, and the instructions of every ticket beneath. It writes an empty revision marked retracted, with your reason; the history keeps the text. Only on a ticket you hold, and only a document whose every revision is yours: when someone else wrote part of it, use revert_document to go back to theirs. Anything else is refused with validation and is the person's to do. Only the person can restore it, and only if it still fits the record: show_ticket with retracted: true gives them a Restore button, or they run `staple doc <ref> <key> --restore --person`. In a synced workspace a refusal may ask for a sync first (detail.syncFirst); nothing was written, so sync and try again. Same as `staple doc <ref> <key> --retract --reason R`.",
+    inputSchema: {
+      ...takeBackShape,
+      reason: z.string().describe("Why the document is wrong. Required"),
+      base_revision: readRevisionSchema,
+      actor: actorSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      key: z.string(),
+      revision: z.number().int().describe("The revision that retracted it"),
+      restores: z.number().int().describe("The revision a restore copies forward"),
+      ...worklogField,
+    },
+    annotations: { title: "Retract document", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  },
+  ({ ref, key, reason, base_revision, actor, ws }) =>
+    run(() => {
+      const store = storeFor(ws);
+      const who = requireActor(actor);
+      return { ...store.retractDocument(ref, key, { reason, baseRevision: base_revision }, who), ...worklogNudge(store, ref, who) };
+    }),
+);
+
+server.registerTool(
+  "restore_document",
+  {
+    description:
+      "App-only: the Restore button beside a retracted document on the ticket card. Brings the document back as it last read, instruction flag included, recorded under the person on this machine (config humanName; refused while unset), never the agent. Hosts hide it from the model: restoring is the person's, here, on the Documents tab in the web UI, or with staple doc <ref> <key> --restore --person.",
+    inputSchema: {
+      ...takeBackShape,
+      base_revision: z.number().int().optional().describe("The retraction the card showed: a newer revision refuses the write with revision_conflict"),
+      view: viewSchema,
+      ws: wsSchema,
+    },
+    outputSchema: {
+      key: z.string(),
+      revision: z.number().int(),
+      instructions: z.boolean(),
+      restoredFrom: z.number().int(),
+      by: z.string().describe("The person the restore is recorded under"),
+      via: z.enum(DECISION_VIEW_IDS),
+      ticket: z.object(ticketCardShape).describe("The ticket as it now stands, as show_ticket answers it with retracted"),
+    },
+    annotations: { title: "Restore document (from a view)", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    _meta: appOnly,
+  },
+  ({ ref, key, base_revision, view, ws }) =>
+    run(() => {
+      const person = personForWrite(undefined, "A restore from a card");
+      const store = storeFor(ws);
+      const restored = store.restoreDocument(ref, key, { baseRevision: base_revision, person: { via: view } }, person);
+      return { ...restored, by: person, via: view, ticket: ticketCard(store, ref, undefined, undefined, { retracted: true }) };
     }),
 );
 
@@ -3389,7 +3774,7 @@ server.registerTool(
   "events_since",
   {
     description:
-      "Workspace event log after a cursor (seq). Poll at session start to learn what changed: blockers_resolved and children_complete events tell you which of your issues became workable.",
+      "Workspace event log after a cursor (seq). Poll at session start to learn what changed: blockers_resolved and children_complete events tell you which of your issues became workable. A comment_added event of a comment retracted since has preview null and retracted true.",
     inputSchema: {
       since: z.number().int().optional().describe("Last seq you have seen (default 0)"),
       limit: z.number().int().positive().max(500).optional(),
@@ -3639,7 +4024,7 @@ server.registerTool(
         const hasMore = rows.length > limit;
         return {
           workspaces: hub.list(),
-          crossLinks: hub.listCrossLinks(),
+          crossLinks: hub.shownCrossLinks(),
           crossBlockers: ref ? hub.crossBlockersOf(ref) : undefined,
           hubEvents: {
             items,
@@ -4325,17 +4710,21 @@ server.registerTool(
   "list_ideas",
   {
     description:
-      "The plan: every horizon in order (a horizon is a milestone shown as a column: name, date, status, shipped, units, progress, percent, complete, unsizedCount and records as list_horizons gives them, member count, idea count, late and not-started counts) and every plan record with its maturity, briefLine (its brief's first written line, null for none; get_idea has the whole brief), derived stage (raw, exploring, shaped, scheduled, started, shipped, dropped), horizon, parent, planned window, baseline, linked issues, units (its rollup's work items: done and open ticket leaves of its and its sub-ideas' work, and planned breakdown rows of itself and every non-dropped sub-idea with no work yet), unsized (its own size is unknown: no work, no rows, no sub-ideas), own (its own work items without its sub-ideas': its tickets' leaves done and open, else its breakdown rows planned; none for an umbrella), umbrella (no own work, over sub-ideas that are not dropped, which carry its size), carriedBy (the horizon that carries it: the one it is scheduled on, else its nearest scheduled parent's; null for none), progress (done over those units; null before any of its work is started), percent (progress as a whole percent, rounded down), actual dates, the late / notStarted flags, and its lifecycle state with the actions that state offers (state, actions: id, label, who: anyone or person, disabledReason), and nextStep: what it needs next from planning while a horizon carries it (the step list_horizons lists), else null, except that an idea imported from a file with no maturity chosen reads classify wherever it is (horizonId null when no horizon carries it); shapeProposal: an agent's standing proposal that it is ready to be marked shaped {by, at, note}, else null; blockedBy (the plan records it is blocked by, its structured edges, by id), dependsOn (those, then the records its plan's text names) and heldBy (null, or what holds its Scaffold and Promote back: parents, the ideas above it not shaped, and blockers, its own and its ancestors' not shipped; a shaped one held reads shaped · waiting on parent; on a promoted record it flags that an idea above went back to exploring or was dropped, and its tickets stay). A write the state does not offer is refused with validation naming the state and what it offers. Every record has number, its permanent idea number I-<PREFIX>-<n> (I-STA-12), kept once it is promoted. An unpromoted idea has identifier null (it holds no ticket number; refer to it by its number, I-12 in its own workspace, or its id) and never appears in list_tasks, the queue or next_task; a promoted one is an ordinary epic with its ticket number, and its idea number still resolves. Filter with maturity or horizon (an identifier or name; the records it carries, as its column shows them: scheduled on it or following a parent that is, and the dropped ones scheduled on it; a name that matches no horizon, or several, is refused). A workspace not set up for planning refuses with validation.",
+      "The plan: every horizon in order (a horizon is a milestone shown as a column: name, date, status, shipped, units, progress, percent, complete, unsizedCount and records as list_horizons gives them, member count, idea count, late and not-started counts) and every plan record with its maturity, briefLine (its brief's first written line, null for none; get_idea has the whole brief), derived stage (raw, exploring, shaped, scheduled, started, shipped, dropped), horizon, parent, planned window, baseline, linked issues, units (its rollup's work items: done and open ticket leaves of its and its sub-ideas' work, and planned breakdown rows of itself and every non-dropped sub-idea with no work yet), unsized (its own size is unknown: no work, no rows, no sub-ideas), own (its own work items without its sub-ideas': its tickets' leaves done and open, else its breakdown rows planned; none for an umbrella), umbrella (no own work, over sub-ideas that are not dropped, which carry its size), carriedBy (the horizon that carries it: the one it is scheduled on, else its nearest scheduled parent's; null for none), progress (done over those units; null before any of its work is started), percent (progress as a whole percent, rounded down), actual dates, the late / notStarted flags, and its lifecycle state with the actions that state offers (state, actions: id, label, who: anyone or person, disabledReason), and nextStep: what it needs next from planning while a horizon carries it (the step list_horizons lists), else null, except that an idea imported from a file with no maturity chosen reads classify wherever it is (horizonId null when no horizon carries it); shapeProposal: an agent's standing proposal that it is ready to be marked shaped {by, at, note}, else null; blockedBy (the plan records it is blocked by, its structured edges, by id), dependsOn (those, then the records its plan's text names) and heldBy (null, or what holds its Scaffold and Promote back: parents, the ideas above it not shaped, and blockers, its own and its ancestors' not shipped; a shaped one held reads shaped · waiting on parent; on a promoted record it flags that an idea above went back to exploring or was dropped, and its tickets stay). A write the state does not offer is refused with validation naming the state and what it offers. Every record has number, its permanent idea number I-<PREFIX>-<n> (I-STA-12), kept once it is promoted. An unpromoted idea has identifier null (it holds no ticket number; refer to it by its number, I-12 in its own workspace, or its id) and never appears in list_tasks, the queue or next_task; a promoted one is an ordinary epic with its ticket number, and its idea number still resolves. Filter with maturity or horizon (an identifier or name; the records it carries, as its column shows them: scheduled on it or following a parent that is, and the dropped ones scheduled on it; a name that matches no horizon, or several, is refused). A voided record is in none of it. A workspace not set up for planning refuses with validation.",
     inputSchema: {
       maturity: z.enum(["raw", "exploring", "shaped", "dropped"]).optional(),
       horizon: z.string().optional().describe("A horizon's identifier or name"),
+      voided: z
+        .boolean()
+        .optional()
+        .describe("List the voided records instead, each with voided {at, by, reason, root}: for finding what was taken out by mistake, never for work or context"),
       ws: wsSchema,
     },
     annotations: { title: "List ideas", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   },
-  ({ maturity, horizon, ws }) =>
+  ({ maturity, horizon, voided, ws }) =>
     run(() => {
-      const view = storeFor(ws).plan().view();
+      const view = storeFor(ws).plan().view({ voided });
       const on = horizon === undefined ? view.ideas : ideasOnHorizon(view, horizon);
       return { ...view, ideas: on.filter((idea) => maturity === undefined || idea.maturity === maturity) };
     }),
@@ -5311,8 +5700,9 @@ server.registerTool(
   ({ run_id, note, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.stop(run_id ?? runs.liveRunOf(who).id, who, note ?? null);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.stop(run_id ?? runs.liveRunOf(who).id, who, note ?? null));
     }),
 );
 
@@ -5328,8 +5718,9 @@ server.registerTool(
   ({ run_id, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.setState(run_id ?? runs.liveRunOf(who).id, "paused", who);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.setState(run_id ?? runs.liveRunOf(who).id, "paused", who));
     }),
 );
 
@@ -5345,8 +5736,9 @@ server.registerTool(
   ({ run_id, actor, ws }) =>
     run(() => {
       const who = requireActor(actor);
-      const runs = storeFor(ws).runs();
-      return runs.setState(run_id ?? runs.liveRunOf(who).id, "active", who);
+      const store = storeFor(ws);
+      const runs = store.runs();
+      return shownRun(store, runs.setState(run_id ?? runs.liveRunOf(who).id, "active", who));
     }),
 );
 
@@ -5727,7 +6119,7 @@ server.registerTool(
       // Tickets only: the plan's records (ideas, and the horizons every workspace has) are not.
       const tickets = new Map(
         (store.db
-          .prepare("SELECT status, COUNT(*) AS n FROM issues WHERE kind <> 'idea' AND NOT (kind = 'milestone' AND plan_rank IS NOT NULL) GROUP BY status")
+          .prepare(`SELECT status, COUNT(*) AS n FROM issues WHERE kind <> 'idea' AND NOT (kind = 'milestone' AND plan_rank IS NOT NULL) AND ${visibleSql(store.db)} GROUP BY status`)
           .all() as Array<{ status: string; n: number }>).map((row) => [row.status, row.n]),
       );
       const statuses = store.getStatuses().map((status) => ({
@@ -5776,14 +6168,18 @@ server.registerTool(
   {
     description:
       "Show one ticket to the person in the thread: status, kind, assignee, acceptance criteria with their marks, the gate and its owner, the current attempt, the branch pointer, estimate against time spent, and a link to it in the web UI. In a host with MCP Apps it renders as the ticket card, with the decision beside the criteria and the snapshot time as a Refresh button; its Approve and Request changes buttons (shown while a gate is pending) are the person's: the host asks them first and the decision is recorded under their name, not yours, marked as from the card. To decide a gate yourself, call approve_task or request_changes. Any other host gets the same facts as text. Display only. Call it once right after you claim a ticket with the CLI (staple checkout); do not follow checkout_task with it, since that claim already drew this card. Call it when work waits on the person (a ticket you hand on for review, a parent you gate), and when a person asks to see a ticket. Not for reading a ticket yourself: get_task has the full context.",
-    inputSchema: { ref: refSchema, ws: wsSchema },
+    inputSchema: {
+      ref: refSchema,
+      retracted: z.boolean().optional().describe("true: the card also lists the documents retracted on the ticket, each with a Restore button for the person"),
+      ws: wsSchema,
+    },
     outputSchema: { ticket: z.object(ticketCardShape) },
     annotations: { title: "Show ticket", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     _meta: viewToolMeta("ticket"),
   },
-  ({ ref, ws }) => {
+  ({ ref, retracted, ws }) => {
     try {
-      const card = ticketCard(storeFor(ws), ref);
+      const card = ticketCard(storeFor(ws), ref, undefined, undefined, { retracted });
       // The text is the whole answer for a host without MCP Apps, so it is prose, not JSON.
       return { content: [{ type: "text" as const, text: ticketCardText(card) }], structuredContent: { ticket: card } };
     } catch (error) {

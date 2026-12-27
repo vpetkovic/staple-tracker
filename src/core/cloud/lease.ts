@@ -47,6 +47,7 @@
  * anybody else needs, and journalling one every few seconds would turn the
  * operation log into a heartbeat log for no reader's benefit.
  */
+import { withCachedProtocol } from "./worker-status.js";
 import type { DatabaseSync } from "node:sqlite";
 import { StapleError, type Issue } from "../types.js";
 import type { WorkspaceStore } from "../store.js";
@@ -185,7 +186,7 @@ export async function acquireLease(
       holder,
       ...(options.ttlSeconds === undefined ? {} : { ttlSeconds: options.ttlSeconds }),
     },
-    options,
+    withCachedProtocol(options.home, session.endpoint, options),
   );
   const mirror = mirrorOf(lease);
   recordLocalLease(db, mirror);
@@ -240,7 +241,7 @@ export async function acquireClaim(
       holder,
       ...(options.ttlSeconds === undefined ? {} : { ttlSeconds: options.ttlSeconds }),
     },
-    options,
+    withCachedProtocol(options.home, session.endpoint, options),
   );
   const mirror = mirrorOf(lease);
   recordLocalLease(store.db, mirror);
@@ -294,7 +295,7 @@ export async function acquireClaim(
         entityId,
         fencingToken: mirror.fencingToken,
       },
-      options,
+      withCachedProtocol(options.home, session.endpoint, options),
     ).catch(() => undefined);
     throw error;
   }
@@ -316,8 +317,8 @@ export async function acquireClaim(
  * (`WorkspaceStore.writeTarget`). By the old number a renewal or a release would be aimed at
  * the issue that holds it now.
  */
-function leasedIssue(store: WorkspaceStore, ref: string): ReturnType<WorkspaceStore["getIssue"]> {
-  return store.writeTarget(ref);
+function leasedIssue(store: WorkspaceStore, ref: string, options: { voided?: boolean } = {}): ReturnType<WorkspaceStore["getIssue"]> {
+  return store.writeTarget(ref, options);
 }
 
 export async function renewClaim(
@@ -374,7 +375,7 @@ export async function renewLease(
         fencingToken: held.fencingToken,
         ...(options.ttlSeconds === undefined ? {} : { ttlSeconds: options.ttlSeconds }),
       },
-      options,
+      withCachedProtocol(options.home, session.endpoint, options),
     );
     const mirror = mirrorOf(lease);
     recordLocalLease(db, mirror);
@@ -429,7 +430,7 @@ export async function releaseClaim(
         await releaseRemoteLease(
           session.endpoint,
           { repositoryId: session.repositoryId, token: session.token, deviceId: session.deviceId, entityId: gone.id, fencingToken: owed.fencingToken },
-          options,
+          withCachedProtocol(options.home, session.endpoint, options),
         );
         remoteReleased = true;
         settleOwedLeaseRelease(store.db, gone.id);
@@ -447,7 +448,8 @@ export async function releaseClaim(
       note: remoteReleased ? `${gone.message} The lease it held on the service was released now.` : gone.message,
     };
   }
-  const issue = leasedIssue(store, ref);
+  // A voided record's too: its lease is given back as its claim is (`WorkspaceStore.releaseIssue`).
+  const issue = leasedIssue(store, ref, { voided: true });
   const entityId = issue.id;
   const connection = connectionOrNull(options.home, repositoryId);
   const held = readLocalLease(store.db, entityId);
@@ -473,7 +475,7 @@ export async function releaseClaim(
           entityId,
           fencingToken: held.fencingToken,
         },
-        options,
+        withCachedProtocol(options.home, session.endpoint, options),
       );
       remoteReleased = true;
       forgetLocalLease(store.db, entityId);

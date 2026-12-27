@@ -129,8 +129,16 @@ try {
           const run = new URL(snapshot.location, 'http://demo.invalid').searchParams.get('run');
           if (run) await capture(`/api/run?id=${encodeURIComponent(run)}`);
           await capture('/api/analytics/cost-model');
+          const wrappedYears = await capture('/api/analytics/wrapped/years?scope=launchpad&tz=UTC') as {years?: Array<{year: number}>};
           const now = new Date();
           const today = now.toISOString().slice(0, 10); // Exported reports use tz=UTC.
+          const currentYear = Number(today.slice(0, 4));
+          const exportYears = new Set<number>([currentYear, ...(wrappedYears?.years ?? []).map(row => row.year)]);
+          for (const year of exportYears) {
+            for (const edition of ['overall', 'workspace', 'ai'] as const) {
+              await capture(`/api/analytics/wrapped?scope=launchpad&year=${year}&edition=${edition}&tz=UTC`);
+            }
+          }
           const periods = ['', ...[7, 30, 90].map(days => `&from=${new Date(Date.parse(today) - (days - 1) * 86_400_000).toISOString().slice(0, 10)}&to=${today}`), `&from=${today.slice(0, 4)}-01-01&to=${today}`];
           for (const period of periods) {
             for (const route of ['/api/analytics', '/api/analytics/roi']) await capture(`${route}?scope=launchpad&tz=UTC${period}`);

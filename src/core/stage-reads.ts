@@ -14,6 +14,7 @@ import type { Flow } from "./flows/model.js";
 import type { WorkspaceStore } from "./store.js";
 import { ticketBranches } from "./ticket-branch.js";
 import { readableFlow, type FlowRow, type StageLine } from "./ticket-flow.js";
+import { visibleSql } from "./visibility.js";
 
 /** The whole row, of which this names the columns it reads. */
 export type StageRow = FlowRow & { readonly flow_id: string; readonly flow_version_id: string; readonly flow_stage: string; readonly flow_round: number; readonly flow_cap_extra: number | null; readonly flow_state_version: number; readonly acceptance_criteria: string | null };
@@ -38,7 +39,8 @@ export function stageReads(store: WorkspaceStore, rows: readonly StageRow[]) {
   const branches = once(() => ticketBranches(store, ids));
   const coordination = once(() => coordinationFlowGatesOf(store, rows.map(({ id, identifier }) => ({ id, ref: identifier }))));
   const blockers = once(() => {
-    const held = stmt(db, "SELECT r.blocked_id AS id, b.identifier FROM relations r JOIN issues b ON b.id = r.blocker_id WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?))")
+    const held = stmt(db, `SELECT r.blocked_id AS id, b.identifier FROM relations r JOIN issues b ON b.id = r.blocker_id
+        WHERE r.type = 'blocks' AND r.blocked_id IN (SELECT value FROM json_each(?)) AND ${visibleSql(db, "b")}`)
       .all(JSON.stringify(ids)) as Array<{ id: string; identifier: string }>;
     return new Set(held.map(({ id, identifier }) => `${id} ${identifier}`));
   });

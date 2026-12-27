@@ -222,7 +222,7 @@ function mergeRecorded(store: WorkspaceStore, history: readonly StageLine[], sin
  * at that merge, put there after the ticket came to the stage. Anything else is not the flow's doing.
  */
 export function landsByFlow(store: WorkspaceStore, issueId: string, since: string, { commits, at }: MainLineMove): boolean {
-  if (!onFlow(flowRow(store.db, issueId))) return false;
+  if (!onFlow(store, flowRow(store.db, issueId))) return false;
   const history = stageHistory(store.db, issueId);
   const line = mergeRecorded(store, history, since);
   if (!line) return false;
@@ -239,7 +239,7 @@ export function landsByFlow(store: WorkspaceStore, issueId: string, since: strin
  */
 export function landsTooEarly(store: WorkspaceStore, issueId: string, since: string): boolean {
   const row = flowRow(store.db, issueId);
-  if (!onFlow(row) || mergeRecorded(store, stageHistory(store.db, issueId), since)) return !onFlow(row);
+  if (!onFlow(store, row) || mergeRecorded(store, stageHistory(store.db, issueId), since)) return !onFlow(store, row);
   const { merge, gates } = stageBlock(store, row)!.stage;
   return merge !== "agent-when-gates-pass" || gates.some(({ gate, state }) => state === "missing" && !PULL_REQUEST_GATES.includes(gate));
 }

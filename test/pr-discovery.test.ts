@@ -78,6 +78,19 @@ describe("finding the pull requests opened for a ticket's branch", () => {
     store.db.close();
   });
 
+  it("links nothing to a ticket another device voided while it was worked on, and goes on with the rest", async () => {
+    const { store, service } = await setup(() => [pr(6, "open"), pr(7, "open", "feat/y")]);
+    await service.execute({ action: "map", connectionId: "work", containerId: "42", actor: "ada" });
+    const [gone, stays] = [store.createIssue({ title: "Voided meanwhile" }), store.createIssue({ title: "Work" })];
+    setTicketBranch(store, gone.id, { branch: "feat/x" }, "ada");
+    setTicketBranch(store, stays.id, { branch: "feat/y" }, "ada");
+    store.db.prepare("UPDATE issues SET voided_at = '2026-11-25T12:00:00.000Z', voided_by = 'ada', void_root = id WHERE id = ?").run(gone.id);
+    const report = (await service.execute({ action: "discover", actor: "ada" })) as { linked: Array<{ ref: string; key: string }> };
+    expect(report.linked).toMatchObject([{ ref: stays.identifier, key: "team/repo#7" }]);
+    expect(store.externalLinks().list(gone.id)).toEqual([]);
+    store.db.close();
+  });
+
   it("fills the branch from an existing branch-pointer comment", async () => {
     const { store, service } = await setup(() => [pr(5, "open", "feat/pointer")]);
     await service.execute({ action: "map", connectionId: "work", containerId: "42", actor: "ada" });

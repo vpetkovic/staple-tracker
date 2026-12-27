@@ -48,6 +48,10 @@ spent and the estimate.
   Request changes asks for a note, which becomes a comment on the ticket
   ([Approval gates](approval-gates.md)). Once decided, the card says who and
   where: **Gate approved** by Mira Lane · from the card.
+- **Retracted comments** folds away the comments taken back on the ticket: who
+  retracted each, when and why, without its text. While the
+  [Retract mistaken output](configuration.md#labs-experiments) experiment is on,
+  **Restore** brings one back, as you.
 - **Open in Staple** opens the ticket in the [web UI](web-ui.md), at
   `<base>?ws=<workspace>&issue=<REF>`, on the destination
   [Open in Staple](#open-in-staple) picks.
@@ -59,6 +63,15 @@ spent and the estimate.
 
 `checkout_task` draws the same card, so a ticket an agent claims over MCP shows up
 without an extra call.
+
+### Undo a scaffold: `unscaffold_idea`
+
+What [undoing an idea's scaffold](plan.md#undo-a-scaffold) would take, when an agent tells you one
+was a mistake: the tasks it would void, what else goes and what stays, and the agent's reason,
+which you can change. **Undo scaffold** does it as you. When something stops it, the card names
+each reason and has no button. If anything changed since the card was drawn, nothing is written
+and **Read it again** shows it as it is now. The card is part of the `retraction`
+[Labs experiment](configuration.md#labs-experiments).
 
 ### Progress: `show_progress`
 
@@ -160,14 +173,16 @@ to Staple as it always does; nothing in the conversation authenticates.
 
 The buttons on the card, the queue and the In this thread card do not call the
 tools an agent uses. They call tools only a view can call, `approve_gate_from_view`,
-`request_changes_from_view`, `comment_from_view` and `edit_from_view`, which record
+`request_changes_from_view`, `comment_from_view`, `edit_from_view` and `restore_comment`, which record
 the write under the person on this machine:
 
 1. the name you set with `staple config set humanName "Mira Lane"`
    ([Configuration](configuration.md#your-name-in-the-views)), or
 2. while that is unset, for a gate decision, the gate's owner, the person the gate
    was waiting on. A comment or an edit has nobody to fall back on, so the card
-   does not offer them until the name is set, and says how to set it.
+   does not offer them until the name is set, and says how to set it. Undo scaffold
+   does the same. Void and Restore on the ticket card (the `retraction`
+   [Labs experiment](configuration.md#labs-experiments)) are refused the same way.
 
 They never record the agent's name (`STAPLE_AGENT`), and they take no name from
 whoever calls them. The comment the decision leaves is yours, and says where it

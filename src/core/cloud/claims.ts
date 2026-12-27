@@ -49,7 +49,8 @@ export interface OwedSettlement {
   /** `status` and `kind`: an issue moved off a status or kind that was removed (`vocabulary-targets.ts`). */
   /** `parentId`: an issue detached from a parent loop two devices' moves made (`breakParentLoop`, `apply.ts`). */
   /** `planIdeaNumber`: a promoted record's kept idea number another record holds; `ticketNumber`: a promotion's number an idea number was written over (`apply.ts`). */
-  readonly field: "identifier" | "slug" | "idempotencyKey" | "originId" | "status" | "kind" | "edges" | "revision" | "parentId" | "planIdeaNumber" | "ticketNumber";
+  /** `scaffoldGeneration`: a lower count of this device's own stands after a higher one in the log (`keepHighestGeneration`, `apply.ts`). */
+  readonly field: "identifier" | "slug" | "idempotencyKey" | "originId" | "status" | "kind" | "edges" | "revision" | "parentId" | "planIdeaNumber" | "ticketNumber" | "scaffoldGeneration";
   /** The value it gave up. */
   readonly from: string;
 }
@@ -204,6 +205,37 @@ export function ownRevisionOf(own: readonly OwnRevision[], row: { body: unknown;
 }
 
 /**
+ * How far into the log this device has read: the highest seq it applied, or the cutoff of a
+ * snapshot it took, which can stand above every seq the snapshot names. Nothing while a
+ * bootstrap is under way: until it is done the device holds none of the log for certain.
+ */
+function readThrough(db: DatabaseSync): number {
+  const state = db.prepare("SELECT cursor FROM sync_state WHERE id = 1").get() as { cursor: string | null } | undefined;
+  if (!state?.cursor) return 0;
+  // A snapshot's ledger ids start `<ledger>:<cutoff>:` (`snapshotOpId`, `hydrate.ts`); an operation's has no colon.
+  const read = db
+    .prepare(
+      `SELECT COALESCE(MAX(seq), 0) AS seq,
+              COALESCE(MAX(CASE WHEN instr(op_id, ':') > 0 THEN CAST(substr(op_id, instr(op_id, ':') + 1) AS INTEGER) END), 0) AS cutoff
+         FROM sync_applied`,
+    )
+    .get() as { seq: number; cutoff: number };
+  return Math.max(read.seq, read.cutoff);
+}
+
+/**
+ * The revisions of one document this device wrote whose place in the log it does not know: not
+ * sent, or sent and not read back. Until it has read past one, a revision another device sent
+ * first can take its number, and it moves up (`placeOwnAgain`, `apply.ts`).
+ */
+export function unplacedRevisions(db: DatabaseSync, issueId: string, key: string): OwnRevision[] {
+  const own = ownRevisions(db, issueId, key);
+  if (own.length === 0) return own;
+  const through = readThrough(db);
+  return own.filter((mine) => mine.seq > through);
+}
+
+/**
  * True when the local holder of a value made the LATER claim and so must yield it.
  *
  * `incoming` is where the arriving claim sits in the log; null for a local apply (a
@@ -323,6 +355,13 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
     return true;
   }
 
+  if (item.entity === "issue" && item.field === "scaffoldGeneration") {
+    const row = db.prepare("SELECT scaffold_generation AS n FROM issues WHERE id = ?").get(item.entityId) as { n: number | null } | undefined;
+    if (!row || row.n === null) return false;
+    record("issue", "update", { scaffoldGeneration: row.n });
+    return true;
+  }
+
   if (item.entity === "project" && item.field === "slug") {
     const row = db.prepare("SELECT slug FROM projects WHERE id = ?").get(item.entityId) as { slug: string } | undefined;
     if (!row) return false;
@@ -363,14 +402,25 @@ function settleOne(db: DatabaseSync, journal: Journal, item: OwedSettlement): bo
     const key = document.slice(split + 1);
     const revision = Number(item.entityId.slice(slash + 1));
     const row = db
-      .prepare("SELECT body, author, change_summary, created_at, instructions FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
-      .get(issueId, key, revision) as { body: string; author: string | null; change_summary: string | null; created_at: string; instructions: number } | undefined;
+      .prepare("SELECT body, author, change_summary, created_at, instructions, retracted FROM document_revisions WHERE issue_id = ? AND key = ? AND revision = ?")
+      .get(issueId, key, revision) as { body: string; author: string | null; change_summary: string | null; created_at: string; instructions: number; retracted: number } | undefined;
     if (!row || ownRevisionOf(ownRevisions(db, issueId, key), { body: row.body, author: row.author, createdAt: row.created_at }) === null) return false;
     journal.record({
       entity: "documentRevision",
       entityId: item.entityId,
       verb: "create",
-      payload: { issueId, key, revision, body: row.body, title: null, changeSummary: row.change_summary, author: row.author, createdAt: row.created_at, instructions: row.instructions === 1 },
+      payload: {
+        issueId,
+        key,
+        revision,
+        body: row.body,
+        title: null,
+        changeSummary: row.change_summary,
+        author: row.author,
+        createdAt: row.created_at,
+        instructions: row.instructions === 1,
+        ...(row.retracted === 1 ? { retracted: true } : {}),
+      },
       actor: row.author,
     });
     return true;

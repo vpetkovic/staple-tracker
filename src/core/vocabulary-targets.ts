@@ -81,6 +81,16 @@ export function usableTarget(db: DatabaseSync, entity: VocabularyEntity, removed
   return fallbackTarget(db, entity, removed, category);
 }
 
+/**
+ * Where a VOIDED ticket goes when the cancelled status it holds is removed: `to` when that is a
+ * cancelled status itself, else the workspace's first one that remains. A void put it there, and
+ * in any other status it would read as work again (`voidedSql`, `visibility.ts`).
+ */
+export function voidedTarget(db: DatabaseSync, removed: string, to: string): string {
+  const cancelled = db.prepare("SELECT id FROM workspace_statuses WHERE category = 'cancelled' AND id <> ? ORDER BY id = ? DESC, sort_order, id LIMIT 1").get(removed, to) as { id: string } | undefined;
+  return cancelled?.id ?? to;
+}
+
 export function isDefined(db: DatabaseSync, entity: VocabularyEntity, id: string): boolean {
   return defined(db, entity, id);
 }

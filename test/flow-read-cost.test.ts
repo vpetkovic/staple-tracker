@@ -77,17 +77,19 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-const BEFORE_FLOWS = { ls: 65, show: 127, inbox: 60, next: 101, get_task: 99, list_tasks: 22 };
+const BEFORE_FLOWS = { ls: 65, show: 126, inbox: 60, next: 101, get_task: 98, list_tasks: 22 };
+/** A ticket's own detail also reads the reviews, checks and findings recorded on it, in one statement. No list does. */
+const NOW = { ...BEFORE_FLOWS, show: BEFORE_FLOWS.show + 1, get_task: BEFORE_FLOWS.get_task + 1 };
 
-it("is what it was, in a workspace with no flow", async () => {
-  expect(await costs()).toEqual(BEFORE_FLOWS);
+it("is what it was and a ticket's records, in a workspace with no flow", async () => {
+  expect(await costs()).toEqual(NOW);
 }, 60_000);
 
 it("is what it was to claim a ticket, on no flow", async () => {
-  expect(await claimCosts()).toEqual({ checkout: 185, checkout_task: 236 });
+  expect(await claimCosts()).toEqual({ checkout: 182, checkout_task: 237 });
 }, 60_000);
 
-it("is what it was, for a ticket that follows one", async () => {
+it("is what it was and a ticket's records, for a ticket that follows one", async () => {
   const { store } = resolveWorkspace({ ws: WS });
   const person = { actor: "sam", person: { via: "cli" } };
   for (const scope of [ticket, "workspace"]) {
@@ -95,7 +97,7 @@ it("is what it was, for a ticket that follows one", async () => {
     writeFlows(store, { action: "publish", flow: flow.id, baseRevision: flow.revision, note: "First", scope }, person);
   }
   store.db.close();
-  expect(await costs()).toEqual(BEFORE_FLOWS);
+  expect(await costs()).toEqual(NOW);
 }, 60_000);
 
 it("reads a ticket's place in its flow with the ticket once it is on one, and never in a list", async () => {

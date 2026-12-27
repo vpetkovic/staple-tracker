@@ -79,6 +79,34 @@ export function drawnRows(sections: readonly AttentionSection[], folded: Readonl
   return sections.flatMap((section) => (folded[section.kind] ? [] : section.rows));
 }
 
+/** The Inbox's two lists: what still waits to be read, and what this browser cleared (lib/inbox-cleared.ts). */
+export type InboxView = "unread" | "cleared";
+
+/** `rows` cut into the two lists, each in the server's order. */
+export function splitCleared<T extends Pick<AttentionRow, "key">>(rows: readonly T[], cleared: ReadonlySet<string>): Record<InboxView, T[]> {
+  const split: Record<InboxView, T[]> = { unread: [], cleared: [] };
+  for (const row of rows) split[cleared.has(row.key) ? "cleared" : "unread"].push(row);
+  return split;
+}
+
+/** Rows still unread in workspaces other than `ws`; none on All workspaces (""), which shows them all. */
+export function unreadElsewhere(rows: readonly Pick<AttentionRow, "key" | "workspace">[], ws: string, cleared: ReadonlySet<string>): number {
+  return ws === "" ? 0 : rows.filter((row) => row.workspace !== ws && !cleared.has(row.key)).length;
+}
+
+/** The last thing cleared or restored: what Undo takes back. */
+export interface ReadChange {
+  /** The list the rows went to. */
+  to: InboxView;
+  keys: readonly string[];
+}
+
+/** "Cleared 4 items", "Marked 1 item unread". */
+export function readChangeText({ to, keys }: ReadChange): string {
+  const items = `${keys.length} ${keys.length === 1 ? "item" : "items"}`;
+  return to === "cleared" ? `Cleared ${items}` : `Marked ${items} unread`;
+}
+
 /** What a key does on the focused row. */
 export type InboxMove =
   | { focus: string }
@@ -88,13 +116,14 @@ export type InboxMove =
   | { collapse: string }
   /** The button of an open row that the key stands for. */
   | { press: "approve" | "back" }
+  | { toggleRead: string }
   | null;
 
 export function inboxKey(
   keys: readonly string[],
   current: string,
   key: string,
-  row: { dismissible: boolean; resolve: boolean; expanded: boolean; stage?: boolean },
+  row: { dismissible: boolean; resolve: boolean; expanded: boolean; stage?: boolean; readable?: boolean },
 ): InboxMove {
   const index = keys.indexOf(current);
   if (index === -1) return null;
@@ -119,6 +148,9 @@ export function inboxKey(
       return row.stage && row.expanded ? { press: "approve" } : null;
     case "s":
       return row.stage && row.expanded ? { press: "back" } : null;
+    case "r":
+      // Read or unread, whichever it is not. Not `c`: that is New task everywhere.
+      return row.readable ? { toggleRead: current } : null;
     case "ArrowRight":
       return row.resolve && !row.expanded ? { expand: current } : null;
     case "ArrowLeft":

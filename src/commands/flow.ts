@@ -13,6 +13,7 @@ import type { MoveRequest, MovedTicket } from "../core/flow-moves.js";
 import type { Flow } from "../core/flows/model.js";
 import { parseFlow } from "../core/flows/stored-form.js";
 import { outcomeName, type FlowProblem } from "../core/flows/validate.js";
+import { acknowledgeRenumbers } from "../core/identifier-moves.js";
 import { readInputFile } from "../core/input-file.js";
 import { checkStageGates, type StageEvaluation } from "../core/stage-gates.js";
 import { placeWords as stageWords, versionWords, type FlowChangedTicket, type TicketFlowRead } from "../core/ticket-flow.js";
@@ -20,6 +21,8 @@ import type { WorkspaceStore } from "../core/store.js";
 import { StapleError } from "../core/types.js";
 import { resolveWorkspace } from "../core/workspace.js";
 import { readStdinToEnd } from "../onboarding/prompts.js";
+import { FLOW_OUTCOME_HELP, FLOW_OUTCOME_VERBS, isFlowOutcomeVerb, runFlowOutcomeCommand } from "./flow-outcome.js";
+import { FLOW_RECORD_HELP, FLOW_RECORD_VERBS, isFlowRecordVerb, runFlowRecordCommand } from "./flow-records.js";
 import { writer } from "./plan.js";
 
 export const FLOW_HELP = `staple flow list [--all]
@@ -32,17 +35,6 @@ staple flow show <flow|ticket> [--stored [--draft]]
 staple flow gates <ticket>
   Each gate of the stage a claimed ticket is in: met, missing or unverifiable, and what
   to do about it. Only met opens a gate.
-staple flow record <ticket> <outcome> [-m TEXT]
-  What came of the stage a ticket is in: pass, changes, fail or another outcome the stage
-  has. Its holder records it, once every gate is met; a refusal says what each one that is
-  not still wants. A stage that waits on a person takes --person. staple done and
-  staple status are the outcome that leads there, or are refused; with --person they are
-  your own decision, past the flow.
-staple flow review <ref> --verdict pass|changes --reviewer <id> --findings N [-m TEXT]
-staple flow evidence <ref> --command TEXT --exit N --summary TEXT
-staple flow finding <ref> --review <id> --n K --disposition D [--ticket REF] [-m TEXT]
-  Record what those gates go by. Anyone may, not only the ticket's holder. D: fix-here,
-  blocker, follow-up, independent or note-only.
 staple flow versions <flow>
 staple flow diff <flow> [<from> [<to>]]
   A side is a version (2, v2, fv_…), current, draft or a proposal's id. Default:
@@ -82,13 +74,13 @@ staple flow move <ref[@N]> --to-version V [--stage S] [--flow F]
   version has it. Work begun before a flow applied has none: name one. V is a version of
   the flow that applies to the ticket now, else of the one it is on; --flow says which.
 
-staple flow record <ticket> <outcome> [-m TEXT]
-  Pass, or send_back with a note, at a stage that waits on you. send_back --allow-round
-  gives a ticket at the cap the round it takes.
-staple flow allow-round <ticket> [-m TEXT]
-  One more round for a ticket at its flow's cap. One the cap blocked goes on with it.
+  --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.
 
-  --ws W, --db PATH, --json as everywhere. <flow> is an id, the start of one, or a name.`;
+On a ticket that is on a flow:
+${FLOW_OUTCOME_HELP}
+
+On any ticket, whether or not it follows a flow:
+${FLOW_RECORD_HELP}`;
 
 const SUBCOMMANDS = ["list", "show", "gates", "versions", "diff", "moves", "duplicate", "draft", "discard", "propose", "publish", "restore", "adopt", "dismiss", "scope", "remove", "move"] as const;
 type Subcommand = (typeof SUBCOMMANDS)[number];
@@ -96,12 +88,15 @@ type Subcommand = (typeof SUBCOMMANDS)[number];
 const SECOND: Partial<Record<Subcommand, "version" | "proposal" | "scope">> = { restore: "version", adopt: "proposal", dismiss: "proposal", scope: "scope" };
 
 export async function runFlowCommand(rest: string[]): Promise<void> {
+  const [first = "", ...args] = rest;
+  if (isFlowOutcomeVerb(first)) return runFlowOutcomeCommand(first, args);
+  if (isFlowRecordVerb(first)) return runFlowRecordCommand(first, args);
   const { values, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
     options: {
       db: { type: "string" }, ws: { type: "string" }, json: { type: "boolean" }, person: { type: "boolean" }, help: { type: "boolean", short: "h" },
-      all: { type: "boolean" }, stored: { type: "boolean" }, draft: { type: "boolean" }, replace: { type: "boolean" },
+      "ack-renumber": { type: "boolean" }, all: { type: "boolean" }, stored: { type: "boolean" }, draft: { type: "boolean" }, replace: { type: "boolean" },
       put: { type: "string" }, base: { type: "string" }, "base-version": { type: "string" }, note: { type: "string", short: "m" },
       name: { type: "string" }, version: { type: "string" }, proposal: { type: "string" }, scope: { type: "string" },
       move: { type: "string", multiple: true }, "to-version": { type: "string" }, stage: { type: "string" }, flow: { type: "string" },
@@ -110,11 +105,12 @@ export async function runFlowCommand(rest: string[]): Promise<void> {
   const [sub = "list", named, second, third, extra] = positionals;
   if (values.help || sub === "help") return console.log(FLOW_HELP);
   const command = SUBCOMMANDS.find((name) => name === sub);
-  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${SUBCOMMANDS.join(", ")}, record, allow-round, review, evidence, finding (staple flow --help)`);
+  if (!command) throw new StapleError("validation", `Unknown flow subcommand "${sub}". Use: ${[...SUBCOMMANDS, ...FLOW_OUTCOME_VERBS, ...FLOW_RECORD_VERBS].join(", ")} (staple flow --help)`);
   const words = command === "list" ? 1 : command === "diff" ? 4 : SECOND[command] ? 3 : 2;
   if (extra !== undefined || positionals.length > words) throw new StapleError("validation", `staple flow ${command} takes fewer words (staple flow --help).`);
   if (command !== "list" && !named) throw new StapleError("validation", command === "move" || command === "gates" ? `staple flow ${command} needs a ticket.` : `staple flow ${command} needs a flow. \`staple flow list\` prints them.`);
 
+  if (values["ack-renumber"]) acknowledgeRenumbers();
   const { store } = resolveWorkspace({ db: values.db, ws: values.ws });
   const out = <T>(result: T, print: (result: T) => void) => (values.json ? console.log(JSON.stringify(result)) : print(result));
 
@@ -275,7 +271,7 @@ function printVersions({ versions }: Versions): void {
 
 function printResolution(resolution: Resolution): void {
   const { ref, flow, shadowed, ignored } = resolution;
-  if (!flow) return console.log(`${ref} holds work and follows no flow itself.`);
+  if (!flow) return console.log(`${ref} follows no flow itself.`);
   console.log(`${ref} follows ${versionWords(flow)}${flow.source ? ` · ${sourceWords(flow.source)}` : ""}`);
   if ("history" in resolution) for (const line of ticketFlowLines({ ...resolution, flow: { ...resolution.flow, shadowed } })) console.log(`  ${line}`);
   for (const other of shadowed) console.log(`  hides ${other.name} v${other.number} · ${sourceWords(other.source)}`);

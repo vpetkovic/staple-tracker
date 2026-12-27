@@ -192,7 +192,7 @@ describe("run drive", () => {
       writeCheckpoint(store, ticket.id, { done: "built", next: "ship", filesTouched: "a.ts" }, "drive-bot");
       setTicketBranch(store, ticket.id, { branch: "feat/export" }, "drive-bot");
       for (const outcome of ["pass", "merged"]) await recordOutcome(store, ticket.id, { outcome }, { actor: "drive-bot" });
-      store.updateIssue(ticket.id, { status: "todo" }, "sam", undefined, { person: { via: "cli" } });
+      store.updateIssue(ticket.id, { status: "todo" }, "sam", undefined, { writer: { person: { via: "cli" } } });
       expect(stageBlock(store, ticket.id)!.stage.name).toBe("Ship");
       await fails("land-pass");
     }, 120_000);

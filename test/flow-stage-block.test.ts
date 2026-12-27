@@ -123,7 +123,7 @@ describe("where it is and what to do", () => {
   it("asks nothing more of a finished ticket", () => {
     publish(buildAndReview);
     claimed();
-    store.updateIssue(ticket.id, { status: "done" }, "sam", undefined, { person: { via: "cli" } });
+    store.updateIssue(ticket.id, { status: "done" }, "sam", undefined, { writer: { person: { via: "cli" } } });
     expect(block()).toMatchObject({ flow: { stage: "build" }, stage: { id: "build", instructions: null, gates: [], outcomes: [], fix: [] } });
   });
 
@@ -367,8 +367,7 @@ describe("merging", () => {
     await atShip();
     branch();
     await record("merged");
-    if (!store.db.prepare("SELECT 1 FROM pragma_table_info('issues') WHERE name = 'voided_at'").get()) store.db.exec("ALTER TABLE issues ADD COLUMN voided_at TEXT");
-    store.db.prepare("UPDATE issues SET voided_at = '2026-01-01' WHERE id = ?").run(ticket.id);
+    store.db.prepare("UPDATE issues SET voided_at = '2026-01-01', status = 'cancelled', checkout_agent = NULL WHERE id = ?").run(ticket.id);
     expect([lands(), early()]).toEqual([false, true]);
   });
 

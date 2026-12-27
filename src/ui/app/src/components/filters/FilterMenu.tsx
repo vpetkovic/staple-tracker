@@ -67,6 +67,8 @@ export interface FilterMenuProps {
   onChange: (next: FilterState) => void;
   /** Open straight onto this dimension instead of the picker. */
   openAt?: string;
+  /** Under the list of dimensions: a control the header has no room for. Given what closes the menu. */
+  footer?: (close: () => void) => ReactNode;
   /** The trigger. Rendered as the popover's anchor via `asChild`. */
   children: ReactNode;
 }
@@ -77,6 +79,7 @@ export function FilterMenu({
   context = EMPTY_FILTER_CONTEXT,
   onChange,
   openAt,
+  footer,
   children,
 }: FilterMenuProps) {
   const [open, setOpen] = useState(false);
@@ -103,6 +106,7 @@ export function FilterMenu({
           onPage={setPage}
           pinned={openAt !== undefined}
         />
+        {footer && page === null ? footer(() => setOpen(false)) : null}
       </PopoverContent>
     </Popover>
   );

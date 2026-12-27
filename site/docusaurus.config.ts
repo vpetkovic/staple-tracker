@@ -7,9 +7,9 @@ import githubAlerts from './src/remark/githubAlerts';
 import preloadFonts from './src/plugins/preloadFonts';
 
 // Where the site lives. `url` is the origin and `baseUrl` the path under it. The
-// deploy workflow sets both: for GitHub Pages from the Pages settings (today
-// https://vpetkovic.github.io under /staple-tracker/; a custom domain set there
-// moves the site to its root, no code change), and for the dormant Cloudflare
+// deploy workflow sets both: for GitHub Pages from the Pages settings (the custom
+// domain https://usestaple.app at the root; without one it would be the github.io
+// origin under /staple-tracker/), and for the dormant Cloudflare
 // deploy from the SITE_URL repository variable or the Worker's workers.dev
 // address, at the root. Local builds fall back to a placeholder at the root.
 const url = (process.env.SITE_URL || 'https://example.com').replace(/\/+$/, '');
