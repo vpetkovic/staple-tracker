@@ -9,6 +9,7 @@ import { SourceRefScanner } from "../core/ref-scanner.js";
 import { answerSource, bulkAnswerSource, checkpointRevisions, type Answer, type BulkAnswerResult } from "../core/coordination/verify.js";
 import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
+import { flowEditorContext } from "../core/flow-editor.js";
 import { flowRow, onFlow } from "../core/ticket-flow.js";
 import { allowRound, decideAtStage, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
 import { rowFlows, stapleTrail } from "../core/flow-rows.js";
@@ -7737,6 +7738,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         json(res, 200, readFlows(handleFor(ws).store, { ...query, action: flowRead, ...(all === "1" ? { all: true } : {}) }));
         return;
       }
+
+      /** `GET /api/flow/editor?ws=&flow=`: what the editor judges a flow by and offers in this workspace (`core/flow-editor.ts`). */
+      if (url.pathname === "/api/flow/editor") {
+        json(res, 200, flowEditorContext(handleFor(url.searchParams.get("ws") ?? undefined).store, url.searchParams.get("flow") ?? undefined));
+          return;
+        }
 
       /** `GET /api/flow-settings?ws=`: what Settings → Flows offers, and who last changed each `flows.*` setting. */
       if (url.pathname === "/api/flow-settings") {

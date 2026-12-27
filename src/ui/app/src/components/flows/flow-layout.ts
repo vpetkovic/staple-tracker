@@ -7,7 +7,8 @@
  *              person gave it (`position`), and only one without a place is given one.
  *   forward    along the row, or over it past the stages it skips.
  *   back       out of the bottom of a stage into one lane under the row, and up into the stage it goes
- *              back to. Every way back to the same stage shares that lane, drawn once.
+ *              back to. Every way back to the same stage shares that lane, drawn once. One out of a stage
+ *              that stands over another goes up and round it instead.
  *   exit       over the row, or under it to an end that sits below. Over a raised stage too, where the
  *              way forward already comes down from it to the same place.
  *
@@ -59,6 +60,8 @@ export interface LaidEdge {
   readonly line: EdgeLine;
   /** What the way is called, and the outcomes it stands for by their place on the stage. */
   readonly label: string;
+  /** When it is taken, where the drawing says so (`WayWords`). */
+  readonly chip: string;
   readonly outcomes: readonly number[];
   readonly conditional: boolean;
   /** The whole way, end to end. */
@@ -88,6 +91,9 @@ export function outcomeLabel(outcome: OutcomeBlock): string {
   const label = outcome.unknown ? "" : outcome.fields.label;
   return typeof label === "string" && label.trim() ? label : outcomeName(outcome).replaceAll("_", " ");
 }
+
+/** The condition written beside an outcome's name; empty for none. */
+export type WayWords = (stage: StageBlock, index: number) => string;
 
 const isConditional = (outcome: OutcomeBlock): boolean => !outcome.unknown && Array.isArray(outcome.fields.when) && outcome.fields.when.length > 0;
 
@@ -135,6 +141,25 @@ export function placeStages(flow: Flow): Map<string, Point> {
   return places;
 }
 
+/** Every stage where it is drawn now, so that moving one leaves the others alone. */
+export function settledStages(flow: Flow): Flow {
+  const places = placeStages(flow);
+  return { ...flow, stages: flow.stages.map((stage) => (stage.unknown ? stage : { ...stage, position: places.get(stage.id)! })) };
+}
+
+/** A stage let go this close to another's line is put on it. */
+const SNAP = 12;
+
+/** The flow with one stage where a person put it. */
+export function placeStage(flow: Flow, id: string, { x, y }: Point): Flow {
+  const from = settledStages(flow);
+  const line = from.stages.filter((stage) => stage.id !== id).flatMap(({ position }) => (position && Math.abs(position.y - y) <= SNAP ? [position.y] : [])).sort((a, b) => Math.abs(a - y) - Math.abs(b - y))[0];
+  return { ...from, stages: from.stages.map((stage) => (stage.id === id && !stage.unknown ? { ...stage, position: { x: Math.round(x), y: line ?? Math.round(y) } } : stage)) };
+}
+
+/** The corner of a stage's column, from where its box is drawn: an end's circle is not at its column's corner. */
+export const columnOf = ({ role }: Pick<LaidStage, "role">, { x, y }: Point): Point => (role ? { x: role === "entry" ? x - STAGE_WIDTH + TERMINAL_SIZE : x, y: y - PORT + TERMINAL_SIZE / 2 } : { x, y });
+
 // ------------------------------------------------------------------------- lines
 
 type Way = "straight" | "over" | "under" | "rise" | "drop" | "dip";
@@ -144,6 +169,7 @@ interface Edge {
   readonly line: EdgeLine;
   readonly outcomes: number[];
   readonly labels: string[];
+  readonly chips: string[];
   readonly conditional: boolean;
   readonly way: Way;
 }
@@ -160,10 +186,13 @@ function crosses(stages: readonly LaidStage[], from: LaidStage, to: LaidStage): 
   return stages.some((stage) => stage !== from && stage !== to && stage.x < right && stage.x + stage.width > left && stage.y < y && bottom(stage) > y);
 }
 
+/** Whether a stage has another straight under it: a line down out of it would run through that one. */
+const stands = (stages: readonly LaidStage[], stage: LaidStage): boolean => stages.some((other) => other !== stage && other.y > stage.y && other.x < centre(stage) && other.x + other.width > centre(stage));
+
 function wayOf(stages: readonly LaidStage[], from: LaidStage, to: LaidStage, line: EdgeLine, joined: boolean): Way {
   const [here, there] = [portY(from), portY(to)];
   const level = Math.abs(here - there) < 4;
-  if (to.x <= from.x) return line === "exit" ? "over" : "under";
+  if (to.x <= from.x) return line === "exit" || stands(stages, from) ? "over" : "under";
   if (level) {
     const between = stages.some((stage) => stage.x > from.x && stage.x < to.x && Math.abs(portY(stage) - here) < 4);
     return line === "exit" || between || joined ? "over" : "straight";
@@ -195,16 +224,22 @@ function roundedPath(points: readonly Point[]): string {
 
 /** Room for the words of a label at the diagram's size. */
 const wordsWidth = (words: string): number => Math.ceil(words.length * 6.4) + 8;
+/** The longest condition drawn whole. */
+const CHIP_MAX = 150;
+const chipWidth = (chip: string): number => (chip ? Math.min(CHIP_MAX, wordsWidth(chip) + 4) + 4 : 0);
+const wayLabel = ({ labels }: Edge): string => labels.filter(Boolean).join(", ");
+const wayChip = ({ chips }: Edge): string => chips.join(", ");
+const wayWidth = (edge: Edge): number => wordsWidth(wayLabel(edge)) + chipWidth(wayChip(edge));
 
-export function layoutFlow(flow: Flow, tickets: Readonly<Record<string, number>> = {}): FlowLayout {
+export function layoutFlow(flow: Flow, tickets: Readonly<Record<string, number>> = {}, when: WayWords = () => ""): FlowLayout {
   const stages = boxes(flow, tickets);
-  const first = route(stages);
+  const first = route(stages, when);
   // An end below the row stays below the lanes back, however many tickets push those down.
   const low = Math.max(...stages.filter(({ role }) => !role).map(bottom), ...[...first.lanes].filter(([, { edges }]) => edges[0]!.way === "under").map(([, { y }]) => y)) + LANE;
   const sunk = new Set(first.edges.filter(({ way, to }) => way === "dip" && portY(to) < low).map(({ to }) => to));
   if (sunk.size === 0) return drawn(stages, first);
   const settled = stages.map((stage) => (sunk.has(stage) ? { ...stage, y: low - TERMINAL_SIZE / 2 } : stage));
-  return drawn(settled, route(settled));
+  return drawn(settled, route(settled, when));
 }
 
 interface Routed {
@@ -213,7 +248,7 @@ interface Routed {
   readonly lanes: ReadonlyMap<string, Lane>;
 }
 
-function route(stages: readonly LaidStage[]): Routed {
+function route(stages: readonly LaidStage[], when: WayWords): Routed {
   const byId = new Map(stages.map((stage) => [stage.id, stage]));
   const edges: Edge[] = [];
   for (const from of stages) {
@@ -222,15 +257,17 @@ function route(stages: readonly LaidStage[]): Routed {
       if (!to) return;
       const line = outcomeLine(outcome, to.stage);
       const label = from.role === "entry" ? "" : outcomeLabel(outcome);
+      const chip = when(from.stage, index);
       const same = edges.find((edge) => edge.from === from && edge.to === to && edge.line === line);
       if (same) {
         same.outcomes.push(index);
+        if (chip && !same.chips.includes(chip)) same.chips.push(chip);
         if (!same.labels.includes(label)) same.labels.push(label);
         return;
       }
       // Two kinds of line to one stage part ways: the one forward keeps the short one.
       const joined = line === "exit" ? from.stage.outcomes.some((other) => other.to === outcome.to && outcomeLine(other, to.stage) !== "exit") : edges.some((edge) => edge.from === from && edge.to === to && (edge.way === "straight" || edge.way === "drop"));
-      edges.push({ from, to, line, outcomes: [index], labels: [label], conditional: isConditional(outcome), way: wayOf(stages, from, to, line, joined) });
+      edges.push({ from, to, line, outcomes: [index], labels: [label], chips: chip ? [chip] : [], conditional: isConditional(outcome), way: wayOf(stages, from, to, line, joined) });
     });
   }
   const ports = portsOf(edges);
@@ -242,13 +279,14 @@ function drawn(stages: readonly LaidStage[], { edges, ports, lanes }: Routed): F
   const starts = dropLabels(edges, lines);
   const laid = edges.map((edge, index): LaidEdge => {
     const points = lines[index]!;
-    const label = edge.labels.filter(Boolean).join(", ");
+    const label = wayLabel(edge);
     // The farthest on each side draws the lane. The others join it.
     const joins = lanes.get(laneKey(edge))?.edges.some((other) => other !== edge && side(other) === side(edge) && reach(other) > reach(edge)) === true;
     const path = roundedPath(points);
+    const at = labelAt(edge, points, ports, starts.get(edge));
     return {
-      id: outKey(edge), from: edge.from.id, to: edge.to.id, line: edge.line, label, outcomes: edge.outcomes, conditional: edge.conditional,
-      path, drawn: joins ? roundedPath(points.slice(0, 2)) : path, arrow: !joins, labelAt: labelAt(edge, points, label, ports, starts.get(edge)),
+      id: outKey(edge), from: edge.from.id, to: edge.to.id, line: edge.line, label, chip: at.tight && at.width < wayWidth(edge) ? "" : wayChip(edge), outcomes: edge.outcomes, conditional: edge.conditional,
+      path, drawn: joins ? roundedPath(points.slice(0, 2)) : path, arrow: !joins, labelAt: at,
     };
   });
   // A way along the row is drawn last, so its words are over a line that comes down between its stages.
@@ -370,19 +408,24 @@ function dropLabels(edges: readonly Edge[], lines: readonly (readonly Point[])[]
   for (const { edge, from } of drops) {
     const start = clear.get(edge.from) ?? from + 8;
     starts.set(edge, start);
-    clear.set(edge.from, start + wordsWidth(edge.labels.filter(Boolean).join(", ")) + 8);
+    clear.set(edge.from, start + wayWidth(edge) + 8);
   }
   return starts;
 }
 
 /** Forward above the line, back where it leaves the stage, an exit and a skip on their own lane. */
-function labelAt(edge: Edge, points: readonly Point[], words: string, ports: Ports, start?: number): LaidEdge["labelAt"] {
+function labelAt(edge: Edge, points: readonly Point[], ports: Ports, start?: number): LaidEdge["labelAt"] {
   const { way, from, to } = edge;
-  const width = wordsWidth(words);
+  const width = wayWidth(edge);
   const [first, second, third] = points as [Point, Point, Point | undefined];
   if (way === "straight") return { x: (first.x + second.x) / 2, y: first.y - 11, anchor: "middle", width: to.x - from.x - from.width, tight: true };
   if (way === "drop") return { x: start!, y: first.y - 11, anchor: "start", width };
-  if (way === "rise") return { x: first.x - 6, y: (first.y + second.y) / 2, anchor: "end", width: Math.min(width, 132) };
+  if (way === "rise") {
+    const room = Math.min(width, 132 + chipWidth(wayChip(edge)));
+    // Another line at the top of the stage, close on the left, would run through the words.
+    const crowded = [...ports].some(([key, x]) => key.startsWith(`${from.id}:top:`) && x < first.x && x > first.x - 6 - room);
+    return { x: first.x + (crowded ? 6 : -6), y: (first.y + second.y) / 2, anchor: crowded ? "start" : "end", width: room };
+  }
   if (way === "over") return { x: (second.x + third!.x) / 2, y: second.y, anchor: "middle", width };
   // Another line down the same side, close on the right, would run through the words.
   const crowded = [...ports].some(([key, x]) => key.startsWith(`${from.id}:bottom:`) && x > first.x && x < first.x + 7 + width);

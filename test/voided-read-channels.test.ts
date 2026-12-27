@@ -353,6 +353,7 @@ const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
   "/api/flow-settings": { kind: "silent", why: "the flows a setting can name, and not what each is set on", ask: () => "" },
   "/api/flow": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}` },
   "/api/flow/resolve": { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => `ref=${right.ticket}` },
+  "/api/flow/editor": { kind: "reads", ask: () => `flow=${right.flow}` },
   "/api/flow/versions": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}` },
   "/api/flow/moves": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
   "/api/flow/version": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&version=1` },
@@ -579,7 +580,7 @@ function makeMistakes(): void {
   const ticket = wrong("ticket", { parent: id(right.parent), status: "todo" });
   const epic = wrong("epic", { kind: "epic", parent: id(right.parent) });
   const child = wrong("child", { parent: epic.id, status: "todo" });
-  const finding = wrong("finding", { foundIn: id(right.ticket) });
+  const finding = wrong("finding", { foundIn: id(right.ticket), labels: [MARK] });
   const idea = wrongIdea("idea", { horizon: right.horizon });
   const subIdea = wrongIdea("sub-idea", { parent: idea.id });
   const planned = wrongIdea("planned sub-idea", { parent: right.plan, maturity: "shaped", plan: READY_PLAN });

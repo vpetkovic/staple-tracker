@@ -3,7 +3,7 @@
  * leads, and the tickets at it. The Flows page draws it in its panel and its phone sheet, and a ticket's
  * diagram on a phone under the stage in view.
  */
-import { ArrowRight, CopyPlus, Lock } from "lucide-react";
+import { ArrowRight, CopyPlus, Lock, PencilLine } from "lucide-react";
 import type { ReactNode } from "react";
 import type { FlowTicket, TrailGate } from "../../../../../core/flow-tickets";
 import { fieldValue } from "../../../../../core/flows/fields";
@@ -27,7 +27,7 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 }
 const PROSE = "m-0 text-body whitespace-pre-line wrap-anywhere text-text-secondary";
 
-export function StageView({ flow, stage, builtIn = false, tickets, now, judged = null, phone = false, onDuplicate, onTicket }: {
+export function StageView({ flow, stage, builtIn = false, tickets, now, judged = null, phone = false, onDuplicate, onEdit, onTicket }: {
   flow: Flow;
   stage: StageBlock;
   /** Staple's own flow, which a person can only copy. */
@@ -39,6 +39,8 @@ export function StageView({ flow, stage, builtIn = false, tickets, now, judged =
   /** In a sheet, which names the stage itself. */
   phone?: boolean;
   onDuplicate?: () => void;
+  /** Absent where the flow cannot be edited. */
+  onEdit?: () => void;
   /** Absent, its tickets are only named. */
   onTicket?: (ref: string) => void;
 }) {
@@ -53,10 +55,10 @@ export function StageView({ flow, stage, builtIn = false, tickets, now, judged =
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" data-stage-view={stage.id}>
       <header className="flex flex-col gap-1.5 border-b px-4 pb-3 max-md:pt-1">
-        <div className={cn("flex items-center gap-2.5", phone && !builtIn && "sr-only")}>
+        <div className={cn("flex items-center gap-2.5", phone && !builtIn && !onEdit && "sr-only")}>
           {phone ? null : <span className="staple-flow-kind"><Icon aria-hidden /></span>}
           <h2 data-panel-title={stage.id} tabIndex={-1} className={cn("m-0 min-w-0 flex-1 truncate text-title font-semibold outline-none", phone && "sr-only")}>{stage.name}</h2>
-          {builtIn ? <Button variant="outline" size="sm" className={cn(TAP, "h-7")} onClick={onDuplicate}><CopyPlus aria-hidden className="size-3.5" />Duplicate to edit</Button> : null}
+          {builtIn ? <Button variant="outline" size="sm" className={cn(TAP, "h-7")} onClick={onDuplicate}><CopyPlus aria-hidden className="size-3.5" />Duplicate to edit</Button> : onEdit ? <Button variant="outline" size="sm" className={cn(TAP, "h-7")} onClick={onEdit}><PencilLine aria-hidden className="size-3.5" />Edit</Button> : null}
         </div>
         <p className="m-0 text-label text-text-tertiary">{[facts.kind, place > 0 && `stage ${place} of ${stages.length}`, !builtIn && `${tickets.length} ${tickets.length === 1 ? "ticket" : "tickets"} here`].filter(Boolean).join(" · ")}</p>
       </header>

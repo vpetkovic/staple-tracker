@@ -6,6 +6,7 @@
  * The crumb, the page and the address read this one store, so none of them owns it.
  */
 import { useSyncExternalStore } from "react";
+import { leaving } from "./leave-guard";
 import { FLOWS_PARAMS } from "./session-url";
 import { currentWorkspace, isAllWorkspaces, type WorkspaceScope } from "./session";
 
@@ -15,14 +16,24 @@ export interface FlowsPlace {
   readonly flow: string | null;
   readonly stage: string | null;
   readonly ticket: string | null;
+  /** The proposed version drawn in place of the published one. */
+  readonly proposal: string | null;
+  /** The flow's draft is being edited on the same canvas. */
+  readonly mode: "edit" | null;
 }
+
+/** The page with nothing beside the diagram and nothing being edited. */
+export const NOTHING_OPEN = { stage: null, ticket: null, proposal: null, mode: null } as const;
 
 const LAST_KEY = "staple:flows:workspace:v1";
 
 export function readFlowsPlace(search: string): FlowsPlace {
   const params = new URLSearchParams(search);
   const value = (key: string) => params.get(key)?.trim() || null;
-  return { workspace: value(FLOWS_PARAMS.workspace) ?? "", flow: value(FLOWS_PARAMS.flow), stage: value(FLOWS_PARAMS.stage), ticket: value(FLOWS_PARAMS.ticket) };
+  return {
+    workspace: value(FLOWS_PARAMS.workspace) ?? "", flow: value(FLOWS_PARAMS.flow), stage: value(FLOWS_PARAMS.stage), ticket: value(FLOWS_PARAMS.ticket),
+    proposal: value(FLOWS_PARAMS.proposal), mode: value(FLOWS_PARAMS.mode) === "edit" ? "edit" : null,
+  };
 }
 
 /** The address with the page's place in it. `workspace` only where the page chose it for itself. */
@@ -39,21 +50,31 @@ export function withFlowsPlace(href: string, place: FlowsPlace, all: boolean): s
 let place: FlowsPlace = readFlowsPlace(typeof location === "undefined" || !/[?&]view=flows\b/.test(location.search) ? "" : location.search);
 const listeners = new Set<() => void>();
 
+/** The one way the page moves. Off a flow that is being edited it is asked about first (`lib/leave-guard.ts`). */
 export function setFlowsPlace(next: Partial<FlowsPlace>): void {
-  const merged = { ...place, ...next };
-  if ((Object.keys(merged) as (keyof FlowsPlace)[]).every((key) => merged[key] === place[key])) return;
-  place = merged;
-  for (const listener of listeners) listener();
+  const go = () => {
+    const merged = { ...place, ...next };
+    if ((Object.keys(merged) as (keyof FlowsPlace)[]).every((key) => merged[key] === place[key])) return;
+    if (merged.workspace && merged.workspace !== place.workspace) rememberShown(merged.workspace);
+    place = merged;
+    for (const listener of listeners) listener();
+  };
+  const { mode, flow, workspace } = { ...place, ...next };
+  if (place.mode === "edit" && (mode !== "edit" || flow !== place.flow || workspace !== place.workspace)) leaving(go);
+  else go();
 }
 
 /** The workspace shown from now on. What was open belongs to the one left. */
 export function chooseFlowsWorkspace(workspace: string): void {
+  setFlowsPlace({ workspace, flow: null, ...NOTHING_OPEN });
+}
+
+function rememberShown(workspace: string): void {
   try {
     window.localStorage.setItem(LAST_KEY, workspace);
   } catch {
     /* a per-browser preference, best effort */
   }
-  setFlowsPlace({ workspace, flow: null, stage: null, ticket: null });
 }
 
 function lastWorkspace(): string {
@@ -72,6 +93,9 @@ export function useFlowsPlace(): FlowsPlace {
     return () => void listeners.delete(listener);
   }, currentFlowsPlace, currentFlowsPlace);
 }
+
+/** Whether a flow is being edited where the page is: the shell gives its primary action's place to the editor's. */
+export const useFlowsEditing = (): boolean => useFlowsPlace().mode === "edit";
 
 /**
  * The workspace the page draws: the scope's, or on All workspaces the one chosen here, else the one last
