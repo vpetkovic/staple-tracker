@@ -9,7 +9,7 @@
  * this file's scratch values. An example that cannot run on a scratch machine is listed in
  * NOT_RUN with the reason, and a listed one that is no longer in the skill fails the test.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -26,6 +26,10 @@ const NOT_RUN: Record<string, string> = {
   "run hook pair <ref> --provider codex --remind": "needs a session whose assist hook has just reported a turn; test/hook-pairing.test.ts pairs one",
   "idea scaffold <idea>": "needs an idea the person marked shaped, and the scratch idea is only exploring; test/plan-scaffold-surfaces.test.ts scaffolds one",
   "labs on <id> --person": "is the person's enable path an agent relays and never runs itself; test/labs-surfaces.test.ts turns a fixture one on",
+  'void <ref> --reason "<why>" --person': "is the person's command an agent relays and never runs itself; test/void-surfaces.test.ts voids one",
+  'idea unscaffold <ref> --reason "<why>" --person': "is the person's command an agent relays and never runs itself; test/unscaffold-surfaces.test.ts undoes one",
+  "retract --actor <name> --since 2h": "previews and exits 2, since only the person confirms it; test/actor-retraction-surfaces.test.ts runs it",
+  "cloud sync": "needs a workspace connected to a sync service; test/cloud-cli.test.ts syncs one",
 };
 
 /** The CLI examples in the skill, in document order, without the leading `staple `. */
@@ -63,6 +67,7 @@ let home: string;
 let repo: string;
 let elsewhere: string;
 let source: string;
+let comment: string;
 
 /** Example `index` as argv: placeholders filled, `[optional]` parts kept, `...` as "none". */
 function argv(example: string, index: number): string[] {
@@ -71,6 +76,9 @@ function argv(example: string, index: number): string[] {
     .replaceAll("...", "none")
     .replaceAll("<ref>", "SKI-3")
     .replaceAll("<source>", source)
+    .replaceAll("<comment-id>", comment)
+    .replaceAll("<key>", "notes")
+    .replaceAll("<N>", "1")
     .replaceAll("<idea>", "I-SKI-1")
     .replaceAll("<slug>", "skill")
     .replaceAll("<name>", "eng-skill")
@@ -104,6 +112,14 @@ beforeAll(() => {
   source = JSON.parse(staple(["new", "Reset policy", "--json"]).stdout).identifier;
   expect(staple(["source", "set", source, "--kind", "manual", "--name", "Reset policy"]).status).toBe(0);
   expect(staple(["link", source, "SKI-3", "--type", "may-affect"]).status).toBe(0);
+  // What an agent takes back is its own, on a ticket it holds: a comment, and a document it wrote twice.
+  expect(staple(["labs", "on", "retraction", "--person"]).status).toBe(0);
+  expect(staple(["checkout", "SKI-3"]).status).toBe(0);
+  comment = JSON.parse(staple(["comment", "SKI-3", "Posted on the wrong ticket", "--json"]).stdout).id;
+  for (const text of ["First draft", "Second draft"]) {
+    writeFileSync(join(repo, "notes.md"), text);
+    expect(staple(["doc", "SKI-3", "notes", "--put", "notes.md"]).status).toBe(0);
+  }
 }, 60_000);
 
 afterAll(() => {

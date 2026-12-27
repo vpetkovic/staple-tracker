@@ -130,7 +130,7 @@ describe("a server started with no workspace in reach", () => {
     await client?.close();
   });
 
-  it("still connects and still lists all 134 tools", async () => {
+  it("still connects and still lists all 136 tools", async () => {
     const { tools } = await client.listTools();
     // The inventory does not shrink when there is nowhere to write: a harness
     // configured before the user ever ran `init` sees the full tool set.
@@ -172,7 +172,8 @@ describe("a server started with no workspace in reach", () => {
     // Reviews, checks and findings added record_flow_evidence (131).
     // Recording what came of a stage added record_flow_outcome (132).
     // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (134).
-    expect(tools).toHaveLength(134);
+    // Taking an actor's work back added retract_actor and retract_actor_from_view (136).
+    expect(tools).toHaveLength(136);
   });
 
   it("pins the not_found guidance a read tool returns instead of an empty result", async () => {
