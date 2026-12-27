@@ -29,7 +29,7 @@ import { MAX_TREE_DEPTH, StapleError } from "./types.js";
 import { stmt } from "./db.js";
 import { insertEvent } from "./event-log.js";
 import type { WorkspaceStore } from "./store.js";
-import { standingSql, visibleSql } from "./visibility.js";
+import { hasColumn, standingSql, visibleSql } from "./visibility.js";
 
 /** Shared by agents reading a ticket over MCP and sessions driven through the CLI. */
 export const COORDINATION_GUIDANCE =
@@ -317,6 +317,8 @@ function ruleDigest(body: string): string {
 /** A horizon supplies rules to itself and its members. The snapshot walks their descendants.
  * When planning becomes available or unavailable, every ranked milestone is affected. */
 export function horizonInstructionRoots(db: DatabaseSync, id?: string): string[] {
+  // Kind setup also runs on older workspaces, before migration 020 adds planning.
+  if (!hasColumn(db, "issues", "plan_rank")) return [];
   const horizons = id === undefined
     ? (stmt(db, "SELECT id FROM issues WHERE kind = ? AND plan_rank IS NOT NULL").all(MILESTONE_KIND) as Array<{ id: string }>).map(row => row.id)
     : [id];
