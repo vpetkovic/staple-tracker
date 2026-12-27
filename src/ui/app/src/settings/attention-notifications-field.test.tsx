@@ -16,7 +16,7 @@ const definition: SettingDefinitionView = {
   default: false,
   version: 1,
   sensitivity: "normal",
-  ui: { label: "Notify me when the Inbox gains a row", description: "An open Staple page notifies.", control: "toggle", order: 50, browserWritable: true },
+  ui: { label: "Notify me when a decision needs me", description: "An open Staple page notifies.", control: "toggle", order: 50, browserWritable: true },
 };
 
 const envelope = (value: boolean | undefined): WorkspaceSettingsEnvelope =>
@@ -64,7 +64,7 @@ describe("the Inbox notification's Settings row", () => {
 
   it("speaks the page's words, not the registry's", () => {
     const html = render(false, "granted");
-    expect(html).toContain("A desktop notification names the ticket when something new waits on a person.");
+    expect(html).toContain("An open page sends a desktop notification for new decisions in Needs you, including reminders that come due.");
     expect(html).not.toContain("An open Staple page notifies.");
   });
 

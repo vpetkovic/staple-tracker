@@ -5,13 +5,13 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AttentionContext, inboxBadgeForScope, scopeAttention, useInboxBadge } from "./attention";
+import { AttentionContext, forViewer, inboxBadgeForScope, scopeAttention, useInboxBadge } from "./attention";
 import { markInboxCleared, markInboxUnread } from "./inbox-cleared-store";
 import type { InboxSeen } from "./inbox-seen";
 import { SessionContext, SessionNavContext, type SessionNav, type StapleSession } from "./session";
 import type { AttentionList, AttentionRow } from "./types";
 
-const row = (workspace: string, id: string) => ({ key: `${workspace}/gate_pending/${id}`, workspace }) as AttentionRow;
+const row = (workspace: string, id: string) => ({ key: `${workspace}/gate_pending/${id}`, workspace, kind: "gate_pending", title: id, detail: "Approval requested", ref: id, ageSeconds: 10, action: { verb: "review" } }) as AttentionRow;
 const all: AttentionList = {
   rows: [row("app", "APP-1"), row("web", "WEB-1"), row("app", "APP-2")],
   workspaces: ["app", "web", "gone"],
@@ -69,12 +69,14 @@ describe("inboxBadgeForScope", () => {
     expect(inboxBadgeForScope(all, "", state)).toEqual({ waiting: 3, unseen: 1 });
   });
 
-  it("leaves cleared rows out of both counts, in the chosen scope", () => {
-    const cleared = new Set(["app/gate_pending/APP-1", "web/gate_pending/WEB-1"]);
-    expect(inboxBadgeForScope(all, "app", none, cleared)).toEqual({ waiting: 1, unseen: 1 });
-    expect(inboxBadgeForScope(all, "web", none, cleared)).toEqual({ waiting: 0, unseen: 0 });
-    expect(inboxBadgeForScope(all, "", seen("app/gate_pending/APP-2"), cleared)).toEqual({ waiting: 1, unseen: 0 });
-    expect(inboxBadgeForScope(all, "", none, new Set())).toEqual({ waiting: 3, unseen: 3 });
+  it("counts only decisions, even with many updates and other people's approvals", () => {
+    const rows = [
+      ...all.rows,
+      { ...row("app", "APP-3"), kind: "unblocked" },
+      { ...row("app", "APP-4"), triage: { owner: "Another reviewer", mine: false } },
+      { ...row("app", "APP-5"), kind: "claim_silent" },
+    ];
+    expect(inboxBadgeForScope({ ...all, rows }, "app", none)).toEqual({ waiting: 2, unseen: 2 });
   });
 });
 
@@ -100,16 +102,30 @@ describe("useInboxBadge", () => {
     expect(renderToStaticMarkup(badge)).toBe("3");
   });
 
-  it("drops rows cleared in the Inbox store from the badge count", () => {
+  it("keeps required decisions counted even after a legacy bulk clear", () => {
     const at = (ws: string) => renderToStaticMarkup(createElement(SessionContext, { value: session(ws) }, badge));
     markInboxCleared(["app/gate_pending/APP-1", "web/gate_pending/WEB-1"]);
     try {
-      expect(at("app")).toBe("1");
-      expect(at("web")).toBe("0");
-      expect(at("")).toBe("1");
+      expect(at("app")).toBe("2");
+      expect(at("web")).toBe("1");
+      expect(at("")).toBe("3");
     } finally {
       markInboxUnread(["app/gate_pending/APP-1", "web/gate_pending/WEB-1"]);
     }
     expect(at("app")).toBe("2");
+  });
+});
+
+describe("personal decision evidence", () => {
+  it("routes only known owners and keeps triage visible without a viewer", () => {
+    const asks = { ...all, rows: [
+      { ...row("app", "APP-1"), triage: { owner: " Kim " } },
+      { ...row("app", "APP-2"), triage: { owner: "Alex" } },
+      row("app", "APP-3"),
+    ] };
+    const count = (viewer?: string) => inboxBadgeForScope(forViewer(asks, viewer), "", { seen: [], started: true }).waiting;
+    expect(count("kim")).toBe(2);
+    expect(count()).toBe(3);
+    expect(asks.rows[0]?.triage?.mine).toBeUndefined();
   });
 });

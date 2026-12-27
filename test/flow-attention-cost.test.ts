@@ -118,5 +118,5 @@ it.each([false, true])("does not grow with the tickets that wait on a person (co
     ["findings-classified", "missing"], ["pr-linked", "met"], ["checks-passing", "met"], ["criteria-marked", "met"], ["sources-current", "met"], ["verified-current", "met"], ["checkpoints-met", "met"],
   ]);
   expect(cost(rows)).toBe(one);
-  expect(one).toBe(coordination ? 49 : 38);
+  expect(one).toBe(coordination ? 50 : 39);
 }, 60_000);

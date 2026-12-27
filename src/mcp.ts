@@ -1455,6 +1455,7 @@ type _CrossBlockerShapeMatchesInterface = Expect<
 >;
 
 const linkedPullRequestShape = z.object({
+  headSha: z.string().optional().describe("The head commit at the last read, when known"),
   mergedAt: z.string().optional(),
   mergeCommit: z.string().optional(),
   resourceId: z.string(),
@@ -6412,6 +6413,7 @@ server.registerTool(
 );
 
 const attentionRowShape = {
+  triage: z.record(z.unknown()).optional(),
   meta: z.record(z.unknown()).optional(),
   key: z.string().describe("Stable row key: <workspace>/<kind>/<id>"),
   workspace: z.string(),

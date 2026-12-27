@@ -30,6 +30,7 @@ export interface ExternalResource extends ResolvedExternalItem, MergeDetails {
 
 /** A linked pull request as a row and the attention list read it: one per link, from the saved copy. */
 export interface LinkedPullRequest extends MergeDetails {
+  headSha?: string;
   resourceId: string;
   providerId: string;
   /** The provider identity, as an own link's `resource.ref`: which connection reads it. */
@@ -377,6 +378,7 @@ export class ExternalLinkStore {
         key: row.display_key, url: row.url,
         number: Number.isSafeInteger(number) ? number : null, state: readStatus(row.status_json)?.id ?? null, title: row.title,
         ...(mergedAt ? { mergedAt, mergeCommit } : {}),
+        ...(pullRequest ? { headSha: pullRequest.headSha } : {}),
         checks: pullRequest?.checks ?? null, fetchedAt: row.fetched_at, linkedAt: row.linked_at });
       result.set(row.issue_id, list);
     }

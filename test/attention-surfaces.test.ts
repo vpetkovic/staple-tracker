@@ -161,3 +161,26 @@ it("dismisses a follow-up by its exact key across HTTP, MCP and CLI", async () =
   expect((await http("/api/attention/dismiss", { ws: "quiet", target: key, actor: "VP" })).status).toBe(200);
   expect((await cliJson("attention", "--ws", "quiet")).rows).toEqual([]);
 });
+
+it("resolves the hold that was shown, with a note, and refuses a stale release", async () => {
+  const path = "/api/attention/resolve-hold";
+  const app = resolveWorkspace({ ws: "app" }).store;
+  try {
+    const task = app.createIssue({ title: "Confirm release" });
+    const pickupHold = { owner: "VP", action: "Check rollout" };
+    const held = app.updateIssue(task.id, { pickupHold }, "agent");
+    const payload = { ws: "app", issueId: held.id, statusVersion: held.statusVersion, comment: "Approved rollout", actor: "VP" };
+    expect((await http(path)).status).toBe(405);
+    expect((await http(path, { ...payload, comment: "  " })).status).toBe(409);
+    expect((await http(path, { ...payload, issueId: held.identifier })).status).toBe(409);
+    expect(app.getIssue(task.id).pickupHold).toEqual(pickupHold);
+    expect((await http(path, payload)).status).toBe(200);
+    expect(app.getIssue(task.id).pickupHold).toBeUndefined();
+    expect(app.listComments(task.id).some(c => c.body === payload.comment)).toBe(true);
+    app.updateIssue(task.id, { pickupHold }, "agent");
+    expect((await http(path, payload)).status).toBe(409);
+    expect(app.getIssue(task.id).pickupHold).toEqual(pickupHold);
+  } finally {
+    app.db.close();
+  }
+});

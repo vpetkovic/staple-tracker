@@ -34,13 +34,16 @@ export interface StageDecision {
   readonly approves?: true;
 }
 
+/** Who decides where the flow names nobody. */
+export const SOMEBODY = "a person";
+
 /** A ticket that waits on a person, and what they decide by. */
 export interface AttentionStage {
   /** The stage's name. */
   readonly name: string;
   readonly flow: string;
   readonly version: number;
-  /** Who decides, as the flow names them. */
+  /** Who decides, as the flow names them, or `SOMEBODY`. */
   readonly owner: string;
   /** What the flow asks of them there. */
   readonly asked: string | null;
@@ -130,7 +133,7 @@ function stageReached(store: WorkspaceStore, row: OpenRow, reads: StageReads, pl
     since: entry?.at ?? row.started_at ?? "",
     stage: {
       name: stage.name, flow: flow.name, version,
-      owner: capped?.waitsOn || (person ? setting("owner") : "") || "a person", asked: person ? setting("instructions") || null : null,
+      owner: capped?.waitsOn || (person ? setting("owner") : "") || SOMEBODY, asked: person ? setting("instructions") || null : null,
       note: entry?.note ?? null, round, cap, atCap, stateVersion: at.flowStateVersion!,
       gates: !person ? [] : judgeStage(store, row, reads).gates.filter(({ gate }) => gate !== "person-decision")
         .map(({ gate, state, message }) => ({ gate, label: flowBlock("gate", gate)?.label ?? gate, state, message })),

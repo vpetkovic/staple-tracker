@@ -1,11 +1,9 @@
 /**
- * The Inbox's presentation model: how the rows `attention-model.ts` cuts into sections are
- * worded and walked. Pure and tested (inbox-model.test.ts).
- *
- * Nothing here switches on a row's kind. A kind the registry adds tomorrow renders by its
- * verb, its label and what it carries, so the page needs no change for it.
+ * The Inbox's presentation model. Classification and ordering live in lib/inbox-triage.
  */
+import type { InboxRow, InboxView } from "@/lib/inbox-triage";
 import type { AttentionProposal, AttentionRow } from "@/lib/types";
+import { browserStorage } from "@/views/plan/plan-memory";
 import type { AttentionSection } from "./attention-model";
 
 export type AttentionVerb = AttentionRow["action"]["verb"];
@@ -44,21 +42,20 @@ export function subjectCell(row: Pick<AttentionRow, "ref" | "runId" | "proposal"
 /**
  * A row that stands for several tickets (one row per source revision, I-STA-9 §4.13) opens in
  * place, as a sync conflict does: Right arrow or a click outside its button unfolds its sub-rows.
+ * So does a ticket at a person's stage and a proposed version, on the buttons that decide it.
  */
-export function unfolds(row: Pick<AttentionRow, "children">): boolean {
-  return (row.children?.length ?? 0) > 0;
+export function unfolds(row: Pick<AttentionRow, "children" | "kind" | "triage" | "stage" | "proposal">): boolean {
+  return row.stage !== undefined || row.proposal !== undefined || row.kind === "overlap" || (row.triage?.hold === true && row.triage.mine !== false) || (row.children?.length ?? 0) > 0;
 }
-
-/**
- * A row whose action opens it in place, on the buttons that decide it: a sync conflict, a ticket at a
- * person's stage, a proposed version. The action of one that `unfolds` still goes where it names.
- */
-export const decidedInPlace = (row: Pick<AttentionRow, "action" | "stage" | "proposal">): boolean =>
-  row.action.verb === "resolve" || row.stage !== undefined || row.proposal !== undefined;
 
 /** The Flows page, on the proposal, in the scope the Inbox is in: `workspace` says whose flow it is on All workspaces. */
 export const proposalHref = (workspace: string, { flowId, proposalId }: AttentionProposal, allWorkspaces: boolean): string =>
   `?${new URLSearchParams({ ...(allWorkspaces ? {} : { ws: workspace }), view: "flows", workspace, flow: flowId, proposal: proposalId }).toString()}`;
+
+/** Read controls are personal. Dismiss removes a notice on the server. */
+export function canDismissNotice(row: Pick<AttentionRow, "kind" | "dismissible"> & Partial<Pick<InboxRow, "lane">>): boolean {
+  return row.lane === "updates" && row.kind !== "overlap" && row.dismissible;
+}
 
 /** At most this many sub-rows are drawn under a grouped row; the rest are counted. */
 export const SUB_ROW_LIMIT = 8;
@@ -75,36 +72,52 @@ export function oldestAge(rows: readonly Pick<AttentionRow, "ageSeconds">[]): nu
 }
 
 /** The rows on screen, in order: a folded section draws none. The keyboard walks these. */
-export function drawnRows(sections: readonly AttentionSection[], folded: Readonly<Record<string, boolean>>): AttentionRow[] {
-  return sections.flatMap((section) => (folded[section.kind] ? [] : section.rows));
+export function drawnRows<T extends AttentionRow>(sections: readonly AttentionSection<T>[], folded: Readonly<Record<string, boolean>>): T[] {
+  return sections.flatMap((section) => (folded[section.label] === true ? [] : section.rows));
 }
 
-/** The Inbox's two lists: what still waits to be read, and what this browser cleared (lib/inbox-cleared.ts). */
-export type InboxView = "unread" | "cleared";
+type Folds = Record<string, boolean>;
+const foldKey = (ws: string, view: InboxView) => `staple:inbox-folds:v1:${view}:${ws}`;
+
+/** A group keeps its fold choice even while empty, independently on each tab. */
+export function loadInboxFolds(ws: string, view: InboxView, storage: Pick<Storage, "getItem"> | undefined = browserStorage()): Folds {
+  try {
+    const keys: unknown = JSON.parse(storage?.getItem(foldKey(ws, view)) ?? "[]");
+    return Array.isArray(keys) ? Object.fromEntries(keys.filter(key => typeof key === "string").map(key => [key, true])) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveInboxFolds(ws: string, view: InboxView, folds: Folds, storage: Pick<Storage, "setItem"> | undefined = browserStorage()): void {
+  try {
+    storage?.setItem(foldKey(ws, view), JSON.stringify(Object.keys(folds).filter(key => folds[key])));
+  } catch {
+    // A private or full browser still remembers choices for this visit.
+  }
+}
+
+/** The read-state filter applies only within Updates. */
+export type UpdateView = "unread" | "cleared";
 
 /** `rows` cut into the two lists, each in the server's order. */
-export function splitCleared<T extends Pick<AttentionRow, "key">>(rows: readonly T[], cleared: ReadonlySet<string>): Record<InboxView, T[]> {
-  const split: Record<InboxView, T[]> = { unread: [], cleared: [] };
+export function splitCleared<T extends Pick<AttentionRow, "key">>(rows: readonly T[], cleared: ReadonlySet<string>): Record<UpdateView, T[]> {
+  const split: Record<UpdateView, T[]> = { unread: [], cleared: [] };
   for (const row of rows) split[cleared.has(row.key) ? "cleared" : "unread"].push(row);
   return split;
-}
-
-/** Rows still unread in workspaces other than `ws`; none on All workspaces (""), which shows them all. */
-export function unreadElsewhere(rows: readonly Pick<AttentionRow, "key" | "workspace">[], ws: string, cleared: ReadonlySet<string>): number {
-  return ws === "" ? 0 : rows.filter((row) => row.workspace !== ws && !cleared.has(row.key)).length;
 }
 
 /** The last thing cleared or restored: what Undo takes back. */
 export interface ReadChange {
   /** The list the rows went to. */
-  to: InboxView;
+  to: UpdateView;
   keys: readonly string[];
 }
 
-/** "Cleared 4 items", "Marked 1 item unread". */
+/** "Marked 4 items read", "Marked 1 item unread". */
 export function readChangeText({ to, keys }: ReadChange): string {
   const items = `${keys.length} ${keys.length === 1 ? "item" : "items"}`;
-  return to === "cleared" ? `Cleared ${items}` : `Marked ${items} unread`;
+  return `Marked ${items} ${to === "cleared" ? "read" : "unread"}`;
 }
 
 /** What a key does on the focused row. */
