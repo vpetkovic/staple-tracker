@@ -1497,18 +1497,26 @@ still follow the published version. Staple default is duplicated to be edited.
 **Testing** (`views/flows/edit/TestResults.tsx`, `use-draft-test.ts`) saves what is unsaved and runs the
 draft against finished tickets (`GET /api/flow/test`, `src/core/flow-test.ts` and `flow-replay.ts`): four
 figures, then the tickets by what would have come of them. The one selected has its way lit on the canvas
-and says why, and the arrow keys walk them. The way out of a stage it never came to is drawn as assumed. What nothing recorded can tell is *Not testable*, never the
-same path. The server reads through a connection opened read-only. The last results, one for each text of
+and says why, and the arrow keys walk them. The way out of a stage it never came to is drawn as assumed.
+What nothing recorded can tell is *Not testable*, never the same path. The server reads through a connection opened read-only. The last results, one for each text of
 the draft, are a file of this computer's (`<staple home>/flow-tests/`), read by `GET /api/flow/tests`
 and never synced: the one of the text on the canvas is shown, so undoing a change brings its test back,
 and a fuller test is not replaced by a narrower one. A result of an earlier text stays, with *Tested before
 your last 2 changes.* Each says which tickets it took. With no draft there is *Nothing to test yet*.
 
 **Publishing** (`PublishDialog.tsx`) asks for a note, says what changed in words
-(`src/core/flow-changes.ts`) and in the stored form, and lists the active tickets on older versions with
-the stage each would keep. *Move all*, *Choose* or *Move none*; one whose stage is gone needs another
-before the button is live. `flows.offerBulkMove` decides which of them it starts at. The last test is one line. The version and its
-tickets are one write: a ticket that went on since it was listed stops all of it.
+(`src/core/flow-changes.ts`) and in the stored form, and says what becomes of the active tickets on older
+versions or on no flow (`publish-moves.ts`):
+- *Move all* is a line. Tickets with no stage to keep, because it is gone or because they began before any
+  flow applied, are asked about once for each reason: *Put them at*. No stage is suggested.
+- *Choose* lists them, those that need an answer first, each with its version and, where it has none to
+  keep, its stage. The rest start at the new version. A line over the list counts what is still open.
+- *Move none* is a line.
+
+`flows.offerBulkMove` decides which of the three it starts at. The version and its tickets are one write: a
+ticket that went on since it was listed stops all of it. The last test is a line in the body. The footer is
+the two buttons, and whatever keeps Publish waiting is said in the body, which is the one thing that scrolls:
+over the whole screen on a phone.
 
 **Versions** is a sheet of the draft and every version. Two of them compare. *Restore* makes an older one
 the draft, and agents keep what they follow.
@@ -1880,35 +1888,30 @@ The forecast re-reads on the page's refresh fingerprint.
 
 ## Inbox
 
-What only a person can move (`views/attention/`; the view's id stays
-`attention`). The rows are `GET /api/attention`'s, the same rows `staple
-attention` prints, read once at the root for every workspace (`lib/attention.ts`)
-and narrowed to the page's workspace. Nothing here decides membership or order,
-and nothing switches on a row's kind: a kind added to `core/attention.ts` renders
-with no change to the page.
+The root reads `GET /api/attention` once across workspaces. The browser
+matches owners against the current viewer and uses `lib/inbox-triage.ts`
+to derive three ordered lists. Navigation, workspace counts and desktop
+notifications use the same decisions as **Needs you**. The API, CLI and
+MCP preserve the individual events and their routing evidence.
 
-- **Sections** are the server's kinds in the server's order, under sticky headers
-  that fold: a glyph by the first row's verb, the label, the count, and the oldest
-  wait.
-- **A row** is one 38px line from 860px of the page's own width: a dot when the
-  row is new to this browser, the ticket's reference, the title, why it waits,
-  the workspace (on *All workspaces*), how long, and the action's word by verb
-  (*Review*, *Open*, *View run*, *Resolve*). Narrower, it stacks: title, reason,
-  then reference, workspace and wait. A blocker a person owns prints its to-do
-  after the reason; it is never a button label.
-- **The row is the action.** A click or Enter opens the ticket or the run. A sync
-  conflict opens in place with both devices' values and *Keep this device's* /
-  *Take the other's*. Rows the server marks dismissible carry a dismiss.
-- **Keyboard.** The rows are one tab stop: Up, Down, `k`, `j`, Home, End move;
-  Enter or Space acts; `e` dismisses; Right and Left open and close a conflict.
-  The focused row's buttons follow it in the tab order.
-- **The drawer walks the list.** With a ticket open from the Inbox, previous and
-  next follow the rows, and when the open ticket's row leaves, the next row
-  opens.
-- **States.** A skeleton shaped like the list while it loads; an empty state
-  that says what lands here (and how many wait in other workspaces); a banner
-  per workspace that could not be read; a refusal in words. A page narrowed to
-  one workspace ends with how many more wait elsewhere.
+- **Needs you** opens first. Count outstanding decisions in the current
+  scope. Fold duplicate reasons for the same action. Keep independent
+  decisions visible, even when they share a ticket.
+- **Waiting** includes work with someone else, checks, drafts, agent
+  activity, deferrals and snoozed decisions. A snooze shows its return time
+  and **Wake now**. A changed request or head receives its own key.
+- **Updates** has Unread and Read filters with per-row, subgroup and tab
+  actions and Undo. Read marks and snoozes belong to this browser.
+- **Subgroups** have sticky, collapsible headings with counts. The page
+  remembers folds per workspace and tab. Phones put the action below the
+  reason. The keyboard and ticket drawer walk the visible rows.
+- **Decisions** have their own controls. Only an explicit, confirmed action
+  on one comparison can defer a ticket or approve an overlap. A pickup hold
+  needs a resolution note. Failed reads retain local state and prevent a
+  false empty Inbox.
+
+See the [Inbox guide](../docs/web-ui.md#inbox-what-waits-on-you) for the
+event groups, actions and keyboard shortcuts.
 
 ## Autopilot runs
 

@@ -2,7 +2,7 @@
  * The Inbox page's data and writes, apart from how they look: its rows (the root's one
  * `/api/attention` read, lib/attention.ts, narrowed to the page's workspace), which of them
  * are new to this browser, what each row's action does, the order the detail drawer walks,
- * and the two writes a person makes from here (resolve a sync conflict, dismiss a row).
+ * and the writes behind the visible actions.
  *
  * The page component renders what this returns and owns nothing else, so the data flow can
  * change without touching the layout and the other way round.
@@ -20,38 +20,39 @@
  * dismissing it marks the notice seen too (`rowStopKey`), and so does clearing it. A dismissal
  * marks it only once the server took it: a refused one leaves both where they were.
  *
- * READ AND UNREAD (lib/inbox-cleared.ts). Clearing a row moves it from the page's Unread list
- * to its Cleared list, in this browser only: no write, so nothing to wait for or refuse. The
- * last change can be undone for a few seconds. The drawer walks the list on screen; a row that
- * is cleared under an open ticket leaves the drawer where it is, because nothing was decided.
+ * Only updates can be marked read. Scheduling decisions use their own explicit controls.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openReview } from "@/components/review/SeeWhatChanged";
 import { personActor } from "@/detail/parts/person";
 import { dismissAttention, resolveCloudConflict } from "@/lib/api";
-import { scopeAttention, useAttentionRead } from "@/lib/attention";
+import { scopeAttention, useAttentionRead, useInboxDecisions } from "@/lib/attention";
 import { markInboxCleared, markInboxUnread, useInboxCleared } from "@/lib/inbox-cleared-store";
 import { unseenKeys } from "@/lib/inbox-seen";
 import { markInboxSeen, useInboxSeen } from "@/lib/inbox-seen-store";
 import { describeRefusal, type Refusal } from "@/lib/refusal";
 import { groupKeyOfRun, viewRunTarget } from "@/lib/run-link";
 import { useRuns } from "@/lib/runs";
-import { useSession } from "@/lib/session";
+import { useOptionalSession, useSession } from "@/lib/session";
 import { markStopsSeen } from "@/lib/stop-seen-store";
 import type { AttentionList, AttentionRow } from "@/lib/types";
 import type { Resource } from "@/lib/useStaple";
 import { afterRowLeft, attentionGo, dismissTarget, inboxOrder, rowStopKey } from "./attention-model";
-import { type InboxView, type ReadChange, splitCleared, unreadElsewhere } from "./inbox-model";
+import { type InboxRow, type InboxView, canSnooze, rowWorkspaces } from "@/lib/inbox-triage";
+import { inboxReminders, useInboxReminders } from "@/lib/inbox-snooze";
+import { type UpdateView, type ReadChange, canDismissNotice } from "./inbox-model";
 
 export interface AttentionHandlers {
   act: (row: AttentionRow) => void;
   link?: (row: AttentionRow) => void;
   resolve: (row: AttentionRow, take: "local" | "remote") => void;
   dismiss: (row: AttentionRow) => void;
+  acknowledge?: (row: AttentionRow & Partial<InboxRow>) => void;
   /** Mark rows as read: they move to the Cleared list. Absent, the page offers no read controls. */
   clear?: (rows: readonly AttentionRow[]) => void;
   /** Mark rows as unread: they move back. */
   restore?: (rows: readonly AttentionRow[]) => void;
+  snooze?: (rows: readonly AttentionRow[], until: number | null) => void;
   /** An answer was recorded under a grouped row: the list re-reads. */
   answered?: () => void;
 }
@@ -59,19 +60,20 @@ export interface AttentionHandlers {
 export interface AttentionState {
   /** The rows in the page's scope (every workspace, or the one the page is on). */
   resource: Resource<AttentionList>;
-  /** Unread rows waiting in workspaces the page is not showing; 0 on All workspaces. */
+  /** Decisions due in other workspaces; 0 on All workspaces. */
   elsewhere: number;
   /** Keys of the rows this browser cleared, in any workspace. */
   cleared: ReadonlySet<string>;
-  /** Which of the two lists is on screen; Unread again after a workspace switch. */
+  snoozed: ReadonlyMap<string, number>;
+  updateView: UpdateView;
+  setUpdateView: (view: UpdateView) => void;
+  /** The Inbox opens to Needs you in each workspace. */
   view: InboxView;
   setView: (view: InboxView) => void;
   /** The last clear or restore, while it can still be undone. */
   change: ReadChange | null;
   undo: () => void;
   clearChange: () => void;
-  /** Keys of the rows that were new to this browser when the page showed them. */
-  fresh: ReadonlySet<string>;
   /** The key of the row a write is running for, or null. */
   busy: string | null;
   /** The last write's refusal, in words, until dismissed or the next write. */
@@ -80,14 +82,10 @@ export interface AttentionState {
   handlers: AttentionHandlers;
 }
 
-/**
- * What dismissing a row sends. Dismissing an Overlap row is Proceed anyway (DESIGN-SPEC §4.13):
- * the pair and its exact files go with it, so the decision is recorded and the row stays off.
- */
-export function dismissBody(row: AttentionRow, actor?: string): Parameters<typeof dismissAttention>[0] {
-  const who = actor ? { actor } : {};
-  if (row.kind === "overlap" && row.meta) return { ws: row.workspace, target: row.key, kind: "overlap", overlap: row.meta, ...who };
-  return { ws: row.workspace, target: dismissTarget(row), ...who };
+/** An ordinary notice dismissal may never carry a scheduling decision. */
+export function dismissBody(row: AttentionRow, actor?: string): Parameters<typeof dismissAttention>[0] | null {
+  if (row.kind === "overlap" || !row.dismissible) return null;
+  return { ws: row.workspace, target: dismissTarget(row), ...(actor ? { actor } : {}) };
 }
 
 /** How long Undo stays, as the page's other notice does. */
@@ -107,54 +105,29 @@ export function useAttention(): AttentionState {
   const [busy, setBusy] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
 
-  // New rows: remembered for this visit, seen as soon as they are shown.
-  const seen = useInboxSeen();
-  const [shownFresh, setFresh] = useState<ReadonlySet<string>>(() => new Set());
-  const unseen = useMemo(() => (scoped ? unseenKeys(scoped.list, seen) : []), [scoped, seen]);
-  const externalKeys = useMemo(() => new Set(scoped?.list.rows.filter(row => row.incoming).map(row => row.key)), [scoped]);
-  useEffect(() => {
-    const visible = unseen.filter(key => !externalKeys.has(key));
-    if (!visible.length) return;
-    setFresh(current => new Set([...current, ...visible]));
-    markInboxSeen(visible);
-  }, [unseen, externalKeys]);
-  // External issues stay unread until their preview opens.
-  const fresh = new Set([...shownFresh, ...unseen]);
-
-  const { publishVisibleOrder, selection, open, ws } = session;
+  const { ws } = session;
   const cleared = useInboxCleared();
-  const [shownView, setShownView] = useState<{ ws: string; view: InboxView }>({ ws, view: "unread" });
-  const view = shownView.ws === ws ? shownView.view : "unread";
+  const snoozed = useInboxReminders();
+  const [shownView, setShownView] = useState<{ ws: string; view: InboxView; updates: UpdateView }>({ ws, view: "needs", updates: "unread" });
+  const view = shownView.ws === ws ? shownView.view : "needs";
+  const updateView = shownView.ws === ws ? shownView.updates : "unread";
+  const { rows: decisions } = useInboxDecisions();
+  const elsewhere = ws ? decisions.filter(row => !rowWorkspaces(row).includes(ws)).length : 0;
+
   const [change, setChange] = useState<ReadChange | null>(null);
   useEffect(() => {
     if (!change) return;
     const timer = setTimeout(() => setChange(null), UNDO_MS);
     return () => clearTimeout(timer);
   }, [change]);
-  const move = (to: InboxView, keys: readonly string[]) => (to === "cleared" ? markInboxCleared(keys) : markInboxUnread(keys));
-  const moveRows = (to: InboxView, moved: readonly AttentionRow[]) => {
+  const move = (to: UpdateView, keys: readonly string[]) => (to === "cleared" ? markInboxCleared(keys) : markInboxUnread(keys));
+  const moveRows = (to: UpdateView, moved: readonly AttentionRow[]) => {
     // Only what moves, so Undo never touches a row that was already there.
     const keys = moved.filter((row) => cleared.has(row.key) !== (to === "cleared")).map((row) => row.key);
     if (keys.length === 0) return;
     move(to, keys);
     setChange({ to, keys });
   };
-
-  // The drawer walks the list on screen, and moves on when the open ticket's row leaves the Inbox.
-  const rows = useMemo(() => scoped?.list.rows ?? [], [scoped]);
-  const order = useMemo(() => inboxOrder(splitCleared(rows, cleared)[view]), [rows, cleared, view]);
-  const shown = useRef({ ws, rows });
-  useEffect(() => {
-    publishVisibleOrder(order);
-    // A workspace switch narrows the rows; it is a navigation that closes the drawer, not a row leaving.
-    const unread = new Set(scoped?.list.failed.map((failure) => failure.workspace));
-    const next = shown.current.ws === ws ? afterRowLeft(splitCleared(shown.current.rows, cleared)[view], splitCleared(rows, cleared)[view], selection, unread) : null;
-    shown.current = { ws, rows };
-    if (next) open(next.workspace, next.ref);
-    // Only a new order moves the drawer; opening another ticket by hand does not.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, order, publishVisibleOrder]);
-  useEffect(() => () => publishVisibleOrder([]), [publishVisibleOrder]);
 
   const write = async (key: string, fn: () => Promise<unknown>, after?: () => void) => {
     setBusy(key);
@@ -195,26 +168,36 @@ export function useAttention(): AttentionState {
     answered: () => session.refresh(),
     resolve: (row, take) =>
       void write(row.key, () => resolveCloudConflict({ ws: row.workspace, id: row.conflictId!, take, actor: personActor() })),
-    dismiss: (row) =>
-      void write(
-        row.key,
-        () => dismissAttention(dismissBody(row, personActor())),
-        () => seenFor(row),
-      ),
+    dismiss: (row) => {
+      if (!canDismissNotice(row)) return;
+      const body = dismissBody(row, personActor());
+      if (body) void write(row.key, () => dismissAttention(body), () => seenFor(row));
+    },
+    acknowledge: row => {
+      if (row.lane !== "needs" || !row.acknowledgeable || !row.rawKey) return;
+      void write(row.key, () => dismissAttention({ ws: row.workspace, target: dismissTarget(row), actor: personActor() }), () => seenFor(row));
+    },
+    snooze: (moved, until) => {
+      const keys = moved.filter(row => canSnooze(row)).map(row => row.key);
+      if (keys.length) inboxReminders.change(keys, until);
+    },
     clear: (moved) => {
+      if (view !== "updates") return;
       moved.forEach(seenFor);
       moveRows("cleared", moved);
     },
-    restore: (moved) => moveRows("unread", moved),
+    restore: (moved) => { if (view === "updates") moveRows("unread", moved); },
   };
 
   return {
     resource,
-    elsewhere: unreadElsewhere(read.data?.rows ?? [], ws, cleared),
-    fresh,
+    elsewhere,
+    snoozed,
+    updateView,
+    setUpdateView: updates => setShownView({ ws, view, updates }),
     cleared,
     view,
-    setView: (next) => setShownView({ ws, view: next }),
+    setView: (next) => setShownView({ ws, view: next, updates: "unread" }),
     change,
     undo: () => {
       if (change) move(change.to === "cleared" ? "unread" : "cleared", change.keys);
@@ -226,4 +209,42 @@ export function useAttention(): AttentionState {
     clearRefusal: () => setRefusal(null),
     handlers,
   };
+}
+
+/** Only unfolded rows on the selected tab participate in seen marks and drawer navigation. */
+export function useVisibleInbox(rows: InboxRow[], failed: AttentionList["failed"], view: InboxView, updateView: UpdateView) {
+  const session = useOptionalSession();
+  const ws = session?.ws ?? "";
+  // Only visits to the selected list mark it seen. External reports wait for Preview.
+  const seen = useInboxSeen();
+  const [shownFresh, setFresh] = useState<ReadonlySet<string>>(() => new Set());
+  const unseen = useMemo(() => unseenKeys({ rows }, seen), [rows, seen]);
+  useEffect(() => {
+    const reports = new Set(rows.filter(row => row.incoming).map(row => row.key));
+    const visible = unseen.filter(key => !reports.has(key));
+    if (!visible.length) return;
+    setFresh(current => new Set([...current, ...visible]));
+    markInboxSeen(visible);
+  }, [unseen, rows]);
+  const fresh = new Set([...shownFresh, ...unseen]);
+
+  // The drawer walks the list on screen, and moves on when the open ticket's row leaves the Inbox.
+  const order = useMemo(() => inboxOrder(rows), [rows]);
+  const shown = useRef({ ws, view, updateView, rows });
+  useEffect(() => {
+    if (!session) return;
+    session.publishVisibleOrder(order);
+    const before = shown.current;
+    const sameList = before.ws === ws && before.view === view && before.updateView === updateView;
+    const unread = new Set(failed.map(failure => failure.workspace));
+    const next = sameList ? afterRowLeft(before.rows, rows, session.selection, unread) : null;
+    shown.current = { ws, view, updateView, rows };
+    if (next) session.open(next.workspace, next.ref);
+    // Only a new order moves the drawer. Opening another ticket by hand does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, order, session?.publishVisibleOrder]);
+  const publish = session?.publishVisibleOrder;
+  useEffect(() => () => publish?.([]), [publish]);
+
+  return fresh;
 }

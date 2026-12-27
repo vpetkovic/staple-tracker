@@ -1,6 +1,6 @@
 /**
  * The Inbox notification's mount (lib/attention-notify.ts): renders nothing, and on every read
- * of the root's attention list raises a desktop notification for each row it has not announced,
+ * of the root's attention list raises a desktop notification for each newly due decision,
  * while `machine.attentionNotifications` is on. Clicking one focuses this tab and opens the
  * ticket (a run's row opens the run; a row with neither, or the summary of many, opens the Inbox).
  *
@@ -11,6 +11,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { attentionGo } from "@/views/attention/attention-model";
 import { getSettings } from "@/lib/api";
+import { useInboxReminders } from "@/lib/inbox-snooze";
 import { useAttentionRead } from "@/lib/attention";
 import {
   ATTENTION_NOTIFICATIONS_SETTING,
@@ -30,6 +31,7 @@ const api = browserNotificationApi();
 export function AttentionNotifier() {
   const session = useSessionNav();
   const { data } = useAttentionRead();
+  const snoozed = useInboxReminders();
   const snapshot = useSyncExternalStore(subscribeWorkspaceSettings, workspaceSettings, workspaceSettings);
   const setting = notificationsSetting(settingValueIn(snapshot, ATTENTION_NOTIFICATIONS_SETTING)?.value);
   // A click arrives long after the read: it opens through the session as it is then.
@@ -46,8 +48,8 @@ export function AttentionNotifier() {
     };
     const stillOn = async () =>
       (await getSettings({ ws: computerRequestWorkspace(latest.current) })).global.values[ATTENTION_NOTIFICATIONS_SETTING]?.value === true;
-    underNotifyLock(() => syncAttentionNotifications({ setting, list: data, store, api, stillOn, open }));
-  }, [data, setting]);
+    underNotifyLock(() => syncAttentionNotifications({ setting, list: data, snoozed, store, api, stillOn, open }));
+  }, [data, setting, snoozed]);
 
   return null;
 }
