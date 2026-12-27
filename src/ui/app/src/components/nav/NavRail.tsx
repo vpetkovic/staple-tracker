@@ -13,8 +13,8 @@
  *            secondary tone, because the page is not in the scope.
  *   NOW      Inbox (how much waits on a person, a dot when some is new), Autopilot (how many
  *            groups are live, then one link per worker) and Queue (what agents
- *            take next). The Inbox count is every workspace's; the runs are the ones the
- *            Autopilot page lists, which follows the scope.
+ *            take next). The Inbox count and the runs follow the scope, as the Inbox and
+ *            Autopilot pages do: the chosen workspace's, or every one's on All workspaces.
  *   RECORDS  12px below: the scope's work by shape. Tasks (with the scope's projects under
  *            it, and a `+` for a new one), Graph, Milestones, Plan (planning on), Estimates.
  *   FOOT     above a hairline, at the bottom: what reads the same whichever workspace is
@@ -114,6 +114,7 @@ import {
 } from "./top-nav-model";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { UpdateAnnouncer, UpdateRailRow } from "@/components/update/UpdateRailRow";
+import { WrappedRailRow } from "@/components/wrapped/WrappedCue";
 import { useUpdating } from "@/lib/update";
 import { isRecordPageOf, openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 
@@ -372,6 +373,7 @@ function FullRail({ reads }: { reads: RailReads }) {
       <div className="shrink-0 border-t border-sidebar-border/70 px-3 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col gap-px">
           <UpdateRailRow />
+          <WrappedRailRow />
           {zoneItems("machine", scope).map((entry) => (
             <NavItemRow key={entry.id} entry={entry} projects={reads.projects} />
           ))}
@@ -609,8 +611,8 @@ function WorkspacesRowMark() {
  * NOW: Inbox, Autopilot and Queue, the full rail's first rows, a plain list with no heading.
  * Presentational: everything it shows arrives as props, so a test renders it to markup.
  *
- * The Inbox row says how much waits on a person in every workspace, with a dot when some of it
- * is new to this browser. The Autopilot row counts live groups. The first four show each worker
+ * The Inbox row says how much waits on a person in the scope, with a dot when some of it is
+ * new to this browser. The Autopilot row counts live groups. The first four show each worker
  * as a link to its own run, with parallel workers under one initiative title. A milestone worked
  * by several runs across workspaces is one line (`<milestone> · 3 at work`), linking the group.
  */
@@ -967,6 +969,7 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       <div className="flex shrink-0 justify-center border-t border-sidebar-border/70 py-2">
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
           <UpdateRailRow narrow />
+          <WrappedRailRow narrow />
           {zoneItems("machine", scope).map(viewRow)}
           <IconRow
             icon={Plug}

@@ -58,10 +58,16 @@ const refs = {
   rereadFails: "",
   /** An epic with a pending gate nobody decides: the layout and keyboard checks read it. */
   pending: "",
+  /** A task with a comment retracted on it, the experiment on. */
+  retracted: "",
   /** A todo task nobody holds, for checkout_task. */
   free: "",
   /** A done task: its criteria read as met. */
   finished: "",
+  /** A task whose `notes` were retracted, and a comment. */
+  retractedDocument: "",
+  /** A voided task whose `notes` had been retracted. */
+  voidedDocument: "",
 };
 
 async function connect(options: { apps: boolean; uiUrl?: string }): Promise<Client> {
@@ -127,11 +133,24 @@ beforeAll(async () => {
     s.gateIssue(epic.identifier, { owner: "reviewer", comment: "Ready for review." }, "pat");
     refs[role] = epic.identifier;
   }
+  s.setSetting("labs.retraction", true, "reviewer", { via: "settings" });
+  refs.retracted = s.createIssue({ title: "Clear the price cache" }).identifier;
+  const wrong = s.addComment(refs.retracted, "The cache is safe to delete.", "pat", "agent");
+  s.retractComment(wrong.id, { reason: "It holds the live prices", person: { via: "cli" } }, "Mira Lane");
   refs.free = s.createIssue({ title: "Show the order summary on phones", status: "todo" }).identifier;
   const finished = s.createIssue({ title: "Add saved cards", acceptanceCriteria: ["Cards are tokenised"] });
   s.checkoutIssue(finished.identifier, "pat");
   s.updateIssue(finished.identifier, { status: "done" }, "pat");
   refs.finished = finished.identifier;
+  refs.retractedDocument = s.createIssue({ title: "Send receipts by email" }).identifier;
+  s.putDocument(refs.retractedDocument, "notes", "Use the old template.", { author: "pat" });
+  s.retractDocument(refs.retractedDocument, "notes", { reason: "The old template is gone.", person: { via: "test" } }, "Mira Lane");
+  const stale = s.addComment(refs.retractedDocument, "Send them at noon.", "pat", "agent");
+  s.retractComment(stale.id, { reason: "They go out at once", person: { via: "cli" } }, "Mira Lane");
+  refs.voidedDocument = s.createIssue({ title: "Print receipts" }).identifier;
+  s.putDocument(refs.voidedDocument, "notes", "On thermal paper.", { author: "pat" });
+  s.retractDocument(refs.voidedDocument, "notes", { reason: "Nobody prints them.", person: { via: "test" } }, "Mira Lane");
+  s.voids().void(refs.voidedDocument, { reason: "Filed twice" }, "Mira Lane", { person: { via: "test" } });
   ws.store.db.close();
   if (!reason) browser = await chromium.launch();
 }, 60_000);
@@ -184,7 +203,7 @@ describe("the ticket card over MCP", () => {
         branch: { name: "fix/payment-retry", base: "9c41d07", author: "pat" },
         timing: { estimatedSeconds: 3 * 3600 },
         url: `${UI_BASE}?ws=${slug}&issue=${refs.worked}`,
-        actions: { approve: false, requestChanges: false },
+        actions: { approve: false, requestChanges: false, restoreComments: false },
       },
     });
     // The card's snapshot time, which its Refresh reads again.
@@ -201,7 +220,7 @@ describe("the ticket card over MCP", () => {
       ticket: {
         status: { id: "awaiting_approval" },
         gate: { state: "pending", owner: "reviewer", requestedBy: "pat", resolvedBy: null },
-        actions: { approve: true, requestChanges: true },
+        actions: { approve: true, requestChanges: true, restoreComments: false },
       },
     });
   });
@@ -316,6 +335,67 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
     });
   }
 
+  it("draws what voiding would take, voids for the person with the reason as they left it, and restores", async () => {
+    updateConfig(process.env.STAPLE_HOME!, { humanName: "Mira Lane" });
+    const s = store();
+    s.setSetting("labs.retraction", true, "Mira Lane", { via: "cli" });
+    const wrong = s.createIssue({ title: "Scaffolded twice", kind: "epic" });
+    const child = s.createIssue({ title: "Same task again", parent: wrong.id });
+    const client = await connect({ apps: true });
+    const view = await renderView(browser!, client, await loadView(client, "void_issue", { ref: wrong.identifier, reason: "a copy of the checkout epic" }), { theme: "light", width: WIDTH });
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      const proposal = view.frame.locator('[data-void="proposed"]');
+      expect(await proposal.innerText()).toContain(`${child.identifier} Same task again`);
+      expect(store().getIssue(wrong.id).voided).toBeUndefined();
+      const reasonField = view.frame.locator("[data-void-reason]");
+      expect(await reasonField.inputValue()).toBe("a copy of the checkout epic");
+      await reasonField.fill("");
+      expect(await view.frame.locator('[data-action="void"]').isDisabled()).toBe(true);
+      await reasonField.fill("scaffolded twice");
+      await view.frame.locator('[data-action="void"]').click();
+      await view.frame.locator('[data-void="voided"]').waitFor();
+      expect(await view.frame.locator('[data-void="voided"]').innerText()).toMatch(/Voided by Mira Lane[\s\S]*scaffolded twice/);
+      expect(await view.frame.locator("[data-action-note]").innerText()).toBe("Voided. Recorded as Mira Lane.");
+      expect((await view.record()).toolCalls).toEqual(["void_from_view"]);
+      expect(store().getIssue(child.id).voided).toMatchObject({ by: "Mira Lane", reason: "scaffolded twice", root: wrong.id });
+      await view.frame.locator('[data-action="restore"]').click();
+      await view.frame.locator('[data-void="voided"]').waitFor({ state: "detached" });
+      expect(await view.frame.locator("[data-action-note]").innerText()).toBe("Restored. Recorded as Mira Lane.");
+      expect(store().getIssue(child.id).voided).toBeUndefined();
+    } finally {
+      await view.context.close();
+    }
+    // From the card of a ticket voided with another: it names that one, and the answer is that one's
+    // card, which keeps who restored it and what did not come back.
+    const between = store().createIssue({ title: "Voided apart" });
+    store().setBlockedBy(child.id, [between.id], "agent");
+    store().voids().void(wrong.id, { reason: "twice" }, "Mira Lane", { person: { via: "cli" } });
+    store().voids().void(between.id, { reason: "twice" }, "Mira Lane", { person: { via: "cli" } });
+    const under = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: child.identifier }), { theme: "light", width: WIDTH });
+    try {
+      expect(await under.frame.locator('[data-void="voided"]').innerText()).toMatch(new RegExp(`Voided by Mira Lane .* with ${wrong.identifier}`));
+      await under.frame.locator('[data-action="restore"]').click();
+      await under.frame.locator('[data-void="voided"]').waitFor({ state: "detached" });
+      expect(await under.frame.locator("[data-action-note]").innerText()).toBe(
+        `Restored. Recorded as Mira Lane. But ${child.identifier}'s dependency with ${between.identifier} comes back when ${between.identifier} is restored.`,
+      );
+      expect(store().getIssue(wrong.id).voided).toBeUndefined();
+    } finally {
+      await under.context.close();
+    }
+    // One somebody holds says why it cannot be voided, and offers no button.
+    store().checkoutIssue(child.id, "pat");
+    const held = await renderView(browser!, client, await loadView(client, "void_issue", { ref: wrong.identifier, reason: "a copy" }), { theme: "light", width: WIDTH });
+    try {
+      expect(await held.frame.locator('[data-void="refused"]').innerText()).toContain("is checked out by pat");
+      expect(await held.frame.locator('[data-action="void"]').count()).toBe(0);
+    } finally {
+      await held.context.close();
+      updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
+    }
+  });
+
   it("Approve approves the gate under the gate's owner while no humanName is set, never the agent, and says it came from the card", async () => {
     updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
     const view = await card(refs.approveGate);
@@ -386,6 +466,56 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
     }
   });
 
+  it("lists what was retracted when asked, and Restore brings a document back under the configured humanName", async () => {
+    updateConfig(process.env.STAPLE_HOME!, { humanName: "Mira Lane" });
+    const client = await connect({ apps: true });
+    const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.retractedDocument, retracted: true }), { theme: "light", width: WIDTH });
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      const row = view.frame.locator('[data-retracted-document="notes"]');
+      expect(await row.innerText()).toMatch(/^notes · Mira Lane · .*\s+The old template is gone\.\s+Restore$/);
+      // Refresh keeps the list: it reads the card as it was asked for.
+      await view.frame.locator('[data-action="refresh"]').click();
+      await expect.poll(async () => (await view.record()).toolCalls).toEqual(["show_ticket"]);
+      // The comment beside it comes back on its own, and the documents stay listed.
+      await view.frame.getByText("Retracted comment").click();
+      await view.frame.locator('[data-action="restore-comment"]').click();
+      await view.frame.getByText("Comment restored. Recorded as Mira Lane.").waitFor();
+      expect(await row.count()).toBe(1);
+      await row.locator('[data-action="restore-document"]').click();
+      await view.frame.getByText("Restored notes. Recorded as Mira Lane.").waitFor();
+      expect(await view.frame.locator("[data-retracted-document]").count()).toBe(0);
+      expect((await view.record()).toolCalls).toEqual(["show_ticket", "restore_comment", "restore_document"]);
+      const now = store();
+      try {
+        expect(now.getDocument(refs.retractedDocument, "notes")).toMatchObject({ body: "Use the old template.", author: "Mira Lane" });
+      } finally {
+        now.db.close();
+      }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
+      await view.context.close();
+    }
+  });
+
+  it("offers a retracted document's Restore only once its voided ticket is restored", async () => {
+    updateConfig(process.env.STAPLE_HOME!, { humanName: "Mira Lane" });
+    const client = await connect({ apps: true });
+    const view = await renderView(browser!, client, await loadView(client, "show_ticket", { ref: refs.voidedDocument, retracted: true }), { theme: "light", width: WIDTH });
+    try {
+      const restore = view.frame.locator('[data-retracted-document="notes"] [data-action="restore-document"]');
+      await view.frame.locator('[data-retracted-document="notes"]').waitFor();
+      expect(await restore.count()).toBe(0);
+      await view.frame.locator('[data-action="restore"]').click();
+      await restore.click();
+      await view.frame.getByText("Restored notes. Recorded as Mira Lane.").waitFor();
+      expect((await view.record()).toolCalls).toEqual(["restore_from_view", "restore_document"]);
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
+      await view.context.close();
+    }
+  });
+
   it("hides the gate buttons when a write went through but its answer carried no card", async () => {
     const view = await card(refs.rereadFails);
     try {
@@ -411,6 +541,32 @@ describe.skipIf(Boolean(reason))("the ticket card in a host", () => {
         now.db.close();
       }
     } finally {
+      await view.context.close();
+    }
+  });
+
+  it("Restore gives a retracted comment back as the person, and never shows its words before", async () => {
+    updateConfig(process.env.STAPLE_HOME!, { humanName: "Mira Lane" });
+    const view = await card(refs.retracted);
+    try {
+      expectPainted(await measurePaint(view), "light", WIDTH);
+      await view.frame.getByText("Retracted comment").click();
+      const row = view.frame.locator("[data-retracted] li");
+      expect(await row.innerText()).toMatch(/pat's comment · .*Retracted by Mira Lane · .*: It holds the live prices/s);
+      expect(await view.frame.locator("body").innerText()).not.toContain("safe to delete");
+      expect((await view.record()).toolCalls).toEqual([]);
+      await view.frame.locator('[data-action="restore-comment"]').click();
+      await view.frame.getByText("Comment restored. Recorded as Mira Lane.").waitFor();
+      expect(await view.frame.locator("[data-retracted]").count()).toBe(0);
+      expect((await view.record()).toolCalls).toEqual(["restore_comment"]);
+      const now = store();
+      try {
+        expect(now.listComments(refs.retracted).map((comment) => comment.body)).toEqual(["The cache is safe to delete."]);
+      } finally {
+        now.db.close();
+      }
+    } finally {
+      updateConfig(process.env.STAPLE_HOME!, { humanName: "" });
       await view.context.close();
     }
   });

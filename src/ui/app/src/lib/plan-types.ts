@@ -170,6 +170,8 @@ export interface IdeaData {
   nextStep: PlanStepData | null;
   createdAt: string;
   updatedAt: string;
+  /** Present on a voided record: who voided it, when and why, and the id of the record it was voided with. */
+  voided?: { at: string; by: string | null; reason: string | null; root: string };
 }
 
 export interface IdeaHold {
@@ -184,6 +186,8 @@ export interface PlanData {
   ideas: IdeaData[];
   /** The plain epics as features; present only while the unified workflow is on. */
   features?: PlainEpicFeatureData[];
+  /** The voided plain epics, on a read of the voided ones (`voided=1`) while the unified workflow is on. */
+  voidedEpics?: Array<{ id: string; identifier: string; title: string; voided: NonNullable<IdeaData["voided"]> }>;
 }
 
 /** A plain epic's derived state (`PlainEpicState`): not started or started while open, shipped once done, dropped once cancelled. */
@@ -211,6 +215,8 @@ export interface PlainEpicFeatureData {
   lastActivityAt: string;
   createdAt: string;
   updatedAt: string;
+  /** Voided on another device while it was worked on here: listed all the same. */
+  voided?: IdeaData["voided"];
 }
 
 /** `/api/plan?scope=all` while the unified workflow is on: a section per workspace. */

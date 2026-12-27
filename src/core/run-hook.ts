@@ -59,6 +59,7 @@ import { flowSettles } from "./flow-guard.js";
 import { databaseFile, readDriver } from "./run-attachment.js";
 import type { ContinueAnswer, Run, RunStore } from "./run-store.js";
 import { shellQuote } from "./run-driver.js";
+import { sessionStamp } from "./session-identity.js";
 import type { WorkspaceStore } from "./store.js";
 import { StapleError, nowIso } from "./types.js";
 import { checkpointedSince, worklogReminder } from "./run-worklog.js";
@@ -452,7 +453,7 @@ export function decideStop(input: {
   const limited = blockLimitReached();
   if (limited !== null) return limited;
 
-  const answer = runs.continue({ run: run.id });
+  const answer = runs.continue({ run: run.id, stamp: () => sessionStamp() });
   if (answer.action === "take") {
     return block("take", answer.ref, takeReason({ answer, db: binding.db }));
   }

@@ -200,6 +200,11 @@ describe("the done default", () => {
     expect(ids(applyFilters(rows(), emptyFilters()))).toEqual(["OPEN"]);
   });
 
+  it("keeps a voided one, which is on the page only while somebody holds it", () => {
+    const held = row({ identifier: "HELD", status: "cancelled", voided: { at: "2026-12-01T00:00:00.000Z", by: "Ada Person", reason: "filed twice", root: "x" } });
+    expect(ids(applyFilters([...rows(), held], emptyFilters()))).toEqual(["OPEN", "HELD"]);
+  });
+
   it("shows them on explicit opt-in", () => {
     expect(ids(applyFilters(rows(), state({ showDone: true })))).toEqual(["OPEN", "DONE", "CANX"]);
   });

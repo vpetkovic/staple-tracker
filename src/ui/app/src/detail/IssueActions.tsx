@@ -25,6 +25,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import { mergedWords } from "@/integrations/MergedPullRequestNotice";
 import { useOptionalSession, type StapleSession } from "@/lib/session";
 import { unifiedWorkflowOn } from "@/lib/unified-workflow";
 import { isActiveGate } from "@/lib/derived-queued";
@@ -54,6 +55,7 @@ import {
   type ActionId,
   type WriteCall,
 } from "./plain-actions";
+import { VoidMenuItem, VoidedNotice, voidOffered } from "./VoidRecord";
 import { contextOf, type Feedback, type IssueActionsController } from "./use-issue-actions";
 
 export {
@@ -309,7 +311,7 @@ export function SheetActions({
           <MessageSquare aria-hidden className="size-4" />
         </Button>
         {idea ? (
-          <PlanOverflow workspace={detail.workspace} idea={idea} controller={controller} triggerClassName={DOCK_ICON} />
+          <PlanOverflow detail={detail} idea={idea} controller={controller} triggerClassName={DOCK_ICON} />
         ) : (
           <OverflowMenu detail={detail} controller={controller} onRequestApproval={onRequestApproval} triggerClassName={DOCK_ICON} />
         )}
@@ -332,6 +334,12 @@ export function SheetActions({
 export function showOnMapFor(session: Pick<StapleSession, "labs" | "showOnMap"> | null, detail: Pick<IssueDetail, "issue">): StapleSession["showOnMap"] {
   if (!session || !unifiedWorkflowOn(session.labs) || detail.issue.kind === "milestone") return undefined;
   return session.showOnMap;
+}
+
+/** Relate to in a ticket's ⋯ menu. Nothing new may name a voided one. */
+export function relateOffered(session: Pick<StapleSession, "labs"> | null, detail: Pick<IssueDetail, "workspace" | "issue">): boolean {
+  return session !== null && unifiedWorkflowOn(session.labs) && labEnabled(session.labs, "coordination", detail.workspace) &&
+    detail.issue.kind !== "milestone" && detail.issue.kind !== "idea" && !detail.issue.voided;
 }
 
 export function OverflowMenu({
@@ -411,10 +419,10 @@ export function OverflowMenu({
             </DropdownMenuItem>
           );
         })}
-        {items.length > 0 ? <DropdownMenuSeparator /> : null}
-        {session && unifiedWorkflowOn(session.labs) && labEnabled(session.labs, "coordination", detail.workspace) &&
-          detail.issue.kind !== "milestone" && detail.issue.kind !== "idea" && (
-          <DropdownMenuItem className={MENU_ITEM} onSelect={() => {
+        <VoidMenuItem detail={detail} controller={controller} className={MENU_ITEM} />
+        {items.length > 0 || voidOffered(session, detail) ? <DropdownMenuSeparator /> : null}
+        {relateOffered(session, detail) && (
+          <DropdownMenuItem data-action="relate" className={MENU_ITEM} onSelect={() => {
             handingFocus.current = true;
             openRelate({ workspace: detail.workspace, ref: detail.issue.id });
           }}>Relate to</DropdownMenuItem>
@@ -659,7 +667,7 @@ function RequestGatePanel({
 
 /**
  * THE NOTICE SLOT (STA-810 §4): between the facts (or the open Properties panel) and the tabs,
- * every notice the ticket has, in the one order `noticesFor` decides: the review gate, a
+ * every notice the ticket has, in the one order `noticesFor` decides: that it was voided, the review gate, a
  * refused action, a pickup hold or unblock note, a merged pull request, a live session or run,
  * a source behind. One shape (`DetailNotice`) in five tones; the gate is the only one with a
  * body. The producer's source card follows, as the last of the source notices.
@@ -710,6 +718,8 @@ function SlotItem({ notice, detail, controller }: { notice: SlotNotice; detail: 
       return null;
     case "refusal":
       return <RefusalNotice feedback={notice.feedback} onDismiss={controller.dismiss} />;
+    case "voided":
+      return <VoidedNotice detail={detail} controller={controller} />;
     case "hold":
       return (
         <DetailNotice tone="blocked" icon={<Hourglass />} data-pickup-hold="" title={<>Pickup on hold for <strong className="font-medium">{notice.hold.owner}</strong> · {notice.hold.action}</>} />
@@ -757,18 +767,20 @@ function SlotItem({ notice, detail, controller }: { notice: SlotNotice; detail: 
   }
 }
 
-/** A merged pull request offers Mark done; the status never moves on its own. */
+/** A merged pull request offers Mark done; the status never moves on its own. Quiet while the work goes on. */
 function MergedNotice({ offer, detail, controller }: { offer: Extract<SlotNotice, { kind: "merged-pr" }>["offer"]; detail: IssueDetail; controller: IssueActionsController }) {
   const keys = offer.merged.map((link) => link.resource.key.slice(link.resource.key.lastIndexOf("#")));
   // When the primary already is Mark done, the line points at it instead of drawing a second one.
-  const primaryIsDone = primaryItem(contextOf(detail, controller))?.id === "done";
+  const ctx = contextOf(detail, controller);
+  const primaryIsDone = primaryItem(ctx)?.id === "done";
+  const words = mergedWords(detail, ctx);
   return (
     <DetailNotice
-      tone="ok"
+      tone={words.working ? "neutral" : "ok"}
       icon={<GitMerge />}
       data-merged-offer=""
       title={keys.length === 1 ? `Pull request ${keys[0]} merged.` : `Pull requests ${keys.join(", ")} merged.`}
-      detail={primaryIsDone ? "If the work is finished, Mark done finishes the ticket." : "If the work is finished, mark it done."}
+      detail={words.text}
       actions={
         primaryIsDone ? null : (
           <Button variant="outline" size="sm" data-merged-done="" disabled={controller.busy || controller.pending} onClick={() => void controller.run(offer.done.call!)}>

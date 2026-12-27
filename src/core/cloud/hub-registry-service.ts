@@ -349,8 +349,7 @@ export async function connectHubRegistry(
   /**
    * The capability pre-flight, BEFORE a device is minted.
    *
-   * Without it, connecting an un-redeployed service SUCCEEDS: `performConnect` declares
-   * `CLIENT_PROTOCOL`, which is 1, and 1 is inside `{min:1,max:1}`. The failure then
+   * Without it, `performConnect` can negotiate down to protocol 1. The failure then
    * surfaces at the first publish as a bare `protocol 2 is outside the supported range`
    * — no `requiredProtocol`, no entity, and it reads like a bug in the client rather
    * than a service that has not been upgraded. The `forbidden` translation below got
@@ -743,7 +742,7 @@ export async function publishRegistry(
    * free plan and 200 on paid, and a client that hardcoded the paid number would fail
    * permanently on the free one.
    */
-  const capabilities = await fetchCapabilities(endpoint, options);
+  const capabilities = await fetchCapabilities(endpoint, { ...options, home });
   const chunks = chunkOperations(diff.operations, capabilities.maxBatchSize);
 
   let clientSeq = 0;

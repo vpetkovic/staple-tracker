@@ -252,6 +252,18 @@ describe("a refusal", () => {
     expect(only()).toMatchObject({ result: "refused", missing: [{ gate: "branch-set" }] });
   });
 
+  it("takes a plan that was retracted by then for none", async () => {
+    publish(buildAndReview);
+    store.setSetting("labs.retraction", true, "sam", SAM.person!);
+    await finished("Taken back", {}, (id) => {
+      store.putDocument(id, "plan", "# Plan", { author: "bot" });
+      store.retractDocument(id, "plan", { reason: "wrong" }, "bot");
+    });
+    await finished("Kept", {}, (id) => store.putDocument(id, "plan", "# Plan", { author: "bot" }));
+    draft(withGates("build", ["worklog-current", "plan-present"]));
+    expect(test().tickets.map(({ title, missing }) => [title, missing.map(({ gate: id }) => id)])).toEqual([["Taken back", ["plan-present"]], ["Kept", []]]);
+  });
+
   it("is one of a gate that could not be verified, and of a history that was not whole as it was judged", async () => {
     publish(withStage("security", { fields: { reviewers: [reviewer("reviewer", { independence: "none" })] } }, withGates("security", ["worklog-current", "independent-review"], reviewed)));
     const id = claimed("Export the report");
@@ -536,6 +548,18 @@ describe("which tickets it takes", () => {
     expect(() => test()).toThrow("has no draft to test");
   });
 
+  it("is none that was voided, by another device since it was worked or since it was tested", async () => {
+    publish(buildAndReview);
+    const [stands, voided] = [store.getIssue(await finished("Stands")).identifier, store.getIssue(await finished("Voided")).identifier];
+    draft(withStage("build", { name: "Make" }));
+    expect(test({ tickets: [stands, voided] }).counts.same).toBe(2);
+    // One that was started is refused a void here. Another device's can arrive with it.
+    store.db.prepare("UPDATE issues SET voided_at = ?, status = (SELECT id FROM workspace_statuses WHERE category = 'cancelled' LIMIT 1) WHERE identifier = ?").run(new Date().toISOString(), voided);
+    expect(lastTests(store, flow).map(({ test: { tickets, counts, scope } }) => [tickets.map(({ ref }) => ref), counts.same, scope.tickets])).toEqual([[[stands], 1, [stands]]]);
+    expect(test().tickets.map(({ ref }) => ref)).toEqual([stands]);
+    expect(only({ tickets: [voided] })).toMatchObject({ result: "not_testable", why: "It was voided, so nothing recorded of it is gone by.", path: [] });
+  });
+
   it("is the newest of more than it can take, and it says so", async () => {
     publish(buildAndReview);
     await finished("Export the report");
@@ -595,7 +619,7 @@ describe("what it costs and keeps", () => {
     for (const title of ["Two", "Three", "Four", "Five"]) await finished(title);
     expect(cost()).toBe(one);
     expect(test().tickets).toHaveLength(5);
-    expect(one).toBe(21);
+    expect(one).toBe(23);
     vi.restoreAllMocks();
   });
 

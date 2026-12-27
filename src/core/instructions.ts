@@ -29,6 +29,7 @@ import { MAX_TREE_DEPTH, StapleError } from "./types.js";
 import { stmt } from "./db.js";
 import { insertEvent } from "./event-log.js";
 import type { WorkspaceStore } from "./store.js";
+import { standingSql, visibleSql } from "./visibility.js";
 
 /** Shared by agents reading a ticket over MCP and sessions driven through the CLI. */
 export const COORDINATION_GUIDANCE =
@@ -134,16 +135,19 @@ interface ChainRow {
   parent_id: string | null;
 }
 
-/** The issue first, then its parent, then the grandparent: as far as `MAX_TREE_DEPTH` reaches. */
+/**
+ * The issue first, then its parent, then the grandparent: as far as `MAX_TREE_DEPTH` reaches. A
+ * voided ancestor is passed over, so what it says reaches nothing; the one above it still does.
+ */
 function chainOf(db: DatabaseSync, issueId: string): ChainRow[] {
-  const read = stmt(db, "SELECT id, identifier, title, parent_id FROM issues WHERE id = ?");
+  const read = stmt(db, `SELECT id, identifier, title, parent_id, ${visibleSql(db)} AS shown FROM issues WHERE id = ?`);
   const chain: ChainRow[] = [];
   const seen = new Set<string>();
   let cursor: string | null = issueId;
-  while (cursor !== null && chain.length <= MAX_TREE_DEPTH && !seen.has(cursor)) {
-    const row = read.get(cursor) as ChainRow | undefined;
+  while (cursor !== null && seen.size <= MAX_TREE_DEPTH && !seen.has(cursor)) {
+    const row = read.get(cursor) as (ChainRow & { shown: number }) | undefined;
     if (row === undefined) break;
-    chain.push(row);
+    if (row.shown === 1 || row.id === issueId) chain.push(row);
     seen.add(row.id);
     cursor = row.parent_id;
   }
@@ -179,10 +183,10 @@ function instructionDocumentsOf(
   db: DatabaseSync,
   issueId: string,
 ): Array<{ key: string; revision: number; title: string | null; body: string; author: string | null; createdAt: string }> {
-  return stmt(db, `SELECT d.key, d.current_revision AS revision, d.title, r.body, r.author, r.created_at AS createdAt
+  return stmt(db, `SELECT d.key, d.current_revision AS revision, NULLIF(d.title, '') AS title, r.body, r.author, r.created_at AS createdAt
          FROM documents d
          JOIN document_revisions r ON r.issue_id = d.issue_id AND r.key = d.key AND r.revision = d.current_revision
-        WHERE d.issue_id = ? AND r.instructions = 1
+        WHERE d.issue_id = ? AND r.instructions = 1 AND ${standingSql(db)}
         ORDER BY d.key`)
     .all(issueId) as Array<{ key: string; revision: number; title: string | null; body: string; author: string | null; createdAt: string }>;
 }
@@ -420,7 +424,7 @@ export function instructionChangesSince(
 ): InstructionChange[] {
   const rows = stmt(db, `SELECT e.seq, e.issue_id, e.actor, e.payload, e.created_at, i.identifier
          FROM events e LEFT JOIN issues i ON i.id = e.issue_id
-        WHERE e.kind = 'instructions_changed' AND e.seq > ?
+        WHERE e.kind = 'instructions_changed' AND e.seq > ? AND (i.id IS NULL OR ${visibleSql(db, "i")})
         ORDER BY e.seq`)
     .all(afterSeq) as Array<{ seq: number; issue_id: string | null; actor: string | null; payload: string; created_at: string; identifier: string | null }>;
   const out: InstructionChange[] = [];

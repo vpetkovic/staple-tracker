@@ -147,6 +147,21 @@ describe("nearest first", () => {
   });
 });
 
+describe("a voided record", () => {
+  it("follows no flow itself, and takes its own away from what is still under it", () => {
+    const [epic, workspace] = [issue("Epic", { kind: "epic" }), published("Workspace")];
+    store.setSetting("flows.default", workspace, "sam", PERSON);
+    store.setSetting("labs.retraction", true, "sam", PERSON);
+    published("On the epic", epic.id);
+    store.voids().void(epic.id, { reason: "Filed twice" }, "sam", { person: PERSON });
+    expect(resolveFlow(store, epic.id)).toEqual({ flow: null, shadowed: [], ignored: [] });
+    // Filed under it on another device while it was being voided here.
+    const ticket = issue("Ticket");
+    store.db.prepare("UPDATE issues SET parent_id = ? WHERE id = ?").run(epic.id, ticket.id);
+    expect(shape(ticket.id)).toEqual(["Workspace @ workspace"]);
+  });
+});
+
 describe("a workspace with no flow", () => {
   it("is given Staple's own, which runs nothing, and nothing is written", () => {
     const ticket = issue("Ticket");
