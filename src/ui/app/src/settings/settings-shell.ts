@@ -268,6 +268,12 @@ export const SETTINGS_PLACEMENT: Readonly<Record<string, SettingsPlacement>> = {
     label: "Queue",
     description: "How strictly agents follow the queue, and when a quiet claim is flagged.",
   },
+  flows: {
+    group: "workspace",
+    order: 40,
+    label: "Flows",
+    description: "The process agents follow on a ticket in this workspace: which flow applies, and the rules every flow keeps.",
+  },
   // The two sync pages say "sync" themselves: a phone shows the name with no group heading above it.
   "workspace-cloud": {
     group: "sync",

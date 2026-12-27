@@ -444,6 +444,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/analytics",
       // The cost model (GET reads, POST writes to its home) and the ROI reads; `test/analytics-http.test.ts`.
       "/api/analytics/cost-model",
+      "/api/analytics/flows",
+      "/api/analytics/flows/tickets",
       "/api/analytics/roi",
       "/api/analytics/roi/tickets",
       // Annual Wrapped year-in-review reads (GET-only); `test/analytics-wrapped-http.test.ts`.
@@ -675,6 +677,8 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       "/api/flow",
       // The coordination gate blocks on a ticket or milestone (sources-current, verified-current, checkpoints-met). GET-only.
       "/api/flow-gates/check",
+      // What Settings → Flows offers, and who last changed each of its settings. A read.
+      "/api/flow-settings",
       "/api/flow/allow-round",
       "/api/flow/compare",
       "/api/flow/moves",

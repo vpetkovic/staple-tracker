@@ -19,10 +19,11 @@ export function demoAssetAllowed(path: string): boolean { return path === '/app/
 READS.add('/api/cloud/status');
 READS.add('/api/cloud/shared-workspaces');
 READS.add('/api/queue');
+READS.add('/api/flow-settings');
 // Settings → Labs shows the unified workflow this demo turns on; switching it stays a write, refused.
 READS.add('/api/labs');
 for (const path of ['/api/overlaps', '/api/sources/detect', '/api/sources/change', '/api/source-repositories', '/api/flow-gates/check', '/api/retractable', '/api/flows', '/api/flows/waiting', '/api/flow', '/api/flow/tickets', '/api/flow/trail']) READS.add(path);
-for (const path of ['/api/analytics', '/api/analytics/roi', '/api/analytics/roi/tickets', '/api/analytics/cost-model', '/api/analytics/wrapped/years', '/api/analytics/wrapped']) READS.add(path);
+for (const path of ['/api/analytics', '/api/analytics/flows', '/api/analytics/roi', '/api/analytics/roi/tickets', '/api/analytics/cost-model', '/api/analytics/wrapped/years', '/api/analytics/wrapped']) READS.add(path);
 
 interface Session {scenario: DemoScenario; store: WorkspaceStore; ui: UiHandle; port: number; dir: string; seen: number; busy: boolean; actions: string[]}
 export async function createSession(root: string, revision = 0): Promise<Session> {

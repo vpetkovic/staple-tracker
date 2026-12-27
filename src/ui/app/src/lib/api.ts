@@ -1240,8 +1240,8 @@ export const checkFlowGates = (params: { ws?: string; ref: string; blocks?: Flow
 export const getFlows = (ws: string, signal?: AbortSignal) => request<{ flows: FlowSummary[] }>(`/api/flows${qs({ ws })}`, signal ? { signal } : undefined);
 /** One flow with its text, its draft and its proposals. */
 export const getFlow = (ws: string, flow: string, signal?: AbortSignal) => request<FlowDetail>(`/api/flow${qs({ ws, flow })}`, signal ? { signal } : undefined);
-/** The tickets on a flow, with the ones finished from `since` on. */
-export const getFlowTickets = (ws: string, flow: string, since: string, signal?: AbortSignal) =>
+/** The tickets on a flow, with the ones finished from `since` on where it is given. */
+export const getFlowTickets = (ws: string, flow: string, since?: string, signal?: AbortSignal) =>
   request<{ tickets: FlowTicket[] }>(`/api/flow/tickets${qs({ ws, flow, since })}`, signal ? { signal } : undefined);
 /** What happened to a ticket in its flow. Null on no flow. */
 export const getFlowTrail = (ws: string, ref: string, signal?: AbortSignal) => request<{ trail: FlowTrail | null }>(`/api/flow/trail${qs({ ws, ref })}`, signal ? { signal } : undefined);
@@ -1803,6 +1803,10 @@ export const integrationConfigure = <T>(command: Record<string, unknown>, ws?: s
  * auth broadcast as every call in this file.
  */
 export { request as apiRequest, qs as queryString };
+
+/** What Settings → Flows offers for a workspace's `flows.*` settings, and who last changed each. */
+export const getFlowSettings = (ws: string | undefined, signal?: AbortSignal) =>
+  request<import("../../../../core/flow-settings").FlowSettingChoices>(`/api/flow-settings${qs({ ws })}`, signal ? { signal } : undefined);
 
 // ---------- Labs (Settings → Labs) ----------
 

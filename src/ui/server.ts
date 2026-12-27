@@ -11,6 +11,7 @@ import { readSourceChange } from "../core/coordination/source-change.js";
 import { FLOW_READ_ACTIONS, readFlows, writeFlows } from "../core/flow-actions.js";
 import { flowRow, onFlow } from "../core/ticket-flow.js";
 import { allowRound, decideAtStage, recordOutcome, type OutcomeRecorder } from "../core/flow-outcomes.js";
+import { rowFlows, stapleTrail } from "../core/flow-rows.js";
 import { flowsWaiting, flowTickets, flowTrail } from "../core/flow-tickets.js";
 import { COORDINATION_FLOW_GATE_BLOCKS, checkCoordinationFlowGates } from "../core/coordination/flow-gates.js";
 import { listRetractableActions, retractAction } from "../core/coordination/retract.js";
@@ -26,6 +27,7 @@ import type { OverlapNotice } from "../core/coordination/standing.js";
 import { attentionList, dismissAttention } from "../core/attention.js";
 import { runReferences } from "../core/run-references.js";
 import { throughFlow } from "../core/flow-guard.js";
+import { flowSettingChoices } from "../core/flow-settings.js";
 import { applyBatch, parseBatchItems, parseBatchOp, writeRowStatus } from "./batch-actions.js";
 import { IncomingIssues } from "./incoming.js";
 import { IssueInbox } from "../core/integrations/issue-inbox.js";
@@ -52,7 +54,7 @@ import { dirname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import { Hub, describeAbsentRow, isAbsentRow, notifyHubResolvedSafe, type WorkspaceEntry } from "../core/hub.js";
-import { readAnalytics, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
+import { readAnalytics, readFlowFigure, readFlowInsights, readRoi, readRoiTickets, readWrapped, readWrappedYears, type AnalyticsScope } from "../core/analytics/service.js";
 import { readCostModel, writeCostModel, type HomeCandidate } from "../core/analytics/home.js";
 import type { CostModelWrite } from "../core/analytics/contract.js";
 import { withRenumberAcknowledged } from "../core/identifier-moves.js";
@@ -864,6 +866,15 @@ function bodyActor(body: Record<string, unknown>): string {
   const actor = (body.actor as string) || "ui";
   assertNotReservedActor(actor);
   return actor;
+}
+
+/**
+ * Who a setting's change is recorded under. The page is this computer's person: their configured
+ * name, as the CLI's `--person` records, unless the page names somebody.
+ */
+function settingAuthor(body: Record<string, unknown>): string {
+  const actor = bodyActor(body);
+  return actor === "ui" ? (configuredHumanName() ?? actor) : actor;
 }
 
 /**
@@ -5814,6 +5825,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
             const milestoneOf = h.store.milestones().queueSeam().milestoneOf;
             const horizons = planningOn ? h.store.plan().horizonsOf(ids, { decoupled: unified }) : new Map<string, null>();
             const milestones = unified ? h.store.milestones().milestonesOf(ids, horizonIds) : null;
+            const flows = rowFlows(h.store);
             return issues.map((issue) => ({
               workspace: h.slug,
               issue,
@@ -5830,6 +5842,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
               milestoneId: milestoneOf.get(issue.id) ?? null,
               ...(planningOn ? { horizon: horizons.get(issue.id) ?? null } : {}),
               ...(milestones ? { milestones: milestones.get(issue.id) ?? [] } : {}),
+              // A row with no cue says nothing of a flow.
+              ...(flows.has(issue.id) ? { flow: flows.get(issue.id) } : {}),
             }));
           }),
         );
@@ -6212,6 +6226,21 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       }
 
       /**
+       * How tickets moved through the flows people made (`FlowsReport`): the lens's query, and `flow`
+       * (`<workspace>:<flow id>`) and `version` to narrow it. Replicated stage history and attempts only.
+       */
+      const flowsQuery = () => ({ ...analyticsQuery(url.searchParams), flow: url.searchParams.get("flow") ?? undefined, version: url.searchParams.get("version") ?? undefined });
+      if (url.pathname === "/api/analytics/flows") {
+        json(res, 200, readFlowInsights(analyticsScope(url.searchParams.get("scope")), flowsQuery()));
+        return;
+      }
+      /** The tickets behind one of its figures (`FlowFigureResponse`), which a link to them in Tasks asks for. */
+      if (url.pathname === "/api/analytics/flows/tickets") {
+        json(res, 200, readFlowFigure(analyticsScope(url.searchParams.get("scope")), flowsQuery(), url.searchParams.get("figure") ?? ""));
+        return;
+      }
+
+      /**
        * The cost model (`src/core/analytics/home.ts`): one model, saved as four workspace
        * settings in its home workspace, read by every Analytics view. GET reads it, with each
        * part's provenance and where it is saved; POST saves parts, resets them or moves the
@@ -6224,7 +6253,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
           if (body === null || typeof body !== "object" || Array.isArray(body)) throw new StapleError("validation", "The cost model write must be a JSON object.");
           const { response, written } = writeCostModel(costModelCandidates(), body as unknown as CostModelWrite, {
             scopeSlug: scopeSlugOf(scope),
-            actor: bodyActor(body),
+            actor: settingAuthor(body),
             now: nowIso(),
           });
           syncTargets(res, options.hub ? written : [undefined]);
@@ -6649,8 +6678,9 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // an op means or about which of them is refused. `settings` (R6a) writes
         // registered WORKSPACE values the same way; a global key is refused by the
         // store with the sentence that names `staple config set`. The page is the person, so its
-        // writes carry the person's decision, which a `personOnly` setting (Labs) requires.
-        if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], actor, { via: "settings" });
+        // writes carry the person's decision, which a `personOnly` setting requires, and their
+        // name.
+        if (target === "settings") writeHandle.store.applySettingOps(ops as SettingOp[], settingAuthor(body), { via: "settings" });
         else if (target === "statuses") writeHandle.store.applyStatusOps(ops as VocabularyOp[], actor);
         else writeHandle.store.applyKindOps(ops as VocabularyOp[], actor);
         // The workspace is named in the body, which the post-write trigger cannot read.
@@ -6699,12 +6729,7 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         // The workspace the answer is about is resolved before anything is written: a write is
         // never answered with a refusal. On a hub that is every workspace (`all`), or one named.
         if (!(options.hub && (body.all === true || noneListed(ws)) && ws === undefined)) handleFor(ws);
-        /**
-         * The page is this computer's person: recorded under their configured name, as the CLI's
-         * `--person` is, unless the page names somebody. Members read it as who changed the flag.
-         */
-        const named = typeof body.actor === "string" && body.actor !== "" && body.actor !== "ui";
-        const actor = named ? bodyActor(body) : (configuredHumanName() ?? bodyActor(body));
+        const actor = settingAuthor(body);
         const person = { via: "settings" };
         if (body.op === "set" || body.op === "reset") {
           if (body.op === "set" && typeof body.value !== "boolean") throw new StapleError("validation", 'labs set requires value: true or false');
@@ -7713,6 +7738,12 @@ export function startUiServer(options: UiServerOptions): UiHandle {
         return;
       }
 
+      /** `GET /api/flow-settings?ws=`: what Settings → Flows offers, and who last changed each `flows.*` setting. */
+      if (url.pathname === "/api/flow-settings") {
+        json(res, 200, flowSettingChoices(handleFor(url.searchParams.get("ws") ?? undefined).store));
+        return;
+      }
+
       /**
        * `POST /api/flow/write { action, ws?, actor?, person?, … }`. `person: true` is the page saying
        * a person pressed the button: what agents follow is a person's, so publish, restore, adopt,
@@ -7741,7 +7772,8 @@ export function startUiServer(options: UiServerOptions): UiHandle {
       /** `GET /api/flow/trail?ref=`: what happened to a ticket in its flow, and what comes next. `trail` is null on no flow. */
       if (url.pathname === "/api/flow/trail") {
         const { store } = handleFor(url.searchParams.get("ws") ?? undefined);
-        json(res, 200, { trail: flowTrail(store, url.searchParams.get("ref")?.trim() ?? "") });
+        const ref = url.searchParams.get("ref")?.trim() ?? "";
+        json(res, 200, { trail: flowTrail(store, ref) ?? stapleTrail(store, ref) });
         return;
       }
 

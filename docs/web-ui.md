@@ -123,6 +123,12 @@ page name switches to the graph with the same filters, and each row shows its ho
 (`◇ Now`) and its milestone chip side by side. Change a status from its
 icon, and click a ticket to open it (step 7).
 
+A ticket being worked on a flow your workspace made also shows its **stage**: a dot for
+each stage, the stage's name, and `r2` from the second round. Point at it to see what it
+still takes to leave the stage. Click it for the ticket in its flow, with the diagram
+beside everything that has happened to it. On a phone, tap it for the stages as a list,
+with **Approve** and **Send back** when the ticket waits on a person.
+
 To act on many tickets at once, select them: Space selects the focused row,
 Shift-↑ and Shift-↓ extend the selection, and **Select** in a row's `⋯` menu adds
 it without the keyboard. A bar above the list then offers **Queue**, **Priority**,
@@ -362,7 +368,7 @@ adds **Plan** after Overview. An unpromoted idea starts on Plan and skips Overvi
 
 | Tab | What you can do |
 | --- | --- |
-| **Overview** | Read the description, criteria, latest worklog, blockers, code and latest comment. |
+| **Overview** | Read the description, criteria, stage in its flow, latest worklog, blockers, code and latest comment. |
 | **Plan** | Check the schedule, decisions and proposed work where a plan exists. |
 | **Activity** | Write a comment at the top. Events and comments start newest first. Your preferred order is remembered. An unsent comment stays with this ticket for the browser session and clears when sent. With the [Retract mistaken output](configuration.md#labs-experiments) experiment on, **Retract** on a comment asks for a reason and takes it out of what agents read; on a task that has been through a review it warns first that a decision the comment may record stands. **Show retracted** lists what was taken back with who, when and why, and **Restore** brings one back. An actor's name opens **Retract their work…**: everything they wrote from the day of that line on, or in the window you set, taken back [in one go](cli.md#retract-an-actors-work) after a preview. |
 | **Documents** | Read a document, compare revisions or restore a version. With the Labs experiment *Retract mistaken output* on, **Revert** goes back to a revision and asks why, and a document can be retracted: agents, search and the plan stop reading it. **Retracted** lists those with who, when and why, and **Restore** brings one back if it still fits the ticket ([the rules](cli.md#take-a-document-back)). |
@@ -533,9 +539,14 @@ Open **Settings** from the foot of the rail (in *More* on a phone), or `⌘K` th
   Autopilot, and expand it for setup and recovery. [Budget capture](budget-and-estimates.md) has separate controls.
   On a desk Settings opens here, on *General*; a phone opens on the list.
 - **Workspace:** *Statuses* and *Task types* (rename, add, reorder; turn on
-  milestones here) and *Queue* (the queue's advisory or strict policy), for the
-  workspace you pick in the row under the heading. [Planning](plan.md) has no
+  milestones here), *Queue* (the queue's advisory or strict policy) and *Flows*, for
+  the workspace you pick in the row under the heading. [Planning](plan.md) has no
   switch: every workspace has it.
+  - *Flows* holds the [`flows.*` settings](configuration.md#workspace-settings): the
+    [flow](cli.md#agent-flows) the workspace and each task type follow, what a new flow
+    starts with, the gates every flow keeps, whether a review with no known session
+    counts, which ticket rows show the stage, and who publishes. Each says who changed
+    it last and when. Only flows with a published version can be chosen.
 - **Sync & sharing:** *Workspace sync* (that workspace's [cloud sync](cloud-sync.md)),
   *Members*, *Sync overview* (how each workspace on this computer syncs; adding
   and removing them is on the *Workspaces* page, which it links to), *Workspace

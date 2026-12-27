@@ -22,6 +22,7 @@ export function LinkHoverCard({
   card,
   className,
   contentClassName,
+  onPress,
   children,
   ...button
 }: Omit<ComponentProps<"button">, "ref" | "onClick" | "onFocus" | "onBlur" | "onKeyDown" | "onPointerDown" | "onPointerEnter" | "onPointerLeave"> & {
@@ -31,8 +32,10 @@ export function LinkHoverCard({
   card: (close: () => void) => ReactNode;
   /** The card's own width, where it is not the link card's 340px. */
   contentClassName?: string;
+  /** What a click, a tap or Enter opens, where the card is only a look at it (`useHoverCard`). */
+  onPress?: () => void;
 }) {
-  const { open, setOpen, triggerProps, contentProps } = useHoverCard();
+  const { open, setOpen, triggerProps, contentProps } = useHoverCard(onPress);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>

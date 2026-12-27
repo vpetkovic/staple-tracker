@@ -113,7 +113,6 @@
   border-radius: 999px;
   background: var(--surface-raised);
   color: var(--foreground);
-  cursor: pointer;
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1;
@@ -122,11 +121,12 @@
 }
 .staple-flow-token > span:not(.staple-flow-token-dot) { color: var(--text-tertiary); }
 .staple-flow-token-dot { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--flow-state); forced-color-adjust: none; }
-.staple-flow-token:hover { border-color: var(--border-strong); background: var(--surface-active); }
+button.staple-flow-token { cursor: pointer; }
+button.staple-flow-token:hover { border-color: var(--border-strong); background: var(--surface-active); }
 .staple-flow-token:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .staple-flow-token[data-dim] { opacity: 0.45; }
-.staple-flow-token[aria-pressed="true"] { border-color: var(--foreground); background: var(--foreground); color: var(--background); }
-.staple-flow-token[aria-pressed="true"] > span:not(.staple-flow-token-dot) { color: inherit; opacity: 0.7; }
+.staple-flow-token:is([aria-pressed="true"], [data-chosen]) { border-color: var(--foreground); background: var(--foreground); color: var(--background); }
+.staple-flow-token:is([aria-pressed="true"], [data-chosen]) > span:not(.staple-flow-token-dot) { color: inherit; opacity: 0.7; }
 .staple-flow-more { display: flex; align-items: center; padding-left: 8px; color: var(--text-tertiary); font-size: 11px; font-variant-numeric: tabular-nums; }
 
 .staple-flow-terminal { display: flex; flex-direction: column; align-items: center; color: var(--text-tertiary); }
@@ -142,6 +142,7 @@
 .staple-flow-zoom button:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
 .staple-flow-zoom svg { width: 14px; height: 14px; }
 .staple-flow-legend { position: absolute; right: 12px; bottom: 12px; z-index: 5; display: flex; gap: 14px; margin: 0; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--text-tertiary); font-size: 11px; line-height: 16px; list-style: none; }
+[data-flow-diagram-screen] .staple-flow-legend { display: none; }
 .staple-flow-legend li { display: flex; align-items: center; gap: 6px; }
 .staple-flow-legend line { stroke: var(--flow-line); stroke-width: 1.5; }
 .staple-flow-legend [data-line="back"] line { stroke-dasharray: 5 4; }
@@ -157,15 +158,44 @@
 .staple-flow-pips [data-pip="at"], [data-pip="at"] > .staple-stepper-pip { width: 7px; height: 7px; background: var(--flow-state); }
 :is(.staple-flow-cue, .staple-stepper)[data-state="waiting"] [data-pip="at"]:is(span), .staple-stepper[data-state="waiting"] [data-pip="at"] > .staple-stepper-pip { border: 1.5px solid var(--foreground); background: transparent; }
 :is(.staple-flow-cue)[data-state="needs_you"] [data-pip="at"], .staple-stepper[data-state="needs_you"] [data-pip="at"] > .staple-stepper-pip { box-shadow: 0 0 0 2px color-mix(in srgb, var(--flow-you) 30%, transparent); }
-.staple-flow-cue-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staple-flow-cue-name > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.staple-flow-cue-name { min-width: 0; }
+/* On a row it is as wide as the flow's widest stage name, set in the heavier weight one of them can have. */
+.staple-flow-cue-name[data-among] { max-width: 14ch; }
+.staple-flow-cue-name[data-among]::after { display: block; height: 0; overflow: hidden; content: attr(data-among); font-weight: 500; visibility: hidden; white-space: pre; }
 .staple-flow-cue[data-state="needs_you"] .staple-flow-cue-name { color: var(--flow-you); font-weight: 500; }
 .staple-flow-round { display: inline-flex; height: 16px; flex-shrink: 0; align-items: center; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .staple-flow-round[data-at-cap] { border-color: var(--plain-tight-border); color: var(--plain-tight-fg); }
+.staple-flow-track { display: contents; }
+
+/*
+ * On a row. The track and the name share a line only while there is room for both: with less, the name
+ * wraps under it, out of the cue's one line, and the track moves over to the round. Nothing is cut.
+ */
+.staple-flow-cue[data-steady] { width: 100%; justify-content: flex-end; }
+.staple-flow-cue[data-steady] .staple-flow-track { display: flex; height: 20px; min-width: 0; flex-wrap: wrap; align-items: center; align-content: flex-start; justify-content: flex-end; gap: 8px 6px; margin: 0 -3px; padding: 0 3px; overflow: hidden; }
+.staple-flow-cue[data-steady] :is(.staple-flow-pips, .staple-flow-cue-name) { height: 20px; flex-shrink: 0; }
+.staple-flow-cue[data-steady] .staple-flow-cue-name { line-height: 20px; }
+.staple-flow-round-room { display: inline-flex; width: 30px; flex-shrink: 0; }
 .staple-flow-older { flex-shrink: 0; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 
+/* The cue as a control: its box is the row's, its hit area a finger's. */
+.staple-flow-cue-button { position: relative; display: inline-flex; min-height: 0; height: 20px; align-items: center; margin: 0 -4px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; cursor: pointer; text-align: left; }
+.staple-flow-cue-button:is(:hover, [data-state="open"]) { background: var(--surface-hover); }
+.staple-flow-cue-button:is(:hover, [data-state="open"]) .staple-flow-cue:not([data-state="needs_you"]) .staple-flow-cue-name { color: var(--foreground); }
+.staple-flow-cue-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+@media (pointer: coarse) {
+  .staple-flow-cue-button::before { position: absolute; inset: -12px 0; min-width: 44px; content: ""; }
+}
+
 .staple-stepper { display: flex; margin: 0; padding: 0; list-style: none; }
-.staple-stepper > li { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 6px; color: var(--text-tertiary); font-size: 12px; line-height: 16px; }
+.staple-stepper > li { position: relative; display: flex; min-width: 0; flex: 1; flex-direction: column; align-items: center; gap: 6px; color: var(--text-tertiary); font-size: 12px; line-height: 16px; }
 .staple-stepper > [data-pip="at"] .staple-stepper-name { color: var(--foreground); font-weight: 500; }
+.staple-stepper:not([data-upright]) .staple-stepper-name { max-width: 100%; overflow: hidden; padding: 0 2px; text-overflow: ellipsis; white-space: nowrap; }
+.staple-stepper:not([data-upright]) .staple-stepper-pip { position: relative; z-index: 1; width: 9px; height: 9px; margin: 2px 0; }
+.staple-stepper:not([data-upright]) [data-pip="at"] > .staple-stepper-pip { width: 11px; height: 11px; margin: 1px 0; }
+.staple-stepper:not([data-upright]) > li:not(:last-child)::after { position: absolute; top: 6px; left: calc(50% + 9px); width: calc(100% - 18px); height: 1px; background: var(--border-strong); content: ""; }
+.staple-stepper:not([data-upright]) > li[data-pip="passed"]:not(:last-child)::after { background: var(--flow-pip); }
 .staple-stepper-note { margin-left: 6px; color: var(--text-tertiary); font-weight: 400; }
 .staple-stepper[data-state="needs_you"] > [data-pip="at"] .staple-stepper-note { color: var(--flow-you); }
 .staple-stepper[data-upright] { flex-direction: column; }
