@@ -415,21 +415,87 @@ describe("the rail in a short window", () => {
     }
   };
 
+  /** Load the page again with its runs held back until `answer`: the rail is up without their lines. */
+  const reloadWithoutRuns = async (page: Page): Promise<{ answer: () => void }> => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    await page.route("**/api/runs*", async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.reload();
+    await page.locator('[data-nav-rail] [aria-current="page"]').waitFor();
+    expect(await page.locator("[data-nav-run]").count()).toBe(0);
+    return { answer };
+  };
+
   it("shows it once the live runs, read after the page is up, have pushed it down", async () => {
     await withRuns(4, async () => {
       await withPage({ viewport: { width: 1280, height: 420 } }, async (page) => {
-        await page.route("**/api/runs*", async (route) => {
-          await new Promise((resolve) => setTimeout(resolve, 1_000));
-          await route.continue();
-        });
-        await page.reload();
-        await page.locator('[data-nav-item="view:plan"][aria-current="page"]').waitFor();
-        expect(await page.locator("[data-nav-run]").count()).toBe(0);
+        const { answer } = await reloadWithoutRuns(page);
+        answer();
         await page.locator("[data-nav-run]").nth(3).waitFor();
         expect((await rail(page)).current).toBe(true);
       }, plan);
     });
   }, 30_000);
+
+  it("shows it then too when the person scrolled the rail only before opening the page", async () => {
+    await withRuns(4, async () => {
+      await withPage({ viewport: { width: 1280, height: 370 } }, async (page) => {
+        const { answer } = await reloadWithoutRuns(page);
+        await wheel(page);
+        await expect.poll(async () => (await rail(page)).scrolled).toBeGreaterThan(0);
+        await page.mouse.wheel(0, -2_000);
+        await expect.poll(async () => (await rail(page)).scrolled).toBe(0);
+        await page.locator('[data-nav-item="view:milestones"]').click();
+        await page.locator('[data-nav-item="view:milestones"][aria-current="page"]').waitFor();
+        answer();
+        await page.locator("[data-nav-run]").nth(3).waitFor();
+        expect((await rail(page)).current).toBe(true);
+      }, plan);
+    });
+  }, 30_000);
+
+  /** The ways a person scrolls the rail to its foot: a wheel, a finger, and the keyboard on a row. */
+  const wheel = async (page: Page) => {
+    await page.locator("[data-nav-rail]").hover();
+    await page.mouse.wheel(0, 2_000);
+  };
+  const swipe = async (page: Page) => {
+    const devtools = await page.context().newCDPSession(page);
+    for (let i = 0; i < 4; i++) {
+      await devtools.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 26, y: 340 }] });
+      for (let y = 300; y >= 60; y -= 40) await devtools.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 26, y }] });
+      await devtools.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    }
+  };
+  const endKey = async (page: Page) => {
+    await page.locator('[data-nav-item="view:attention"]').focus();
+    await page.keyboard.press("End");
+  };
+  it.each([
+    ["the full rail, by a wheel", { viewport: { width: 1280, height: 420 } }, wheel],
+    ["the full rail, by the keyboard", { viewport: { width: 1280, height: 420 } }, endKey],
+    ["the narrow rail, by a wheel", { viewport: { width: 960, height: 420 } }, wheel],
+    ["the narrow rail, by a finger", LANDSCAPE, swipe],
+  ] satisfies [string, BrowserContextOptions, (page: Page) => Promise<void>][])("a list that arrives late does not pull it back from where a person scrolled it: %s", async (_name, options, scroll) => {
+    await withRuns(1, async () => {
+      await withPage(options, async (page) => {
+        const { answer } = await reloadWithoutRuns(page);
+        await scroll(page);
+        await expect.poll(async () => (await rail(page)).rows).toContain("settings");
+        const { scrolled } = await rail(page);
+        expect((await rail(page)).current).toBe(false);
+        answer();
+        await page.locator("[data-nav-autopilot-live]").waitFor({ state: "attached" });
+        // Down by the line that arrived above, at most: never back up to the current row.
+        const after = await rail(page);
+        expect(after.scrolled).toBeGreaterThanOrEqual(scrolled);
+        expect(after.current).toBe(false);
+      }, { search: "&view=attention", ready: (page) => page.locator("[data-attention-view]").waitFor() });
+    });
+  }, 40_000);
 
   it("stays where a person scrolled it while the data changes, even when the current line leaves the list", async () => {
     await withRuns(2, async ([first], store) => {
