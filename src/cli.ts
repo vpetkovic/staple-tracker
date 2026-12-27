@@ -18,7 +18,9 @@ import { parseArgs } from "node:util";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readStdinToEnd } from "./onboarding/prompts.js";
 import { readInputFile } from "./core/input-file.js";
-import { spawnSync } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { setImmediate as yieldToLoop, setTimeout as delay } from "node:timers/promises";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { findWorkspaceDb, resolveWorkspace } from "./core/workspace.js";
@@ -336,11 +338,7 @@ function getStore(values: { db?: string; ws?: string; "ack-renumber"?: boolean }
 
 const SLEEP_LOCK = new Int32Array(new SharedArrayBuffer(4));
 
-/**
- * Blocking sleep. The CLI is synchronous end to end (one main(), one sync
- * try/catch owning the exit code); Atomics.wait keeps the polling commands that
- * way — no busy spin, no async colouring of the error path, no dependency.
- */
+/** Blocking sleep for synchronous retries and `wait`. */
 function sleep(ms: number): void {
   if (ms > 0) Atomics.wait(SLEEP_LOCK, 0, 0, ms);
 }
@@ -806,18 +804,6 @@ function printWorklogNudge(nudge: ReturnType<typeof worklogNudge>): void {
 /** listEvents' own row cap — drain in pages so an event burst is never truncated. */
 const EVENT_PAGE = 200;
 
-function eventsSince(store: WorkspaceStore, since: number): StapleEvent[] {
-  const drained: StapleEvent[] = [];
-  let cursor = since;
-  for (;;) {
-    const page = store.listEvents(cursor, EVENT_PAGE);
-    if (page.length === 0) return drained;
-    drained.push(...page);
-    cursor = page[page.length - 1]!.seq;
-    if (page.length < EVENT_PAGE) return drained;
-  }
-}
-
 /** Head of the log: where a follower starts when no --since is given. */
 function latestSeq(store: WorkspaceStore): number {
   const row = store.db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM events").get() as { s: number };
@@ -846,20 +832,47 @@ function warnExecFailure(event: StapleEvent, reason: string, json: boolean): voi
  * and skipped: a broken listener must never take the stream down with it.
  * Under --json the hook's stdout is redirected to stderr so NDJSON stays clean.
  */
-function dispatchEvent(command: string, event: StapleEvent, json: boolean): void {
+async function dispatchEvent(command: string, event: StapleEvent, json: boolean): Promise<NodeJS.Signals | undefined> {
   const payload = JSON.stringify(event);
+  const posix = process.platform !== "win32";
+  const signals: NodeJS.Signals[] = posix ? ["SIGINT", "SIGTERM", "SIGHUP"] : [];
+  let child: ChildProcess | undefined;
+  let interrupted: NodeJS.Signals | undefined;
+  // A signal to the follower alone must also stop the shell's descendants.
+  // Only target a group we started, while its leader is still our child.
+  function stopHook() {
+    if (!posix || !child?.pid || child.pid <= 1 || child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  }
+  function interrupt(signal: NodeJS.Signals) {
+    interrupted ??= signal;
+    stopHook();
+  }
+  for (const signal of signals) process.on(signal, interrupt);
+  process.once("exit", stopHook); // The reader can close stdout during a hook.
   try {
-    const result = spawnSync("/bin/sh", ["-c", `${command} "$@"`, "staple-exec", payload], {
+    child = spawn("/bin/sh", ["-c", `${command} "$@"`, "staple-exec", payload], {
+      detached: posix,
       env: { ...process.env, STAPLE_EVENT: payload },
       stdio: ["ignore", json ? 2 : "inherit", "inherit"],
     });
-    if (result.error) throw result.error;
-    if (result.status !== 0) {
-      warnExecFailure(event, result.signal ? `killed by ${result.signal}` : `exited ${result.status}`, json);
+    const [status, signal] = await once(child, "close");
+    // A finishing hook can queue both its exit and a signal to the follower.
+    await yieldToLoop();
+    if (!interrupted && status !== 0) {
+      warnExecFailure(event, signal ? `killed by ${signal}` : `exited ${status}`, json);
     }
   } catch (error) {
     warnExecFailure(event, error instanceof Error ? error.message : String(error), json);
+  } finally {
+    process.off("exit", stopHook);
+    for (const signal of signals) process.off(signal, interrupt);
   }
+  return interrupted;
 }
 
 // ------------------------------------------------------------------ config
@@ -3914,20 +3927,35 @@ async function main() {
               // only once the drain behind it has actually landed.
               const version = dataVersion(store.db);
               if (version === lastVersion) return [];
-              const drained = eventsSince(store, cursor);
-              lastVersion = version;
-              return drained;
+              const page = store.listEvents(cursor, EVENT_PAGE);
+              if (page.length < EVENT_PAGE) lastVersion = version;
+              return page;
             }) ?? [];
           for (const event of batch) {
             cursor = event.seq;
             if (values.json) outJson(event);
             else console.log(formatEvent(event));
-            if (values.exec) dispatchEvent(values.exec, event, Boolean(values.json));
+            if (values.exec) {
+              const signal = await dispatchEvent(values.exec, event, Boolean(values.json));
+              if (signal) {
+                // Restore normal signal termination for both the standalone CLI
+                // and the in-process launcher, even on the final --max event.
+                process.kill(process.pid, signal);
+                return;
+              }
+            }
             emitted += 1;
             if (emitted >= max) break;
           }
+          if (batch.length) await yieldToLoop();
           if (emitted >= max) break;
-          sleep(intervalMs);
+          if (batch.length === EVENT_PAGE) continue;
+          // Yield so the in-process launcher can handle signals and stdout can
+          // report EPIPE. Node turns timer delays above 2^31 - 1 into 1 ms.
+          const maxDelay = 2_147_483_647;
+          for (let remaining = intervalMs; remaining > 0; remaining -= maxDelay) {
+            await delay(Math.min(remaining, maxDelay));
+          }
         }
         break;
       }

@@ -29,7 +29,7 @@ import { MAX_TREE_DEPTH, StapleError } from "./types.js";
 import { stmt } from "./db.js";
 import { insertEvent } from "./event-log.js";
 import type { WorkspaceStore } from "./store.js";
-import { standingSql, visibleSql } from "./visibility.js";
+import { hasColumn, standingSql, visibleSql } from "./visibility.js";
 
 /** Shared by agents reading a ticket over MCP and sessions driven through the CLI. */
 export const COORDINATION_GUIDANCE =
@@ -218,8 +218,8 @@ export const HORIZON_PLAN_KEY = "horizon-plan";
 
 /**
  * How an agent works a horizon's plan steps (design/plan.md, "Plan steps"), as an instruction on
- * every ticket of the horizon and on the horizon itself, with planning on. Static text: the steps
- * themselves are derived and arrive beside the tickets, so this changes only with the flag. Null
+ * every ticket of the horizon and on the horizon itself, with planning on. The steps themselves
+ * arrive beside the tickets, so only the horizon's name and number vary in the text. Null
  * for an issue that is not a horizon. A document keyed `horizon-plan` on a nearer issue shadows it.
  */
 function horizonPlanOf(db: DatabaseSync, issueId: string): string | null {
@@ -314,7 +314,21 @@ function ruleDigest(body: string): string {
   return createHash("sha256").update(body).digest("hex");
 }
 
-/** Snapshot before the write, then report once after the whole move in the same transaction. */
+/** A horizon supplies rules to itself and its members. The snapshot walks their descendants.
+ * When planning becomes available or unavailable, every ranked milestone is affected. */
+export function horizonInstructionRoots(db: DatabaseSync, id?: string): string[] {
+  // Kind setup also runs on older workspaces, before migration 020 adds planning.
+  if (!hasColumn(db, "issues", "plan_rank")) return [];
+  const horizons = id === undefined
+    ? (stmt(db, "SELECT id FROM issues WHERE kind = ? AND plan_rank IS NOT NULL").all(MILESTONE_KIND) as Array<{ id: string }>).map(row => row.id)
+    : [id];
+  if (!horizons.length) return [];
+  const members = stmt(db, `SELECT issue_id FROM ${MILESTONE_MEMBERSHIP} WHERE milestone_id IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(horizons)) as Array<{ issue_id: string }>;
+  return [...horizons, ...members.map(row => row.issue_id)];
+}
+
+/** Snapshot before the write, then report once after the whole change in the same transaction. */
 export function trackInstructionMoves(store: WorkspaceStore, roots: readonly string[], actor: string | null): () => void {
   const moves = instructionMoves(store);
   moves.capture(roots, actor);
@@ -359,11 +373,13 @@ export function instructionMoves(store: WorkspaceStore) {
         const previous = before.winners.get(key);
         const current = after.winners.get(key);
         if (previous?.digest === current?.digest) continue;
-        // A sync page can also edit documents. An edit on a source that stayed
-        // in place already has its own event, including flag changes.
-        if (previous && current && previous.source === current.source) continue;
-        if (current && !previous && before.sources.has(current.source)) continue;
-        if (previous && !current && after.sources.has(previous.source)) continue;
+        // A document edit on a source that stayed in place has its own event.
+        // Generated horizon instructions have no revision or separate edit event.
+        if (previous?.revision != null || current?.revision != null) {
+          if (previous && current && previous.source === current.source) continue;
+          if (current && !previous && before.sources.has(current.source)) continue;
+          if (previous && !current && after.sources.has(previous.source)) continue;
+        }
         insertEvent(db, {
           kind: "instructions_changed",
           issueId: before.id,
@@ -377,7 +393,7 @@ export function instructionMoves(store: WorkspaceStore) {
     }
     snapshots.clear();
   };
-  return { capture, report };
+  return { capture, report, get pending() { return snapshots.size > 0; } };
 }
 
 /** One `instructions_changed` event as a run reports it. */

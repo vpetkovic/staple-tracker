@@ -29,10 +29,10 @@
  * There is no fifth state where some operations quietly did not go.
  */
 import { LIVE_RUN_STATES } from "../run-store.js";
-import { instructionMoves, trackInstructionMoves } from "../instructions.js";
+import { horizonInstructionRoots, instructionMoves } from "../instructions.js";
 import { beforeApply, reemitEvents } from "./reemit.js";
 import type { DatabaseSync } from "node:sqlite";
-import { tx } from "../db.js";
+import { stmt, tx } from "../db.js";
 import { assertOwnHost } from "../repo-identity.js";
 import { bindJournal, replayOutboxFieldWrites, type Journal, type OperationEnvelope } from "../journal.js";
 import { StapleError, isRetryableErrorCode, nowIso } from "../types.js";
@@ -71,6 +71,7 @@ import { owedLeaseReleases, settleOwedLeaseRelease } from "./lease-store.js";
 import { readQuarantine, countQuarantined, markWaitingAcrossRewind, quarantineOperation, retryQuarantine, withoutLaterWrites } from "./quarantine.js";
 import { refreshPresence, writeOwnOrphanEnds } from "../telemetry/attempts.js";
 import { WorkspaceStore, owedMilestoneRederive, publishDerivedStatuses, rederiveMilestonesAfterPull, rederivePlanMilestonesAfterPull } from "../store.js";
+import { MILESTONE_KIND } from "../milestones.js";
 import { rebuildPlanMembers } from "../plan-members.js";
 import { blockerSets, narrateRewoundSets, reconcileAfterRead, reconcileBeforeRead } from "./rewind.js";
 import { TailFold, refusedAsStillFolding, refusedAsTooLargeToFold, type Entry } from "./tail-fold.js";
@@ -500,8 +501,10 @@ export async function syncRepository(
   repositoryId: string,
   options: SyncOptions,
 ): Promise<SyncReport> {
+  const store = new WorkspaceStore(db, "", "");
+  const moves = instructionMoves(store);
   try {
-    return await syncRepositoryOnce(db, repositoryId, { ...options });
+    return await syncRepositoryOnce(store, repositoryId, { ...options }, moves);
   } catch (error) {
     /**
      * A refusal because this device's member was removed is recorded on the way out, so
@@ -510,13 +513,20 @@ export async function syncRepository(
      * comes through here. The error itself is rethrown unchanged.
      */
     throw noteRemoval(options.home, repositoryId, error);
+  } finally {
+    // A failed request can leave earlier pages committed. Report the state actually
+    // reached, even if the pull stopped before the membership rebuild.
+    if (moves.pending) tx(db, moves.report);
   }
 }
 
+type PullSession = Session & { moves: ReturnType<typeof instructionMoves> };
+
 async function syncRepositoryOnce(
-  db: DatabaseSync,
+  store: WorkspaceStore,
   repositoryId: string,
   options: SyncOptions,
+  moves: PullSession["moves"],
 ): Promise<SyncReport> {
   /**
    * First, before the session is even opened.
@@ -529,9 +539,10 @@ async function syncRepositoryOnce(
    * restored home carries the credential too — reaching for it first would
    * report a connection problem instead of the copy that is actually the matter.
    */
+  const { db } = store;
   assertOwnHost(db);
 
-  const session = openSession(options.home, repositoryId);
+  const session = { ...openSession(options.home, repositoryId), moves };
   const state = requireSyncState(db);
   // Read before the pull records anything. A database this sync hydrates — a first sync, a
   // join, a re-bootstrap — owes nothing more once it has (`hydrated`, below).
@@ -556,7 +567,6 @@ async function syncRepositoryOnce(
    * point the seam's author left for exactly this.
    */
   const journal = bindJournal(db, session.deviceId);
-  const store = new WorkspaceStore(db, "", "");
   store.plan().upgradeRecords();
 
   // Check fold compatibility before any push, even when all queued entity kinds fit.
@@ -724,7 +734,13 @@ async function syncRepositoryOnce(
    * the same plan. Before the repair below, which reads it. Each horizon whose members it moved
    * re-derives here (`rederivePlanMilestonesAfterPull`).
    */
-  const changed = tx(db, () => rebuildPlanMembers(db, (ids) => trackInstructionMoves(store, ids, null)));
+  const changed = tx(db, () => {
+    // A source edit may have reached members that are about to leave it. Compare
+    // their original instructions only once, against the settled membership.
+    const ids = rebuildPlanMembers(db, roots => moves.capture(roots, null));
+    moves.report();
+    return ids;
+  });
   rederivePlanMilestonesAfterPull(db, changed);
   rederiveMilestonesAfterPull(db);
   if (pendingCount(db) > 0) await pushAll();
@@ -1231,7 +1247,7 @@ interface PullOutcome {
 async function pullEverything(
   db: DatabaseSync,
   journal: Journal,
-  session: Session,
+  session: PullSession,
   capabilities: Capabilities,
   options: SyncOptions,
 ): Promise<PullOutcome> {
@@ -1295,7 +1311,7 @@ async function pullEverything(
 async function recoverFromSnapshot(
   db: DatabaseSync,
   journal: Journal,
-  session: Session,
+  session: PullSession,
   capabilities: Capabilities,
   options: SyncOptions,
   ledger = "snap",
@@ -1306,11 +1322,11 @@ async function recoverFromSnapshot(
 }
 
 /** Recovery can replace any edge. Only a device with a live run needs a before image. */
-function trackSnapshotMoves(db: DatabaseSync): (() => void) | undefined {
+function trackSnapshotMoves(db: DatabaseSync, moves: PullSession["moves"]): void {
   const live = db.prepare("SELECT 1 FROM runs WHERE state IN (SELECT value FROM json_each(?)) LIMIT 1").get(JSON.stringify(LIVE_RUN_STATES));
-  if (!live) return undefined;
+  if (!live) return;
   const ids = db.prepare("SELECT id FROM issues").all() as Array<{ id: string }>;
-  return trackInstructionMoves(new WorkspaceStore(db, "", ""), ids.map(({ id }) => id), null);
+  moves.capture(ids.map(({ id }) => id), null);
 }
 
 /**
@@ -1323,7 +1339,7 @@ function trackSnapshotMoves(db: DatabaseSync): (() => void) | undefined {
 async function readReconciled(
   db: DatabaseSync,
   journal: Journal,
-  session: Session,
+  session: PullSession,
   capabilities: Capabilities,
   options: SyncOptions,
   ledger: string,
@@ -1334,7 +1350,7 @@ async function readReconciled(
   // A fold from before this build merged and dropped things: it is no word on what to remove.
   const current = hydratedFromOlderFold.get(db) !== true;
   tx(db, () => {
-    const reportMoves = trackSnapshotMoves(db);
+    trackSnapshotMoves(db, session.moves);
     // What waits already waits across this rewind: still waiting after it, it is a divergence.
     const rewinding = current && readRewind(db) !== null;
     if (rewinding) markWaitingAcrossRewind(db);
@@ -1350,7 +1366,6 @@ async function readReconciled(
     completeSnapshot(db, survey.tailCursor, survey.epoch);
     replayOutboxFieldWrites(db);
     settleOwedClaims(db, journal);
-    reportMoves?.();
   });
   return {
     bootstrap: { entities: survey.entities.length, pages: survey.pages, cutoffSeq: survey.cutoffSeq, resumed: false, ...(survey.fromTail ? { fromTail: true } : {}) },
@@ -1369,7 +1384,7 @@ async function readReconciled(
 async function pullOnce(
   db: DatabaseSync,
   journal: Journal,
-  session: Session,
+  session: PullSession,
   capabilities: Capabilities,
   options: SyncOptions,
 ): Promise<PullOutcome> {
@@ -1412,12 +1427,12 @@ function epochFrom(error: unknown): number | null {
 async function runBootstrap(
   db: DatabaseSync,
   journal: Journal,
-  session: Session,
+  session: PullSession,
   capabilities: Capabilities,
   options: SyncOptions,
 ): Promise<BootstrapReport> {
   if (readRewind(db) !== null) return (await readReconciled(db, journal, session, capabilities, options, "snap", false)).bootstrap;
-  const reportMoves = trackSnapshotMoves(db);
+  trackSnapshotMoves(db, session.moves);
   const start = requireSyncState(db);
   const resumed = start.bootstrap !== null;
   let cursor = start.bootstrap?.snapshot ?? null;
@@ -1451,7 +1466,6 @@ async function runBootstrap(
         settleOwedClaims(db, journal);
         completeSnapshot(db, survey.tailCursor, survey.epoch);
         replayOutboxFieldWrites(db);
-        reportMoves?.();
       });
       return { entities, pages: pages + survey.pages, cutoffSeq: survey.cutoffSeq, resumed, fromTail: true };
     }
@@ -1494,7 +1508,6 @@ async function runBootstrap(
          * snapshot is older than an operation the server has not seen.
          */
         replayOutboxFieldWrites(db);
-        reportMoves?.();
       } else {
         recordSnapshotPage(db, { snapshot: page.nextCursor, tail: page.tailCursor, parked });
       }
@@ -1519,27 +1532,9 @@ async function runBootstrap(
 async function drainTail(
   db: DatabaseSync,
   journal: Journal,
-  session: Session,
+  session: PullSession,
   capabilities: Capabilities,
   options: SyncOptions,
-): Promise<SyncReport["pulled"]> {
-  const moves = instructionMoves(new WorkspaceStore(db, "", ""));
-  try {
-    return await applyTail(db, journal, session, capabilities, options, moves);
-  } catch (error) {
-    // A failed request can leave earlier pages committed. Report those moves too.
-    tx(db, moves.report);
-    throw error;
-  }
-}
-
-async function applyTail(
-  db: DatabaseSync,
-  journal: Journal,
-  session: Session,
-  capabilities: Capabilities,
-  options: SyncOptions,
-  moves: ReturnType<typeof instructionMoves>,
 ): Promise<SyncReport["pulled"]> {
   const limit = Math.min(
     options.pullLimit ?? capabilities.defaultPullLimit,
@@ -1569,7 +1564,7 @@ async function applyTail(
 
     pages += 1;
     if (page.ops.length > 0) {
-      const outcome = applyPage(db, journal, page.ops, session.deviceId, moves, !page.hasMore);
+      const outcome = applyPage(db, journal, page.ops, session.deviceId, session.moves);
       operations += outcome.applied;
       alreadyApplied += outcome.skipped;
     }
@@ -1579,10 +1574,7 @@ async function applyTail(
     // and the watermark this device has now seen.
     tx(db, () => {
       advanceCursor(db, page.nextCursor, page.serverHighWatermark, page.epoch);
-      if (!page.hasMore) {
-        if (page.ops.length === 0) moves.report();
-        recordHeadReached(db, page.nextCursor);
-      }
+      if (!page.hasMore) recordHeadReached(db, page.nextCursor);
     });
 
     if (!page.hasMore) break;
@@ -1592,9 +1584,19 @@ async function applyTail(
 }
 
 /** Compare a milestone's two replacements together even across a pull page boundary. */
-function trackPulledMoves(db: DatabaseSync, moves: ReturnType<typeof instructionMoves>, ops: readonly RemoteOperation[], localDeviceId: string): void {
+function trackPulledMoves(db: DatabaseSync, moves: PullSession["moves"], ops: readonly RemoteOperation[], localDeviceId: string): void {
   const operation = (op: RemoteOperation) => {
-    if (op.deviceId === localDeviceId || (op.entity === "issue" && op.verb !== "update")) return;
+    if (op.deviceId === localDeviceId) return;
+    if (op.entity === "issue") {
+      // An incoming claim can displace a different issue. Capture the current
+      // holder before it takes a stand-in and settles on its new number.
+      if (typeof op.payload.identifier === "string") {
+        const holder = stmt(db, "SELECT id FROM issues WHERE identifier = ? AND id <> ? AND kind = ? AND plan_rank IS NOT NULL")
+          .get(op.payload.identifier, op.entityId, MILESTONE_KIND);
+        if (typeof holder?.id === "string") moves.capture(horizonInstructionRoots(db, holder.id), null);
+      }
+      if (op.verb !== "update" && op.verb !== "renumber") return;
+    }
     if (op.entity === "conflict") {
       const { entity, targetId, field, value } = op.payload;
       if (typeof entity === "string" && typeof targetId === "string" && typeof field === "string") {
@@ -1630,8 +1632,7 @@ function applyPage(
   journal: Journal,
   ops: readonly RemoteOperation[],
   localDeviceId: string,
-  moves: ReturnType<typeof instructionMoves>,
-  final: boolean,
+  moves: PullSession["moves"],
 ): { applied: number; skipped: number } {
   const schema = localSchemaVersion(db);
 
@@ -1696,7 +1697,6 @@ function applyPage(
      * in the same transaction, as ordinary operations (`claims.ts`).
      */
     settleOwedClaims(db, journal);
-    if (final) moves.report();
   });
 
   return { applied, skipped };

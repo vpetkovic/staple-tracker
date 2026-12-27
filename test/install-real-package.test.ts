@@ -20,6 +20,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -275,6 +276,107 @@ describe("upgrade and rollback with the real artifact", () => {
     expect(runLauncher(["--version"]).stdout.trim()).toBe(packageVersion);
     // No earlier version exists, so there is honestly nothing to roll back to.
     expect(() => rollbackRuntime({ home, binDir })).toThrow(/no previous version/);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("events --follow on POSIX", () => {
+  function follow(target: "package" | "launcher", interval: number, replay?: string[]) {
+    install(distPackage);
+    const db = writeCurrentWorkspace(join(scratch, "events.db"));
+    const args = ["events", "--db", db, "--json"];
+    const history = runLauncher(args);
+    expect(history.status, history.stderr).toBe(0);
+    const events = history.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    const last = events.at(-1);
+    const entry = target === "launcher" ? join(binDir, "staple") : join(distPackage, "staple.mjs");
+    // By default, replay just the last event as a readiness marker before the idle poll.
+    const start = replay ?? ["--since", String(last.seq - 1)];
+    const child = spawn(entry, [...args, "--follow", ...start, "--interval", String(interval)], {
+      env: { ...process.env, STAPLE_HOME: home },
+      detached: true, // Only this follower's group can receive a simulated terminal signal.
+      timeout: 10_000,
+      killSignal: "SIGKILL",
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    const closed = once(child, "close").then(([code, signal]) => ({ code, signal, stdout, stderr }));
+    return { child, closed, db, last, first: events[0] };
+  }
+
+  it.each([
+    ["package", "SIGINT"],
+    ["package", "SIGTERM"],
+    ["launcher", "SIGINT"],
+    ["launcher", "SIGTERM"],
+  ] as const)("the idle %s exits by %s without waiting for the next poll", async (target, signal) => {
+    // Only the launcher installs signal listeners that need a turn of the event loop.
+    const { child, closed, last } = follow(target, 30_000);
+    let deadline: NodeJS.Timeout | undefined;
+    child.stdout.once("data", () => {
+      child.kill(signal);
+      deadline = setTimeout(() => child.kill("SIGKILL"), 2_000);
+    });
+    const { stdout, ...outcome } = await closed;
+    clearTimeout(deadline);
+    expect(outcome).toEqual({ code: null, signal, stderr: "" });
+    expect(JSON.parse(stdout)).toEqual(last);
+  });
+
+  it.each([
+    ["launcher", "SIGINT", "pid", 5],
+    ["launcher", "SIGTERM", "pid", 5],
+    ["launcher", "SIGINT", "group", 7],
+    ["launcher", "SIGTERM", "group", "unbounded"],
+    ["package", "SIGINT", "pid", 1],
+    ["package", "SIGTERM", "pid", "unbounded"],
+    ["package", "SIGINT", "group", 7],
+    ["package", "SIGTERM", "group", 7],
+  ] as const)("the active %s stops on %s to its %s (max %s)", async (target, signal, destination, max) => {
+    // The subshell holds the output pipe open even if its parent dies. A leaked
+    // descendant delays 'close' and prints finished. All sleeps are bounded.
+    const hook = `(trap '' INT TERM; echo started; sleep ${max === "unbounded" ? "3" : "0.3"}; echo finished); :`;
+    const { child, closed, first } = follow(target, 30_000, [
+      "--since", "0", "--exec", hook, ...(max === "unbounded" ? [] : ["--max", String(max)]),
+    ]);
+    let deadline: NodeJS.Timeout | undefined;
+    let timedOut = false;
+    child.stderr.once("data", () => {
+      if (!child.pid || child.pid <= 1 || child.exitCode !== null || child.signalCode !== null) return;
+      if (destination === "group") process.kill(-child.pid, signal);
+      else child.kill(signal);
+      deadline = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, 2_000);
+    });
+    const { stdout, ...outcome } = await closed;
+    clearTimeout(deadline);
+    expect(timedOut).toBe(false);
+    expect(outcome).toEqual({ code: null, signal, stderr: "started\n" });
+    expect(JSON.parse(stdout)).toEqual(first);
+  });
+
+  it("honors a signal from a finishing hook before starting the next event", async () => {
+    const { closed, first } = follow("launcher", 30_000, [
+      "--since", "0", "--max", "5", "--exec", 'echo started; kill -TERM "$PPID"; :',
+    ]);
+    const { stdout, ...outcome } = await closed;
+    expect(outcome).toEqual({ code: null, signal: "SIGTERM", stderr: "started\n" });
+    expect(JSON.parse(stdout)).toEqual(first);
+  });
+
+  it("exits quietly when the reader closes the pipe before the next event", async () => {
+    const { child, closed, db } = follow("launcher", 25);
+    let write: ReturnType<typeof runLauncher> | undefined;
+    child.stdout.once("data", () => {
+      child.stdout.destroy();
+      write = runLauncher(["new", "After reader closed", "--db", db]);
+    });
+    const outcome = await closed;
+    expect(write?.status, write?.stderr).toBe(0);
+    expect(outcome).toMatchObject({ code: 0, signal: null, stderr: "" });
   });
 });
 

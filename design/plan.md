@@ -1111,9 +1111,9 @@ answer that lists several horizons' steps says whose each is.
   takes, and the run brief lists them as information, never as the session's work;
 - an instruction, `horizon-plan`, beside `horizon-run` on every ticket of every horizon and on the
   horizon itself (`instructions.ts`): tickets first; with no ticket left take the first step whose
-  `who` is agent; stop for the person on the rest; never scaffold a waiting idea. Its body is fixed
-  text, so it changes only when planning is set up and raises no `instructions_changed` event; a document
-  keyed `horizon-plan` on a nearer issue shadows it.
+  `who` is agent; stop for the person on the rest; never scaffold a waiting idea. The steps themselves
+  do not change this text. Renaming a horizon or changing planning availability can change it and
+  raise `instructions_changed`. A nearer document keyed `horizon-plan` shadows it.
 
 **A run with nothing to take.** A run over a horizon (or over the queue, for its queued horizons)
 with no eligible ticket and steps pending answers `stop` with reason `planning_needed` and ends

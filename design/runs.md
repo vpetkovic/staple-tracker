@@ -744,9 +744,10 @@ A stop hook names them in its hand-off with the command that prints them.
 
 **Changes mid-run.** Writing a revision that is, or was, instructions raises
 `instructions_changed` (`{key, revision, instructions, was}`) on the issue. So does applying
-one pulled from another device. Parent and milestone moves compare the effective text
-by key across the affected subtree. They raise the same event on each affected ticket
-with `inheritance: true` and the new winning revision, or null without a revision.
+one pulled from another device. When a parent, milestone membership or generated horizon
+instruction changes, Staple compares the effective text by key across the affected subtrees.
+It raises the same event on each affected ticket with `inheritance: true` and the new
+winning revision, or null without a revision.
 For a key gained or lost, a digest lets each run compare its own fallback without
 copying instruction text into the event. A run keeps a watermark.
 `run status` lists the changes in the run's scope since its last take (the scope issue,

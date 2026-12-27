@@ -208,6 +208,79 @@ describe("the stop rules", () => {
   });
 });
 
+describe("generated horizon instructions during a run", () => {
+  it("reports one change per affected issue for a combined edit and consumes it only on take", () => {
+    const task = store.createIssue({ title: "Ledger" });
+    store.milestones().addMember(now, task.id, {}, "vp");
+    store.queue().enqueue(task.id, {}, "vp");
+    const runs = store.runs();
+    const run = runs.start({ actor: BOT, scope: "queue" });
+    const pending = () => runs.status(run.id).instructionsChanged;
+    expect(pending()).toEqual([]);
+    plan.setHorizonRun(now, { mode: "epic", goal: ["Release"] }, "vp", PERSON);
+    const added = pending();
+    expect(added.map(c => c.issueId).sort()).toEqual([now, task.id].sort());
+    for (const change of added) expect(change).toMatchObject({ key: HORIZON_RUN_KEY, revision: null, instructions: true, actor: "vp" });
+    plan.setHorizonRun(now, { mode: "epic", goal: [" Release "] }, "vp", PERSON);
+    expect(pending()).toEqual(added);
+    expect(runs.continue({ actor: BOT })).toMatchObject({ action: "take", ref: task.identifier, instructionsChanged: added });
+    expect(pending()).toEqual([]);
+
+    plan.setHorizonRun(now, { goal: ["Publish"] }, "vp", PERSON);
+    plan.setHorizonRun(now, { mode: "work" }, "vp", PERSON);
+    plan.setHorizonRun(now, { mode: null, goal: [] }, "vp", PERSON);
+    expect(pending().filter(c => c.issueId === task.id).map(c => [c.key, c.instructions])).toEqual([
+      [HORIZON_RUN_KEY, true], [HORIZON_RUN_KEY, true], [HORIZON_RUN_KEY, false],
+    ]);
+    expect(store.instructions(task.id).map(i => i.key)).toEqual([HORIZON_PLAN_KEY]);
+  });
+
+  it("respects nearer documents, pinned members and scope when a horizon changes", () => {
+    const epic = store.createIssue({ title: "Payments", kind: "epic" });
+    const child = store.createIssue({ title: "Ledger", parent: epic.id });
+    const local = store.createIssue({ title: "Refund", parent: epic.id });
+    const pinned = store.createIssue({ title: "Audit", parent: epic.id });
+    store.milestones().addMember(now, epic.id, {}, "vp");
+    store.milestones().addMember(next, pinned.id, {}, "vp");
+    store.putDocument(local.id, HORIZON_RUN_KEY, "Local", { instructions: true });
+    const run = store.runs().start({ actor: BOT, scope: epic.identifier });
+    plan.setHorizonRun(now, { mode: "work" }, "vp", PERSON);
+    const changes = () => store.runs().status(run.id).instructionsChanged;
+    expect(changes().map(c => c.issueId).sort()).toEqual([epic.id, child.id].sort());
+    plan.updateHorizon(now, { name: "Release" }, "vp", PERSON);
+    expect(changes().filter(c => c.issueId === local.id).map(c => c.key)).toEqual([HORIZON_PLAN_KEY]);
+    expect(changes().filter(c => c.issueId === child.id).map(c => c.key).sort()).toEqual([HORIZON_PLAN_KEY, HORIZON_RUN_KEY, HORIZON_RUN_KEY]);
+    expect(changes().some(c => c.issueId === pinned.id)).toBe(false);
+  });
+
+  it("stays silent for a horizon document or a run fallback with identical text", () => {
+    const task = store.createIssue({ title: "Ledger" });
+    store.milestones().addMember(now, task.id, {}, "vp");
+    plan.setHorizonRun(now, { mode: "epic" }, "vp", PERSON);
+    const body = store.instructions(task.id).find(i => i.key === HORIZON_RUN_KEY)!.body;
+    store.putDocument(next, HORIZON_RUN_KEY, "Local", { instructions: true });
+    const run = store.runs().start({ actor: BOT, scope: "queue", instructions: [{ key: HORIZON_RUN_KEY, body }] });
+    plan.setHorizonRun(next, { mode: "work" }, "vp", PERSON);
+    plan.setHorizonRun(now, { mode: null }, "vp", PERSON);
+    plan.setHorizonRun(now, { mode: "epic" }, "vp", PERSON);
+    expect(store.runs().status(run.id).instructionsChanged).toEqual([]);
+  });
+
+  it("reports restored planning on existing work once when setup repairs the missing kind", () => {
+    const task = store.createIssue({ title: "Ledger" });
+    store.milestones().addMember(now, task.id, {}, "vp");
+    plan.setHorizonRun(now, { mode: "work" }, "vp", PERSON);
+    hidePlanning(store);
+    expect(store.instructions(task.id)).toEqual([]);
+    const run = store.runs().start({ actor: BOT, scope: "queue" });
+    plan.upgradeRecords();
+    plan.upgradeRecords();
+    expect(store.planningOn()).toBe(true);
+    const changes = store.runs().status(run.id).instructionsChanged.filter(c => c.issueId === task.id);
+    expect(changes.map(c => [c.key, c.instructions])).toEqual([[HORIZON_RUN_KEY, true], [HORIZON_PLAN_KEY, true]]);
+  });
+});
+
 describe("the horizon-plan instruction", () => {
   it("notifies an active run when a scheduled idea takes its linked work to another horizon", () => {
     const idea = plan.capture({ title: "Checkout", maturity: "exploring", horizon: now }, "vp", PERSON);
