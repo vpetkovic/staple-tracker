@@ -89,7 +89,7 @@ export function pausesOf(transitions: readonly AttemptTransition[], start: strin
 }
 
 /** Seconds of `[start, end)` minus the paused seconds inside it, floored as `attempt.activeSeconds` floors them. */
-function contribution(transitions: readonly AttemptTransition[], start: string, end: string): number {
+export function contribution(transitions: readonly AttemptTransition[], start: string, end: string): number {
   if (end <= start) return 0;
   const paused = pausesOf(transitions, start, end).reduce((sum, [from, to]) => sum + secondsBetween(from, to), 0);
   return Math.max(0, secondsBetween(start, end) - paused);

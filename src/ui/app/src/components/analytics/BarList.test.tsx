@@ -14,6 +14,14 @@ const render = (props: Partial<Parameters<typeof BarList>[0]> = {}) => renderToS
 const widths = (html: string) => [...html.matchAll(/data-mark="true" class="block h-full rounded-full" style="width:([^;"]+)/g)].map((match) => match[1]);
 
 describe("BarList", () => {
+  it("draws the part of a value solid over the whole of it faint, and a row that opens as a button that says what", () => {
+    const html = render({ items: [{ id: "a", label: "Build", value: 4, part: 3, text: "4h", onOpen: () => {}, openLabel: "Open these tickets in Tasks" }, items[1]!] });
+    expect(html).toMatch(/data-part="true"[^>]*style="width:75%;background:var\(--viz-accent\)"/);
+    expect(html).toMatch(/<button type="button" data-bar-row="true"[^>]*>.*Build.*Open these tickets in Tasks<\/span><\/button>/);
+    expect(html.match(/<button/g)).toHaveLength(1);
+  });
+
+
   it("is a named list with one row per item, in the order given", () => {
     const html = render();
     expect(html).toMatch(/^<ul aria-label="Agent time by workspace"/);

@@ -1,6 +1,6 @@
 /**
- * The Analytics page's API client: `/api/analytics`, `/api/analytics/cost-model`,
- * `/api/analytics/roi` and `/api/analytics/wrapped`.
+ * The Analytics page's API client: `/api/analytics`, `/api/analytics/flows`,
+ * `/api/analytics/cost-model`, `/api/analytics/roi` and `/api/analytics/wrapped`.
  *
  * The wire types are not restated here. They are imported, type-only, from the server's
  * contract module (`src/core/analytics/contract.ts`), which has no imports of its own, so
@@ -14,6 +14,8 @@ import type {
   CostModelResponse,
   CostModelWrite,
   DateKey,
+  FlowFigureResponse,
+  FlowsReport,
   RoiResponse,
   RoiTicketsResponse,
   WrappedEdition,
@@ -34,6 +36,13 @@ export interface AnalyticsQuery {
   readonly bucket?: Bucket;
 }
 
+/** A flow and one of its versions, as the Flows lens narrows to them. Absent: every one. */
+export interface FlowAsk {
+  /** `<workspace>:<flow id>`. */
+  readonly flow?: string;
+  readonly version?: string;
+}
+
 /** The browser's time zone, the default every read is placed in. */
 export function browserTimeZone(): string {
   try {
@@ -51,6 +60,12 @@ const costModelPath = (scope?: string): string => `/api/analytics/cost-model${qu
 
 export const fetchAnalytics = (query: AnalyticsQuery = {}): Promise<AnalyticsReport> =>
   apiRequest<AnalyticsReport>(`/api/analytics${analyticsSearch(query)}`);
+
+export const fetchFlowInsights = (query: AnalyticsQuery, { flow = "", version = "" }: FlowAsk): Promise<FlowsReport> =>
+  apiRequest<FlowsReport>(`/api/analytics/flows${analyticsSearch(query, { ...(flow ? { flow } : {}), ...(version ? { version } : {}) })}`);
+
+/** The tickets behind a figure, by its link's own question (lib/figure-link.ts). */
+export const fetchFlowFigure = (question: string): Promise<FlowFigureResponse> => apiRequest<FlowFigureResponse>(`/api/analytics/flows/tickets?${question}`);
 
 export const fetchRoi = (query: AnalyticsQuery = {}): Promise<RoiResponse> =>
   apiRequest<RoiResponse>(`/api/analytics/roi${analyticsSearch(query)}`);

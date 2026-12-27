@@ -54,6 +54,8 @@ import { isLabsCategory } from "./settings-shell";
 /** Labs loads the first time it is opened, as the views and dialogs do. */
 const LabsSection = lazyNamed(() => import("./LabsSection"), "LabsSection", <LoadingState rows={4} />).Component;
 
+const FlowsSection = lazyNamed(() => import("./FlowsSection"), "FlowsSection", <LoadingState rows={4} />).Component;
+
 /**
  * The type a new task really gets, which is what the page marks Default. The stored choice
  * counts only while it names a configured type; otherwise the store falls back to `task`, then
@@ -164,6 +166,8 @@ export function CategoryContent({ category, settings, applyTo, onDirtyChange, ws
           onDirtyChange={onDirtyChange}
         />
       );
+    case "flows":
+      return <FlowsSection ws={ws} settings={settings} write={(ops) => applyTo("settings", ops)} onDirtyChange={onDirtyChange} />;
     case "fields":
       return (
         <FieldsForm
