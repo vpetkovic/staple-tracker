@@ -31,7 +31,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { updateConfig } from "../src/config/file.js";
 import { markCriterion } from "../src/core/criterion-marks.js";
 import { openDb } from "../src/core/db.js";
-import { writeFlows } from "../src/core/flow-actions.js";
+import { readFlows, writeFlows, type FlowDetail } from "../src/core/flow-actions.js";
 import { recordFinding, recordReview } from "../src/core/flow-evidence-store.js";
 import { Hub } from "../src/core/hub.js";
 import type { WorkspaceStore } from "../src/core/store.js";
@@ -168,6 +168,7 @@ const COMMANDS: Record<string, Channel<string[]> | Array<Channel<string[]>>> = {
   "flow gates": { kind: "silent", why: "what one ticket still needs to leave its stage, read from its own records", ask: () => ["flow", "gates", right.ticket, "--json"] },
   "flow versions": { kind: "silent", why: PROCESS, ask: () => ["flow", "versions", right.flow, "--json"] },
   "flow moves": { kind: "silent", why: STARTED, ask: () => ["flow", "moves", right.flow, "--json"] },
+  "flow test": { kind: "silent", why: STARTED, ask: () => ["flow", "test", right.flow, "--json"] },
   "flow diff": { kind: "silent", why: PROCESS, ask: () => ["flow", "diff", right.flow, "1", "current", "--json"] },
   "file ls": { kind: "silent", why: OWN, ask: () => ["file", "ls", right.ticket, "--json"] },
   doctor: { kind: "silent", why: "the health of this machine and the workspace's disagreements", ask: () => ["doctor", "--json"] },
@@ -282,6 +283,7 @@ const TOOLS: Record<string, Channel<Args> | Array<Channel<Args>>> = {
     { kind: "silent", why: "the flow one ticket follows: a mistake is above none here", ask: () => ({ action: "resolve", ref: right.ticket }) },
     { kind: "silent", why: PROCESS, ask: () => ({ action: "versions", flow: right.flow }) },
     { kind: "silent", why: STARTED, ask: () => ({ action: "moves", flow: right.flow }) },
+    { kind: "silent", why: STARTED, ask: () => ({ action: "test", flow: right.flow }) },
     { kind: "silent", why: PROCESS, ask: () => ({ action: "version", flow: right.flow, version: "1" }) },
     { kind: "silent", why: PROCESS, ask: () => ({ action: "compare", flow: right.flow, from: "1", to: "current" }) },
   ],
@@ -358,6 +360,8 @@ const ROUTES: Record<string, Channel<string> | Array<Channel<string>>> = {
   "/api/flow/moves": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
   "/api/flow/version": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&version=1` },
   "/api/flow/compare": { kind: "silent", why: PROCESS, ask: () => `flow=${right.flow}&from=1&to=current` },
+  "/api/flow/test": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
+  "/api/flow/tests": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
   "/api/flow/tickets": { kind: "silent", why: STARTED, ask: () => `flow=${right.flow}` },
   "/api/flow/trail": { kind: "silent", why: "what happened to one ticket at its stages", ask: () => `ref=${right.ticket}` },
   "/api/flows/waiting": { kind: "silent", why: FIGURES, ask: () => "" },
@@ -519,6 +523,8 @@ beforeAll(async () => {
   const ticket = store.createIssue({ title: "Right", parent: parent.id, status: "todo", estimatedSeconds: 3600, acceptanceCriteria: ["Works", "Documented"] });
   // In effect before the claim, so the ticket is on it.
   const flow = publishedFlow("Right flow", "workspace");
+  const { stored, revision } = readFlows(store, { action: "show", flow }) as FlowDetail;
+  writeFlows(store, { action: "draft", flow, stored: stored!, baseRevision: revision }, { actor: VP, ...PERSON });
   store.checkoutIssue(ticket.id, CONTRACT_AGENT);
   store.putDocument(ticket.id, "notes", "Notes.", { author: CONTRACT_AGENT });
   store.addComment(ticket.id, "A comment.", CONTRACT_AGENT);

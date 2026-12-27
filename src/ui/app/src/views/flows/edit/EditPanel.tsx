@@ -15,10 +15,12 @@ import { problemsAt, renameFlow, setFlowField } from "./flow-edits";
 import { Inspector } from "./Inspector";
 import { StoredForm } from "./StoredForm";
 import { TestResults } from "./TestResults";
+import type { DraftTest } from "./use-draft-test";
 import type { EditorTab, FlowEditor } from "./use-flow-editor";
 
 export interface PanelParts {
   readonly editor: FlowEditor;
+  readonly test: DraftTest;
   readonly detail: FlowDetail;
   readonly workspace: string;
   readonly onChanged: () => void;
@@ -39,7 +41,7 @@ export function EditPanel({ over, onClose, ...parts }: PanelParts & { over: bool
         </div>
         {TABS.map(({ id }) => (
           <TabsContent key={id} value={id} tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none">
-            {id === "inspect" ? <Sought editor={editor}><Inspector editor={editor} /></Sought> : id === "flow" ? <Sought editor={editor}><FlowTab {...parts} /></Sought> : id === "test" ? <TestResults /> : <StoredForm flow={editor.flow} />}
+            {id === "inspect" ? <Sought editor={editor}><Inspector editor={editor} /></Sought> : id === "flow" ? <Sought editor={editor}><FlowTab {...parts} /></Sought> : id === "test" ? <TestResults editor={editor} test={parts.test} /> : <StoredForm flow={editor.flow} />}
           </TabsContent>
         ))}
       </Tabs>
