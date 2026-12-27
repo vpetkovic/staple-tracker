@@ -198,18 +198,21 @@ describe.skipIf(Boolean(reason))("phone Back closes the overlay on top, and the 
     const runOf = (p: Page) => new URL(p.url()).searchParams.get("run");
     for (const actors of [["one"], ["one", "two"]]) {
       const agents = startAgents(...actors);
-      const { page: p, context } = await page("/?ws=alpha&view=tasks");
-      await tap(p, '[data-view-tab="more"]');
-      await p.locator('[data-more-view="autopilot"] [data-run-dot]').waitFor();
-      await tap(p, '[data-more-view="autopilot"]');
-      await expect.poll(() => viewOf(p)).toBe("autopilot");
-      expect(runOf(p)).toBe(actors.length === 1 ? agents.runs[0] : null);
-      await settle(p, 200);
-      expect(await count(p, '[data-sheet="more-views"]')).toBe(0);
-      await back(p);
-      expect(viewOf(p)).toBe("tasks");
-      await context.close();
-      agents.end();
+      try {
+        const { page: p, context } = await page("/?ws=alpha&view=tasks");
+        await tap(p, '[data-view-tab="more"]');
+        await p.locator('[data-more-view="autopilot"] [data-run-dot]').waitFor();
+        await tap(p, '[data-more-view="autopilot"]');
+        await expect.poll(() => viewOf(p)).toBe("autopilot");
+        expect(runOf(p)).toBe(actors.length === 1 ? agents.runs[0] : null);
+        await settle(p, 200);
+        expect(await count(p, '[data-sheet="more-views"]')).toBe(0);
+        await back(p);
+        expect(viewOf(p)).toBe("tasks");
+        await context.close();
+      } finally {
+        agents.end();
+      }
     }
   }, 60_000);
 
@@ -815,23 +818,26 @@ describe.skipIf(Boolean(reason))("the shell, measured", () => {
   it("More fits every phone without scrolling, as tall with two live runs as with one", async () => {
     for (const live of [0, 1, 2]) {
       const agents = Array.from({ length: live }, (_, n) => startAgents(`agent-${n}`));
-      for (const viewport of PHONES) {
-        const { page: p, context } = await page("/?ws=alpha&view=tasks", { ...PHONE, viewport });
-        await tap(p, '[data-view-tab="more"]');
-        await p.locator('[data-more-view="queue"] .font-mono').waitFor();
-        if (live > 0) await p.locator('[data-more-view="autopilot"] [data-run-dot]').waitFor();
-        await settle(p);
-        // The year's Wrapped has a row of its own in the second half of December.
-        const wrapped = 44 * (await count(p, "[data-more-wrapped]"));
-        expect((await measureSheet(p, "more-views")) - wrapped, JSON.stringify({ live, ...viewport })).toBe(live > 0 ? 385 : 377);
-        expect(await drawn(p, "[data-more-views] button")).toEqual([44, live > 0 ? 52 : 44, 52, 44]);
-        expect(await drawn(p, "[data-more-tiles] button")).toEqual([56, 56, 56, 56, 56]);
-        expect(await drawn(p, "[data-more-theme]")).toEqual([32]);
-        const cut = await p.locator("[data-more-tiles] button > span:last-child").evaluateAll((names) => names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent));
-        expect(cut).toEqual([]);
-        await context.close();
+      try {
+        for (const viewport of PHONES) {
+          const { page: p, context } = await page("/?ws=alpha&view=tasks", { ...PHONE, viewport });
+          await tap(p, '[data-view-tab="more"]');
+          await p.locator('[data-more-view="queue"] .font-mono').waitFor();
+          if (live > 0) await p.locator('[data-more-view="autopilot"] [data-run-dot]').waitFor();
+          await settle(p);
+          // The year's Wrapped has a row of its own in the second half of December.
+          const wrapped = 44 * (await count(p, "[data-more-wrapped]"));
+          expect((await measureSheet(p, "more-views")) - wrapped, JSON.stringify({ live, ...viewport })).toBe(live > 0 ? 385 : 377);
+          expect(await drawn(p, "[data-more-views] button")).toEqual([44, live > 0 ? 52 : 44, 52, 44]);
+          expect(await drawn(p, "[data-more-tiles] button")).toEqual([56, 56, 56, 56, 56]);
+          expect(await drawn(p, "[data-more-theme]")).toEqual([32]);
+          const cut = await p.locator("[data-more-tiles] button > span:last-child").evaluateAll((names) => names.filter((name) => name.scrollWidth > name.clientWidth).map((name) => name.textContent));
+          expect(cut).toEqual([]);
+          await context.close();
+        }
+      } finally {
+        for (const { end } of agents) end();
       }
-      for (const { end } of agents) end();
     }
   }, 60_000);
 
