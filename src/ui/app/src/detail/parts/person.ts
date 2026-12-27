@@ -15,7 +15,7 @@
  * The rule every detail write follows: send `personActor()` as the actor. It is the person's
  * name when set, and undefined otherwise, so the server's default ("ui") applies.
  */
-import { loadMe } from "@/components/filters/presets";
+import { loadMe, ME_STORAGE_KEY, notifyViewerChanged } from "@/components/filters/presets";
 
 export const PERSON_KEY = "staple:me";
 /** The filter's value as the detail last saw it, when it remembered its own name. */
@@ -58,9 +58,23 @@ export function rememberPersonName(name: string, store: Store | undefined = stor
     const filter = loadMe(store);
     if (filter) store?.setItem(SEEN_FILTER_KEY, filter);
     else store?.removeItem(SEEN_FILTER_KEY);
+    notifyViewerChanged();
   } catch {
     /* private mode: the name lasts for this page load */
   }
+}
+
+/** Refresh viewer-specific decisions after either source of the name changes. */
+export function subscribePersonName(changed: () => void) {
+  const onStorage = ({ key }: StorageEvent) => {
+    if (key === null || key === PERSON_KEY || key === SEEN_FILTER_KEY || key === ME_STORAGE_KEY) changed();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("staple:viewer-changed", changed);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("staple:viewer-changed", changed);
+  };
 }
 
 /** The actor to send with a write: the person's name when set, otherwise nothing (the server says "ui"). */

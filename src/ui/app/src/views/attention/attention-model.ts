@@ -1,36 +1,32 @@
-/**
- * The Attention page's model: the server's rows, in sections, worded. Pure and tested
- * (attention-render.test.tsx).
- *
- * Nothing about WHICH rows are listed or in what order is decided here: `/api/attention`
- * answers with `core/attention.ts`'s rows already sorted (kind order, then the longest waiting
- * first), the same rows `staple attention` prints. This file only cuts that list into one
- * section per kind, in the order the rows arrive, under the label each row carries.
- */
+/** Group adjacent projected rows in their established order. Keep the original
+ * kind available for icons, navigation and future kinds without a subgroup. */
 import { type NavTarget, sameTarget } from "@/detail/navigation";
 import { formatAgo } from "@/lib/claim";
 import { stopKey } from "@/lib/run-stops";
+import type { InboxView } from "@/lib/inbox-triage";
 import type { AttentionRow } from "@/lib/types";
 
-export interface AttentionSection {
+export interface AttentionSection<T extends AttentionRow = AttentionRow> {
   kind: string;
   label: string;
-  rows: AttentionRow[];
+  rows: T[];
 }
 
-/** One section per kind present, in the order the server sent the rows. */
-export function attentionSections(rows: readonly AttentionRow[]): AttentionSection[] {
-  const sections: AttentionSection[] = [];
+/** One section per projected subgroup. Raw rows fall back to their original label. */
+export function attentionSections<T extends AttentionRow>(rows: readonly T[]): AttentionSection<T>[] {
+  const sections: AttentionSection<T>[] = [];
   for (const row of rows) {
     const last = sections[sections.length - 1];
-    if (last && last.kind === row.kind) last.rows.push(row);
-    else sections.push({ kind: row.kind, label: row.label, rows: [row] });
+    const label = "subgroup" in row && typeof row.subgroup === "string" ? row.subgroup : row.label;
+    if (last && last.label === label) last.rows.push(row);
+    else sections.push({ kind: row.kind, label, rows: [row] });
   }
   return sections;
 }
 
 /** "waiting 2h". */
-export function ageText(row: Pick<AttentionRow, "ageSeconds">): string {
+export function ageText(row: Pick<AttentionRow, "ageSeconds"> & { lane?: InboxView }): string {
+  if (row.lane === "updates") return `${formatAgo(row.ageSeconds)} ago`;
   return `waiting ${formatAgo(row.ageSeconds)}`;
 }
 
@@ -59,20 +55,20 @@ export function attentionGo(row: AttentionRow): AttentionGo | null {
 }
 
 /**
+ * What Dismiss sends: the row's own key, never its ticket or run. One ticket can be on the list
+ * twice (unblocked, and an urgent follow-up), and the store dismisses the first row a reference
+ * matches, so a reference could dismiss the other row. The key names exactly one.
+ */
+export function dismissTarget(row: Pick<AttentionRow, "key"> & { rawKey?: string }): string {
+  return row.rawKey ?? row.key;
+}
+
+/**
  * The "Autopilot stopped" notice a row stands for (lib/run-stops.ts), or null. A stopped run's
  * row here and its notice are one fact told twice: the row is the to-do, the notice the news.
  * Opening or dismissing the row is reading the news, so the notice is marked seen with it;
  * dismissing the notice leaves the row, which waits until a person acts on it.
  */
-/**
- * What Dismiss sends: the row's own key, never its ticket or run. One ticket can be on the list
- * twice (unblocked, and an urgent follow-up), and the store dismisses the first row a reference
- * matches, so a reference could dismiss the other row. The key names exactly one.
- */
-export function dismissTarget(row: Pick<AttentionRow, "key">): string {
-  return row.key;
-}
-
 export function rowStopKey(row: Pick<AttentionRow, "kind" | "workspace" | "runId">): string | null {
   return row.kind === "run_stopped" && row.runId ? stopKey({ workspace: row.workspace, run: { id: row.runId } }) : null;
 }

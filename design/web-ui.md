@@ -1821,35 +1821,30 @@ The forecast re-reads on the page's refresh fingerprint.
 
 ## Inbox
 
-What only a person can move (`views/attention/`; the view's id stays
-`attention`). The rows are `GET /api/attention`'s, the same rows `staple
-attention` prints, read once at the root for every workspace (`lib/attention.ts`)
-and narrowed to the page's workspace. Nothing here decides membership or order,
-and nothing switches on a row's kind: a kind added to `core/attention.ts` renders
-with no change to the page.
+The root reads `GET /api/attention` once across workspaces. The browser
+matches owners against the current viewer and uses `lib/inbox-triage.ts`
+to derive three ordered lists. Navigation, workspace counts and desktop
+notifications use the same decisions as **Needs you**. The API, CLI and
+MCP preserve the individual events and their routing evidence.
 
-- **Sections** are the server's kinds in the server's order, under sticky headers
-  that fold: a glyph by the first row's verb, the label, the count, and the oldest
-  wait.
-- **A row** is one 38px line from 860px of the page's own width: a dot when the
-  row is new to this browser, the ticket's reference, the title, why it waits,
-  the workspace (on *All workspaces*), how long, and the action's word by verb
-  (*Review*, *Open*, *View run*, *Resolve*). Narrower, it stacks: title, reason,
-  then reference, workspace and wait. A blocker a person owns prints its to-do
-  after the reason; it is never a button label.
-- **The row is the action.** A click or Enter opens the ticket or the run. A sync
-  conflict opens in place with both devices' values and *Keep this device's* /
-  *Take the other's*. Rows the server marks dismissible carry a dismiss.
-- **Keyboard.** The rows are one tab stop: Up, Down, `k`, `j`, Home, End move;
-  Enter or Space acts; `e` dismisses; Right and Left open and close a conflict.
-  The focused row's buttons follow it in the tab order.
-- **The drawer walks the list.** With a ticket open from the Inbox, previous and
-  next follow the rows, and when the open ticket's row leaves, the next row
-  opens.
-- **States.** A skeleton shaped like the list while it loads; an empty state
-  that says what lands here (and how many wait in other workspaces); a banner
-  per workspace that could not be read; a refusal in words. A page narrowed to
-  one workspace ends with how many more wait elsewhere.
+- **Needs you** opens first. Count outstanding decisions in the current
+  scope. Fold duplicate reasons for the same action. Keep independent
+  decisions visible, even when they share a ticket.
+- **Waiting** includes work with someone else, checks, drafts, agent
+  activity, deferrals and snoozed decisions. A snooze shows its return time
+  and **Wake now**. A changed request or head receives its own key.
+- **Updates** has Unread and Read filters with per-row, subgroup and tab
+  actions and Undo. Read marks and snoozes belong to this browser.
+- **Subgroups** have sticky, collapsible headings with counts. The page
+  remembers folds per workspace and tab. Phones put the action below the
+  reason. The keyboard and ticket drawer walk the visible rows.
+- **Decisions** have their own controls. Only an explicit, confirmed action
+  on one comparison can defer a ticket or approve an overlap. A pickup hold
+  needs a resolution note. Failed reads retain local state and prevent a
+  false empty Inbox.
+
+See the [Inbox guide](../docs/web-ui.md#inbox-what-waits-on-you) for the
+event groups, actions and keyboard shortcuts.
 
 ## Autopilot runs
 
