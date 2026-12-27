@@ -21,7 +21,7 @@ import type { Resource } from "@/lib/useStaple";
 import { SessionContext, type StapleSession } from "@/lib/session";
 import { DEFAULT_SORT } from "@/lib/sort-modes";
 import type { HubCloudReport, IssueRow, IssueStatus, Project, ProjectRow } from "@/lib/types";
-import { IntegrationsRailRow, NavRail, RAIL_ROW_CLASS } from "./NavRail";
+import { NavRail, RAIL_ROW_CLASS } from "./NavRail";
 import { PROJECTS_CLOSED_KEY } from "./rail-lists";
 import { SwitcherList, WorkspaceSwitcher } from "./WorkspaceSwitcher";
 
@@ -331,7 +331,7 @@ describe("the rail", () => {
     // What agents do stands 12px below the work; the foot sits above one hairline.
     expect(tag(markup, 'data-nav-group="work"')).not.toContain("mt-3");
     expect(tag(markup, 'data-nav-group="agents"')).toContain("mt-3");
-    expect(markup).toMatch(/<div class="[^"]*border-t border-sidebar-border\/70[^"]*"><ul role="list" data-nav-group="machine"/);
+    expect(markup).toMatch(/<div class="[^"]*border-t border-sidebar-border\/70[^"]*"><ul role="list" data-nav-raised[^>]*><\/ul><ul role="list" data-nav-group="machine"/);
   });
 
   const queueRow = (queue: QueueStatus) =>
@@ -371,7 +371,7 @@ describe("the rail", () => {
     // On All workspaces each has its own next pick, so there is none to say.
     const plain = queueRow({ mark: "8 ready", warn: false, next: null });
     expect(plain).not.toContain("data-nav-status");
-    expect(plain).toContain("h-8");
+    expect(plain).toContain("h-7");
   });
 
   it("always lists Plan: with planning not set up, and on All workspaces", () => {
@@ -381,8 +381,8 @@ describe("the rail", () => {
     }
   });
 
-  it("sets every row at 32px on the type scale, filled only when it is the place", () => {
-    expect(RAIL_ROW_CLASS).toContain("h-8");
+  it("sets every row at 28px on the type scale, filled only when it is the place", () => {
+    expect(RAIL_ROW_CLASS).toContain("h-7");
     expect(RAIL_ROW_CLASS).toContain("rounded-lg");
     expect(RAIL_ROW_CLASS).toContain("text-body");
     // Active: medium weight and the foreground icon; the fill only when no child is the place.
@@ -401,22 +401,49 @@ describe("the rail", () => {
     expect(tag(narrow, 'data-nav-item="view:tree"').replaceAll("&amp;", "&")).toContain(outline);
   });
 
-  it("offers Settings as a row and the theme as a switch at the foot", () => {
-    const markup = rail();
-    expect(markup).toMatch(/<button[^>]*aria-label="Settings"[^>]*>[\s\S]*?Settings<\/button>/);
-    // On a desk the theme is an icon switch beside Settings, named for what it does.
-    expect(markup).toMatch(/<button[^>]*role="switch"[^>]*aria-checked="false"[^>]*aria-label="Dark mode"[^>]*data-nav-theme/);
-    // Under a finger the switch's 6px hit area must not reach Settings: they stand 8px apart there.
-    expect(markup).toMatch(/<li class="flex items-center gap-1 pointer-coarse:gap-2"><button[^>]*data-nav-settings/);
+  /** The foot's controls, in order, by their spoken names. */
+  const footOf = (markup: string) => markup.slice(markup.indexOf('data-nav-group="machine"'));
+  const namesIn = (markup: string) => [...footOf(markup).matchAll(/<button[^>]*?aria-label="([^"]+)"/g)].map((match) => match[1]);
+
+  it("ends in one row of icons for this computer, each named: no Workspaces, and no gap for it, on a page for one", () => {
+    expect(namesIn(rail(HUB))).toEqual(["Workspaces", "Usage", "Integrations", "Analytics", "Settings", "Dark mode"]);
+    expect(namesIn(rail())).toEqual(["Usage", "Integrations", "Analytics", "Settings", "Dark mode"]);
+    // Equal columns, however many there are.
+    expect(tag(rail(), 'data-nav-group="machine"')).toContain("grid auto-cols-fr grid-flow-col");
+    const settings = tag(rail(), "data-nav-settings");
+    expect(settings).toContain("h-8");
+    expect(settings).toContain("w-full");
+    expect(tag(rail(), "data-nav-theme")).toMatch(/role="switch"[^>]*aria-checked="false"/);
+  });
+
+  it("fills the icon of the page it is on, and never Integrations or Settings, which open over it", () => {
+    for (const view of ["budget", "analytics", "workspaces"] as const) {
+      const markup = rail({ ...HUB, view });
+      expect(tag(markup, `data-nav-item="view:${view}"`)).toContain('aria-current="page"');
+      expect(markup.match(/aria-current="/g)).toHaveLength(1);
+    }
+  });
+
+  it("is the phone's tiles under a finger, which has no tooltip: named, three to a line, the theme a switch among them", () => {
+    vi.stubGlobal("window", { location: { href: "http://127.0.0.1/" }, matchMedia: (query: string) => ({ matches: query === "(pointer: coarse)" || query.startsWith("(min-width"), addEventListener: noop, removeEventListener: noop }) });
+    try {
+      const foot = footOf(rail({ ...HUB, view: "budget" }));
+      expect(tag(rail(HUB), 'data-nav-group="machine"')).toContain("grid-cols-3");
+      expect([...foot.matchAll(/leading-\[13px\][^>]*>([^<]+)</g)].map((match) => match[1])).toEqual(["Workspaces", "Usage", "Integrations", "Analytics", "Settings", "Dark mode"]);
+      expect(tag(foot, 'data-nav-item="view:budget"')).toContain('aria-current="page"');
+      expect(tag(foot, "data-nav-theme")).toMatch(/role="switch"[^>]*aria-checked="false"/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("draws every item in the model as a button, wearing its label", () => {
     const markup = rail();
     for (const id of ["work", "agents", "machine"]) expect(markup).toContain(`data-nav-group="${id}"`);
-    for (const label of ["Inbox", "Tasks", "Plan", "Milestones", "Graph", "Autopilot", "Queue", "Flows", "Usage", "Analytics"]) {
+    for (const label of ["Inbox", "Tasks", "Plan", "Milestones", "Graph", "Autopilot", "Queue", "Flows"]) {
       expect(markup).toContain(`>${label}</span>`);
     }
-    expect(markup).toMatch(/<button type="button" data-nav-item="view:budget"/);
+    expect(markup).toMatch(/<button type="button"[^>]*aria-label="Usage"[^>]*data-nav-item="view:budget"/);
   });
 
   it("marks exactly the active view with aria-current, and moves it with the view", () => {
@@ -733,28 +760,6 @@ describe("the workspace list", () => {
     expect(option(markup, "")).toContain('data-workspace-waiting="3"');
     const none = list(HUB);
     expect(none).not.toContain("data-workspace-waiting");
-  });
-});
-
-describe("the Integrations row", () => {
-  const snapshot = (state: "ready" | "unauthenticated") => ({
-    connectionId: "c1", state, message: null, action: null, identity: null, checkedAt: "2026-11-24T12:00:00Z", retryAfterSeconds: null,
-  });
-  const row = (health: ReturnType<typeof snapshot> | null) =>
-    renderToStaticMarkup(<IntegrationsRailRow connections={[{ health }]} onClick={noop} />);
-
-  it("carries an amber dot, named for assistive tech, when a connection needs attention", () => {
-    const html = row(snapshot("unauthenticated"));
-    expect(html).toContain("data-integrations-attention");
-    expect(html).toContain('<span class="sr-only">, needs attention</span>');
-  });
-
-  it("has no dot when every connection is ready or not checked yet", () => {
-    for (const html of [row(snapshot("ready")), row(null), renderToStaticMarkup(<IntegrationsRailRow connections={[]} onClick={noop} />)]) {
-      expect(html).toContain(">Integrations");
-      expect(html).not.toContain("data-integrations-attention");
-      expect(html).not.toContain("needs attention");
-    }
   });
 });
 

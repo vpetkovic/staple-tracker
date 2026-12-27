@@ -84,10 +84,11 @@ describe("the rail's row", () => {
     }
   });
 
-  it("stands first under This computer at both widths, raised, with the accent on the icon alone", () => {
+  it("stands above this computer's pages at both widths, raised, with the accent on the icon alone", () => {
     for (const mode of ["full", "narrow"] as const) {
       const markup = inState({ state: "available" }, <NavRail mode={mode} />);
-      expect(markup).toMatch(/data-nav-group="machine"[^>]*><li[^>]*><button[^>]*data-nav-update="raised"/);
+      // On the full rail in a list of its own over the icons; on the narrow rail the first of them.
+      expect(markup).toMatch(mode === "full" ? /<ul[^>]*data-nav-raised[^>]*><li><button[^>]*data-nav-update="raised"[\s\S]*?<\/ul><ul[^>]*data-nav-group="machine"/ : /data-nav-group="machine"[^>]*><li[^>]*><button[^>]*data-nav-update="raised"/);
       const button = tag(markup, "data-nav-update");
       expect(button).toContain("bg-card");
       expect(button).toContain("shadow-xs");

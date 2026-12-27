@@ -208,32 +208,6 @@ export function CornerDot({ color, ...rest }: { color: string } & Record<`data-$
   );
 }
 
-/** How many join requests are waiting, as the dot and the number. Nothing when none. */
-export function PendingMark({ pending, className }: { pending: number; className?: string }) {
-  if (pending === 0) return null;
-  return (
-    <span
-      data-settings-badge={pending}
-      data-nav-mark
-      aria-label={pendingWords(pending) ?? undefined}
-      className={cn(MARK_CLASS, className)}
-    >
-      <AccentDot />
-      <span aria-hidden>{pending}</span>
-    </span>
-  );
-}
-
-/** The Integrations dot: a connection needs attention. */
-export function AttentionMark({ className }: { className?: string }) {
-  return (
-    <>
-      <span aria-hidden data-integrations-attention data-nav-mark className={cn("ml-auto size-1.5 shrink-0 rounded-full bg-[var(--status-task-todo)] forced-color-adjust-none", className)} />
-      <span className="sr-only">, needs attention</span>
-    </>
-  );
-}
-
 /**
  * A count badge on an icon's corner (the narrow rail, the phone's tab bar): 16px, 10px
  * semibold, ringed in the surface it sits on. Quiet by default (the selected tint, laid on that

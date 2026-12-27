@@ -1,4 +1,4 @@
-/** What the phone's tab bar, More, the run chip and its sheet all read, once each. */
+/** What the rail, the phone's tab bar, More, the run chip and its sheet all read, written once. */
 import { liveScopes, type LiveScope } from "@/lib/nav-status";
 import { useRuns } from "@/lib/runs";
 import { isAllWorkspaces, useSessionNav } from "@/lib/session";

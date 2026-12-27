@@ -27,6 +27,7 @@ export function NavTile({
   current = false,
   mark,
   hint,
+  checked,
   onClick,
   ...rest
 }: {
@@ -37,6 +38,8 @@ export function NavTile({
   mark?: ReactNode;
   /** The mark in words, for the spoken name: "2 need attention". */
   hint?: string | null;
+  /** On or off: the tile is a switch, not a way to a page. */
+  checked?: boolean;
   onClick: () => void;
 } & Record<`data-${string}`, string | boolean>) {
   return (
@@ -45,6 +48,8 @@ export function NavTile({
       {...rest}
       aria-label={hint ? `${name}, ${hint}` : undefined}
       aria-current={current ? "page" : undefined}
+      role={checked === undefined ? undefined : "switch"}
+      aria-checked={checked}
       onClick={onClick}
       className={cn(
         "flex h-14 w-full min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg text-text-secondary focus-ring-inset",

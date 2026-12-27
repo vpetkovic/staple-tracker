@@ -23,9 +23,9 @@
  *   FOOT     above a hairline, at the bottom: what reads the same whichever workspace is
  *            chosen. An update of this computer's Staple, only while there is one
  *            (`components/update/UpdateRailRow.tsx`): the foot hangs from the bottom, so nothing
- *            under it moves. Workspaces (this computer's list, with an amber mark when one needs
- *            attention; a page for every workspace only), Usage, Integrations, Analytics,
- *            Settings and the theme.
+ *            under it moves. Then one row of icons: Workspaces (this computer's list, with an amber
+ *            mark when one needs attention; a page for every workspace only), Usage, Integrations,
+ *            Analytics, Settings and the theme. Under a finger they are tiles with their names.
  *
  * The zones are `navGroups()` (nav-model.ts) and are set apart by space, with no labels and
  * nothing to fold: with eleven rows there is nothing to put away. What a row holds opens and closes
@@ -64,12 +64,12 @@ import type { LucideIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useInboxBadge, type InboxBadge } from "@/lib/attention";
-import { NO_QUEUE_STATUS, autopilotHint, autopilotStatus, liveScopes, queueHint, scopeTone, type AutopilotStatus, type LiveScope, type QueueStatus } from "@/lib/nav-status";
+import { NO_QUEUE_STATUS, autopilotHint, autopilotStatus, queueHint, scopeTone, type AutopilotStatus, type LiveScope, type QueueStatus } from "@/lib/nav-status";
 import { useQueueStatus } from "@/lib/queue-status";
 import { usePendingJoinRequests } from "@/lib/pending-requests";
 import { useRuns } from "@/lib/runs";
 import { useFlowsAttention } from "@/lib/flows-waiting";
-import { useConnection, type Connection } from "@/lib/useStaple";
+import type { Connection } from "@/lib/useStaple";
 import { isAllWorkspaces, navigateTo, useSessionNav, type ViewName } from "@/lib/session";
 import { useLabs } from "@/lib/labs";
 import { openFeaturesLens } from "@/lib/features-lens";
@@ -77,6 +77,7 @@ import { NO_RAIL_FEATURES, featuresMovingWords, useStartedFeatures, type RailFea
 import { navOwnerOf } from "@/lib/unified-views";
 import { useUnifiedWorkflow } from "@/lib/unified-workflow";
 import { useTheme } from "@/lib/theme";
+import { useMediaQuery } from "@/lib/use-media";
 import { runHref } from "@/lib/session-url";
 import { openProjectDialog, openSettings } from "@/lib/shell-events";
 import type { ProjectRow } from "@/lib/types";
@@ -86,7 +87,6 @@ import { needsAttention } from "@/settings/integrations/integrations-model";
 import { navGroup, projectCaption, type NavGroup, type NavItem } from "./nav-model";
 import {
   AccentDot,
-  AttentionMark,
   AutopilotLiveMark,
   ConnectionDot,
   CornerDot,
@@ -96,33 +96,32 @@ import {
   railFocusSelector,
   countBadgeClass,
   MARK_CLASS,
-  PendingMark,
   QueueReadyMark,
   pendingWords,
   RunDot,
   useConnections,
   useScopeProjects,
   useWorkspaceAttention,
-  WorkspaceAttentionMark,
   type ScopeProjects,
 } from "./nav-shared";
 import { LeadSlot, RailListRow, SUBROW_CLASS } from "./RailList";
 import { AUTOPILOT_OPEN_KEY, FEATURES_CLOSED_KEY, PROJECTS_CLOSED_KEY, loadRailFlag, saveRailFlag } from "./rail-lists";
 import type { RailMode } from "./rail-mode";
 import { inboxMarkWords, inboxRowMark, liveScopeWords, openRunOnPlainClick, scopeIsPlace, tabBadgeText } from "./top-nav-model";
+import { NAV_TILES_CLASS, NavTile } from "./NavTile";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+import { useLiveScopes, useReconnecting } from "./phone-nav-model";
 import { UpdateAnnouncer, UpdateRailRow } from "@/components/update/UpdateRailRow";
 import { WrappedRailRow } from "@/components/wrapped/WrappedCue";
-import { useUpdating } from "@/lib/update";
 import { isRecordPageOf, openRecordPage, recordPageView, useRecordPage } from "@/lib/record-page";
 
 /**
- * One full-rail row: 32px, 13px, 8px corners, a 16px icon. The ACTIVE row is filled, medium
+ * One full-rail row: 28px, 13px, 8px corners, a 16px icon. The ACTIVE row is filled, medium
  * weight, foreground icon; a parent whose child is the place keeps the weight and the tone
  * but not the fill (`data-child-current`).
  */
 export const RAIL_ROW_CLASS = cn(
-  "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-body font-normal focus-ring-inset pointer-coarse:h-11",
+  "flex h-7 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-body font-normal focus-ring-inset pointer-coarse:h-11",
   "text-sidebar-foreground/85 transition-colors duration-(--motion-duration-fast) hover:bg-surface-hover hover:text-foreground",
   "aria-[current]:font-medium aria-[current]:text-foreground [&[aria-current]:not([data-child-current])]:bg-surface-selected",
   "[&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-text-tertiary hover:[&_svg]:text-foreground aria-[current]:[&_svg]:text-foreground",
@@ -130,10 +129,10 @@ export const RAIL_ROW_CLASS = cn(
 );
 
 /**
- * A full-rail row that says its state on a second line: 48px, 52px under a finger. The icon and
+ * A full-rail row that says its state on a second line: 44px, 52px under a finger. The icon and
  * the first line stand where a plain row has them.
  */
-const STATUS_ROW_CLASS = "h-12 items-start pt-1.5 pointer-coarse:h-13 pointer-coarse:pt-2 [&>svg]:mt-0.5";
+const STATUS_ROW_CLASS = "h-11 items-start pt-1 pointer-coarse:h-13 pointer-coarse:pt-2 [&>svg]:mt-0.5";
 
 /**
  * An icon button on a row's right edge: invisible until the row is hovered or the button is
@@ -161,6 +160,15 @@ const ICON_BUTTON_CLASS = cn(
   "text-text-tertiary transition-colors duration-(--motion-duration-fast) hover:bg-surface-hover hover:text-foreground",
   "aria-[current]:bg-surface-selected aria-[current]:text-foreground",
   "[&_svg]:size-[18px] [&_svg]:shrink-0",
+  FORCED_CURRENT_CLASS,
+);
+
+/** One icon of the full rail's foot, under a mouse: 32px high, as wide as its share of the row. */
+const FOOT_BUTTON_CLASS = cn(
+  "relative flex h-8 w-full items-center justify-center rounded-lg focus-ring-inset",
+  "text-text-tertiary transition-colors duration-(--motion-duration-fast) hover:bg-surface-hover hover:text-foreground",
+  "aria-[current]:bg-surface-selected aria-[current]:text-foreground",
+  "[&_svg]:size-4 [&_svg]:shrink-0",
   FORCED_CURRENT_CLASS,
 );
 
@@ -216,13 +224,9 @@ interface RailReads {
 }
 
 function useRailReads(): RailReads {
-  const runs = useRuns();
-  const connection = useConnection();
-  // A server restarting for an update said so: the Updating overlay has the page, and nothing is "reconnecting".
-  const updating = useUpdating();
-  const scopes = liveScopes(runs.live, runs.groups, { allWorkspaces: isAllWorkspaces(useSessionNav()) });
+  const scopes = useLiveScopes();
   return {
-    connection: updating ? "live" : connection,
+    connection: useReconnecting() ? "reconnecting" : "live",
     badge: useInboxBadge(),
     scopes,
     autopilot: autopilotStatus(scopes),
@@ -428,33 +432,11 @@ function FullRail({ reads }: { reads: RailReads }) {
 
       {/* ── the foot: this computer ── */}
       <div className="shrink-0 border-t border-sidebar-border/70 px-3 py-2">
-        <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col gap-px">
+        <ul role="list" data-nav-raised className="mb-1.5 flex flex-col gap-px empty:hidden">
           <UpdateRailRow />
           <WrappedRailRow />
-          {rows("machine")}
-          <li>
-            <IntegrationsRailRow connections={reads.connections} onClick={() => openSettings({ section: "integrations" })} />
-          </li>
-          {/* Under Integrations: what reads every workspace on this computer (`FOOT_VIEWS`). */}
-          {rows("foot")}
-          {/* Under a finger the theme's hit area reaches 6px past its box: 8px apart, it never covers Settings. */}
-          <li className="flex items-center gap-1 pointer-coarse:gap-2">
-            <button
-              type="button"
-              aria-label="Settings"
-              title="Settings — this computer and every workspace"
-              data-nav-settings
-              onClick={() => openSettings()}
-              className={RAIL_ROW_CLASS}
-            >
-              <Settings aria-hidden />
-              Settings
-              {/* join requests this page has heard of. Reading the count asks nobody. */}
-              <PendingMark pending={reads.pending} />
-            </button>
-            <ThemeButton />
-          </li>
         </ul>
+        <RailFoot reads={reads} scope={scope} />
         <UpdateAnnouncer />
       </div>
     </>
@@ -607,7 +589,6 @@ function NavItemRow({ entry, badge }: { entry: NavItem; badge: InboxBadge }) {
         <Icon aria-hidden />
         <span className="truncate">{entry.label}</span>
         {entry.view === "attention" ? <InboxRowMark badge={badge} /> : null}
-        {entry.view === "workspaces" ? <WorkspacesRowMark /> : null}
         {entry.view === "flows" ? <FlowsWaitingMark /> : null}
       </button>
     </li>
@@ -695,11 +676,6 @@ function FeaturesRow({ entry, features }: { entry: NavItem; features: RailFeatur
       )}
     />
   );
-}
-
-/** The Workspaces row's mark: the amber dot and how many workspaces need attention. */
-function WorkspacesRowMark() {
-  return <WorkspaceAttentionMark attention={useWorkspaceAttention()} />;
 }
 
 /** The Inbox row's mark: how much waits on a person in the scope, with a dot when some of it is new to this browser. */
@@ -942,43 +918,103 @@ function AutopilotRow({ entry, status, scopes }: { entry: NavItem; status: Autop
   );
 }
 
-/** Integrations, with a dot when a connection needs attention. */
-export function IntegrationsRailRow({ connections, onClick }: { connections: ReadonlyArray<Pick<ConnectionView, "health">>; onClick: () => void }) {
+// ---------------------------------------------------------------- the foot: this computer
+
+/** One of this computer's pages, or a way into Settings: what the foot draws, whatever its shape. */
+interface FootItem {
+  icon: LucideIcon;
+  label: string;
+  /** The mark in words: "2 need attention". */
+  hint?: string | null;
+  corner?: ReactNode;
+  current?: boolean;
+  onClick: () => void;
+  hook: Record<`data-${string}`, string | boolean>;
+}
+
+/** The foot's items in order. Integrations and Settings open Settings over the page, so they are never the place. */
+function useFootItems(reads: RailReads, scope: ZoneScope): readonly FootItem[] {
+  const session = useSessionNav();
+  const railView = useRailView();
+  const workspaces = useWorkspaceAttention();
+  const attention = needsAttention(reads.connections);
+  const pendingText = tabBadgeText(reads.pending);
+  const page = (entry: NavItem): FootItem => ({
+    icon: entry.icon,
+    label: entry.label,
+    current: railView === entry.view,
+    onClick: () => navigateTo(session, entry.view),
+    hook: { "data-nav-item": entry.id },
+    ...(entry.view === "workspaces" && workspaces.count > 0
+      ? { hint: workspaces.words, corner: <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> }
+      : {}),
+  });
+  return [
+    ...zoneItems("machine", scope).map(page),
+    {
+      icon: Plug,
+      label: "Integrations",
+      hint: attention ? "needs attention" : null,
+      corner: attention ? <CornerDot color="var(--status-task-todo)" data-integrations-attention /> : null,
+      onClick: () => openSettings({ section: "integrations" }),
+      hook: { "data-nav-integrations": true },
+    },
+    // Under Integrations: what reads every workspace on this computer (`FOOT_VIEWS`).
+    ...zoneItems("foot", scope).map(page),
+    {
+      icon: Settings,
+      label: "Settings",
+      // Join requests this page has heard of. Reading the count asks nobody.
+      hint: pendingWords(reads.pending),
+      corner: pendingText ? <CountBadge text={pendingText} data-settings-badge={String(reads.pending)} /> : null,
+      onClick: () => openSettings(),
+      hook: { "data-nav-settings": true },
+    },
+  ];
+}
+
+/**
+ * The full rail's foot: this computer's pages in one row of icons, the theme last, each named by its
+ * tooltip. A finger has no tooltip, so there they are the phone's tiles, with their names, three to a line.
+ */
+function RailFoot({ reads, scope }: { reads: RailReads; scope: ZoneScope }) {
+  const items = useFootItems(reads, scope);
+  const finger = useMediaQuery("(pointer: coarse)", false);
   return (
-    <button type="button" title="Configure integrations" data-nav-integrations className={RAIL_ROW_CLASS} onClick={onClick}>
-      <Plug aria-hidden />
-      Integrations
-      {needsAttention(connections) ? <AttentionMark /> : null}
-    </button>
+    <ul role="list" data-nav-group="machine" aria-label="This computer" className={finger ? "grid grid-cols-3" : NAV_TILES_CLASS}>
+      {items.map(({ icon, label, hint, corner, current, onClick, hook }) =>
+        finger ? (
+          <li key={label}>
+            <NavTile icon={icon} name={label} hint={hint} mark={corner} current={current} onClick={onClick} {...hook} />
+          </li>
+        ) : (
+          <IconRow key={label} icon={icon} label={label} hint={hint} corner={corner} current={current} onClick={onClick} foot {...hook} />
+        ),
+      )}
+      <li>
+        <ThemeButton shape={finger ? "tile" : "foot"} />
+      </li>
+    </ul>
   );
 }
 
-/** The theme switch beside Settings: a 32px icon button (44px under a finger); 36px on the narrow rail. */
-function ThemeButton({ narrow = false }: { narrow?: boolean }) {
+const THEME_CLASS = { narrow: ICON_BUTTON_CLASS, foot: FOOT_BUTTON_CLASS };
+
+/** The theme switch, in the shape of what it stands among: the narrow rail's icons, the foot's, or a tile that carries its name. */
+function ThemeButton({ shape }: { shape: "narrow" | "foot" | "tile" }) {
   // A pure control over the page's theme (lib/theme.ts): it reads the one state and records a pick.
   const [dark, choose] = useTheme();
-  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  const Icon = dark ? Sun : Moon;
+  const press = { onClick: () => choose(!dark), "data-nav-theme": "" };
+  if (shape === "tile") return <NavTile icon={Icon} name="Dark mode" checked={dark} {...press} />;
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={dark}
-          aria-label="Dark mode"
-          data-nav-theme=""
-          onClick={() => choose(!dark)}
-          className={cn(
-            "relative flex shrink-0 items-center justify-center rounded-lg text-text-tertiary transition-colors hover:bg-surface-hover hover:text-foreground focus-ring-inset",
-            "pointer-coarse:min-h-0 pointer-coarse:before:absolute pointer-coarse:before:content-['']",
-            narrow ? "pointer-coarse:before:-inset-1" : "pointer-coarse:before:-inset-1.5",
-            narrow ? "size-9 [&_svg]:size-[18px]" : "size-8 [&_svg]:size-4",
-          )}
-        >
-          {dark ? <Sun aria-hidden /> : <Moon aria-hidden />}
+        <button type="button" role="switch" aria-checked={dark} aria-label="Dark mode" {...press} className={THEME_CLASS[shape]}>
+          <Icon aria-hidden />
         </button>
       </TooltipTrigger>
-      <TooltipContent side={narrow ? "right" : "bottom"}>{label}</TooltipContent>
+      <TooltipContent side={shape === "narrow" ? "right" : "top"}>{dark ? "Switch to light mode" : "Switch to dark mode"}</TooltipContent>
     </Tooltip>
   );
 }
@@ -995,8 +1031,9 @@ function CountBadge({ text, fresh = false, ...rest }: { text: string; fresh?: bo
 }
 
 /**
- * One narrow-rail control: an icon button named for its row and, when it has one, the mark in
- * words (`hint`: "Inbox, 23 waiting, 4 new"), with a tooltip on the right that says the same.
+ * One icon that stands for a row, on the narrow rail or in the full rail's `foot`: named for it and,
+ * when it has one, for the mark in words (`hint`: "Inbox, 23 waiting, 4 new"), with a tooltip that
+ * says the same, on the right or above.
  */
 function IconRow({
   icon: Icon,
@@ -1005,6 +1042,7 @@ function IconRow({
   current,
   corner,
   onClick,
+  foot = false,
   ...rest
 }: {
   icon: LucideIcon;
@@ -1013,6 +1051,7 @@ function IconRow({
   current?: boolean;
   corner?: ReactNode;
   onClick: () => void;
+  foot?: boolean;
 } & Record<`data-${string}`, string | boolean>) {
   return (
     <li>
@@ -1023,7 +1062,7 @@ function IconRow({
             aria-label={hint ? `${label}, ${hint}` : label}
             aria-current={current ? "page" : undefined}
             onClick={onClick}
-            className={ICON_BUTTON_CLASS}
+            className={foot ? FOOT_BUTTON_CLASS : ICON_BUTTON_CLASS}
             {...rest}
           >
             <span className="relative flex">
@@ -1032,7 +1071,7 @@ function IconRow({
             </span>
           </button>
         </TooltipTrigger>
-        <TooltipContent side="right" className="max-w-80 break-words">{hint ? `${label} · ${hint}` : label}</TooltipContent>
+        <TooltipContent side={foot ? "top" : "right"} className="max-w-80 break-words">{hint ? `${label} · ${hint}` : label}</TooltipContent>
       </Tooltip>
     </li>
   );
@@ -1044,13 +1083,10 @@ function NarrowRail({ reads }: { reads: RailReads }) {
   const scope = useZoneScope();
   const features = useStartedFeatures();
   const badgeText = tabBadgeText(reads.badge.waiting);
-  const pending = pendingWords(reads.pending);
-  const pendingText = tabBadgeText(reads.pending);
-  const attention = needsAttention(reads.connections);
-  const workspaces = useWorkspaceAttention();
+  const machine = useFootItems(reads, scope);
   const flows = useFlowsAttention();
   // What waits behind an icon, in words and as a mark on its corner: "Inbox · 23 waiting, 4 new",
-  // "Autopilot · 2 live · <what they do>", "Queue · 8 ready · next: APP-12 <title>", "Workspaces · 2 need attention", "Flows · 1 needs you", and in words
+  // "Autopilot · 2 live · <what they do>", "Queue · 8 ready · next: APP-12 <title>", "Flows · 1 needs you", and in words
   // alone "Features · 3 moving" (unified workflow).
   const markOf = (entry: NavItem): { hint?: string | null; corner?: ReactNode } => {
     if (entry.view === "attention") return { hint: inboxMarkWords(reads.badge), corner: badgeText ? <CountBadge text={badgeText} fresh={reads.badge.unseen > 0} data-nav-inbox-count /> : undefined };
@@ -1059,7 +1095,6 @@ function NarrowRail({ reads }: { reads: RailReads }) {
       return { hint: autopilotHint(reads.autopilot), corner: tone ? <CornerDot color={`var(--plain-${tone}-fg)`} data-nav-autopilot-live={tone} /> : undefined };
     }
     if (entry.view === "queue") return { hint: queueHint(reads.queue) };
-    if (entry.view === "workspaces") return { hint: workspaces.words, corner: workspaces.count > 0 ? <CornerDot color="var(--status-task-todo)" data-workspaces-attention={String(workspaces.count)} /> : undefined };
     if (entry.view === "flows") return { hint: flows.words, corner: flows.count > 0 ? <CornerDot color="var(--status-task-in_review)" data-flows-waiting={String(flows.count)} /> : undefined };
     return { hint: entry.subItems === "features" ? featuresMovingWords(features) : undefined };
   };
@@ -1096,26 +1131,11 @@ function NarrowRail({ reads }: { reads: RailReads }) {
         <ul role="list" data-nav-group="machine" aria-label="This computer" className="flex flex-col items-center gap-1 pointer-coarse:gap-2">
           <UpdateRailRow narrow />
           <WrappedRailRow narrow />
-          {zoneItems("machine", scope).map(viewRow)}
-          <IconRow
-            icon={Plug}
-            label="Integrations"
-            hint={attention ? "needs attention" : null}
-            corner={attention ? <CornerDot color="var(--status-task-todo)" data-integrations-attention /> : null}
-            onClick={() => openSettings({ section: "integrations" })}
-            data-nav-integrations
-          />
-          {zoneItems("foot", scope).map(viewRow)}
-          <IconRow
-            icon={Settings}
-            label="Settings"
-            hint={pending}
-            corner={pendingText ? <CountBadge text={pendingText} data-settings-badge={String(reads.pending)} /> : null}
-            onClick={() => openSettings()}
-            data-nav-settings
-          />
+          {machine.map(({ label, hook, ...item }) => (
+            <IconRow key={label} label={label} {...item} {...hook} />
+          ))}
           <li>
-            <ThemeButton narrow />
+            <ThemeButton shape="narrow" />
           </li>
         </ul>
         <UpdateAnnouncer />

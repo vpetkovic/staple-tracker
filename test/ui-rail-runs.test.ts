@@ -161,7 +161,7 @@ describe.skipIf(Boolean(reason))("the live runs under Autopilot", () => {
         expect(await idsIn(list(page))).toEqual(ids(...runs).reverse().slice(0, 4));
         // The row, 1px, five lines of 28px and the 1px between them; then Queue's two lines and Flows.
         const group = (await page.locator('[data-nav-group="agents"]').boundingBox())!;
-        expect(group.height).toBeLessThanOrEqual(32 + 1 + 5 * 28 + 4 + 1 + 48 + 1 + 32);
+        expect(group.height).toBeLessThanOrEqual(28 + 1 + 5 * 28 + 4 + 1 + 44 + 1 + 28);
         await more(page).click();
         await menu(page).waitFor();
         const rail = (await page.locator("[data-nav-rail]").boundingBox())!;
@@ -337,6 +337,63 @@ describe.skipIf(Boolean(reason))("the live runs under Autopilot", () => {
         await menu(page).waitFor();
         expect((await size(menu(page).locator("[data-nav-run]").first()))[1]).toBe(44);
       });
+    });
+  }, 40_000);
+});
+
+describe.skipIf(Boolean(reason))("the rail's foot", () => {
+  const foot = (page: Page) => page.locator('[data-nav-group="machine"]');
+  const at = async (options: BrowserContextOptions, search: string, work: (page: Page) => Promise<void>) => {
+    const context = await browser.newContext(options);
+    try {
+      const page = await context.newPage();
+      await page.goto(`http://127.0.0.1:${(ui.server.address() as AddressInfo).port}/?token=${ui.token}&view=tasks${search}`);
+      await foot(page).waitFor();
+      await work(page);
+    } finally {
+      await context.close();
+    }
+  };
+
+  it("is one 49px row of icons with their names above them, and leaves the rail room to spare", async () => {
+    await withRuns(1, async () => {
+      await at(DESK, "", async (page) => {
+        await row(page).filter({ hasText: "1 live" }).waitFor();
+        const box = (await foot(page).locator("xpath=..").boundingBox())!;
+        expect(box.height).toBe(49);
+        // Nothing scrolls, and the last row ends well above the foot.
+        const flows = (await page.locator('[data-nav-item="view:flows"]').boundingBox())!;
+        expect(box.y - flows.y - flows.height).toBeGreaterThan(300);
+        const settings = page.locator("[data-nav-settings]");
+        await settings.hover();
+        const tip = page.locator('[data-slot="tooltip-content"]').filter({ hasText: "Settings" });
+        await tip.waitFor();
+        expect((await tip.boundingBox())!.y).toBeLessThan((await settings.boundingBox())!.y);
+      });
+    });
+  }, 40_000);
+
+  it("keeps the year's row whole above the icons, 87px with it", async () => {
+    await at(DESK, "&wrappedPromo=2026", async (page) => {
+      const raised = page.locator("[data-nav-wrapped]");
+      await raised.waitFor();
+      expect((await foot(page).locator("xpath=..").boundingBox())!.height).toBe(87);
+      const [above, icons] = [(await raised.boundingBox())!, (await foot(page).boundingBox())!];
+      expect(above.height).toBe(32);
+      expect(icons.y - above.y - above.height).toBe(6);
+    });
+  }, 40_000);
+
+  it("is named tiles under a finger, three to a line, each a thumb wide and none over another", async () => {
+    await at(TABLET, "", async (page) => {
+      const boxes = await foot(page).getByRole("button").or(foot(page).getByRole("switch")).evaluateAll((tiles) => tiles.map((tile) => { const { x, y, right, bottom } = tile.getBoundingClientRect(); return { x, y, right, bottom }; }));
+      expect(boxes).toHaveLength(5);
+      expect(new Set(boxes.map(({ y }) => y)).size).toBe(2);
+      for (const { x, y, right, bottom } of boxes) {
+        expect(right - x).toBeGreaterThanOrEqual(44);
+        expect(bottom - y).toBe(56);
+      }
+      for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) expect(a.right <= b.x || b.right <= a.x || a.bottom <= b.y || b.bottom <= a.y).toBe(true);
     });
   }, 40_000);
 });

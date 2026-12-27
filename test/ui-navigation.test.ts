@@ -332,8 +332,8 @@ describe("the rail while the server does not answer", () => {
       store.db.close();
     }
     try {
-      // The least height at which the foot holds its place: with a full list of projects the rows need more.
-      await withPage({ viewport: { width: 1280, height: 640 } }, async (page) => {
+      // Under a finger the rows need more than this window has over the foot.
+      await withPage({ viewport: { width: 1180, height: 700 }, hasTouch: true, isMobile: true }, async (page) => {
         await page.locator('[data-nav-list-more="view:tree"]').waitFor();
         await page.route("**/api/poll*", (route) => route.abort());
         const status = page.locator('[data-nav-connection="reconnecting"]');
@@ -450,7 +450,7 @@ describe("the rail in a short window", () => {
   it.each([
     ["a phone on its side", LANDSCAPE],
     ["a desk at 200% zoom", { viewport: { width: 960, height: 540 } }],
-    ["a short desk window", { viewport: { width: 1280, height: 440 } }],
+    ["a short desk window", { viewport: { width: 1280, height: 320 } }],
   ] satisfies [string, BrowserContextOptions][])("shows the page you are on, and scrolls head to foot as one column: %s", async (_name, options) => {
     await withPage(options, async (page) => {
       const now = await rail(page);
@@ -556,8 +556,8 @@ describe("the rail in a short window", () => {
     await page.keyboard.press("End");
   };
   it.each([
-    ["the full rail, by a wheel", { viewport: { width: 1280, height: 420 } }, wheel],
-    ["the full rail, by the keyboard", { viewport: { width: 1280, height: 420 } }, endKey],
+    ["the full rail, by a wheel", { viewport: { width: 1280, height: 300 } }, wheel],
+    ["the full rail, by the keyboard", { viewport: { width: 1280, height: 300 } }, endKey],
     ["the narrow rail, by a wheel", { viewport: { width: 960, height: 420 } }, wheel],
     ["the narrow rail, by a finger", LANDSCAPE, swipe],
   ] satisfies [string, BrowserContextOptions, (page: Page) => Promise<void>][])("a list that arrives late does not pull it back from where a person scrolled it: %s", async (_name, options, scroll) => {
@@ -615,7 +615,7 @@ describe("the rail in a short window", () => {
   it("stays where a person scrolled it while the data changes, even when the current line leaves the list", async () => {
     await withRuns(3, async ([first], store) => {
       const at = { stored, search: `&view=autopilot&run=${first!.id}`, ready: (page: Page) => page.locator(`[data-nav-run="${first!.id}"][aria-current="true"]`).waitFor() };
-      await withPage({ viewport: { width: 1280, height: 260 } }, async (page) => {
+      await withPage({ viewport: { width: 1280, height: 190 } }, async (page) => {
         await page.waitForResponse((response) => response.url().includes("/api/poll"));
         await toFoot(page);
         const { scrolled } = await rail(page);

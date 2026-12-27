@@ -128,7 +128,7 @@ describe("the rail's Autopilot row", () => {
     const live = [run("a", { ticket: "APP-9" }), run("b", { state: "paused" })];
     const closed = rows({ live });
     expect(second(closed)).toContain("1 paused, 1 working");
-    expect(row(closed)).toContain("h-12");
+    expect(row(closed)).toContain("h-11");
     expect(row(closed)).toContain("pointer-coarse:h-13");
     expect(toggle(closed)).toContain('aria-expanded="false"');
     expect(toggle(closed)).toContain('title="Show live runs"');
@@ -136,7 +136,7 @@ describe("the rail's Autopilot row", () => {
     const open = rows({ live, open: true });
     expect(second(open)).toBeNull();
     expect(row(open)).toContain('aria-label="Autopilot, 2 live"');
-    expect(row(open)).toContain("h-8");
+    expect(row(open)).toContain("h-7");
     expect(toggle(open)).toContain('aria-expanded="true"');
     expect(toggle(open)).toContain('title="Hide live runs"');
     // The chevron is always drawn, names the list and its count, and points at it.

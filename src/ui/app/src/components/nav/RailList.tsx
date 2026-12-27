@@ -45,7 +45,7 @@ export function LeadSlot({ children, mark = false }: { children?: ReactNode; mar
 
 /** The chevron: 24px in the row's top right corner, 44px under a finger. */
 const TOGGLE_CLASS = cn(
-  "absolute top-1 right-1 flex size-6 items-center justify-center rounded-md text-text-tertiary focus-ring-inset",
+  "absolute top-0.5 right-1 flex size-6 items-center justify-center rounded-md text-text-tertiary focus-ring-inset",
   "transition-colors hover:bg-surface-active hover:text-foreground pointer-coarse:top-0 pointer-coarse:right-0 pointer-coarse:size-11",
 );
 
