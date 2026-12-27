@@ -352,7 +352,7 @@ describe("tool inventory", () => {
   // Recording what came of a stage added record_flow_outcome: 131 -> 132.
   // Undoing a scaffold added unscaffold_idea and the app-only unscaffold_from_view: 132 -> 134.
   // Taking an actor's work back added retract_actor and the app-only retract_actor_from_view: 134 -> 136.
-  it("exposes exactly these 136 tools with these annotations and output schemas", async () => {
+  it("exposes exactly these 137 tools with these annotations and output schemas", async () => {
     const tools = await harness.listTools();
     const inventory = tools.map((t) => ({
       name: t.name,
@@ -376,6 +376,11 @@ describe("tool inventory", () => {
       {
         name: "get_task",
         annotations: { title: "Get task context", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+        hasOutputSchema: true,
+      },
+      {
+        name: "explain_blockers",
+        annotations: { title: "Explain blockers", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
         hasOutputSchema: true,
       },
       // The certified plan of named issues: labor, coverage, critical path. A read.
@@ -1400,6 +1405,7 @@ describe("tool inventory", () => {
       "inbox",
       "list_tasks",
       "get_task",
+      "explain_blockers",
       // The certified plan of named issues: a read.
       "compare_plans",
       // Timing quality and cohort coverage: a read.
@@ -2281,6 +2287,7 @@ describe("tool response shapes (31/31)", () => {
       // Shared integration behavior is pinned in integration-operations.test.ts.
       "integration_read", "integration_write", "configure_integration",
       "init",
+      "explain_blockers", // CLI, MCP and HTTP parity in explain-blockers.test.ts.
       "compare_plans",
       // Pinned in test/timing-quality-surfaces.test.ts, value for value against
       // `staple timing quality --json` and `/api/timing/quality`.

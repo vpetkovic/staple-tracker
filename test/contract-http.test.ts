@@ -665,6 +665,7 @@ describe("KNOWN: logical errors this surface cannot project", () => {
       // The bytes inside a base64 evidence document, served only when its SHA-256 holds. GET-only.
       "/api/document-file",
       "/api/events",
+      "/api/explain",
       // The bytes of one attachment. GET-only. The type is sniffed again on the way out.
       "/api/file",
       /**

@@ -486,7 +486,7 @@ describe("the installed binary, run from outside this repository", () => {
     // Recording what came of a stage added record_flow_outcome (132).
     // Undoing a scaffold added unscaffold_idea and unscaffold_from_view (134).
     // Taking an actor's work back added retract_actor and retract_actor_from_view (136).
-      expect(tools).toHaveLength(136);
+      expect(tools).toHaveLength(137);
       expect(tools.map((tool) => tool.name)).toContain("list_tasks");
 
       // A real call, so this proves the workspace path too, not just the handshake.

@@ -1,4 +1,5 @@
 import "./quiet-sqlite-warning.js";
+import { explainBlockers } from "./core/explain-blockers.js";
 import { relationHelp } from "./core/coordination/relation-questions.js";
 import { listWorkspaceOverlaps } from "./core/coordination/overlap.js";
 import { hubWorkspaces } from "./core/integrations/mapping.js";
@@ -2048,6 +2049,28 @@ server.registerTool(
         ...(retracted ? { retracted: store.retractedOutput(context.issue.id) } : {}),
       };
     }),
+);
+
+server.registerTool(
+  "explain_blockers",
+  {
+    description: "Why a ticket is blocked. Each path starts at the ticket and follows open blockers to a root with its status and owner. Stops at cycles and other workspaces. An empty list with truncated false means no open blockers. Same as staple explain <ref> --json.",
+    inputSchema: { ref: refSchema, ws: wsSchema },
+    outputSchema: {
+      identifier: z.string(),
+      chains: z.array(z.object({
+        path: z.array(z.string()),
+        end: z.enum(["root", "cycle", "external", "unavailable", "limit"]),
+        title: z.string().nullable(),
+        status: z.string().nullable(),
+        owner: z.string().nullable(),
+        workspace: z.string(),
+      })),
+      truncated: z.boolean(),
+    },
+    annotations: { title: "Explain blockers", readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  ({ ref, ws }) => run(() => explainBlockers(storeFor(ws), ref)),
 );
 
 server.registerTool(
