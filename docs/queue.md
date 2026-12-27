@@ -169,14 +169,39 @@ The Queue tag shows the workspace's [overlap policy](configuration.md#workspace-
 **During work.** A checkpoint, a branch update or an attempt heartbeat
 checks for observed overlaps. Both policies let the write through and keep
 the work running. `overlapWarnings` names the other ticket and shared files.
-Open the **Overlap** row in Inbox or the **Overlap** panel in Autopilot.
-Only a person can [decide what to do](cli.md#file-overlaps).
+In **Inbox → Updates → Overlap**, shared paths on several branches can
+appear as one update. Choose **View evidence** to compare any pair. The
+details show both tickets, claims and where each path came from. A linked
+PR is shown when its cached head matches the local branch. A branch the
+computer cannot read is labelled unavailable when other evidence still
+identifies a match.
+
+Several branches can carry the same change after a squash merge or from
+a parent PR. Staple checks whether those paths already match the default
+branch. A match with an open stack parent counts as inherited only when
+the other ticket represents that parent at the verified commit. A third
+branch editing the same file still gets a warning. A worklog or declared path is independent
+evidence of intent. These explanations leave the pickup policy unchanged.
+
+The warning goes away when the paths stop overlapping or a ticket leaves the
+comparison, for example after completion or a verified merge of a reviewed
+branch. **Mark read** moves the update to this browser's **Read** list.
+Unrelated commits leave it there. New direct matches or changed shared
+paths can bring it back to **Unread**.
+A real hold on a queued ticket appears in **Needs you → Coordination decisions**.
+You can wait for the other claim to end or review the exact pair. In **Waiting**
+you can check a requested release. The **Overlap** panel in Autopilot also
+shows coordination details.
+
+Only a person can [decide what to do](cli.md#file-overlaps). The Inbox asks
+you to confirm the tickets and file set. If the claim changed, review it again.
 
 - **Defer** asks one agent to checkpoint and release at the next handoff
   (`releaseRequested`). **Held · deferred for APP-3** keeps that ticket
   out of pickup while APP-3 holds the files.
 - **Proceed anyway** clears the warning for this pair of tickets and this
-  set of files. If the shared files change, check the new overlap.
+  set of files on this computer, including later checkouts. A changed set of
+  shared files can raise a new warning.
 
 ## 4. Change the order
 

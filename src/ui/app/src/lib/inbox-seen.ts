@@ -65,15 +65,23 @@ export function withInboxSeen(state: InboxSeen, keys: readonly string[]): InboxS
   return added.length === 0 ? state : { started: state.started, seen: [...state.seen, ...added] };
 }
 
-/**
- * After a read: the first one sets the baseline (everything on it seen); every one drops the
- * keys of rows gone from the workspaces it read. The same object when nothing changes.
- */
-export function reconciledInboxSeen(state: InboxSeen, list: AttentionList): InboxSeen {
-  if (!state.started) return { started: true, seen: list.rows.filter(row => !row.incoming).map((row) => row.key) };
+/** Shared reviews and overlap groups can disappear or shrink on a partial
+ * hub read. Only a complete read can retire their marks and reminders. */
+export function keepInboxKey(list: AttentionList): (key: string) => boolean {
   const failed = new Set(list.failed.map((failure) => failure.workspace));
   const judged = new Set(list.workspaces.filter((workspace) => !failed.has(workspace)));
   const present = new Set(list.rows.map((row) => row.key));
-  const seen = state.seen.filter((key) => present.has(key) || !judged.has(key.slice(0, key.indexOf("/"))));
+  return key => {
+    if (present.has(key)) return true;
+    if (key.startsWith("@hub/")) return failed.size > 0;
+    const [workspace, kind] = key.split("/", 2);
+    return !judged.has(workspace!) || (kind === "overlap" && failed.size > 0);
+  };
+}
+
+/** The first read sets the baseline. Later reads drop keys that have left. */
+export function reconciledInboxSeen(state: InboxSeen, list: AttentionList): InboxSeen {
+  if (!state.started) return { started: true, seen: list.rows.filter(row => !row.incoming).map((row) => row.key) };
+  const seen = state.seen.filter(keepInboxKey(list));
   return seen.length === state.seen.length ? state : { started: true, seen };
 }

@@ -112,7 +112,7 @@ export const FIELD_COPY: Readonly<Record<string, FieldCopy>> = {
   },
   "machine.attentionNotifications": {
     group: YOU,
-    description: "A desktop notification names the ticket when something new waits on a person.",
+    description: "An open page sends a desktop notification for new decisions in Needs you, including reminders that come due.",
   },
   "machine.browser": {
     group: THIS_COMPUTER,

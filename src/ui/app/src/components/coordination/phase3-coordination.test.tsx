@@ -2,7 +2,7 @@
  * Phase 3 coordination as the web UI draws it (I-STA-13): the drawer's Speculative, Overlap and
  * revoked-agreement cards and what Defer and Proceed record, the For agents tab's coordination
  * lines, the Paths row, Files touched with what else changes a file, the Inbox's Overlap rows
- * (View run, and dismissing as Proceed anyway), a milestone's speculative and waits-on-agreement
+ * (View run and explicit overlap review), a milestone's speculative and waits-on-agreement
  * cues, its live overlaps under Worth knowing, and the Map's speculative glyph.
  */
 import { renderToStaticMarkup } from "react-dom/server";
@@ -225,14 +225,14 @@ describe("the Inbox's Overlap rows", () => {
       .toEqual({ to: "issue", workspace: "exercises-api", ref: "EXE-532" });
   });
 
-  it("dismisses as Proceed anyway: the pair and its files go with the dismissal", () => {
+  it("never turns reading or dismissing an overlap into a decision", () => {
     const row = overlapRow();
-    expect(dismissBody(row, "VP")).toEqual({ ws: "exercises-api", target: row.key, kind: "overlap", overlap: row.meta, actor: "VP" });
+    expect(dismissBody(row, "VP")).toBeNull();
     const html = renderToStaticMarkup(
       <InboxRow row={row} allWorkspaces={false} isNew={false} selected={false} busy={false} expanded={false} active handlers={handlers} onExpand={noop} />,
     );
-    expect(html).toContain('aria-label="Proceed anyway EXE-532 EXE-531 and EXE-532 change the same file"');
-    expect(html).toContain('aria-label="View run EXE-532 EXE-531 and EXE-532 change the same file"');
+    expect(html).not.toContain("data-attention-dismiss");
+    expect(html).toContain('aria-label="Review overlap EXE-532 EXE-531 and EXE-532 change the same file"');
   });
 
   it("keeps every other row's dismissal as it was", () => {
