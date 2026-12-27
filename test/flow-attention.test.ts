@@ -114,6 +114,24 @@ describe("a ticket that reached a person's stage", () => {
     expect(listed()).toEqual(expected);
   });
 
+  it("says whose it is where the flow names them, and how urgent the ticket is", async () => {
+    publish(withStage("approval", { fields: { owner: "pat" } }, bare));
+    publish(withStage("approval", { fields: { owner: "a person" } }, bare), "kind:bug");
+    for (const kind of ["task", "bug"]) {
+      const ticket = claim(store.createIssue({ title: kind, kind, priority: "high" }));
+      await record(ticket, "done");
+      await record(ticket, "pass");
+    }
+    expect(rows().map(({ title, triage }) => [title, triage])).toEqual([["task", { priority: "high", owner: "pat" }], ["bug", { priority: "high" }]]);
+  });
+
+  it("leaves a pickup hold on it a decision of its own", async () => {
+    publish(bare);
+    const ticket = await atApproval();
+    store.updateIssue(ticket.id, { pickupHold: { owner: "sam", action: "Wait for the other branch" } }, "sam");
+    expect(rows().map(({ kind, triage }) => [kind, triage?.hold ?? false])).toEqual([["stage_reached", false], ["person_blocked", true]]);
+  });
+
   it("comes before external issues a person placed first", async () => {
     publish(bare);
     await atApproval();
@@ -327,12 +345,12 @@ describe("a ticket at the round cap", () => {
     const ticket = claimed();
     await record(ticket, "done");
     await record(ticket, "fail", BOT, { note: "Two tests fail" });
-    const { key } = row();
+    const { key, triage } = row();
     expect(row()).toMatchObject({ detail: "reached the round cap at Checks (1 of 1)", stage: { name: "Approval", atCap: true, note: "Two tests fail" } });
     expect(row().stage!.decisions.map(({ outcome }) => outcome)).toEqual(["pass", "send_back"]);
     allowRound(store, ticket.id, SAM);
     // One more round is the same entry of the stage: nothing new to be told of.
-    expect(row()).toMatchObject({ key, detail: "reached Approval · past the round cap at Checks", stage: { atCap: false, round: 1, cap: 2 } });
+    expect(row()).toMatchObject({ key, triage, detail: "reached Approval · past the round cap at Checks", stage: { atCap: false, round: 1, cap: 2 } });
     await record(ticket, "send_back", SAM, { note: "Fix both" });
     expect(now(ticket).status).toBe("todo");
   });

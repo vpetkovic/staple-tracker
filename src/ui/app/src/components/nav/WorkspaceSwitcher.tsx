@@ -29,8 +29,7 @@ import { useCompactHeader } from "@/components/filters/useCompactHeader";
 import { Command, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useAttentionRead } from "@/lib/attention";
-import { useInboxCleared } from "@/lib/inbox-cleared-store";
+import { useInboxDecisions } from "@/lib/attention";
 import { currentWorkspace, isAllWorkspaces, isMachineView, navigateTo, scopeName, useSessionNav } from "@/lib/session";
 import { onOpenAllWorkspacesDoor, openWorkspaceDialog } from "@/lib/shell-events";
 import { cn } from "@/lib/utils";
@@ -79,15 +78,9 @@ export function SwitcherList({ onChosen, phone }: { onChosen: () => void; phone:
   const session = useSessionNav();
   const [query, setQuery] = useState("");
   const rows = switcherRows(session);
-  // What waits on a person in each workspace: the Inbox's read, excluding cleared rows.
-  const attention = useAttentionRead().data;
-  const cleared = useInboxCleared();
-  const unreadRows = useMemo(
-    () => (cleared.size > 0 ? (attention?.rows ?? []).filter((row) => !cleared.has(row.key)) : (attention?.rows ?? [])),
-    [attention, cleared],
-  );
-  const waiting = useMemo(() => waitingByWorkspace(unreadRows), [unreadRows]);
-  const waitingIn = (value: string) => (value === "" ? unreadRows.length : (waiting.get(value) ?? 0));
+  const { rows: decisions, byWorkspace } = useInboxDecisions();
+  const waiting = useMemo(() => waitingByWorkspace(byWorkspace), [byWorkspace]);
+  const waitingIn = (value: string) => value === "" ? decisions.length : (waiting.get(value) ?? 0);
   const sharedRows = useSharedWorkspaces();
   const prefixes = useMemo(
     () => new Map(session.workspaces.map((workspace) => [workspace.slug, workspace.prefix])),

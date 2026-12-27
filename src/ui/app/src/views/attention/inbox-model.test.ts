@@ -8,6 +8,10 @@ import type { AttentionRow } from "@/lib/types";
 import { attentionSections } from "./attention-model";
 import {
   actionWord,
+  canDismissNotice,
+  loadInboxFolds,
+  saveInboxFolds,
+  unfolds,
   conflictValue,
   drawnRows,
   inboxKey,
@@ -17,7 +21,6 @@ import {
   subjectCell,
   takesPlaceOf,
   unblockTodo,
-  unreadElsewhere,
 } from "./inbox-model";
 
 function row(over: Partial<AttentionRow> & Pick<AttentionRow, "key" | "kind">): AttentionRow {
@@ -97,6 +100,21 @@ describe("the drawn rows", () => {
   });
 });
 
+describe("remembered subgroups", () => {
+  it("keeps a subgroup folded even when the leading kind changes, within its scope and tab", () => {
+    const values = new Map<string, string>();
+    const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) };
+    const again = { ...row({ key: "new", kind: "gate_resubmitted" }), subgroup: "Approvals" };
+    saveInboxFolds("app", "needs", { Approvals: true, "Sync conflicts": false }, storage);
+    const sections = attentionSections([again]);
+    expect(drawnRows(sections, loadInboxFolds("app", "needs", storage))).toEqual([]);
+    expect(drawnRows(sections, loadInboxFolds("", "needs", storage))).toEqual([again]);
+    expect(drawnRows(sections, loadInboxFolds("app", "waiting", storage))).toEqual([again]);
+    values.forEach((_, key) => values.set(key, "bad data"));
+    expect(loadInboxFolds("app", "needs", storage)).toEqual({});
+  });
+});
+
 describe("read and unread", () => {
   const rows = [
     row({ key: "app/gate_pending/APP-1", kind: "gate_pending" }),
@@ -111,16 +129,9 @@ describe("read and unread", () => {
     expect(split.cleared.map((r) => r.key)).toEqual(["web/in_review/WEB-1"]);
   });
 
-  it("counts only what is unread in the other workspaces, and nothing on All workspaces", () => {
-    expect(unreadElsewhere(rows, "app", new Set())).toBe(2);
-    expect(unreadElsewhere(rows, "app", cleared)).toBe(1);
-    expect(unreadElsewhere(rows, "web", cleared)).toBe(1);
-    expect(unreadElsewhere(rows, "", new Set())).toBe(0);
-  });
-
   it("says what the last change did, for Undo", () => {
-    expect(readChangeText({ to: "cleared", keys: ["a", "b", "c", "d"] })).toBe("Cleared 4 items");
-    expect(readChangeText({ to: "cleared", keys: ["a"] })).toBe("Cleared 1 item");
+    expect(readChangeText({ to: "cleared", keys: ["a", "b", "c", "d"] })).toBe("Marked 4 items read");
+    expect(readChangeText({ to: "cleared", keys: ["a"] })).toBe("Marked 1 item read");
     expect(readChangeText({ to: "unread", keys: ["a", "b"] })).toBe("Marked 2 items unread");
   });
 });
@@ -146,6 +157,18 @@ describe("the keyboard on a focused row", () => {
   it("acts on Enter and Space", () => {
     expect(inboxKey(keys, "b", "Enter", plain)).toEqual({ act: "b" });
     expect(inboxKey(keys, "b", " ", plain)).toEqual({ act: "b" });
+  });
+
+  it("never treats a decision, waiting item or overlap as a dismissible notice", () => {
+    for (const lane of ["needs", "waiting", "updates"] as const) {
+      const overlap = { lane, kind: "overlap", dismissible: true };
+      const notice = { ...overlap, kind: "run_stopped" };
+      expect(canDismissNotice(notice)).toBe(lane === "updates");
+      expect(inboxKey(keys, "b", "e", { ...plain, dismissible: canDismissNotice(overlap) })).toBeNull();
+      expect(inboxKey(keys, "b", "ArrowRight", { ...plain, resolve: unfolds(overlap) })).toEqual({ expand: "b" });
+    }
+    expect(unfolds({ kind: "person_blocked", triage: { hold: true, mine: false } })).toBe(false);
+    expect(unfolds({ kind: "person_blocked", triage: { hold: true, mine: true } })).toBe(true);
   });
 
   it("dismisses on e, handing focus to the row that takes its place, else the one before", () => {

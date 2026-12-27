@@ -1,12 +1,11 @@
 /**
- * THE INBOX NOTIFICATION: a desktop notification an open page raises when the attention list
- * (lib/attention.ts) gains a row, while `machine.attentionNotifications` is on. Off by default.
+ * THE INBOX NOTIFICATION: a desktop notification an open page raises when a new decision
+ * enters Needs you, while `machine.attentionNotifications` is on. Off by default.
  * The Inbox stays the record; the notification only taps the shoulder, and nothing here
  * changes what the list holds.
  *
- * WHAT IS NEWS. A row is announced once, keyed by its row key (`<workspace>/<kind>/<id>`: the
- * ticket and the kind of row), and the keys announced are kept in localStorage
- * (`staple:attention-notified:v1`) with the Inbox's own seen-list rules (lib/inbox-seen.ts):
+ * WHAT IS NEWS. A row is announced once, keyed by its workspace and the current request or revision, and the keys announced are kept in localStorage
+ * (`staple:attention-notified:v2`) with the Inbox's own seen-list rules (lib/inbox-seen.ts):
  *
  *  - A workspace's first good read after the setting is on is its baseline, not news: turning
  *    it on, joining a workspace, or a workspace that could not be read until now does not
@@ -25,10 +24,11 @@
  * A row is counted as announced even when the browser does not let the page notify (no
  * permission yet, or none to give), so granting permission later does not release a backlog.
  */
+import { triageInbox } from "./inbox-triage";
 import { reconciledInboxSeen, unseenKeys, withInboxSeen } from "./inbox-seen";
 import type { AttentionList, AttentionRow } from "./types";
 
-export const ATTENTION_NOTIFIED_KEY = "staple:attention-notified:v1";
+export const ATTENTION_NOTIFIED_KEY = "staple:attention-notified:v2";
 
 /** The registry key of the on/off setting (a global, this-computer setting). */
 export const ATTENTION_NOTIFICATIONS_SETTING = "machine.attentionNotifications";
@@ -62,8 +62,6 @@ export interface NotifyPlan {
   next: NotifiedState;
 }
 
-const workspaceOf = (key: string): string => key.slice(0, key.indexOf("/"));
-
 /** What one read of every workspace's rows announces, with the setting on. */
 export function planAttentionNotifications(state: NotifiedState, list: AttentionList): NotifyPlan {
   if (state.started && list.now < state.readAt) return { notify: [], next: state };
@@ -75,12 +73,12 @@ export function planAttentionNotifications(state: NotifiedState, list: Attention
   const known = new Set(state.workspaces);
   const reconciled = reconciledInboxSeen(state, list);
   const unseen = unseenKeys(list, reconciled);
-  const news = new Set(unseen.filter((key) => known.has(workspaceOf(key))));
+  const news = new Set(unseen);
   const added = judged.filter((workspace) => !known.has(workspace));
   const seen = withInboxSeen(reconciled, unseen).seen;
   if (seen === state.seen && added.length === 0 && list.now === state.readAt) return { notify: [], next: state };
   return {
-    notify: list.rows.filter((row) => news.has(row.key)),
+    notify: list.rows.filter((row) => news.has(row.key) && known.has(row.workspace)),
     next: { started: true, seen, workspaces: [...state.workspaces, ...added], readAt: list.now },
   };
 }
@@ -108,7 +106,7 @@ export function summaryNotice(rows: readonly AttentionRow[]): AttentionNotice {
   const named = rows.slice(0, NOTICE_LIMIT).map((row) => row.ref ?? row.title);
   const rest = rows.length - named.length;
   return {
-    title: `${rows.length} new rows in the Inbox`,
+    title: `${rows.length} new decisions in the Inbox`,
     body: rest > 0 ? `${named.join(", ")} and ${rest} more` : named.join(", "),
     tag: SUMMARY_TAG,
   };
@@ -199,6 +197,7 @@ export interface NotificationApi {
 export async function syncAttentionNotifications(input: {
   setting: "on" | "off" | "unknown";
   list: AttentionList | undefined;
+  snoozed?: ReadonlyMap<string, number>;
   store: NotifiedStore;
   api: NotificationApi;
   stillOn: () => Promise<boolean>;
@@ -210,7 +209,7 @@ export async function syncAttentionNotifications(input: {
     return [];
   }
   if (setting !== "on" || !list) return [];
-  const rows = store.plan(list);
+  const rows = store.plan({ ...list, rows: triageInbox(list.rows, input.snoozed).needs });
   if (rows.length === 0 || api.permission() !== "granted") return rows;
   if (!(await stillOn().catch(() => false))) return rows;
   if (rows.length > NOTICE_LIMIT) {

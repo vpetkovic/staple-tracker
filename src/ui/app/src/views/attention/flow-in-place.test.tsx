@@ -5,7 +5,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { attentionNotice, createNotifiedStore } from "@/lib/attention-notify";
+import { triageInbox } from "@/lib/inbox-triage";
 import type { AttentionProposal, AttentionRow, AttentionStage } from "@/lib/types";
+import { AttentionLists } from "./AttentionView";
 import { InboxRow, actOnRow } from "./InboxParts";
 import { attentionGo } from "./attention-model";
 import { proposalHref } from "./inbox-model";
@@ -119,13 +121,39 @@ describe("a proposed version", () => {
   });
 });
 
+describe("where they are listed", () => {
+  const lanes = (rows: AttentionRow[], snoozed?: ReadonlyMap<string, number>) =>
+    Object.entries(triageInbox(rows, snoozed)).flatMap(([lane, listed]) => listed.map(({ kind, subgroup, cta }) => [lane, kind, subgroup, cta]));
+  const owned = (mine: boolean) => ({ ...staged(), triage: { owner: "sam", mine } });
+  const page = (row: AttentionRow, view: "needs" | "waiting") => renderToStaticMarkup(
+    <AttentionLists list={{ rows: [row], workspaces: ["orchard"], failed: [], now: base.since }} busy={null} handlers={{ act: () => {}, resolve: () => {}, dismiss: () => {}, clear: () => {}, restore: () => {}, snooze: () => {} }} allWorkspaces={false} view={view} />);
+
+  it("needs you, under Approvals, unless the stage names somebody else", () => {
+    expect(lanes([staged(), proposed()])).toEqual([["needs", "flow_proposal", "Approvals", "Review proposal"], ["needs", "stage_reached", "Approvals", "Decide"]]);
+    expect(lanes([owned(true)])).toEqual([["needs", "stage_reached", "Approvals", "Decide"]]);
+    expect(lanes([owned(false)])).toEqual([["waiting", "stage_reached", "Other owners", "View"]]);
+    // Who it names is no lock: it opens on the same buttons there.
+    expect(buttons(draw(owned(false), true))).toEqual([["Approve", "default"], ["Send back to Build…", "outline"]]);
+  });
+
+  it("can be put off when nothing waits behind it, and is never marked read or dismissed away", () => {
+    expect(lanes([staged(), proposed()], new Map([staged(), proposed()].map(({ key }) => [key, Date.now() + 60_000])))).toEqual([["needs", "stage_reached", "Approvals", "Decide"], ["waiting", "flow_proposal", "Snoozed", "Review proposal"]]);
+    for (const row of [staged(), proposed()]) {
+      const html = page(row, "needs");
+      expect(html).toContain(`data-attention-kind="${row.kind}"`);
+      expect(html).not.toMatch(/data-attention-(?:clear|unread|dismiss)|data-inbox-acknowledge/);
+      expect(html.includes("data-attention-snooze")).toBe(row.kind === "flow_proposal");
+    }
+  });
+});
+
 describe("the Inbox notification", () => {
   let read = 0;
   const list = (...rows: AttentionRow[]) => ({ rows, workspaces: ["orchard"], failed: [], now: new Date(Date.UTC(2026, 11, 10) + (read += 1000)).toISOString() });
 
   it("tells of each time a ticket comes to the stage once, and of a poll never", () => {
     const store = createNotifiedStore(() => null);
-    const news = (...rows: AttentionRow[]) => store.plan(list(...rows)).map(({ key }) => key);
+    const news = (...rows: AttentionRow[]) => store.plan(list(...triageInbox(rows).needs)).map(({ key }) => key);
     expect(news()).toEqual([]);
     expect(news(staged())).toEqual(["orchard/stage_reached/i-1@e-1"]);
     expect(news(staged())).toEqual([]);
@@ -133,6 +161,16 @@ describe("the Inbox notification", () => {
     expect(news(staged({}, "e-2"))).toEqual(["orchard/stage_reached/i-1@e-2"]);
     expect(news(staged({}, "e-2"), proposed())).toEqual(["orchard/flow_proposal/p-1"]);
     expect(news(staged({ atCap: true }, "e-2"), proposed())).toEqual([]);
+    // A round allowed there, or a new priority, asks nothing new.
+    expect(news({ ...staged({ stateVersion: 9, cap: 4 }, "e-2"), triage: { priority: "high" } }, proposed())).toEqual([]);
+  });
+
+  it("is not told to one person of what waits on another", () => {
+    const store = createNotifiedStore(() => null);
+    const news = (...rows: AttentionRow[]) => store.plan(list(...triageInbox(rows).needs)).length;
+    expect(news()).toBe(0);
+    expect(news({ ...staged(), triage: { owner: "pat", mine: false } })).toBe(0);
+    expect(news({ ...staged(), triage: { owner: "sam", mine: true } })).toBe(1);
   });
 
   it("reads as every other does: the subject and the section, then the row's line", () => {

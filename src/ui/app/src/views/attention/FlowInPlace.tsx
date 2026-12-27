@@ -32,7 +32,7 @@ function Place({ id, label, children }: { id: string; label: string; children: R
       role="group"
       aria-label={label}
       data-attention-flow=""
-      className="col-[2/-1] row-start-4 flex min-w-0 cursor-default flex-col gap-2 pt-2 pb-1 text-label text-text-secondary @min-[860px]/inbox:col-[3/-1] @min-[860px]/inbox:row-auto @min-[860px]/inbox:pt-1 @min-[860px]/inbox:pb-3"
+      className="col-[2/-1] row-start-5 flex min-w-0 cursor-default flex-col gap-2 pt-2 pb-1 text-label text-text-secondary @min-[860px]/inbox:col-[3/-1] @min-[860px]/inbox:row-auto @min-[860px]/inbox:pt-1 @min-[860px]/inbox:pb-3"
     >
       {children}
     </div>
@@ -283,7 +283,7 @@ export function ProposalInPlace({ id, row, proposal, allWorkspaces, busy, tabInd
           </>
         }
       />
-      {open ? <NoteForm label="Why (optional)" verb="Dismiss" busy={busy} tabIndex={tabIndex} onSend={(note) => handlers.dismiss(row, note)} onCancel={hide} /> : null}
+      {open ? <NoteForm label="Why (optional)" verb="Dismiss" busy={busy} tabIndex={tabIndex} onSend={(note) => handlers.dismissProposal?.(row, note)} onCancel={hide} /> : null}
     </Place>
   );
 }
