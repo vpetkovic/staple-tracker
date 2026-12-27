@@ -16,7 +16,7 @@ here. A page opened for one workspace (`staple open --single`, `--db`, `STAPLE_D
 
 ## 1. Open it
 
-**Analytics** is at the foot of the rail, under *Integrations*. On a phone it is
+**Analytics** is at the foot of the rail, after *Integrations*. On a phone it is
 in *More*, under *This computer*. `⌘K` then *Go to Analytics* works anywhere.
 
 Beside the page name are five lenses and two filters:

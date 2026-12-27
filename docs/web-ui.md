@@ -63,20 +63,21 @@ the name is in that workspace:
 
 - *Inbox* (what waits on you, with a count and a dot when something is new), then the
   work: *Tasks* with your projects under it, *Plan*, *Milestones* and *Graph*. With the
-  [unified workflow](unified-workflow.md) on, *Plan* is *Features* (with up to four
+  [unified workflow](unified-workflow.md) on, *Plan* is *Features* (with the
   features in progress under it), Graph is a lens of Tasks and projects are a filter;
 - what agents do: *Autopilot* (how much is live and what it is doing), *Queue* (how much of
   the plan is ready, and what an agent would take next) and *Flows* (the steps a ticket goes through, with a count when some
   wait on you).
 
-With one run live, *Autopilot* opens that run. With more, the arrow at the end of its row
-opens the list: up to five lines, what needs you first, each a click away from its run. The
-rest are behind *more*, in a menu beside the rail. Staple remembers whether you left the
-list open.
+Your projects and the live runs are lists: the arrow at the end of the row opens and closes
+one. A list takes up to five lines, and the rest are behind *more*, in a menu beside the rail.
+Staple remembers which lists you left open. The runs that need you come first, and with one
+run live *Autopilot* opens that run.
 
-At the foot are the things about this computer: *Workspaces* (with an amber
+At the foot, a row of icons holds the things about this computer: *Workspaces* (with an amber
 mark when one needs attention), *Usage*, *Integrations*,
-[*Analytics*](analytics.md), *Settings* and the dark-mode switch. The page follows your system's light or dark
+[*Analytics*](analytics.md), *Settings* and the dark-mode switch. Point at one for its name; on
+a touch screen the names are written under them. The page follows your system's light or dark
 setting until you use that switch. One row is highlighted: the page you are
 on, or the project or run inside it.
 

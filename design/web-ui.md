@@ -38,7 +38,7 @@ surfaces that open on top of any of them.
 | [Graph](#graph) | Issues as a node graph: epics as containers, dependencies as edges | *Graph* in the rail and in More on a phone; "Go to Graph"; `?view=graph` |
 | [Plan](#plan-navigation-and-horizon-cues) | Ideas and horizons, in three lenses; on *All workspaces*, which workspace's | *Plan* in the rail and the third phone tab; "Go to Plan"; `?view=plan` (with `plan-lens`) |
 | [Milestones](#milestones) | Open milestones as an outline in plan order, each section with its progress, goal and work in order; finished ones on a shelf | *Milestones* in the rail and the fourth phone tab; "Go to Milestones"; a row's milestone marker; a milestone's **Show in Milestones**; `?view=milestones&focus=<identifier>` |
-| [Analytics](#analytics) | What agent work delivered and cost across this computer, in five lenses: Overview, Return, Estimates, Flows and Wrapped | *Analytics* at the rail's foot, under *Integrations*, and under *This computer* in More; "Go to Analytics"; `?view=analytics` (with `lens`, `period`, `from`, `to`, `workspace`, `role`, `lens-flow`, `lens-version`) |
+| [Analytics](#analytics) | What agent work delivered and cost across this computer, in five lenses: Overview, Return, Estimates, Flows and Wrapped | *Analytics* at the rail's foot, after *Integrations*, and under *This computer* in More; "Go to Analytics"; `?view=analytics` (with `lens`, `period`, `from`, `to`, `workspace`, `role`, `lens-flow`, `lens-version`) |
 | [Estimates](#estimates) | A lens of Analytics: how long work took against its estimate | The *Estimates* tab of Analytics; "Go to Estimates"; `?view=analytics&lens=estimates` (`?view=estimate-accuracy` lands there) |
 | [Workspaces](#workspaces) | This computer's list of workspaces: what needs attention (missing, absent, unreadable) and what is here, with Add workspace, Find in a folder, Locate and Remove from list; the first-run page when the list is empty | *Workspaces*, first at the rail's foot and under *This computer* in More; the switcher's *Manage workspaces*; "Manage workspaces" in the palette; `?view=workspaces`. All-workspaces page only: a one-workspace page sends it to Tasks |
 | [Usage](#usage) | This computer's provider limits and the pace against each one | *Usage* at the rail's foot and under *This computer* in More; "Go to Usage"; `?view=budget` |
@@ -85,8 +85,8 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
   tone, because the page is about this computer; choosing a workspace from there
   opens that workspace's Tasks.
 - **Inbox and the work**, with no heading: *Inbox*, with its count and a dot when
-  something is new to this browser, then the pages a person works in: *Tasks* with
-  its projects under it, *Plan*, *Milestones* and *Graph*. Plan is always listed
+  something is new to this browser, then the pages a person works in: *Tasks*, whose
+  projects open under it, *Plan*, *Milestones* and *Graph*. Plan is always listed
   (see [Plan](#plan-navigation-and-horizon-cues)).
 - **What agents do**, 12px below: *Autopilot*, with "n live" and what the runs are
   doing on a second line; its live runs open under it on
@@ -94,25 +94,30 @@ highlighted. Top to bottom (`components/nav/NavRail.tsx`):
   workspace, the next pick on a second line ("Next · Draw the form"; the tooltip has the
   ticket and why it is the one), then *Flows*, with a purple dot and a count while tickets
   wait on a person.
-- **The foot**, above a hairline at the bottom: *Workspaces* (all-workspaces
-  page only, with an amber dot and a count when a workspace needs attention),
-  *Usage*, *Integrations*, *Analytics* (`FOOT_VIEWS`: it reads every workspace on this computer, so it
-  sits under Integrations) and *Settings*, with the dark-mode switch beside
-  Settings (`role="switch"`). They read the same whichever workspace is chosen. The page follows the system's
+- **The foot**, above a hairline at the bottom, is one row of icons in equal columns, 32px
+  high: *Workspaces* (all-workspaces page only), *Usage*, *Integrations*, *Analytics*
+  (`FOOT_VIEWS`: it reads every workspace on this computer, so it follows Integrations),
+  *Settings* and the dark-mode switch (`role="switch"`). Each has its name in a tooltip above it
+  and for a screen reader, with what waits there: "Workspaces, 2 need attention". Marks sit on the
+  icon's corner as on the narrow rail: an amber dot on *Workspaces* and *Integrations*, the count
+  of join requests on *Settings*. The page's own icon is filled; *Integrations* and *Settings*
+  open over the page and never are. A finger has no tooltip, so there the foot is the phone's
+  tiles (`NavTile.tsx`), named, three to a line. An update of Staple and the year in review keep a
+  32px row each above the icons. They read the same whichever workspace is chosen. The page follows the system's
   light or dark setting until someone uses the switch, and only that pick is
   remembered (`staple:theme:v2`, `lib/theme.ts`). The old `staple:theme` key,
   which earlier builds wrote on every load, is never read as a pick and is
   removed.
 
 The zones have no visible labels (a screen reader hears "Inbox and work" and
-"Agents") and nothing folds. There is **one order**, `navOrder()` in
+"Agents") and no zone folds. There is **one order**, `navOrder()` in
 `lib/session.ts`: `first` is the work, `second` what agents do, and Inbox leads
 both. The full and the narrow rail, the phone's tabs, *More* and the command
 palette all read it (`navGroups` in `components/nav/nav-model.ts`), and the rail
 draws each row by its view, so moving a view is an edit to the order alone.
 
-Rows are 32px (44px on a touch screen) with 8px corners; a row with a second line
-(*Autopilot*, *Queue*) is 48px (52px), its icon and first line where a plain row has
+Rows are 28px (44px on a touch screen) with 8px corners; a row with a second line
+(*Autopilot*, *Queue*) is 44px (52px), its icon and first line where a plain row has
 them. The page's row carries
 `aria-current="page"` and is filled. **Exactly one row is filled.** When a child
 is the place (Tasks narrowed to one project, or a live run open on the Autopilot
@@ -121,15 +126,16 @@ keeps `aria-current="page"` and is marked `data-child-current`, which draws it i
 the foreground tone with no fill. The place moves to a child only when that
 child is a row on screen: a filter naming a project the rail does not list (still
 loading, a failed read, another workspace's) leaves the fill on Tasks, and so
-does a run whose line is not in view. The run lines and the project rows share one
+does a run, a project or a feature whose line is not in view. The lines of every list share one
 shape: 28px, on a hairline spine that drops from the parent's icon. A project's
 name keeps priority over its workspace caption, which takes at most 40% of the
 row and truncates; the row's title has both.
 
 **Lists that open in the rail.** What a row holds opens under it on demand and never
-takes more than **five lines**, so the rail does not grow with what agents do
-(`components/nav/RailList.tsx`, the rules without a DOM in `rail-lists.ts`). *Autopilot*
-uses it for its live runs:
+takes more than **five lines**, so the rail does not grow with what it lists
+(`components/nav/RailList.tsx`, the rules without a DOM in `rail-lists.ts`). *Autopilot* has
+its live runs, *Tasks* the scope's projects and, with the unified workflow on, *Features* the
+features with work moving. They behave as one; the live runs, for example:
 
 - **A chevron** at the row's right end, always drawn, 24px (44px under a finger). It is the
   tab stop after its row and is named for the list and its count ("Live runs, 12"). Right
@@ -156,6 +162,12 @@ uses it for its live runs:
   the *Autopilot* row keeps the fill, "n more" is named "8 more, with the run that is open"
   and the menu marks the item.
 
+What differs: the projects and the features start open, and this browser remembers a closed one
+(`staple:rail:projects-closed:v1`, `staple:rail:features-folded:v1`). Closed, their row's mark is
+the count, "7 projects" or "7 moving". *Tasks* has a `+` (*New project*) left of its chevron. The
+projects' menu ends in *Projects in Settings*, where a project behind "more" has its settings; the
+features' ends in *All features*, on the Roadmap.
+
 **Under forced colours** (Windows High Contrast and the like) backgrounds are
 replaced, so the place is an inset 2px outline in the system's `Highlight`
 instead of the fill: on the full and narrow rails, the More sheet's rows, and the
@@ -164,7 +176,7 @@ colours (`forced-color-adjust: none`).
 
 **Marks share one register:** right-aligned, `text-label`, tabular, tertiary. A
 count is a plain number. Something new or waiting is a 6px accent dot before the
-number: the Inbox's new rows, Settings' waiting join requests. Live is the run's
+number: the Inbox's new rows. Live is the run's
 state dot before "n live", breathing while a run works. *Integrations* shows an
 amber dot when a connection needs attention. *Queue* says "8 ready", or an amber dot
 and "none ready" while the plan holds open work and none of it can be taken; without
@@ -209,7 +221,7 @@ goes at the first answer.
 
 **Projects hang off Tasks.** The Tasks row carries a `+` (*New project*),
 visible on hover and focus and always in the tab order, that opens the project
-dialog. Every tracked project is a sub-row beneath it (see
+dialog. The tracked projects are its list, each a line (see
 [Projects](#projects)): the name and its open issue count, which gives way to a
 gear (*Project settings*) on hover and focus; on a touch screen both show.
 Clicking a project switches to Tasks and narrows it to that project's issues,
@@ -1285,7 +1297,7 @@ calendar, the gate, every landing, and that no control on a phone is a 44px box.
 
 ## Analytics
 
-At the rail's foot, under *Integrations*, **Analytics** (`views/analytics/AnalyticsView.tsx`;
+At the rail's foot, after *Integrations*, **Analytics** (`views/analytics/AnalyticsView.tsx`;
 also "Go to Analytics" in the command palette), is about this computer: it reads
 every workspace the hub registers and carries its own workspace filter, so the
 switcher's choice does not narrow it. `MACHINE_VIEWS` holds it beside Usage, and
@@ -3007,7 +3019,7 @@ and CLI/MCP commands are unchanged; only labels, layout and routing change.
 **Rail and registry.** `navGroups(true)` (`components/nav/nav-model.ts`) is the same
 order: the `plan` view is labelled Features (`viewLabelFor` in `lib/unified-views.ts`),
 and Graph and the project sub-rows have no rows. Features carries `subItems: "features"`, the features in
-progress from `GET /api/plan?summary=started` (at most four, with a count of the rest),
+progress from `GET /api/plan?summary=started` (at most fifty, with a count of the rest),
 read only while the experiment is on. The narrow rail, the phone More sheet and the
 palette (`components/command-palette/commands.ts`, with old names as aliases: Plan,
 Graph, Horizons, Initiative) follow the same model.
